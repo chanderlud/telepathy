@@ -160,13 +160,15 @@ mod tests {
 
         let mut decoder = Decoder::init(1, chunk_info.scale_factor_bits as usize);
         let mut decoded = [0i16; 480];
-        decoder.decode_cbr_into(
-            &chunk_info,
-            &mut lms,
-            &scale_factors,
-            &residuals,
-            &mut decoded,
-        );
+        decoder
+            .decode_cbr_into(
+                &chunk_info,
+                &mut lms,
+                &scale_factors,
+                &residuals,
+                &mut decoded,
+            )
+            .unwrap();
         assert!(mean_abs_error(&input, &decoded) <= 2500);
     }
 
@@ -185,14 +187,16 @@ mod tests {
 
         let mut decoder = Decoder::init(1, chunk_info.scale_factor_bits as usize);
         let mut decoded = [0i16; 480];
-        decoder.decode_vbr_into(
-            &chunk_info,
-            &mut lms,
-            &scale_factors,
-            &vbr_residual_sizes,
-            &residuals,
-            &mut decoded,
-        );
+        decoder
+            .decode_vbr_into(
+                &chunk_info,
+                &mut lms,
+                &scale_factors,
+                &vbr_residual_sizes,
+                &residuals,
+                &mut decoded,
+            )
+            .unwrap();
         assert!(mean_abs_error(&input, &decoded) <= 2500);
     }
 
