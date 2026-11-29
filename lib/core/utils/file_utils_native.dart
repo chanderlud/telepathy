@@ -1,6 +1,6 @@
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:telepathy/core/utils/console.dart';
@@ -13,9 +13,11 @@ import 'package:telepathy/core/utils/console.dart';
 /// or empty result falls back to a generated name.
 @visibleForTesting
 String sanitizeFileName(String fileName) {
-  final sanitized = p
-      .basename(fileName.replaceAll(RegExp(r'[\\/]'), '_'))
-      .replaceAll(RegExp(r'[\x00-\x1f]'), '');
+  // Normalize both separator styles: the sender may be on any platform,
+  // while p.basename only understands the local platform's separators.
+  final normalized = fileName.replaceAll(r'\', '/');
+  final sanitized =
+      p.basename(normalized).replaceAll(RegExp(r'[\x00-\x1f]'), '');
 
   if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
     return 'attachment-${DateTime.now().millisecondsSinceEpoch}';
