@@ -727,19 +727,23 @@ async fn cancelled_room_interrupts_gated_peer_output_setup() {
         .await;
 
     let operation_a = CancellationToken::new();
-    // Cancel A's room operation once its per-peer `setup_output` reaches the
-    // host (recorded as `OpenOutput`), then release the gate so the cancelled
-    // call can return. Without the cancellation race A's room controller
-    // strands on the gated `open_output`; with the race, cancelling interrupts
-    // it and tears this generation down.
+    // Cancel A's room operation while its per-peer `setup_output` is parked in
+    // the gated `open_output`, then release the gate so the cancelled call can
+    // return. Without the cancellation race A's room controller strands on the
+    // gated `open_output`; with the race, cancelling interrupts it and tears
+    // this generation down.
+    //
+    // The gate itself is the only signal that A is parked there. B's
+    // `RoomJoin(a)` is not: B emits it after its own local admission, right
+    // after sending its HelloAck, so cancelling on it can tear A's room down
+    // before A ever reaches `setup_output`. The waiter runs on a blocking
+    // thread because the parked `open_output` holds a runtime worker; see
+    // `OutputOpenGate::wait_until_entered`.
     let cancel_after_open_output = {
-        let device_probe = device_probe.clone();
         let operation = operation_a.clone();
         let output_gate = output_gate.clone();
-        tokio::spawn(async move {
-            device_probe
-                .wait_for(DeviceSelectionOperation::OpenOutput, MOCK_DEVICE_ID, 1)
-                .await;
+        tokio::task::spawn_blocking(move || {
+            output_gate.wait_until_entered();
             operation.cancel();
             output_gate.release();
         })
@@ -756,16 +760,13 @@ async fn cancelled_room_interrupts_gated_peer_output_setup() {
         .await
         .expect("client b should join room");
 
-    // B observing A's RoomJoin means the room handshake completed both ways; A
-    // has therefore received B's Join and its `setup_output` is blocked inside
-    // the gated `open_output`.
-    wait_for_room_join_count(&call_states_b, &peer_a, 1).await;
-
-    operation_a.cancel();
-    output_gate.release();
     cancel_after_open_output
         .await
         .expect("output gate cancellation task should finish");
+    // The gated open was A's per-peer output on the selected device.
+    device_probe
+        .wait_for(DeviceSelectionOperation::OpenOutput, MOCK_DEVICE_ID, 1)
+        .await;
 
     wait_for_slot_idle(&client_a, &peer_a).await;
     assert!(
@@ -1669,6 +1670,11 @@ async fn room_end_releases_slot_and_allows_rejoin() {
     b_session_for_a.start_call.notify_one();
 
     client_a.telepathy.end_call().await;
+    // A's teardown goodbye reaches B while B is still in the room, so B
+    // correctly reports A's departure. Waiting for it before B ends makes the
+    // gen-1 event order deterministic; otherwise B's own end_call races the
+    // goodbye and the Leave appears only when the goodbye wins.
+    wait_for_room_leave_count(&call_states_b, &peer_a, 1).await;
     client_b.telepathy.end_call().await;
     wait_for_slot_idle(&client_a, &peer_a).await;
     wait_for_slot_idle(&client_b, &peer_b).await;
@@ -1746,8 +1752,9 @@ async fn room_end_releases_slot_and_allows_rejoin() {
 
     // The post-rejoin window must not produce a spurious `RoomLeave` after
     // the second `RoomJoin` — exact failure mode from the system-test artifacts.
+    // B's single baseline Leave is A's gen-1 departure observed above.
     wait_for_no_extra_room_leave(&call_states_a, &peer_b, 0, Duration::from_secs(3)).await;
-    wait_for_no_extra_room_leave(&call_states_b, &peer_a, 0, Duration::from_secs(3)).await;
+    wait_for_no_extra_room_leave(&call_states_b, &peer_a, 1, Duration::from_secs(3)).await;
 
     let states_a = call_state_snapshot(&call_states_a);
     let states_b = call_state_snapshot(&call_states_b);
@@ -1756,13 +1763,9 @@ async fn room_end_releases_slot_and_allows_rejoin() {
         0,
         "client a should not observe a RoomLeave for client b across the end_call -> join_room cycle; got states={states_a:?}"
     );
-    assert_eq!(
-        room_leave_count(&states_b, &peer_a),
-        0,
-        "client b should not observe a RoomLeave for client a across the end_call -> join_room cycle; got states={states_b:?}"
-    );
-    // Intermediate `end_call` -> `join_room` is a local slot transition (Idle
+    // A's own `end_call` -> `join_room` is a local slot transition (Idle
     // asserted above), not a wire `RoomLeave` — locked in as `Join, Join`.
+    // B saw A leave its still-active gen-1 room exactly once, then rejoined.
     assert_room_event_sequence(
         &states_a,
         &peer_b,
@@ -1771,7 +1774,11 @@ async fn room_end_releases_slot_and_allows_rejoin() {
     assert_room_event_sequence(
         &states_b,
         &peer_a,
-        [RoomEventKind::Join, RoomEventKind::Join],
+        [
+            RoomEventKind::Join,
+            RoomEventKind::Leave,
+            RoomEventKind::Join,
+        ],
     );
 
     shutdown_guard.disarm();

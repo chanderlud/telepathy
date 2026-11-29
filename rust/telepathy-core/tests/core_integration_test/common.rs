@@ -400,21 +400,48 @@ impl InputSampleRateGate {
 /// locking `CoreState::output_device`, which is `pub(crate)`.
 #[derive(Clone, Default)]
 pub(super) struct OutputOpenGate {
-    released: Arc<(Mutex<bool>, Condvar)>,
+    state: Arc<(Mutex<OutputOpenGateState>, Condvar)>,
+}
+
+#[derive(Default)]
+struct OutputOpenGateState {
+    entered: bool,
+    released: bool,
 }
 
 impl OutputOpenGate {
     pub(super) fn release(&self) {
-        let (released, wake) = &*self.released;
-        *released.lock().unwrap() = true;
+        let (state, wake) = &*self.state;
+        state.lock().unwrap().released = true;
         wake.notify_all();
     }
 
+    /// Blocks the calling thread until `open_output` is parked on the gate.
+    ///
+    /// Call this off the async workers (`spawn_blocking`). The parked
+    /// `open_output` holds a runtime worker, and a task woken from inside that
+    /// poll lands in the worker's LIFO slot, which other workers cannot steal,
+    /// so an async waiter there would never run to release the gate.
+    pub(super) fn wait_until_entered(&self) {
+        let (state, wake) = &*self.state;
+        let (state, timeout) = wake
+            .wait_timeout_while(state.lock().unwrap(), Duration::from_secs(30), |state| {
+                !state.entered
+            })
+            .unwrap();
+        assert!(
+            state.entered && !timeout.timed_out(),
+            "open_output never reached the output gate"
+        );
+    }
+
     fn wait(&self) {
-        let (released, wake) = &*self.released;
-        let mut released = released.lock().unwrap();
-        while !*released {
-            released = wake.wait(released).unwrap();
+        let (state, wake) = &*self.state;
+        let mut state = state.lock().unwrap();
+        state.entered = true;
+        wake.notify_all();
+        while !state.released {
+            state = wake.wait(state).unwrap();
         }
     }
 }
