@@ -505,13 +505,6 @@ impl VideoMediaDescriptor {
         self.source
     }
 
-    #[cfg_attr(
-        not(any(target_os = "windows", target_os = "macos", target_os = "linux")),
-        expect(
-            dead_code,
-            reason = "only used by the desktop ffmpeg backend and tests"
-        )
-    )]
     pub(crate) const fn codec(self) -> VideoCodec {
         match self.format {
             VideoMediaFormat::MpegTs(codec) => codec,
