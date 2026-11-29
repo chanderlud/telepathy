@@ -35,6 +35,7 @@ use telepathy_audio::internal::buffer_pool::PooledBuffer;
 use telepathy_audio::io::{
     AudioInputBuilder, AudioInputHandle, AudioOutputBuilder, AudioOutputHandle, CodecBitrateMode,
 };
+use telepathy_audio::{CpalError, CpalErrorKind};
 #[cfg(not(target_family = "wasm"))]
 use tokio::fs::File;
 #[cfg(not(target_family = "wasm"))]
@@ -335,6 +336,10 @@ where
             .muted_shared(&self.core_state.muted)
             .rms_shared(&statistics_state.input_rms)
             .on_error(move |error| {
+                if is_stream_diagnostic(&error) {
+                    warn!(error = %error, "input_stream_diagnostic");
+                    return;
+                }
                 error!(error = %error, "input_stream_error");
                 report_stream_error(
                     &stream_error,
@@ -400,6 +405,10 @@ where
             .loss_shared(&statistics_state.loss)
             .codec(codec_enabled)
             .on_error(move |error| {
+                if is_stream_diagnostic(&error) {
+                    warn!(error = %error, "output_stream_diagnostic");
+                    return;
+                }
                 error!(error = %error, "output_stream_error");
                 report_stream_error(
                     &stream_error,
@@ -948,6 +957,14 @@ pub(crate) async fn join_room_task_bounded(
             RoomTaskOutcome::PeerLocal
         }
     }
+}
+
+/// cpal delivers some conditions through the stream error callback while the
+/// stream keeps running. `RealtimeDenied` means the audio thread could not get
+/// real-time scheduling and continues at normal priority, so it is logged
+/// instead of ending the call or audio test.
+fn is_stream_diagnostic(error: &CpalError) -> bool {
+    error.kind() == CpalErrorKind::RealtimeDenied
 }
 
 fn report_stream_error(
