@@ -1,4 +1,4 @@
-//! Video negotiation and prepared worker configuration for a single direct call.
+//! Video negotiation and media workers for a single direct call.
 use super::{
     CallSlotSnapshot, CallSlotState, CoreCallbacks, Instant, Result, ScreenshareConfig,
     SessionState, TelepathyCore, sleep_until, write_message,
@@ -7,26 +7,27 @@ use crate::internal::messages::ProtocolMessage;
 use crate::internal::state::VideoCommand;
 use crate::internal::utils::spawn_task;
 use crate::internal::video::platform::PlaybackConfig;
-use crate::internal::video::transport::{run_receiver, run_sender};
+use crate::internal::video::transport::{InboundStream, InboundStreams, run_receiver, run_sender};
 use crate::internal::video::{
-    VIDEO_NEGOTIATION_TIMEOUT, VideoAttempt, VideoControl, VideoLaunch, VideoMediaDescriptor,
-    VideoOffer, VideoPreamble, VideoRejectReason, VideoSlot, VideoSlotEffect,
+    OfferAdmission, VIDEO_NEGOTIATION_TIMEOUT, VideoControl, VideoEnvelope, VideoLaunch,
+    VideoMediaDescriptor, VideoMessage, VideoPreamble, VideoRejectReason, VideoSessions,
 };
 use crate::types::{
-    RecordingConfig, VideoSessionIdentity, VideoStartOutcome, VideoStopOutcome, VideoUnavailable,
+    RecordingConfig, VideoSessionId, VideoSessionIdentity, VideoSource, VideoStartOutcome,
+    VideoStopOutcome, VideoTerminalReason, VideoUnavailable,
 };
-use crate::types::{VideoSessionId, VideoSource, VideoTerminalReason};
 use futures_util::future::BoxFuture;
 use iroh::{
     PublicKey,
-    endpoint::{Connection, SendStream},
+    endpoint::{Connection, RecvStream, SendStream},
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 use telepathy_audio::devices::AudioHost;
 use tokio::{
     select,
     sync::{
-        mpsc::{Receiver, Sender, unbounded_channel},
+        mpsc::{Receiver, Sender, UnboundedReceiver, UnboundedSender, unbounded_channel},
         oneshot,
     },
 };
@@ -38,7 +39,7 @@ where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    pub(super) fn session_video_slot(&self, peer: PublicKey) -> VideoSlot {
+    pub(super) fn session_video(&self, peer: PublicKey) -> VideoSessions {
         let (events, mut video_events) = unbounded_channel();
         let callbacks = Arc::clone(&self.callbacks);
         spawn_task(async move {
@@ -46,7 +47,7 @@ where
                 callbacks.video_lifecycle(event).await;
             }
         });
-        VideoSlot::new(peer.to_string(), events)
+        VideoSessions::new(peer.to_string(), events)
     }
 
     async fn direct_video_commands(&self, peer: PublicKey) -> Option<Sender<VideoCommand>> {
@@ -56,19 +57,6 @@ where
         }
         let state = self.session_states.read().await.get(&peer)?.clone();
         state.video_commands(owner).await
-    }
-
-    pub(crate) async fn active_video_session(
-        &self,
-        peer: PublicKey,
-    ) -> Option<crate::types::VideoLifecycleEvent> {
-        let commands = self.direct_video_commands(peer).await?;
-        let (result, response) = oneshot::channel();
-        commands
-            .send(VideoCommand::ActiveSession(result))
-            .await
-            .ok()?;
-        response.await.ok().flatten()
     }
 
     #[instrument(name = "video", skip_all)]
@@ -97,7 +85,7 @@ where
         let Some(commands) = self.direct_video_commands(peer).await else {
             return VideoStopOutcome::NotFound;
         };
-        let (result, outcome) = tokio::sync::oneshot::channel();
+        let (result, outcome) = oneshot::channel();
         if commands
             .send(VideoCommand::Stop { session_id, result })
             .await
@@ -127,7 +115,7 @@ async fn prepare_video_start(
         }
         Err(reason) => return VideoStartOutcome::Unavailable(reason),
     };
-    let (result, outcome) = tokio::sync::oneshot::channel();
+    let (result, outcome) = oneshot::channel();
     if commands
         .send(VideoCommand::Start {
             config,
@@ -142,50 +130,51 @@ async fn prepare_video_start(
     outcome.await.unwrap_or(VideoStartOutcome::NoSession)
 }
 
-async fn wait_for_video_negotiation_deadline(deadline: Option<Instant>) {
-    if let Some(deadline) = deadline {
-        sleep_until(deadline).await;
-    } else {
-        std::future::pending().await
-    }
-}
-
-/// Owns prepared configurations and deadlines for one active direct call.
-pub(super) struct CallVideo<'a> {
-    commands: Receiver<VideoCommand>,
-    slot: &'a Arc<VideoSlot>,
-    config: &'a ScreenshareConfig,
-    connection: &'a Connection,
-    local_offer_wins: bool,
-    sender: Option<WaitingVideoSender>,
-    admission: Option<VideoAdmission<'a>>,
-}
-
-struct WaitingVideoSender {
-    attempt: VideoAttempt,
+/// A local offer waiting for the peer's Ready.
+struct PendingOffer {
     config: RecordingConfig,
     deadline: Instant,
 }
 
+/// A remote offer whose playback is being prepared.
 struct VideoAdmission<'a> {
-    offer: VideoOffer,
+    session_id: VideoSessionId,
+    descriptor: VideoMediaDescriptor,
     deadline: Instant,
     prepare: BoxFuture<'a, std::result::Result<PlaybackConfig, VideoUnavailable>>,
 }
 
 enum VideoWorkerConfig {
     Sender(RecordingConfig),
-    Receiver(PlaybackConfig),
+    Receiver(PlaybackConfig, oneshot::Receiver<InboundStream>),
 }
 
 pub(super) enum VideoAction {
     Command(VideoCommand),
-    Expire(VideoAttempt),
+    Expire(VideoSessionId),
     Prepared(
-        VideoOffer,
+        VideoSessionId,
+        VideoMediaDescriptor,
         Instant,
         std::result::Result<PlaybackConfig, VideoUnavailable>,
     ),
+    Accepted(std::result::Result<RecvStream, iroh::endpoint::ConnectionError>),
+    Identified(InboundStream),
+    Ended(VideoSessionId, VideoTerminalReason),
+}
+
+/// Owns video negotiation, deadlines, and media stream routing for one active direct call.
+pub(super) struct CallVideo<'a> {
+    commands: Receiver<VideoCommand>,
+    sessions: &'a Arc<VideoSessions>,
+    config: &'a ScreenshareConfig,
+    connection: &'a Connection,
+    offers: HashMap<VideoSessionId, PendingOffer>,
+    admission: Option<VideoAdmission<'a>>,
+    streams: InboundStreams,
+    accepting: bool,
+    ended: UnboundedSender<(VideoSessionId, VideoTerminalReason)>,
+    ended_receiver: UnboundedReceiver<(VideoSessionId, VideoTerminalReason)>,
 }
 
 impl<'a> CallVideo<'a> {
@@ -194,30 +183,60 @@ impl<'a> CallVideo<'a> {
         config: &'a ScreenshareConfig,
         connection: &'a Connection,
         owner: CallSlotSnapshot,
-        local_offer_wins: bool,
     ) -> Self {
+        let (ended, ended_receiver) = unbounded_channel();
         Self {
             commands: state.open_video_commands(owner).await,
-            slot: &state.video_slot,
+            sessions: &state.video,
             config,
             connection,
-            local_offer_wins,
-            sender: None,
+            offers: HashMap::new(),
             admission: None,
+            streams: InboundStreams::new(),
+            accepting: true,
+            ended,
+            ended_receiver,
         }
     }
 
     pub(super) async fn next_action(&mut self) -> VideoAction {
+        let Self {
+            commands,
+            connection,
+            offers,
+            admission,
+            streams,
+            accepting,
+            ended_receiver,
+            ..
+        } = self;
+        let expiry = offers
+            .iter()
+            .min_by_key(|(_, offer)| offer.deadline)
+            .map(|(session_id, offer)| (*session_id, offer.deadline));
         select! {
             biased;
-            _ = wait_for_video_negotiation_deadline(self.sender.as_ref().map(|sender| sender.deadline)) => {
-                VideoAction::Expire(self.sender.take().expect("deadline belongs to waiting sender").attempt)
+            session_id = async move {
+                match expiry {
+                    Some((session_id, deadline)) => {
+                        sleep_until(deadline).await;
+                        session_id
+                    }
+                    None => std::future::pending().await,
+                }
+            } => VideoAction::Expire(session_id),
+            prepared = async { admission.as_mut().expect("guarded").prepare.as_mut().await }, if admission.is_some() => {
+                let admission = admission.take().expect("completed admission");
+                VideoAction::Prepared(admission.session_id, admission.descriptor, admission.deadline, prepared)
             }
-            prepared = async { self.admission.as_mut().unwrap().prepare.as_mut().await }, if self.admission.is_some() => {
-                let admission = self.admission.take().expect("completed admission");
-                VideoAction::Prepared(admission.offer, admission.deadline, prepared)
+            Some((session_id, reason)) = ended_receiver.recv() => VideoAction::Ended(session_id, reason),
+            accepted = connection.accept_uni(), if *accepting && streams.can_read_more() => {
+                VideoAction::Accepted(accepted)
             }
-            Some(command) = self.commands.recv() => VideoAction::Command(command),
+            Some(identified) = streams.next_identified(), if streams.is_reading() => {
+                VideoAction::Identified(identified)
+            }
+            Some(command) = commands.recv() => VideoAction::Command(command),
         }
     }
 
@@ -227,16 +246,38 @@ impl<'a> CallVideo<'a> {
         peer: PublicKey,
         send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
     ) -> Result<()> {
-        match action {
-            VideoAction::Command(command) => self.handle_command(peer, send, command).await,
-            VideoAction::Expire(attempt) => {
-                self.slot.expire_waiting_ready(attempt).await;
-                Ok(())
+        let reply = match action {
+            VideoAction::Command(command) => return self.handle_command(peer, send, command).await,
+            VideoAction::Expire(session_id) => {
+                self.offers.remove(&session_id);
+                self.sessions
+                    .expire_offer(session_id)
+                    .await
+                    .map(|_| VideoControl::stop(session_id, VideoTerminalReason::Failed))
             }
-            VideoAction::Prepared(offer, deadline, prepared) => {
-                let control = self.finish_admission(offer, deadline, prepared).await;
-                write_message(send, &ProtocolMessage::Video { control }).await
+            VideoAction::Prepared(session_id, descriptor, deadline, prepared) => Some(
+                self.finish_admission(session_id, descriptor, deadline, prepared)
+                    .await,
+            ),
+            VideoAction::Accepted(Ok(stream)) => {
+                self.streams.read(stream);
+                None
             }
+            VideoAction::Accepted(Err(_)) => {
+                // The connection is closing; the call controller observes that on its own.
+                self.accepting = false;
+                None
+            }
+            VideoAction::Identified(stream) => {
+                self.streams.route(stream);
+                None
+            }
+            // A worker ended without a local stop request, so tell the peer.
+            VideoAction::Ended(session_id, reason) => Some(VideoControl::stop(session_id, reason)),
+        };
+        match reply {
+            Some(control) => write_message(send, &ProtocolMessage::video(control)).await,
+            None => Ok(()),
         }
     }
 
@@ -247,9 +288,6 @@ impl<'a> CallVideo<'a> {
         command: VideoCommand,
     ) -> Result<()> {
         match command {
-            VideoCommand::ActiveSession(result) => {
-                let _ = result.send(self.slot.active_session().await);
-            }
             VideoCommand::Start {
                 config,
                 descriptor,
@@ -258,40 +296,47 @@ impl<'a> CallVideo<'a> {
                 if result.is_closed() {
                     return Ok(());
                 }
-                let Some((attempt, control)) = self.slot.start_local(descriptor).await else {
+                let Some(offer) = self.sessions.start_local(descriptor).await else {
                     let _ = result.send(VideoStartOutcome::AlreadyActive);
                     return Ok(());
                 };
+                let session_id = offer.session_id();
                 let deadline = Instant::now() + VIDEO_NEGOTIATION_TIMEOUT;
-                if let Err(error) = write_message(send, &ProtocolMessage::Video { control }).await {
-                    self.slot
-                        .cancel_and_join(attempt, VideoTerminalReason::Failed)
+                if let Err(error) = write_message(send, &ProtocolMessage::video(offer)).await {
+                    self.sessions
+                        .stop(session_id, VideoTerminalReason::Failed)
                         .await;
                     let _ = result.send(VideoStartOutcome::Failed(VideoTerminalReason::Failed));
                     return Err(error);
                 }
-                let waiting = WaitingVideoSender {
-                    attempt,
-                    config,
-                    deadline,
+                let identity = VideoSessionIdentity {
+                    peer_id: peer.to_string(),
+                    session_id,
                 };
-                if let Some(control) = self.confirm_offer(peer, waiting, result).await {
-                    write_message(send, &ProtocolMessage::Video { control }).await?;
+                if result.send(VideoStartOutcome::Requested(identity)).is_ok() {
+                    self.offers
+                        .insert(session_id, PendingOffer { config, deadline });
+                    return Ok(());
                 }
+                // The caller went away after the offer reached the wire. Withdraw it.
+                self.sessions
+                    .stop(session_id, VideoTerminalReason::Stopped)
+                    .await;
+                let withdraw = VideoControl::stop(session_id, VideoTerminalReason::Stopped);
+                write_message(send, &ProtocolMessage::video(withdraw)).await?;
             }
             VideoCommand::Stop { session_id, result } => {
-                if self
-                    .slot
-                    .stop_session(session_id, VideoTerminalReason::Stopped)
-                    .await
-                    .is_none()
-                {
+                let stopped = self
+                    .sessions
+                    .stop(session_id, VideoTerminalReason::Stopped)
+                    .await;
+                self.offers.remove(&session_id);
+                if stopped.is_none() {
                     let _ = result.send(VideoStopOutcome::NotFound);
                     return Ok(());
                 }
-                self.forget_sender(session_id);
                 let control = VideoControl::stop(session_id, VideoTerminalReason::Stopped);
-                let sent = write_message(send, &ProtocolMessage::Video { control }).await;
+                let sent = write_message(send, &ProtocolMessage::video(control)).await;
                 let _ = result.send(VideoStopOutcome::Stopped);
                 sent?;
             }
@@ -299,108 +344,122 @@ impl<'a> CallVideo<'a> {
         Ok(())
     }
 
-    async fn confirm_offer(
-        &mut self,
-        peer: PublicKey,
-        waiting: WaitingVideoSender,
-        result: oneshot::Sender<VideoStartOutcome>,
-    ) -> Option<VideoControl> {
-        let identity = VideoSessionIdentity {
-            peer_id: peer.to_string(),
-            session_id: waiting.attempt.session_id(),
-        };
-        if result.send(VideoStartOutcome::Requested(identity)).is_ok() {
-            self.sender = Some(waiting);
-            return None;
-        }
-        // The peer already has the offer. Withdraw that exact attempt before handling Ready.
-        self.slot
-            .cancel_and_join(waiting.attempt, VideoTerminalReason::Stopped)
-            .await;
-        Some(VideoControl::stop(
-            waiting.attempt.session_id(),
-            VideoTerminalReason::Stopped,
-        ))
-    }
-
-    fn forget_sender(&mut self, id: VideoSessionId) {
-        if self
-            .sender
-            .as_ref()
-            .is_some_and(|sender| sender.attempt.session_id() == id)
-        {
-            self.sender = None;
-        }
-    }
-
-    pub(super) async fn receive(&mut self, control: VideoControl) -> Option<VideoControl> {
-        if let VideoControl::Offer(offer) = control {
-            if let Some(reply) = self.slot.offer_reply(offer, self.local_offer_wins).await {
-                return Some(reply);
-            }
-            if let Some(admission) = &self.admission {
-                if admission.offer == offer {
-                    return None;
+    /// Handles one video control from the peer and returns the reply to send, if any.
+    pub(super) async fn receive(&mut self, envelope: &VideoEnvelope) -> Option<VideoControl> {
+        let control = match envelope.open() {
+            Ok(control) => control,
+            Err(unreadable) => {
+                // Only this session is affected; the call and other sessions carry on.
+                let session_id = unreadable.session_id();
+                self.offers.remove(&session_id);
+                if self
+                    .sessions
+                    .stop(session_id, VideoTerminalReason::Failed)
+                    .await
+                    .is_some()
+                {
+                    return Some(VideoControl::stop(session_id, VideoTerminalReason::Failed));
                 }
-                // Only one offer can be admitted. A different offer must receive its own response.
+                return unreadable.opens_session().then(|| {
+                    VideoControl::reject(session_id, VideoRejectReason::UnsupportedRevision)
+                });
+            }
+        };
+        let session_id = control.session_id();
+        match control.message() {
+            VideoMessage::Offer(descriptor) => self.receive_offer(session_id, descriptor).await,
+            VideoMessage::Ready => {
+                let launch = self.sessions.ready(session_id).await?;
+                let Some(offer) = self.offers.remove(&session_id) else {
+                    // Offers and their sessions change together, so this only guards a bug.
+                    self.sessions
+                        .stop(session_id, VideoTerminalReason::Failed)
+                        .await;
+                    return Some(VideoControl::stop(session_id, VideoTerminalReason::Failed));
+                };
+                self.launch(
+                    launch,
+                    VideoWorkerConfig::Sender(offer.config),
+                    offer.deadline,
+                )
+                .await;
+                None
+            }
+            VideoMessage::Reject(_) => {
+                self.offers.remove(&session_id);
+                self.sessions.rejected(session_id).await;
+                None
+            }
+            VideoMessage::Stop(reason) => {
+                if self
+                    .admission
+                    .as_ref()
+                    .is_some_and(|admission| admission.session_id == session_id)
+                {
+                    self.admission = None;
+                }
+                self.offers.remove(&session_id);
+                self.sessions.stop(session_id, reason).await;
+                None
+            }
+        }
+    }
+
+    async fn receive_offer(
+        &mut self,
+        session_id: VideoSessionId,
+        descriptor: VideoMediaDescriptor,
+    ) -> Option<VideoControl> {
+        if !descriptor.is_valid() {
+            return Some(VideoControl::reject(
+                session_id,
+                VideoRejectReason::InvalidDescriptor,
+            ));
+        }
+        match self.sessions.offer_admission(session_id, descriptor).await {
+            OfferAdmission::Duplicate => return Some(VideoControl::ready(session_id)),
+            OfferAdmission::Unavailable => {
                 return Some(VideoControl::reject(
-                    control.session_id(),
+                    session_id,
                     VideoRejectReason::SessionUnavailable,
                 ));
             }
-            let deadline = Instant::now() + VIDEO_NEGOTIATION_TIMEOUT;
-            let config = self.config;
-            self.admission = Some(VideoAdmission {
-                offer,
-                deadline,
-                prepare: Box::pin(async move {
-                    select! {
-                        biased;
-                        _ = sleep_until(deadline) => Err(VideoUnavailable::RuntimeUnavailable),
-                        prepared = config.prepare_video_receiver(offer.descriptor()) => prepared,
-                    }
-                }),
-            });
-            return None;
+            OfferAdmission::Open => {}
         }
-
-        if matches!(control, VideoControl::Stop { .. })
-            && self.admission.as_ref().is_some_and(|admission| {
-                VideoControl::Offer(admission.offer).session_id() == control.session_id()
-            })
-        {
-            self.admission = None;
-        }
-        match self.slot.receive(control, self.local_offer_wins).await {
-            VideoSlotEffect::Launch(launch) => {
-                if self
-                    .sender
-                    .as_ref()
-                    .is_some_and(|sender| sender.attempt == launch.attempt())
-                {
-                    let sender = self.sender.take().unwrap();
-                    self.launch(
-                        launch,
-                        VideoWorkerConfig::Sender(sender.config),
-                        sender.deadline,
-                    )
-                    .await;
-                }
+        if let Some(admission) = &self.admission {
+            if admission.session_id == session_id && admission.descriptor == descriptor {
+                return None;
             }
-            VideoSlotEffect::Terminal(event) => self.forget_sender(event.identity.session_id),
-            VideoSlotEffect::Ignored => {}
-            _ => unreachable!("only an offer can produce a video control reply"),
+            // Playback for one offer is prepared at a time; this one gets its own answer.
+            return Some(VideoControl::reject(
+                session_id,
+                VideoRejectReason::SessionUnavailable,
+            ));
         }
+        let deadline = Instant::now() + VIDEO_NEGOTIATION_TIMEOUT;
+        let config = self.config;
+        self.admission = Some(VideoAdmission {
+            session_id,
+            descriptor,
+            deadline,
+            prepare: Box::pin(async move {
+                select! {
+                    biased;
+                    _ = sleep_until(deadline) => Err(VideoUnavailable::RuntimeUnavailable),
+                    prepared = config.prepare_video_receiver(descriptor) => prepared,
+                }
+            }),
+        });
         None
     }
 
     async fn finish_admission(
         &mut self,
-        offer: VideoOffer,
+        session_id: VideoSessionId,
+        descriptor: VideoMediaDescriptor,
         deadline: Instant,
         prepared: std::result::Result<PlaybackConfig, VideoUnavailable>,
     ) -> VideoControl {
-        let control = VideoControl::Offer(offer);
         let playback = match prepared {
             Ok(playback) if Instant::now() < deadline => playback,
             failed => {
@@ -413,30 +472,34 @@ impl<'a> CallVideo<'a> {
                     }
                     _ => VideoRejectReason::SessionUnavailable,
                 };
-                return VideoControl::reject(control.session_id(), reason);
+                return VideoControl::reject(session_id, reason);
             }
         };
-        match self.slot.receive(control, self.local_offer_wins).await {
-            VideoSlotEffect::SendAndLaunch(reply, launch) => {
-                // A winning crossed offer displaces the waiting local sender.
-                self.sender = None;
-                if self
-                    .launch(launch, VideoWorkerConfig::Receiver(playback), deadline)
-                    .await
-                {
-                    reply
-                } else {
-                    VideoControl::reject(
-                        control.session_id(),
-                        VideoRejectReason::SessionUnavailable,
-                    )
-                }
+        let launch = match self.sessions.admit(session_id, descriptor).await {
+            Ok(launch) => launch,
+            Err(OfferAdmission::Duplicate) => return VideoControl::ready(session_id),
+            Err(_) => {
+                return VideoControl::reject(session_id, VideoRejectReason::SessionUnavailable);
             }
-            VideoSlotEffect::Send(reply) => reply,
-            _ => unreachable!("an admitted offer always produces a reply"),
+        };
+        // Register for the media stream before Ready lets the sender open it.
+        let stream = self.streams.expect(session_id);
+        if self
+            .launch(
+                launch,
+                VideoWorkerConfig::Receiver(playback, stream),
+                deadline,
+            )
+            .await
+        {
+            VideoControl::ready(session_id)
+        } else {
+            VideoControl::reject(session_id, VideoRejectReason::SessionUnavailable)
         }
     }
 
+    /// Installs a session worker. The session deadline is the only startup timer: it cancels
+    /// the worker if media has not started by then.
     async fn launch(
         &mut self,
         launch: VideoLaunch,
@@ -444,44 +507,27 @@ impl<'a> CallVideo<'a> {
         deadline: Instant,
     ) -> bool {
         let connection = self.connection.clone();
-        let slot = Arc::clone(self.slot);
+        let sessions = Arc::clone(self.sessions);
+        let ended = self.ended.clone();
         let worker_launch = launch.clone();
         let (startup, started) = oneshot::channel();
-        self.slot
+        self.sessions
             .install(&launch, async move {
-                let preamble = VideoPreamble::new(
-                    worker_launch.attempt().session_id(),
-                    worker_launch.descriptor(),
-                );
+                let session_id = worker_launch.session_id();
+                let preamble = VideoPreamble::new(session_id, worker_launch.descriptor());
                 let cancellation = worker_launch.cancellation();
                 let worker = async {
                     match config {
                         VideoWorkerConfig::Sender(config) => {
-                            run_sender(
-                                &connection,
-                                preamble,
-                                config,
-                                deadline,
-                                cancellation,
-                                startup,
-                            )
-                            .await
+                            run_sender(&connection, preamble, config, cancellation, startup).await
                         }
-                        VideoWorkerConfig::Receiver(playback) => {
-                            run_receiver(
-                                &connection,
-                                preamble,
-                                playback,
-                                deadline,
-                                cancellation,
-                                startup,
-                            )
-                            .await
+                        VideoWorkerConfig::Receiver(playback, stream) => {
+                            run_receiver(stream, preamble, playback, cancellation, startup).await
                         }
                     }
                 };
                 // Keep polling the worker through cancellation so its resources are released
-                // before the slot publishes Terminal. The slot owns the join for this task.
+                // before the session publishes Terminal.
                 let startup = async {
                     select! {
                         biased;
@@ -492,18 +538,25 @@ impl<'a> CallVideo<'a> {
                         }
                         observed = started => {
                             if let Ok(startup) = observed {
-                                slot.complete_startup(&worker_launch, startup).await;
+                                sessions.complete_startup(&worker_launch, startup).await;
                             }
                             false
                         }
                     }
                 };
                 let (result, expired) = tokio::join!(worker, startup);
-                if expired || result.is_err() {
-                    VideoTerminalReason::Failed
-                } else {
-                    VideoTerminalReason::TransportEnded
+                let reason = match result {
+                    _ if expired => VideoTerminalReason::Failed,
+                    Ok(()) => VideoTerminalReason::Stopped,
+                    Err(_) if connection.close_reason().is_some() => {
+                        VideoTerminalReason::TransportEnded
+                    }
+                    Err(_) => VideoTerminalReason::Failed,
+                };
+                if expired || !cancellation.is_cancelled() {
+                    let _ = ended.send((session_id, reason));
                 }
+                reason
             })
             .await
     }

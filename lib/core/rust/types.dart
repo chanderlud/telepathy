@@ -180,6 +180,7 @@ abstract class RecordingConfig implements RustOpaqueInterface {
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<ScreenshareConfig>>
 abstract class ScreenshareConfig implements RustOpaqueInterface {
+  /// Probes FFmpeg again and returns the encoders and capture devices for settings.
   Future<Capabilities> capabilities();
 
   static Future<ScreenshareConfig> default_() =>
@@ -477,11 +478,16 @@ sealed class VideoMediaFormat with _$VideoMediaFormat {
 }
 
 enum VideoPhase {
+  /// A local offer is waiting for the peer.
   offering,
-  waitingReady,
+
+  /// Both sides agreed and media is starting.
   starting,
+
+  /// Media is flowing.
   active,
-  stopping,
+
+  /// The session ended and its resources were released.
   terminal,
   ;
 }

@@ -10,9 +10,6 @@ mod helpers;
 pub(crate) mod messages;
 pub mod state;
 mod utils;
-#[cfg(feature = "integration-testing")]
-pub mod video;
-#[cfg(not(feature = "integration-testing"))]
 pub(crate) mod video;
 
 use crate::AudioDevice;
@@ -28,8 +25,7 @@ pub(crate) use crate::internal::utils::{JoinHandle, spawn_task};
 use crate::overlay::Overlay;
 use crate::types::{
     CallState, ChatMessage, CodecConfig, Contact, NetworkConfig, ScreenshareConfig,
-    VideoCapabilities, VideoLifecycleEvent, VideoSessionIdentity, VideoSource, VideoStartOutcome,
-    VideoStopOutcome,
+    VideoCapabilities, VideoSessionIdentity, VideoSource, VideoStartOutcome, VideoStopOutcome,
 };
 use chrono::Local;
 use iroh::{PublicKey, SecretKey};
@@ -71,7 +67,8 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often to keep-alive iroh session streams
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
 /// the protocol identifier for Telepathy sessions
-const ALPN: &[u8] = b"telepathy/session/1";
+/// Version 2 replaced the screenshare header with versioned video envelopes.
+const ALPN: &[u8] = b"telepathy/session/2";
 /// Maximum allowed size for a single length-delimited control/message frame on the session stream.
 /// Attachments larger than this require a separately bounded or streamed transport.
 pub(crate) const SESSION_MAX_FRAME_LENGTH: usize = 8 * 1024 * 1024;
@@ -936,11 +933,6 @@ where
             .await
             .map_err(|_| Error::from(ErrorKind::MpscSend))?;
         Ok(())
-    }
-
-    /// Returns the active video for this contact's current direct call.
-    pub async fn active_video_session(&self, contact: &Contact) -> Option<VideoLifecycleEvent> {
-        self.inner.active_video_session(contact.peer_id).await
     }
 
     pub async fn request_video_source(

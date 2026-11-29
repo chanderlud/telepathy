@@ -23,13 +23,10 @@ use crate::internal::state::{
     CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState, CoreState, RuntimeSnapshot,
     StatisticsCollectorState, room_hash_for_peers,
 };
-use crate::internal::utils::{CallMessage, read_call_message};
 use crate::internal::utils::{JoinHandle, spawn_task};
 #[cfg(target_os = "ios")]
 use crate::internal::utils::{configure_audio_session, deactivate_audio_session};
 use crate::internal::utils::{loopback, read_message, statistics_collector, write_message};
-#[cfg(all(test, feature = "native", not(target_family = "wasm")))]
-use crate::internal::video::VideoControl;
 use crate::internal::{
     ALPN, EarlyCallState, HELLO_TIMEOUT, KEEP_ALIVE, MAX_RINGTONE_LENGTH, Result, RoomState,
     SESSION_MAX_FRAME_LENGTH, SessionState,
@@ -844,7 +841,7 @@ where
         // create the state and a clone of it for the session
         let state = Arc::new(SessionState::new(
             &message_channel.0,
-            self.session_video_slot(peer),
+            self.session_video(peer),
         ));
         Span::current().record("session.id", state.id.to_string());
         let local_peer = self.peer_id().await;
@@ -2531,8 +2528,8 @@ where
             };
 
             video_state
-                .video_slot
-                .cancel_current_and_join(VideoTerminalReason::Teardown)
+                .video
+                .stop_all(VideoTerminalReason::Teardown)
                 .await;
 
             info!(event = "call_controller_done_notifying_stop_io");
@@ -2605,7 +2602,6 @@ where
             &self.core_state.screenshare_config,
             o.connection,
             o.owner,
-            identity.to_string() < peer.to_string(),
         )
         .await;
 
@@ -2664,15 +2660,9 @@ where
                     }
                 }
                 // receives and handles messages from the callee
-                result = read_call_message(o.control_recv) => {
-                    let message = match result? {
-                        CallMessage::Message(message) => message,
-                        CallMessage::RejectVideo(control) => {
-                            write_message(o.control_send, &ProtocolMessage::Video { control }).await?;
-                            continue;
-                        }
-                        CallMessage::IgnoreVideo => continue,
-                    };
+                result = read_message(o.control_recv) => {
+                    let message: ProtocolMessage = result?;
+
                     match message {
                         ProtocolMessage::Goodbye { reason } => {
                             debug!(event = "call_goodbye_received", ?reason);
@@ -2690,9 +2680,9 @@ where
                                 attachments,
                             }).await;
                         }
-                        ProtocolMessage::Video { control } => {
-                            if let Some(reply) = video.receive(control).await {
-                                write_message(o.control_send, &ProtocolMessage::Video { control: reply }).await?;
+                        ProtocolMessage::Video { envelope } => {
+                            if let Some(reply) = video.receive(&envelope).await {
+                                write_message(o.control_send, &ProtocolMessage::video(reply)).await?;
                             }
                         }
                         _ => error!(event = "call_controller_unexpected_message", ?message),
@@ -5526,7 +5516,7 @@ mod tests {
         let session = || {
             SessionState::new(
                 &messages,
-                crate::internal::video::VideoSlot::new(String::new(), unbounded_channel().0),
+                crate::internal::video::VideoSessions::new(String::new(), unbounded_channel().0),
             )
         };
         let predecessor = Arc::new(session());
@@ -5683,6 +5673,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(all(test, feature = "native", not(target_family = "wasm")))]
-mod video_call_tests;

@@ -197,11 +197,6 @@ impl Telepathy {
             .map_err(DartError::from)
     }
 
-    /// Returns the active video for this contact's current direct call.
-    pub async fn active_video_session(&self, contact: &Contact) -> Option<VideoLifecycleEvent> {
-        self.handle.active_video_session(contact).await
-    }
-
     pub async fn request_video_source(
         &self,
         contact: &Contact,
@@ -327,7 +322,6 @@ pub struct FlutterCallbacks {
     /// Alerts the UI when the manager is active and restartable
     manager_active: DartVoid<ManagerActiveArgs>,
 
-    #[allow(dead_code)]
     video_lifecycle: DartVoid<VideoLifecycleEvent>,
 }
 

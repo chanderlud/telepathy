@@ -257,11 +257,13 @@ pub enum VideoRole {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum VideoPhase {
+    /// A local offer is waiting for the peer.
     Offering,
-    WaitingReady,
+    /// Both sides agreed and media is starting.
     Starting,
+    /// Media is flowing.
     Active,
-    Stopping,
+    /// The session ended and its resources were released.
     Terminal,
 }
 
@@ -636,6 +638,9 @@ impl Default for NetworkConfig {
 #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(opaque))]
 #[derive(Clone)]
 pub struct ScreenshareConfig {
+    /// the latest local FFmpeg capability probe
+    capabilities: Arc<platform::CapabilityCache>,
+
     /// a validated recording configuration
     pub(crate) recording_config: Arc<RwLock<Option<RecordingConfig>>>,
 
@@ -666,6 +671,7 @@ impl From<&ScreenshareConfig> for ScreenshareConfigDisk {
 impl Default for ScreenshareConfig {
     fn default() -> Self {
         Self {
+            capabilities: Default::default(),
             recording_config: Default::default(),
             width: Arc::new(AtomicU32::new(1280)),
             height: Arc::new(AtomicU32::new(720)),
@@ -675,30 +681,37 @@ impl Default for ScreenshareConfig {
 
 impl ScreenshareConfig {
     pub async fn new(buffer: Vec<u8>) -> Self {
-        ScreenshareConfigDisk::read_from_buffer(&buffer)
+        let config = ScreenshareConfigDisk::read_from_buffer(&buffer)
             .map(ScreenshareConfig::from)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Warm the probe so the first share or incoming offer does not wait for FFmpeg.
+        let capabilities = Arc::clone(&config.capabilities);
+        crate::internal::spawn_task(async move {
+            capabilities.current().await;
+        });
+        config
     }
 
+    /// Probes FFmpeg again and returns the encoders and capture devices for settings.
     pub async fn capabilities(&self) -> Capabilities {
-        platform::probe_capabilities().await.into_parts().0
+        self.capabilities.refresh().await.compatibility().clone()
     }
 
     pub async fn video_capabilities(&self) -> VideoCapabilities {
-        platform::probe_capabilities().await.into_parts().1
+        self.capabilities.current().await.video().clone()
     }
 
     pub(crate) async fn prepare_video_sender(
         &self,
         source: VideoSource,
     ) -> std::result::Result<(RecordingConfig, VideoMediaDescriptor), VideoUnavailable> {
-        let (compatibility, video) = platform::probe_capabilities().await.into_parts();
-        let formats = video.formats(source)?;
+        let probe = self.capabilities.current().await;
+        let formats = probe.video().formats(source)?;
         let config = self
             .recording_config()
             .await
             .ok_or(VideoUnavailable::ConfigurationUnavailable)?;
-        let descriptor = platform::prepare_sender(&config, &compatibility, formats)?;
+        let descriptor = platform::prepare_sender(&config, probe.compatibility(), formats)?;
         Ok((config, descriptor))
     }
 
@@ -706,7 +719,8 @@ impl ScreenshareConfig {
         &self,
         descriptor: VideoMediaDescriptor,
     ) -> std::result::Result<platform::PlaybackConfig, VideoUnavailable> {
-        platform::probe_capabilities()
+        self.capabilities
+            .current()
             .await
             .prepare_receiver(descriptor, self)
     }
@@ -768,6 +782,7 @@ impl ScreenshareConfig {
 impl From<ScreenshareConfigDisk> for ScreenshareConfig {
     fn from(d: ScreenshareConfigDisk) -> Self {
         Self {
+            capabilities: Default::default(),
             recording_config: Arc::new(RwLock::new(d.recording_config)),
             width: Arc::new(AtomicU32::new(d.width)),
             height: Arc::new(AtomicU32::new(d.height)),

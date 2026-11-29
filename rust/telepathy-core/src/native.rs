@@ -162,11 +162,6 @@ where
             .map_err(|e| e.to_string())
     }
 
-    /// Returns the active video for this contact's current direct call.
-    pub async fn active_video_session(&self, contact: &Contact) -> Option<VideoLifecycleEvent> {
-        self.handle.active_video_session(contact).await
-    }
-
     pub async fn request_video_source(
         &self,
         contact: &Contact,

@@ -53,9 +53,6 @@ abstract class StartOperation implements RustOpaqueInterface {
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Telepathy>>
 abstract class Telepathy implements RustOpaqueInterface {
-  /// Returns the active video for this contact's current direct call.
-  Future<VideoLifecycleEvent?> activeVideoSession({required Contact contact});
-
   /// Blocks while an audio test is running
   Future<void> audioTest();
 

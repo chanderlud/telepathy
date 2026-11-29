@@ -23,7 +23,7 @@ mod selected;
 ))]
 #[path = "platform/unsupported.rs"]
 mod unsupported;
-pub(crate) use selected::{prepare_sender, probe_capabilities, run_receiver, run_sender};
+pub(crate) use selected::{prepare_sender, run_receiver, run_sender};
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 use unsupported as selected;
 
@@ -158,18 +158,61 @@ pub(crate) enum Decoder {
     Hevc,
     HevcCuvid,
     HevcQsv,
+    Libdav1d,
     Av1Cuvid,
     Av1Qsv,
 }
 
 impl Decoder {
-    const fn codec(self) -> VideoCodec {
+    pub(crate) const fn codec(self) -> VideoCodec {
         match self {
             Self::H264 | Self::H264Cuvid | Self::H264Qsv => VideoCodec::H264,
             Self::Hevc | Self::HevcCuvid | Self::HevcQsv => VideoCodec::Hevc,
-            Self::Av1Cuvid | Self::Av1Qsv => VideoCodec::Av1,
+            Self::Libdav1d | Self::Av1Cuvid | Self::Av1Qsv => VideoCodec::Av1,
         }
     }
+
+    /// Hardware decoders are listed whenever FFmpeg was built with them, so they must be
+    /// proven on this machine before use.
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    pub(crate) const fn is_hardware(self) -> bool {
+        !matches!(self, Self::H264 | Self::Hevc | Self::Libdav1d)
+    }
+
+    /// Lower ranks are preferred: NVIDIA, then Intel Quick Sync, then software.
+    const fn preference(self) -> u8 {
+        match self {
+            Self::H264Cuvid | Self::HevcCuvid | Self::Av1Cuvid => 0,
+            Self::H264Qsv | Self::HevcQsv | Self::Av1Qsv => 1,
+            Self::H264 | Self::Hevc | Self::Libdav1d => 2,
+        }
+    }
+}
+
+/// Orders usable decoders by preference, keeping hardware decoders only when `verify` proves
+/// they decode on this machine.
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+pub(crate) async fn usable_decoders<F, Fut>(listed: Vec<Decoder>, verify: F) -> Vec<Decoder>
+where
+    F: Fn(Decoder) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let checks = listed.into_iter().map(|decoder| {
+        let verified = decoder.is_hardware().then(|| verify(decoder));
+        async move {
+            match verified {
+                Some(verified) => verified.await.then_some(decoder),
+                None => Some(decoder),
+            }
+        }
+    });
+    let mut usable: Vec<Decoder> = futures_util::future::join_all(checks)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    usable.sort_by_key(|decoder| decoder.preference());
+    usable
 }
 
 impl From<Decoder> for &'static str {
@@ -181,6 +224,7 @@ impl From<Decoder> for &'static str {
             Decoder::Hevc => "hevc",
             Decoder::HevcCuvid => "hevc_cuvid",
             Decoder::HevcQsv => "hevc_qsv",
+            Decoder::Libdav1d => "libdav1d",
             Decoder::Av1Cuvid => "av1_cuvid",
             Decoder::Av1Qsv => "av1_qsv",
         }
@@ -198,6 +242,7 @@ impl FromStr for Decoder {
             "hevc" => Ok(Self::Hevc),
             "hevc_cuvid" => Ok(Self::HevcCuvid),
             "hevc_qsv" => Ok(Self::HevcQsv),
+            "libdav1d" => Ok(Self::Libdav1d),
             "av1_cuvid" => Ok(Self::Av1Cuvid),
             "av1_qsv" => Ok(Self::Av1Qsv),
             _ => Err(()),
@@ -248,7 +293,8 @@ impl CapabilityProbe {
             ._decoders
             .iter()
             .copied()
-            .find(|decoder| decoder.codec() == codec)
+            .filter(|decoder| decoder.codec() == codec)
+            .min_by_key(|decoder| decoder.preference())
             .map(|decoder| {
                 PlaybackConfig::new(
                     decoder,
@@ -261,8 +307,63 @@ impl CapabilityProbe {
             ))
     }
 
-    pub(crate) fn into_parts(self) -> (Capabilities, VideoCapabilities) {
-        (self.compatibility, self.video)
+    pub(crate) fn compatibility(&self) -> &Capabilities {
+        &self.compatibility
+    }
+
+    pub(crate) fn video(&self) -> &VideoCapabilities {
+        &self.video
+    }
+
+    /// False when FFmpeg could not be found or run, so the next query probes again.
+    pub(crate) fn found_runtime(&self) -> bool {
+        let unavailable =
+            VideoCapabilityAvailability::Unavailable(VideoUnavailable::RuntimeUnavailable);
+        self.video.send != unavailable || self.video.receive != unavailable
+    }
+}
+
+/// Holds the latest capability probe so starting or answering a share never waits on FFmpeg.
+///
+/// A probe that found no FFmpeg runtime is not kept, so installing FFmpeg takes effect on the
+/// next query. Settings refresh the cache explicitly.
+#[derive(Default)]
+pub(crate) struct CapabilityCache {
+    probe: tokio::sync::Mutex<Option<std::sync::Arc<CapabilityProbe>>>,
+}
+
+impl CapabilityCache {
+    pub(crate) async fn current(&self) -> std::sync::Arc<CapabilityProbe> {
+        self.current_with(selected::probe_capabilities).await
+    }
+
+    pub(crate) async fn refresh(&self) -> std::sync::Arc<CapabilityProbe> {
+        self.refresh_with(selected::probe_capabilities).await
+    }
+
+    async fn current_with<F, Fut>(&self, probe: F) -> std::sync::Arc<CapabilityProbe>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = CapabilityProbe>,
+    {
+        let mut cached = self.probe.lock().await;
+        if let Some(found) = cached.as_ref().filter(|cached| cached.found_runtime()) {
+            return std::sync::Arc::clone(found);
+        }
+        let fresh = std::sync::Arc::new(probe().await);
+        *cached = Some(std::sync::Arc::clone(&fresh));
+        fresh
+    }
+
+    async fn refresh_with<F, Fut>(&self, probe: F) -> std::sync::Arc<CapabilityProbe>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = CapabilityProbe>,
+    {
+        let mut cached = self.probe.lock().await;
+        let fresh = std::sync::Arc::new(probe().await);
+        *cached = Some(std::sync::Arc::clone(&fresh));
+        fresh
     }
 }
 
@@ -334,12 +435,257 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{Decoder, Device, Encoder, PlaybackConfig};
-    use crate::internal::video::{VideoCodec, VideoMediaFormat, VideoSource};
-    use crate::types::RecordingConfig;
+    use super::{
+        CapabilityCache, CapabilityProbe, Decoder, Device, Encoder, PlaybackConfig,
+        forward_capture_chunks, forward_playback_frames, usable_decoders,
+    };
+    use crate::internal::video::{VideoCodec, VideoMediaDescriptor, VideoMediaFormat, VideoSource};
+    use crate::types::{Capabilities, RecordingConfig};
     use crate::types::{
         VideoCapabilities, VideoCapabilityAvailability, VideoSourceCapability, VideoUnavailable,
     };
+    use bytes::BytesMut;
+    use futures_util::stream;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll};
+    use std::time::Duration;
+    use tokio::io::{AsyncWrite, AsyncWriteExt};
+    use tokio::time::timeout;
+    use tokio_util::codec::{FramedWrite, LengthDelimitedCodec};
+
+    fn probe(send: VideoCapabilityAvailability, decoders: Vec<Decoder>) -> CapabilityProbe {
+        let receive = if decoders.is_empty() {
+            VideoCapabilityAvailability::Unavailable(VideoUnavailable::RuntimeUnavailable)
+        } else {
+            VideoCapabilityAvailability::Available
+        };
+        CapabilityProbe::new(
+            Capabilities {
+                _decoders: decoders,
+                ..Default::default()
+            },
+            VideoCapabilities {
+                send,
+                receive,
+                send_sources: Vec::new(),
+                receive_formats: Vec::new(),
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn found_runtime_is_probed_once_until_settings_refresh() {
+        let cache = CapabilityCache::default();
+        let probes = AtomicUsize::new(0);
+        let counted = || async {
+            probes.fetch_add(1, Ordering::SeqCst);
+            probe(VideoCapabilityAvailability::Available, vec![Decoder::H264])
+        };
+
+        cache.current_with(counted).await;
+        cache.current_with(counted).await;
+        assert_eq!(
+            probes.load(Ordering::SeqCst),
+            1,
+            "starts and offers reuse the probe"
+        );
+
+        cache.refresh_with(counted).await;
+        cache.current_with(counted).await;
+        assert_eq!(probes.load(Ordering::SeqCst), 2, "settings probe again");
+    }
+
+    #[tokio::test]
+    async fn missing_runtime_is_probed_again_on_the_next_query() {
+        let cache = CapabilityCache::default();
+        let missing = || async {
+            probe(
+                VideoCapabilityAvailability::Unavailable(VideoUnavailable::RuntimeUnavailable),
+                Vec::new(),
+            )
+        };
+        assert!(!cache.current_with(missing).await.found_runtime());
+
+        let installed = cache
+            .current_with(|| async {
+                probe(VideoCapabilityAvailability::Available, vec![Decoder::Hevc])
+            })
+            .await;
+
+        assert!(
+            installed.found_runtime(),
+            "installing FFmpeg needs no restart"
+        );
+    }
+
+    #[tokio::test]
+    async fn verified_hardware_decoders_are_preferred_and_unverified_ones_dropped() {
+        let listed = vec![
+            Decoder::H264,
+            Decoder::H264Cuvid,
+            Decoder::H264Qsv,
+            Decoder::Hevc,
+            Decoder::HevcCuvid,
+            Decoder::Libdav1d,
+            Decoder::Av1Qsv,
+        ];
+        // This machine has Intel Quick Sync but no NVIDIA decoder.
+        let usable = usable_decoders(listed, |decoder| async move {
+            matches!(decoder, Decoder::H264Qsv | Decoder::Av1Qsv)
+        })
+        .await;
+
+        assert_eq!(
+            usable,
+            [
+                Decoder::H264Qsv,
+                Decoder::Av1Qsv,
+                Decoder::H264,
+                Decoder::Hevc,
+                Decoder::Libdav1d
+            ]
+        );
+        let probe = probe(VideoCapabilityAvailability::Available, usable);
+        let local = crate::types::ScreenshareConfig::default();
+        for (codec, expected) in [
+            (VideoCodec::H264, Decoder::H264Qsv),
+            (VideoCodec::Hevc, Decoder::Hevc),
+            (VideoCodec::Av1, Decoder::Av1Qsv),
+        ] {
+            assert_eq!(
+                probe.prepare_receiver(VideoMediaDescriptor::display(codec, 1920, 1080), &local),
+                Ok(PlaybackConfig::new(expected, 1280, 720)),
+                "{codec:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn receiver_prefers_hardware_regardless_of_listing_order() {
+        let probe = probe(
+            VideoCapabilityAvailability::Available,
+            vec![Decoder::Hevc, Decoder::HevcQsv, Decoder::HevcCuvid],
+        );
+        assert_eq!(
+            probe.prepare_receiver(
+                VideoMediaDescriptor::display(VideoCodec::Hevc, 3840, 2160),
+                &crate::types::ScreenshareConfig::default()
+            ),
+            Ok(PlaybackConfig::new(Decoder::HevcCuvid, 1280, 720))
+        );
+    }
+
+    struct PartialWriter(Vec<u8>);
+
+    impl AsyncWrite for PartialWriter {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+            source: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            let written = source.len().min(2);
+            self.0.extend_from_slice(&source[..written]);
+            Poll::Ready(Ok(written))
+        }
+
+        fn poll_flush(
+            self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn playback_writes_each_frame_completely_and_stops_on_a_reset() {
+        let payload = BytesMut::from(&b"complete frame payload"[..]);
+        let mut frames = stream::iter([Ok::<_, std::io::Error>(payload.clone())]);
+        let mut writer = PartialWriter(Vec::new());
+        forward_playback_frames(&mut frames, &mut writer)
+            .await
+            .unwrap();
+        assert_eq!(writer.0, payload);
+
+        let mut reset = stream::iter([Err::<BytesMut, _>(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "media stream reset",
+        ))]);
+        let mut writer = PartialWriter(Vec::new());
+        assert!(
+            forward_playback_frames(&mut reset, &mut writer)
+                .await
+                .is_err()
+        );
+        assert!(writer.0.is_empty());
+    }
+
+    #[tokio::test]
+    async fn closed_pipes_fail_capture_and_playback() {
+        let (writer, reader) = tokio::io::duplex(128);
+        drop(reader);
+        let mut transport = FramedWrite::new(writer, LengthDelimitedCodec::new());
+        let mut source = &b"captured video"[..];
+        assert!(
+            forward_capture_chunks(&mut source, &mut transport)
+                .await
+                .is_err()
+        );
+
+        let (mut writer, reader) = tokio::io::duplex(128);
+        drop(reader);
+        let mut frames = stream::iter([Ok::<_, std::io::Error>(BytesMut::from(&b"encoded"[..]))]);
+        assert!(
+            forward_playback_frames(&mut frames, &mut writer)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn blocked_capture_stops_promptly_when_cancelled() {
+        let (mut source_writer, mut source_reader) = tokio::io::duplex(128);
+        let source = tokio::spawn(async move {
+            let _ = source_writer.write_all(&vec![9_u8; 64 * 1024]).await;
+        });
+        let (frame_writer, _held_reader) = tokio::io::duplex(128);
+        let mut transport = FramedWrite::new(frame_writer, LengthDelimitedCodec::new());
+        let stop = tokio_util::sync::CancellationToken::new();
+        let transfer = tokio::spawn({
+            let stop = stop.clone();
+            async move {
+                tokio::select! {
+                    _ = forward_capture_chunks(&mut source_reader, &mut transport) => false,
+                    _ = stop.cancelled() => true,
+                }
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !transfer.is_finished(),
+            "capture waits while the receiver is not reading"
+        );
+
+        stop.cancel();
+
+        assert!(
+            timeout(Duration::from_secs(1), transfer)
+                .await
+                .unwrap()
+                .unwrap()
+        );
+        timeout(Duration::from_secs(1), source)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 
     #[test]
     fn capabilities_represent_send_only_source_formats_without_boolean_ambiguity() {
@@ -392,7 +738,7 @@ mod tests {
             ),
             Err(VideoUnavailable::PlatformUnsupported)
         );
-        let (compatibility, capabilities) = probe.into_parts();
+        let (compatibility, capabilities) = (probe.compatibility().clone(), probe.video().clone());
         let config = RecordingConfig {
             encoder: Encoder::H264Nvenc,
             device: Device::X11Grab,

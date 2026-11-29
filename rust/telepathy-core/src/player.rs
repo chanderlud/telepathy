@@ -4,6 +4,7 @@
 //! wrapping the framework-agnostic `telepathy-audio::AudioPlayer` with
 //! Flutter Rust Bridge attributes for Dart interop.
 
+#[cfg(not(target_family = "wasm"))]
 use crate::internal::MAX_RINGTONE_LENGTH;
 use crate::types::DartError;
 #[cfg(not(target_family = "wasm"))]

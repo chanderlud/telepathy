@@ -419,9 +419,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
-  VideoLifecycleEvent dco_decode_box_autoadd_video_lifecycle_event(dynamic raw);
-
-  @protected
   VideoMediaFormat dco_decode_box_autoadd_video_media_format(dynamic raw);
 
   @protected
@@ -501,10 +498,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
-
-  @protected
-  VideoLifecycleEvent? dco_decode_opt_box_autoadd_video_lifecycle_event(
-      dynamic raw);
 
   @protected
   VideoTerminalReason? dco_decode_opt_box_autoadd_video_terminal_reason(
@@ -899,10 +892,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
-  VideoLifecycleEvent sse_decode_box_autoadd_video_lifecycle_event(
-      SseDeserializer deserializer);
-
-  @protected
   VideoMediaFormat sse_decode_box_autoadd_video_media_format(
       SseDeserializer deserializer);
 
@@ -988,10 +977,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
-
-  @protected
-  VideoLifecycleEvent? sse_decode_opt_box_autoadd_video_lifecycle_event(
-      SseDeserializer deserializer);
 
   @protected
   VideoTerminalReason? sse_decode_opt_box_autoadd_video_terminal_reason(
@@ -1442,10 +1427,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
-  void sse_encode_box_autoadd_video_lifecycle_event(
-      VideoLifecycleEvent self, SseSerializer serializer);
-
-  @protected
   void sse_encode_box_autoadd_video_media_format(
       VideoMediaFormat self, SseSerializer serializer);
 
@@ -1533,10 +1514,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_opt_box_autoadd_video_lifecycle_event(
-      VideoLifecycleEvent? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_video_terminal_reason(

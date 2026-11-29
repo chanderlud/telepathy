@@ -1,8 +1,8 @@
 // allow: SIZE_OK - target-specific FFmpeg configuration and process adapter must compile together.
-use super::{CapabilityProbe, Decoder, Device, Encoder, PlaybackConfig, Result};
+use super::{CapabilityProbe, Decoder, Device, Encoder, PlaybackConfig, Result, usable_decoders};
 use crate::internal::video::{
-    MAX_VIDEO_DIMENSION, VIDEO_NEGOTIATION_TIMEOUT, VideoMediaDescriptor, VideoMediaFormat,
-    VideoSource, VideoWorkerStartup,
+    MAX_VIDEO_DIMENSION, VIDEO_NEGOTIATION_TIMEOUT, VideoCodec, VideoMediaDescriptor,
+    VideoMediaFormat, VideoSource, VideoWorkerStartup,
 };
 use crate::types::{
     Capabilities, RecordingConfig, VideoCapabilities, VideoCapabilityAvailability,
@@ -12,6 +12,7 @@ use bytes::Bytes;
 use std::process::{ExitStatus, Stdio};
 use std::str::FromStr;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 use tokio::select;
 use tokio::time::timeout;
@@ -23,7 +24,16 @@ use crate::internal::error::ErrorKind;
 #[cfg(target_os = "windows")]
 const CREATION_FLAGS: u32 = 0x08000000;
 
-const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Probes run once per process (and again from settings), so they can afford a cold start.
+const LISTING_TIMEOUT: Duration = Duration::from_secs(10);
+const DECODE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+// One 256x256 frame per codec, large enough for every hardware decoder's minimum size.
+// Generated with: ffmpeg -f lavfi -i color=c=0x336699:s=256x256:r=25 -frames:v 1 -pix_fmt yuv420p
+//   -c:v libx264 -profile:v baseline -f h264 | -c:v libx265 -f hevc | -c:v libaom-av1 -f ivf
+const H264_PROBE: &[u8] = include_bytes!("samples/probe.h264");
+const HEVC_PROBE: &[u8] = include_bytes!("samples/probe.hevc");
+const AV1_PROBE: &[u8] = include_bytes!("samples/probe.ivf");
 
 fn command(program: &str) -> Command {
     let mut command = Command::new(program);
@@ -48,7 +58,44 @@ async fn listing(mut command: Command, deadline: Duration) -> Option<String> {
 async fn ffmpeg_listing(program: &str, option: &str) -> Option<String> {
     let mut command = command(program);
     command.args(["-hide_banner", option]);
-    listing(command, PROBE_TIMEOUT).await
+    listing(command, LISTING_TIMEOUT).await
+}
+
+/// Proves a decoder works on this machine by decoding one embedded frame.
+async fn decodes_probe_frame(decoder: Decoder) -> bool {
+    let (sample, demuxer) = match decoder.codec() {
+        VideoCodec::H264 => (H264_PROBE, "h264"),
+        VideoCodec::Hevc => (HEVC_PROBE, "hevc"),
+        VideoCodec::Av1 => (AV1_PROBE, "ivf"),
+    };
+    let mut command = command("ffmpeg");
+    command
+        .args(["-hide_banner", "-loglevel", "error", "-c:v"])
+        .arg(<&str>::from(decoder))
+        .args([
+            "-f",
+            demuxer,
+            "-i",
+            "pipe:0",
+            "-frames:v",
+            "1",
+            "-f",
+            "null",
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null());
+    let Ok(mut child) = command.spawn() else {
+        return false;
+    };
+    let decode = async {
+        if let Some(mut stdin) = child.stdin.take() {
+            // A decoder that fails early closes its input; its exit status reports the failure.
+            let _ = stdin.write_all(sample).await;
+        }
+        child.wait().await
+    };
+    matches!(timeout(DECODE_PROBE_TIMEOUT, decode).await, Ok(Ok(status)) if status.success())
 }
 
 fn video_codecs<T: FromStr>(listing: &str) -> Vec<T> {
@@ -111,7 +158,10 @@ pub(crate) async fn probe_capabilities() -> CapabilityProbe {
         capture_devices(),
     );
     let encoders = encoders.as_deref().map(video_codecs::<Encoder>);
-    let decoders = decoders.as_deref().map(video_codecs::<Decoder>);
+    let decoders = match decoders.as_deref().map(video_codecs::<Decoder>) {
+        Some(listed) => Some(usable_decoders(listed, decodes_probe_frame).await),
+        None => None,
+    };
     let capture_encoders = devices.as_ref().and(encoders.as_deref());
     let devices = devices.unwrap_or_default();
     let video = video_capabilities(capture_encoders, decoders.as_deref(), &devices);
@@ -403,11 +453,12 @@ where
     let result = async {
         let mut child = command?.stdout(Stdio::piped()).spawn()?;
         let mut stdout = child.stdout.take().ok_or(ErrorKind::PlatformUnavailable)?;
+        // The session deadline bounds the wait for first media by cancelling this worker.
         let transfer = select! {
             biased;
             _ = stop.cancelled() => Ok(()),
             result = async {
-                if timeout(VIDEO_NEGOTIATION_TIMEOUT, super::forward_capture_chunk(&mut stdout, transport)).await?? {
+                if super::forward_capture_chunk(&mut stdout, transport).await? {
                     report_startup(&mut startup, VideoWorkerStartup::Ready);
                     super::forward_capture_chunks(&mut stdout, transport).await?;
                 }
@@ -417,7 +468,8 @@ where
         drop(stdout);
         finish(&mut child, transfer, stop.is_cancelled()).await?;
         require_media(stop.is_cancelled() || startup.is_none())
-    }.await;
+    }
+    .await;
     report_startup(&mut startup, VideoWorkerStartup::Failed);
     result
 }
@@ -436,14 +488,18 @@ where
     info!("Starting screen playback");
     let mut startup = Some(startup);
     let result = async {
-        let mut child = config.make_command().stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
+        let mut child = config
+            .make_command()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()?;
         let mut stdin = child.stdin.take().ok_or(ErrorKind::PlatformUnavailable)?;
         let transfer = select! {
             biased;
             _ = stop.cancelled() => Ok(()),
             status = child.wait() => status.map_err(Into::into).and_then(exit_result),
             result = async {
-                if timeout(VIDEO_NEGOTIATION_TIMEOUT, super::forward_playback_frame(transport, &mut stdin)).await?? {
+                if super::forward_playback_frame(transport, &mut stdin).await? {
                     report_startup(&mut startup, VideoWorkerStartup::Ready);
                     super::forward_playback_frames(transport, &mut stdin).await?;
                 }
@@ -453,7 +509,8 @@ where
         drop(stdin);
         finish(&mut child, transfer, stop.is_cancelled()).await?;
         require_media(stop.is_cancelled() || startup.is_none())
-    }.await;
+    }
+    .await;
     report_startup(&mut startup, VideoWorkerStartup::Failed);
     result
 }
@@ -538,6 +595,21 @@ mod tests {
         }
         assert_eq!(&received, b"encoded-media");
         assert!(result.unwrap_err().to_string().contains("23"));
+    }
+
+    #[tokio::test]
+    async fn embedded_probe_frames_decode_with_software_decoders() {
+        if std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipping: ffmpeg is not installed on this host");
+            return;
+        }
+        for decoder in [Decoder::H264, Decoder::Hevc, Decoder::Libdav1d] {
+            assert!(super::decodes_probe_frame(decoder).await, "{decoder:?}");
+        }
     }
 
     #[cfg(unix)]

@@ -1,6 +1,6 @@
 use crate::internal::error::Error;
 use crate::internal::state::EarlyCallState;
-use crate::internal::video::VideoControl;
+use crate::internal::video::{VideoControl, VideoEnvelope};
 use iroh::PublicKey;
 use iroh::endpoint::Connection;
 use serde::Serialize;
@@ -57,8 +57,10 @@ pub(crate) enum ProtocolMessage {
         attachments: Vec<Attachment>,
     },
     KeepAlive,
+    /// Video controls travel in a fixed envelope so a peer can scope a body it cannot read
+    /// to one video session instead of failing the whole call.
     Video {
-        control: VideoControl,
+        envelope: VideoEnvelope,
     },
 }
 
@@ -72,6 +74,12 @@ impl ProtocolMessage {
     pub(crate) fn goodbye() -> Self {
         Self::Goodbye {
             reason: GoodbyeReason::None,
+        }
+    }
+
+    pub(crate) fn video(control: VideoControl) -> Self {
+        Self::Video {
+            envelope: VideoEnvelope::seal(control),
         }
     }
 }
@@ -139,10 +147,11 @@ mod tests {
         VideoTerminalReason,
     };
     use speedy::{Readable, Writable};
+
     #[test]
-    fn video_controls_round_trip_with_the_initiator_identity() {
+    fn video_controls_round_trip_inside_call_messages() {
         let session_id = VideoSessionId::new();
-        let controls = [
+        for control in [
             VideoControl::offer(
                 session_id,
                 VideoMediaDescriptor::display(VideoCodec::H264, 1920, 1080),
@@ -150,17 +159,14 @@ mod tests {
             VideoControl::ready(session_id),
             VideoControl::reject(session_id, VideoRejectReason::UnsupportedCodec),
             VideoControl::stop(session_id, VideoTerminalReason::Stopped),
-        ];
-
-        for control in controls {
-            let message = ProtocolMessage::Video { control };
-            let encoded = message.write_to_vec().expect("control encodes");
-            let decoded = ProtocolMessage::read_from_buffer(&encoded).expect("control decodes");
-            let ProtocolMessage::Video { control: decoded } = decoded else {
+        ] {
+            let encoded = ProtocolMessage::video(control).write_to_vec().unwrap();
+            let ProtocolMessage::Video { envelope } =
+                ProtocolMessage::read_from_buffer(&encoded).unwrap()
+            else {
                 panic!("video control must remain a video message");
             };
-            assert_eq!(decoded, control);
-            assert_eq!(decoded.session_id(), session_id);
+            assert_eq!(envelope.open(), Ok(control));
         }
     }
 }

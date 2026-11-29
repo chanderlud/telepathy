@@ -2,7 +2,7 @@ use crate::internal::Result;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::error::ErrorKind;
 use crate::internal::messages::{AudioHeader, ProtocolMessage, RoomMessage};
-use crate::internal::video::{VideoMediaDescriptor, VideoSlot};
+use crate::internal::video::{VideoMediaDescriptor, VideoSessions};
 use crate::types::{
     CodecConfig, Contact, NetworkConfig, RecordingConfig, ScreenshareConfig, SessionStatus,
     VideoSessionId, VideoStartOutcome, VideoStopOutcome, VideoTerminalReason,
@@ -1025,7 +1025,6 @@ impl EarlyCallState {
 
 #[derive(Debug)]
 pub(crate) enum VideoCommand {
-    ActiveSession(tokio::sync::oneshot::Sender<Option<crate::types::VideoLifecycleEvent>>),
     Start {
         config: RecordingConfig,
         descriptor: VideoMediaDescriptor,
@@ -1065,7 +1064,7 @@ pub struct SessionState {
 
     pub(crate) end_call: Arc<Notify>,
 
-    pub(crate) video_slot: Arc<VideoSlot>,
+    pub(crate) video: Arc<VideoSessions>,
     video_commands: RwLock<Option<(CallSlotSnapshot, Sender<VideoCommand>)>>,
 
     finished: CancellationToken,
@@ -1083,7 +1082,7 @@ pub struct SessionState {
 }
 
 impl SessionState {
-    pub(crate) fn new(message_sender: &Sender<ProtocolMessage>, video_slot: VideoSlot) -> Self {
+    pub(crate) fn new(message_sender: &Sender<ProtocolMessage>, video: VideoSessions) -> Self {
         Self {
             id: Uuid::new_v4(),
             start_call: Notify::new(),
@@ -1094,7 +1093,7 @@ impl SessionState {
             upload_bandwidth: Default::default(),
             download_bandwidth: Default::default(),
             end_call: Default::default(),
-            video_slot: Arc::new(video_slot),
+            video: Arc::new(video),
             video_commands: RwLock::new(None),
             finished: Default::default(),
             replaced_by_outbound: AtomicBool::new(false),
@@ -1202,7 +1201,7 @@ impl SessionState {
         let (tx, _rx) = tokio::sync::mpsc::channel::<ProtocolMessage>(1);
         Self::new(
             &tx,
-            VideoSlot::new(String::new(), tokio::sync::mpsc::unbounded_channel().0),
+            VideoSessions::new(String::new(), tokio::sync::mpsc::unbounded_channel().0),
         )
     }
 
@@ -1216,9 +1215,7 @@ impl SessionState {
         self.end_call.notify_one();
         // stops the session loop
         self.stop_session.cancel();
-        self.video_slot
-            .cancel_current_and_join(VideoTerminalReason::Teardown)
-            .await;
+        self.video.stop_all(VideoTerminalReason::Teardown).await;
     }
 
     /// monitors the session connection to update bandwidth, latency, and push session statuses
