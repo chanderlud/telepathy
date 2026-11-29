@@ -533,10 +533,10 @@ mod direct_call {
                 .unwrap();
             let core = handle.inner.clone();
             let peer = client.id();
-            let session =
-                tokio::spawn(
-                    async move { core.initialize_session(peer, inbound, None, None, None).await },
-                );
+            let session = tokio::spawn(async move {
+                core.initialize_session(peer, inbound, None, None, None)
+                    .await
+            });
             let (send, recv) = outbound.open_bi().await.unwrap();
             let frame = LengthDelimitedCodec::builder()
                 .length_field_type::<u64>()
