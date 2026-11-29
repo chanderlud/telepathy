@@ -117,6 +117,10 @@ where
     /// re-driven on a collision replacement.
     outgoing_offers: OutgoingOffers,
 
+    /// Outgoing offers the user hung up on, kept so a replacement session can tell the
+    /// peer when the hang-up had no live stream to travel on.
+    withdrawn_offers: WithdrawnOffers,
+
     /// Keeps track of and controls the sessions
     pub session_states: Arc<RwLock<HashMap<PublicKey, Arc<SessionState>>>>,
 
@@ -260,6 +264,7 @@ where
             accepted_answers: Default::default(),
             in_flight_dials: Default::default(),
             outgoing_offers: Default::default(),
+            withdrawn_offers: Default::default(),
             session_states: Default::default(),
             start_session: None,
             cancel_outbound_connections: Default::default(),
@@ -1304,6 +1309,16 @@ where
             buffered_message,
         } = transport;
 
+        // The user hung up on an offer to this peer while a collision was replacing the
+        // session that carried it, so the hang-up may never have reached the peer, whose
+        // prompt is then parked waiting for a re-drive. Withdraw the offer first thing.
+        if self.withdrawn_offers.take(peer) {
+            info!(event = "withdrawn_offer_goodbye_sent", peer.id = %peer, session.id = %state.id);
+            if let Err(error) = write_message(&mut send, &ProtocolMessage::goodbye()).await {
+                warn!(event = "withdrawn_offer_goodbye_failed", ?error, peer.id = %peer);
+            }
+        }
+
         // the dialer for room sessions always starts a call
         if self.is_in_room(&peer).await && connection.side().is_client() {
             state.start_call.notify_one();
@@ -2154,6 +2169,8 @@ where
                 .and_then(|slot| slot.release_snapshot)
                 .map(|snapshot| snapshot.generation),
         );
+        // a new offer supersedes any earlier one we withdrew from this peer
+        self.withdrawn_offers.clear(peer);
         let mut call_state = match self.setup_call(peer).await {
             Ok(state) => state,
             Err(error) => {
@@ -2409,6 +2426,16 @@ where
                         }
                     },
                     ProtocolMessage::KeepAlive => return Ok(true),
+                    // A goodbye outside any negotiation withdraws an offer whose hang-up
+                    // was sent after a collision replaced the session carrying it.
+                    ProtocolMessage::Goodbye { .. }
+                        if self
+                            .pending_accept_transfers
+                            .withdraw(contact.peer_id, &self.core_state.call_slot) =>
+                    {
+                        info!(event = "parked_accept_transfer_withdrawn", peer.id = %contact.peer_id);
+                        return Ok(true);
+                    }
                     message => {
                         warn!(event = "session_message_unexpected", ?message);
                         return Ok(true);
@@ -3718,6 +3745,7 @@ where
             accepted_answers: self.accepted_answers.clone(),
             in_flight_dials: self.in_flight_dials.clone(),
             outgoing_offers: self.outgoing_offers.clone(),
+            withdrawn_offers: self.withdrawn_offers.clone(),
             session_states: Arc::clone(&self.session_states),
             start_session: self.start_session.clone(),
             cancel_outbound_connections: Arc::clone(&self.cancel_outbound_connections),
@@ -4337,6 +4365,18 @@ struct PendingAcceptTransfer {
     cancel: Arc<Notify>,
 }
 
+impl PendingAcceptTransfer {
+    /// Cancels the prompt and releases the pending generation it retained.
+    fn close(self, call_slot: &CallSlot) {
+        if let Some(generation) = self.generation
+            && let Err(error) = call_slot.release_if_match(generation)
+        {
+            warn!(event = "parked_accept_transfer_release_failed", ?error);
+        }
+        self.cancel.notify_one();
+    }
+}
+
 #[derive(Clone, Default)]
 struct PendingAcceptTransferRegistry {
     inner: Arc<StdMutex<HashMap<PublicKey, PendingAcceptTransfer>>>,
@@ -4402,6 +4442,36 @@ impl OutgoingOffers {
             *current = Some((generation, offer_id));
         }
         offer_id
+    }
+}
+
+/// When the user hung up on an outgoing offer, per peer.
+#[derive(Clone, Default)]
+struct WithdrawnOffers {
+    inner: Arc<StdMutex<HashMap<PublicKey, Instant>>>,
+}
+
+impl WithdrawnOffers {
+    fn record(&self, peer: PublicKey) {
+        self.inner.lock().unwrap().insert(peer, Instant::now());
+    }
+
+    /// Takes the withdrawal for `peer` if one is still worth sending: after the
+    /// offer window the peer's parked prompt has expired on its own.
+    fn take(&self, peer: PublicKey) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .remove(&peer)
+            .is_some_and(|withdrawn_at| withdrawn_at.elapsed() < PARKED_ACCEPT_TRANSFER_TIMEOUT)
+    }
+
+    fn clear(&self, peer: PublicKey) {
+        self.inner.lock().unwrap().remove(&peer);
+    }
+
+    fn clear_all(&self) {
+        self.inner.lock().unwrap().clear();
     }
 }
 
@@ -4568,14 +4638,19 @@ impl PendingAcceptTransferRegistry {
             };
             if let Some(expired) = expired {
                 info!(event = "parked_accept_transfer_expired", peer.id = %peer);
-                if let Some(generation) = expired.generation
-                    && let Err(error) = call_slot.release_if_match(generation)
-                {
-                    warn!(event = "parked_accept_transfer_release_failed", ?error);
-                }
-                expired.cancel.notify_one();
+                expired.close(&call_slot);
             }
         });
+    }
+
+    /// Closes the parked prompt for `peer` because the caller withdrew its offer,
+    /// releasing the pending generation it retained. Returns whether one was parked.
+    fn withdraw(&self, peer: PublicKey, call_slot: &CallSlot) -> bool {
+        let Some(transfer) = self.inner.lock().unwrap().remove(&peer) else {
+            return false;
+        };
+        transfer.close(call_slot);
+        true
     }
 
     /// Takes the parked prompt for `peer` when the current slot still owns the same
@@ -4873,6 +4948,12 @@ where
         self.pending_session_candidates.cancel_all();
         self.pending_accept_transfers.cancel_all();
         self.accepted_answers.clear();
+        self.withdrawn_offers.clear_all();
+    }
+
+    /// Records that the user hung up on the pending outgoing call to `peer`.
+    pub(crate) fn record_withdrawn_offer(&self, peer: PublicKey) {
+        self.withdrawn_offers.record(peer);
     }
 
     pub(crate) fn complete_direct_attempt(&self, peer: PublicKey, attempt_id: u64) {

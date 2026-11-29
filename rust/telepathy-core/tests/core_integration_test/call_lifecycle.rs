@@ -3577,11 +3577,13 @@ async fn wait_for_prompt_parked<H>(
 }
 
 /// Recreates `test_caller_cancel_during_glare_then_room` from
-/// `core-concurrency-races-pass-02`: caller cancellation completes while glare
-/// replacement is blocked, then collision re-drive must not reclaim a direct-call
-/// slot or raise another prompt before both peers join the room.
+/// `core-concurrency-races-pass-02` (#91): Alice hangs up while Bob's winning
+/// dial is still held on her side, so her call ends before the replacement
+/// session exists and no live stream carries her goodbye. Bob's parked prompt
+/// must still be withdrawn promptly, well inside the offer window it would
+/// otherwise wait out, and both peers must then join the room straight away
+/// without a second prompt.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "regression for core-concurrency-races-pass-02; current collision re-drive reacquires the cancelled direct-call slot, rejects the immediate room join as busy, and opens a second prompt"]
 async fn caller_cancel_during_glare_allows_immediate_room_join_without_second_prompt() {
     init_test_tracing();
     let relay_map = shared_relay_map();
@@ -3589,6 +3591,7 @@ async fn caller_cancel_during_glare_allows_immediate_room_join_without_second_pr
     let (client_a, client_b, contact_a, contact_b, accept_probe_b, call_states_a) =
         setup_parked_prompt_glare(relay_map, &codec_config).await;
     let peer_a = contact_a.get_peer_id();
+    let peer_b = contact_b.get_peer_id();
     let shutdown_guard = TwoClientShutdownGuard {
         a: &client_a,
         b: &client_b,
@@ -3604,17 +3607,27 @@ async fn caller_cancel_during_glare_allows_immediate_room_join_without_second_pr
         .get(&peer_a)
         .map(|state| state.id())
         .expect("bob should register the listener session");
+    // Hold Bob's winning dial on Alice's side right after its handshake, so
+    // Alice's replacement session cannot install before she hangs up.
+    client_a.contact_lookup_probe.park_next(peer_b.as_bytes());
     client_b.session_status_probe.release_connecting();
+    client_a.contact_lookup_probe.wait_parked().await;
     wait_for_prompt_parked(&client_b, &peer_a, listener_id).await;
 
     client_a.telepathy.end_call().await;
+    client_a.contact_lookup_probe.release_parked();
+
+    // The parked prompt expires on its own after the 10 s offer window; the
+    // hang-up has to reach Bob well before that.
+    tokio::time::timeout(Duration::from_secs(3), accept_probe_b.wait_cancelled())
+        .await
+        .expect("bob's parked prompt must be withdrawn when alice hangs up during glare");
 
     let room_members = common::sorted_room_members(&contact_a, &contact_b);
     let (join_a, join_b) = tokio::join!(
         client_a.telepathy.join_room(room_members.clone()),
         client_b.telepathy.join_room(room_members),
     );
-    accept_probe_b.wait_cancelled().await;
     let states_a = call_state_snapshot(&call_states_a);
     let opened_prompts = accept_probe_b.opened.load(Relaxed);
 
