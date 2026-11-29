@@ -616,6 +616,15 @@ where
                 )
             })
         });
+        // Without a live room there is nothing to dial or rearm: drop any room
+        // dials and return before touching the session map. This runs on the
+        // manager loop every second, so reading the map here would stop the loop
+        // from accepting incoming connections whenever a session-map writer is
+        // active, even though no room needs the result.
+        if desired.is_none() {
+            room_dials.cancel_all();
+            return;
+        }
         let sessions: Vec<_> = self
             .session_states
             .read()
