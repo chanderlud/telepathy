@@ -64,10 +64,20 @@ python3 "${SCRIPT_DIR}/wait-for-discovery.py" 127.0.0.1
 export SYSTEM_TEST_ARTIFACTS_DIR="${RUN_ROOT}"
 export TELEPATHY_DISCOVERY_LOG_DIR="${RUN_ROOT}"
 
+# Some sudo policies (including GitHub-hosted runners) reject -E, so forward the
+# variables tests depend on explicitly.
+FORWARDED_ENV=()
+for name in RUST_LOG SYSTEM_TEST_ORDER_SEED; do
+  if [[ -n "${!name:-}" ]]; then
+    FORWARDED_ENV+=("${name}=${!name}")
+  fi
+done
+
 set +e
 sudo -E \
   SYSTEM_TEST_ARTIFACTS_DIR="${RUN_ROOT}" \
   TELEPATHY_DISCOVERY_LOG_DIR="${RUN_ROOT}" \
+  "${FORWARDED_ENV[@]}" \
   "$@"
 STATUS=$?
 set -e
