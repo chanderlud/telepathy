@@ -8,6 +8,7 @@ import 'package:shared_preferences_platform_interface/in_memory_shared_preferenc
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:telepathy/controllers/audio_devices_controller.dart';
 import 'package:telepathy/controllers/audio_settings_controller.dart';
+import 'package:telepathy/controllers/interface_controller.dart';
 import 'package:telepathy/controllers/network_settings_controller.dart';
 import 'package:telepathy/controllers/preferences_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
@@ -117,6 +118,8 @@ Future<void> _pumpSettingsPage(
   await audioSettingsController.init();
   final preferencesController = PreferencesController(options: options);
   await preferencesController.init();
+  final interfaceController = InterfaceController(options: options);
+  await interfaceController.init();
   final telepathy = _FakeTelepathy();
 
   final page = Scaffold(
@@ -145,6 +148,9 @@ Future<void> _pumpSettingsPage(
         ),
         ChangeNotifierProvider<PreferencesController>.value(
           value: preferencesController,
+        ),
+        ChangeNotifierProvider<InterfaceController>.value(
+          value: interfaceController,
         ),
         ChangeNotifierProvider<NetworkSettingsController>.value(
           value: _FakeNetworkSettingsController(options: options),
@@ -238,6 +244,15 @@ class _FakeScreenshareConfig implements ScreenshareConfig {
     required int framerate,
     int? height,
   }) async {}
+
+  @override
+  Future<VideoCapabilities> videoCapabilities() async =>
+      const VideoCapabilities(
+        send: VideoCapabilityAvailability.available(),
+        receive: VideoCapabilityAvailability.available(),
+        sendSources: [],
+        receiveFormats: [],
+      );
 }
 
 class _FakeCapabilities implements Capabilities {

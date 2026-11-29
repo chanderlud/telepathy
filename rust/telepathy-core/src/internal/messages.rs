@@ -17,6 +17,10 @@ pub enum GoodbyeReason {
     AudioDeviceError,
     Error,
     None,
+    /// The sender's session lost a simultaneous-dial collision to its own outbound
+    /// dial. The replacement connection is already established on the sender's side,
+    /// so a pending call offer is re-driven on it rather than ended.
+    SessionReplaced,
 }
 
 impl std::fmt::Display for GoodbyeReason {
@@ -43,6 +47,9 @@ pub(crate) enum ProtocolMessage {
         ringtone: Option<Vec<u8>>,
         audio_header: AudioHeader,
         room_hash: Option<u64>,
+        /// Identifies the call offer; a call re-driven on a collision replacement keeps
+        /// it, so the callee can apply an answer it already gave to the same offer.
+        offer_id: u64,
     },
     HelloAck {
         audio_header: AudioHeader,
