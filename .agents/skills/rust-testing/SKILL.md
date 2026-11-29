@@ -39,6 +39,7 @@ Integration modules:
 * `device_failures`
 * `room_lifecycle`
 * `call_end_copy`
+* `video_sessions`
 
 ## Package Tests
 

@@ -2,6 +2,7 @@
 title: "refactor: Introduce generic video sessions"
 type: refactor
 status: active
+revised: 2026-11-29
 date: 2026-07-17
 deepened: 2026-07-17
 ---
@@ -13,6 +14,10 @@ deepened: 2026-07-17
 Replace screenshare-specific lifecycle, signaling, transport, and bridge contracts with one typed video-session architecture. Preserve the implemented Windows FFmpeg capture/playback behavior as the first statically selected platform adapter, while making future source and platform additions local to domain/configuration and adapter boundaries.
 
 ---
+
+### Revision 2026-11-29
+
+A review found that the single video slot blocked sharing back while receiving (master allowed it), and that any new video field would make older peers fail to decode the call message and end the call. The revision adds the per-role session table, the fixed `VideoEnvelope` with the ALPN bump to `telepathy/session/2`, per-call stream routing, one startup deadline per session, a cached capability probe with verified hardware decoders, and event-driven Flutter state. Cross-platform design questions from the same review are listed under Deferred to Follow-Up Work.
 
 ## Problem Frame
 
@@ -54,7 +59,12 @@ The current flow also has no direct screenshare tests and represents ownership w
 
 - Additional video sources: implement against the source and adapter seams established here.
 - Mobile/web video: add target adapters after platform capture/playback and permission requirements are defined.
-- Connection-wide dynamic uni-stream dispatch: revisit if multiple post-call stream kinds can race for `accept_uni`; this plan keeps one authoritative video-stream acceptor and validates its preamble.
+- Cross-platform video design (from the 2026-11-29 review). Each needs its own decision before implementation:
+  - Make the adapter interface source-scoped and FFmpeg-neutral: `RecordingConfig`, `PlaybackConfig`, and `Capabilities` currently pass through the coordinator, and the backend is chosen once per OS for every source.
+  - Add a frame ingress and egress path across FFI so Android, iOS, and web can capture on the platform side and render into Flutter widgets instead of an ffplay window.
+  - Replace the opaque MPEG-TS byte stream with per-frame media (timestamps, keyframe flags) and add codec parameters to the descriptor, so WebCodecs, MediaCodec, and VideoToolbox can decode it. Consider keyframe requests and bitrate signalling for congested links.
+  - Let room calls drive video; `CallVideo` runs only inside the direct call controller today.
+  - Split the wire source kind from the local source request so display, window, and camera selection never put device IDs on the wire.
 - Automated system-test execution: covered by the hybrid Compose system-test workflow; use the local unprivileged entrypoint or CI privileged entrypoint rather than adding another runner.
 
 ---
@@ -101,21 +111,21 @@ The current flow also has no direct screenshare tests and represents ownership w
 | Adapter granularity | Use a session adapter rather than raw source/sink callbacks. FFmpeg preparation determines negotiated format and owns a child process, pipes, and cleanup as one unit. |
 | Platform selection | Compile exactly one private adapter with target `cfg`: the desktop FFmpeg adapter on Windows, macOS, and Linux, or the unsupported adapter elsewhere. Runtime probing reports capabilities only. A desktop build must not advertise a display capture mode unless its target has an implemented command path and the fresh probe confirms it. Avoid dynamic registries and boxed async backends. |
 | Extensibility model | Use closed, typed source/configuration and lifecycle variants. Future additions become compiler-visible and cannot silently fall through string matching. |
-| Active-session cardinality | Keep one video slot per peer for this scope. Its active resource bundle contains the matching identity and generation, role, phase, cancellation, adapter session, and every transport-worker handle, including `open_uni` and `accept_uni`; neither worker may be detached. Resources install only while the slot still matches that identity and generation. A stale installer immediately cancels and joins its uninstalled bundle. |
+| Active-session cardinality | Each peer keeps a `VideoSessions` table keyed by session ID that admits one session per role and source. Both peers can share a display at once, and a future camera source can run beside a display share. Each session holds its identity, role, phase, cancellation, and its installed worker; no worker is detached. |
 | Negotiation | Use typed offer, ready, reject, and stop controls. Existing screenshare remains automatically accepted when locally supported; readiness is protocol-internal and creates no new UX. |
-| Correlation and crossed starts | Each offer carries an initiator-created wire session identity echoed by ready/reject/stop/preamble. Local generation is only a stale-completion guard. Simultaneous offers resolve deterministically from peer identity; the loser cancels local preparation, emits one local terminal observation, then processes the winning remote identity. |
-| Wire migration | Replace `ScreenshareHeader` in one coordinated cutover. Do not retain parallel legacy signaling or coordinator paths. |
+| Correlation and crossed starts | Each offer carries an initiator-created wire session identity echoed by ready, reject, stop, and the media preamble. Crossed offers no longer conflict: one peer's outgoing share and the other's are different roles, so both proceed. A stopped session's cancelled token, not a local generation, keeps a stale launch from adopting a reused identity. |
+| Wire migration | Replace `ScreenshareHeader` with `ProtocolMessage::Video { envelope }` in one cutover and move the session ALPN to `telepathy/session/2`. The envelope (session ID, body revision, opens-session flag, opaque body) never changes afterwards; later video changes bump the body revision, and a peer that cannot read a body rejects or ends only that session. |
 | Media descriptor | Send stable source kind, codec/format metadata, dimensions, framing revision, and session identity. Never send local device IDs, FFmpeg options, or platform objects. |
-| Stream association | Write a bounded video preamble immediately after opening the uni-stream; validate protocol revision and session identity before adapter startup or payload delivery. |
-| Stream acceptance | Only an accepted matching remote offer may arm one slot-owned `accept_uni`. That wait races cancellation, negotiation timeout, and teardown; no concurrent uni-stream acceptor exists for that connection in this scope. |
+| Stream association | Write a bounded video preamble immediately after opening the uni-stream. The receiver routes the stream by the preamble's session ID and validates the descriptor before adapter startup or payload delivery. |
+| Stream acceptance | One `InboundStreams` router per call accepts every uni stream, reads its preamble with a deadline, and hands it to the receiver registered for that session before Ready was sent. Streams for unknown or finished sessions are refused with `VIDEO_STREAM_REFUSED`, so a late stream cannot fail a newer session. |
 | Cancellation and cleanup | Replace `Arc<Notify>` ownership with durable cancellation. `cancel_and_join` claims only the matching reservation into `Stopping` without clearing it, cancels, closes or resets I/O, then joins the adapter session and every transport worker outside the slot lock. It emits exactly one terminal observation, then clears the matching slot only after joins. `call()`, `call_controller`, and all session teardown paths await this operation before returning. |
 | Stream termination | One transport I/O owner resolves cancellation. Clean EOF intentionally finishes; stop, protocol failure, or interrupted framing resets/abandons the stream. A partially written preamble/frame is never resumed or reused. |
 | Backpressure | Preserve the current direct read-then-send pressure chain with bounded in-flight media memory. No unbounded media channel, per-frame task spawning, or ignored partial child-stdin write is permitted. |
-| Frontend contract | Core owns stopping and cleanup. Flutter receives typed lifecycle observations and issues identity-aware stop requests; callbacks never own correctness. |
+| Frontend contract | Core owns stopping and cleanup. Flutter applies lifecycle events directly, keyed by session, issues identity-aware stop requests, and explains local shares that end in rejection or failure. |
 | Public parity | Native and Flutter surfaces share lifecycle request/stop/events and generic capabilities. Platform configuration ownership may differ internally, but cannot change those public session semantics or turn unavailable persisted/user-selected configuration into a panic. |
-| Terminal observations | Each peer emits exactly one terminal observation for each resolved wire session identity, only after `cancel_and_join` finishes its matching resources. Explicit control is best-effort; absent peer control maps to a local transport-ended reason with deterministic precedence and identity-based deduplication. Stale completion or installation cleans up its own resources without observing or clearing a newer slot. |
+| Terminal observations | Each peer emits exactly one terminal observation per session, only after its worker has joined. A worker that ends without a local stop (window closed, capture ended, deadline) makes the coordinator send Stop to the peer. A receiver that finishes normally stops its stream with `VIDEO_STREAM_CLOSED`, which the sender treats as a clean end. |
 | Failure scope | Video failures end only the affected video session unless the underlying peer/call transport itself has ended. |
-| Configuration | Coordinator accepts only a source request and generic capability result. The internal `Device`, `Encoder`, and `Decoder` vocabulary remains canonical and serializable for adapter-owned settings and probes. Selected adapters read validated source-scoped local settings through the facade; capabilities come from a fresh runtime probe, not persistence. A receiver selects the first locally probed decoder compatible with the negotiated format. Unavailable, receive-only, and send-capable states remain generic, and FFmpeg data never enters coordinator or wire types. |
+| Configuration | Coordinator accepts only a source request and generic capability result. The internal `Device`, `Encoder`, and `Decoder` vocabulary remains canonical for adapter-owned settings and probes. Capabilities come from a probe cached in `ScreenshareConfig`, warmed at startup and refreshed by settings; a probe without an FFmpeg runtime is not kept. Hardware decoders count only after decoding an embedded sample, and receivers prefer NVIDIA, then Quick Sync, then software. |
 
 ---
 
@@ -179,35 +189,35 @@ On desktop targets the selected adapter is FFmpeg-backed; on unsupported targets
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Idle
-    Idle --> Offering: local start reserves generation
-    Idle --> PreparingRemote: valid remote offer
-    Offering --> WaitingReady: adapter prepared and offer sent
-    WaitingReady --> Starting: ready and stream association
-    PreparingRemote --> Starting: adapter prepared and preamble validated
-    Starting --> Active: transport and adapter live
-    Offering --> Stopping: matching reservation claimed
-    WaitingReady --> Stopping: matching reservation claimed
-    PreparingRemote --> Stopping: matching reservation claimed
-    Starting --> Stopping: matching reservation claimed
-    Active --> Stopping: matching reservation claimed
-    Stopping --> Idle: cancel, close/reset I/O, join, observe once, then clear matching slot
+    [*] --> Offering: local start (one per role and source)
+    [*] --> Preparing: valid remote offer
+    Offering --> Starting: peer Ready
+    Preparing --> Starting: playback prepared, receiver registered, Ready sent
+    Starting --> Installed: worker installed under the table lock
+    Installed --> Active: first media moved
+    Offering --> [*]: Reject, expiry, or stop (no worker to join)
+    Starting --> [*]: stop before install
+    Installed --> Stopping: stop, remote Stop, deadline, or teardown
+    Active --> Stopping: stop, remote Stop, or teardown
+    Installed --> [*]: worker ended on its own (peer is told)
+    Active --> [*]: worker ended on its own (peer is told)
+    Stopping --> [*]: worker joined, one terminal event
 ```
 
 Control and transport sequencing:
 
-1. Local start atomically reserves the peer's idle slot and generation.
-2. Sender adapter preparation produces a source-neutral media descriptor without opening Iroh media transport.
-3. Offer is validated and auto-accepted by the receiver only when its selected adapter reports fresh receive support for the negotiated format. Receiver startup selects the first compatible decoder in fresh local probe order; ready or typed rejection returns over control signaling.
-4. Receiver arms one cancellation-aware `accept_uni` only for the accepted offer. Sender opens one uni-stream and immediately writes the versioned identity preamble before media bytes.
-5. Receiver validates the wire session identity before adapter startup. Local generation never crosses the wire.
-6. Coordinator installs the adapter session and every `open_uni` or `accept_uni` worker only if the slot still matches its identity and generation; stale completions cancel and join their own resources without touching a newer slot.
-7. Coordinator starts adapter I/O, preserves bounded backpressure, publishes active observations, and supervises all terminal causes through one cleanup path.
-8. Stop is explicit over control signaling and reinforced by stream closure; either signal claims the matching reservation into `Stopping`, cancels, closes or resets I/O, joins all resources outside the lock, emits one terminal observation, and only then clears the matching slot.
+1. Local start reserves a session for its role and source and sends an offer inside a `VideoEnvelope`.
+2. The receiver checks admission, prepares playback from the cached capability probe, registers the session with the call's stream router, installs its worker, and only then replies Ready. Unavailable playback returns a typed rejection.
+3. On Ready, the sender installs its worker, which opens one uni-stream and writes the preamble before media bytes.
+4. The router reads each incoming stream's preamble and hands it to the matching receiver; anything else is refused.
+5. The session deadline in `CallVideo::launch` is the only startup timer. Media flow publishes Active.
+6. Stop, remote Stop, the deadline, or teardown claims the session into `Stopping`, cancels the worker, and waits for its join before the one terminal event. A worker that ends on its own reports back so the coordinator sends Stop to the peer.
 
 ---
 
 ## Implementation Units
+
+> The units below record the original delivery. The 2026-11-29 review revision replaced the single per-peer slot, local generations, crossed-offer tie-breaking, and per-session `accept_uni` with the session table, video envelope, and stream router described in Key Technical Decisions. Where a unit mentions a slot or generation, read the session table and session-scoped cancellation.
 
 ```mermaid
 flowchart TB

@@ -8,7 +8,6 @@
 * System-test CLI: `rust/telepathy-cli`
 * Flutter: `lib/`
 * Docs: `docs/`
-* Documented solutions: `docs/solutions/` stores searchable architecture and troubleshooting learnings with YAML metadata; `docs/CONCEPTS.md` defines shared project vocabulary. Both are relevant when implementing or debugging in documented areas.
 * System tests: `system-tests/`
 * Generated, never read/edit: `lib/core/rust/*`, `frb_generated.rs`
 
@@ -35,10 +34,6 @@ dart format .
 ```
 
 Format only after cleanup is complete.
-
-## Rust Style
-
-- Import `VideoWorkerStartup` at file top instead of spelling inline paths such as `crate::internal::video::VideoWorkerStartup::Failed`; rename the import only when it conflicts with another name.
 
 ## Rust Tests
 

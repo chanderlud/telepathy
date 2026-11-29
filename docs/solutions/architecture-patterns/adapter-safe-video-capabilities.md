@@ -1,6 +1,7 @@
 ---
 title: Adapter-Safe Video Capabilities Separate Runtime Truth From Configuration
 date: 2026-07-30
+last_updated: 2026-11-29
 category: docs/solutions/architecture-patterns/
 module: telepathy-core video platform
 problem_type: architecture_pattern
@@ -26,7 +27,11 @@ Generic video sessions retain serializable internal `Device`, `Encoder`, and `De
 
 Select one private adapter at compile time in `rust/telepathy-core/src/internal/video/platform.rs`: the desktop FFmpeg adapter for Windows, macOS, and Linux, or the unsupported adapter elsewhere. Keep the coordinator and public contract independent of that selection.
 
-Use one probe snapshot for each attempt. On Windows, the adapter checks the installed FFmpeg demuxers and filters for GDI and Desktop Duplication capture. It checks the encoder listing for send and the ffplay decoder listing for receive. Each command has a deadline and must exit successfully.
+Probe once and cache the result in `CapabilityCache`, owned by `ScreenshareConfig`. The cache is warmed when the configuration loads, so starting a share or answering an offer never waits for FFmpeg. The settings page refreshes it. A probe that found no FFmpeg runtime is not kept, so installing FFmpeg takes effect without a restart.
+
+On Windows, the adapter checks the installed FFmpeg demuxers and filters for GDI and Desktop Duplication capture. It checks the encoder listing for send and the ffplay decoder listing for receive. Each command has a deadline and must exit successfully.
+
+FFmpeg lists hardware decoders (`*_cuvid`, `*_qsv`) whenever it was built with them, even on machines without that hardware. The probe keeps a hardware decoder only after it decodes an embedded one-frame sample (`platform/samples`). Receivers then choose the most preferred usable decoder for the codec: NVIDIA, then Intel Quick Sync, then software (`h264`, `hevc`, `libdav1d`).
 
 Sender preparation checks the saved recording configuration against that snapshot and keeps the selected configuration through Ready. Receiver preparation selects a decoder and the local window dimensions before accepting the offer. The media descriptor can carry unspecified dimensions until capture yields its first frame.
 
@@ -54,7 +59,7 @@ if !capabilities.encoders.contains(&config.encoder)
 }
 ```
 
-The [desktop adapter tests](../../../rust/telepathy-core/src/internal/video/platform/desktop_ffmpeg.rs) cover backend discovery, stale settings, local window sizing, process exit, and readiness. The [platform tests](../../../rust/telepathy-core/src/internal/video/platform.rs) cover unsupported targets.
+The [desktop adapter tests](../../../rust/telepathy-core/src/internal/video/platform/desktop_ffmpeg.rs) cover backend discovery, stale settings, local window sizing, process exit, readiness, and the embedded decode samples. The [platform tests](../../../rust/telepathy-core/src/internal/video/platform.rs) cover unsupported targets, caching, and decoder preference.
 
 ## Related
 

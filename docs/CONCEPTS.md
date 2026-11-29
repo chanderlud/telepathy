@@ -108,20 +108,20 @@ The shareable text encoding of a Room — its name and member peer IDs — that 
 ## Video Sessions
 
 ### Video Session
-A peer-scoped exchange that coordinates one display-media source, its lifecycle controls, and its media transport without owning the underlying call.
+A peer-scoped exchange that carries one video source in one direction, with its lifecycle controls and media stream, without owning the underlying call. Its session ID is chosen by the peer that offers it.
 
-### Video Attempt
-One incarnation of a Video Session, scoped so late asynchronous work from an earlier incarnation cannot affect a later use of the same peer slot.
-
-### Video Slot
-The per-peer lifecycle boundary that admits at most one Video Attempt and remains occupied until that attempt is fully finished.
+### Video Sessions Table
+The per-peer set of live video sessions. It admits at most one session per role and source, so both peers can share a display at the same time.
 
 ### Joined Teardown
-The terminal process that keeps a Video Slot unavailable until all work for its current Video Attempt has finished.
+The terminal process that keeps a video session in the table, holding its role and source, until all of its work has finished. Each session reports exactly one terminal event.
+
+### Video Envelope
+The fixed wire frame around every video control: session ID, body revision, whether it opens a session, and an opaque body. A peer that cannot read a body rejects or ends only that session.
 
 ### Runtime Video Capability
-The current adapter-probed set of video sources and media formats that the running target can send or receive. It is distinct from serializable video configuration, which may name a device or encoder that is no longer available or has no implemented command path.
+The cached, adapter-probed set of video sources, media formats, and usable decoders that the running target can send or receive. Hardware decoders count only after they decode a sample frame. It is distinct from serializable video configuration, which may name a device or encoder that is no longer available or has no implemented command path.
 
 ## Relationships
 
-A Video Slot owns one Video Attempt at a time. Joined Teardown preserves that ownership until the attempt has fully finished, after which the slot may admit a replacement attempt.
+A Video Sessions Table holds sessions for one peer. Joined Teardown keeps each session's place until it has fully finished, after which the same role and source can start again. Every control for a session travels in a Video Envelope.
