@@ -1050,8 +1050,17 @@ pub struct SessionState {
     /// for adoption by the replacement instead of being cancelled.
     replaced_by_outbound: AtomicBool,
 
+    /// Set when a simultaneous-dial collision replaced this session, whichever
+    /// side's dial won.
+    replaced_by_collision: AtomicBool,
+
+    /// Set when the peer said (`GoodbyeReason::SessionReplaced`) that its own dial
+    /// replaced its end of this session; a pending offer from it is re-driven on the
+    /// replacement.
+    peer_session_replaced: AtomicBool,
+
     /// Set once a direct call on this session delivered `Connected`. An accepted
-    /// answer can only carry over to a collision replacement while it is unset.
+    /// answer carries over to a collision replacement only while it is unset.
     call_connected: AtomicBool,
 
     room_admission: AtomicU64,
@@ -1077,6 +1086,8 @@ impl SessionState {
             stop_screenshare: Default::default(),
             finished: Default::default(),
             replaced_by_outbound: AtomicBool::new(false),
+            replaced_by_collision: AtomicBool::new(false),
+            peer_session_replaced: AtomicBool::new(false),
             call_connected: AtomicBool::new(false),
             room_admission: AtomicU64::new(0),
             reconcile_room_generation: AtomicU64::new(0),
@@ -1102,6 +1113,22 @@ impl SessionState {
 
     pub(crate) fn was_replaced_by_outbound(&self) -> bool {
         self.replaced_by_outbound.load(Relaxed)
+    }
+
+    pub(crate) fn mark_replaced_by_collision(&self) {
+        self.replaced_by_collision.store(true, Relaxed);
+    }
+
+    pub(crate) fn was_replaced_by_collision(&self) -> bool {
+        self.replaced_by_collision.load(Relaxed)
+    }
+
+    pub(crate) fn mark_peer_session_replaced(&self) {
+        self.peer_session_replaced.store(true, Relaxed);
+    }
+
+    pub(crate) fn peer_session_replaced(&self) -> bool {
+        self.peer_session_replaced.load(Relaxed)
     }
 
     pub(crate) fn mark_call_connected(&self) {

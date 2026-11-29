@@ -103,9 +103,9 @@ where
     /// so the user's prompt survives the swap instead of being cancelled.
     pending_accept_transfers: PendingAcceptTransferRegistry,
 
-    /// The user's answer to an incoming offer, kept so that when our own dial replaces
-    /// the answering session before its call connects, the replacement answers the
-    /// caller's re-driven offer instead of prompting again.
+    /// The user's answer to an incoming offer, kept so that when a dial collision
+    /// replaces the answering session, the replacement answers the caller's re-driven
+    /// offer instead of prompting again.
     accepted_answers: AcceptedAnswerRegistry,
 
     /// Keeps track of and controls the sessions
@@ -889,6 +889,7 @@ where
                     if connection.side().is_client() {
                         old_state.mark_replaced_by_outbound();
                     }
+                    old_state.mark_replaced_by_collision();
                     old_state.teardown().await;
                 }
             } else if let Some(candidate) = deferred_candidate {
@@ -1744,9 +1745,9 @@ where
                     cancel_prompt = Some(transfer.cancel);
                     accept_handle = Some(transfer.handle);
                 } else if self.accepted_answers.take_superseded(peer) {
-                    // The user already accepted this offer on the session our own dial
-                    // replaced before the call connected; answer the caller's re-driven
-                    // offer instead of prompting again.
+                    // The user already accepted this offer on a session that a dial
+                    // collision replaced; answer the caller's re-driven offer instead of
+                    // prompting again.
                     info!(event = "accepted_answer_transferred", peer.id = %peer);
                     answer_transferred = true;
                 } else {
@@ -1858,9 +1859,9 @@ where
                     return Ok(IncomingNegotiationOutcome::ContinueSession);
                 }
 
-                // Keep the user's answer while this negotiation runs: if our own dial
-                // replaces this session before the call connects, the caller re-drives
-                // the offer on the replacement, which applies this answer.
+                // Keep the user's answer while this negotiation runs: if a dial collision
+                // replaces this session, the caller re-drives the offer on the
+                // replacement, which applies this answer.
                 let _accepted_answer = (prompt_guard.is_some() || answer_transferred)
                     .then(|| self.accepted_answers.record(peer, io.state));
 
@@ -2704,6 +2705,11 @@ where
                     match message {
                         ProtocolMessage::Goodbye { reason } => {
                             debug!(event = "call_goodbye_received", ?reason);
+                            // A caller still waiting for our HelloAck lost its end of this
+                            // session to its own dial and re-drives the offer there.
+                            if reason == GoodbyeReason::SessionReplaced {
+                                o.state.mark_peer_session_replaced();
+                            }
                             let message = CallEndMessage::from_goodbye_reason(reason).into_string();
                             break Ok(CallControllerOutcome::Notify {
                                 message,
@@ -4224,8 +4230,8 @@ struct AcceptedAnswerRegistry {
 
 impl AcceptedAnswerRegistry {
     /// Records that the user accepted `peer`'s offer on `source`. The returned guard
-    /// forgets the answer when the negotiation ends, unless `source` lost a collision
-    /// to our own dial, whose replacement may still receive the re-driven offer.
+    /// forgets the answer when the negotiation ends, unless a collision replaced
+    /// `source`, whose replacement may still receive the re-driven offer.
     fn record(&self, peer: PublicKey, source: &Arc<SessionState>) -> AcceptedAnswerGuard {
         self.inner.lock().unwrap().insert(
             peer,
@@ -4241,16 +4247,18 @@ impl AcceptedAnswerRegistry {
         }
     }
 
-    /// Takes the answer for `peer` and reports whether it still applies: its session
-    /// was replaced by our own dial before the call connected, and the caller's offer
-    /// window has not elapsed.
+    /// Takes the answer for `peer` and reports whether it still applies within the
+    /// caller's offer window: a collision replaced its session before the call
+    /// connected, or the caller said its own end was replaced. That goodbye only comes
+    /// from a caller still waiting for our HelloAck, so its call never connected.
     fn take_superseded(&self, peer: PublicKey) -> bool {
         let Some(answer) = self.inner.lock().unwrap().remove(&peer) else {
             return false;
         };
-        answer.source.was_replaced_by_outbound()
-            && !answer.source.call_connected()
-            && answer.accepted_at.elapsed() < PARKED_ACCEPT_TRANSFER_TIMEOUT
+        let source = &answer.source;
+        let superseded = (source.was_replaced_by_collision() && !source.call_connected())
+            || source.peer_session_replaced();
+        superseded && answer.accepted_at.elapsed() < PARKED_ACCEPT_TRANSFER_TIMEOUT
     }
 
     fn clear(&self) {
@@ -4266,7 +4274,7 @@ struct AcceptedAnswerGuard {
 
 impl Drop for AcceptedAnswerGuard {
     fn drop(&mut self) {
-        if self.source.was_replaced_by_outbound() {
+        if self.source.was_replaced_by_collision() || self.source.peer_session_replaced() {
             return;
         }
         let mut answers = self.registry.inner.lock().unwrap();

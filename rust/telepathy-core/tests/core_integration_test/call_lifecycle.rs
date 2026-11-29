@@ -2718,16 +2718,32 @@ async fn callee_replacement_keeps_caller_offer_until_slow_replacement_installs()
 /// winning session before the replaced negotiation can resume.
 #[tokio::test(flavor = "multi_thread")]
 async fn accept_on_session_replaced_by_own_dial_answers_redriven_call() {
+    accept_on_replaced_session_answers_redriven_call(true).await;
+}
+
+/// Mirror of `accept_on_session_replaced_by_own_dial_answers_redriven_call` from CI
+/// run 46298150942 (sweep 0): Alice's own dial won the glare, so Bob's answering
+/// session was replaced by the caller's dial rather than his own, and Alice
+/// re-drove her still-pending call on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn accept_on_session_replaced_by_caller_dial_answers_redriven_call() {
+    accept_on_replaced_session_answers_redriven_call(false).await;
+}
+
+/// Bob accepts Alice's call on the session that carried her Hello, and a dial still
+/// in flight from the collision winner (Bob when `callee_dial_wins`, otherwise
+/// Alice) replaces that session before Bob's HelloAck goes out.
+async fn accept_on_replaced_session_answers_redriven_call(callee_dial_wins: bool) {
     init_test_tracing();
     let relay_map = shared_relay_map();
     let codec_config = CodecConfig::new(true, true, 5.0);
 
-    // Bob sorts before Alice so Bob's outbound (client) dial wins the glare on
-    // both sides, the geometry from the CI failure.
+    // The peer that sorts first wins the glare with its outbound (client) dial
+    // on both sides.
     let (key_a, key_b) = loop {
         let key_a = SecretKey::generate();
         let key_b = SecretKey::generate();
-        if key_b.public() < key_a.public() {
+        if (key_b.public() < key_a.public()) == callee_dial_wins {
             break (key_a, key_b);
         }
     };
@@ -2736,6 +2752,7 @@ async fn accept_on_session_replaced_by_own_dial_answers_redriven_call() {
     let contact_b = Contact::new("Björn Åström".to_string(), key_b.public().to_string())
         .expect("contact b invalid");
     let peer_a = contact_a.get_peer_id();
+    let peer_b = contact_b.get_peer_id();
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
@@ -2789,15 +2806,25 @@ async fn accept_on_session_replaced_by_own_dial_answers_redriven_call() {
         dropped: AtomicBool::new(false),
     };
 
-    // Bob's dial stays in flight while Alice's dial installs the listener
-    // session on Bob and her Hello opens Bob's prompt on it.
-    client_b.session_status_probe.park_connecting();
-    client_b.telepathy.start_session(&contact_a).await;
-    client_b
-        .session_status_probe
-        .wait_for(peer_a.as_bytes(), SessionStatus::Connecting)
-        .await;
-    client_a.telepathy.start_session(&contact_b).await;
+    // The winner's dial stays in flight while the loser's dial installs the
+    // session that carries Alice's Hello and opens Bob's prompt.
+    if callee_dial_wins {
+        client_b.session_status_probe.park_connecting();
+        client_b.telepathy.start_session(&contact_a).await;
+        client_b
+            .session_status_probe
+            .wait_for(peer_a.as_bytes(), SessionStatus::Connecting)
+            .await;
+        client_a.telepathy.start_session(&contact_b).await;
+    } else {
+        client_a.session_status_probe.park_connecting();
+        client_a.telepathy.start_session(&contact_b).await;
+        client_a
+            .session_status_probe
+            .wait_for(peer_b.as_bytes(), SessionStatus::Connecting)
+            .await;
+        client_b.telepathy.start_session(&contact_a).await;
+    }
     wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
     client_a
         .telepathy
@@ -2817,9 +2844,13 @@ async fn accept_on_session_replaced_by_own_dial_answers_redriven_call() {
         )
         .await;
 
-    // Bob's own dial now completes and replaces the listener session, and
+    // The winner's dial now completes and replaces the answering session, and
     // Alice re-drives her pending call on the winning session.
-    client_b.session_status_probe.release_connecting();
+    if callee_dial_wins {
+        client_b.session_status_probe.release_connecting();
+    } else {
+        client_a.session_status_probe.release_connecting();
+    }
 
     // The re-driven Hello reached Bob's winning session once it either raised a
     // second prompt or answered it from Bob's earlier accept.

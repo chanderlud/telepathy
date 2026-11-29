@@ -23,10 +23,10 @@ tags: [session-collision, glare, accept-prompt, prompt-transfer, goodbye, concur
 
 ## Problem
 
-In a simultaneous dial, the callee's own dial can replace the session that
-carries the caller's offer. The caller is expected to re-drive its still-pending
-offer on the replacement, and the callee adopts its open prompt there. Two
-orderings broke that hand-off (CI run 46290125181):
+In a simultaneous dial, either peer's dial can replace the session that carries
+the caller's offer. The caller is expected to re-drive its still-pending offer
+on the replacement, and the callee adopts its open prompt there. Three orderings
+broke that hand-off (CI runs 46290125181 and 46298150942):
 
 1. **Caller gave up too early (sweep 1).** The callee ended the losing session
    with `Goodbye(SessionStopped)` and closed it. The caller waited a fixed
@@ -38,6 +38,11 @@ orderings broke that hand-off (CI run 46290125181):
    session within a millisecond of its own dial replacing it. The accepted
    negotiation died with that session (no `Connected`, no `CallEnded`), the
    caller re-drove the offer, and the replacement raised a second prompt.
+3. **Accepted answer lost to the caller's replacement (run 46298150942, sweep
+   0).** The caller's own dial won. The callee had already accepted and
+   connected on the losing session, but the caller replaced that session before
+   reading the HelloAck. The callee's call ended on the caller's goodbye, the
+   caller re-drove the offer, and the callee was prompted again.
 
 ## Solution
 
@@ -53,13 +58,19 @@ orderings broke that hand-off (CI run 46290125181):
   the goodbye into a bare transport error.
 - `AcceptedAnswerRegistry` records the user's answer while the accepted
   negotiation runs. When the replacement receives the re-driven offer, it
-  applies that answer without prompting, but only if the answering session was
-  replaced by our own dial, its call never delivered `Connected`, and the
-  offer window has not elapsed.
+  applies that answer without prompting, within the offer window, if either a
+  collision replaced the answering session (whichever dial won) before its call
+  delivered `Connected`, or the caller's `SessionReplaced` goodbye ended that
+  call. The caller only sends that goodbye while it is still waiting for the
+  HelloAck, so its side of the call never connected.
 
-Covered by `callee_replacement_keeps_caller_offer_until_slow_replacement_installs`
-and `accept_on_session_replaced_by_own_dial_answers_redriven_call` in
-`call_lifecycle.rs`; both fail on the previous code with the CI symptoms.
+Covered by `callee_replacement_keeps_caller_offer_until_slow_replacement_installs`,
+`accept_on_session_replaced_by_own_dial_answers_redriven_call`, and
+`accept_on_session_replaced_by_caller_dial_answers_redriven_call` in
+`call_lifecycle.rs`; each fails on the previous code with the CI symptom. The
+goodbye-ended variant of ordering 3 needs the caller to hold off reading a
+HelloAck that has already arrived, which the in-process harness cannot arrange;
+the system test covers it.
 
 ## Limits
 
@@ -68,4 +79,7 @@ and `accept_on_session_replaced_by_own_dial_answers_redriven_call` in
   ends with it. That ordering is not re-driven.
 - A re-driven offer that reaches the replacement while the losing session's
   accepted call still holds the slot gets `Busy`.
+- In ordering 3 the goodbye and the re-driven Hello travel on different
+  connections. If the Hello is handled first, the callee is still prompted
+  again.
 
