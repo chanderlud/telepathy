@@ -2021,6 +2021,18 @@ where
             select! {
                 _ = io.state.stop_session.cancelled() => {
                     info!(event = "session_stopped_waiting_hello_ack");
+                    // Teardown cancels stop_session and notifies end_call together, so this
+                    // branch can win the race. Send the same replacement goodbye as the
+                    // end_call branch so the callee keeps its prompt.
+                    if io.state.was_replaced_by_outbound() {
+                        _ = write_message(
+                            io.send,
+                            &ProtocolMessage::Goodbye {
+                                reason: GoodbyeReason::SessionStopped,
+                            },
+                        )
+                        .await;
+                    }
                     release_pending(
                         &self.session_states,
                         peer,
