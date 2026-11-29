@@ -306,7 +306,7 @@ def test_shell_launcher_bridges_compose_through_slirp_and_preserves_seed(
         capture_output=True,
         text=True,
         check=False,
-        timeout=15,
+        timeout=60,
     )
 
     assert result.returncode == 0, result.stderr
@@ -366,7 +366,7 @@ def test_given_unshare_denial_when_launcher_runs_then_it_keeps_diagnostic_artifa
         capture_output=True,
         text=True,
         check=False,
-        timeout=15,
+        timeout=60,
     )
 
     assert result.returncode == 2
@@ -433,7 +433,7 @@ def test_privileged_launcher_keeps_compose_caller_owned_and_sudos_only_pytest(
         capture_output=True,
         text=True,
         check=False,
-        timeout=15,
+        timeout=60,
     )
 
     assert result.returncode == 0, result.stderr

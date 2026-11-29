@@ -42,7 +42,8 @@ use crate::types::{
 };
 use chrono::Local;
 use iroh::endpoint::{
-    ConnectError, ConnectingError, Connection, ConnectionError, RecvStream, SendStream, VarInt,
+    Accepting, ConnectError, ConnectingError, Connection, ConnectionError, RecvStream, SendStream,
+    VarInt,
 };
 use iroh::{Endpoint, PublicKey};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -458,33 +459,19 @@ where
                         }
                     };
 
-                    match accepting.await {
-                        Ok(connection) => {
-                            let peer_id = connection.remote_id();
-                            let contact = self.callbacks.get_contact(peer_id.to_vec()).await;
-
-                            if contact.is_none() && !self.is_admitted_room_peer(&peer_id).await? {
-                                warn!(event = "unknown_peer_connected", peer.id = %peer_id);
-                                connection.close(VarInt::from_u32(1), b"unknown peer");
-                                continue;
-                            }
-
-                            let candidate_attempt = self.handoff_incoming_candidate(peer_id);
-                            let self_clone = self.clone();
-                            handles.push(spawn_task(async move {
-                                if let Err(error) = self_clone
-                                    .initialize_session(peer_id, connection, None, candidate_attempt)
-                                    .await
-                                {
-                                    error!(event = "session_init_failed", error = %error);
-                                }
-                            }))
+                    // Complete the handshake off the manager loop: awaiting it inline
+                    // stalls every queued incoming connection behind one slow or
+                    // abandoned handshake until the QUIC idle timeout fires.
+                    let self_clone = self.clone();
+                    let accept_cancellation = iteration_cancellation.clone();
+                    handles.push(spawn_task(
+                        async move {
+                            self_clone
+                                .accept_incoming_session(accepting, accept_cancellation)
+                                .await;
                         }
-                        Err(error) => {
-                            warn!(event = "incoming_connection_failed", error = %error);
-                            continue;
-                        }
-                    }
+                        .in_current_span(),
+                    ));
                 }
                 Some(event) = dial_event_receiver.recv() => {
                     match event {
@@ -660,6 +647,52 @@ where
         }
     }
 
+    /// Completes one incoming handshake and starts its session.
+    async fn accept_incoming_session(
+        &self,
+        accepting: Accepting,
+        iteration_cancellation: CancellationToken,
+    ) {
+        let connection = select! {
+            biased;
+            _ = self.core_state.stop_manager.cancelled() => return,
+            _ = iteration_cancellation.cancelled() => return,
+            result = accepting => match result {
+                Ok(connection) => connection,
+                Err(error) => {
+                    warn!(event = "incoming_connection_failed", error = %error);
+                    return;
+                }
+            },
+        };
+
+        let peer_id = connection.remote_id();
+        let contact = self.callbacks.get_contact(peer_id.to_vec()).await;
+        if contact.is_none() {
+            match self.is_admitted_room_peer(&peer_id).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    warn!(event = "unknown_peer_connected", peer.id = %peer_id);
+                    connection.close(VarInt::from_u32(1), b"unknown peer");
+                    return;
+                }
+                Err(error) => {
+                    error!(event = "incoming_admission_check_failed", peer.id = %peer_id, error = %error);
+                    connection.close(VarInt::from_u32(1), b"admission check failed");
+                    return;
+                }
+            }
+        }
+
+        let candidate_attempt = self.handoff_incoming_candidate(peer_id);
+        if let Err(error) = self
+            .initialize_session(peer_id, connection, None, candidate_attempt)
+            .await
+        {
+            error!(event = "session_init_failed", error = %error);
+        }
+    }
+
     async fn open_room_session(
         &self,
         launch: RoomDialLaunch,
@@ -820,6 +853,7 @@ where
             should_keep_new_session(&local_peer, &peer, connection.side().is_client());
         let mut states = self.session_states.write().await;
         let mut deferred_candidate = None;
+        let mut retained_transport = None;
         let old_state_option = if let Some(old_state) = states.get(&peer).cloned() {
             if keep_new_session {
                 states.insert(peer, state.clone());
@@ -870,8 +904,120 @@ where
                     connection.side.client = connection.side().is_client()
                 );
 
+                let is_client = connection.side().is_client();
+                let stream_result = if is_client {
+                    Span::current().record("session.role", "dialer");
+                    select! {
+                        _ = candidate.cancelled() => {
+                            connection.close(VarInt::from_u32(0), b"session candidate canceled");
+                            return Ok(());
+                        }
+                        _ = connection.closed() => return Ok(()),
+                        result = connection.open_bi() => result,
+                    }
+                } else {
+                    Span::current().record("session.role", "listener");
+                    select! {
+                        _ = candidate.cancelled() => {
+                            connection.close(VarInt::from_u32(0), b"session candidate canceled");
+                            return Ok(());
+                        }
+                        _ = connection.closed() => return Ok(()),
+                        result = connection.accept_bi() => result,
+                    }
+                };
+                let mut transport = match stream_result {
+                    Ok(streams) => SessionTransport::new(streams),
+                    Err(error) => {
+                        error!(event = "session_candidate_stream_failure", error = ?error, peer.id = %peer);
+                        return Ok(());
+                    }
+                };
+                if is_client {
+                    select! {
+                        _ = candidate.cancelled() => {
+                            connection.close(VarInt::from_u32(0), b"session candidate canceled");
+                            return Ok(());
+                        }
+                        _ = connection.closed() => return Ok(()),
+                        result = write_message(&mut transport.send, &ProtocolMessage::KeepAlive) => {
+                            if let Err(error) = result {
+                                warn!(event = "session_candidate_bootstrap_write_failure", error = ?error, peer.id = %peer);
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+
+                loop {
+                    let slot_before_read = self.core_state.call_slot.snapshot()?;
+                    select! {
+                        _ = candidate.cancelled() => {
+                            connection.close(VarInt::from_u32(0), b"session candidate canceled");
+                            return Ok(());
+                        }
+                        _ = connection.closed() => return Ok(()),
+                        _ = old_state.finished() => break,
+                        result = read_message(&mut transport.recv) => {
+                            let message = match result {
+                                Ok(message) => message,
+                                Err(error) => {
+                                    warn!(event = "session_candidate_stream_read_failure", error = ?error, peer.id = %peer);
+                                    return Ok(());
+                                }
+                            };
+                            let can_reply_busy = if matches!(
+                                &message,
+                                ProtocolMessage::Hello {
+                                    ringtone,
+                                    audio_header,
+                                    room_hash: None,
+                                    ..
+                                } if audio_header.is_valid() && ringtone_is_within_limit(ringtone)
+                            ) {
+                                let slot_after_read = self.core_state.call_slot.snapshot()?;
+                                let predecessor_current = {
+                                    let states = self.session_states.read().await;
+                                    states.get(&peer).is_some_and(|current| current.id == old_state.id)
+                                };
+                                !candidate.is_cancelled()
+                                    && !old_state.is_finished()
+                                    && predecessor_current
+                                    && slot_before_read == slot_after_read
+                                    && slot_after_read.state == CallSlotState::ActiveDirect
+                                    && slot_after_read.direct_peer == Some(peer)
+                            } else {
+                                false
+                            };
+
+                            match &message {
+                                ProtocolMessage::KeepAlive => {
+                                    info!(event = "session_candidate_keepalive_received", peer.id = %peer);
+                                    continue;
+                                }
+                                ProtocolMessage::Busy => continue,
+                                _ if can_reply_busy => {
+                                    if let Err(error) = write_message(&mut transport.send, &ProtocolMessage::Busy).await {
+                                        warn!(event = "session_candidate_busy_write_failure", error = ?error, peer.id = %peer);
+                                        return Ok(());
+                                    }
+                                }
+                                _ => {
+                                    transport.buffered_message = Some(message);
+                                    info!(
+                                        event = "session_candidate_message_buffered",
+                                        peer.id = %peer,
+                                        session.id = %state.id,
+                                        old_session.id = %old_state.id
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
                 select! {
-                    biased;
                     _ = candidate.cancelled() => {
                         connection.close(VarInt::from_u32(0), b"session candidate canceled");
                         return Ok(());
@@ -894,6 +1040,7 @@ where
                 self.publish_session_locked(peer);
                 candidate.promote();
                 drop(states);
+                retained_transport = Some(transport);
                 info!(
                     event = "session_collision_candidate_promoted",
                     peer.id = %peer,
@@ -931,7 +1078,14 @@ where
         });
 
         let _ = self
-            .session_outer(peer, &connection, &state, &contact, message_channel)
+            .session_outer(
+                peer,
+                &connection,
+                &state,
+                &contact,
+                message_channel,
+                retained_transport,
+            )
             .await;
         state.mark_finished();
 
@@ -1027,9 +1181,13 @@ where
             // per-session state
             connection.close(VarInt::from_u32(0), &[]);
             // release any pending negotiation owned by this session
-            self.core_state
-                .call_slot
-                .release_if_pending_for_peer(peer)?;
+            // A parked accept prompt owns the pending generation until the caller's
+            // replacement session adopts it or the park expires and releases it.
+            if !self.pending_accept_transfers.holds(peer) {
+                self.core_state
+                    .call_slot
+                    .release_if_pending_for_peer(peer)?;
+            }
             states.remove(&peer);
             // clean up output volume state
             self.core_state.reset_peer_output_volume(&contact.peer_id)?;
@@ -1079,34 +1237,40 @@ where
         state: &Arc<SessionState>,
         contact: &Contact,
         mut message_channel: (Sender<ProtocolMessage>, Receiver<ProtocolMessage>),
+        retained_transport: Option<SessionTransport>,
     ) -> Result<()> {
-        let stream_result = if connection.side().is_client() {
-            Span::current().record("session.role", "dialer");
-            connection.open_bi().await
-        } else {
-            Span::current().record("session.role", "listener");
-            connection.accept_bi().await
-        };
+        let uses_retained_transport = retained_transport.is_some();
+        let transport = match retained_transport {
+            Some(transport) => transport,
+            None => {
+                let stream_result = if connection.side().is_client() {
+                    Span::current().record("session.role", "dialer");
+                    connection.open_bi().await
+                } else {
+                    Span::current().record("session.role", "listener");
+                    connection.accept_bi().await
+                };
 
-        let stream = match stream_result {
-            Ok(streams) => streams,
-            Err(error) => {
-                error!(event = "session_stream_failure", error = ?error, peer.id = %peer);
-                return Ok(());
+                match stream_result {
+                    Ok(streams) => SessionTransport::new(streams),
+                    Err(error) => {
+                        error!(event = "session_stream_failure", error = ?error, peer.id = %peer);
+                        return Ok(());
+                    }
+                }
             }
         };
 
         // controls keep alive messages
         let mut keep_alive = interval(KEEP_ALIVE);
-        // the length delimited transport used for the session
-        let mut send = LengthDelimitedCodec::builder()
-            .max_frame_length(SESSION_MAX_FRAME_LENGTH)
-            .length_field_type::<u64>()
-            .new_write(stream.0);
-        let mut recv = LengthDelimitedCodec::builder()
-            .max_frame_length(SESSION_MAX_FRAME_LENGTH)
-            .length_field_type::<u64>()
-            .new_read(stream.1);
+        if uses_retained_transport {
+            keep_alive.reset();
+        }
+        let SessionTransport {
+            mut send,
+            mut recv,
+            buffered_message,
+        } = transport;
 
         // the dialer for room sessions always starts a call
         if self.is_in_room(&peer).await && connection.side().is_client() {
@@ -1140,6 +1304,7 @@ where
             state,
             message_channel: &mut message_channel,
             keep_alive: &mut keep_alive,
+            buffered_message,
         };
 
         loop {
@@ -1730,7 +1895,24 @@ where
                     }
                 }
             }
-            result = read_message(io.recv) => {
+            result = read_session_message(&mut io.buffered_message, io.recv) => {
+                // The caller's session was replaced by its own collision winner, which
+                // re-drives this call on the replacement. Keep the prompt and its pending
+                // generation parked for that session instead of treating it as a hang-up.
+                if matches!(
+                    result,
+                    Ok(ProtocolMessage::Goodbye {
+                        reason: GoodbyeReason::SessionStopped
+                    })
+                ) && pending_slot.is_some()
+                    && let Some(guard) = prompt_guard.as_mut()
+                {
+                    info!(event = "accept_prompt_parked_for_caller_replacement", peer.id = %peer);
+                    guard.park_for_replacement();
+                    // Returning without `release_pending` leaves the pending generation to the
+                    // parked prompt.
+                    return Ok(IncomingNegotiationOutcome::ContinueSession);
+                }
                 // Receiving any message during the accept prompt means the caller hung up (Goodbye)
                 // or sent something out-of-protocol; abort negotiation but keep the session alive.
                 release_pending(
@@ -1832,6 +2014,9 @@ where
         )
         .await?;
         info!(event = "outgoing_negotiation_waiting_hello_ack", peer.id = %peer);
+        // Fix the deadline once: messages that keep the negotiation going (KeepAlive in
+        // particular, sent on the same period as HELLO_TIMEOUT) must not restart it.
+        let hello_deadline = Instant::now() + hello_timeout;
 
         // Set when a Goodbye arrives mid-negotiation: a room teardown goodbye from the
         // previous generation can cross with a fresh join (end_call followed by an
@@ -1844,6 +2029,18 @@ where
             select! {
                 _ = io.state.stop_session.cancelled() => {
                     info!(event = "session_stopped_waiting_hello_ack");
+                    // Teardown cancels stop_session and notifies end_call together, so this
+                    // branch can win the race. Send the same replacement goodbye as the
+                    // end_call branch so the callee keeps its prompt.
+                    if io.state.was_replaced_by_outbound() {
+                        _ = write_message(
+                            io.send,
+                            &ProtocolMessage::Goodbye {
+                                reason: GoodbyeReason::SessionStopped,
+                            },
+                        )
+                        .await;
+                    }
                     release_pending(
                         &self.session_states,
                         peer,
@@ -1874,7 +2071,16 @@ where
                 }
                 _ = io.state.end_call.notified() => {
                     info!(event = "end_call_notified_waiting_hello_ack");
-                    write_message(io.send, &ProtocolMessage::goodbye()).await?;
+                    // When our own collision winner replaced this session, tell the callee
+                    // so it keeps its prompt for the call re-driven on the replacement.
+                    let goodbye = if io.state.was_replaced_by_outbound() {
+                        ProtocolMessage::Goodbye {
+                            reason: GoodbyeReason::SessionStopped,
+                        }
+                    } else {
+                        ProtocolMessage::goodbye()
+                    };
+                    write_message(io.send, &goodbye).await?;
                     release_pending(
                         &self.session_states,
                         peer,
@@ -1884,7 +2090,10 @@ where
                     .await?;
                     return Ok(OutgoingNegotiationOutcome::CallEnded);
                 }
-                result = timeout(hello_timeout, read_message(io.recv)) => {
+                result = timeout(
+                    hello_deadline.saturating_duration_since(Instant::now()),
+                    read_session_message(&mut io.buffered_message, io.recv),
+                ) => {
                     match result {
                         Err(_elapsed) => {
                             warn!(
@@ -2006,7 +2215,7 @@ where
                 info!(event = "session_stopped");
                 Ok(false)
             },
-            result = read_message(io.recv) => {
+            result = read_session_message(&mut io.buffered_message, io.recv) => {
                 info!(event = "session_message_received", ?result);
                 let mut other_ringtone = None;
                 let remote_audio_header;
@@ -3431,6 +3640,28 @@ pub(crate) struct OptionalCallArgs<'a> {
     state: &'a Arc<SessionState>,
 }
 
+struct SessionTransport {
+    send: FramedWrite<SendStream, LengthDelimitedCodec>,
+    recv: FramedRead<RecvStream, LengthDelimitedCodec>,
+    buffered_message: Option<ProtocolMessage>,
+}
+
+impl SessionTransport {
+    fn new((send, recv): (SendStream, RecvStream)) -> Self {
+        Self {
+            send: LengthDelimitedCodec::builder()
+                .max_frame_length(SESSION_MAX_FRAME_LENGTH)
+                .length_field_type::<u64>()
+                .new_write(send),
+            recv: LengthDelimitedCodec::builder()
+                .max_frame_length(SESSION_MAX_FRAME_LENGTH)
+                .length_field_type::<u64>()
+                .new_read(recv),
+            buffered_message: None,
+        }
+    }
+}
+
 /// Shared session transport and control handles passed through negotiation and handshake.
 pub(crate) struct SessionIo<'a> {
     pub(crate) send: &'a mut FramedWrite<SendStream, LengthDelimitedCodec>,
@@ -3439,6 +3670,18 @@ pub(crate) struct SessionIo<'a> {
     pub(crate) state: &'a Arc<SessionState>,
     pub(crate) message_channel: &'a mut (Sender<ProtocolMessage>, Receiver<ProtocolMessage>),
     pub(crate) keep_alive: &'a mut Interval,
+    buffered_message: Option<ProtocolMessage>,
+}
+
+async fn read_session_message(
+    buffered_message: &mut Option<ProtocolMessage>,
+    recv: &mut FramedRead<RecvStream, LengthDelimitedCodec>,
+) -> Result<ProtocolMessage> {
+    if let Some(message) = buffered_message.take() {
+        Ok(message)
+    } else {
+        read_message(recv).await
+    }
 }
 
 /// Per-call inputs for [`TelepathyCore::negotiate_incoming_call`].
@@ -3971,6 +4214,15 @@ impl AcceptPromptGuard {
         self.handle = None;
         self.cancel = None;
     }
+
+    /// Parks the open prompt for adoption by the caller's replacement session,
+    /// regardless of how this session ends.
+    fn park_for_replacement(&mut self) {
+        if let (Some(handle), Some(cancel)) = (self.handle.take(), self.cancel.take()) {
+            self.registry
+                .park(self.peer, self.generation, handle, cancel, &self.call_slot);
+        }
+    }
 }
 
 impl Drop for AcceptPromptGuard {
@@ -4076,6 +4328,10 @@ impl PendingAcceptTransferRegistry {
             transfer.cancel.notify_one();
         }
     }
+
+    fn holds(&self, peer: PublicKey) -> bool {
+        self.inner.lock().unwrap().contains_key(&peer)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -4124,15 +4380,17 @@ impl PendingSessionCandidateRegistry {
         predecessor_id: Uuid,
     ) -> Option<PendingSessionCandidateLease> {
         let mut candidates = self.inner.lock().unwrap();
-        let terminal_pending = if let Some(candidate) = candidates.get(&peer) {
-            if candidate.resolution.aborted() {
-                let terminal_pending = candidate.predecessor_id == predecessor_id
-                    && candidate.resolution.terminal_pending.load(Relaxed);
-                candidates.remove(&peer);
-                terminal_pending
-            } else {
-                return None;
-            }
+        let terminal_pending = if let Some(candidate) = candidates.remove(&peer) {
+            // The newest connection supersedes a parked candidate. A peer only dials
+            // while it has no session of its own, so a fresh connection during parking
+            // means the parked one belongs to a previous incarnation of that peer (for
+            // example before a crash) and can never be used again. Cancelling the old
+            // lease closes its connection; completing its resolution lets predecessor
+            // waiters re-resolve against this replacement.
+            candidate.cancellation.cancel();
+            candidate.resolution.completion.cancel();
+            candidate.predecessor_id == predecessor_id
+                && candidate.resolution.terminal_pending.load(Relaxed)
         } else {
             false
         };
@@ -4896,9 +5154,29 @@ mod tests {
         let first = registry
             .try_install(peer, predecessor_id)
             .expect("the first candidate should claim the peer");
+        let first_resolution = registry
+            .resolution_for(peer, predecessor_id)
+            .expect("the predecessor should observe the first candidate");
+        let second = registry
+            .try_install(peer, predecessor_id)
+            .expect("a newer connection should supersede the parked candidate");
         assert!(
-            registry.try_install(peer, predecessor_id).is_none(),
-            "a peer must retain at most one pending candidate"
+            first.is_cancelled(),
+            "the superseded candidate must be cancelled so its connection closes"
+        );
+        first_resolution.completed().await;
+        let PendingSessionCandidateResolutionOutcome::Superseded(current) =
+            registry.resolve_completed(peer, predecessor_id, first_resolution.id)
+        else {
+            panic!("predecessor waiters must follow the replacement candidate");
+        };
+        drop(first);
+        assert_eq!(
+            registry
+                .resolution_for(peer, predecessor_id)
+                .map(|resolution| resolution.id),
+            Some(current.id),
+            "dropping the superseded lease must keep the replacement registered"
         );
         let completion = registry
             .resolution_for(peer, predecessor_id)
@@ -4906,10 +5184,10 @@ mod tests {
 
         registry.cancel_all();
         assert!(
-            first.is_cancelled(),
+            second.is_cancelled(),
             "reset must cancel the retained candidate"
         );
-        drop(first);
+        drop(second);
         completion.completed().await;
 
         assert!(
