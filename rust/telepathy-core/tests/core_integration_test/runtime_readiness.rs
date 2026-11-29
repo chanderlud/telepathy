@@ -294,18 +294,23 @@ async fn restart_manager_returns_stopped_when_shutdown_interrupts_setup() {
     .await;
     assert!(restart_is_pending, "restart completed before shutdown");
 
-    let mut shutdown = Box::pin(handle.shutdown());
-    let shutdown_is_pending = poll_fn(|context| match shutdown.as_mut().poll(context) {
-        Poll::Pending => Poll::Ready(true),
-        Poll::Ready(()) => Poll::Ready(false),
-    })
-    .await;
-    assert!(
-        shutdown_is_pending,
-        "shutdown completed before setup gate release"
-    );
-    gate.release();
-    shutdown.await;
+    // The restart cancels the gated first setup; the manager loops back into
+    // setup for the new revision and parks on the still-closed gate again.
+    if timeout(Duration::from_secs(2), gate.wait_entries(2))
+        .await
+        .is_err()
+    {
+        panic!("restarted manager setup did not reach the starting gate");
+    }
+
+    // Shutdown interrupts the gated setup instead of waiting for the
+    // `Starting` callback, so it must finish while the gate stays closed.
+    if timeout(Duration::from_secs(5), handle.shutdown())
+        .await
+        .is_err()
+    {
+        panic!("shutdown waited on the gated manager setup instead of interrupting it");
+    }
 
     let error = match timeout(Duration::from_secs(2), restart).await {
         Ok(Err(error)) => error,

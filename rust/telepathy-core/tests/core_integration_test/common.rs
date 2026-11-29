@@ -877,7 +877,8 @@ pub(super) enum ManagerLifecycle {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct ManagerStartingGate {
-    started: Arc<AtomicBool>,
+    /// Number of manager setup iterations that have parked on the gate.
+    entries: Arc<AtomicUsize>,
     started_notify: Arc<Notify>,
     released: Arc<AtomicBool>,
     released_notify: Arc<Notify>,
@@ -889,13 +890,21 @@ impl ManagerStartingGate {
     }
 
     pub(super) async fn wait_started(&self) {
-        let notified = self.started_notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if self.started.load(Relaxed) {
-            return;
+        self.wait_entries(1).await;
+    }
+
+    /// Waits until `count` setup iterations (the initial start plus any
+    /// restarts) have parked on the gate.
+    pub(super) async fn wait_entries(&self, count: usize) {
+        loop {
+            let notified = self.started_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.entries.load(Relaxed) >= count {
+                return;
+            }
+            notified.await;
         }
-        notified.await;
     }
 
     pub(super) fn release(&self) {
@@ -910,7 +919,7 @@ impl ManagerStartingGate {
         if self.released.load(Relaxed) {
             return;
         }
-        self.started.store(true, Relaxed);
+        self.entries.fetch_add(1, Relaxed);
         self.started_notify.notify_waiters();
         notified.await;
     }
