@@ -4232,7 +4232,6 @@ dependencies = [
  "ndk-context",
  "objc2",
  "objc2-foundation",
- "regex",
  "ring",
  "rustls",
  "serde",
