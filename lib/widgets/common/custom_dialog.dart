@@ -78,12 +78,13 @@ class CustomPositionedDialog extends StatelessWidget {
                         final shell = TelepathyShellRunner();
 
                         if (Platform.isWindows) {
-                          shell.run(
-                              'explorer.exe /select,${file!.path.replaceAll("/", "\\\\")}');
+                          shell.runArguments('explorer.exe', [
+                            '/select,${file!.path.replaceAll("/", "\\\\")}'
+                          ]);
                         } else if (Platform.isMacOS) {
-                          shell.run('open -R "${file!.path}"');
+                          shell.runArguments('open', ['-R', file!.path]);
                         } else if (Platform.isLinux) {
-                          shell.run('xdg-open "${file!.parent.path}"');
+                          shell.runArguments('xdg-open', [file!.parent.path]);
                         } else {
                           DebugConsole.warn(
                               'Opening file in folder not supported on this platform');
