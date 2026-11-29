@@ -14,6 +14,7 @@ from harness.namespace_runner import (
     configure_discovery_bridge,
     run_preflight,
 )
+from harness.topology import CLIENT_NETWORK
 
 
 class RecordingRunner:
@@ -246,7 +247,7 @@ def test_discovery_bridge_validates_slirp_and_masquerades_nested_clients() -> No
             "-A",
             "POSTROUTING",
             "-s",
-            "10.0.0.0/8",
+            str(CLIENT_NETWORK),
             "-o",
             "tp-slirp0",
             "-j",

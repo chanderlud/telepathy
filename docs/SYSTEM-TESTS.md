@@ -91,7 +91,7 @@ child to report that `unshare --user --map-root-user --net --mount` has complete
 It then attaches `slirp4netns` with CIDR `192.0.2.0/24`, waits for Slirp's ready
 file descriptor, and releases pytest. This handshake avoids racing UID-map setup.
 Inside the namespace, host discovery is `192.0.2.2`: relay TCP/UDP `3340`, DNS UDP
-`5300`, and PKARR HTTP `8080`. Nested `10.0.0.0/8` client traffic is masqueraded
+`5300`, and PKARR HTTP `8080`. Nested `100.80.0.0/12` client traffic is masqueraded
 through the Slirp TAP interface.
 
 A fixed lock serializes runs because Compose services bind fixed host ports. A
@@ -113,6 +113,12 @@ on the host as root; `TopologyManager` retains canonical relay address
 forwarding for the run, restores the prior sysctl value, removes the test loopback
 alias, restores artifact ownership to the sudo caller, captures logs, and stops
 Compose.
+
+Client veth subnets come from `100.80.0.0/12` (`CLIENT_NETWORK` in
+`system-tests/harness/topology.py`), outside the `10.0.0.0/8` ranges that cloud
+runners use for their own networks. Before probing forwarding, setup checks that
+each client address routes to its own veth and fails with the conflicting host
+route if anything else captures it.
 
 ## Artifacts
 

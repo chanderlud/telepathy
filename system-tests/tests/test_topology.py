@@ -2,10 +2,43 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
+from harness.topology import CLIENT_NETWORK, NetworkProfile, TopologyManager
+
+SYSTEM_TEST_ROOT = Path(__file__).resolve().parents[1]
+
+# Uplink state from GitHub-hosted runner topology snapshots (issue #108). DHCP on
+# AWS-backed runners adds a host route to the VPC resolver 10.0.0.2; Azure-backed
+# runners add host routes to the wire server and instance metadata service.
+_RUNNER_UPLINK_ADDRESS = "10.0.137.67/20"
+_RUNNER_GATEWAY = "10.0.128.1"
+_RUNNER_DHCP_HOST_ROUTES = ("10.0.0.2", "168.63.129.16", "169.254.169.254")
+
+_WORKER_ZERO_SETUP = """
+import asyncio, json, sys
+sys.path.insert(0, sys.argv[1])
 from harness.topology import NetworkProfile, TopologyManager
+
+async def main():
+    topology = TopologyManager(worker_id="0")
+    try:
+        await topology.setup(num_clients=2, profile=NetworkProfile("clean", 0, 0, 0, False, 0))
+    except RuntimeError as error:
+        return {"setup": "failed", "error": str(error)}
+    finally:
+        await topology.teardown()
+    return {"setup": "ok"}
+
+print(json.dumps(asyncio.run(main())))
+"""
 
 
 class RecordingTopology(TopologyManager):
@@ -13,8 +46,21 @@ class RecordingTopology(TopologyManager):
         super().__init__()
         self.commands: list[tuple[str, ...]] = []
 
-    async def _run(self, *args: str) -> None:
+    async def _run(self, *args: str) -> str:
         self.commands.append(args)
+        if args[:3] == ("ip", "route", "get"):
+            return self._connected_route(args[3])
+        return ""
+
+    def _connected_route(self, address: str) -> str:
+        # Mirrors `ip route get` when only the veth's connected /30 covers the client.
+        for index, namespace in enumerate(self.client_namespaces):
+            gateway_ip = self._gateway_ips.get(namespace)
+            if gateway_ip is None:
+                continue
+            if ipaddress.ip_address(address) in ipaddress.ip_interface(f"{gateway_ip}/30").network:
+                return f"{address} dev {self._root_ifaces[index]} src {gateway_ip} uid 0 \n    cache \n"
+        raise AssertionError(f"no recorded veth subnet covers {address}")
 
     async def _delete_namespace_if_exists(self, namespace: str) -> None:
         _ = namespace
@@ -41,10 +87,11 @@ class FailingForwardingTopology(RecordingTopology):
         )
         self.ping_errors = ping_errors or [forwarding_error] * 3
 
-    async def _run(self, *args: str) -> None:
-        self.commands.append(args)
+    async def _run(self, *args: str) -> str:
+        output = await super()._run(*args)
         if "ping" in args and self.ping_errors:
             raise self.ping_errors.pop(0)
+        return output
 
     async def teardown(self) -> None:
         self.teardown_calls += 1
@@ -56,10 +103,11 @@ class FailingSetupCommandTopology(RecordingTopology):
         super().__init__()
         self.error = error
 
-    async def _run(self, *args: str) -> None:
-        self.commands.append(args)
+    async def _run(self, *args: str) -> str:
+        output = await super()._run(*args)
         if args == ("ip", "addr", "replace", "100.64.0.1/32", "dev", "lo"):
             raise self.error
+        return output
 
 
 def test_room_worker_id_uses_xdist_worker_not_room_size() -> None:
@@ -97,20 +145,20 @@ def test_room_twenty_addresses_are_valid_private_30s() -> None:
         client = ipaddress.ip_interface(f"{client_ip}/30")
 
         assert gateway.network == client.network
-        assert gateway.ip in ipaddress.ip_network("10.0.0.0/8")
-        assert client.ip in ipaddress.ip_network("10.0.0.0/8")
-        assert str(gateway.ip) != "10.0.410.1"
+        assert gateway.ip in CLIENT_NETWORK
+        assert client.ip in CLIENT_NETWORK
 
 
-def test_parallel_room_topologies_do_not_collide_or_emit_invalid_addresses() -> None:
+def test_parallel_topologies_do_not_collide_or_leave_client_network() -> None:
     interfaces: set[str] = set()
     networks: set[ipaddress.IPv4Network | ipaddress.IPv6Network] = set()
+    relay_ip = ipaddress.ip_address(TopologyManager._CANONICAL_RELAY_IP)
 
-    for room_size in (3, 20):
-        for worker in range(8):
-            worker_index = TopologyManager._parse_worker_index(
-                f"{worker}-room-{room_size}"
-            )
+    # Matches pytest.ini's `-n 16` with the pair fixture and every room fixture size.
+    for room_size in (2, 3, 4, 20):
+        for worker in range(16):
+            worker_id = str(worker) if room_size == 2 else f"{worker}-room-{room_size}"
+            worker_index = TopologyManager._parse_worker_index(worker_id)
             for index in range(room_size):
                 gateway_iface, client_iface = TopologyManager._interface_names(
                     worker_index,
@@ -125,6 +173,8 @@ def test_parallel_room_topologies_do_not_collide_or_emit_invalid_addresses() -> 
                 client = ipaddress.ip_interface(f"{client_ip}/30")
 
                 assert gateway.network == client.network
+                assert gateway.network.subnet_of(CLIENT_NETWORK)
+                assert relay_ip not in gateway.network
                 assert gateway.network not in networks
                 assert gateway_iface not in interfaces
                 assert client_iface not in interfaces
@@ -155,10 +205,16 @@ def test_given_two_nested_clients_when_topology_starts_then_it_probes_forwarded_
         "1",
         "-W",
         "4",
-        "10.0.0.6",
+        "100.80.0.6",
     )
 
     ping_index = topology.commands.index(ping_commands[0])
+    route_checks = [command for command in topology.commands if command[:3] == ("ip", "route", "get")]
+    assert route_checks == [
+        ("ip", "route", "get", "100.80.0.2"),
+        ("ip", "route", "get", "100.80.0.6"),
+    ]
+    assert all(topology.commands.index(check) < ping_index for check in route_checks)
     profile_index = topology.commands.index(("apply-profile", "ns-0-cli-0"))
     assert ping_index < profile_index
 
@@ -259,7 +315,7 @@ def test_discovery_host_override_uses_slirp_gateway_for_all_services(
 ) -> None:
     monkeypatch.setenv("TELEPATHY_DISCOVERY_HOST", "192.0.2.2")
     topology = TopologyManager()
-    topology._gateway_ips["ns-0-cli-0"] = "10.0.0.1"
+    topology._gateway_ips["ns-0-cli-0"] = "100.80.0.1"
 
     assert topology.relay_url("ns-0-cli-0") == "http://192.0.2.2:3340"
     assert topology.dns_endpoint("ns-0-cli-0") == "192.0.2.2:5300"
@@ -271,11 +327,11 @@ def test_without_discovery_host_override_privileged_topology_uses_host_gateways(
 ) -> None:
     monkeypatch.delenv("TELEPATHY_DISCOVERY_HOST", raising=False)
     topology = TopologyManager()
-    topology._gateway_ips["ns-0-cli-0"] = "10.0.0.1"
+    topology._gateway_ips["ns-0-cli-0"] = "100.80.0.1"
 
     assert topology.relay_url("ns-0-cli-0") == "http://100.64.0.1:3340"
-    assert topology.dns_endpoint("ns-0-cli-0") == "10.0.0.1:5300"
-    assert topology.pkarr_relay("ns-0-cli-0") == "http://10.0.0.1:8080/pkarr"
+    assert topology.dns_endpoint("ns-0-cli-0") == "100.80.0.1:5300"
+    assert topology.pkarr_relay("ns-0-cli-0") == "http://100.80.0.1:8080/pkarr"
 
 
 def test_given_forwarding_probe_failure_when_setup_raises_then_live_state_remains_for_capture(
@@ -304,3 +360,66 @@ def test_given_forwarding_probe_failure_when_setup_raises_then_live_state_remain
     }
     assert "stdout: ping probe output" in str(failure.value)
     assert "stderr: ping probe failure" in str(failure.value)
+
+
+def _setup_worker_zero_behind_runner_uplink(host_routes: tuple[str, ...]) -> dict[str, str]:
+    """Runs real worker-0 topology setup in a private network and mount namespace.
+
+    The outer namespace reproduces a CI runner uplink: Docker's FORWARD DROP policy,
+    a DHCP default route, and DHCP host routes. Nothing touches the host network.
+    """
+    if os.geteuid() != 0 or shutil.which("unshare") is None:
+        pytest.skip("real-kernel topology check needs root (CI or the user-namespace runner)")
+
+    dhcp_route = f"via {_RUNNER_GATEWAY} dev uplink0 proto dhcp metric 100"
+    outer_namespace = [
+        "mount --make-rprivate /",
+        "mkdir -p /run/netns",
+        "mount -t tmpfs tmpfs /run/netns",
+        "ip link set lo up",
+        "sysctl -qw net.ipv4.ip_forward=1",
+        "ip link add uplink0 type dummy",
+        f"ip addr add {_RUNNER_UPLINK_ADDRESS} dev uplink0",
+        "ip link set uplink0 up",
+        f"ip route add default {dhcp_route}",
+        *(f"ip route add {route} {dhcp_route}" for route in host_routes),
+        "iptables -P FORWARD DROP",
+        'exec "$0" -c "$1" "$2"',
+    ]
+    result = subprocess.run(
+        [
+            "unshare",
+            "--net",
+            "--mount",
+            "sh",
+            "-ec",
+            "\n".join(outer_namespace),
+            sys.executable,
+            _WORKER_ZERO_SETUP,
+            str(SYSTEM_TEST_ROOT),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def test_given_cloud_runner_dhcp_host_routes_when_worker_zero_topology_starts_then_clients_reach_each_other() -> None:
+    # Worker 0's first client used to be 10.0.0.2, so the resolver host route sent
+    # its replies out the uplink and every forwarding ping on that worker failed.
+    assert _setup_worker_zero_behind_runner_uplink(_RUNNER_DHCP_HOST_ROUTES) == {"setup": "ok"}
+
+
+def test_given_host_route_inside_client_network_when_topology_starts_then_setup_names_route_before_probing() -> None:
+    outcome = _setup_worker_zero_behind_runner_uplink(("100.80.0.2",))
+
+    assert outcome["setup"] == "failed"
+    error = outcome["error"]
+    assert error.startswith(f"host routes overlap topology client network {CLIENT_NETWORK}")
+    assert "100.80.0.2 should use vr0_0" in error
+    assert f"100.80.0.2 via {_RUNNER_GATEWAY} dev uplink0" in error
+    assert "100.80.0.6" not in error
+    assert "ping" not in error
