@@ -163,18 +163,25 @@ impl VbrEncoder {
         vbr_bitrate
     }
 
-    // returns items count [target-1, target, target+1, target+2]
-    fn interpolate_distribution(
-        distribution: [f32; 6],
-        items: usize,
-        target_rate: f32,
-    ) -> [usize; 4] {
+    // Returns item counts for [target-1, target, target+1, target+2].
+    fn distribution_percentages(distribution: [f32; 6], target_rate: f32) -> [f32; 4] {
         let (frac, _) = libm::modff(target_rate);
 
         let mut percentages = [0f32; 4];
         for (i, percentage) in percentages.iter_mut().enumerate() {
             *percentage = distribution[i] * frac + distribution[i + 1] * (1.0 - frac);
         }
+        percentages
+    }
+
+    /// Fast-path split: floor every bucket and give the whole remainder to the
+    /// base width. Kept as is so fast-mode output stays identical to master.
+    fn interpolate_distribution_floored(
+        distribution: [f32; 6],
+        items: usize,
+        target_rate: f32,
+    ) -> [usize; 4] {
+        let percentages = Self::distribution_percentages(distribution, target_rate);
 
         let mut res = [0usize; 4];
         let mut assigned = 0usize;
@@ -183,6 +190,36 @@ impl VbrEncoder {
             assigned += res[i];
         }
         res[1] += items - assigned;
+
+        res
+    }
+
+    /// Upstream v0.8.0 split: re-applies the proportions to whatever is left
+    /// over, so a remainder of two or more can also land on target+1. The
+    /// v0.8.0 rate corrections were tuned against this behaviour.
+    fn interpolate_distribution_proportional(
+        distribution: [f32; 6],
+        items: usize,
+        target_rate: f32,
+    ) -> [usize; 4] {
+        let percentages = Self::distribution_percentages(distribution, target_rate);
+
+        let mut res = [0usize; 4];
+        let mut assigned = 0usize;
+        while assigned < items {
+            let remaining = items - assigned;
+            for (bucket, percentage) in percentages.iter().enumerate() {
+                let count = libm::floorf(remaining as f32 * percentage) as usize;
+                assigned += count;
+                res[bucket] += count;
+            }
+
+            // Too little left to split by the proportions: it goes to target.
+            if items - assigned == remaining {
+                assigned += remaining;
+                res[1] += remaining;
+            }
+        }
 
         res
     }
@@ -232,8 +269,13 @@ impl VbrEncoder {
             return;
         }
 
+        let interpolate = if upstream_width_map {
+            Self::interpolate_distribution_proportional
+        } else {
+            Self::interpolate_distribution_floored
+        };
         let [minus_one_items, _, plus_one_items, plus_two_items] =
-            Self::interpolate_distribution(distribution, sortable_items, vbr_target_bitrate);
+            interpolate(distribution, sortable_items, vbr_target_bitrate);
 
         let base_residual_bits = Self::base_residual_bits(vbr_target_bitrate);
 
@@ -262,6 +304,10 @@ impl VbrEncoder {
     }
 
     fn analyze(&mut self, input_slice: &[i16], residual_bits: &mut Vec<u8>) {
+        // Periods are ranked at the base width they will be encoded with.
+        // Upstream analyses at base + 1; this crate measured 0.1-0.9 dB better
+        // SNR at the base width (and upstream's choice would panic with
+        // SeaResidualSize::from(9) once the target reaches 8).
         let analyze_residual_size =
             SeaResidualSize::from(Self::base_residual_bits(self.vbr_target_bitrate));
 
@@ -390,9 +436,12 @@ impl VbrEncoder {
             // The beam only replaces the greedy path when it beats it outright.
             if chosen_error >= ranks[channel] {
                 next_lms = scratch.greedy_lms[channel].clone();
-                symbols = core::array::from_fn(|frame| {
-                    scratch.greedy_residuals[frame * channels + channel]
-                });
+                // Only `frames` entries exist; the rest of the fixed-size
+                // array stays zero for periods shorter than MAX_PERIOD_FRAMES.
+                symbols = [0u8; MAX_PERIOD_FRAMES];
+                for (frame, symbol) in symbols.iter_mut().take(frames).enumerate() {
+                    *symbol = scratch.greedy_residuals[frame * channels + channel];
+                }
                 chosen_factor = factor;
             }
 
@@ -435,13 +484,26 @@ impl SeaEncoderTrait for VbrEncoder {
             }
 
             let Some(beam) = self.beam.as_ref() else {
-                self.base_encoder.get_residuals_for_chunk(
-                    input_slice,
-                    &self.scratch_residual_sizes,
-                    &mut scale_factors[slice_index * self.channels..],
-                    &mut residuals[slice_index * slice_size..],
-                    &mut self.scratch_ranks,
-                );
+                let residual_sizes = std::mem::take(&mut self.scratch_residual_sizes);
+                if self.fast_mode {
+                    self.base_encoder.get_residuals_for_chunk(
+                        input_slice,
+                        &residual_sizes,
+                        &mut scale_factors[slice_index * self.channels..],
+                        &mut residuals[slice_index * slice_size..],
+                        &mut self.scratch_ranks,
+                    );
+                } else {
+                    // Periods too long for the beam keep the non-fast scoring.
+                    self.base_encoder.get_residuals_for_chunk_exact_sse(
+                        input_slice,
+                        &residual_sizes,
+                        &mut scale_factors[slice_index * self.channels..],
+                        &mut residuals[slice_index * slice_size..],
+                        &mut self.scratch_ranks,
+                    );
+                }
+                self.scratch_residual_sizes = residual_sizes;
                 continue;
             };
 
@@ -635,10 +697,12 @@ mod tests {
         }
         fn sweep(n: usize) -> Vec<i16> {
             let mut phase = 0.0f64;
+            let seconds = n as f64 / 48_000.0;
             (0..n)
                 .map(|i| {
                     let t = i as f64 / 48_000.0;
-                    let f = 100.0 * (40f64.powf(t / 10.0));
+                    // 100 Hz -> 4 kHz across the whole probe.
+                    let f = 100.0 * (40f64.powf(t / seconds));
                     phase += 2.0 * std::f64::consts::PI * f / 48_000.0;
                     (phase.sin() * 32_000.0) as i16
                 })
@@ -659,25 +723,222 @@ mod tests {
                         ..EncoderSettings::default()
                     };
                     let mut encoder_file = SeaFile::new(header(), &settings).unwrap();
-                    let mut max_weight: i32 = 0;
+                    let (mut min_weight, mut max_weight) = (i32::MAX, i32::MIN);
                     for frame in frames {
                         let mut encoded = Vec::new();
                         encoder_file.make_chunk(frame, &mut encoded).unwrap();
                         let ActiveEncoder::Vbr(vbr) = encoder_file.encoder.as_ref().unwrap() else {
                             panic!("expected VBR encoder");
                         };
-                        for lms in vbr.get_lms() {
-                            for w in lms.weights {
-                                max_weight = max_weight.max(w.abs());
-                            }
+                        for weight in vbr.get_lms().iter().flat_map(|lms| lms.weights) {
+                            min_weight = min_weight.min(weight);
+                            max_weight = max_weight.max(weight);
                         }
                     }
                     assert!(
-                        max_weight <= i16::MAX as i32,
-                        "{name} bits={residual_bits} beam={vbr_residual_beam_width}: weight {max_weight} leaves i16"
+                        min_weight >= i16::MIN as i32 && max_weight <= i16::MAX as i32,
+                        "{name} bits={residual_bits} beam={vbr_residual_beam_width}: weights [{min_weight}, {max_weight}] leave i16"
                     );
                 }
             }
+        }
+    }
+    /// Short periods are shorter than the beam's fixed-size result arrays.
+    /// Silence makes the greedy path win, which exercises the fallback copy
+    /// that used to read past the greedy buffer (upstream has the same bug).
+    #[test]
+    fn short_periods_round_trip_through_the_beam_fallback() {
+        for vbr_residual_beam_width in [1u8, 6] {
+            let settings = EncoderSettings {
+                vbr: true,
+                residual_bits: 5.0,
+                scale_factor_frames: 10,
+                vbr_residual_beam_width,
+                ..EncoderSettings::default()
+            };
+            for input in [[0i16; 480], synthetic_frame()] {
+                let mut encoder_file = SeaFile::new(header(), &settings).unwrap();
+                let mut encoded = Vec::new();
+                encoder_file.make_chunk(&input, &mut encoded).unwrap();
+                assert_eq!(encoded[0], 0x02);
+
+                let mut decoder_file =
+                    SeaFile::new_for_decoding(encoder_file.header.clone()).unwrap();
+                let mut decoded = [0i16; 480];
+                decoder_file
+                    .samples_from_frame(&encoded, &mut decoded)
+                    .unwrap();
+                assert!(mean_abs_error(&input, &decoded) <= 2500, "mae too high");
+            }
+        }
+    }
+
+    /// Periods longer than the beam can trace keep the scalar pass with the
+    /// non-fast scoring and width map; the chunk must stay valid.
+    #[test]
+    fn long_periods_fall_back_to_scalar_encode() {
+        let settings = EncoderSettings {
+            vbr: true,
+            residual_bits: 5.0,
+            scale_factor_frames: 40,
+            vbr_residual_beam_width: 4,
+            ..EncoderSettings::default()
+        };
+        let input = synthetic_frame();
+        let mut encoder_file = SeaFile::new(header(), &settings).unwrap();
+        let mut encoded = Vec::new();
+        encoder_file.make_chunk(&input, &mut encoded).unwrap();
+        assert_eq!(encoded[0], 0x02);
+
+        let mut decoder_file = SeaFile::new_for_decoding(encoder_file.header.clone()).unwrap();
+        let mut decoded = [0i16; 480];
+        decoder_file
+            .samples_from_frame(&encoded, &mut decoded)
+            .unwrap();
+        assert!(mean_abs_error(&input, &decoded) <= 2500, "mae too high");
+    }
+
+    /// Pins the beam output for one frame so a regression that silently
+    /// disables the refinement (every other test still passes without it)
+    /// is caught. Width 2 at 5 bits; the fast hash for the same input is in
+    /// fast_mode_matches_master_output_byte_for_byte.
+    #[test]
+    fn beam_effort_changes_output_and_matches_golden() {
+        let input = synthetic_frame();
+        let settings = EncoderSettings {
+            vbr: true,
+            residual_bits: 5.0,
+            vbr_residual_beam_width: 2,
+            ..EncoderSettings::default()
+        };
+        let mut encoder_file = SeaFile::new(header(), &settings).unwrap();
+        let mut encoded = Vec::new();
+        encoder_file.make_chunk(&input, &mut encoded).unwrap();
+
+        assert_eq!(encoded.len(), 298);
+        assert_ne!(
+            fnv1a(&encoded),
+            0x4414_bcf8_4c28_909c,
+            "beam output equals fast output"
+        );
+        assert_eq!(
+            fnv1a(&encoded),
+            0x15c0_970b_68cc_ff8f,
+            "beam output changed"
+        );
+
+        let mut decoder_file = SeaFile::new_for_decoding(encoder_file.header.clone()).unwrap();
+        let mut decoded = [0i16; 480];
+        decoder_file
+            .samples_from_frame(&encoded, &mut decoded)
+            .unwrap();
+        assert!(mean_abs_error(&input, &decoded) <= 2500);
+    }
+
+    /// Across many chunks the refined encoder must decode with materially
+    /// less error than the fast one on the same input. A broken LMS hand-off
+    /// between periods or chunks shows up here as a large error, and a
+    /// disabled beam shows up as "no better than fast".
+    #[test]
+    fn beam_refinement_improves_multi_chunk_decoded_error() {
+        fn decoded_sse(vbr_residual_beam_width: u8) -> u64 {
+            let settings = EncoderSettings {
+                vbr: true,
+                residual_bits: 5.0,
+                vbr_residual_beam_width,
+                ..EncoderSettings::default()
+            };
+            let mut encoder_file = SeaFile::new(header(), &settings).unwrap();
+            let mut decoder_file = None;
+            let mut decoded = [0i16; 480];
+            let mut sse = 0u64;
+            for chunk in 0..64 {
+                let mut frame = [0i16; 480];
+                for (i, sample) in frame.iter_mut().enumerate() {
+                    let t = (chunk * 480 + i) as f32;
+                    *sample = ((t * 0.05 + (t * 0.013).sin() * 3.0).sin() * 12_000.0) as i16;
+                }
+                let mut encoded = Vec::new();
+                encoder_file.make_chunk(&frame, &mut encoded).unwrap();
+                let decoder = decoder_file.get_or_insert_with(|| {
+                    SeaFile::new_for_decoding(encoder_file.header.clone()).unwrap()
+                });
+                decoder.samples_from_frame(&encoded, &mut decoded).unwrap();
+                sse += frame
+                    .iter()
+                    .zip(decoded.iter())
+                    .map(|(a, b)| (*a as i64 - *b as i64).pow(2) as u64)
+                    .sum::<u64>();
+            }
+            sse
+        }
+
+        let fast = decoded_sse(0);
+        let refined = decoded_sse(4);
+        // 1.5x in SSE is 1.8 dB; the measured margin at width 4 is about
+        // 2.8 dB, so a disabled beam (1.0x) and a broken LMS hand-off (>1x)
+        // both fail here.
+        assert!(
+            refined * 3 < fast * 2,
+            "beam sse {refined} should be well below fast sse {fast}"
+        );
+    }
+
+    /// Floor division, matching Python's double-slash operator, which was
+    /// used to generate the golden hashes for this signal outside Rust.
+    fn floor_div(a: i64, b: i64) -> i64 {
+        let q = a / b;
+        if a % b != 0 && (a < 0) != (b < 0) {
+            q - 1
+        } else {
+            q
+        }
+    }
+
+    /// Integer-only deterministic signal (500 Hz triangle + LCG noise with a
+    /// per-chunk gain step) so the exact bytes can be reproduced outside Rust.
+    fn multichunk_signal(chunks: usize) -> Vec<i16> {
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        (0..480 * chunks)
+            .map(|i| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                let noise = floor_div((state >> 48) as i64 - 32_768, 16);
+                let p = (i % 96) as i64;
+                let triangle = if p < 48 { p * 250 } else { (96 - p) * 250 } - 6000;
+                let gain = [1i64, 0, 3, 2][(i / 480) % 4];
+                floor_div((triangle + noise) * gain, 3) as i16
+            })
+            .collect()
+    }
+
+    /// Fast mode across many chunks: the LMS hand-off between chunks and the
+    /// per-chunk width map must keep producing master's exact byte stream.
+    /// Hashes are FNV-1a over all 32 chunks, from master (4f09504).
+    #[test]
+    fn fast_mode_matches_master_across_chunks() {
+        let signal = multichunk_signal(32);
+        let expected: [(f32, u64); 4] = [
+            (3.0, 0x9bbb_5307_00ff_caac),
+            (5.0, 0xc038_08d9_7658_9fae),
+            (7.8, 0xe31a_0856_9734_594b),
+            (8.0, 0x67f6_611a_ec7e_b31d),
+        ];
+        for (residual_bits, hash) in expected {
+            let settings = EncoderSettings {
+                vbr: true,
+                residual_bits,
+                ..EncoderSettings::default()
+            };
+            let mut encoder_file = SeaFile::new(header(), &settings).unwrap();
+            let mut stream = Vec::new();
+            for frame in signal.as_chunks::<480>().0 {
+                let mut encoded = Vec::new();
+                encoder_file.make_chunk(frame, &mut encoded).unwrap();
+                stream.extend_from_slice(&encoded);
+            }
+            assert_eq!(fnv1a(&stream), hash, "bits={residual_bits}");
         }
     }
 }

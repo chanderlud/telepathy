@@ -33,13 +33,33 @@
 //!
 //! ## Preserved from Upstream
 //!
-//! The core codec algorithm is **unchanged**:
+//! The wire format, decoder and fast VBR/CBR encoders are **unchanged**:
 //!
 //! - LMS adaptive filter
 //! - Original quantization tables (QT / DQT)
-//! - CBR and VBR encoding modes
+//! - CBR and fast VBR encoding modes (default settings produce the same bytes)
 //! - Bitpacking implementation
 //! - Scale factor encoding
+//!
+//! ## Ported from Upstream v0.8.0 (opt-in)
+//!
+//! Setting `EncoderSettings::vbr_residual_beam_width` to 1..=6 enables the
+//! upstream v0.8.0 VBR effort levels: periods are ranked by exact decoded error,
+//! widths follow upstream's distribution and remainder handling, and each
+//! period's residual symbols are refined with a bounded beam search
+//! (`codec::encoder_vbr_beam`). The chunk format is unchanged, so peers on
+//! earlier builds decode the result.
+//!
+//! Local deviations from upstream v0.8.0, kept deliberately:
+//!
+//! - Periods are analysed at the base residual width instead of base + 1
+//!   (measured 0.1–0.9 dB better SNR here, and cheaper).
+//! - Periods longer than 20 frames fall back to the scalar pass instead of
+//!   panicking; periods shorter than 20 frames are supported (upstream reads
+//!   past its buffer there).
+//! - Overflow guards are compiled only into the beam path's scoring pass; the
+//!   fast and CBR hot loops are untouched.
+//!
 //!
 //! ## Usage
 //!

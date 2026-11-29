@@ -16,9 +16,6 @@ const MAX_RESIDUAL_BEAM_WIDTH: usize = 6;
 pub(super) const MAX_PERIOD_FRAMES: usize = 20;
 const ADAPTIVE_SECOND_FACTOR_GAP_PERCENT: u64 = 25;
 
-// `safe_predict` is written out for the fixed four-tap filter.
-const _: () = assert!(LMS_LEN == 4);
-
 #[derive(Clone)]
 struct ResidualPath {
     error: u64,
@@ -234,13 +231,15 @@ impl ResidualBeamSearch {
     /// only ever follows the nearest symbol; a beam also sees the second one.
     #[inline(always)]
     fn safe_predict(lms: &SeaLMS) -> Option<i32> {
-        // Weights stay in the signed 16-bit domain (see `safe_update`), so
-        // four products cannot overflow this i64 accumulator.
-        let prediction = lms.weights[0] as i64 * lms.history[0] as i64
-            + lms.weights[1] as i64 * lms.history[1] as i64
-            + lms.weights[2] as i64 * lms.history[2] as i64
-            + lms.weights[3] as i64 * lms.history[3] as i64;
-        i32::try_from(prediction).ok().map(|value| value >> 13)
+        // Mirrors the decoder's i32 accumulation term by term, so a running
+        // sum that would wrap there is rejected even if the final sum fits.
+        lms.weights
+            .iter()
+            .zip(lms.history)
+            .try_fold(0i32, |sum, (&weight, history)| {
+                sum.checked_add(weight.checked_mul(history)?)
+            })
+            .map(|sum| sum >> 13)
     }
 
     /// Same as `SeaLMS::update`, but refuses to let a weight leave the
@@ -387,6 +386,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn safe_predict_rejects_states_the_decoder_would_overflow() {
+        let overflowing = SeaLMS {
+            history: [-32768; 4],
+            weights: [-32768, -32768, 32767, 0],
+        };
+        assert_eq!(ResidualBeamSearch::safe_predict(&overflowing), None);
+
+        let sane = SeaLMS::init_vec(1).pop().unwrap();
+        assert_eq!(
+            ResidualBeamSearch::safe_predict(&sane),
+            Some(sane.predict())
+        );
     }
 
     #[test]
