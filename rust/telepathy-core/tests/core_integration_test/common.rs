@@ -221,6 +221,31 @@ impl SessionStatusProbe {
             .unwrap_or_default()
     }
 
+    /// Waits up to `within` for at least `expected` Connected statuses for
+    /// `peer_id` and returns the count observed. Connected is emitted by the
+    /// session's connection monitor on its first one-second tick, so it trails
+    /// the session being installed.
+    pub(super) async fn wait_for_connected_count(
+        &self,
+        peer_id: &[u8],
+        expected: usize,
+        within: Duration,
+    ) -> usize {
+        let wait = async {
+            loop {
+                let changed = self.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if self.connected_count(peer_id) >= expected {
+                    return;
+                }
+                changed.await;
+            }
+        };
+        let _ = tokio::time::timeout(within, wait).await;
+        self.connected_count(peer_id)
+    }
+
     fn record(&self, peer_id: &[u8], status: SessionStatus) -> bool {
         let is_connecting = matches!(status, SessionStatus::Connecting);
         if matches!(status, SessionStatus::Connected { .. }) {

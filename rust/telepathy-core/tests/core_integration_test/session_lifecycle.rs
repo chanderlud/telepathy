@@ -461,10 +461,10 @@ async fn buffered_candidate_hello_is_negotiated_after_predecessor_finishes() {
 
 /// Recreates the manager-restart strand from `core-concurrency-races-pass-04`:
 /// Alice cancels Bob's pending prompt, restarts her manager, and dials a
-/// replacement while Bob still owns the stale predecessor session. Bob must
-/// promote the replacement and Alice must emit a fresh Connected status.
+/// replacement while Bob may still own the stale predecessor session (#92).
+/// Bob must promote the replacement and Alice must emit a fresh Connected
+/// status.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "regression for core-concurrency-races-pass-04; after prompt cancellation and Alice manager restart, Bob retains the stale predecessor and Alice's replacement never reaches Connected"]
 async fn prompt_cancellation_then_manager_restart_promotes_replacement_and_connects() {
     init_test_tracing();
     let relay_map = shared_relay_map();
@@ -552,6 +552,7 @@ async fn prompt_cancellation_then_manager_restart_promotes_replacement_and_conne
         .session_status_probe
         .connected_count(peer_b.as_bytes());
 
+    let mut predecessor_current_at_redial = false;
     let reconnect = async {
         client_a.session_status_probe.park_connecting();
         let (restart_result, ()) = tokio::join!(client_a.telepathy.restart_manager(), async {
@@ -559,18 +560,18 @@ async fn prompt_cancellation_then_manager_restart_promotes_replacement_and_conne
                 .session_status_probe
                 .wait_for(peer_b.as_bytes(), SessionStatus::Connecting)
                 .await;
-            assert_eq!(
-                client_b
-                    .telepathy
-                    .inner
-                    .session_states
-                    .read()
-                    .await
-                    .get(&peer_a)
-                    .map(|state| state.id()),
-                Some(predecessor_id),
-                "Bob must still own the predecessor while Alice's replacement dial is parked"
-            );
+            // Usually Bob still owns the predecessor here, which is the #92
+            // ordering. Alice's restart closes the old connection, though, and
+            // Bob can notice before her replacement dial is parked; the
+            // replacement must connect either way.
+            predecessor_current_at_redial = client_b
+                .telepathy
+                .inner
+                .session_states
+                .read()
+                .await
+                .get(&peer_a)
+                .is_some_and(|state| state.id() == predecessor_id);
             client_a.session_status_probe.release_connecting();
         });
         restart_result.expect("Alice's restart should succeed after prompt cancellation");
@@ -580,7 +581,12 @@ async fn prompt_cancellation_then_manager_restart_promotes_replacement_and_conne
     let reconnect_result = tokio::time::timeout(Duration::from_secs(15), reconnect).await;
     let connected_after_restart = client_a
         .session_status_probe
-        .connected_count(peer_b.as_bytes());
+        .wait_for_connected_count(
+            peer_b.as_bytes(),
+            connected_before_restart + 1,
+            Duration::from_secs(5),
+        )
+        .await;
 
     shutdown_guard.disarm();
     drop(shutdown_guard);
@@ -594,7 +600,7 @@ async fn prompt_cancellation_then_manager_restart_promotes_replacement_and_conne
     assert_eq!(
         connected_after_restart,
         connected_before_restart + 1,
-        "Alice's replacement must reach exactly one new Connected status after restart; reconnect_result={reconnect_result:?}"
+        "Alice's replacement must reach exactly one new Connected status after restart; reconnect_result={reconnect_result:?}, predecessor_current_at_redial={predecessor_current_at_redial}"
     );
 }
 
