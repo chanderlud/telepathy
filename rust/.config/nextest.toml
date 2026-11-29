@@ -1,3 +1,20 @@
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 2 }
 retries = 4
+
+# CI profiles inherit the default retry policy, so a test that passes on a
+# retry does not fail the run. Their JUnit reports record every failed attempt,
+# and .github/scripts/report_flakes.py lists those flaky tests in the job
+# summary. One profile per CI invocation keeps the reports from overwriting
+# each other.
+[profile.ci]
+failure-output = "immediate-final"
+
+[profile.ci.junit]
+path = "junit.xml"
+
+[profile.ci-stress]
+failure-output = "immediate-final"
+
+[profile.ci-stress.junit]
+path = "junit.xml"

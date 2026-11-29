@@ -186,8 +186,25 @@ jobs:
       - name: Run Rust tests
         run: |
           cd rust
-          cargo nextest run --all-targets -E 'not kind(=bench) and not binary(=core_integration_test)'
-          cargo nextest run -p telepathy_core --test core_integration_test --features integration-testing --stress-count 10
+          cargo nextest run --profile ci --all-targets -E 'not kind(=bench) and not binary(=core_integration_test)'
+
+      - name: Run core integration stress
+        if: ${{ !cancelled() }}
+        run: |
+          cd rust
+          cargo nextest run --profile ci-stress -p telepathy_core --test core_integration_test --features integration-testing --stress-count 10
+
+      - name: Report Rust test flakes
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/report_flakes.py nextest rust/target/nextest/ci/junit.xml rust/target/nextest/ci-stress/junit.xml
+
+      - name: Upload nextest reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: nextest-junit
+          path: rust/target/nextest/*/junit.xml
+          if-no-files-found: ignore
 
   build_rust:
     needs: [lint_rust, test_rust]

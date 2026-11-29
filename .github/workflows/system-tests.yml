@@ -72,3 +72,24 @@ jobs:
           name: system-tests-artifacts-sweep-${{ matrix.sweep_index }}-seed-${{ env.SYSTEM_TEST_ORDER_SEED }}
           path: system-tests/artifacts
           if-no-files-found: ignore
+
+  # Tests that failed an attempt and passed on a rerun do not fail their sweep;
+  # this job collects every sweep's test-outcomes.json and lists them together.
+  flake_report:
+    needs: system_tests
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    name: System Test Flake Report
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download system-test artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: system-tests-artifacts-*
+          path: system-test-artifacts
+
+      - name: Report system test flakes
+        run: python3 .github/scripts/report_flakes.py system-tests system-test-artifacts
