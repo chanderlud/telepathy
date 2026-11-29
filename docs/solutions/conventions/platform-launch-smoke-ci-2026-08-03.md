@@ -45,7 +45,7 @@ PR #93 reported all 26 checks passing with this arrangement.
 | --- | --- | --- | --- | --- |
 | Android | ubuntu-latest | Download `telepathy_windows-2022_apk` into build/app/outputs/flutter-apk | Install telepathy.apk on API 34 x86_64 emulator and start with `monkey` | `pidof` remains present after 30 s; logcat excludes startup crash signatures |
 | iOS | macos-15 | Local simulator build, not an artifact | Create, boot, install, and launch with `simctl` | Process remains listed after 30 s |
-| macOS | macos-14 | Download `telepathy_macos-14_macos` into telepathy-macos.app | Run bundle executable discovered from Info.plist | Process remains alive; log excludes Dart, Rust, plugin, and segmentation failures |
+| macOS | macos-15 | Download `telepathy_macos-15_macos` into telepathy-macos.app | Run bundle executable discovered from Info.plist | Process remains alive; log excludes Dart, Rust, plugin, and segmentation failures |
 | Linux | ubuntu-24.04 | Download `telepathy_ubuntu-24.04_linux` into build/linux/x64/debug/bundle | Run nested telepathy binary in D-Bus, keyring, and Xvfb session | Process remains alive; log excludes startup crash signatures |
 | Windows | windows-2022 | Download `telepathy_windows-2022_windows` into build/windows/x64/runner/Debug | Start nested telepathy.exe with PowerShell | Process has not exited; output excludes Dart, Rust, and plugin failures |
 | Web | ubuntu-24.04 | Download `telepathy_ubuntu-24.04_web` into build/web | Serve nested telepathy directory and open it in headless Chrome | DOM contains Flutter host; console excludes JavaScript and Flutter startup failures |

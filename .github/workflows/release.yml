@@ -251,7 +251,7 @@ jobs:
           zip -r "../../dist/telepathy-${VER}-windows-standalone-x86_64.zip" telepathy
           cd ../../
 
-          mv "artifacts/telepathy_macos-14_macos/telepathy-macos-universal-unsigned.dmg" \
+          mv "artifacts/telepathy_macos-15_macos/telepathy-macos-universal-unsigned.dmg" \
              "dist/telepathy-${VER}-macos-universal-unsigned.dmg"
 
           mv "artifacts/telepathy_macos-15_ios/telepathy-ios-unsigned-app.zip" \
