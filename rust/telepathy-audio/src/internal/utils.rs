@@ -26,7 +26,7 @@
 //! This is necessary because cpal streams are not inherently `Send`.
 
 use crate::error::{Error, ProcessingError};
-use rubato::{Fft, FixedSync};
+use rubato::{Fft, FixedSync, WindowFunction};
 
 /// Converts a decibel value to a linear multiplier.
 ///
@@ -67,7 +67,8 @@ pub fn db_to_multiplier(db: f32) -> f32 {
 ///
 /// When resampling is required this builds a `rubato::Fft<f32>` configured
 /// directly from the input rate, output rate, per-channel frame size, channel
-/// count, and [`FixedSync`] mode selected by the caller.
+/// count, and [`FixedSync`] mode selected by the caller. It processes each
+/// chunk as a single FFT block with a Blackman-Harris² anti-aliasing window.
 ///
 /// # Arguments
 ///
@@ -95,12 +96,13 @@ pub fn resampler_factory(
         Err(Error::Processing(ProcessingError::ResamplerZeroChannels))
     } else {
         // create the resampler if needed
-        Ok(Some(Fft::<f32>::new(
+        Ok(Some(Fft::<f32>::new_custom(
             input_rate,
             output_rate,
             size,
             1,
             channels,
+            WindowFunction::BlackmanHarris2,
             mode,
         )?))
     }
