@@ -1200,8 +1200,17 @@ impl SessionState {
                     let mut primary_connection: Option<Path> = None;
 
                     for path in paths.iter() {
-                        debug!(event = "connection_path", path = ?path);
                         let stats = path.stats();
+                        // Log scalar fields only: `Path`'s Debug output includes the whole
+                        // QUIC connection state, which is costly to format every second for
+                        // every path of every session.
+                        debug!(
+                            event = "connection_path",
+                            path.id = ?path.id(),
+                            path.remote = ?path.remote_addr(),
+                            path.selected = path.is_selected(),
+                            path.rtt_ms = path.rtt().as_millis() as u64,
+                        );
 
                         // the connection with the most bandwidth should be considered primary
                         let bandwidth = stats.udp_rx.bytes + stats.udp_tx.bytes;
