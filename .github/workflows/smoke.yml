@@ -36,6 +36,14 @@ jobs:
           name: telepathy_windows-2022_apk
           path: build/app/outputs/flutter-apk
 
+      # The emulator refuses software CPU emulation, so grant the runner user
+      # access to /dev/kvm.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
       - name: Launch app and assert clean startup
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -104,13 +112,13 @@ jobs:
           xcrun simctl spawn "$DEVICE" launchctl list | grep telepathy
 
   macos:
-    runs-on: macos-14
+    runs-on: macos-15
     name: Launch on macOS
     steps:
       - name: Download macOS artifact
         uses: actions/download-artifact@v8
         with:
-          name: telepathy_macos-14_macos
+          name: telepathy_macos-15_macos
           path: telepathy-macos.app
 
       - name: Launch app and assert clean startup

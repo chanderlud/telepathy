@@ -31,6 +31,8 @@ Future<void> main(List<String> args) async {
   SharedPreferencesAsyncPlatform.instance =
       InMemorySharedPreferencesAsync.empty();
   final SharedPreferencesAsync options = SharedPreferencesAsync();
+  // Mock mode never touches the network, including the launch update check.
+  await options.setBool('automaticUpdateChecks', false);
 
   final MockAppContext mock =
       await createMockAppContext(scenario: mockScenario, options: options);

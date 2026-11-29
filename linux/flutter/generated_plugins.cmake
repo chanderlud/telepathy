@@ -7,11 +7,11 @@ list(APPEND FLUTTER_PLUGIN_LIST
   irondash_engine_context
   screen_retriever_linux
   super_native_extensions
+  url_launcher_linux
   window_manager
 )
 
 list(APPEND FLUTTER_FFI_PLUGIN_LIST
-  jni
   rust_builder
 )
 
