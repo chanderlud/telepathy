@@ -1173,9 +1173,13 @@ where
             // per-session state
             connection.close(VarInt::from_u32(0), &[]);
             // release any pending negotiation owned by this session
-            self.core_state
-                .call_slot
-                .release_if_pending_for_peer(peer)?;
+            // A parked accept prompt owns the pending generation until the caller's
+            // replacement session adopts it or the park expires and releases it.
+            if !self.pending_accept_transfers.holds(peer) {
+                self.core_state
+                    .call_slot
+                    .release_if_pending_for_peer(peer)?;
+            }
             states.remove(&peer);
             // clean up output volume state
             self.core_state.reset_peer_output_volume(&contact.peer_id)?;
@@ -1884,6 +1888,23 @@ where
                 }
             }
             result = read_session_message(&mut io.buffered_message, io.recv) => {
+                // The caller's session was replaced by its own collision winner, which
+                // re-drives this call on the replacement. Keep the prompt and its pending
+                // generation parked for that session instead of treating it as a hang-up.
+                if matches!(
+                    result,
+                    Ok(ProtocolMessage::Goodbye {
+                        reason: GoodbyeReason::SessionStopped
+                    })
+                ) && pending_slot.is_some()
+                    && let Some(guard) = prompt_guard.as_mut()
+                {
+                    info!(event = "accept_prompt_parked_for_caller_replacement", peer.id = %peer);
+                    guard.park_for_replacement();
+                    // Returning without `release_pending` leaves the pending generation to the
+                    // parked prompt.
+                    return Ok(IncomingNegotiationOutcome::ContinueSession);
+                }
                 // Receiving any message during the accept prompt means the caller hung up (Goodbye)
                 // or sent something out-of-protocol; abort negotiation but keep the session alive.
                 release_pending(
@@ -2027,7 +2048,16 @@ where
                 }
                 _ = io.state.end_call.notified() => {
                     info!(event = "end_call_notified_waiting_hello_ack");
-                    write_message(io.send, &ProtocolMessage::goodbye()).await?;
+                    // When our own collision winner replaced this session, tell the callee
+                    // so it keeps its prompt for the call re-driven on the replacement.
+                    let goodbye = if io.state.was_replaced_by_outbound() {
+                        ProtocolMessage::Goodbye {
+                            reason: GoodbyeReason::SessionStopped,
+                        }
+                    } else {
+                        ProtocolMessage::goodbye()
+                    };
+                    write_message(io.send, &goodbye).await?;
                     release_pending(
                         &self.session_states,
                         peer,
@@ -4159,6 +4189,15 @@ impl AcceptPromptGuard {
         self.handle = None;
         self.cancel = None;
     }
+
+    /// Parks the open prompt for adoption by the caller's replacement session,
+    /// regardless of how this session ends.
+    fn park_for_replacement(&mut self) {
+        if let (Some(handle), Some(cancel)) = (self.handle.take(), self.cancel.take()) {
+            self.registry
+                .park(self.peer, self.generation, handle, cancel, &self.call_slot);
+        }
+    }
 }
 
 impl Drop for AcceptPromptGuard {
@@ -4263,6 +4302,10 @@ impl PendingAcceptTransferRegistry {
         for transfer in transfers {
             transfer.cancel.notify_one();
         }
+    }
+
+    fn holds(&self, peer: PublicKey) -> bool {
+        self.inner.lock().unwrap().contains_key(&peer)
     }
 }
 
