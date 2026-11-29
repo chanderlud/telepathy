@@ -1,26 +1,61 @@
 use crate::sea::{
-    codec::{common::SeaResidualSize, lms::LMS_LEN},
+    codec::{
+        common::SeaResidualSize,
+        encoder_vbr_beam::{BeamPeriod, MAX_PERIOD_FRAMES, ResidualBeamSearch},
+        lms::LMS_LEN,
+    },
     encoder::EncoderSettings,
 };
 
 use super::{common::SeaEncoderTrait, encoder_base::EncoderBase, file::SeaFileHeader, lms::SeaLMS};
 
+// Share of periods per residual width:
+// ([unused, target-1, target, target+1, target+2, unused])
+//
+// Upstream sea-codec v0.8.0 pairs the wider distributions with the beam
+// search; the fast path keeps the v0.7.0 distribution so its output is
+// unchanged.
+const FAST_RESIDUAL_DISTRIBUTION: [f32; 6] = [0.00, 0.00, 0.95, 0.05, 0.00, 0.00];
+const STANDARD_RESIDUAL_DISTRIBUTION: [f32; 6] = [0.00, 0.00, 0.90, 0.10, 0.00, 0.00];
+const HIGH_RATE_RESIDUAL_DISTRIBUTION: [f32; 6] = [0.00, 0.00, 0.85, 0.15, 0.00, 0.00];
+const STANDARD_DISTRIBUTION_RATE_CORRECTION: f32 = 0.0016;
+const HIGH_RATE_DISTRIBUTION_RATE_CORRECTION: f32 = 0.0008;
+
 pub struct VbrEncoder {
     channels: usize,
     scale_factor_frames: u8,
     vbr_target_bitrate: f32,
+    residual_distribution: [f32; 6],
+    /// Two-candidate analysis and scalar encode (`vbr_residual_beam_width == 0`).
+    fast_mode: bool,
+    beam: Option<ResidualBeamSearch>,
     base_encoder: EncoderBase,
+
+    // Shared encode scratch
     scratch_ranks: Vec<u64>,
     scratch_residual_sizes: Vec<SeaResidualSize>,
+
+    // Analysis pass scratch
     scratch_errors: Vec<u64>,
     scratch_indices: Vec<u16>,
     scratch_lms_backup: Vec<SeaLMS>,
     scratch_analyze_scale_factors: Vec<u8>,
     scratch_analyze_residuals: Vec<u8>,
+
+    // Beam encode pass scratch
+    beam_scratch: BeamScratch,
 }
 
-// const TARGET_RESIDUAL_DISTRIBUTION: [f32; 6] = [0.00, 0.09, 0.82, 0.07, 0.02, 0.00]; // ([0, target-1, target, target+1, target+2, 0])
-const TARGET_RESIDUAL_DISTRIBUTION: [f32; 6] = [0.00, 0.00, 0.95, 0.05, 0.00, 0.00]; // TODO: it needs tuning
+/// Reusable buffers for the beam encode pass. Kept separate from the other
+/// scratch so the pass can borrow it while `beam` is borrowed as well.
+#[derive(Default)]
+struct BeamScratch {
+    /// Running LMS state across periods; refined paths replace greedy ones here.
+    period_lms: Vec<SeaLMS>,
+    greedy_lms: Vec<SeaLMS>,
+    greedy_factors: Vec<u8>,
+    greedy_residuals: Vec<u8>,
+}
 
 impl VbrEncoder {
     fn clamp_residual_bits(bits: u8) -> u8 {
@@ -36,23 +71,63 @@ impl VbrEncoder {
         let frames_per_chunk = file_header.frames_per_chunk as usize;
         let scale_factor_frames = encoder_settings.scale_factor_frames as usize;
         let scale_factor_items = (frames_per_chunk / scale_factor_frames) * channels;
-        let analyze_items = scale_factor_frames * channels;
+        let period_samples = scale_factor_frames * channels;
+        let beam_width = encoder_settings.vbr_residual_beam_width as usize;
+
+        let fast_mode = beam_width == 0;
+        let high_rate_distribution = (7.0..8.0).contains(&encoder_settings.residual_bits);
+        let (residual_distribution, rate_correction) = if fast_mode {
+            (FAST_RESIDUAL_DISTRIBUTION, 0.0)
+        } else if high_rate_distribution {
+            (
+                HIGH_RATE_RESIDUAL_DISTRIBUTION,
+                HIGH_RATE_DISTRIBUTION_RATE_CORRECTION,
+            )
+        } else {
+            (
+                STANDARD_RESIDUAL_DISTRIBUTION,
+                STANDARD_DISTRIBUTION_RATE_CORRECTION,
+            )
+        };
+
+        // The beam traces at most MAX_PERIOD_FRAMES frames per period; other
+        // geometries keep the scalar encode pass.
+        let beam = (!fast_mode
+            && encoder_settings.residual_bits >= 1.0
+            && scale_factor_frames <= MAX_PERIOD_FRAMES)
+            .then(|| {
+                ResidualBeamSearch::new(
+                    channels,
+                    encoder_settings.scale_factor_bits as usize,
+                    beam_width,
+                )
+            });
 
         VbrEncoder {
             channels,
             scale_factor_frames: encoder_settings.scale_factor_frames,
-            base_encoder: EncoderBase::new(
-                file_header.channels as usize,
-                encoder_settings.scale_factor_bits as usize,
+            vbr_target_bitrate: Self::get_normalized_vbr_bitrate(
+                encoder_settings,
+                residual_distribution,
+                rate_correction,
             ),
-            vbr_target_bitrate: Self::get_normalized_vbr_bitrate(encoder_settings),
+            residual_distribution,
+            fast_mode,
+            beam,
+            base_encoder: EncoderBase::new(channels, encoder_settings.scale_factor_bits as usize),
             scratch_ranks: Vec::with_capacity(channels),
             scratch_residual_sizes: Vec::with_capacity(channels),
             scratch_errors: Vec::with_capacity(scale_factor_items),
             scratch_indices: Vec::with_capacity(scale_factor_items),
             scratch_lms_backup: Vec::with_capacity(channels),
-            scratch_analyze_scale_factors: Vec::with_capacity(analyze_items),
-            scratch_analyze_residuals: Vec::with_capacity(analyze_items),
+            scratch_analyze_scale_factors: Vec::with_capacity(period_samples),
+            scratch_analyze_residuals: Vec::with_capacity(period_samples),
+            beam_scratch: BeamScratch {
+                period_lms: Vec::with_capacity(channels),
+                greedy_lms: Vec::with_capacity(channels),
+                greedy_factors: Vec::with_capacity(channels),
+                greedy_residuals: Vec::with_capacity(period_samples),
+            },
         }
     }
 
@@ -60,8 +135,12 @@ impl VbrEncoder {
         &self.base_encoder.lms
     }
 
-    fn get_normalized_vbr_bitrate(encoder_settings: &EncoderSettings) -> f32 {
-        let mut vbr_bitrate = encoder_settings.residual_bits;
+    fn get_normalized_vbr_bitrate(
+        encoder_settings: &EncoderSettings,
+        distribution: [f32; 6],
+        correction: f32,
+    ) -> f32 {
+        let mut vbr_bitrate = encoder_settings.residual_bits - correction;
 
         // compensate lms
         vbr_bitrate -= (LMS_LEN as f32 * 16.0 * 2.0) / encoder_settings.frames_per_chunk as f32;
@@ -75,31 +154,32 @@ impl VbrEncoder {
 
         // compensate with target distribution
         let base_residuals = libm::floorf(encoder_settings.residual_bits);
-        let new_bitrate = TARGET_RESIDUAL_DISTRIBUTION[1] * (base_residuals - 1.0)
-            + TARGET_RESIDUAL_DISTRIBUTION[2] * base_residuals
-            + TARGET_RESIDUAL_DISTRIBUTION[3] * (base_residuals + 1.0)
-            + TARGET_RESIDUAL_DISTRIBUTION[4] * (base_residuals + 2.0);
-        let diff = new_bitrate - base_residuals;
-        vbr_bitrate -= diff;
+        let new_bitrate = distribution[1] * (base_residuals - 1.0)
+            + distribution[2] * base_residuals
+            + distribution[3] * (base_residuals + 1.0)
+            + distribution[4] * (base_residuals + 2.0);
+        vbr_bitrate -= new_bitrate - base_residuals;
 
         vbr_bitrate
     }
 
     // returns items count [target-1, target, target+1, target+2]
-    fn interpolate_distribution(items: usize, target_rate: f32) -> [usize; 4] {
+    fn interpolate_distribution(
+        distribution: [f32; 6],
+        items: usize,
+        target_rate: f32,
+    ) -> [usize; 4] {
         let (frac, _) = libm::modff(target_rate);
-        let om_frac = 1.0 - frac;
 
         let mut percentages = [0f32; 4];
-        for i in 0..4 {
-            percentages[i] = TARGET_RESIDUAL_DISTRIBUTION[i] * frac
-                + TARGET_RESIDUAL_DISTRIBUTION[i + 1] * om_frac;
+        for (i, percentage) in percentages.iter_mut().enumerate() {
+            *percentage = distribution[i] * frac + distribution[i + 1] * (1.0 - frac);
         }
 
         let mut res = [0usize; 4];
         let mut assigned = 0usize;
-        for i in 0..4 {
-            res[i] = libm::floorf(items as f32 * percentages[i]) as usize;
+        for (i, percentage) in percentages.iter().enumerate() {
+            res[i] = libm::floorf(items as f32 * percentage) as usize;
             assigned += res[i];
         }
         res[1] += items - assigned;
@@ -108,9 +188,10 @@ impl VbrEncoder {
     }
 
     fn choose_residual_len_from_errors(
-        input_len: usize,
-        scale_factor_frames: u8,
         vbr_target_bitrate: f32,
+        distribution: [f32; 6],
+        scale_factor_frames: u8,
+        input_len: usize,
         errors: &[u64],
         scratch_indices: &mut Vec<u16>,
         residual_sizes: &mut Vec<u8>,
@@ -118,16 +199,37 @@ impl VbrEncoder {
         // we need to ensure that last partial frames are not touched (it would debalance the frame size)
         let sortable_items = input_len / scale_factor_frames as usize;
 
+        residual_sizes.clear();
+        residual_sizes.resize(errors.len(), 0);
+
+        // Below one bit per sample every period gets the minimum width.
+        if vbr_target_bitrate < 1.0 {
+            residual_sizes.fill(1);
+            return;
+        }
+
         scratch_indices.clear();
         scratch_indices.extend(0..sortable_items as u16);
         scratch_indices.sort_unstable_by(|&a, &b| errors[a as usize].cmp(&errors[b as usize]));
 
+        // From seven bits up only the 7 and 8 bit widths are used, split by
+        // error rank, so no period leaves the representable range.
+        if vbr_target_bitrate >= 7.0 {
+            let high_items = ((vbr_target_bitrate + 0.05 - 7.0).clamp(0.0, 1.0)
+                * sortable_items as f32)
+                .round() as usize;
+            residual_sizes.fill(7);
+            for &index in scratch_indices.iter().rev().take(high_items) {
+                residual_sizes[index as usize] = 8;
+            }
+            return;
+        }
+
         let [minus_one_items, _, plus_one_items, plus_two_items] =
-            Self::interpolate_distribution(sortable_items, vbr_target_bitrate);
+            Self::interpolate_distribution(distribution, sortable_items, vbr_target_bitrate);
 
         let base_residual_bits = Self::base_residual_bits(vbr_target_bitrate);
 
-        residual_sizes.resize(errors.len(), 0);
         residual_sizes.fill(base_residual_bits);
 
         for index in scratch_indices.iter().take(minus_one_items) {
@@ -174,28 +276,124 @@ impl VbrEncoder {
         self.scratch_errors.resize(errors_len, 0);
 
         for (slice_index, input_slice_chunk) in input_slice.chunks(slice_size).enumerate() {
-            self.base_encoder.get_residuals_for_chunk_fast(
-                input_slice_chunk,
-                &self.scratch_residual_sizes,
-                &mut self.scratch_analyze_scale_factors,
-                &mut self.scratch_analyze_residuals,
-                &mut self.scratch_errors[slice_index * self.channels..],
-            );
+            if self.fast_mode {
+                self.base_encoder.get_residuals_for_chunk_fast(
+                    input_slice_chunk,
+                    &self.scratch_residual_sizes,
+                    &mut self.scratch_analyze_scale_factors,
+                    &mut self.scratch_analyze_residuals,
+                    &mut self.scratch_errors[slice_index * self.channels..],
+                );
+            } else {
+                // Rate-distortion analysis must rank periods by decoded error
+                // alone; the LMS-stability penalty would bias that ranking.
+                self.base_encoder.get_residuals_for_chunk_exact_sse(
+                    input_slice_chunk,
+                    &self.scratch_residual_sizes,
+                    &mut self.scratch_analyze_scale_factors,
+                    &mut self.scratch_analyze_residuals,
+                    &mut self.scratch_errors[slice_index * self.channels..],
+                );
+            }
         }
 
         // Restore LMS
         self.base_encoder.lms.clone_from(&self.scratch_lms_backup);
 
-        // Call choose_residual_len_from_errors with scratch_errors directly
-        // Restructured to avoid clone by passing needed fields as parameters
         Self::choose_residual_len_from_errors(
-            input_slice.len(),
-            self.scale_factor_frames,
             self.vbr_target_bitrate,
+            self.residual_distribution,
+            self.scale_factor_frames,
+            input_slice.len(),
             &self.scratch_errors,
             &mut self.scratch_indices,
             residual_bits,
         );
+    }
+
+    /// Greedy encode of one period followed by the upstream v0.8.0 beam
+    /// refinement per channel. The running LMS state lives in
+    /// `scratch.period_lms` so a refined path can replace the greedy one.
+    #[allow(clippy::too_many_arguments)]
+    fn refine_period_with_beam(
+        beam: &ResidualBeamSearch,
+        channels: usize,
+        scale_factor_frames: u8,
+        base_encoder: &mut EncoderBase,
+        scratch: &mut BeamScratch,
+        residual_sizes: &[SeaResidualSize],
+        ranks: &mut [u64],
+        period_index: usize,
+        input: &[i16],
+        scale_factors: &mut [u8],
+        residuals: &mut [u8],
+    ) {
+        let slice_size = scale_factor_frames as usize * channels;
+        let frames = input.len() / channels;
+
+        if scratch.period_lms.is_empty() {
+            scratch.period_lms.clone_from(&base_encoder.lms);
+        }
+        scratch.greedy_lms.resize(channels, SeaLMS::new());
+        scratch.greedy_factors.resize(channels, 0);
+        scratch.greedy_residuals.resize(slice_size, 0);
+
+        base_encoder.lms.clone_from(&scratch.period_lms);
+        base_encoder.get_residuals_for_chunk_exact_sse(
+            input,
+            residual_sizes,
+            &mut scratch.greedy_factors,
+            &mut scratch.greedy_residuals,
+            ranks,
+        );
+        scratch.greedy_lms.clone_from(&base_encoder.lms);
+
+        for channel in 0..channels {
+            let width = residual_sizes[channel] as usize;
+            let factor = scratch.greedy_factors[channel] as usize;
+
+            let search_period = BeamPeriod {
+                input,
+                frames,
+                channel,
+                initial_lms: &scratch.period_lms[channel],
+                fallback_lms: &scratch.greedy_lms[channel],
+                fallback_residuals: &scratch.greedy_residuals,
+            };
+
+            let (error, mut next_lms, mut symbols) =
+                beam.refine_period(&search_period, factor, width);
+            let mut chosen_factor = factor;
+            let mut chosen_error = error;
+
+            if let Some(second_factor) =
+                beam.ambiguous_neighbor_factor(&search_period, factor, width)
+            {
+                let (second_error, second_lms, second_symbols) =
+                    beam.refine_period(&search_period, second_factor, width);
+                if second_error < error {
+                    next_lms = second_lms;
+                    symbols = second_symbols;
+                    chosen_factor = second_factor;
+                    chosen_error = second_error;
+                }
+            }
+
+            // The beam only replaces the greedy path when it beats it outright.
+            if chosen_error >= ranks[channel] {
+                next_lms = scratch.greedy_lms[channel].clone();
+                symbols = core::array::from_fn(|frame| {
+                    scratch.greedy_residuals[frame * channels + channel]
+                });
+                chosen_factor = factor;
+            }
+
+            scale_factors[period_index * channels + channel] = chosen_factor as u8;
+            scratch.period_lms[channel] = next_lms;
+            for frame in 0..frames {
+                residuals[period_index * slice_size + frame * channels + channel] = symbols[frame];
+            }
+        }
     }
 }
 
@@ -228,13 +426,36 @@ impl SeaEncoderTrait for VbrEncoder {
                 );
             }
 
-            self.base_encoder.get_residuals_for_chunk(
-                input_slice,
+            let Some(beam) = self.beam.as_ref() else {
+                self.base_encoder.get_residuals_for_chunk(
+                    input_slice,
+                    &self.scratch_residual_sizes,
+                    &mut scale_factors[slice_index * self.channels..],
+                    &mut residuals[slice_index * slice_size..],
+                    &mut self.scratch_ranks,
+                );
+                continue;
+            };
+
+            Self::refine_period_with_beam(
+                beam,
+                self.channels,
+                self.scale_factor_frames,
+                &mut self.base_encoder,
+                &mut self.beam_scratch,
                 &self.scratch_residual_sizes,
-                &mut scale_factors[slice_index * self.channels..],
-                &mut residuals[slice_index * slice_size..],
                 &mut self.scratch_ranks,
+                slice_index,
+                input_slice,
+                scale_factors,
+                residuals,
             );
+        }
+
+        if self.beam.is_some() {
+            self.base_encoder
+                .lms
+                .clone_from(&self.beam_scratch.period_lms);
         }
     }
 }
@@ -244,9 +465,19 @@ mod tests {
     use super::VbrEncoder;
     use crate::sea::codec::{
         common::SeaEncoderTrait,
-        file::{SeaFile, SeaFileHeader},
+        file::{ActiveEncoder, SeaFile, SeaFileHeader},
     };
     use crate::sea::encoder::EncoderSettings;
+
+    fn header() -> SeaFileHeader {
+        SeaFileHeader {
+            version: 1,
+            channels: 1,
+            chunk_size: 0,
+            frames_per_chunk: 480,
+            sample_rate: 48_000,
+        }
+    }
 
     fn synthetic_frame() -> [i16; 480] {
         let mut frame = [0i16; 480];
@@ -258,24 +489,26 @@ mod tests {
         frame
     }
 
-    fn vbr_settings() -> EncoderSettings {
+    fn vbr_settings(beam_width: u8) -> EncoderSettings {
         EncoderSettings {
             vbr: true,
+            vbr_residual_beam_width: beam_width,
             ..EncoderSettings::default()
         }
     }
 
+    fn mean_abs_error(a: &[i16], b: &[i16]) -> u64 {
+        a.iter()
+            .zip(b.iter())
+            .map(|(x, y)| (*x as i32 - *y as i32).unsigned_abs() as u64)
+            .sum::<u64>()
+            / a.len() as u64
+    }
+
     #[test]
     fn vbr_encoder_emits_residual_size_stream() {
-        let header = SeaFileHeader {
-            version: 1,
-            channels: 1,
-            chunk_size: 0,
-            frames_per_chunk: 480,
-            sample_rate: 16_000,
-        };
-        let settings = vbr_settings();
-        let mut encoder = VbrEncoder::new(&header, &settings);
+        let settings = vbr_settings(0);
+        let mut encoder = VbrEncoder::new(&header(), &settings);
         let input = synthetic_frame();
 
         let mut scale_factors = Vec::new();
@@ -291,26 +524,18 @@ mod tests {
         assert_eq!(residuals.len(), input.len());
         assert_eq!(
             scale_factors.len(),
-            (input.len() / header.channels as usize)
+            (input.len() / header().channels as usize)
                 .div_ceil(settings.scale_factor_frames as usize)
-                * header.channels as usize
+                * header().channels as usize
         );
         assert_eq!(residual_bits.len(), scale_factors.len());
     }
 
     #[test]
     fn vbr_end_to_end_frame_round_trip() {
-        let header = SeaFileHeader {
-            version: 1,
-            channels: 1,
-            chunk_size: 0,
-            frames_per_chunk: 480,
-            sample_rate: 16_000,
-        };
-        let settings = vbr_settings();
         let input = synthetic_frame();
 
-        let mut encoder_file = SeaFile::new(header, &settings).unwrap();
+        let mut encoder_file = SeaFile::new(header(), &vbr_settings(0)).unwrap();
         let mut encoded_frame = Vec::new();
         encoder_file.make_chunk(&input, &mut encoded_frame).unwrap();
 
@@ -320,12 +545,109 @@ mod tests {
             .samples_from_frame(&encoded_frame, &mut decoded)
             .unwrap();
 
-        let mae = input
-            .iter()
-            .zip(decoded.iter())
-            .map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs() as u64)
-            .sum::<u64>()
-            / input.len() as u64;
+        let mae = mean_abs_error(&input, &decoded);
         assert!(mae <= 2500, "mae too high: {mae}");
+    }
+
+    #[test]
+    fn fast_mode_matches_legacy_settings_byte_for_byte() {
+        let input = synthetic_frame();
+        let legacy = EncoderSettings {
+            vbr: true,
+            ..EncoderSettings::default()
+        };
+
+        let mut legacy_file = SeaFile::new(header(), &legacy).unwrap();
+        let mut legacy_frame = Vec::new();
+        legacy_file.make_chunk(&input, &mut legacy_frame).unwrap();
+
+        let mut fast_file = SeaFile::new(header(), &vbr_settings(0)).unwrap();
+        let mut fast_frame = Vec::new();
+        fast_file.make_chunk(&input, &mut fast_frame).unwrap();
+
+        assert_eq!(legacy_frame, fast_frame);
+    }
+
+    #[test]
+    fn beam_effort_levels_keep_legacy_chunk_format_and_decode() {
+        let input = synthetic_frame();
+
+        for beam_width in [1u8, 2, 3, 4, 5, 6, 200] {
+            let mut encoder_file = SeaFile::new(header(), &vbr_settings(beam_width)).unwrap();
+            let mut encoded_frame = Vec::new();
+            encoder_file.make_chunk(&input, &mut encoded_frame).unwrap();
+
+            // VBR chunk type byte and the full-chunk size assertion inside
+            // make_chunk both hold for every effort level.
+            assert_eq!(encoded_frame[0], 0x02, "beam_width={beam_width}");
+
+            let mut decoder_file = SeaFile::new_for_decoding(encoder_file.header.clone()).unwrap();
+            let mut decoded = [0i16; 480];
+            decoder_file
+                .samples_from_frame(&encoded_frame, &mut decoded)
+                .unwrap();
+
+            let mae = mean_abs_error(&input, &decoded);
+            assert!(mae <= 2500, "mae too high: {mae} (beam_width={beam_width})");
+        }
+    }
+
+    /// Encoder-side LMS weights are serialised as `i16` in every chunk
+    /// header, so a weight leaving that range would silently desynchronise the
+    /// decoder. Full-scale input at the lowest and highest widths must keep a
+    /// comfortable margin, in fast mode and in beam mode alike.
+    #[test]
+    fn lms_weights_stay_within_i16_on_worst_case_signals() {
+        fn square(n: usize) -> Vec<i16> {
+            (0..n)
+                .map(|i| if (i / 24) % 2 == 0 { 32_000 } else { -32_000 })
+                .collect()
+        }
+        fn sweep(n: usize) -> Vec<i16> {
+            let mut phase = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    let t = i as f64 / 48_000.0;
+                    let f = 100.0 * (40f64.powf(t / 10.0));
+                    phase += 2.0 * std::f64::consts::PI * f / 48_000.0;
+                    (phase.sin() * 32_000.0) as i16
+                })
+                .collect()
+        }
+        let signals: [(&str, Vec<i16>); 2] = [
+            ("square32000", square(480 * 50)),
+            ("loud_sweep", sweep(480 * 50)),
+        ];
+        for (name, signal) in signals {
+            let (frames, _) = signal.as_chunks::<480>();
+            for residual_bits in [2.0f32, 8.0] {
+                for vbr_residual_beam_width in [0u8, 6] {
+                    let settings = EncoderSettings {
+                        vbr: true,
+                        residual_bits,
+                        vbr_residual_beam_width,
+                        ..EncoderSettings::default()
+                    };
+                    let mut encoder_file = SeaFile::new(header(), &settings).unwrap();
+                    let mut max_weight: i32 = 0;
+                    for frame in frames {
+                        let mut encoded = Vec::new();
+                        encoder_file.make_chunk(frame, &mut encoded).unwrap();
+                        let ActiveEncoder::Vbr(vbr) = encoder_file.encoder.as_ref().unwrap() else {
+                            panic!("expected VBR encoder");
+                        };
+                        for lms in vbr.get_lms() {
+                            for w in lms.weights {
+                                max_weight = max_weight.max(w.abs());
+                            }
+                        }
+                    }
+                    assert!(
+                        max_weight <= i16::MAX as i32,
+                        "{name} bits={residual_bits} beam={vbr_residual_beam_width}: weight {max_weight} leaves i16"
+                    );
+                }
+            }
+        }
     }
 }

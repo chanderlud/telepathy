@@ -23,8 +23,40 @@ pub fn sea_div(v: i32, scalefactor_reciprocal: i64) -> i32 {
     (n + (v.signum() as i64 - n.signum())) as i32
 }
 
+/// Decoder-side LMS prediction is evaluated in `i32`. Candidate paths whose
+/// prediction does not fit are rejected with `None` so the encoder never
+/// emits a state the decoder would silently wrap.
+#[inline]
+fn lms_prediction(lms: &SeaLMS) -> Option<i32> {
+    let sum = lms
+        .weights
+        .iter()
+        .zip(lms.history)
+        .try_fold(0i64, |sum, (&weight, history)| {
+            sum.checked_add(weight as i64 * history as i64)
+        })?;
+    i32::try_from(sum).ok().map(|value| value >> 13)
+}
+
+/// LMS weights are serialized as `i16` at every chunk boundary, so a weight
+/// leaving that range would desynchronise the decoder. Reject the path instead.
+#[inline]
+fn lms_update_is_safe(lms: &SeaLMS, residual: i32) -> bool {
+    let delta = residual >> 4;
+    lms.history
+        .iter()
+        .zip(lms.weights)
+        .all(|(&history, weight)| {
+            let adjustment = if history < 0 { -delta } else { delta };
+            weight.checked_add(adjustment).is_some()
+        })
+}
+
+/// `GUARD` enables the overflow checks shared with the beam search. The
+/// fast VBR and CBR paths run without them: their scalar quantizer never
+/// approaches the limits in practice and the checks cost ~10-25% there.
 #[allow(clippy::too_many_arguments)]
-fn calculate_residuals(
+fn calculate_residuals<const GUARD: bool>(
     channels: usize,
     dequant_tab: &[i32],
     dqt_stride: usize,
@@ -45,7 +77,14 @@ fn calculate_residuals(
 
     for (index, sample_i16) in samples.iter().step_by(channels).enumerate() {
         let sample = *sample_i16 as i32;
-        let predicted = lms.predict();
+        let predicted = if GUARD {
+            let Some(predicted) = lms_prediction(lms) else {
+                return u64::MAX;
+            };
+            predicted
+        } else {
+            lms.predict()
+        };
         let residual = sample - predicted;
         let scaled = sea_div(
             residual,
@@ -69,6 +108,9 @@ fn calculate_residuals(
             break;
         }
 
+        if GUARD && !lms_update_is_safe(lms, dequantized) {
+            return u64::MAX;
+        }
         lms.update(reconstructed, dequantized);
         current_residuals[index] = quantized;
     }
@@ -77,7 +119,7 @@ fn calculate_residuals(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn get_residuals_with_scalefactor_limit(
+fn get_residuals_with_scalefactor_limit<const GUARD: bool>(
     scale_factor_bits: usize,
     channels: usize,
     dequant_tab: &[i32],
@@ -109,7 +151,7 @@ fn get_residuals_with_scalefactor_limit(
             current_lms.clone_from(ref_lms);
         }
 
-        let current_rank = calculate_residuals(
+        let current_rank = calculate_residuals::<GUARD>(
             channels,
             dequant_tab,
             dqt_stride,
@@ -133,39 +175,6 @@ fn get_residuals_with_scalefactor_limit(
     }
 
     (best_rank, best_lms, best_scalefactor)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn get_residuals_with_best_scalefactor(
-    scale_factor_bits: usize,
-    channels: usize,
-    dequant_tab: &[i32],
-    dqt_stride: usize,
-    scalefactor_reciprocals: &[i32],
-    samples: &[i16],
-    prev_scalefactor: i32,
-    ref_lms: &SeaLMS,
-    residual_size: SeaResidualSize,
-    quant_tab: &SeaQuantTab,
-    best_residual_bits: &mut [u8],
-    current_residuals: &mut [u8],
-) -> (u64, SeaLMS, i32) {
-    get_residuals_with_scalefactor_limit(
-        scale_factor_bits,
-        channels,
-        dequant_tab,
-        dqt_stride,
-        scalefactor_reciprocals,
-        samples,
-        prev_scalefactor,
-        ref_lms,
-        residual_size,
-        1usize << scale_factor_bits,
-        false,
-        quant_tab,
-        best_residual_bits,
-        current_residuals,
-    )
 }
 
 #[inline(always)]
@@ -195,6 +204,8 @@ impl EncoderBase {
         }
     }
 
+    /// Full scale-factor search with the historical LMS-stability penalty.
+    /// Used by CBR and by the fast VBR encode pass.
     pub fn get_residuals_for_chunk(
         &mut self,
         samples: &[i16],
@@ -203,50 +214,19 @@ impl EncoderBase {
         residuals: &mut [u8],
         ranks: &mut [u64],
     ) {
-        self.best_residual_bits
-            .resize(samples.len() / self.channels, 0);
-        self.current_residuals
-            .resize(self.best_residual_bits.len(), 0);
-
-        for channel_offset in 0..self.channels {
-            let (dqt, dqt_stride) = self
-                .dequant_tab
-                .get_dqt(residual_size[channel_offset] as usize);
-
-            let scalefactor_reciprocals = self
-                .dequant_tab
-                .get_scalefactor_reciprocals(residual_size[channel_offset] as usize);
-
-            let (best_rank, best_lms, best_scalefactor) = get_residuals_with_best_scalefactor(
-                self.scale_factor_bits,
-                self.channels,
-                dqt,
-                dqt_stride,
-                scalefactor_reciprocals,
-                &samples[channel_offset..],
-                self.prev_scalefactor[channel_offset],
-                &self.lms[channel_offset],
-                residual_size[channel_offset],
-                &self.quant_tab,
-                &mut self.best_residual_bits,
-                &mut self.current_residuals,
-            );
-
-            self.prev_scalefactor[channel_offset] = best_scalefactor;
-            self.lms[channel_offset] = best_lms;
-
-            scale_factors[channel_offset] = best_scalefactor as u8;
-            ranks[channel_offset] = best_rank;
-
-            interleave_channel(
-                self.channels,
-                channel_offset,
-                &self.best_residual_bits,
-                residuals,
-            );
-        }
+        self.get_residuals_for_chunk_with_limit::<false>(
+            samples,
+            residual_size,
+            scale_factors,
+            residuals,
+            ranks,
+            1usize << self.scale_factor_bits,
+            false,
+        );
     }
 
+    /// Two-candidate search scored by decoded-sample SSE alone.
+    /// Used by the fast VBR analysis pass.
     pub fn get_residuals_for_chunk_fast(
         &mut self,
         samples: &[i16],
@@ -254,6 +234,53 @@ impl EncoderBase {
         scale_factors: &mut [u8],
         residuals: &mut [u8],
         ranks: &mut [u64],
+    ) {
+        self.get_residuals_for_chunk_with_limit::<false>(
+            samples,
+            residual_size,
+            scale_factors,
+            residuals,
+            ranks,
+            2,
+            true,
+        );
+    }
+
+    /// Full scale-factor search scored by decoded-sample SSE alone, with the
+    /// overflow guards the beam search relies on.
+    ///
+    /// This is appropriate for VBR rate-distortion decisions (the beam search
+    /// compares its own SSE against this rank); CBR and the fast VBR path keep
+    /// the LMS-stability penalty through `get_residuals_for_chunk`.
+    pub fn get_residuals_for_chunk_exact_sse(
+        &mut self,
+        samples: &[i16],
+        residual_size: &[SeaResidualSize],
+        scale_factors: &mut [u8],
+        residuals: &mut [u8],
+        ranks: &mut [u64],
+    ) {
+        self.get_residuals_for_chunk_with_limit::<true>(
+            samples,
+            residual_size,
+            scale_factors,
+            residuals,
+            ranks,
+            1usize << self.scale_factor_bits,
+            true,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn get_residuals_for_chunk_with_limit<const GUARD: bool>(
+        &mut self,
+        samples: &[i16],
+        residual_size: &[SeaResidualSize],
+        scale_factors: &mut [u8],
+        residuals: &mut [u8],
+        ranks: &mut [u64],
+        max_candidates: usize,
+        skip_penalty: bool,
     ) {
         self.best_residual_bits
             .resize(samples.len() / self.channels, 0);
@@ -269,22 +296,23 @@ impl EncoderBase {
                 .dequant_tab
                 .get_scalefactor_reciprocals(residual_size[channel_offset] as usize);
 
-            let (best_rank, best_lms, best_scalefactor) = get_residuals_with_scalefactor_limit(
-                self.scale_factor_bits,
-                self.channels,
-                dqt,
-                dqt_stride,
-                scalefactor_reciprocals,
-                &samples[channel_offset..],
-                self.prev_scalefactor[channel_offset],
-                &self.lms[channel_offset],
-                residual_size[channel_offset],
-                2,
-                true,
-                &self.quant_tab,
-                &mut self.best_residual_bits,
-                &mut self.current_residuals,
-            );
+            let (best_rank, best_lms, best_scalefactor) =
+                get_residuals_with_scalefactor_limit::<GUARD>(
+                    self.scale_factor_bits,
+                    self.channels,
+                    dqt,
+                    dqt_stride,
+                    scalefactor_reciprocals,
+                    &samples[channel_offset..],
+                    self.prev_scalefactor[channel_offset],
+                    &self.lms[channel_offset],
+                    residual_size[channel_offset],
+                    max_candidates,
+                    skip_penalty,
+                    &self.quant_tab,
+                    &mut self.best_residual_bits,
+                    &mut self.current_residuals,
+                );
 
             self.prev_scalefactor[channel_offset] = best_scalefactor;
             self.lms[channel_offset] = best_lms;
