@@ -296,7 +296,7 @@ impl SeaFile {
                 &self.scratch_scale_factors,
                 &self.scratch_residuals,
                 &mut output[..expected_len],
-            ),
+            )?,
             SeaChunkType::Vbr => decoder.decode_vbr_into(
                 &chunk_info,
                 &mut self.scratch_lms,
@@ -304,7 +304,7 @@ impl SeaFile {
                 &self.scratch_vbr_residual_sizes,
                 &self.scratch_residuals,
                 &mut output[..expected_len],
-            ),
+            )?,
         }
 
         Ok(())
