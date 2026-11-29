@@ -187,12 +187,13 @@ Future<void> main(List<String> args) async {
         // pending slot first). Stale callbacks for idle/ending/attempts are
         // rejected. The start future can resolve after this callback, so it
         // must not own promotion.
-        if (!stateController
-            .handleConnectedEvent(stateController.currentCallAttempt)) {
+        final attempt = stateController.currentCallAttempt;
+        if (!stateController.handleConnectedEvent(attempt)) {
           return;
         }
         bytes = await readSeaBytes('connected');
-        if (stateController.callLifecycle != CallLifecycle.active) {
+        if (!stateController.isCurrentCallAttempt(attempt) ||
+            stateController.callLifecycle != CallLifecycle.active) {
           return;
         }
       case CallState_Waiting():
@@ -251,7 +252,7 @@ Future<void> main(List<String> args) async {
       statistics: statisticsController.setStatistics,
       messageReceived: chatStateController.messageReceived,
       managerActive: stateController.setSessionManager,
-      screenshareStarted: stateController.screenshareStarted);
+      videoLifecycle: stateController.videoLifecycle);
 
   final telepathy = Telepathy(
       host: host,

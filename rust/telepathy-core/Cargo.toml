@@ -26,7 +26,6 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 kanal = "0.1.1"
 lazy_static = "1"
 mockall = { version = "0.15", optional = true }
-regex = "1" # TODO consider removing regex dep
 serde = { version = "1", features = ["derive"] }
 speedy = "=0.8.7"
 telepathy-audio = { path = "../telepathy-audio" }

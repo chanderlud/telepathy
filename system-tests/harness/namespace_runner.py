@@ -24,6 +24,7 @@ from harness.discovery import (
     ReadinessTimeoutError,
     wait_for_readiness,
 )
+from harness.topology import CLIENT_NETWORK
 
 _COMMAND_TIMEOUT_SECONDS: Final = 10.0
 _NETNS_NAME: Final = "telepathy-preflight"
@@ -328,7 +329,7 @@ def configure_discovery_bridge(runner: CommandRunner, context: NamespaceContext)
                 "-A",
                 "POSTROUTING",
                 "-s",
-                "10.0.0.0/8",
+                str(CLIENT_NETWORK),
                 "-o",
                 context.slirp_interface,
                 "-j",

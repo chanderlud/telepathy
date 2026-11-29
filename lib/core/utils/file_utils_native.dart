@@ -1,8 +1,30 @@
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:telepathy/core/utils/console.dart';
+
+/// Reduces a peer-supplied attachment name to a safe basename.
+///
+/// Attachment names arrive from the network and must never influence path
+/// components outside the Telepathy downloads directory: separators,
+/// traversal segments, and control characters are removed, and an unsafe
+/// or empty result falls back to a generated name.
+@visibleForTesting
+String sanitizeFileName(String fileName) {
+  // Normalize both separator styles: the sender may be on any platform,
+  // while p.basename only understands the local platform's separators.
+  final normalized = fileName.replaceAll(r'\', '/');
+  final sanitized =
+      p.basename(normalized).replaceAll(RegExp(r'[\x00-\x1f]'), '');
+
+  if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
+    return 'attachment-${DateTime.now().millisecondsSinceEpoch}';
+  }
+
+  return sanitized;
+}
 
 /// Saves [fileBytes] to a Downloads location for the current platform.
 ///
@@ -33,7 +55,7 @@ Future<File?> saveToDownloads(Uint8List fileBytes, String fileName) async {
       return null;
     }
 
-    final file = File('${subdirectory.path}/$fileName');
+    final file = File(p.join(subdirectory.path, sanitizeFileName(fileName)));
     try {
       await file.writeAsBytes(fileBytes);
     } catch (e) {

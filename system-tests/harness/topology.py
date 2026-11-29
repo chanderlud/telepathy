@@ -7,6 +7,14 @@ import re
 from dataclasses import dataclass
 
 
+# Client veth subnets come from shared address space (RFC 6598) beside the
+# canonical relay identity. Cloud runners route parts of 10.0.0.0/8 elsewhere:
+# AWS-hosted GitHub runners get a DHCP host route to the VPC resolver at
+# 10.0.0.2, which captured replies to worker 0's first client. The 100.64.0.0/12
+# block below this range stays free for the relay loopback alias.
+CLIENT_NETWORK = ipaddress.ip_network("100.80.0.0/12")
+
+
 @dataclass(frozen=True)
 class NetworkProfile:
     name: str
@@ -59,20 +67,19 @@ class TopologyManager:
         index: int,
     ) -> tuple[str, str]:
         subnet_index = worker_index * max(1, num_clients) + index
-        test_network = ipaddress.ip_network("10.0.0.0/8")
         subnet_size = 4
-        max_subnets = test_network.num_addresses // subnet_size
+        max_subnets = CLIENT_NETWORK.num_addresses // subnet_size
         if subnet_index >= max_subnets:
             raise ValueError(
-                f"topology subnet index {subnet_index} exceeds {test_network} capacity"
+                f"topology subnet index {subnet_index} exceeds {CLIENT_NETWORK} capacity"
             )
 
-        subnet_address = int(test_network.network_address) + subnet_index * subnet_size
+        subnet_address = int(CLIENT_NETWORK.network_address) + subnet_index * subnet_size
         subnet = ipaddress.ip_network((subnet_address, 30))
         gateway_ip, client_ip = subnet.hosts()
         return str(gateway_ip), str(client_ip)
 
-    async def _run(self, *args: str) -> None:
+    async def _run(self, *args: str) -> str:
         proc = await asyncio.create_subprocess_exec(
             *args,
             stdout=asyncio.subprocess.PIPE,
@@ -84,6 +91,26 @@ class TopologyManager:
                 f"command failed: {' '.join(args)}\n"
                 f"stdout: {stdout.decode(errors='replace')}\n"
                 f"stderr: {stderr.decode(errors='replace')}"
+            )
+        return stdout.decode(errors="replace")
+
+    async def _verify_client_routes(self, client_routes: list[tuple[str, str]]) -> None:
+        """Fails setup when a host route captures a client address.
+
+        A more specific route elsewhere in the outer namespace (for example a
+        DHCP host route to a cloud resolver) silently diverts forwarded traffic,
+        which otherwise surfaces only as an unexplained forwarding ping timeout.
+        """
+        conflicts: list[str] = []
+        for client_ip, gateway_iface in client_routes:
+            route = " ".join((await self._run("ip", "route", "get", client_ip)).split())
+            match = re.search(r"\bdev (\S+)", route)
+            if match is None or match.group(1) != gateway_iface:
+                conflicts.append(f"{client_ip} should use {gateway_iface}, kernel chose: {route}")
+        if conflicts:
+            raise RuntimeError(
+                f"host routes overlap topology client network {CLIENT_NETWORK}:\n"
+                + "\n".join(conflicts)
             )
 
     async def _iptables(self, *args: str, check: bool = True) -> int:
@@ -147,6 +174,7 @@ class TopologyManager:
         self._gateway_ips.clear()
         self._client_ifaces.clear()
         self._root_ifaces.clear()
+        client_routes: list[tuple[str, str]] = []
 
         try:
             # Expose a stable outer-namespace relay identity every client can route to.
@@ -189,6 +217,7 @@ class TopologyManager:
                 self._gateway_ips[client_ns] = gateway_ip
                 self._client_ifaces[client_ns] = client_iface
                 self._root_ifaces.append(gateway_iface)
+                client_routes.append((client_ip, gateway_iface))
 
                 await self._delete_link_if_exists(gateway_iface)
                 await self._delete_link_if_exists(client_iface)
@@ -255,6 +284,7 @@ class TopologyManager:
                     "via",
                     gateway_ip,
                 )
+            await self._verify_client_routes(client_routes)
             if len(self.client_namespaces) > 1:
                 _, peer_ip = self._client_addresses(self._worker_index, num_clients, 1)
                 ping_command = (

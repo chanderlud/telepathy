@@ -246,6 +246,12 @@ impl SeaChunk {
             for item in vbr_residual_sizes.iter_mut() {
                 *item += residual_size as u8 - 1;
             }
+            if vbr_residual_sizes
+                .iter()
+                .any(|size| *size == 0 || *size > 8)
+            {
+                return Err(SeaError::InvalidFrame);
+            }
         } else {
             vbr_residual_sizes.clear();
         }
@@ -318,7 +324,8 @@ impl SeaChunk {
 
 #[cfg(test)]
 mod tests {
-    use super::SeaChunk;
+    use super::{SeaChunk, SeaChunkType};
+    use crate::sea::codec::lms::LMS_LEN;
     use crate::sea::{
         codec::{
             bits::BitUnpacker,
@@ -328,6 +335,58 @@ mod tests {
         },
         encoder::EncoderSettings,
     };
+
+    #[test]
+    fn parse_rejects_out_of_range_vbr_residual_sizes() {
+        let header = SeaFileHeader {
+            version: 1,
+            channels: 1,
+            chunk_size: 1024,
+            frames_per_chunk: 480,
+            sample_rate: 16_000,
+        };
+
+        let mut encoded = Vec::new();
+        // VBR chunk with residual_size 8; the packed 2-bit relative sizes
+        // are chosen so a derived size (relative + residual_size - 1)
+        // exceeds 8.
+        encoded.extend_from_slice(&[
+            SeaChunkType::Vbr as u8,
+            (4 << 4) | SeaResidualSize::Eight as u8,
+            20,
+            0x5A,
+        ]);
+        let lms_bytes = [0u8; LMS_LEN * 4];
+        encoded.extend_from_slice(&lms_bytes);
+        // One scale-factor item of 4 bits -> 1 byte.
+        encoded.push(0b0000_0000);
+        // One packed 2-bit relative value of 3 (derived 3 + 8 - 1 = 10,
+        // out of range) plus padding.
+        encoded.push(0b0000_0011);
+        // Packed residuals for a full subchunk at the base residual size.
+        encoded.extend_from_slice(&[0u8; 240]);
+
+        let mut lms = Vec::<SeaLMS>::new();
+        let mut scale_factors = Vec::new();
+        let mut vbr_residual_sizes = Vec::new();
+        let mut residuals = Vec::new();
+        let mut vbr_bitlengths = Vec::new();
+        let mut unpacker = BitUnpacker::new_const_bits(1);
+
+        assert!(matches!(
+            SeaChunk::parse_into(
+                &encoded,
+                &header,
+                &mut lms,
+                &mut scale_factors,
+                &mut vbr_residual_sizes,
+                &mut residuals,
+                &mut vbr_bitlengths,
+                &mut unpacker,
+            ),
+            Err(SeaError::InvalidFrame)
+        ));
+    }
 
     fn synthetic_frame() -> [i16; 480] {
         let mut frame = [0i16; 480];

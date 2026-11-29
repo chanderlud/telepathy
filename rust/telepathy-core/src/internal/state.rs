@@ -2,7 +2,11 @@ use crate::internal::Result;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::error::ErrorKind;
 use crate::internal::messages::{AudioHeader, ProtocolMessage, RoomMessage};
-use crate::types::{CodecConfig, Contact, NetworkConfig, ScreenshareConfig, SessionStatus};
+use crate::internal::video::{VideoMediaDescriptor, VideoSessions};
+use crate::types::{
+    CodecConfig, Contact, NetworkConfig, RecordingConfig, ScreenshareConfig, SessionStatus,
+    VideoSessionId, VideoStartOutcome, VideoStopOutcome, VideoTerminalReason,
+};
 use atomic_float::AtomicF32;
 use iroh::endpoint::{Connection, Path};
 use iroh::{PublicKey, SecretKey, TransportAddr};
@@ -294,6 +298,10 @@ impl CallSlot {
     }
 
     pub fn transition_pending_to_active_for_peer(&self, peer: PublicKey) -> Result<bool> {
+        Ok(self.activate_direct_call(peer)?.is_some())
+    }
+
+    pub(crate) fn activate_direct_call(&self, peer: PublicKey) -> Result<Option<CallSlotSnapshot>> {
         let mut inner = self
             .inner
             .lock()
@@ -304,9 +312,13 @@ impl CallSlot {
         ) && inner.direct_peer == Some(peer)
         {
             inner.state = CallSlotState::ActiveDirect;
-            Ok(true)
+            Ok(Some(CallSlotSnapshot {
+                state: inner.state,
+                direct_peer: inner.direct_peer,
+                generation: inner.generation,
+            }))
         } else {
-            Ok(false)
+            Ok(None)
         }
     }
 
@@ -1011,6 +1023,19 @@ impl EarlyCallState {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum VideoCommand {
+    Start {
+        config: RecordingConfig,
+        descriptor: VideoMediaDescriptor,
+        result: tokio::sync::oneshot::Sender<VideoStartOutcome>,
+    },
+    Stop {
+        session_id: VideoSessionId,
+        result: tokio::sync::oneshot::Sender<VideoStopOutcome>,
+    },
+}
+
 /// shared values for a single session
 #[derive(Debug)]
 pub struct SessionState {
@@ -1039,9 +1064,8 @@ pub struct SessionState {
 
     pub(crate) end_call: Arc<Notify>,
 
-    pub(crate) start_screenshare: Notify,
-
-    pub(crate) stop_screenshare: Arc<Mutex<Option<Arc<Notify>>>>,
+    pub(crate) video: Arc<VideoSessions>,
+    video_commands: RwLock<Option<(CallSlotSnapshot, Sender<VideoCommand>)>>,
 
     finished: CancellationToken,
 
@@ -1058,7 +1082,7 @@ pub struct SessionState {
 }
 
 impl SessionState {
-    pub(crate) fn new(message_sender: &Sender<ProtocolMessage>) -> Self {
+    pub(crate) fn new(message_sender: &Sender<ProtocolMessage>, video: VideoSessions) -> Self {
         Self {
             id: Uuid::new_v4(),
             start_call: Notify::new(),
@@ -1069,14 +1093,37 @@ impl SessionState {
             upload_bandwidth: Default::default(),
             download_bandwidth: Default::default(),
             end_call: Default::default(),
-            start_screenshare: Default::default(),
-            stop_screenshare: Default::default(),
+            video: Arc::new(video),
+            video_commands: RwLock::new(None),
             finished: Default::default(),
             replaced_by_outbound: AtomicBool::new(false),
             room_admission: AtomicU64::new(0),
             reconcile_room_generation: AtomicU64::new(0),
             deferred_room_predecessor: Default::default(),
         }
+    }
+
+    pub(crate) async fn open_video_commands(
+        &self,
+        owner: CallSlotSnapshot,
+    ) -> tokio::sync::mpsc::Receiver<VideoCommand> {
+        let (sender, receiver) = tokio::sync::mpsc::channel(8);
+        *self.video_commands.write().await = Some((owner, sender));
+        receiver
+    }
+
+    pub(crate) async fn video_commands(
+        &self,
+        owner: CallSlotSnapshot,
+    ) -> Option<Sender<VideoCommand>> {
+        self.video_commands
+            .read()
+            .await
+            .as_ref()
+            .filter(|(registered, sender)| {
+                *registered == owner && !sender.is_closed() && !self.stop_session.is_cancelled()
+            })
+            .map(|(_, sender)| sender.clone())
     }
 
     pub(crate) fn mark_finished(&self) {
@@ -1152,7 +1199,10 @@ impl SessionState {
     #[cfg(feature = "integration-testing")]
     pub fn new_for_test() -> Self {
         let (tx, _rx) = tokio::sync::mpsc::channel::<ProtocolMessage>(1);
-        Self::new(&tx)
+        Self::new(
+            &tx,
+            VideoSessions::new(String::new(), tokio::sync::mpsc::unbounded_channel().0),
+        )
     }
 
     /// Returns the unique identifier for this session state.
@@ -1165,10 +1215,7 @@ impl SessionState {
         self.end_call.notify_one();
         // stops the session loop
         self.stop_session.cancel();
-        // stops any active screenshare threads
-        if let Some(notify) = self.stop_screenshare.lock().await.take() {
-            notify.notify_waiters();
-        }
+        self.video.stop_all(VideoTerminalReason::Teardown).await;
     }
 
     /// monitors the session connection to update bandwidth, latency, and push session statuses

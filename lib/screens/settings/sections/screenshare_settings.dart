@@ -39,6 +39,7 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
 
     Future.wait([capabilitiesFuture, recordingConfigFuture])
         .then((List<dynamic> results) {
+      if (!mounted) return;
       _capabilities = results[0];
       _recordingConfig = results[1];
       setState(() {});
@@ -47,10 +48,14 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
 
   void initTemporaryConfig(
       String? encoder, String? device, int? bitrate, int? framerate) {
+    final captureDevice = device ??
+        _recordingConfig?.device() ??
+        _capabilities?.devices().firstOrNull;
+    if (captureDevice == null) return;
     setState(() {
       _temporaryConfig = TemporaryConfig(
           encoder: encoder ?? defaultEncoder(),
-          device: device ?? defaultDevice(),
+          device: captureDevice,
           bitrate: bitrate ?? defaultBitrate(),
           framerate: framerate ?? defaultFramerate(),
           height: _recordingConfig?.height());
@@ -61,10 +66,6 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
     return _recordingConfig?.encoder() ??
         _capabilities?.encoders().firstOrNull ??
         'h264';
-  }
-
-  String defaultDevice() {
-    return _recordingConfig?.device() ?? _capabilities!.devices().first;
   }
 
   int defaultBitrate() {
@@ -79,6 +80,7 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
   Widget build(BuildContext context) {
     var encoders = _capabilities?.encoders() ?? [];
     var devices = _capabilities?.devices() ?? [];
+    final canCapture = devices.isNotEmpty && encoders.isNotEmpty;
 
     double width = widget.constraints.maxWidth < 650
         ? widget.constraints.maxWidth
@@ -103,6 +105,8 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
           'Screenshare Options',
           style: TextStyle(fontSize: 20),
         ),
+        if (_capabilities != null && !canCapture)
+          const Text('Screen capture is unavailable on this device.'),
         const SizedBox(height: 17),
         Wrap(
           spacing: 20,
@@ -110,6 +114,7 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
           children: [
             DropDown(
               label: 'Encoder',
+              enabled: canCapture,
               items: encoders.map((d) => (d, d)).toList(),
               initialSelection:
                   _recordingConfig?.encoder() ?? encoders.firstOrNull,
@@ -128,6 +133,7 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
             ),
             DropDown(
               label: 'Capture Device',
+              enabled: canCapture,
               items: devices.map((d) => (d, d)).toList(),
               initialSelection:
                   _recordingConfig?.device() ?? devices.firstOrNull,
@@ -149,6 +155,7 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
         const SizedBox(height: 20),
         DropDown(
           label: 'Framerate (FPS)',
+          enabled: canCapture,
           items: const [
             ('15', '15 FPS'),
             ('30', '30 FPS'),
@@ -184,24 +191,26 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
               max: audio_constants.maxBitrate.toDouble(),
               value: bitrateValue,
               label: '${(bitrateValue / 1000000).round()}mbps',
-              onChanged: (double value) {
-                final int newBitrate = value.round();
+              onChanged: !canCapture
+                  ? null
+                  : (double value) {
+                      final int newBitrate = value.round();
 
-                if (_temporaryConfig == null) {
-                  initTemporaryConfig(null, null, newBitrate, null);
-                } else {
-                  setState(() {
-                    _temporaryConfig!.bitrate = newBitrate;
-                  });
-                }
-              },
+                      if (_temporaryConfig == null) {
+                        initTemporaryConfig(null, null, newBitrate, null);
+                      } else {
+                        setState(() {
+                          _temporaryConfig!.bitrate = newBitrate;
+                        });
+                      }
+                    },
             ),
           ],
         ),
         const SizedBox(height: 20),
         Button(
             text: _loading ? 'Verifying' : 'Save',
-            disabled: _temporaryConfig == null || _loading,
+            disabled: !canCapture || _temporaryConfig == null || _loading,
             onPressed: () async {
               if (_loading) return;
 

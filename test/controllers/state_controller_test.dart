@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/controllers/state_controller.dart';
+import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/room.dart';
 import '../support/fake_contact.dart';
@@ -11,6 +13,36 @@ Room _roomFixture(String id) => Room(
       peerIds: <String>[],
       nickname: 'Room $id',
     );
+
+VideoSessionIdentity _videoIdentity(String peerId, int value) =>
+    VideoSessionIdentity(
+      peerId: peerId,
+      sessionId: VideoSessionId(
+        field0: U8Array16(Uint8List.fromList(List<int>.filled(16, value))),
+      ),
+    );
+
+VideoLifecycleEvent _videoEvent({
+  required VideoSessionIdentity identity,
+  required VideoRole role,
+  required VideoPhase phase,
+  VideoTerminalReason? reason,
+}) =>
+    VideoLifecycleEvent(
+      identity: identity,
+      role: role,
+      source: VideoSource.display,
+      phase: phase,
+      terminalReason: reason,
+    );
+
+void _activateVideoCall(StateController controller) {
+  controller.promotePendingCallAttempt(
+    controller.setPendingContact(
+      FakeContact(id: 'peer-a', contactNickname: 'Alice Ng'),
+    ),
+  );
+}
 
 void main() {
   group('StateController.runAudioTest', () {
@@ -392,6 +424,114 @@ void main() {
 
       controller.endOfCall();
       expect(controller.blockAudioChanges, isFalse);
+    });
+  });
+
+  group('StateController video lifecycle', () {
+    late StateController state;
+    setUp(() {
+      state = StateController();
+      _activateVideoCall(state);
+    });
+
+    VideoLifecycleEvent event(int id, VideoRole role,
+            {VideoPhase phase = VideoPhase.active,
+            VideoTerminalReason? reason,
+            String peer = 'peer-a'}) =>
+        _videoEvent(
+            identity: _videoIdentity(peer, id),
+            role: role,
+            phase: phase,
+            reason: reason);
+
+    test('tracks a local share and an incoming share at the same time', () {
+      final local = event(1, VideoRole.sender, phase: VideoPhase.offering);
+      state.videoLifecycle(local);
+      expect(state.sendingScreenshareIdentity, local.identity,
+          reason: 'an offer can be cancelled before the peer answers');
+
+      state.videoLifecycle(event(2, VideoRole.receiver));
+      state.videoLifecycle(event(1, VideoRole.sender));
+
+      expect(state.isSendingScreenshare, isTrue);
+      expect(state.isReceivingScreenshare, isTrue);
+    });
+
+    test('a terminal event removes only its own session', () {
+      state.videoLifecycle(event(1, VideoRole.sender));
+      state.videoLifecycle(event(2, VideoRole.receiver));
+      var changes = 0;
+      state.addListener(() => changes++);
+
+      state.videoLifecycle(event(2, VideoRole.receiver,
+          phase: VideoPhase.terminal, reason: VideoTerminalReason.stopped));
+      state.videoLifecycle(event(2, VideoRole.receiver,
+          phase: VideoPhase.terminal, reason: VideoTerminalReason.stopped));
+
+      expect(state.isReceivingScreenshare, isFalse);
+      expect(state.isSendingScreenshare, isTrue);
+      expect(changes, 1, reason: 'a repeated terminal is ignored');
+    });
+
+    test('ignores events for other peers, rooms, and inactive calls', () {
+      state.videoLifecycle(event(1, VideoRole.receiver, peer: 'peer-b'));
+      expect(state.isReceivingScreenshare, isFalse);
+
+      state.beginCallEnding();
+      state.videoLifecycle(event(2, VideoRole.receiver));
+      expect(state.isReceivingScreenshare, isFalse);
+
+      state.endOfCall();
+      state.promotePendingCallAttempt(
+          state.setPendingRoom(_roomFixture('planning')));
+      state.videoLifecycle(event(3, VideoRole.sender));
+      expect(state.isSendingScreenshare, isFalse);
+    });
+
+    test('reports local shares that end in rejection or failure', () async {
+      final reported = <VideoTerminalReason?>[];
+      final subscription = state.videoFailures
+          .listen((ended) => reported.add(ended.terminalReason));
+      addTearDown(subscription.cancel);
+      for (final (id, role, reason) in [
+        (1, VideoRole.sender, VideoTerminalReason.rejected),
+        (2, VideoRole.sender, VideoTerminalReason.failed),
+        (3, VideoRole.sender, VideoTerminalReason.transportEnded),
+        (4, VideoRole.sender, VideoTerminalReason.stopped),
+        (5, VideoRole.sender, VideoTerminalReason.teardown),
+        (6, VideoRole.receiver, VideoTerminalReason.failed),
+      ]) {
+        state.videoLifecycle(event(id, role, phase: VideoPhase.starting));
+        state.videoLifecycle(
+            event(id, role, phase: VideoPhase.terminal, reason: reason));
+      }
+      await Future<void>.delayed(Duration.zero);
+
+      expect(reported, [
+        VideoTerminalReason.rejected,
+        VideoTerminalReason.failed,
+        VideoTerminalReason.transportEnded,
+      ]);
+    });
+
+    test('ending the call clears shares and ignores their late terminals',
+        () async {
+      final reported = <VideoLifecycleEvent>[];
+      final subscription = state.videoFailures.listen(reported.add);
+      addTearDown(subscription.cancel);
+      state.videoLifecycle(event(1, VideoRole.sender));
+      state.videoLifecycle(event(2, VideoRole.receiver));
+
+      final contact = state.activeContact!;
+      state.endOfCall();
+      state.promotePendingCallAttempt(state.setPendingContact(contact));
+      state.videoLifecycle(event(1, VideoRole.sender,
+          phase: VideoPhase.terminal, reason: VideoTerminalReason.failed));
+      await Future<void>.delayed(Duration.zero);
+
+      expect(state.isSendingScreenshare, isFalse);
+      expect(state.isReceivingScreenshare, isFalse);
+      expect(reported, isEmpty);
     });
   });
 }

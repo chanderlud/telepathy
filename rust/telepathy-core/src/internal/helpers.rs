@@ -1,3 +1,5 @@
+#[cfg(not(target_family = "wasm"))]
+use crate::internal::MAX_RINGTONE_LENGTH;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::core::{
     OutgoingSlotDecision, PendingDirectCallSlot, RoomControllerCleanup, RoomControllerOutcome,
@@ -5,17 +7,11 @@ use crate::internal::core::{
 };
 use crate::internal::error::{AudioStreamError, Error, ErrorKind};
 use crate::internal::messages::{AudioHeader, RoomMessage};
-#[cfg(not(target_family = "wasm"))]
-use crate::internal::messages::{ProtocolMessage, StartScreenshare};
-#[cfg(not(target_family = "wasm"))]
-use crate::internal::screenshare;
 use crate::internal::state::{CallSlot, EarlyCallState, StatisticsCollectorState};
 #[cfg(target_os = "ios")]
 use crate::internal::utils::deactivate_audio_session;
 use crate::internal::utils::{JoinHandle, KanalSink, KanalSource};
-use crate::internal::{ALPN, MAX_RINGTONE_LENGTH, Result};
-#[cfg(not(target_family = "wasm"))]
-use crate::types::FrontendNotify;
+use crate::internal::{ALPN, Result};
 use crate::types::{ManagerState, SessionStatus};
 use bytes::Bytes;
 use iroh::address_lookup::PkarrPublisher;
@@ -236,82 +232,6 @@ where
         }
 
         Ok(Some(endpoint))
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    #[instrument(
-        name = "screenshare",
-        skip_all,
-        fields(
-            peer.id = %message.peer,
-            role = if message.header.is_some() { "receiver" } else { "sender" }
-        )
-    )]
-    pub(crate) async fn start_screenshare(&self, message: StartScreenshare) -> Result<()> {
-        let state = if let Some(s) = self.session_states.read().await.get(&message.peer) {
-            s.clone()
-        } else {
-            warn!(
-                "screenshare started for a peer without a session: {}",
-                message.peer
-            );
-            return Ok(());
-        };
-
-        let stop = Arc::new(Notify::new());
-        *state.stop_screenshare.lock().await = Some(stop.clone());
-        let dart_stop = FrontendNotify::new(&stop);
-
-        if let Some(ProtocolMessage::ScreenshareHeader { encoder_name }) = message.header {
-            // alert the frontend
-            self.callbacks.screenshare_started(dart_stop, false).await;
-            let stream = message.connection.accept_uni().await?;
-            // start playing back the screenshare
-            screenshare::playback(
-                stream,
-                stop,
-                encoder_name,
-                self.core_state.screenshare_config.width.load(Relaxed),
-                self.core_state.screenshare_config.height.load(Relaxed),
-            )
-            .await?;
-        } else {
-            let config = if let Some(c) = self
-                .core_state
-                .screenshare_config
-                .recording_config
-                .read()
-                .await
-                .as_ref()
-            {
-                c.clone()
-            } else {
-                // the frontend blocks this case
-                warn!("screenshare started without recording configuration");
-                return Ok(());
-            };
-
-            // send the peer a screenshare header
-            // the peer will open a stream after receiving it
-            let result = state
-                .message_sender
-                .send(ProtocolMessage::ScreenshareHeader {
-                    encoder_name: config.encoder.to_string(),
-                })
-                .await;
-
-            if result.is_ok() {
-                // alert the frontend & provide the stop object
-                self.callbacks.screenshare_started(dart_stop, true).await;
-                let stream = message.connection.open_uni().await?;
-                // start recording the screenshare
-                screenshare::record(stream, stop, config).await?;
-            } else {
-                warn!("giving up on screenshare start, state closed");
-            }
-        }
-
-        Ok(())
     }
 
     /// helper method to set up audio input stack using the telepathy-audio library
