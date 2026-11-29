@@ -18,15 +18,6 @@ import 'package:telepathy/widgets/call/call_controls.dart';
 import '../../support/fake_contact.dart';
 
 class _OpaqueTelepathy implements Telepathy {
-  _OpaqueTelepathy({this.activeShare});
-
-  final VideoLifecycleEvent? activeShare;
-
-  @override
-  Future<VideoLifecycleEvent?> activeVideoSession(
-          {required Contact contact}) async =>
-      activeShare;
-
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -80,11 +71,16 @@ Future<void> _pumpControls(
   );
 }
 
-Future<void> _publishActive(
-        StateController state, VideoLifecycleEvent active) =>
-    state.refreshVideoSession(
-        _OpaqueTelepathy(activeShare: active).activeVideoSession,
-        notification: active);
+void _publish(
+        StateController state, VideoSessionIdentity identity, VideoPhase phase,
+        {VideoTerminalReason? reason}) =>
+    state.videoLifecycle(VideoLifecycleEvent(
+      identity: identity,
+      role: VideoRole.sender,
+      source: VideoSource.display,
+      phase: phase,
+      terminalReason: reason,
+    ));
 
 final _shareButton = find.ancestor(
   of: find.bySemanticsLabel('Screenshare icon'),
@@ -107,55 +103,67 @@ void main() {
     SharedPreferencesAsyncPlatform.instance = null;
   });
 
-  testWidgets('desktop control requests display and locally stops its identity',
+  testWidgets('desktop control requests display and stops the local share',
       (tester) async {
     final state = StateController();
-    final contact = FakeContact(id: 'desktop-peer', contactNickname: 'Desktop');
+    _callDesktop(state);
     final identity = _identity();
     var requestCalls = 0;
     final stopped = <VideoSessionIdentity>[];
-    final actions = VideoControlActions(
-      videoCapabilities: () async => _capabilities(available: true),
-      isSourceConfigured: (_) async => true,
-      requestDisplay: (_) async {
-        requestCalls += 1;
-        return VideoStartOutcome.requested(identity);
-      },
-      stop: (value) async {
-        stopped.add(value);
-        return VideoStopOutcome.stopped;
-      },
-    );
-    state.promotePendingCallAttempt(state.setPendingContact(contact));
-
-    await _pumpControls(tester, state: state, actions: actions);
-    expect(find.bySemanticsLabel('Screenshare icon'), findsOneWidget);
-    final screenshareButton = find.ancestor(
-      of: find.bySemanticsLabel('Screenshare icon'),
-      matching: find.byType(IconButton),
-    );
-    tester.widget<IconButton>(screenshareButton).onPressed!();
-    await tester.pump();
-
-    expect(requestCalls, 1);
-    expect(state.isSendingScreenshare, isFalse,
-        reason: 'request acceptance must not create pending UI');
-
-    await _publishActive(
-        state,
-        VideoLifecycleEvent(
-          identity: identity,
-          role: VideoRole.sender,
-          source: VideoSource.display,
-          phase: VideoPhase.active,
+    await _pumpControls(tester,
+        state: state,
+        actions: VideoControlActions(
+          videoCapabilities: () async => _capabilities(available: true),
+          isSourceConfigured: (_) async => true,
+          requestDisplay: (_) async {
+            requestCalls += 1;
+            return VideoStartOutcome.requested(identity);
+          },
+          stop: (value) async {
+            stopped.add(value);
+            return VideoStopOutcome.stopped;
+          },
         ));
-    await tester.pump();
-    tester.widget<IconButton>(screenshareButton).onPressed!();
-    await tester.pump();
 
+    await tester.tap(_shareButton);
+    await tester.pump();
+    expect(requestCalls, 1);
+    _publish(state, identity, VideoPhase.offering);
+    await tester.pump();
+    expect(state.isSendingScreenshare, isTrue,
+        reason: 'a pending offer can already be cancelled');
+
+    await tester.tap(_shareButton);
+    await tester.pump();
     expect(stopped, [identity]);
-    expect(state.isSendingScreenshare, isFalse,
-        reason: 'local stop clears the existing sending state immediately');
+    _publish(state, identity, VideoPhase.terminal,
+        reason: VideoTerminalReason.stopped);
+    await tester.pump();
+    expect(state.isSendingScreenshare, isFalse);
+    expect(find.byType(AlertDialog), findsNothing);
+  });
+
+  testWidgets('explains a share the peer rejects after the request',
+      (tester) async {
+    final state = StateController();
+    _callDesktop(state);
+    await _pumpControls(tester,
+        state: state,
+        actions: VideoControlActions(
+          videoCapabilities: () async => _capabilities(available: true),
+          isSourceConfigured: (_) async => true,
+          requestDisplay: (_) async => VideoStartOutcome.requested(_identity()),
+          stop: (_) async => VideoStopOutcome.stopped,
+        ));
+
+    _publish(state, _identity(), VideoPhase.offering);
+    _publish(state, _identity(), VideoPhase.terminal,
+        reason: VideoTerminalReason.rejected);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Your contact could not accept the screen share.'),
+        findsOneWidget);
+    expect(state.isSendingScreenshare, isFalse);
   });
 
   testWidgets('unavailable generic start preserves the existing message',
@@ -191,13 +199,7 @@ void main() {
     final state = StateController();
     _callDesktop(state);
     final identity = _identity();
-    await _publishActive(
-        state,
-        VideoLifecycleEvent(
-            identity: identity,
-            role: VideoRole.sender,
-            source: VideoSource.display,
-            phase: VideoPhase.active));
+    _publish(state, identity, VideoPhase.active);
     final stopping = Completer<VideoStopOutcome>();
     final stopped = <VideoSessionIdentity>[];
     var probes = 0;
@@ -226,7 +228,6 @@ void main() {
     expect(probes, 0);
     expect(stopped, [identity]);
     expect(starts, 0);
-    expect(state.isSendingScreenshare, isFalse);
     stopping.complete(VideoStopOutcome.notFound);
     await tester.pump();
     expect(find.byType(Dialog), findsNothing);
@@ -255,13 +256,7 @@ void main() {
           },
         ));
     await tester.tap(_shareButton);
-    await _publishActive(
-        state,
-        VideoLifecycleEvent(
-            identity: _identity(),
-            role: VideoRole.sender,
-            source: VideoSource.display,
-            phase: VideoPhase.active));
+    _publish(state, _identity(), VideoPhase.active);
     capabilities.complete(_capabilities(available: true));
     await tester.pump();
     expect(starts, 0);
@@ -336,8 +331,7 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
-  testWidgets(
-      'a late Requested result after redial leaves the authoritative empty slot idle',
+  testWidgets('a late Requested result after redial leaves the new call idle',
       (tester) async {
     final state = StateController();
     _callDesktop(state);
@@ -356,14 +350,8 @@ void main() {
     _callDesktop(state);
     response.complete(VideoStartOutcome.requested(_identity()));
     await tester.pump();
-    await state.refreshVideoSession(_OpaqueTelepathy().activeVideoSession,
-        notification: VideoLifecycleEvent(
-          identity: _identity(),
-          source: VideoSource.display,
-          role: VideoRole.sender,
-          phase: VideoPhase.active,
-        ));
     expect(state.isSendingScreenshare, isFalse);
+    expect(find.byType(AlertDialog), findsNothing);
     await tester.pump(const Duration(seconds: 1));
   });
 
@@ -378,7 +366,7 @@ void main() {
     ),
     (
       const VideoStartOutcome.failed(VideoTerminalReason.rejected),
-      'The screen share was rejected.'
+      'Your contact could not accept the screen share.'
     ),
   ]) {
     testWidgets('explains ${outcome.runtimeType} for the current call',

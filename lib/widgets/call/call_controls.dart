@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart' hide Overlay;
 import 'package:flutter_svg/flutter_svg.dart';
@@ -23,17 +25,6 @@ class VideoControlActions {
   final Future<VideoStopOutcome> Function(VideoSessionIdentity identity) stop;
 }
 
-class _PendingVideoAction {
-  const _PendingVideoAction(this.attempt, this.stopIdentity);
-
-  final int attempt;
-  final VideoSessionIdentity? stopIdentity;
-
-  bool blocks(int nextAttempt, VideoSessionIdentity? nextStop) =>
-      nextAttempt == attempt &&
-      (nextStop == null || identical(nextStop, stopIdentity));
-}
-
 /// A widget with commonly used controls for a call.
 class CallControls extends StatefulWidget {
   const CallControls({super.key, this.videoActions});
@@ -46,16 +37,21 @@ class CallControls extends StatefulWidget {
 
 class _CallControlsState extends State<CallControls> {
   late final PeriodicNotifier _notifier;
-  _PendingVideoAction? _pendingVideoAction;
+  late final StreamSubscription<VideoLifecycleEvent> _videoFailures;
+  bool _videoBusy = false;
 
   @override
   void initState() {
     super.initState();
     _notifier = PeriodicNotifier();
+    _videoFailures = Provider.of<StateController>(context, listen: false)
+        .videoFailures
+        .listen(_explainEndedShare);
   }
 
   @override
   void dispose() {
+    _videoFailures.cancel();
     _notifier.dispose();
     super.dispose();
   }
@@ -76,18 +72,15 @@ class _CallControlsState extends State<CallControls> {
   }
 
   Widget _screenshareButton(Telepathy telepathy, StateController state) {
-    final attempt = state.currentCallAttempt;
     final contact = state.activeContact;
     final identity = state.sendingScreenshareIdentity;
+    final directCall = contact != null &&
+        state.callLifecycle == CallLifecycle.active &&
+        state.activeRoom == null;
     return IconButton(
-      onPressed: attempt == null ||
-              contact == null ||
-              state.callLifecycle != CallLifecycle.active ||
-              state.activeRoom != null ||
-              (_pendingVideoAction?.blocks(attempt, identity) ?? false)
+      onPressed: !directCall || _videoBusy
           ? null
-          : () =>
-              _toggleScreenshare(telepathy, state, attempt, contact, identity),
+          : () => _toggleScreenshare(telepathy, state, contact, identity),
       icon: SvgPicture.asset(
         identity != null
             ? 'assets/icons/PhoneOff.svg'
@@ -97,33 +90,28 @@ class _CallControlsState extends State<CallControls> {
     );
   }
 
+  /// Starts or stops the local display share. Its state follows the backend's
+  /// lifecycle events, so this only issues requests and explains failures.
   Future<void> _toggleScreenshare(Telepathy telepathy, StateController state,
-      int attempt, Contact contact, VideoSessionIdentity? identity) async {
+      Contact contact, VideoSessionIdentity? identity) async {
+    if (_videoBusy) return;
+    final attempt = state.currentCallAttempt;
     bool currentCall() =>
         mounted &&
         state.isCurrentCallAttempt(attempt) &&
         state.callLifecycle == CallLifecycle.active &&
-        state.activeRoom == null &&
         identical(state.activeContact, contact);
-    if (!currentCall() ||
-        (_pendingVideoAction?.blocks(attempt, identity) ?? false) ||
-        !identical(identity, state.sendingScreenshareIdentity)) {
-      return;
-    }
-    final action = _PendingVideoAction(attempt, identity);
-    setState(() => _pendingVideoAction = action);
+    // A share that started meanwhile turns this press into a no-op, not a stop.
+    bool canStart() => currentCall() && !state.isSendingScreenshare;
     final actions = _videoActions(telepathy);
+    setState(() => _videoBusy = true);
     try {
       if (identity != null) {
-        if (!state.stopSendingScreenshare(identity)) return;
-        // Stopped and NotFound both confirm this identity is gone.
+        // Stopped and NotFound both mean the share is gone; its terminal
+        // event updates the controls.
         await actions.stop(identity);
         return;
       }
-      bool canStart() =>
-          currentCall() &&
-          identical(_pendingVideoAction, action) &&
-          !state.isSendingScreenshare;
       final capabilities = await actions.videoCapabilities();
       if (!canStart()) return;
       final send = capabilities.send;
@@ -144,9 +132,7 @@ class _CallControlsState extends State<CallControls> {
         return;
       }
       final outcome = await actions.requestDisplay(contact);
-      if (!currentCall() || !identical(_pendingVideoAction, action)) {
-        return;
-      }
+      if (!currentCall()) return;
       switch (outcome) {
         case VideoStartOutcome_Unavailable(:final field0):
           _showUnavailable(field0);
@@ -155,24 +141,30 @@ class _CallControlsState extends State<CallControls> {
         case VideoStartOutcome_AlreadyActive():
           _showVideoError('A screen share is already in progress.');
         case VideoStartOutcome_Failed(:final field0):
-          _showVideoError(switch (field0) {
-            VideoTerminalReason.rejected => 'The screen share was rejected.',
-            VideoTerminalReason.stopped => 'The screen share was stopped.',
-            VideoTerminalReason.teardown =>
-              'The call ended before sharing started.',
-            VideoTerminalReason.transportEnded =>
-              'The video connection closed before sharing started.',
-            VideoTerminalReason.failed => 'Screen sharing failed to start.',
-          });
+          _showVideoError(_endedMessage(field0));
         case VideoStartOutcome_Requested():
           return;
       }
     } finally {
-      if (mounted && identical(_pendingVideoAction, action)) {
-        setState(() => _pendingVideoAction = null);
-      }
+      if (mounted) setState(() => _videoBusy = false);
     }
   }
+
+  void _explainEndedShare(VideoLifecycleEvent event) {
+    if (!mounted) return;
+    _showVideoError(_endedMessage(event.terminalReason));
+  }
+
+  String _endedMessage(VideoTerminalReason? reason) => switch (reason) {
+        VideoTerminalReason.rejected =>
+          'Your contact could not accept the screen share.',
+        VideoTerminalReason.stopped => 'The screen share was stopped.',
+        VideoTerminalReason.teardown =>
+          'The call ended during the screen share.',
+        VideoTerminalReason.transportEnded =>
+          'The video connection closed during the screen share.',
+        VideoTerminalReason.failed || null => 'Screen sharing failed.',
+      };
 
   void _showVideoError(String message) =>
       showErrorDialog(context, 'Screenshare Unavailable', message);

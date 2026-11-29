@@ -169,11 +169,6 @@ class _FakeStartOperation implements StartOperation {
 }
 
 class _RecordingTelepathy implements Telepathy {
-  @override
-  Future<VideoLifecycleEvent?> activeVideoSession(
-          {required Contact contact}) async =>
-      null;
-
   final List<_FakeStartOperation> startOperations = [];
 
   /// Completer for each prepared identity switch.

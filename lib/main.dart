@@ -170,14 +170,6 @@ Future<void> main(List<String> args) async {
     }
   }
 
-  late final Telepathy telepathy;
-
-  void refreshVideo([VideoLifecycleEvent? event]) {
-    // Rust starts servicing snapshot commands after Connected returns.
-    unawaited(stateController.refreshVideoSession(telepathy.activeVideoSession,
-        notification: event));
-  }
-
   /// called when the call state changes
   FutureOr<void> callState(CallState state) async {
     if (!stateController.hasLiveCall) {
@@ -199,7 +191,6 @@ Future<void> main(List<String> args) async {
         if (!stateController.handleConnectedEvent(attempt)) {
           return;
         }
-        refreshVideo();
         bytes = await readSeaBytes('connected');
         if (!stateController.isCurrentCallAttempt(attempt) ||
             stateController.callLifecycle != CallLifecycle.active) {
@@ -261,9 +252,9 @@ Future<void> main(List<String> args) async {
       statistics: statisticsController.setStatistics,
       messageReceived: chatStateController.messageReceived,
       managerActive: stateController.setSessionManager,
-      videoLifecycle: refreshVideo);
+      videoLifecycle: stateController.videoLifecycle);
 
-  telepathy = Telepathy(
+  final telepathy = Telepathy(
       host: host,
       networkConfig: networkSettingsController.networkConfig,
       screenshareConfig: networkSettingsController.screenshareConfig,

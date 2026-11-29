@@ -329,11 +329,6 @@ class _FakeSoundPlayer implements SoundPlayer {
 }
 
 class _FakeTelepathy implements Telepathy {
-  @override
-  Future<VideoLifecycleEvent?> activeVideoSession(
-          {required Contact contact}) async =>
-      null;
-
   final Completer<void> _audioTestCompleter = Completer<void>();
 
   @override

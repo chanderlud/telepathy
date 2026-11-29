@@ -26,12 +26,14 @@ VideoLifecycleEvent _videoEvent({
   required VideoSessionIdentity identity,
   required VideoRole role,
   required VideoPhase phase,
+  VideoTerminalReason? reason,
 }) =>
     VideoLifecycleEvent(
       identity: identity,
       role: role,
       source: VideoSource.display,
       phase: phase,
+      terminalReason: reason,
     );
 
 void _activateVideoCall(StateController controller) {
@@ -433,179 +435,103 @@ void main() {
     });
 
     VideoLifecycleEvent event(int id, VideoRole role,
-            {VideoPhase phase = VideoPhase.active, String peer = 'peer-a'}) =>
+            {VideoPhase phase = VideoPhase.active,
+            VideoTerminalReason? reason,
+            String peer = 'peer-a'}) =>
         _videoEvent(
-            identity: _videoIdentity(peer, id), role: role, phase: phase);
+            identity: _videoIdentity(peer, id),
+            role: role,
+            phase: phase,
+            reason: reason);
 
-    Future<void> deliver(
-            VideoLifecycleEvent notification, VideoLifecycleEvent? snapshot) =>
-        state.refreshVideoSession(({required contact}) async {
-          expect(contact, same(state.activeContact));
-          return snapshot;
-        }, notification: notification);
+    test('tracks a local share and an incoming share at the same time', () {
+      final local = event(1, VideoRole.sender, phase: VideoPhase.offering);
+      state.videoLifecycle(local);
+      expect(state.sendingScreenshareIdentity, local.identity,
+          reason: 'an offer can be cancelled before the peer answers');
 
-    test(
-        'first callback from an old share after same-peer redial refreshes the new call',
-        () async {
-      final contact = state.activeContact!;
-      state.endOfCall();
-      state.promotePendingCallAttempt(state.setPendingContact(contact));
-      final stale = event(1, VideoRole.sender);
-      await deliver(stale, null);
-      expect(state.isSendingScreenshare, isFalse);
+      state.videoLifecycle(event(2, VideoRole.receiver));
+      state.videoLifecycle(event(1, VideoRole.sender));
 
-      final current = event(2, VideoRole.receiver);
-      await deliver(
-          event(1, VideoRole.sender, phase: VideoPhase.terminal), current);
+      expect(state.isSendingScreenshare, isTrue);
       expect(state.isReceivingScreenshare, isTrue);
-      await deliver(stale, null);
-      expect(state.isReceivingScreenshare, isFalse);
-      expect(state.isSendingScreenshare, isFalse);
     });
 
-    for (final olderIsActive in [false, true]) {
-      test(
-          'out-of-order snapshot reads keep the newer session (older active=$olderIsActive)',
-          () async {
-        final old = event(1, VideoRole.sender);
-        final current = event(2, VideoRole.receiver);
-        final first = Completer<VideoLifecycleEvent?>();
-        final second = Completer<VideoLifecycleEvent?>();
-        final pending = state.refreshVideoSession(
-            ({required contact}) => first.future,
-            notification: old);
-        final newer = state.refreshVideoSession(
-            ({required contact}) => second.future,
-            notification: old);
-        second.complete(current);
-        await newer;
-        first.complete(olderIsActive ? old : null);
-        await pending;
-        expect(state.isReceivingScreenshare, isTrue);
-        expect(state.isSendingScreenshare, isFalse);
-      });
-    }
-
-    test('a newer empty slot invalidates an outstanding activation read',
-        () async {
-      final active = event(1, VideoRole.sender);
-      final first = Completer<VideoLifecycleEvent?>();
-      final connectingRead =
-          state.refreshVideoSession(({required contact}) => first.future);
-      await deliver(active, null);
-      first.complete(active);
-      await connectingRead;
-      expect(state.isSendingScreenshare, isFalse);
-    });
-
-    test(
-        'direct call activation reads the share even if its notifications arrived while connecting',
-        () async {
-      final active = event(1, VideoRole.receiver);
-      final target = state.activeContact!;
-      state.endOfCall();
-      final attempt = state.setPendingContact(target);
-      await deliver(active, active);
-      expect(state.isReceivingScreenshare, isFalse);
-      state.promotePendingCallAttempt(attempt);
-      await state.refreshVideoSession(({required contact}) async => active);
-      expect(state.isReceivingScreenshare, isTrue);
-      state.beginCallEnding();
-      expect(state.isReceivingScreenshare, isFalse);
-    });
-
-    test('a pending read cannot install a share after same-peer redial',
-        () async {
-      final old = event(1, VideoRole.receiver);
-      final first = Completer<VideoLifecycleEvent?>();
-      final pending = state.refreshVideoSession(
-          ({required contact}) => first.future,
-          notification: old);
-      final contact = state.activeContact!;
-      state.endOfCall();
-      state.promotePendingCallAttempt(state.setPendingContact(contact));
-      first.complete(old);
-      await pending;
-      expect(state.isReceivingScreenshare, isFalse);
-    });
-
-    test(
-        'inactive, room, ending, and other-peer events never query a direct share',
-        () async {
-      var reads = 0;
-      Future<void> notify(String peer) =>
-          state.refreshVideoSession(({required contact}) async {
-            reads++;
-            return event(2, VideoRole.receiver);
-          }, notification: event(1, VideoRole.sender, peer: peer));
-
-      await notify('peer-b');
-      state.beginCallEnding();
-      await notify('peer-a');
-      state.endOfCall();
-      await notify('peer-a');
-      state.promotePendingCallAttempt(
-          state.setPendingRoom(_roomFixture('planning')));
-      await notify('peer-a');
-      expect(reads, 0);
-      expect(state.isReceivingScreenshare, isFalse);
-      expect(state.isSendingScreenshare, isFalse);
-    });
-
-    test(
-        'independent decodes preserve the current identity and replace roles atomically',
-        () async {
-      final active = event(1, VideoRole.sender);
+    test('a terminal event removes only its own session', () {
+      state.videoLifecycle(event(1, VideoRole.sender));
+      state.videoLifecycle(event(2, VideoRole.receiver));
       var changes = 0;
       state.addListener(() => changes++);
-      await deliver(active, active);
-      await deliver(event(1, VideoRole.sender), event(1, VideoRole.sender));
-      expect(changes, 1);
-      expect(state.sendingScreenshareIdentity, same(active.identity));
-      await deliver(event(1, VideoRole.sender, phase: VideoPhase.terminal),
-          event(2, VideoRole.receiver));
-      expect(state.isSendingScreenshare, isFalse);
-      expect(state.isReceivingScreenshare, isTrue);
-      state.endOfCall();
+
+      state.videoLifecycle(event(2, VideoRole.receiver,
+          phase: VideoPhase.terminal, reason: VideoTerminalReason.stopped));
+      state.videoLifecycle(event(2, VideoRole.receiver,
+          phase: VideoPhase.terminal, reason: VideoTerminalReason.stopped));
+
       expect(state.isReceivingScreenshare, isFalse);
+      expect(state.isSendingScreenshare, isTrue);
+      expect(changes, 1, reason: 'a repeated terminal is ignored');
     });
 
-    test(
-        'a pending snapshot of a replacement survives a stop for the old sender',
-        () async {
-      final old = event(1, VideoRole.sender);
-      await deliver(old, old);
-      final replacement = event(2, VideoRole.sender);
-      final read = Completer<VideoLifecycleEvent?>();
-      final pending = state.refreshVideoSession(
-          ({required contact}) => read.future,
-          notification: replacement);
-      expect(state.stopSendingScreenshare(old.identity), isTrue);
-      read.complete(replacement);
-      await pending;
-      expect(state.sendingScreenshareIdentity, same(replacement.identity));
+    test('ignores events for other peers, rooms, and inactive calls', () {
+      state.videoLifecycle(event(1, VideoRole.receiver, peer: 'peer-b'));
+      expect(state.isReceivingScreenshare, isFalse);
+
+      state.beginCallEnding();
+      state.videoLifecycle(event(2, VideoRole.receiver));
+      expect(state.isReceivingScreenshare, isFalse);
+
+      state.endOfCall();
+      state.promotePendingCallAttempt(
+          state.setPendingRoom(_roomFixture('planning')));
+      state.videoLifecycle(event(3, VideoRole.sender));
+      expect(state.isSendingScreenshare, isFalse);
     });
 
-    test(
-        'local stop suppresses pending and freshly decoded reads of only the stopped sender',
+    test('reports local shares that end in rejection or failure', () async {
+      final reported = <VideoTerminalReason?>[];
+      final subscription = state.videoFailures
+          .listen((ended) => reported.add(ended.terminalReason));
+      addTearDown(subscription.cancel);
+      for (final (id, role, reason) in [
+        (1, VideoRole.sender, VideoTerminalReason.rejected),
+        (2, VideoRole.sender, VideoTerminalReason.failed),
+        (3, VideoRole.sender, VideoTerminalReason.transportEnded),
+        (4, VideoRole.sender, VideoTerminalReason.stopped),
+        (5, VideoRole.sender, VideoTerminalReason.teardown),
+        (6, VideoRole.receiver, VideoTerminalReason.failed),
+      ]) {
+        state.videoLifecycle(event(id, role, phase: VideoPhase.starting));
+        state.videoLifecycle(
+            event(id, role, phase: VideoPhase.terminal, reason: reason));
+      }
+      await Future<void>.delayed(Duration.zero);
+
+      expect(reported, [
+        VideoTerminalReason.rejected,
+        VideoTerminalReason.failed,
+        VideoTerminalReason.transportEnded,
+      ]);
+    });
+
+    test('ending the call clears shares and ignores their late terminals',
         () async {
-      final active = event(1, VideoRole.sender);
-      await deliver(active, active);
-      final first = Completer<VideoLifecycleEvent?>();
-      final pending = state.refreshVideoSession(
-          ({required contact}) => first.future,
-          notification: active);
-      expect(state.stopSendingScreenshare(_videoIdentity('peer-a', 1)), isTrue);
+      final reported = <VideoLifecycleEvent>[];
+      final subscription = state.videoFailures.listen(reported.add);
+      addTearDown(subscription.cancel);
+      state.videoLifecycle(event(1, VideoRole.sender));
+      state.videoLifecycle(event(2, VideoRole.receiver));
+
+      final contact = state.activeContact!;
+      state.endOfCall();
+      state.promotePendingCallAttempt(state.setPendingContact(contact));
+      state.videoLifecycle(event(1, VideoRole.sender,
+          phase: VideoPhase.terminal, reason: VideoTerminalReason.failed));
+      await Future<void>.delayed(Duration.zero);
+
       expect(state.isSendingScreenshare, isFalse);
-      first.complete(event(1, VideoRole.sender));
-      await pending;
-      expect(state.isSendingScreenshare, isFalse);
-      await deliver(active, event(1, VideoRole.sender));
-      expect(state.isSendingScreenshare, isFalse);
-      final replacement = event(2, VideoRole.sender);
-      await deliver(active, replacement);
-      expect(state.stopSendingScreenshare(active.identity), isFalse);
-      expect(state.sendingScreenshareIdentity, same(replacement.identity));
+      expect(state.isReceivingScreenshare, isFalse);
+      expect(reported, isEmpty);
     });
   });
 }

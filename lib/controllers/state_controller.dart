@@ -14,13 +14,8 @@ import 'package:telepathy/models/index.dart';
 /// otherwise users see a hung "Connecting" state with no failure reason.
 enum CallLifecycle { idle, connecting, active, ending }
 
-bool _sameVideoIdentity(
-        VideoSessionIdentity? first, VideoSessionIdentity? second) =>
-    identical(first, second) ||
-    (first != null &&
-        second != null &&
-        first.peerId == second.peerId &&
-        listEquals(first.sessionId.field0, second.sessionId.field0));
+String _videoKey(VideoSessionIdentity identity) =>
+    '${identity.peerId}/${identity.sessionId.field0.join(',')}';
 
 /// A controller which helps bridge the gap between the UI and backend.
 class StateController extends ChangeNotifier {
@@ -45,14 +40,25 @@ class StateController extends ChangeNotifier {
   final Map<String, SessionStatus> sessions = {};
 
   ManagerState _sessionManagerState = ManagerState.stopped;
-  VideoLifecycleEvent? _activeShare;
-  VideoSessionIdentity? _stoppedSender;
-  int _videoRevision = 0;
 
+  /// Live video sessions with the active direct-call peer, keyed by session.
+  final Map<String, VideoLifecycleEvent> _videoSessions = {};
+  final StreamController<VideoLifecycleEvent> _videoFailures =
+      StreamController.broadcast();
+
+  /// Terminal events for local shares that ended because of a failure or a
+  /// rejection, so the UI can explain them.
+  Stream<VideoLifecycleEvent> get videoFailures => _videoFailures.stream;
+
+  VideoLifecycleEvent? _displaySession(VideoRole role) =>
+      _videoSessions.values.where((event) => event.role == role).firstOrNull;
+
+  /// The local display share, from its offer until it ends.
   VideoSessionIdentity? get sendingScreenshareIdentity =>
-      isSendingScreenshare ? _activeShare!.identity : null;
-  bool get isSendingScreenshare => _activeShare?.role == VideoRole.sender;
-  bool get isReceivingScreenshare => _activeShare?.role == VideoRole.receiver;
+      _displaySession(VideoRole.sender)?.identity;
+  bool get isSendingScreenshare => sendingScreenshareIdentity != null;
+  bool get isReceivingScreenshare =>
+      _displaySession(VideoRole.receiver)?.phase == VideoPhase.active;
 
   Contact? get activeContact => _activeContact;
 
@@ -359,68 +365,42 @@ class StateController extends ChangeNotifier {
     });
   }
 
-  /// A lifecycle callback may belong to an earlier call to the same peer.
-  /// Read the live slot on notification and when a direct call becomes active.
-  Future<void> refreshVideoSession(
-    Future<VideoLifecycleEvent?> Function({required Contact contact}) read, {
-    VideoLifecycleEvent? notification,
-  }) async {
-    final contact = _activeContact;
-    final attempt = _callAttempt;
+  /// Applies a video lifecycle event from the backend.
+  ///
+  /// Sessions are tracked only for the active direct call. Each session ends
+  /// with exactly one terminal event, which removes it.
+  void videoLifecycle(VideoLifecycleEvent event) {
+    if (event.source != VideoSource.display) return;
+    final key = _videoKey(event.identity);
+    if (event.phase == VideoPhase.terminal) {
+      if (_videoSessions.remove(key) == null) return;
+      final reason = event.terminalReason;
+      if (event.role == VideoRole.sender &&
+          (reason == VideoTerminalReason.rejected ||
+              reason == VideoTerminalReason.failed ||
+              reason == VideoTerminalReason.transportEnded)) {
+        _videoFailures.add(event);
+      }
+      notifyListeners();
+      return;
+    }
     if (_callLifecycle != CallLifecycle.active ||
         _activeRoom != null ||
-        attempt == null ||
-        contact == null) {
+        _activeContact?.peerId() != event.identity.peerId) {
       return;
     }
-
-    final peer = contact.peerId();
-    if (notification != null &&
-        (notification.source != VideoSource.display ||
-            notification.identity.peerId != peer)) {
-      return;
-    }
-
-    final revision = ++_videoRevision;
-    var active = await read(contact: contact);
-    if (revision != _videoRevision ||
-        !isCurrentCallAttempt(attempt) ||
-        _callLifecycle != CallLifecycle.active ||
-        _activeRoom != null ||
-        !identical(contact, _activeContact)) {
-      return;
-    }
-
-    if (active != null &&
-        (active.identity.peerId != peer ||
-            active.phase != VideoPhase.active ||
-            active.source != VideoSource.display ||
-            (active.role == VideoRole.sender &&
-                _sameVideoIdentity(active.identity, _stoppedSender)))) {
-      active = null;
-    }
-    if (active?.role == _activeShare?.role &&
-        _sameVideoIdentity(active?.identity, _activeShare?.identity)) {
-      return;
-    }
-    _activeShare = active;
+    _videoSessions[key] = event;
     notifyListeners();
-  }
-
-  bool stopSendingScreenshare(VideoSessionIdentity expected) {
-    if (!_sameVideoIdentity(expected, sendingScreenshareIdentity)) return false;
-    // A pending snapshot may still report this sender while Rust handles Stop.
-    // A replacement in that same snapshot must still be allowed through.
-    _stoppedSender = expected;
-    _activeShare = null;
-    notifyListeners();
-    return true;
   }
 
   void _clearVideoSession() {
-    ++_videoRevision;
-    _activeShare = null;
-    _stoppedSender = null;
+    _videoSessions.clear();
+  }
+
+  @override
+  void dispose() {
+    _videoFailures.close();
+    super.dispose();
   }
 
   /// A group of actions run when the call ends.

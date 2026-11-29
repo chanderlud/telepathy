@@ -72,11 +72,6 @@ class FakeSoundPlayer implements SoundPlayer {
 
 class FakeTelepathy implements Telepathy {
   @override
-  Future<VideoLifecycleEvent?> activeVideoSession(
-          {required Contact contact}) async =>
-      null;
-
-  @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 

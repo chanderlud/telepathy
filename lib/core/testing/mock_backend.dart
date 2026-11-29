@@ -147,11 +147,6 @@ class MockSoundPlayer implements SoundPlayer {
 /// driving the [StateController] through the same public transitions the
 /// real `callState`/`sessionStatus` callbacks use in `main.dart`.
 class MockTelepathy implements Telepathy {
-  @override
-  Future<VideoLifecycleEvent?> activeVideoSession(
-          {required Contact contact}) async =>
-      null;
-
   MockTelepathy({required StateController stateController})
       : _stateController = stateController;
 

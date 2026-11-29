@@ -318,10 +318,5 @@ class FakeProfilesController extends ProfilesController {
 
 class _FakeTelepathy implements Telepathy {
   @override
-  Future<VideoLifecycleEvent?> activeVideoSession(
-          {required Contact contact}) async =>
-      null;
-
-  @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

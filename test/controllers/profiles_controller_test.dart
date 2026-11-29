@@ -379,11 +379,6 @@ class _RustApi implements RustLibApi {
 }
 
 class _Telepathy implements Telepathy {
-  @override
-  Future<VideoLifecycleEvent?> activeVideoSession(
-          {required Contact contact}) async =>
-      null;
-
   int commits = 0;
   int disposals = 0;
   Object? prepareError;
