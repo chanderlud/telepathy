@@ -14,6 +14,9 @@ import 'package:telepathy/models/index.dart';
 /// otherwise users see a hung "Connecting" state with no failure reason.
 enum CallLifecycle { idle, connecting, active, ending }
 
+String _videoKey(VideoSessionIdentity identity) =>
+    '${identity.peerId}/${identity.sessionId.field0.join(',')}';
+
 /// A controller which helps bridge the gap between the UI and backend.
 class StateController extends ChangeNotifier {
   Contact? _activeContact;
@@ -37,10 +40,25 @@ class StateController extends ChangeNotifier {
   final Map<String, SessionStatus> sessions = {};
 
   ManagerState _sessionManagerState = ManagerState.stopped;
-  FrontendNotify? _stopSendingScreenshare;
-  FrontendNotify? _stopReceivingScreenshare;
-  bool isSendingScreenshare = false;
-  bool isReceivingScreenshare = false;
+
+  /// Live video sessions with the active direct-call peer, keyed by session.
+  final Map<String, VideoLifecycleEvent> _videoSessions = {};
+  final StreamController<VideoLifecycleEvent> _videoFailures =
+      StreamController.broadcast();
+
+  /// Terminal events for local shares that ended because of a failure or a
+  /// rejection, so the UI can explain them.
+  Stream<VideoLifecycleEvent> get videoFailures => _videoFailures.stream;
+
+  VideoLifecycleEvent? _displaySession(VideoRole role) =>
+      _videoSessions.values.where((event) => event.role == role).firstOrNull;
+
+  /// The local display share, from its offer until it ends.
+  VideoSessionIdentity? get sendingScreenshareIdentity =>
+      _displaySession(VideoRole.sender)?.identity;
+  bool get isSendingScreenshare => sendingScreenshareIdentity != null;
+  bool get isReceivingScreenshare =>
+      _displaySession(VideoRole.receiver)?.phase == VideoPhase.active;
 
   Contact? get activeContact => _activeContact;
 
@@ -243,6 +261,7 @@ class StateController extends ChangeNotifier {
       return false;
     }
     _callLifecycle = CallLifecycle.ending;
+    _clearVideoSession();
     notifyListeners();
     return true;
   }
@@ -251,6 +270,7 @@ class StateController extends ChangeNotifier {
     this.status = status;
 
     if (status == 'Inactive') {
+      _clearVideoSession();
       _activeContact = null;
       _activeRoom = null;
       _pendingContact = null;
@@ -345,45 +365,42 @@ class StateController extends ChangeNotifier {
     });
   }
 
-  void screenshareStarted((FrontendNotify stop, bool sending) record) {
-    if (record.$2) {
-      DebugConsole.log('Sending screenshare started');
-      _stopSendingScreenshare = record.$1;
-      isSendingScreenshare = true;
-
-      // this catches the sending screenshare being closed by the receiver
-      Future.microtask(() async {
-        await record.$1.notified();
-        // if the screen share is still sending, stop the screenshare
-        if (isSendingScreenshare) {
-          stopScreenshare(true, true);
-        }
-      });
-    } else {
-      DebugConsole.log('Receiving screenshare started');
-      _stopReceivingScreenshare = record.$1;
-      isReceivingScreenshare = true;
+  /// Applies a video lifecycle event from the backend.
+  ///
+  /// Sessions are tracked only for the active direct call. Each session ends
+  /// with exactly one terminal event, which removes it.
+  void videoLifecycle(VideoLifecycleEvent event) {
+    if (event.source != VideoSource.display) return;
+    final key = _videoKey(event.identity);
+    if (event.phase == VideoPhase.terminal) {
+      if (_videoSessions.remove(key) == null) return;
+      final reason = event.terminalReason;
+      if (event.role == VideoRole.sender &&
+          (reason == VideoTerminalReason.rejected ||
+              reason == VideoTerminalReason.failed ||
+              reason == VideoTerminalReason.transportEnded)) {
+        _videoFailures.add(event);
+      }
+      notifyListeners();
+      return;
     }
-
+    if (_callLifecycle != CallLifecycle.active ||
+        _activeRoom != null ||
+        _activeContact?.peerId() != event.identity.peerId) {
+      return;
+    }
+    _videoSessions[key] = event;
     notifyListeners();
   }
 
-  void stopScreenshare(bool sending, bool notify) {
-    DebugConsole.log('Stopping screenshare sending: $sending');
+  void _clearVideoSession() {
+    _videoSessions.clear();
+  }
 
-    if (sending) {
-      _stopSendingScreenshare?.notify();
-      _stopSendingScreenshare = null;
-      isSendingScreenshare = false;
-    } else {
-      _stopReceivingScreenshare?.notify();
-      _stopReceivingScreenshare = null;
-      isReceivingScreenshare = false;
-    }
-
-    if (notify) {
-      notifyListeners();
-    }
+  @override
+  void dispose() {
+    _videoFailures.close();
+    super.dispose();
   }
 
   /// A group of actions run when the call ends.
@@ -393,8 +410,7 @@ class StateController extends ChangeNotifier {
     _activeRoom = null;
     _callTimer.stop();
     _callTimer.reset();
-    stopScreenshare(true, false);
-    stopScreenshare(false, false);
+    _clearVideoSession();
 
     if (_startRequestPending) {
       // Keep the target, attempt, and operation until the original start future

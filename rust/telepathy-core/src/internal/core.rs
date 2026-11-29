@@ -2,6 +2,9 @@
 //! negotiates incoming or outgoing calls, then transitions into direct [`call_handshake`]
 //! or room [`room_handshake`] handling.
 
+mod video_call;
+use video_call::CallVideo;
+
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::connections::{
     ConstConnection, DynamicConnection, SharedConnections, audio_input, audio_output,
@@ -15,7 +18,6 @@ use crate::internal::helpers::OutputHelper;
 use crate::internal::helpers::{RoomTaskOutcome, join_room_task_bounded};
 use crate::internal::messages::{
     AudioHeader, GoodbyeReason, ProtocolMessage, RoomControl, RoomJoinAdmission, RoomMessage,
-    StartScreenshare,
 };
 use crate::internal::state::{
     CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState, CoreState, RuntimeSnapshot,
@@ -33,7 +35,7 @@ use crate::overlay::CONNECTED;
 use crate::overlay::Overlay;
 use crate::types::{
     CallState, ChatMessage, CodecConfig, Contact, ManagerState, NetworkConfig, ScreenshareConfig,
-    SessionStatus,
+    SessionStatus, VideoTerminalReason,
 };
 use chrono::Local;
 use iroh::endpoint::{
@@ -837,7 +839,10 @@ where
         // sends messages to the session from elsewhere in the program
         let message_channel = channel::<ProtocolMessage>(8);
         // create the state and a clone of it for the session
-        let state = Arc::new(SessionState::new(&message_channel.0));
+        let state = Arc::new(SessionState::new(
+            &message_channel.0,
+            self.session_video(peer),
+        ));
         Span::current().record("session.id", state.id.to_string());
         let local_peer = self.peer_id().await;
         let is_room = self.is_in_room(&peer).await;
@@ -2341,7 +2346,7 @@ where
         // stop_io must always cancel, even when the call fails
         let stop_io = CancellationToken::new();
         let call_slot = &self.core_state.call_slot;
-        if !call_slot.transition_pending_to_active_for_peer(call_state.peer)? {
+        let Some(expected_active) = call_slot.activate_direct_call(call_state.peer)? else {
             if state.stop_session.is_cancelled() {
                 info!(
                     event = "call_handshake_slot_released_session_stopped",
@@ -2366,9 +2371,7 @@ where
                 call_slot.release_if_pending_for_peer(call_state.peer)?;
             }
             return Err(ErrorKind::CallAlreadyActive.into());
-        }
-        // capture the expected active-direct slot ownership immediately after the transition
-        let expected_active = call_slot.snapshot()?;
+        };
         // show the overlay
         self.overlay.show();
 
@@ -2378,6 +2381,7 @@ where
                 call_state,
                 &state.end_call,
                 Some(OptionalCallArgs {
+                    owner: expected_active,
                     connection,
                     control_send: send,
                     control_recv: recv,
@@ -2504,6 +2508,7 @@ where
                 call_state.remote_configuration.sample_rate,
             ));
 
+            let video_state = Arc::clone(o.state);
             let controller_future =
                 self.call_controller(o, call_state.peer, end_call, &mut stream_error_receiver);
 
@@ -2521,6 +2526,11 @@ where
                 }
                 _ => None,
             };
+
+            video_state
+                .video
+                .stop_all(VideoTerminalReason::Teardown)
+                .await;
 
             info!(event = "call_controller_done_notifying_stop_io");
             stop_io.cancel();
@@ -2587,6 +2597,13 @@ where
     ) -> Result<CallControllerOutcome> {
         let identity = self.peer_id().await;
         let mut stream_errors_open = true;
+        let mut video = CallVideo::new(
+            o.state,
+            &self.core_state.screenshare_config,
+            o.connection,
+            o.owner,
+        )
+        .await;
 
         CONNECTED.store(true, Relaxed);
         // Race Connected delivery against the two authoritative teardown signals
@@ -2634,19 +2651,12 @@ where
                     write_message(o.control_send, &ProtocolMessage::goodbye()).await?;
                     break Ok(CallControllerOutcome::Silent);
                 },
-                _ = o.state.start_screenshare.notified() => {
-                    info!(event = "starting_screenshare", peer.id = ?peer);
-
-                    #[cfg(not(target_family = "wasm"))]
-                    {
-                        let message = StartScreenshare::new_sender(peer, o.connection.clone());
-                        let self_clone = self.clone();
-                        spawn_task(async move {
-                            let result = self_clone.start_screenshare(message).await;
-                            if let Err(error) = result {
-                                error!(event = "screenshare_start_failed", error = ?error);
-                            }
-                        }.in_current_span());
+                _ = o.state.stop_session.cancelled() => {
+                    break Ok(CallControllerOutcome::Silent);
+                }
+                action = video.next_action() => {
+                    if self.core_state.call_slot.snapshot()? == o.owner {
+                        video.apply(action, peer, o.control_send).await?;
                     }
                 }
                 // receives and handles messages from the callee
@@ -2670,21 +2680,10 @@ where
                                 attachments,
                             }).await;
                         }
-                        ProtocolMessage::ScreenshareHeader { .. } => {
-                            info!(event = "screenshare_header_received", ?message, peer.id = ?peer);
-
-                            #[cfg(not(target_family = "wasm"))]
-                            {
-                                let message = StartScreenshare::new_receiver(peer, message, o.connection.clone());
-                                let self_clone = self.clone();
-                                spawn_task(async move {
-                                    let result = self_clone.start_screenshare(message).await;
-                                    if let Err(error) = result {
-                                        error!(event = "screenshare_start_failed", error = ?error);
-                                    }
-                                }.in_current_span());
+                        ProtocolMessage::Video { envelope } => {
+                            if let Some(reply) = video.receive(&envelope).await {
+                                write_message(o.control_send, &ProtocolMessage::video(reply)).await?;
                             }
-
                         }
                         _ => error!(event = "call_controller_unexpected_message", ?message),
                     }
@@ -3623,6 +3622,7 @@ enum CallControllerOutcome {
 }
 
 pub(crate) struct OptionalCallArgs<'a> {
+    owner: CallSlotSnapshot,
     connection: &'a Connection,
     control_send: &'a mut FramedWrite<SendStream, LengthDelimitedCodec>,
     control_recv: &'a mut FramedRead<RecvStream, LengthDelimitedCodec>,
@@ -5512,9 +5512,15 @@ mod tests {
 
     #[tokio::test]
     async fn finished_room_predecessor_cannot_be_restored_after_replacement_aborts() {
-        let (sender, _receiver) = channel(1);
-        let predecessor = Arc::new(SessionState::new(&sender));
-        let replacement = SessionState::new(&sender);
+        let (messages, _receiver) = channel(1);
+        let session = || {
+            SessionState::new(
+                &messages,
+                crate::internal::video::VideoSessions::new(String::new(), unbounded_channel().0),
+            )
+        };
+        let predecessor = Arc::new(session());
+        let replacement = session();
 
         replacement
             .defer_room_predecessor(Arc::clone(&predecessor))

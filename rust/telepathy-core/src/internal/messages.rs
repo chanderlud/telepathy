@@ -1,5 +1,6 @@
 use crate::internal::error::Error;
 use crate::internal::state::EarlyCallState;
+use crate::internal::video::{VideoControl, VideoEnvelope};
 use iroh::PublicKey;
 use iroh::endpoint::Connection;
 use serde::Serialize;
@@ -56,8 +57,10 @@ pub(crate) enum ProtocolMessage {
         attachments: Vec<Attachment>,
     },
     KeepAlive,
-    ScreenshareHeader {
-        encoder_name: String,
+    /// Video controls travel in a fixed envelope so a peer can scope a body it cannot read
+    /// to one video session instead of failing the whole call.
+    Video {
+        envelope: VideoEnvelope,
     },
 }
 
@@ -71,6 +74,12 @@ impl ProtocolMessage {
     pub(crate) fn goodbye() -> Self {
         Self::Goodbye {
             reason: GoodbyeReason::None,
+        }
+    }
+
+    pub(crate) fn video(control: VideoControl) -> Self {
+        Self::Video {
+            envelope: VideoEnvelope::seal(control),
         }
     }
 }
@@ -130,31 +139,34 @@ pub(crate) enum RoomJoinAdmission {
     Aborted,
 }
 
-#[derive(Debug)]
-pub(crate) struct StartScreenshare {
-    pub(crate) peer: PublicKey,
-    pub(crate) header: Option<ProtocolMessage>,
-    pub(crate) connection: Connection,
-}
+#[cfg(test)]
+mod tests {
+    use super::ProtocolMessage;
+    use crate::internal::video::{
+        VideoCodec, VideoControl, VideoMediaDescriptor, VideoRejectReason, VideoSessionId,
+        VideoTerminalReason,
+    };
+    use speedy::{Readable, Writable};
 
-impl StartScreenshare {
-    pub(crate) fn new_sender(peer: PublicKey, connection: Connection) -> Self {
-        Self {
-            peer,
-            header: None,
-            connection,
-        }
-    }
-
-    pub(crate) fn new_receiver(
-        peer: PublicKey,
-        message: ProtocolMessage,
-        connection: Connection,
-    ) -> Self {
-        Self {
-            peer,
-            header: Some(message),
-            connection,
+    #[test]
+    fn video_controls_round_trip_inside_call_messages() {
+        let session_id = VideoSessionId::new();
+        for control in [
+            VideoControl::offer(
+                session_id,
+                VideoMediaDescriptor::display(VideoCodec::H264, 1920, 1080),
+            ),
+            VideoControl::ready(session_id),
+            VideoControl::reject(session_id, VideoRejectReason::UnsupportedCodec),
+            VideoControl::stop(session_id, VideoTerminalReason::Stopped),
+        ] {
+            let encoded = ProtocolMessage::video(control).write_to_vec().unwrap();
+            let ProtocolMessage::Video { envelope } =
+                ProtocolMessage::read_from_buffer(&encoded).unwrap()
+            else {
+                panic!("video control must remain a video message");
+            };
+            assert_eq!(envelope.open(), Ok(control));
         }
     }
 }

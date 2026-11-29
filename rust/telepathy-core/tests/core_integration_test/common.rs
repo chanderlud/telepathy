@@ -1574,6 +1574,10 @@ fn construct_mock_callbacks_with_contact_lookup(
         })
     });
 
+    mock.expect_video_lifecycle()
+        .times(..)
+        .returning(|_| Box::pin(async move {}));
+
     if let Some(probe) = accept_probe {
         mock.expect_get_accept_handle()
             .returning(move |_, _, cancel| {

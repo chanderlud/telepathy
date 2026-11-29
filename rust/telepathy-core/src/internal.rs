@@ -8,9 +8,9 @@ pub mod error;
 /// helper methods used by telepathy core
 mod helpers;
 pub(crate) mod messages;
-pub(crate) mod screenshare;
 pub mod state;
 mod utils;
+pub(crate) mod video;
 
 use crate::AudioDevice;
 use crate::internal::callbacks::CoreCallbacks;
@@ -23,9 +23,12 @@ use crate::internal::state::{
 };
 pub(crate) use crate::internal::utils::{JoinHandle, spawn_task};
 use crate::overlay::Overlay;
-use crate::types::{ChatMessage, CodecConfig, Contact, NetworkConfig, ScreenshareConfig};
+use crate::types::{
+    CallState, ChatMessage, CodecConfig, Contact, NetworkConfig, ScreenshareConfig,
+    VideoCapabilities, VideoSessionIdentity, VideoSource, VideoStartOutcome, VideoStopOutcome,
+};
 use chrono::Local;
-use iroh::SecretKey;
+use iroh::{PublicKey, SecretKey};
 use speedy::{LittleEndian, Writable, Writer};
 use std::collections::HashSet;
 use std::mem;
@@ -64,7 +67,8 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often to keep-alive iroh session streams
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
 /// the protocol identifier for Telepathy sessions
-const ALPN: &[u8] = b"telepathy/session/1";
+/// Version 2 replaced the screenshare header with versioned video envelopes.
+const ALPN: &[u8] = b"telepathy/session/2";
 /// Maximum allowed size for a single length-delimited control/message frame on the session stream.
 /// Attachments larger than this require a separately bounded or streamed transport.
 pub(crate) const SESSION_MAX_FRAME_LENGTH: usize = 8 * 1024 * 1024;
@@ -629,7 +633,7 @@ where
                     if let Some(message) = outcome.into_message() {
                         self_clone
                             .callbacks
-                            .call_state(crate::types::CallState::CallEnded(message, false))
+                            .call_state(CallState::CallEnded(message, false))
                             .await;
                     }
                     stop_io.cancel();
@@ -810,7 +814,7 @@ where
             error!("release_if_pending_for_peer failed: {}", error);
         }
         if let Some(state) = removed_state {
-            state.stop_session.cancel();
+            state.teardown().await;
         }
         self.inner.request_room_reconcile();
     }
@@ -931,10 +935,31 @@ where
         Ok(())
     }
 
-    pub async fn start_screenshare(&self, contact: &Contact) {
-        if let Some(state) = self.inner.session_states.read().await.get(&contact.peer_id) {
-            state.start_screenshare.notify_one();
-        }
+    pub async fn request_video_source(
+        &self,
+        contact: &Contact,
+        source: VideoSource,
+    ) -> VideoStartOutcome {
+        self.inner
+            .request_video_source(contact.peer_id, source)
+            .await
+    }
+
+    pub async fn stop_video_source(&self, identity: VideoSessionIdentity) -> VideoStopOutcome {
+        let Ok(peer) = identity.peer_id.parse::<PublicKey>() else {
+            return VideoStopOutcome::NotFound;
+        };
+        self.inner
+            .stop_video_source(peer, identity.session_id)
+            .await
+    }
+
+    pub async fn video_capabilities(&self) -> VideoCapabilities {
+        self.inner
+            .core_state
+            .screenshare_config
+            .video_capabilities()
+            .await
     }
 
     pub fn set_rms_threshold(&self, decimal: f32) {

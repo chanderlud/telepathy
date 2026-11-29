@@ -291,7 +291,29 @@ class MockTelepathy implements Telepathy {
   }
 
   @override
-  Future<void> startScreenshare({required Contact contact}) async {}
+  Future<VideoStartOutcome> requestVideoSource({
+    required Contact contact,
+    required VideoSource source,
+  }) async =>
+      const VideoStartOutcome.unavailable(
+          VideoUnavailable.runtimeUnavailable());
+
+  @override
+  Future<VideoStopOutcome> stopVideoSource({
+    required VideoSessionIdentity identity,
+  }) async =>
+      VideoStopOutcome.notFound;
+
+  @override
+  Future<VideoCapabilities> videoCapabilities() async =>
+      const VideoCapabilities(
+        send: VideoCapabilityAvailability.unavailable(
+            VideoUnavailable.runtimeUnavailable()),
+        receive: VideoCapabilityAvailability.unavailable(
+            VideoUnavailable.runtimeUnavailable()),
+        sendSources: [],
+        receiveFormats: [],
+      );
 
   @override
   Future<PreparedIdentitySwitch> prepareIdentitySwitch(
