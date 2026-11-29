@@ -51,6 +51,7 @@ Future<void> showUpdateAvailableDialog(
           ),
           TextButton(
             onPressed: () async {
+              Navigator.of(dialogContext).pop();
               try {
                 final launched = await launchUrl(
                   update.releaseUrl,

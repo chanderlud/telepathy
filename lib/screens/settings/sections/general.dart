@@ -72,81 +72,71 @@ class GeneralSettingsState extends State<GeneralSettings> {
         ? widget.constraints.maxWidth
         : (widget.constraints.maxWidth - 20) / 2;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          'General',
-          style: TextStyle(fontSize: 20),
-        ),
-        const SizedBox(height: 17),
-        Center(
-          child: Wrap(
-            spacing: 20,
-            runSpacing: 20,
-            children: [
-              SizedBox(
-                  width: width,
-                  child: TextInput(
-                    labelText: 'Primary Color',
-                    controller: _primaryColorInput,
-                    onChanged: (String value) {
-                      int? color =
-                          int.tryParse(value.replaceAll('#', ''), radix: 16);
+    return Center(
+      child: Wrap(
+        spacing: 20,
+        runSpacing: 20,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          SizedBox(
+              width: width,
+              child: TextInput(
+                labelText: 'Primary Color',
+                controller: _primaryColorInput,
+                onChanged: (String value) {
+                  int? color =
+                      int.tryParse(value.replaceAll('#', ''), radix: 16);
 
-                      if (color == null) {
-                        _primaryColorError = 'Invalid hex color';
-                      } else {
-                        _primaryColorError = null;
-                        _controller.setPrimaryColor(color);
-                      }
-                    },
-                    error: _primaryColorError == null
-                        ? null
-                        : Text(_primaryColorError!,
-                            style: const TextStyle(color: Colors.red)),
-                  )),
-              Button(
-                text: 'Revert primary color to default',
-                onPressed: () {
-                  _controller.setPrimaryColor(0xff5538e5);
-                  _primaryColorInput.text = '#ff5538e5';
+                  if (color == null) {
+                    _primaryColorError = 'Invalid hex color';
+                  } else {
+                    _primaryColorError = null;
+                    _controller.setPrimaryColor(color);
+                  }
                 },
-                width: 200,
-                height: 25,
-              ),
-              SizedBox(
-                width: width,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    const Expanded(
-                      child: Text(
-                        'Check for updates automatically',
-                        style: TextStyle(fontSize: 18),
-                      ),
-                    ),
-                    CustomSwitch(
-                      value: preferencesController.automaticUpdateChecks,
-                      onChanged:
-                          preferencesController.updateAutomaticUpdateChecks,
-                    ),
-                  ],
-                ),
-              ),
-              Button(
-                text: _checkingForUpdates
-                    ? 'Checking for updates...'
-                    : 'Check for updates',
-                disabled: _checkingForUpdates,
-                onPressed: _checkForUpdates,
-                width: 200,
-                height: 25,
-              ),
-            ],
+                error: _primaryColorError == null
+                    ? null
+                    : Text(_primaryColorError!,
+                        style: const TextStyle(color: Colors.red)),
+              )),
+          Button(
+            text: 'Revert primary color to default',
+            onPressed: () {
+              _controller.setPrimaryColor(0xff5538e5);
+              _primaryColorInput.text = '#ff5538e5';
+            },
+            width: 200,
+            height: 25,
           ),
-        ),
-      ],
+          SizedBox(
+            width: width,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Check for updates on launch',
+                    style: TextStyle(fontSize: 18),
+                  ),
+                ),
+                CustomSwitch(
+                  value: preferencesController.automaticUpdateChecks,
+                  onChanged: preferencesController.updateAutomaticUpdateChecks,
+                ),
+              ],
+            ),
+          ),
+          Button(
+            text: _checkingForUpdates
+                ? 'Checking for updates...'
+                : 'Check for updates',
+            disabled: _checkingForUpdates,
+            onPressed: _checkForUpdates,
+            width: 200,
+            height: 25,
+          ),
+        ],
+      ),
     );
   }
 }

@@ -68,7 +68,8 @@ post-frame `context` is not reliable for navigation. The dialog's "View
 Release" action opens the release page with `url_launcher` in
 `LaunchMode.externalApplication` mode. The same checker backs a manual
 "check now" button and an opt-out toggle in Settings → General
-(`lib/screens/settings/sections/general.dart`).
+(`lib/screens/settings/sections/general.dart`). `lib/mock_main.dart` seeds the
+preference off so mock-mode QA never hits the network or opens the dialog.
 
 ## Why This Matters
 
