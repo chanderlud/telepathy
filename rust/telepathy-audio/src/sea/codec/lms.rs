@@ -54,8 +54,8 @@ impl SeaLMS {
     pub fn get_weights_penalty(&self) -> u64 {
         let mut sum: i64 = 0;
 
-        for i in 0..LMS_LEN {
-            sum += self.weights[i] as i64 * self.weights[i] as i64;
+        for &weight in &self.weights {
+            sum += weight as i64 * weight as i64;
         }
 
         let penalty = (sum >> 18) - 0x8ff;
