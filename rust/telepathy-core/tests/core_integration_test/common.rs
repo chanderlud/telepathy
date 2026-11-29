@@ -69,6 +69,11 @@ where
 pub(super) struct ContactLookupProbe {
     counts: Arc<Mutex<HashMap<Vec<u8>, usize>>>,
     changed: Arc<Notify>,
+    park: Arc<Mutex<Option<Vec<u8>>>>,
+    parked: Arc<AtomicBool>,
+    parked_notify: Arc<Notify>,
+    released: Arc<AtomicBool>,
+    released_notify: Arc<Notify>,
 }
 
 impl ContactLookupProbe {
@@ -80,6 +85,61 @@ impl ContactLookupProbe {
             .entry(peer_id.to_vec())
             .or_default() += 1;
         self.changed.notify_waiters();
+    }
+
+    /// Parks the next contact lookup for `peer_id` until `release_parked`. The
+    /// incoming-connection path looks the peer up right after its handshake
+    /// completes, so this holds an accepted connection before it becomes a session.
+    pub(super) fn park_next(&self, peer_id: &[u8]) {
+        *self.park.lock().unwrap() = Some(peer_id.to_vec());
+    }
+
+    pub(super) async fn wait_parked(&self) {
+        let wait = async {
+            loop {
+                let parked = self.parked_notify.notified();
+                tokio::pin!(parked);
+                parked.as_mut().enable();
+                if self.parked.load(Relaxed) {
+                    return;
+                }
+                parked.await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), wait)
+            .await
+            .expect("timed out waiting for a parked contact lookup");
+    }
+
+    pub(super) fn release_parked(&self) {
+        self.released.store(true, Relaxed);
+        self.released_notify.notify_waiters();
+    }
+
+    async fn wait_if_parked(&self, peer_id: &[u8]) {
+        let armed = {
+            let mut park = self.park.lock().unwrap();
+            if park.as_deref() == Some(peer_id) {
+                park.take();
+                true
+            } else {
+                false
+            }
+        };
+        if !armed {
+            return;
+        }
+        self.parked.store(true, Relaxed);
+        self.parked_notify.notify_waiters();
+        loop {
+            let released = self.released_notify.notified();
+            tokio::pin!(released);
+            released.as_mut().enable();
+            if self.released.load(Relaxed) {
+                return;
+            }
+            released.await;
+        }
     }
 
     pub(super) async fn wait_for(&self, peer_id: &[u8], expected: usize) {
@@ -1569,6 +1629,7 @@ fn construct_mock_callbacks_with_contact_lookup(
                 .cloned();
             if let Some(probe) = contact_lookup_probe {
                 probe.record(&peer_id);
+                probe.wait_if_parked(&peer_id).await;
             }
             contact
         })

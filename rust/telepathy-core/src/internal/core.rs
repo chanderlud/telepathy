@@ -103,6 +103,11 @@ where
     /// so the user's prompt survives the swap instead of being cancelled.
     pending_accept_transfers: PendingAcceptTransferRegistry,
 
+    /// The user's answer to an incoming offer, kept so that when our own dial replaces
+    /// the answering session before its call connects, the replacement answers the
+    /// caller's re-driven offer instead of prompting again.
+    accepted_answers: AcceptedAnswerRegistry,
+
     /// Keeps track of and controls the sessions
     pub session_states: Arc<RwLock<HashMap<PublicKey, Arc<SessionState>>>>,
 
@@ -243,6 +248,7 @@ where
             pending_room_admission: Default::default(),
             pending_session_candidates: Default::default(),
             pending_accept_transfers: Default::default(),
+            accepted_answers: Default::default(),
             session_states: Default::default(),
             start_session: None,
             cancel_outbound_connections: Default::default(),
@@ -1333,8 +1339,12 @@ where
                             .resolution_for(peer, state.id)
                             .is_none()
                     {
-                        self.wait_for_pending_outgoing_replacement(peer, state.id)
-                            .await;
+                        self.wait_for_pending_outgoing_replacement(
+                            peer,
+                            state.id,
+                            Instant::now() + PENDING_OUTGOING_REPLACEMENT_GRACE,
+                        )
+                        .await;
                     }
                     // Snapshot state + owning peer in one lock acquisition; a split read could
                     // observe a newer call's slot between the two checks and incorrectly release it.
@@ -1500,6 +1510,7 @@ where
         call_state: &mut EarlyCallState,
         pending_slot: &mut Option<PendingDirectCallSlot<'_>>,
         message: ProtocolMessage,
+        hello_deadline: Instant,
     ) -> Result<HelloResponse> {
         let is_in_room = args.room_hash.is_some();
         match message {
@@ -1532,11 +1543,40 @@ where
                 // mid-negotiation; in a dial glare its replacement session is already
                 // on its way and re-drives the call, so give it the same brief window
                 // the transport-error path gets before treating this as terminal.
-                if matches!(reason, GoodbyeReason::SessionStopped) {
-                    match self
-                        .wait_for_pending_outgoing_replacement(args.contact.peer_id, io.state.id)
-                        .await
-                    {
+                // A replaced peer has already established its replacement dial, which
+                // can take far longer than that window to finish on this side over a
+                // relay, so the offer waits for it until its own deadline.
+                let replacement_deadline = match reason {
+                    GoodbyeReason::SessionReplaced => Some(hello_deadline),
+                    GoodbyeReason::SessionStopped => {
+                        Some(Instant::now() + PENDING_OUTGOING_REPLACEMENT_GRACE)
+                    }
+                    _ => None,
+                };
+                if let Some(deadline) = replacement_deadline {
+                    let wait = select! {
+                        wait = self.wait_for_pending_outgoing_replacement(
+                            args.contact.peer_id,
+                            io.state.id,
+                            deadline,
+                        ) => wait,
+                        _ = io.state.end_call.notified() => {
+                            info!(event = "end_call_notified_waiting_replacement");
+                            return Ok(HelloResponse::EndedSilently);
+                        }
+                        _ = io.state.stop_session.cancelled() => {
+                            info!(event = "session_stopped_waiting_replacement");
+                            release_pending(
+                                &self.session_states,
+                                args.contact.peer_id,
+                                io.state.id,
+                                pending_slot,
+                            )
+                            .await?;
+                            return Ok(HelloResponse::SessionStopped);
+                        }
+                    };
+                    match wait {
                         PendingOutgoingWait::Replaced => {
                             info!(event = "goodbye_superseded_by_replacement", peer.id = %args.contact.peer_id);
                             return Ok(HelloResponse::EndedSilently);
@@ -1648,6 +1688,7 @@ where
         let mut cancel_prompt = None;
         let mut accept_handle = None;
         let mut prompt_generation = None;
+        let mut answer_transferred = false;
 
         // Honor cancellation before acquiring any pending direct-call slot
         if io.state.stop_session.is_cancelled() {
@@ -1702,6 +1743,12 @@ where
                     info!(event = "accept_prompt_transferred", peer.id = %peer);
                     cancel_prompt = Some(transfer.cancel);
                     accept_handle = Some(transfer.handle);
+                } else if self.accepted_answers.take_superseded(peer) {
+                    // The user already accepted this offer on the session our own dial
+                    // replaced before the call connected; answer the caller's re-driven
+                    // offer instead of prompting again.
+                    info!(event = "accepted_answer_transferred", peer.id = %peer);
+                    answer_transferred = true;
                 } else {
                     // Only direct calls show an accept prompt; room calls auto-accept.
                     let cancel = Arc::new(Notify::new());
@@ -1749,17 +1796,19 @@ where
         select! {
             _ = io.state.stop_session.cancelled() => {
                 info!(event = "session_stopped_during_accept_prompt");
+                // dropping `prompt_guard` parks the prompt for adoption when this session
+                // was displaced by an outbound collision winner, and cancels it otherwise.
+                // Park before telling the caller, whose offer is then re-driven on the
+                // replacement.
+                drop(prompt_guard);
                 abort_negotiation_session_stopped(
                     &self.session_states,
                     peer,
-                    io.state.id,
+                    io.state,
                     io.send,
                     &mut pending_slot,
                 )
                 .await?;
-                // dropping `prompt_guard` parks the prompt for adoption when this session
-                // was displaced by an outbound collision winner, and cancels it otherwise
-                drop(prompt_guard);
                 Ok(IncomingNegotiationOutcome::SessionStopped)
             }
             _ = sleep(HELLO_TIMEOUT) => {
@@ -1791,7 +1840,7 @@ where
                         abort_negotiation_session_stopped(
                             &self.session_states,
                             peer,
-                            io.state.id,
+                            io.state,
                             io.send,
                             &mut pending_slot,
                         )
@@ -1808,6 +1857,12 @@ where
                     .await?;
                     return Ok(IncomingNegotiationOutcome::ContinueSession);
                 }
+
+                // Keep the user's answer while this negotiation runs: if our own dial
+                // replaces this session before the call connects, the caller re-drives
+                // the offer on the replacement, which applies this answer.
+                let _accepted_answer = (prompt_guard.is_some() || answer_transferred)
+                    .then(|| self.accepted_answers.record(peer, io.state));
 
                 match self.setup_call(peer).await {
                     Ok(mut call_state) => {
@@ -1894,7 +1949,7 @@ where
                 if matches!(
                     result,
                     Ok(ProtocolMessage::Goodbye {
-                        reason: GoodbyeReason::SessionStopped
+                        reason: GoodbyeReason::SessionStopped | GoodbyeReason::SessionReplaced
                     })
                 ) && pending_slot.is_some()
                     && let Some(guard) = prompt_guard.as_mut()
@@ -2025,13 +2080,7 @@ where
                     // branch can win the race. Send the same replacement goodbye as the
                     // end_call branch so the callee keeps its prompt.
                     if io.state.was_replaced_by_outbound() {
-                        _ = write_message(
-                            io.send,
-                            &ProtocolMessage::Goodbye {
-                                reason: GoodbyeReason::SessionStopped,
-                            },
-                        )
-                        .await;
+                        send_session_stopped_goodbye(io.send, io.state).await;
                     }
                     release_pending(
                         &self.session_states,
@@ -2065,14 +2114,11 @@ where
                     info!(event = "end_call_notified_waiting_hello_ack");
                     // When our own collision winner replaced this session, tell the callee
                     // so it keeps its prompt for the call re-driven on the replacement.
-                    let goodbye = if io.state.was_replaced_by_outbound() {
-                        ProtocolMessage::Goodbye {
-                            reason: GoodbyeReason::SessionStopped,
-                        }
+                    if io.state.was_replaced_by_outbound() {
+                        send_session_stopped_goodbye(io.send, io.state).await;
                     } else {
-                        ProtocolMessage::goodbye()
-                    };
-                    write_message(io.send, &goodbye).await?;
+                        write_message(io.send, &ProtocolMessage::goodbye()).await?;
+                    }
                     release_pending(
                         &self.session_states,
                         peer,
@@ -2151,6 +2197,7 @@ where
                                     &mut call_state,
                                     &mut pending_slot,
                                     message,
+                                    hello_deadline,
                                 )
                                 .await?
                             {
@@ -2610,6 +2657,7 @@ where
             _ = write_message(o.control_send, &ProtocolMessage::goodbye()).await;
             return Ok(CallControllerOutcome::Silent);
         }
+        o.state.mark_call_connected();
 
         loop {
             select! {
@@ -3548,6 +3596,7 @@ where
             pending_room_admission: self.pending_room_admission.clone(),
             pending_session_candidates: self.pending_session_candidates.clone(),
             pending_accept_transfers: self.pending_accept_transfers.clone(),
+            accepted_answers: self.accepted_answers.clone(),
             session_states: Arc::clone(&self.session_states),
             start_session: self.start_session.clone(),
             cancel_outbound_connections: Arc::clone(&self.cancel_outbound_connections),
@@ -4117,6 +4166,10 @@ struct DirectAttempt {
 const PENDING_OUTGOING_REPLACEMENT_GRACE: Duration = Duration::from_millis(500);
 const PENDING_OUTGOING_REPLACEMENT_POLL: Duration = Duration::from_millis(10);
 
+/// How long a session replaced by our own dial waits for the peer to acknowledge its
+/// replacement goodbye. Dropping the connection discards data the peer has not read.
+const REPLACEMENT_GOODBYE_DELIVERY_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// How long an outgoing room negotiation waits for an affirmative response after a
 /// goodbye arrives mid-negotiation; covers teardown goodbyes from a previous room
 /// generation crossing with an immediate rejoin.
@@ -4156,6 +4209,74 @@ struct PendingAcceptTransfer {
 #[derive(Clone, Default)]
 struct PendingAcceptTransferRegistry {
     inner: Arc<StdMutex<HashMap<PublicKey, PendingAcceptTransfer>>>,
+}
+
+/// A user's accepted answer to an incoming offer, held for the session it was given on.
+struct AcceptedAnswer {
+    source: Arc<SessionState>,
+    accepted_at: Instant,
+}
+
+#[derive(Clone, Default)]
+struct AcceptedAnswerRegistry {
+    inner: Arc<StdMutex<HashMap<PublicKey, AcceptedAnswer>>>,
+}
+
+impl AcceptedAnswerRegistry {
+    /// Records that the user accepted `peer`'s offer on `source`. The returned guard
+    /// forgets the answer when the negotiation ends, unless `source` lost a collision
+    /// to our own dial, whose replacement may still receive the re-driven offer.
+    fn record(&self, peer: PublicKey, source: &Arc<SessionState>) -> AcceptedAnswerGuard {
+        self.inner.lock().unwrap().insert(
+            peer,
+            AcceptedAnswer {
+                source: Arc::clone(source),
+                accepted_at: Instant::now(),
+            },
+        );
+        AcceptedAnswerGuard {
+            registry: self.clone(),
+            peer,
+            source: Arc::clone(source),
+        }
+    }
+
+    /// Takes the answer for `peer` and reports whether it still applies: its session
+    /// was replaced by our own dial before the call connected, and the caller's offer
+    /// window has not elapsed.
+    fn take_superseded(&self, peer: PublicKey) -> bool {
+        let Some(answer) = self.inner.lock().unwrap().remove(&peer) else {
+            return false;
+        };
+        answer.source.was_replaced_by_outbound()
+            && !answer.source.call_connected()
+            && answer.accepted_at.elapsed() < PARKED_ACCEPT_TRANSFER_TIMEOUT
+    }
+
+    fn clear(&self) {
+        self.inner.lock().unwrap().clear();
+    }
+}
+
+struct AcceptedAnswerGuard {
+    registry: AcceptedAnswerRegistry,
+    peer: PublicKey,
+    source: Arc<SessionState>,
+}
+
+impl Drop for AcceptedAnswerGuard {
+    fn drop(&mut self) {
+        if self.source.was_replaced_by_outbound() {
+            return;
+        }
+        let mut answers = self.registry.inner.lock().unwrap();
+        if answers
+            .get(&self.peer)
+            .is_some_and(|answer| answer.source.id == self.source.id)
+        {
+            answers.remove(&self.peer);
+        }
+    }
 }
 
 /// Owns a pending accept prompt while the session waits on it. Dropping the guard (the
@@ -4573,6 +4694,7 @@ where
     pub(crate) fn cancel_pending_session_candidates(&self) {
         self.pending_session_candidates.cancel_all();
         self.pending_accept_transfers.cancel_all();
+        self.accepted_answers.clear();
     }
 
     pub(crate) fn complete_direct_attempt(&self, peer: PublicKey, attempt_id: u64) {
@@ -4645,9 +4767,9 @@ where
         &self,
         peer: PublicKey,
         session_id: Uuid,
+        deadline: Instant,
     ) -> PendingOutgoingWait {
         let mut poll = interval(PENDING_OUTGOING_REPLACEMENT_POLL);
-        let deadline = Instant::now() + PENDING_OUTGOING_REPLACEMENT_GRACE;
         loop {
             poll.tick().await;
             let replaced = self
@@ -4931,22 +5053,52 @@ async fn release_pending(
     Ok(())
 }
 
+/// The goodbye a session sends its peer when stopped mid-negotiation. A session replaced
+/// by our own collision-winning dial says so: the peer's offer continues on the
+/// replacement, which is already established on this side.
+fn session_stopped_goodbye(state: &SessionState) -> ProtocolMessage {
+    let reason = if state.was_replaced_by_outbound() {
+        GoodbyeReason::SessionReplaced
+    } else {
+        GoodbyeReason::SessionStopped
+    };
+    ProtocolMessage::Goodbye { reason }
+}
+
+/// Sends the goodbye for a session stopped mid-negotiation. A session replaced by our own
+/// dial drops its connection right after, and closing a connection discards stream data
+/// the peer has not read, so the replacement goodbye finishes the stream and waits
+/// (bounded) for the peer to acknowledge it.
+async fn send_session_stopped_goodbye(
+    send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
+    state: &SessionState,
+) {
+    if write_message(send, &session_stopped_goodbye(state))
+        .await
+        .is_err()
+        || !state.was_replaced_by_outbound()
+    {
+        return;
+    }
+    if send.get_mut().finish().is_ok() {
+        _ = timeout(
+            REPLACEMENT_GOODBYE_DELIVERY_TIMEOUT,
+            send.get_ref().stopped(),
+        )
+        .await;
+    }
+}
+
 /// Sends a session-stopped `Goodbye` and releases this negotiation's pending generation.
 async fn abort_negotiation_session_stopped(
     session_states: &Arc<RwLock<HashMap<PublicKey, Arc<SessionState>>>>,
     peer: PublicKey,
-    session_id: Uuid,
+    state: &SessionState,
     send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
     pending_slot: &mut Option<PendingDirectCallSlot<'_>>,
 ) -> Result<()> {
-    _ = write_message(
-        send,
-        &ProtocolMessage::Goodbye {
-            reason: GoodbyeReason::SessionStopped,
-        },
-    )
-    .await;
-    release_pending(session_states, peer, session_id, pending_slot).await?;
+    send_session_stopped_goodbye(send, state).await;
+    release_pending(session_states, peer, state.id, pending_slot).await?;
     Ok(())
 }
 

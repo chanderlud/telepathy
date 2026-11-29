@@ -380,7 +380,9 @@ impl CallEndMessage {
     pub fn from_goodbye_reason(reason: GoodbyeReason) -> Self {
         let text = match reason {
             GoodbyeReason::None => String::new(),
-            GoodbyeReason::SessionStopped => CALL_END_SESSION_STOPPED.to_string(),
+            GoodbyeReason::SessionStopped | GoodbyeReason::SessionReplaced => {
+                CALL_END_SESSION_STOPPED.to_string()
+            }
             GoodbyeReason::AudioDeviceError => CALL_END_AUDIO_DEVICE_FAILURE.to_string(),
             GoodbyeReason::Error => CALL_END_GENERIC.to_string(),
         };
@@ -412,7 +414,7 @@ pub fn peer_not_accepted_message(nickname: &str) -> String {
 /// stopped" or "AudioDeviceError") never reaches the dialer's UI.
 pub fn peer_goodbye_reason_message(nickname: &str, reason: GoodbyeReason) -> String {
     match reason {
-        GoodbyeReason::SessionStopped => {
+        GoodbyeReason::SessionStopped | GoodbyeReason::SessionReplaced => {
             format!("{nickname} did not accept the call because the session was stopped")
         }
         GoodbyeReason::AudioDeviceError => {

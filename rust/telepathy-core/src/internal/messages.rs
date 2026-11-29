@@ -16,6 +16,10 @@ pub enum GoodbyeReason {
     AudioDeviceError,
     Error,
     None,
+    /// The sender's session lost a simultaneous-dial collision to its own outbound
+    /// dial. The replacement connection is already established on the sender's side,
+    /// so a pending call offer is re-driven on it rather than ended.
+    SessionReplaced,
 }
 
 impl std::fmt::Display for GoodbyeReason {

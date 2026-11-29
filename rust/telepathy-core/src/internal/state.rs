@@ -1050,6 +1050,10 @@ pub struct SessionState {
     /// for adoption by the replacement instead of being cancelled.
     replaced_by_outbound: AtomicBool,
 
+    /// Set once a direct call on this session delivered `Connected`. An accepted
+    /// answer can only carry over to a collision replacement while it is unset.
+    call_connected: AtomicBool,
+
     room_admission: AtomicU64,
 
     reconcile_room_generation: AtomicU64,
@@ -1073,6 +1077,7 @@ impl SessionState {
             stop_screenshare: Default::default(),
             finished: Default::default(),
             replaced_by_outbound: AtomicBool::new(false),
+            call_connected: AtomicBool::new(false),
             room_admission: AtomicU64::new(0),
             reconcile_room_generation: AtomicU64::new(0),
             deferred_room_predecessor: Default::default(),
@@ -1097,6 +1102,14 @@ impl SessionState {
 
     pub(crate) fn was_replaced_by_outbound(&self) -> bool {
         self.replaced_by_outbound.load(Relaxed)
+    }
+
+    pub(crate) fn mark_call_connected(&self) {
+        self.call_connected.store(true, Relaxed);
+    }
+
+    pub(crate) fn call_connected(&self) -> bool {
+        self.call_connected.load(Relaxed)
     }
 
     pub(crate) fn can_restore_room_predecessor(&self) -> bool {
