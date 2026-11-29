@@ -9,7 +9,6 @@ use tokio::sync::{Mutex, mpsc::UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) const VIDEO_PROTOCOL_REVISION: u8 = 1;
-pub const VIDEO_CONTROL_MAX_FRAME_LENGTH: usize = 8 * 1024 * 1024;
 pub const VIDEO_PREAMBLE_MAX_LENGTH: usize = 512;
 pub const VIDEO_MEDIA_MAX_FRAME_LENGTH: usize = 64 * 1024;
 pub(crate) const VIDEO_NEGOTIATION_TIMEOUT: std::time::Duration =
@@ -106,7 +105,6 @@ impl VideoReservation {
     fn launch(&self) -> VideoLaunch {
         VideoLaunch {
             attempt: self.attempt,
-            role: self.role,
             descriptor: self.descriptor,
             cancellation: self.cancellation.clone(),
         }
@@ -159,7 +157,6 @@ pub struct VideoSlot {
 #[derive(Debug, Clone)]
 pub struct VideoLaunch {
     attempt: VideoAttempt,
-    role: VideoRole,
     descriptor: VideoMediaDescriptor,
     cancellation: CancellationToken,
 }
@@ -167,10 +164,6 @@ pub struct VideoLaunch {
 impl VideoLaunch {
     pub const fn attempt(&self) -> VideoAttempt {
         self.attempt
-    }
-
-    pub const fn role(&self) -> VideoRole {
-        self.role
     }
 
     pub const fn descriptor(&self) -> VideoMediaDescriptor {
@@ -320,22 +313,6 @@ impl VideoSlot {
             .events
             .send(reservation.event(&self.peer_id, event_phase, None));
         reservation
-    }
-
-    pub async fn receive_offer(
-        &self,
-        offer: VideoOffer,
-        local_offer_wins: bool,
-        receive_formats: &[VideoMediaFormat],
-    ) -> VideoSlotEffect {
-        if !receive_formats.contains(&offer.descriptor.format) {
-            return VideoSlotEffect::Send(VideoControl::reject(
-                offer.session_id,
-                VideoRejectReason::UnsupportedCodec,
-            ));
-        }
-        self.receive(VideoControl::Offer(offer), local_offer_wins)
-            .await
     }
 
     pub async fn install(
@@ -541,13 +518,6 @@ impl VideoMediaDescriptor {
         }
     }
 
-    #[cfg_attr(
-        not(any(target_os = "windows", target_os = "macos", target_os = "linux")),
-        expect(
-            dead_code,
-            reason = "only used by the desktop ffmpeg backend and tests"
-        )
-    )]
     pub(crate) const fn dimensions(self) -> (u32, u32) {
         (self.width, self.height)
     }
@@ -555,7 +525,7 @@ impl VideoMediaDescriptor {
     pub(crate) const fn is_valid(self) -> bool {
         // A display captured at native size can negotiate before the first frame reveals its dimensions.
         matches!(
-            (self.width, self.height),
+            self.dimensions(),
             (0, 0) | (1..=MAX_VIDEO_DIMENSION, 1..=MAX_VIDEO_DIMENSION)
         )
     }

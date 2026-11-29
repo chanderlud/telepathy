@@ -11,8 +11,7 @@ use telepathy_core::internal::video::{
     VideoSlotEffect, VideoWorkerStartup,
 };
 use telepathy_core::types::{
-    VideoCodec, VideoLifecycleEvent, VideoMediaFormat, VideoPhase, VideoRole, VideoSessionId,
-    VideoTerminalReason,
+    VideoCodec, VideoLifecycleEvent, VideoPhase, VideoRole, VideoSessionId, VideoTerminalReason,
 };
 use tokio::time::timeout;
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
@@ -71,50 +70,35 @@ fn observed_slot(
 }
 
 #[tokio::test]
-async fn incoming_offer_admission_rejects_incompatible_format_before_reserving_receiver() {
+async fn incoming_offer_rejection_leaves_the_receiver_available_for_a_valid_offer() {
     let (slot, mut events) = observed_slot("peer");
-    let incompatible_session_id = VideoSessionId([0x9c; 16]);
-    let incompatible = VideoControl::offer(
-        incompatible_session_id,
-        VideoMediaDescriptor::display(VideoCodec::Hevc, 1280, 720),
+    let invalid_id = VideoSessionId([0x9c; 16]);
+    let invalid = VideoControl::offer(
+        invalid_id,
+        VideoMediaDescriptor::display(VideoCodec::H264, 1280, 0),
     );
-    let VideoControl::Offer(incompatible) = incompatible else {
-        unreachable!();
-    };
-
     assert!(matches!(
-        slot.receive_offer(
-            incompatible,
-            true,
-            &[VideoMediaFormat::MpegTs(VideoCodec::H264)]
-        )
-        .await,
+        slot.receive(invalid, true).await,
         VideoSlotEffect::Send(VideoControl::Reject {
-            reason: VideoRejectReason::UnsupportedCodec,
+            session_id,
+            reason: VideoRejectReason::InvalidDescriptor,
             ..
-        })
+        }) if session_id == invalid_id
     ));
     assert!(events.try_recv().is_err());
 
-    let compatible_session_id = VideoSessionId([0x9d; 16]);
-    let compatible = VideoControl::offer(
-        compatible_session_id,
+    let valid_id = VideoSessionId([0x9d; 16]);
+    let valid = VideoControl::offer(
+        valid_id,
         VideoMediaDescriptor::display(VideoCodec::H264, 1280, 720),
     );
-    let VideoControl::Offer(compatible) = compatible else {
-        unreachable!();
+    let VideoSlotEffect::SendAndLaunch(ready, launch) = slot.receive(valid, true).await else {
+        panic!("valid offer must reserve the receiver");
     };
-    assert!(matches!(
-        slot.receive_offer(
-            compatible,
-            true,
-            &[VideoMediaFormat::MpegTs(VideoCodec::H264)]
-        )
-        .await,
-        VideoSlotEffect::SendAndLaunch(_, _)
-    ));
+    assert_eq!(ready, VideoControl::ready(valid_id));
+    assert_eq!(launch.attempt().session_id(), valid_id);
     let accepted = events.try_recv().expect("receiver started");
-    assert_eq!(accepted.identity.session_id, compatible_session_id);
+    assert_eq!(accepted.identity.session_id, valid_id);
     assert_eq!(accepted.phase, VideoPhase::Starting);
 }
 

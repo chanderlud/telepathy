@@ -374,7 +374,7 @@ mod tests {
             revision: u8::MAX,
             session_id,
         };
-        send.send(encode(invalid_ready).into()).await.unwrap();
+        send.send(Bytes::from(encode(invalid_ready))).await.unwrap();
         assert!(matches!(
             read_call_message(&mut recv).await.unwrap(),
             CallMessage::IgnoreVideo
@@ -395,7 +395,7 @@ mod tests {
             CallMessage::Message(ProtocolMessage::Chat { text: received, .. }) if received == text));
         // Session and room readers do not negotiate video. They can ignore this
         // message like any other out-of-context offer and keep their audio stream.
-        send.send(encode(invalid).into()).await.unwrap();
+        send.send(Bytes::from(encode(invalid))).await.unwrap();
         assert!(matches!(read_message(&mut recv).await.unwrap(),
             ProtocolMessage::Video { control } if control == invalid));
         send.send(Bytes::from_static(&[0xff])).await.unwrap();
