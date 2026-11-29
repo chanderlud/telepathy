@@ -89,6 +89,11 @@ async fn start_call_waits_for_trusted_session_attempt_and_cancellation_leaves_no
     )
     .await;
 
+    // The peer is unreachable, so an unparked dial emits `Connecting`, fails
+    // every retry within milliseconds, and overwrites it with `Inactive`.
+    // Parking the `Connecting` callback holds the dial task (and therefore the
+    // trusted session attempt) in flight until the test releases it.
+    client.session_status_probe.park_connecting();
     client.telepathy.start_session(&contact_b).await;
     let operation = CancellationToken::new();
     let call = client
@@ -96,9 +101,6 @@ async fn start_call_waits_for_trusted_session_attempt_and_cancellation_leaves_no
         .start_call_with_operation(&contact_b, &operation);
     tokio::pin!(call);
 
-    // The peer is unreachable, so its attempt can fail all retries within a few
-    // milliseconds; only a poll gated on the Connecting emission is guaranteed
-    // to observe the attempt still in flight.
     client
         .session_status_probe
         .wait_for(peer_b.as_bytes(), SessionStatus::Connecting)
@@ -118,6 +120,7 @@ async fn start_call_waits_for_trusted_session_attempt_and_cancellation_leaves_no
         &client,
         "cancelling while waiting for session availability must not claim a call slot",
     );
+    client.session_status_probe.release_connecting();
     client.telepathy.shutdown().await;
 }
 
@@ -146,6 +149,9 @@ async fn shutdown_wakes_waiting_start_call_without_claiming_call_slot() {
     )
     .await;
 
+    // Park the dial inside its `Connecting` callback so the trusted attempt
+    // cannot fail on its own: only shutdown can resolve the waiting start_call.
+    client.session_status_probe.park_connecting();
     client.telepathy.start_session(&contact_b).await;
     client
         .session_status_probe
@@ -164,24 +170,34 @@ async fn shutdown_wakes_waiting_start_call_without_claiming_call_slot() {
         "waiting for an unreachable session must not claim the call slot",
     );
 
-    tokio::time::timeout(Duration::from_secs(5), client.telepathy.shutdown())
-        .await
-        .expect("shutdown should complete promptly while start_call is waiting");
-
-    let shutdown_result = tokio::time::timeout(
-        Duration::from_secs(5),
-        std::future::poll_fn(|context| Poll::Ready(call.as_mut().poll(context))),
-    )
+    // Drive shutdown alongside the waiting call. The dial is still parked, so
+    // the call can only resolve because shutdown terminalized the attempt.
+    let shutdown = client.telepathy.shutdown();
+    tokio::pin!(shutdown);
+    let mut shutdown_finished = false;
+    let call_result = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            tokio::select! {
+                result = call.as_mut() => break result,
+                () = shutdown.as_mut(), if !shutdown_finished => shutdown_finished = true,
+            }
+        }
+    })
     .await
-    .expect("shutdown must wake the waiting start_call promptly");
-    let error = match shutdown_result {
-        Poll::Ready(result) => result.expect_err("shutdown must not create a call"),
-        Poll::Pending => panic!("shutdown must not leave start_call pending"),
-    };
-    assert!(
-        error.to_string().contains("Runtime not ready") || error.to_string().contains("No session"),
-        "expected shutdown to end the call attempt cleanly, got {error}"
+    .expect("shutdown must wake the waiting start_call while its dial is still parked");
+    let error = call_result.expect_err("shutdown must not create a call");
+    assert_eq!(
+        error.to_string(),
+        "No session found for contact",
+        "shutdown must end the waiting call attempt as having no session"
     );
+
+    client.session_status_probe.release_connecting();
+    if !shutdown_finished {
+        tokio::time::timeout(Duration::from_secs(5), shutdown)
+            .await
+            .expect("shutdown should complete once the parked dial is released");
+    }
     assert_call_slot_idle(
         &client,
         "shutdown must leave the call slot idle after waking start_call",
