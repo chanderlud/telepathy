@@ -2654,11 +2654,10 @@ dependencies = [
 
 [[package]]
 name = "nnnoiseless"
-version = "0.5.1"
-source = "git+https://github.com/chanderlud/nnnoiseless?branch=wasm-optimization#88fc662a717af68e73f2b85cb10143b5592bce94"
+version = "0.5.2"
+source = "git+https://github.com/chanderlud/nnnoiseless?branch=wasm-optimization#f7fb2cfb3d90492d9761ae0ff7377b5bf4eedb9a"
 dependencies = [
  "num-complex",
- "once_cell",
  "realfft",
  "rustfft",
 ]
