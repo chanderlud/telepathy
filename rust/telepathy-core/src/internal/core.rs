@@ -2006,6 +2006,9 @@ where
         )
         .await?;
         info!(event = "outgoing_negotiation_waiting_hello_ack", peer.id = %peer);
+        // Fix the deadline once: messages that keep the negotiation going (KeepAlive in
+        // particular, sent on the same period as HELLO_TIMEOUT) must not restart it.
+        let hello_deadline = Instant::now() + hello_timeout;
 
         // Set when a Goodbye arrives mid-negotiation: a room teardown goodbye from the
         // previous generation can cross with a fresh join (end_call followed by an
@@ -2068,7 +2071,7 @@ where
                     return Ok(OutgoingNegotiationOutcome::CallEnded);
                 }
                 result = timeout(
-                    hello_timeout,
+                    hello_deadline.saturating_duration_since(Instant::now()),
                     read_session_message(&mut io.buffered_message, io.recv),
                 ) => {
                     match result {
