@@ -104,13 +104,13 @@ jobs:
           xcrun simctl spawn "$DEVICE" launchctl list | grep telepathy
 
   macos:
-    runs-on: macos-14
+    runs-on: macos-15
     name: Launch on macOS
     steps:
       - name: Download macOS artifact
         uses: actions/download-artifact@v8
         with:
-          name: telepathy_macos-14_macos
+          name: telepathy_macos-15_macos
           path: telepathy-macos.app
 
       - name: Launch app and assert clean startup
