@@ -3,8 +3,8 @@ use super::common::{
     RecordingOutput, RoomEventKind, SequencedInput, StreamErrorProbe, TwoClientShutdownGuard,
     assert_call_slot_idle, assert_no_call_ended_contains, assert_room_event_sequence, build_client,
     build_client_with_accept_probe, build_client_with_options, call_state_snapshot,
-    init_test_tracing, shared_relay_map, simulated_stream_error, sorted_room_members,
-    stream_error_scenario, wait_for_call_ended_contains, wait_for_connected,
+    init_test_tracing, shared_relay_map, simulated_realtime_denied, simulated_stream_error,
+    sorted_room_members, stream_error_scenario, wait_for_call_ended_contains, wait_for_connected,
     wait_for_no_extra_room_leave, wait_for_room_join_count, wait_for_room_leave_count,
     wait_for_sessions, wait_for_slot_idle, wait_for_slot_room_call,
 };
@@ -538,6 +538,181 @@ async fn normal_call_stream_error_surfaces_local_message(trigger_input: bool) {
     wait_for_call_ended_contains(&call_states_a, expected_message, false, "alice").await;
     wait_for_call_ended_contains(&call_states_b, "Audio device error", true, "bob").await;
     assert_no_call_ended_contains(&call_states_b, simulated_message, "bob");
+
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_test_input_realtime_denied_keeps_stream_running() {
+    audio_test_realtime_denied_keeps_stream_running(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_test_output_realtime_denied_keeps_stream_running() {
+    audio_test_realtime_denied_keeps_stream_running(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn normal_call_input_realtime_denied_keeps_call_connected() {
+    normal_call_realtime_denied_keeps_call_connected(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn normal_call_output_realtime_denied_keeps_call_connected() {
+    normal_call_realtime_denied_keeps_call_connected(false).await;
+}
+
+/// `RealtimeDenied` must not end the audio test. The stream keeps its error
+/// callback, so a later fatal error is the one that ends the test.
+async fn audio_test_realtime_denied_keeps_stream_running(trigger_input: bool) {
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+
+    let codec_config = CodecConfig::new(false, false, 5.0);
+
+    let key = SecretKey::generate();
+    let contact = Contact::new(
+        "realtime-denied-audio-test".to_string(),
+        key.public().to_string(),
+    )
+    .expect("contact invalid");
+
+    let input_error_probe = StreamErrorProbe::new();
+    let output_error_probe = StreamErrorProbe::new();
+    let client = build_client_with_options(
+        relay_map,
+        key,
+        vec![contact],
+        &codec_config,
+        CallbackCapturingAudioHost::new(input_error_probe.clone(), output_error_probe.clone()),
+        Arc::new(Mutex::new(Vec::new())),
+        None,
+        ManagerLifecycle::Restartable,
+    )
+    .await;
+
+    let (probe, _, simulated_message) =
+        stream_error_scenario(trigger_input, &input_error_probe, &output_error_probe);
+    let (result, ()) = tokio::join!(async { client.telepathy.audio_test().await }, async {
+        probe.wait_captured().await;
+        probe.trigger_retained(simulated_realtime_denied());
+        probe.trigger(simulated_stream_error(simulated_message));
+    });
+
+    let error = result.expect_err("audio_test should fail on the later fatal stream error");
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains(simulated_message),
+        "audio_test should end on the fatal stream error, got {rendered}"
+    );
+    assert!(
+        !rendered.contains("SCHED_FIFO"),
+        "RealtimeDenied must not end the audio test, got {rendered}"
+    );
+    assert_call_slot_idle(
+        &client,
+        "audio_test should leave the call slot idle after cleanup",
+    );
+
+    client.telepathy.shutdown().await;
+}
+
+/// `RealtimeDenied` during a connected call must leave the call running, so a
+/// later user hangup is silent on both sides.
+async fn normal_call_realtime_denied_keeps_call_connected(trigger_input: bool) {
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+    let codec_config = CodecConfig::new(true, true, 5.0);
+
+    let key_a = SecretKey::generate();
+    let key_b = SecretKey::generate();
+    let contact_a = Contact::new(
+        "realtime-denied-client-a".to_string(),
+        key_a.public().to_string(),
+    )
+    .expect("contact a invalid");
+    let contact_b = Contact::new(
+        "realtime-denied-client-b".to_string(),
+        key_b.public().to_string(),
+    )
+    .expect("contact b invalid");
+
+    let call_states_a = Arc::new(Mutex::new(Vec::new()));
+    let call_states_b = Arc::new(Mutex::new(Vec::new()));
+    let input_error_probe = StreamErrorProbe::new();
+    let output_error_probe = StreamErrorProbe::new();
+    let accept_probe_b = PendingAcceptProbe::default();
+
+    let client_a = build_client(
+        relay_map,
+        key_a,
+        vec![contact_b.clone()],
+        &codec_config,
+        CallbackCapturingAudioHost::new(input_error_probe.clone(), output_error_probe.clone()),
+        call_states_a.clone(),
+    )
+    .await;
+    let client_b = build_client_with_accept_probe(
+        relay_map,
+        key_b,
+        vec![contact_a.clone()],
+        &codec_config,
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        call_states_b.clone(),
+        accept_probe_b.clone(),
+    )
+    .await;
+
+    client_a.telepathy.start_session(&contact_b).await;
+    client_b.telepathy.start_session(&contact_a).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+
+    client_a
+        .telepathy
+        .start_call(&contact_b)
+        .await
+        .expect("alice should start the outgoing call");
+    accept_probe_b.wait_opened().await;
+    client_b
+        .telepathy
+        .start_call(&contact_a)
+        .await
+        .expect("bob should accept the call");
+
+    wait_for_connected(&call_states_a, "alice").await;
+    wait_for_connected(&call_states_b, "bob").await;
+    accept_probe_b.wait_cancelled().await;
+
+    let (probe, local_failure_message, _) =
+        stream_error_scenario(trigger_input, &input_error_probe, &output_error_probe);
+    probe.wait_captured().await;
+    // The callback sends synchronously and the call controller polls stream
+    // errors before hangups, so a fatal classification would end the call with
+    // device-error copy before this hangup is seen.
+    probe.trigger_retained(simulated_realtime_denied());
+    client_a.telepathy.end_call().await;
+
+    wait_for_call_ended_contains(&call_states_b, "", true, "bob").await;
+    for (label, states) in [
+        ("alice", call_state_snapshot(&call_states_a)),
+        ("bob", call_state_snapshot(&call_states_b)),
+    ] {
+        assert!(
+            states.iter().all(|state| !matches!(
+                state,
+                CallState::CallEnded(message, _) if !message.is_empty()
+            )),
+            "{label} should only see a silent hangup after RealtimeDenied; states were {states:?}"
+        );
+    }
+    assert_no_call_ended_contains(&call_states_a, local_failure_message, "alice");
+    assert_no_call_ended_contains(&call_states_b, "Audio device error", "bob");
 
     client_a.telepathy.shutdown().await;
     client_b.telepathy.shutdown().await;

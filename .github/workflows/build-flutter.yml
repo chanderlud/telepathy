@@ -118,7 +118,7 @@ jobs:
 
       - name: Install Web Tools
         if: matrix.info.target == 'web' && steps.cache-cargo-tools.outputs.cache-hit != 'true'
-        run: cargo install flutter_rust_bridge_codegen@2.12.0 wasm-pack
+        run: cargo install flutter_rust_bridge_codegen@2.13.0 wasm-pack
 
       - name: Setup Rust nightly for Web
         if: matrix.info.target == 'web'
