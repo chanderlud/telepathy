@@ -539,6 +539,16 @@ impl StreamErrorProbe {
             .expect("stream error callback should be captured before triggering");
         callback(error);
     }
+
+    /// Delivers `error` while leaving the callback installed, matching a cpal
+    /// stream that keeps running and may report later errors.
+    pub(super) fn trigger_retained(&self, error: CpalError) {
+        let mut callback = self.callback.lock().unwrap();
+        let callback = callback
+            .as_mut()
+            .expect("stream error callback should be captured before triggering");
+        callback(error);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1732,6 +1742,15 @@ pub(super) fn call_state_snapshot(call_states: &Arc<Mutex<Vec<CallState>>>) -> V
 
 pub(super) fn simulated_stream_error(message: &'static str) -> CpalError {
     CpalError::with_message(CpalErrorKind::DeviceNotAvailable, message)
+}
+
+/// Mirrors what cpal's JACK and AAudio hosts send when real-time promotion is
+/// refused: the stream keeps running and only this diagnostic is reported.
+pub(super) fn simulated_realtime_denied() -> CpalError {
+    CpalError::with_message(
+        CpalErrorKind::RealtimeDenied,
+        "SCHED_FIFO refused: RLIMIT_RTPRIO is 0 for this process",
+    )
 }
 
 pub(super) fn stream_error_scenario<'a>(

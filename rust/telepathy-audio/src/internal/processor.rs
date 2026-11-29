@@ -295,8 +295,8 @@ pub fn output_processor<O: AudioOutput>(
             continue;
         } else {
             // copy samples from the payload into decoded_buf
-            for (dst, src) in decoded_buf.iter_mut().zip(buffer.chunks_exact(2)) {
-                *dst = i16::from_ne_bytes([src[0], src[1]]);
+            for (dst, src) in decoded_buf.iter_mut().zip(buffer.as_chunks::<2>().0) {
+                *dst = i16::from_ne_bytes(*src);
             }
             &decoded_buf
         };
