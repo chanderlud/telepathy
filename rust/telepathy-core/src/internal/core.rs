@@ -2921,7 +2921,7 @@ where
             .await_room_state_for_peer(&session.stop_session, &peer_id, expected_room_hash)
             .await?
         else {
-            _ = write_message(send, &ProtocolMessage::goodbye()).await;
+            self.abandon_room_handshake(send, session, &peer_id).await;
             return Ok(());
         };
         let (terminal_sender, mut terminal_receiver) = unbounded_channel();
@@ -2941,7 +2941,7 @@ where
             }) => result.is_ok(),
         };
         if !join_sent {
-            _ = write_message(send, &ProtocolMessage::goodbye()).await;
+            self.abandon_room_handshake(send, session, &peer_id).await;
             return Ok(());
         }
 
@@ -2952,7 +2952,7 @@ where
             result = admission_receiver => matches!(result, Ok(RoomJoinAdmission::Admitted)),
         };
         if !admitted {
-            _ = write_message(send, &ProtocolMessage::goodbye()).await;
+            self.abandon_room_handshake(send, session, &peer_id).await;
             return Ok(());
         }
         session.complete_room_replacement().await;
@@ -2960,7 +2960,7 @@ where
             .active_room_generation_for_peer(&peer_id, expected_room_hash)
             .await
         else {
-            _ = write_message(send, &ProtocolMessage::goodbye()).await;
+            self.abandon_room_handshake(send, session, &peer_id).await;
             return Ok(());
         };
         session.admit_to_room(room_generation);
@@ -3013,19 +3013,9 @@ where
             }
         }
 
-        // Discard any `SessionState::start_call` permit latched on this session before
-        // releasing the room slot, so it cannot start a direct call against the
-        // former room peer. `timeout(Duration::ZERO, ...)` drains a pending permit
-        // (the `Notified` future resolves immediately) and is a no-op otherwise.
-        if timeout(Duration::ZERO, session.start_call.notified())
-            .await
-            .is_ok()
-        {
-            debug!(
-                event = "room_handshake_discarded_stale_start_call",
-                peer.id = %peer_id
-            );
-        }
+        // Discard the start_call permit before releasing the room slot, so it
+        // cannot start a direct call against the former room peer.
+        discard_stale_room_start_call(session, &peer_id).await;
         // Discard any `reconcile_room_call` permit latched on this session
         // during the handshake. Without this drain, `session_inner` re-launches
         // `negotiate_outgoing_call` against a peer that has already moved on,
@@ -3053,6 +3043,27 @@ where
             })
             .await;
         Ok(())
+    }
+
+    /// Ends a room handshake that never reached the admitted control loop.
+    ///
+    /// These exits (room gone, Join not delivered, admission aborted or lost to
+    /// teardown) must discard a latched `start_call` permit exactly like the
+    /// admitted exit does: `join_room` notifies every member session, and the
+    /// side that answered the room `Hello` instead of dialing still holds that
+    /// permit. Left in place, `session_inner` consumes it after the room ends and
+    /// dials the former room peer as a direct call, claiming the slot. The
+    /// reconcile request re-dials any peer a live room still needs, since the
+    /// discarded permit may belong to a newer generation.
+    async fn abandon_room_handshake(
+        &self,
+        send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
+        session: &SessionState,
+        peer_id: &PublicKey,
+    ) {
+        _ = write_message(send, &ProtocolMessage::goodbye()).await;
+        discard_stale_room_start_call(session, peer_id).await;
+        self.request_room_reconcile();
     }
 
     /// The controller for rooms
@@ -3860,6 +3871,21 @@ pub(crate) struct SessionIo<'a> {
     pub(crate) message_channel: &'a mut (Sender<ProtocolMessage>, Receiver<ProtocolMessage>),
     pub(crate) keep_alive: &'a mut Interval,
     buffered_message: Option<ProtocolMessage>,
+}
+
+/// Drains a `SessionState::start_call` permit latched while a room handshake
+/// ran. `timeout(Duration::ZERO, ...)` resolves immediately when a permit is
+/// stored and is a no-op otherwise.
+async fn discard_stale_room_start_call(session: &SessionState, peer_id: &PublicKey) {
+    if timeout(Duration::ZERO, session.start_call.notified())
+        .await
+        .is_ok()
+    {
+        debug!(
+            event = "room_handshake_discarded_stale_start_call",
+            peer.id = %peer_id
+        );
+    }
 }
 
 async fn read_session_message(
