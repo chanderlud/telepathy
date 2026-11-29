@@ -1,0 +1,68 @@
+---
+title: Hang-Up During a Glare Replacement Leaves the Callee's Prompt Parked
+date: 2026-11-29
+category: docs/solutions/runtime-errors/
+module: telepathy-core session and call lifecycle
+problem_type: runtime_error
+component: service_object
+severity: medium
+symptoms:
+  - "Callee's accept prompt stays open for about 10 s after the caller hung up"
+  - "Callee's immediate join_room returns CallAlreadyActive after the caller cancelled during a simultaneous dial"
+  - "Log shows parked_accept_transfer_expired on the callee instead of an immediate cancel"
+root_cause: async_timing
+resolution_type: code_fix
+related_components:
+  - accept-prompt
+  - session-collision
+  - call-slot
+tags: [session-collision, glare, accept-prompt, prompt-transfer, goodbye, hang-up, concurrency]
+---
+
+# Hang-Up During a Glare Replacement Leaves the Callee's Prompt Parked
+
+## Problem
+
+Issue #91. Alice calls Bob while both are dialing each other. Bob sorts first,
+so his dial wins: his listener session ends and his open prompt is **parked**,
+keeping its pending call-slot generation for the replacement session to adopt
+when Alice re-sends her `Hello`. Bob's old session tells Alice with a
+replacement goodbye, and Alice's old session waits for the replacement.
+
+If Alice hangs up during that wait, before Bob's winning dial has become a
+session on her side, `end_call` ends her old session silently: its stream is
+already being torn down, so no goodbye is sent. Her replacement session then
+starts with an idle slot and never re-drives the call. Nothing tells Bob the
+offer is gone, so his parked prompt holds his call slot until
+`PARKED_ACCEPT_TRANSFER_TIMEOUT` (10 s) expires it. Any `join_room` or new
+call on Bob's side fails with `CallAlreadyActive` until then.
+
+## Fix
+
+- `Telepathy::end_call` records a **withdrawn offer** for the peer when it ends
+  a pending outgoing call (`WithdrawnOffers` in `core.rs`).
+- When the next session to that peer starts, it sends `Goodbye` first if a
+  withdrawal is recorded and still inside the offer window. Sending a new
+  `Hello` clears the record, because the new offer supersedes it.
+- On the callee, a `Goodbye` that arrives on an idle session withdraws a
+  parked prompt from that peer (`PendingAcceptTransferRegistry::withdraw`):
+  the prompt is cancelled and the retained generation released, the same
+  cleanup expiry does. A goodbye with nothing parked is still ignored.
+
+No new message type was needed: `Goodbye` already means "the offer is over",
+and an idle session previously ignored it as unexpected.
+
+## Testing the ordering
+
+`caller_cancel_during_glare_allows_immediate_room_join_without_second_prompt`
+forces the lost-hang-up ordering with `ContactLookupProbe::park_next` on
+Alice. The contact lookup runs before a new session is installed, so parking
+it holds Bob's winning dial on her side until after `end_call`. The test then
+requires Bob's prompt to close within 3 s and both peers to join the room with
+no second prompt.
+
+The previous version of this test called `join_room` on Bob immediately after
+Alice's `end_call` returned. That races network delivery of the hang-up even
+without glare: `end_call` only waits for the caller's own slot. Wait for the
+callee to observe cancellation (as the system scenario does with
+`accept_call_canceled`) before asserting the callee's slot is free.
