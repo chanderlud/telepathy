@@ -187,10 +187,17 @@ impl VbrEncoder {
         res
     }
 
+    /// Maps period error ranks to residual widths.
+    ///
+    /// `upstream_width_map` selects the v0.8.0 map used by the beam path,
+    /// including its all-1-bit and 7/8-bit special cases. The fast path keeps
+    /// the clamp-based map it has always used so its output is unchanged.
+    #[allow(clippy::too_many_arguments)]
     fn choose_residual_len_from_errors(
         vbr_target_bitrate: f32,
         distribution: [f32; 6],
         scale_factor_frames: u8,
+        upstream_width_map: bool,
         input_len: usize,
         errors: &[u64],
         scratch_indices: &mut Vec<u16>,
@@ -203,7 +210,7 @@ impl VbrEncoder {
         residual_sizes.resize(errors.len(), 0);
 
         // Below one bit per sample every period gets the minimum width.
-        if vbr_target_bitrate < 1.0 {
+        if upstream_width_map && vbr_target_bitrate < 1.0 {
             residual_sizes.fill(1);
             return;
         }
@@ -214,7 +221,7 @@ impl VbrEncoder {
 
         // From seven bits up only the 7 and 8 bit widths are used, split by
         // error rank, so no period leaves the representable range.
-        if vbr_target_bitrate >= 7.0 {
+        if upstream_width_map && vbr_target_bitrate >= 7.0 {
             let high_items = ((vbr_target_bitrate + 0.05 - 7.0).clamp(0.0, 1.0)
                 * sortable_items as f32)
                 .round() as usize;
@@ -304,6 +311,7 @@ impl VbrEncoder {
             self.vbr_target_bitrate,
             self.residual_distribution,
             self.scale_factor_frames,
+            !self.fast_mode,
             input_slice.len(),
             &self.scratch_errors,
             &mut self.scratch_indices,
@@ -549,23 +557,45 @@ mod tests {
         assert!(mae <= 2500, "mae too high: {mae}");
     }
 
+    fn fnv1a(bytes: &[u8]) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for &byte in bytes {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash
+    }
+
+    /// With the default effort the fast encoder must keep producing exactly
+    /// the chunks it produced before the v0.8.0 port. The hashes are FNV-1a
+    /// over the chunk encoded from `synthetic_frame()` by master (4f09504)
+    /// at each residual width; 7.8 and 8.0 are included because upstream's
+    /// 7/8-bit width map would reallocate periods there.
     #[test]
-    fn fast_mode_matches_legacy_settings_byte_for_byte() {
+    fn fast_mode_matches_master_output_byte_for_byte() {
+        let expected: [(f32, usize, u64); 6] = [
+            (2.0, 121, 0x3a8a_8066_3f3d_9e44),
+            (3.0, 181, 0xaaa9_29a6_1297_ec26),
+            (5.0, 301, 0x4414_bcf8_4c28_909c),
+            (7.0, 421, 0xdbe9_d1bd_9c42_7b40),
+            (7.8, 471, 0x99d2_8ca2_a691_837f),
+            (8.0, 481, 0x5714_b470_08d8_4989),
+        ];
         let input = synthetic_frame();
-        let legacy = EncoderSettings {
-            vbr: true,
-            ..EncoderSettings::default()
-        };
 
-        let mut legacy_file = SeaFile::new(header(), &legacy).unwrap();
-        let mut legacy_frame = Vec::new();
-        legacy_file.make_chunk(&input, &mut legacy_frame).unwrap();
+        for (residual_bits, chunk_size, hash) in expected {
+            let settings = EncoderSettings {
+                vbr: true,
+                residual_bits,
+                ..EncoderSettings::default()
+            };
+            let mut encoder_file = SeaFile::new(header(), &settings).unwrap();
+            let mut encoded = Vec::new();
+            encoder_file.make_chunk(&input, &mut encoded).unwrap();
 
-        let mut fast_file = SeaFile::new(header(), &vbr_settings(0)).unwrap();
-        let mut fast_frame = Vec::new();
-        fast_file.make_chunk(&input, &mut fast_frame).unwrap();
-
-        assert_eq!(legacy_frame, fast_frame);
+            assert_eq!(encoded.len(), chunk_size, "bits={residual_bits}");
+            assert_eq!(fnv1a(&encoded), hash, "bits={residual_bits}");
+        }
     }
 
     #[test]
