@@ -23,6 +23,17 @@ class VideoControlActions {
   final Future<VideoStopOutcome> Function(VideoSessionIdentity identity) stop;
 }
 
+class _PendingVideoAction {
+  const _PendingVideoAction(this.attempt, this.stopIdentity);
+
+  final int attempt;
+  final VideoSessionIdentity? stopIdentity;
+
+  bool blocks(int nextAttempt, VideoSessionIdentity? nextStop) =>
+      nextAttempt == attempt &&
+      (nextStop == null || identical(nextStop, stopIdentity));
+}
+
 /// A widget with commonly used controls for a call.
 class CallControls extends StatefulWidget {
   const CallControls({super.key, this.videoActions});
@@ -35,6 +46,7 @@ class CallControls extends StatefulWidget {
 
 class _CallControlsState extends State<CallControls> {
   late final PeriodicNotifier _notifier;
+  _PendingVideoAction? _pendingVideoAction;
 
   @override
   void initState() {
@@ -61,6 +73,124 @@ class _CallControlsState extends State<CallControls> {
           ),
           stop: (identity) => telepathy.stopVideoSource(identity: identity),
         );
+  }
+
+  Widget _screenshareButton(Telepathy telepathy, StateController state) {
+    final attempt = state.currentCallAttempt;
+    final contact = state.activeContact;
+    final identity = state.sendingScreenshareIdentity;
+    return IconButton(
+      onPressed: attempt == null ||
+              contact == null ||
+              state.callLifecycle != CallLifecycle.active ||
+              state.activeRoom != null ||
+              (_pendingVideoAction?.blocks(attempt, identity) ?? false)
+          ? null
+          : () =>
+              _toggleScreenshare(telepathy, state, attempt, contact, identity),
+      icon: SvgPicture.asset(
+        identity != null
+            ? 'assets/icons/PhoneOff.svg'
+            : 'assets/icons/Screenshare.svg',
+        semanticsLabel: 'Screenshare icon',
+      ),
+    );
+  }
+
+  Future<void> _toggleScreenshare(Telepathy telepathy, StateController state,
+      int attempt, Contact contact, VideoSessionIdentity? identity) async {
+    bool currentCall() =>
+        mounted &&
+        state.isCurrentCallAttempt(attempt) &&
+        state.callLifecycle == CallLifecycle.active &&
+        state.activeRoom == null &&
+        identical(state.activeContact, contact);
+    if (!currentCall() ||
+        (_pendingVideoAction?.blocks(attempt, identity) ?? false) ||
+        !identical(identity, state.sendingScreenshareIdentity)) {
+      return;
+    }
+    final action = _PendingVideoAction(attempt, identity);
+    setState(() => _pendingVideoAction = action);
+    final actions = _videoActions(telepathy);
+    try {
+      if (identity != null) {
+        if (!state.stopSendingScreenshare(identity)) return;
+        // Stopped and NotFound both confirm this identity is gone.
+        await actions.stop(identity);
+        return;
+      }
+      bool canStart() =>
+          currentCall() &&
+          identical(_pendingVideoAction, action) &&
+          !state.isSendingScreenshare;
+      final capabilities = await actions.videoCapabilities();
+      if (!canStart()) return;
+      final send = capabilities.send;
+      if (send is VideoCapabilityAvailability_Unavailable) {
+        _showUnavailable(send.field0);
+        return;
+      }
+      if (!capabilities.sendSources
+          .any((c) => c.source == VideoSource.display)) {
+        _showUnavailable(
+            const VideoUnavailable.sourceUnavailable(VideoSource.display));
+        return;
+      }
+      final configured = await actions.isSourceConfigured(VideoSource.display);
+      if (!canStart()) return;
+      if (!configured) {
+        _showUnavailable(const VideoUnavailable.configurationUnavailable());
+        return;
+      }
+      final outcome = await actions.requestDisplay(contact);
+      if (!currentCall() || !identical(_pendingVideoAction, action)) {
+        return;
+      }
+      switch (outcome) {
+        case VideoStartOutcome_Unavailable(:final field0):
+          _showUnavailable(field0);
+        case VideoStartOutcome_NoSession():
+          _showVideoError('The direct call is no longer available.');
+        case VideoStartOutcome_AlreadyActive():
+          _showVideoError('A screen share is already in progress.');
+        case VideoStartOutcome_Failed(:final field0):
+          _showVideoError(switch (field0) {
+            VideoTerminalReason.rejected => 'The screen share was rejected.',
+            VideoTerminalReason.stopped => 'The screen share was stopped.',
+            VideoTerminalReason.teardown =>
+              'The call ended before sharing started.',
+            VideoTerminalReason.transportEnded =>
+              'The video connection closed before sharing started.',
+            VideoTerminalReason.failed => 'Screen sharing failed to start.',
+          });
+        case VideoStartOutcome_Requested():
+          return;
+      }
+    } finally {
+      if (mounted && identical(_pendingVideoAction, action)) {
+        setState(() => _pendingVideoAction = null);
+      }
+    }
+  }
+
+  void _showVideoError(String message) =>
+      showErrorDialog(context, 'Screenshare Unavailable', message);
+
+  void _showUnavailable(VideoUnavailable reason) {
+    final message = switch (reason) {
+      VideoUnavailable_PlatformUnsupported() =>
+        'Screen sharing is unavailable on this platform.',
+      VideoUnavailable_RuntimeUnavailable() =>
+        'Install FFmpeg to share your screen.',
+      VideoUnavailable_SourceUnavailable() =>
+        'No display capture source is available.',
+      VideoUnavailable_FormatUnavailable() =>
+        'No compatible video format is available.',
+      VideoUnavailable_ConfigurationUnavailable() =>
+        'Select a valid screenshare configuration in settings.',
+    };
+    _showVideoError(message);
   }
 
   @override
@@ -284,75 +414,7 @@ class _CallControlsState extends State<CallControls> {
                               if (!kIsWeb &&
                                   !Platform.isAndroid &&
                                   !Platform.isIOS)
-                                IconButton(
-                                    onPressed: () async {
-                                      if (stateController.activeContact ==
-                                          null) {
-                                        return;
-                                      }
-
-                                      final videoActions =
-                                          _videoActions(telepathy);
-
-                                      final capabilities = await videoActions
-                                          .videoCapabilities();
-                                      final canSendDisplay = capabilities.send
-                                              is VideoCapabilityAvailability_Available &&
-                                          capabilities.sendSources.any(
-                                              (capability) =>
-                                                  capability.source ==
-                                                  VideoSource.display);
-                                      if (!canSendDisplay) {
-                                        if (context.mounted) {
-                                          showErrorDialog(
-                                              context,
-                                              'Screenshare Unavailable',
-                                              'ffmpeg must be installed to use the screenshare feature');
-                                        }
-
-                                        return;
-                                      } else if (!(await videoActions
-                                          .isSourceConfigured(
-                                              VideoSource.display))) {
-                                        if (context.mounted) {
-                                          showErrorDialog(
-                                              context,
-                                              'Invalid Configuration',
-                                              'An invalid screenshare configuration is active, visit settings to select new options.');
-                                        }
-
-                                        return;
-                                      }
-
-                                      if (!stateController
-                                          .isSendingScreenshare) {
-                                        final outcome =
-                                            await videoActions.requestDisplay(
-                                          stateController.activeContact!,
-                                        );
-                                        if (outcome
-                                            is VideoStartOutcome_Unavailable) {
-                                          if (context.mounted) {
-                                            showErrorDialog(
-                                              context,
-                                              'Screenshare Unavailable',
-                                              'ffmpeg must be installed to use the screenshare feature',
-                                            );
-                                          }
-                                        }
-                                      } else {
-                                        final identity = stateController
-                                            .stopSendingScreenshare();
-                                        if (identity != null) {
-                                          await videoActions.stop(identity);
-                                        }
-                                      }
-                                    },
-                                    icon: SvgPicture.asset(
-                                        stateController.isSendingScreenshare
-                                            ? 'assets/icons/PhoneOff.svg'
-                                            : 'assets/icons/Screenshare.svg',
-                                        semanticsLabel: 'Screenshare icon')),
+                                _screenshareButton(telepathy, stateController),
                             ],
                           ))),
             ))

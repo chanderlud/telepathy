@@ -1,7 +1,9 @@
 use crate::internal::error::Error;
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-use crate::internal::video::VideoCodec;
-use crate::types::{Capabilities, VideoCapabilities};
+use crate::internal::video::{VideoCodec, VideoMediaDescriptor, VideoMediaFormat};
+use crate::types::{
+    Capabilities, ScreenshareConfig, VideoCapabilities, VideoCapabilityAvailability,
+    VideoUnavailable,
+};
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 use bytes::Bytes;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
@@ -15,10 +17,15 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 #[path = "platform/desktop_ffmpeg.rs"]
 mod selected;
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+#[cfg(any(
+    test,
+    not(any(target_os = "windows", target_os = "macos", target_os = "linux"))
+))]
 #[path = "platform/unsupported.rs"]
-mod selected;
+mod unsupported;
 pub(crate) use selected::{prepare_sender, probe_capabilities, run_receiver, run_sender};
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+use unsupported as selected;
 
 type Result<T> = std::result::Result<T, Error>;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
@@ -31,19 +38,6 @@ pub(crate) enum Device {
     DesktopDuplication,
     AVFoundation(Vec<String>),
     X11Grab,
-}
-
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-impl Device {
-    #[cfg(target_os = "windows")]
-    fn devices() -> Vec<Self> {
-        vec![Self::DesktopDuplication, Self::GdiGrab]
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    fn devices() -> Vec<Self> {
-        Vec::new()
-    }
 }
 
 impl Display for Device {
@@ -168,7 +162,6 @@ pub(crate) enum Decoder {
     Av1Qsv,
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 impl Decoder {
     const fn codec(self) -> VideoCodec {
         match self {
@@ -212,6 +205,23 @@ impl FromStr for Decoder {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PlaybackConfig {
+    decoder: Decoder,
+    width: u32,
+    height: u32,
+}
+
+impl PlaybackConfig {
+    pub(crate) const fn new(decoder: Decoder, width: u32, height: u32) -> Self {
+        Self {
+            decoder,
+            width,
+            height,
+        }
+    }
+}
+
 pub(crate) struct CapabilityProbe {
     compatibility: Capabilities,
     video: VideoCapabilities,
@@ -225,6 +235,32 @@ impl CapabilityProbe {
         }
     }
 
+    pub(crate) fn prepare_receiver(
+        &self,
+        descriptor: VideoMediaDescriptor,
+        local: &ScreenshareConfig,
+    ) -> std::result::Result<PlaybackConfig, VideoUnavailable> {
+        if let VideoCapabilityAvailability::Unavailable(reason) = self.video.receive {
+            return Err(reason);
+        }
+        let codec = descriptor.codec();
+        self.compatibility
+            ._decoders
+            .iter()
+            .copied()
+            .find(|decoder| decoder.codec() == codec)
+            .map(|decoder| {
+                PlaybackConfig::new(
+                    decoder,
+                    local.width.load(std::sync::atomic::Ordering::Relaxed),
+                    local.height.load(std::sync::atomic::Ordering::Relaxed),
+                )
+            })
+            .ok_or(VideoUnavailable::FormatUnavailable(
+                VideoMediaFormat::MpegTs(codec),
+            ))
+    }
+
     pub(crate) fn into_parts(self) -> (Capabilities, VideoCapabilities) {
         (self.compatibility, self.video)
     }
@@ -236,46 +272,70 @@ pub(crate) fn encoder_from_str(value: &str) -> std::result::Result<Encoder, ()> 
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-pub async fn forward_capture_chunks<R, S>(stdout: &mut R, transport: &mut S)
+async fn forward_capture_chunk<R, S>(stdout: &mut R, transport: &mut S) -> std::io::Result<bool>
 where
     R: AsyncRead + Unpin,
     S: futures_util::Sink<Bytes> + Unpin,
-    S::Error: std::fmt::Display,
+    S::Error: Display,
 {
     let mut frame = [0_u8; BUFFER_SIZE];
-    while let Ok(read) = stdout.read(&mut frame).await {
-        if read == 0 {
-            break;
-        }
-        if transport
-            .send(Bytes::copy_from_slice(&frame[..read]))
-            .await
-            .is_err()
-        {
-            break;
-        }
+    let read = stdout.read(&mut frame).await?;
+    if read == 0 {
+        return Ok(false);
     }
+    transport
+        .send(Bytes::copy_from_slice(&frame[..read]))
+        .await
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    Ok(true)
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-pub async fn forward_playback_frames<S, W, E>(transport: &mut S, stdin: &mut W)
+pub async fn forward_capture_chunks<R, S>(stdout: &mut R, transport: &mut S) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    S: futures_util::Sink<Bytes> + Unpin,
+    S::Error: Display,
+{
+    while forward_capture_chunk(stdout, transport).await? {}
+    Ok(())
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+async fn forward_playback_frame<S, W, E>(transport: &mut S, stdin: &mut W) -> std::io::Result<bool>
 where
     S: futures_util::Stream<Item = std::result::Result<bytes::BytesMut, E>> + Unpin,
     W: AsyncWrite + Unpin,
+    E: Display,
 {
-    while let Some(Ok(message)) = transport.next().await {
-        if stdin.write_all(&message).await.is_err() {
-            break;
+    while let Some(message) = transport.next().await {
+        let message = message.map_err(|error| std::io::Error::other(error.to_string()))?;
+        if !message.is_empty() {
+            stdin.write_all(&message).await?;
+            return Ok(true);
         }
     }
+    Ok(false)
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+pub async fn forward_playback_frames<S, W, E>(
+    transport: &mut S,
+    stdin: &mut W,
+) -> std::io::Result<()>
+where
+    S: futures_util::Stream<Item = std::result::Result<bytes::BytesMut, E>> + Unpin,
+    W: AsyncWrite + Unpin,
+    E: Display,
+{
+    while forward_playback_frame(transport, stdin).await? {}
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    use super::{Device, Encoder};
+    use super::{Decoder, Device, Encoder, PlaybackConfig};
     use crate::internal::video::{VideoCodec, VideoMediaFormat, VideoSource};
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     use crate::types::RecordingConfig;
     use crate::types::{
         VideoCapabilities, VideoCapabilityAvailability, VideoSourceCapability, VideoUnavailable,
@@ -305,27 +365,6 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_capabilities_use_the_same_typed_shape() {
-        let capabilities = VideoCapabilities {
-            send: VideoCapabilityAvailability::Unavailable(VideoUnavailable::PlatformUnsupported),
-            receive: VideoCapabilityAvailability::Unavailable(
-                VideoUnavailable::PlatformUnsupported,
-            ),
-            send_sources: Vec::new(),
-            receive_formats: Vec::new(),
-        };
-
-        assert_eq!(
-            capabilities.formats(VideoSource::Display),
-            Err(VideoUnavailable::PlatformUnsupported)
-        );
-        assert_eq!(
-            capabilities.receive,
-            VideoCapabilityAvailability::Unavailable(VideoUnavailable::PlatformUnsupported)
-        );
-    }
-
-    #[test]
     fn available_empty_capabilities_remain_distinct_from_unavailable() {
         let capabilities = VideoCapabilities {
             send: VideoCapabilityAvailability::Available,
@@ -341,11 +380,19 @@ mod tests {
         assert_eq!(capabilities.receive, VideoCapabilityAvailability::Available);
     }
 
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     #[tokio::test]
     async fn unsupported_adapter_query_and_start_report_typed_unavailable() {
-        let (compatibility, capabilities) =
-            super::selected::probe_capabilities().await.into_parts();
+        use crate::internal::video::{VideoMediaDescriptor, VideoWorkerStartup};
+        use tokio_util::sync::CancellationToken;
+        let probe = super::unsupported::probe_capabilities().await;
+        assert_eq!(
+            probe.prepare_receiver(
+                VideoMediaDescriptor::display(VideoCodec::H264, 1920, 1080),
+                &crate::types::ScreenshareConfig::default()
+            ),
+            Err(VideoUnavailable::PlatformUnsupported)
+        );
+        let (compatibility, capabilities) = probe.into_parts();
         let config = RecordingConfig {
             encoder: Encoder::H264Nvenc,
             device: Device::X11Grab,
@@ -359,8 +406,35 @@ mod tests {
             Err(VideoUnavailable::PlatformUnsupported)
         );
         assert_eq!(
-            super::selected::prepare_sender(&config, 1_280, 720, &compatibility, &capabilities,),
+            super::unsupported::prepare_sender(&config, &compatibility, &[]),
             Err(VideoUnavailable::PlatformUnsupported)
         );
+        let stop = CancellationToken::new();
+        let (startup, event) = tokio::sync::oneshot::channel();
+        assert!(
+            super::unsupported::run_sender(
+                &mut futures_util::sink::drain(),
+                &stop,
+                config,
+                startup
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(event.await.unwrap(), VideoWorkerStartup::Failed);
+
+        let (startup, event) = tokio::sync::oneshot::channel();
+        let mut media = futures_util::stream::empty::<std::io::Result<bytes::BytesMut>>();
+        assert!(
+            super::unsupported::run_receiver(
+                &mut media,
+                &stop,
+                PlaybackConfig::new(Decoder::H264, 800, 600),
+                startup
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(event.await.unwrap(), VideoWorkerStartup::Failed);
     }
 }

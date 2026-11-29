@@ -2,10 +2,10 @@ use crate::internal::callbacks::CoreStatisticsCallback;
 use crate::internal::error::{AudioStreamError, Error, ErrorKind};
 use crate::internal::messages::ProtocolMessage;
 use crate::internal::state::StatisticsCollectorState;
-use crate::internal::video::VIDEO_CONTROL_MAX_FRAME_LENGTH;
+use crate::internal::video::{VideoControl, VideoRejectReason};
 use crate::overlay::{CONNECTED, LATENCY, LOSS};
 use crate::types::Statistics;
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 #[cfg(feature = "flutter")]
 pub use flutter_rust_bridge::JoinHandle;
 use futures_util::{SinkExt, StreamExt};
@@ -90,6 +90,11 @@ pub(crate) async fn write_message(
     transport: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
     message: &ProtocolMessage,
 ) -> Result<()> {
+    if let ProtocolMessage::Video { control } = message {
+        control
+            .validate()
+            .map_err(|_| speedy::Error::custom("invalid outgoing video control"))?;
+    }
     let buffer = message.write_to_vec()?;
     transport
         .send(Bytes::from(buffer))
@@ -97,25 +102,46 @@ pub(crate) async fn write_message(
         .map_err(|_| ErrorKind::TransportSend.into())
 }
 
-/// Reads a message from the stream
+pub(crate) enum CallMessage {
+    Message(ProtocolMessage),
+    RejectVideo(VideoControl),
+    IgnoreVideo,
+}
+
+/// Keep a decodable but invalid video control scoped to its own attempt.
+pub(crate) async fn read_call_message(
+    transport: &mut FramedRead<RecvStream, LengthDelimitedCodec>,
+) -> Result<CallMessage> {
+    let buffer = read_frame(transport).await?;
+    let (message, consumed) = ProtocolMessage::read_with_length_from_buffer(&buffer);
+    let message = message?;
+    if let ProtocolMessage::Video { control } = message
+        && (consumed != buffer.len() || control.validate().is_err())
+    {
+        return Ok(match control {
+            VideoControl::Offer(_) => CallMessage::RejectVideo(VideoControl::reject(
+                control.session_id(),
+                VideoRejectReason::InvalidDescriptor,
+            )),
+            _ => CallMessage::IgnoreVideo,
+        });
+    }
+    Ok(CallMessage::Message(message))
+}
+
 pub(crate) async fn read_message(
     transport: &mut FramedRead<RecvStream, LengthDelimitedCodec>,
 ) -> Result<ProtocolMessage> {
-    if let Some(Ok(buffer)) = transport.next().await {
-        if buffer.len() > VIDEO_CONTROL_MAX_FRAME_LENGTH {
-            return Err(speedy::Error::custom("control frame exceeds maximum size").into());
-        }
-        let message = ProtocolMessage::read_from_buffer(&buffer[..])?;
-        if let ProtocolMessage::Video { control } = message {
-            control
-                .validate()
-                .map_err(|_| speedy::Error::custom("invalid video control"))?;
-            Ok(ProtocolMessage::Video { control })
-        } else {
-            Ok(message)
-        }
-    } else {
-        Err(ErrorKind::TransportRecv.into())
+    let buffer = read_frame(transport).await?;
+    Ok(ProtocolMessage::read_from_buffer(&buffer)?)
+}
+
+async fn read_frame(
+    transport: &mut FramedRead<RecvStream, LengthDelimitedCodec>,
+) -> Result<BytesMut> {
+    match transport.next().await {
+        Some(Ok(frame)) => Ok(frame),
+        _ => Err(ErrorKind::TransportRecv.into()),
     }
 }
 
@@ -236,18 +262,17 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::read_message;
-    use crate::internal::ALPN;
+    use super::{CallMessage, read_call_message, read_message};
     use crate::internal::messages::ProtocolMessage;
     use crate::internal::video::{
-        VIDEO_CONTROL_MAX_FRAME_LENGTH, VideoCodec, VideoControl, VideoMediaDescriptor,
-        VideoSessionId,
+        VideoCodec, VideoControl, VideoMediaDescriptor, VideoRejectReason, VideoSessionId,
     };
+    use crate::internal::{ALPN, SESSION_MAX_FRAME_LENGTH};
     use bytes::Bytes;
     use futures_util::SinkExt;
     use iroh::endpoint::{Connection, presets};
     use speedy::Writable;
-    use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
+    use tokio_util::codec::LengthDelimitedCodec;
 
     async fn iroh_pair() -> (iroh::Endpoint, iroh::Endpoint, Connection, Connection) {
         let server = iroh::Endpoint::builder(presets::N0)
@@ -277,66 +302,104 @@ mod tests {
         )
     }
 
-    async fn send_control_bytes(connection: &Connection, bytes: Vec<u8>) {
-        let stream = connection.open_uni().await.expect("stream opens");
-        let codec = LengthDelimitedCodec::builder()
-            .max_frame_length(VIDEO_CONTROL_MAX_FRAME_LENGTH + 1)
-            .new_codec();
-        let mut framed = FramedWrite::new(stream, codec);
-        framed.send(Bytes::from(bytes)).await.expect("frame writes");
-        framed.into_inner().finish().expect("stream finishes");
-    }
-
-    async fn receive_control(connection: &Connection) -> super::Result<ProtocolMessage> {
-        let stream = connection.accept_uni().await.expect("stream accepted");
-        let codec = LengthDelimitedCodec::builder()
-            .max_frame_length(VIDEO_CONTROL_MAX_FRAME_LENGTH + 1)
-            .new_codec();
-        read_message(&mut FramedRead::new(stream, codec)).await
-    }
-
     #[tokio::test(flavor = "multi_thread")]
-    async fn read_message_validates_video_controls_on_real_iroh_streams() {
+    async fn invalid_local_offer_writes_no_bytes_before_next_call_message() {
         let (client, server, outbound, inbound) = iroh_pair().await;
-        let session_id = VideoSessionId::new();
-        let valid = ProtocolMessage::Video {
-            control: VideoControl::offer(
-                session_id,
-                VideoMediaDescriptor::display(VideoCodec::H264, 1_280, 720),
-            ),
-        };
-        send_control_bytes(
-            &outbound,
-            valid.write_to_vec().expect("valid control encodes"),
-        )
-        .await;
-        assert!(matches!(
-            receive_control(&inbound).await.expect("valid control reads"),
-            ProtocolMessage::Video { control } if control.session_id() == session_id
-        ));
-
-        send_control_bytes(&outbound, vec![0xFF]).await;
-        assert!(receive_control(&inbound).await.is_err());
-
+        let mut send = LengthDelimitedCodec::builder()
+            .length_field_type::<u64>()
+            .new_write(outbound.open_uni().await.unwrap());
         let invalid = ProtocolMessage::Video {
             control: VideoControl::offer(
                 VideoSessionId::new(),
                 VideoMediaDescriptor::display(VideoCodec::H264, 0, 720),
             ),
         };
-        send_control_bytes(
-            &outbound,
-            invalid.write_to_vec().expect("invalid control encodes"),
-        )
-        .await;
-        assert!(receive_control(&inbound).await.is_err());
+        assert!(super::write_message(&mut send, &invalid).await.is_err());
+        super::write_message(&mut send, &ProtocolMessage::KeepAlive)
+            .await
+            .unwrap();
+        let mut recv = LengthDelimitedCodec::builder()
+            .length_field_type::<u64>()
+            .new_read(inbound.accept_uni().await.unwrap());
+        assert!(matches!(
+            read_message(&mut recv).await.unwrap(),
+            ProtocolMessage::KeepAlive
+        ));
+        client.close().await;
+        server.close().await;
+    }
 
-        let ((), oversized_result) = tokio::join!(
-            send_control_bytes(&outbound, vec![0; VIDEO_CONTROL_MAX_FRAME_LENGTH + 1]),
-            receive_control(&inbound),
+    #[tokio::test(flavor = "multi_thread")]
+    async fn invalid_video_controls_leave_the_call_stream_usable() {
+        let (client, server, outbound, inbound) = iroh_pair().await;
+        let codec = LengthDelimitedCodec::builder()
+            .max_frame_length(SESSION_MAX_FRAME_LENGTH)
+            .length_field_type::<u64>()
+            .new_codec();
+        let mut send =
+            tokio_util::codec::FramedWrite::new(outbound.open_uni().await.unwrap(), codec.clone());
+        let session_id = VideoSessionId::new();
+        let valid = VideoControl::offer(
+            session_id,
+            VideoMediaDescriptor::display(VideoCodec::H264, 1280, 720),
         );
-        assert!(oversized_result.is_err());
+        let invalid = VideoControl::offer(
+            session_id,
+            VideoMediaDescriptor::display(VideoCodec::H264, 0, 720),
+        );
+        let encode = |control| ProtocolMessage::Video { control }.write_to_vec().unwrap();
+        let mut future_revision = encode(valid);
+        let VideoControl::Offer(offer) = valid else {
+            unreachable!()
+        };
+        // The revision is the first field in the wire offer.
+        let revision = future_revision.len() - offer.write_to_vec().unwrap().len();
+        future_revision[revision] = u8::MAX;
+        let mut padded = encode(valid);
+        padded.push(0);
 
+        for frame in [encode(invalid), future_revision, padded] {
+            send.send(Bytes::from(frame)).await.unwrap();
+        }
+        let mut recv =
+            tokio_util::codec::FramedRead::new(inbound.accept_uni().await.unwrap(), codec);
+        for _ in 0..3 {
+            assert!(matches!(
+                read_call_message(&mut recv).await.unwrap(),
+                CallMessage::RejectVideo(reply)
+                    if reply == VideoControl::reject(session_id, VideoRejectReason::InvalidDescriptor)
+            ));
+        }
+        let invalid_ready = VideoControl::Ready {
+            revision: u8::MAX,
+            session_id,
+        };
+        send.send(encode(invalid_ready).into()).await.unwrap();
+        assert!(matches!(
+            read_call_message(&mut recv).await.unwrap(),
+            CallMessage::IgnoreVideo
+        ));
+        super::write_message(&mut send, &ProtocolMessage::Video { control: valid })
+            .await
+            .unwrap();
+        assert!(matches!(read_call_message(&mut recv).await.unwrap(),
+            CallMessage::Message(ProtocolMessage::Video { control }) if control == valid));
+
+        let text = "Concert à Montréal 🎵".repeat(8192);
+        let chat = ProtocolMessage::Chat {
+            text: text.clone(),
+            attachments: vec![],
+        };
+        super::write_message(&mut send, &chat).await.unwrap();
+        assert!(matches!(read_call_message(&mut recv).await.unwrap(),
+            CallMessage::Message(ProtocolMessage::Chat { text: received, .. }) if received == text));
+        // Session and room readers do not negotiate video. They can ignore this
+        // message like any other out-of-context offer and keep their audio stream.
+        send.send(encode(invalid).into()).await.unwrap();
+        assert!(matches!(read_message(&mut recv).await.unwrap(),
+            ProtocolMessage::Video { control } if control == invalid));
+        send.send(Bytes::from_static(&[0xff])).await.unwrap();
+        assert!(read_call_message(&mut recv).await.is_err());
         client.close().await;
         server.close().await;
     }

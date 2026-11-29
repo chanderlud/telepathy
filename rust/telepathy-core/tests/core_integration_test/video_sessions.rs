@@ -1,7 +1,6 @@
 use super::common::{
-    DEFAULT_SAMPLE_RATE, ManagerLifecycle, ProcessBoundaryProbe, TwoClientShutdownGuard,
-    build_client_with_options, init_test_tracing, shared_relay_map, wait_for_connected,
-    wait_for_sessions,
+    DEFAULT_SAMPLE_RATE, ManagerLifecycle, TwoClientShutdownGuard, build_client_with_options,
+    init_test_tracing, shared_relay_map, wait_for_connected, wait_for_sessions,
 };
 use bytes::BytesMut;
 use futures_util::stream;
@@ -15,7 +14,8 @@ use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::state::CallSlotState;
 use telepathy_core::internal::video::platform::{forward_capture_chunks, forward_playback_frames};
 use telepathy_core::types::{
-    CallState, CodecConfig, Contact, VideoSource, VideoStartOutcome, VideoUnavailable,
+    CallState, CodecConfig, Contact, VideoCapabilityAvailability, VideoSource, VideoStartOutcome,
+    VideoUnavailable,
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::Notify;
@@ -39,7 +39,9 @@ async fn capture_preserves_512_byte_chunk_boundaries_in_length_frames() {
 
     let (frame_writer, frame_reader) = tokio::io::duplex(2048);
     let mut transport = FramedWrite::new(frame_writer, LengthDelimitedCodec::new());
-    forward_capture_chunks(&mut source_reader, &mut transport).await;
+    forward_capture_chunks(&mut source_reader, &mut transport)
+        .await
+        .expect("complete capture forwards");
     drop(transport);
 
     let mut frames = FramedRead::new(frame_reader, LengthDelimitedCodec::new());
@@ -83,38 +85,11 @@ async fn receiver_writes_each_framed_payload_completely() {
     let mut frames = stream::iter([Ok::<_, io::Error>(payload.clone())]);
     let mut writer = PartialWriter(Vec::new());
 
-    forward_playback_frames(&mut frames, &mut writer).await;
+    forward_playback_frames(&mut frames, &mut writer)
+        .await
+        .expect("complete frame reaches the writer");
 
     assert_eq!(writer.0, payload);
-}
-
-#[tokio::test]
-async fn process_probe_spawns_pipes_exits_and_reaps_once_without_ffmpeg() {
-    let probe = ProcessBoundaryProbe::default();
-
-    let observation = timeout(Duration::from_secs(5), probe.spawn_pipe_exit_and_reap())
-        .await
-        .expect("current test executable must finish its help process promptly")
-        .expect("current test executable must spawn with a piped stdout");
-
-    assert!(observation.status.success());
-    assert!(!observation.stdout.is_empty());
-    assert_eq!(probe.started(), 1);
-    assert_eq!(probe.reaped(), 1);
-}
-
-#[tokio::test]
-async fn process_spawn_failure_is_reported_without_waiting_for_ffmpeg() {
-    let missing_program = std::env::temp_dir().join(format!(
-        "telepathy-missing-screenshare-process-{}",
-        std::process::id()
-    ));
-
-    let error = tokio::process::Command::new(missing_program)
-        .spawn()
-        .expect_err("a missing process must fail during spawn");
-
-    assert_eq!(error.kind(), io::ErrorKind::NotFound);
 }
 
 #[tokio::test]
@@ -125,9 +100,37 @@ async fn playback_stops_on_stream_reset_without_writing_a_partial_frame() {
     ))]);
     let mut writer = PartialWriter(Vec::new());
 
-    forward_playback_frames(&mut frames, &mut writer).await;
+    let result = forward_playback_frames(&mut frames, &mut writer).await;
+    assert!(result.is_err(), "the worker must observe the framing error");
 
     assert!(writer.0.is_empty());
+}
+
+#[tokio::test]
+async fn capture_propagates_failure_to_send_the_first_chunk() {
+    let (writer, reader) = tokio::io::duplex(128);
+    drop(reader);
+    let mut transport = FramedWrite::new(writer, LengthDelimitedCodec::new());
+    let mut source = &b"captured video"[..];
+
+    assert!(
+        forward_capture_chunks(&mut source, &mut transport)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn playback_propagates_a_closed_process_pipe() {
+    let (mut writer, reader) = tokio::io::duplex(128);
+    drop(reader);
+    let mut frames = stream::iter([Ok::<_, io::Error>(BytesMut::from(&b"encoded video"[..]))]);
+
+    assert!(
+        forward_playback_frames(&mut frames, &mut writer)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -242,15 +245,27 @@ async fn idle_session_rejects_video_before_active_call_uses_existing_behavior() 
     wait_for_connected(&call_states_a, "video sender").await;
     wait_for_connected(&call_states_b, "video receiver").await;
 
+    let capabilities = client_a.telepathy.video_capabilities().await;
+    let expected_reason = match capabilities.send {
+        VideoCapabilityAvailability::Unavailable(reason) => reason,
+        VideoCapabilityAvailability::Available
+            if capabilities
+                .send_sources
+                .iter()
+                .any(|s| s.source == VideoSource::Display) =>
+        {
+            VideoUnavailable::ConfigurationUnavailable
+        }
+        VideoCapabilityAvailability::Available => {
+            VideoUnavailable::SourceUnavailable(VideoSource::Display)
+        }
+    };
     let outcome = client_a
         .telepathy
         .request_video_source(&contact_b, VideoSource::Display)
         .await;
 
-    assert_eq!(
-        outcome,
-        VideoStartOutcome::Unavailable(VideoUnavailable::ConfigurationUnavailable)
-    );
+    assert_eq!(outcome, VideoStartOutcome::Unavailable(expected_reason));
 
     assert!(
         !call_states_a

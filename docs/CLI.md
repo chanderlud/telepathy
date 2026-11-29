@@ -198,13 +198,15 @@ Emitted when a chat message arrives.
 {"kind":"event","type":"message_received","text":"hello","receiver":"<peer-id>","time":"2025-05-07T12:00:00.000Z","attachments":[{"name":"file.txt","data":[104,101,108,108,111]}]}
 ```
 
-#### `screenshare_started`
+#### `video_lifecycle`
 
-Emitted when a screenshare session begins.
-`sender: true` means this peer is the one sharing:
+Each event identifies a video attempt by its peer ID and 16-byte session ID.
+`role` describes the local peer (`Sender` or `Receiver`). A share enters
+`Active` when media startup succeeds. Its `Terminal` event includes the reason it ended.
 
 ```json
-{"kind":"event","type":"screenshare_started","sender":true}
+{"kind":"event","type":"video_lifecycle","event":{"identity":{"peer_id":"d8f8e38461a0f93fa52ea93ad61734b64b8c7b94348d3044162f63c48a8c1d11","session_id":[15,12,98,46,92,187,72,6,157,99,114,113,212,7,129,50]},"role":"Sender","source":"Display","phase":"Active","terminal_reason":null}}
+{"kind":"event","type":"video_lifecycle","event":{"identity":{"peer_id":"d8f8e38461a0f93fa52ea93ad61734b64b8c7b94348d3044162f63c48a8c1d11","session_id":[15,12,98,46,92,187,72,6,157,99,114,113,212,7,129,50]},"role":"Sender","source":"Display","phase":"Terminal","terminal_reason":"Stopped"}}
 ```
 
 #### `accept_call_prompt`

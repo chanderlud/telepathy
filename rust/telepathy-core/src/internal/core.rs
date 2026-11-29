@@ -2,6 +2,9 @@
 //! negotiates incoming or outgoing calls, then transitions into direct [`call_handshake`]
 //! or room [`room_handshake`] handling.
 
+mod video_call;
+use video_call::CallVideo;
+
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::connections::{
     ConstConnection, DynamicConnection, SharedConnections, audio_input, audio_output,
@@ -20,11 +23,13 @@ use crate::internal::state::{
     CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState, CoreState, RuntimeSnapshot,
     StatisticsCollectorState, room_hash_for_peers,
 };
+use crate::internal::utils::{CallMessage, read_call_message};
 use crate::internal::utils::{JoinHandle, spawn_task};
 #[cfg(target_os = "ios")]
 use crate::internal::utils::{configure_audio_session, deactivate_audio_session};
 use crate::internal::utils::{loopback, read_message, statistics_collector, write_message};
-use crate::internal::video::{VIDEO_NEGOTIATION_TIMEOUT, VideoControl};
+#[cfg(all(test, feature = "native", not(target_family = "wasm")))]
+use crate::internal::video::VideoControl;
 use crate::internal::{
     ALPN, EarlyCallState, HELLO_TIMEOUT, KEEP_ALIVE, MAX_RINGTONE_LENGTH, Result, RoomState,
     SESSION_MAX_FRAME_LENGTH, SessionState,
@@ -76,29 +81,6 @@ const ROOM_DIAL_BACKOFF_MAX_MS: u64 = 30_000;
 /// the 30s cap at retry 10, so exhaustion follows ~80s of active retrying
 const ROOM_DIAL_MAX_RETRIES: u32 = 10;
 const ROOM_DIAL_EXISTING_SESSION_BACKOFF: Duration = Duration::from_secs(5);
-
-fn update_video_negotiation_deadline(
-    deadline: &mut Option<Instant>,
-    message: &ProtocolMessage,
-    timeout: Duration,
-) {
-    if matches!(
-        message,
-        ProtocolMessage::Video {
-            control: VideoControl::Offer(_),
-        }
-    ) {
-        *deadline = Some(Instant::now() + timeout);
-    }
-}
-
-async fn wait_for_video_negotiation_deadline(deadline: Option<Instant>) {
-    if let Some(deadline) = deadline {
-        sleep_until(deadline).await;
-    } else {
-        std::future::pending().await
-    }
-}
 
 pub struct TelepathyCore<C, H>
 where
@@ -827,7 +809,10 @@ where
         // sends messages to the session from elsewhere in the program
         let message_channel = channel::<ProtocolMessage>(8);
         // create the state and a clone of it for the session
-        let state = Arc::new(SessionState::new(&message_channel.0));
+        let state = Arc::new(SessionState::new(
+            &message_channel.0,
+            self.session_video_slot(peer),
+        ));
         Span::current().record("session.id", state.id.to_string());
         let local_peer = self.peer_id().await;
         let is_room = self.is_in_room(&peer).await;
@@ -2155,7 +2140,7 @@ where
         // stop_io must always cancel, even when the call fails
         let stop_io = CancellationToken::new();
         let call_slot = &self.core_state.call_slot;
-        if !call_slot.transition_pending_to_active_for_peer(call_state.peer)? {
+        let Some(expected_active) = call_slot.activate_direct_call(call_state.peer)? else {
             if state.stop_session.is_cancelled() {
                 info!(
                     event = "call_handshake_slot_released_session_stopped",
@@ -2180,9 +2165,7 @@ where
                 call_slot.release_if_pending_for_peer(call_state.peer)?;
             }
             return Err(ErrorKind::CallAlreadyActive.into());
-        }
-        // capture the expected active-direct slot ownership immediately after the transition
-        let expected_active = call_slot.snapshot()?;
+        };
         // show the overlay
         self.overlay.show();
 
@@ -2192,6 +2175,7 @@ where
                 call_state,
                 &state.end_call,
                 Some(OptionalCallArgs {
+                    owner: expected_active,
                     connection,
                     control_send: send,
                     control_recv: recv,
@@ -2337,7 +2321,9 @@ where
                 _ => None,
             };
 
-            self.finish_current_video(&video_state, call_state.peer, VideoTerminalReason::Teardown)
+            video_state
+                .video_slot
+                .cancel_current_and_join(VideoTerminalReason::Teardown)
                 .await;
 
             info!(event = "call_controller_done_notifying_stop_io");
@@ -2405,7 +2391,14 @@ where
     ) -> Result<CallControllerOutcome> {
         let identity = self.peer_id().await;
         let mut stream_errors_open = true;
-        let mut video_negotiation_deadline = None;
+        let mut video = CallVideo::new(
+            o.state,
+            &self.core_state.screenshare_config,
+            o.connection,
+            o.owner,
+            identity.to_string() < peer.to_string(),
+        )
+        .await;
 
         CONNECTED.store(true, Relaxed);
         // Race Connected delivery against the two authoritative teardown signals
@@ -2453,21 +2446,24 @@ where
                     write_message(o.control_send, &ProtocolMessage::goodbye()).await?;
                     break Ok(CallControllerOutcome::Silent);
                 },
-                _ = wait_for_video_negotiation_deadline(video_negotiation_deadline) => {
-                    video_negotiation_deadline = None;
-                    if let Some((attempt, reason)) = o.state.video_slot.expire_waiting_ready().await {
-                        self.finish_video_attempt(o.state, peer, attempt, reason).await;
-                    }
+                _ = o.state.stop_session.cancelled() => {
+                    break Ok(CallControllerOutcome::Silent);
                 }
-                _ = o.state.video_slot.terminal_notified() => {
-                    if let Some((attempt, reason)) = o.state.video_slot.take_terminal().await {
-                        self.finish_video_attempt(o.state, peer, attempt, reason).await;
+                action = video.next_action() => {
+                    if self.core_state.call_slot.snapshot()? == o.owner {
+                        video.apply(action, peer, o.control_send).await?;
                     }
                 }
                 // receives and handles messages from the callee
-                result = read_message(o.control_recv) => {
-                    let message: ProtocolMessage = result?;
-
+                result = read_call_message(o.control_recv) => {
+                    let message = match result? {
+                        CallMessage::Message(message) => message,
+                        CallMessage::RejectVideo(control) => {
+                            write_message(o.control_send, &ProtocolMessage::Video { control }).await?;
+                            continue;
+                        }
+                        CallMessage::IgnoreVideo => continue,
+                    };
                     match message {
                         ProtocolMessage::Goodbye { reason } => {
                             debug!(event = "call_goodbye_received", ?reason);
@@ -2486,7 +2482,9 @@ where
                             }).await;
                         }
                         ProtocolMessage::Video { control } => {
-                            self.handle_video_control(peer, o.connection, control).await?;
+                            if let Some(reply) = video.receive(control).await {
+                                write_message(o.control_send, &ProtocolMessage::Video { control: reply }).await?;
+                            }
                         }
                         _ => error!(event = "call_controller_unexpected_message", ?message),
                     }
@@ -2494,11 +2492,6 @@ where
                 // sends messages to the callee
                 result = o.message_receiver.recv() => {
                     if let Some(message) = result {
-                        update_video_negotiation_deadline(
-                            &mut video_negotiation_deadline,
-                            &message,
-                            VIDEO_NEGOTIATION_TIMEOUT,
-                        );
                         write_message(o.control_send, &message).await?;
                     } else {
                         // if the channel closes, the call has ended
@@ -3430,6 +3423,7 @@ enum CallControllerOutcome {
 }
 
 pub(crate) struct OptionalCallArgs<'a> {
+    owner: CallSlotSnapshot,
     connection: &'a Connection,
     control_send: &'a mut FramedWrite<SendStream, LengthDelimitedCodec>,
     control_recv: &'a mut FramedRead<RecvStream, LengthDelimitedCodec>,
@@ -4721,43 +4715,6 @@ mod tests {
     use iroh::SecretKey;
     use speedy::{Readable, Writable};
 
-    #[tokio::test]
-    async fn video_negotiation_deadline_survives_non_progress_messages() {
-        let mut deadline = Some(tokio::time::Instant::now() + Duration::from_millis(50));
-        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        let traffic = tokio::spawn(async move {
-            for _ in 0..20 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-                sender.send(ProtocolMessage::KeepAlive).unwrap();
-            }
-        });
-        let mut messages = 0;
-
-        loop {
-            tokio::select! {
-                _ = wait_for_video_negotiation_deadline(deadline) => break,
-                Some(message) = receiver.recv() => {
-                    update_video_negotiation_deadline(
-                        &mut deadline,
-                        &message,
-                        Duration::from_millis(50),
-                    );
-                    messages += 1;
-                },
-            }
-        }
-
-        assert!(
-            messages > 1,
-            "non-progress traffic must arrive before expiry"
-        );
-        assert!(
-            messages < 20,
-            "non-progress traffic must not postpone expiry"
-        );
-        traffic.abort();
-    }
-
     #[test]
     fn oversized_hello_ringtone_is_rejected_before_prompting() {
         let message = ProtocolMessage::Hello {
@@ -5287,9 +5244,15 @@ mod tests {
 
     #[tokio::test]
     async fn finished_room_predecessor_cannot_be_restored_after_replacement_aborts() {
-        let (sender, _receiver) = channel(1);
-        let predecessor = Arc::new(SessionState::new(&sender));
-        let replacement = SessionState::new(&sender);
+        let (messages, _receiver) = channel(1);
+        let session = || {
+            SessionState::new(
+                &messages,
+                crate::internal::video::VideoSlot::new(String::new(), unbounded_channel().0),
+            )
+        };
+        let predecessor = Arc::new(session());
+        let replacement = session();
 
         replacement
             .defer_room_predecessor(Arc::clone(&predecessor))
@@ -5442,3 +5405,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "native", not(target_family = "wasm")))]
+mod video_call_tests;

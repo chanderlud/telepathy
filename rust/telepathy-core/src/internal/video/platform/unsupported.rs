@@ -1,7 +1,7 @@
-use super::CapabilityProbe;
 use super::Result;
+use super::{CapabilityProbe, PlaybackConfig};
 use crate::internal::error::ErrorKind;
-use crate::internal::video::{VideoMediaDescriptor, VideoWorkerStartup};
+use crate::internal::video::{VideoMediaDescriptor, VideoMediaFormat, VideoWorkerStartup};
 use crate::types::{
     Capabilities, RecordingConfig, VideoCapabilities, VideoCapabilityAvailability, VideoUnavailable,
 };
@@ -24,10 +24,8 @@ pub(crate) async fn probe_capabilities() -> CapabilityProbe {
 }
 pub(crate) fn prepare_sender(
     _: &RecordingConfig,
-    _: u32,
-    _: u32,
     _: &Capabilities,
-    _: &VideoCapabilities,
+    _: &[VideoMediaFormat],
 ) -> std::result::Result<VideoMediaDescriptor, VideoUnavailable> {
     Err(VideoUnavailable::PlatformUnsupported)
 }
@@ -47,7 +45,7 @@ where
 pub(crate) async fn run_receiver<S, E>(
     _: &mut S,
     _: &CancellationToken,
-    _: VideoMediaDescriptor,
+    _: PlaybackConfig,
     startup: tokio::sync::oneshot::Sender<VideoWorkerStartup>,
 ) -> Result<()>
 where

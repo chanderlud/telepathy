@@ -1,66 +1,122 @@
 // allow: SIZE_OK - target-specific FFmpeg configuration and process adapter must compile together.
-use super::{CapabilityProbe, Decoder, Device, Encoder, Result};
+use super::{CapabilityProbe, Decoder, Device, Encoder, PlaybackConfig, Result};
 use crate::internal::video::{
-    VideoMediaDescriptor, VideoMediaFormat, VideoSource, VideoWorkerStartup,
+    MAX_VIDEO_DIMENSION, VIDEO_NEGOTIATION_TIMEOUT, VideoMediaDescriptor, VideoMediaFormat,
+    VideoSource, VideoWorkerStartup,
 };
 use crate::types::{
     Capabilities, RecordingConfig, VideoCapabilities, VideoCapabilityAvailability,
     VideoSourceCapability, VideoUnavailable,
 };
 use bytes::Bytes;
-use regex::Regex;
-use std::process::Stdio;
-use std::process::{ExitStatus, Output};
+use std::process::{ExitStatus, Stdio};
 use std::str::FromStr;
-use tokio::process::Command;
+use std::time::Duration;
+use tokio::process::{Child, Command};
 use tokio::select;
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, instrument};
 
-use crate::internal::error::{Error, ErrorKind};
+use crate::internal::error::ErrorKind;
 
 #[cfg(target_os = "windows")]
 const CREATION_FLAGS: u32 = 0x08000000;
 
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    command
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    command.creation_flags(CREATION_FLAGS);
+    command
+}
+
+async fn listing(mut command: Command, deadline: Duration) -> Option<String> {
+    command.kill_on_drop(true);
+    let output = timeout(deadline, command.output()).await.ok()?.ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+async fn ffmpeg_listing(program: &str, option: &str) -> Option<String> {
+    let mut command = command(program);
+    command.args(["-hide_banner", option]);
+    listing(command, PROBE_TIMEOUT).await
+}
+
+fn video_codecs<T: FromStr>(listing: &str) -> Vec<T> {
+    listing
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let flags = fields.next()?;
+            if flags.len() != 6 || !flags.starts_with('V') {
+                return None;
+            }
+            fields.next()?.parse().ok()
+        })
+        .collect()
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_devices(demuxers: &str, filters: &str) -> Vec<Device> {
+    let contains = |listing: &str, name: &str| {
+        listing
+            .lines()
+            .any(|line| line.split_whitespace().nth(1) == Some(name))
+    };
+    let mut devices = Vec::new();
+    if contains(filters, "ddagrab") {
+        devices.push(Device::DesktopDuplication);
+    }
+    if contains(demuxers, "gdigrab") {
+        devices.push(Device::GdiGrab);
+    }
+    devices
+}
+
+#[cfg(target_os = "windows")]
+async fn capture_devices() -> Option<Vec<Device>> {
+    let (demuxers, filters) = tokio::join!(
+        ffmpeg_listing("ffmpeg", "-demuxers"),
+        ffmpeg_listing("ffmpeg", "-filters")
+    );
+    let devices = windows_devices(
+        demuxers.as_deref().unwrap_or_default(),
+        filters.as_deref().unwrap_or_default(),
+    );
+    if devices.is_empty() && (demuxers.is_none() || filters.is_none()) {
+        None
+    } else {
+        Some(devices)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn capture_devices() -> Option<Vec<Device>> {
+    Some(Vec::new())
+}
+
 pub(crate) async fn probe_capabilities() -> CapabilityProbe {
-    let codec_regex = Regex::new("V....[D.] ([^= ]+)\\s+(.+)").unwrap();
-
-    let mut command = Command::new("ffmpeg");
-    command.arg("-hide_banner").arg("-encoders");
-
-    #[cfg(target_os = "windows")]
-    {
-        command.creation_flags(CREATION_FLAGS);
-    }
-
-    let encoders_result = command.output().await;
-
-    let mut command = Command::new("ffplay");
-    command.arg("-hide_banner").arg("-decoders");
-
-    #[cfg(target_os = "windows")]
-    {
-        command.creation_flags(CREATION_FLAGS);
-    }
-
-    let decoders_result = command.output().await;
-
-    let encoders = encoders_result.ok().map(|output| {
-        parse_codecs(output, &codec_regex)
-            .into_iter()
-            .filter_map(|codec| Encoder::from_str(&codec).ok())
-            .collect::<Vec<_>>()
-    });
-    let decoders = decoders_result.ok().map(|output| {
-        parse_codecs(output, &codec_regex)
-            .into_iter()
-            .filter_map(|codec| Decoder::from_str(&codec).ok())
-            .collect::<Vec<_>>()
-    });
-    let devices = Device::devices();
-    let video = video_capabilities(encoders.as_deref(), decoders.as_deref(), devices.as_slice());
+    let (encoders, decoders, devices) = tokio::join!(
+        ffmpeg_listing("ffmpeg", "-encoders"),
+        ffmpeg_listing("ffplay", "-decoders"),
+        capture_devices(),
+    );
+    let encoders = encoders.as_deref().map(video_codecs::<Encoder>);
+    let decoders = decoders.as_deref().map(video_codecs::<Decoder>);
+    let capture_encoders = devices.as_ref().and(encoders.as_deref());
+    let devices = devices.unwrap_or_default();
+    let video = video_capabilities(capture_encoders, decoders.as_deref(), &devices);
     let compatibility = Capabilities {
-        _available: encoders.is_some() && decoders.is_some(),
+        _available: capture_encoders.is_some() && decoders.is_some(),
         encoders: encoders.unwrap_or_default(),
         _decoders: decoders.unwrap_or_default(),
         devices,
@@ -121,42 +177,54 @@ fn video_capabilities(
     }
 }
 
-impl Device {
-    fn to_args(&self, encoder: Encoder) -> std::result::Result<Vec<&str>, ErrorKind> {
-        let arguments = match self {
-            Self::DesktopDuplication => match encoder {
-                Encoder::H264Nvenc | Encoder::H264Qsv => vec![
-                    "-init_hw_device",
-                    "d3d11va",
-                    "-filter_complex",
-                    "ddagrab=video_size=1920x1080",
-                ],
-                Encoder::HevcNvenc | Encoder::Av1Nvenc => {
-                    vec!["-init_hw_device", "d3d11va", "-filter_complex", "ddagrab=0"]
+impl RecordingConfig {
+    fn fixed_input_size(&self) -> bool {
+        matches!(self.encoder, Encoder::H264Nvenc | Encoder::H264Qsv)
+    }
+
+    fn media_dimensions(&self) -> (u32, u32) {
+        if self.fixed_input_size() {
+            let height = self.height.unwrap_or(1080);
+            // The scale filter rounds the width down to the nearest even pixel.
+            let width = u64::from(height) * 1920 / 1080 / 2 * 2;
+            (u32::try_from(width).unwrap_or(u32::MAX), height)
+        } else {
+            (0, 0)
+        }
+    }
+
+    fn capture_input(&self, command: &mut Command) -> Result<()> {
+        match self.device {
+            Device::DesktopDuplication => {
+                let mut filter = format!("ddagrab=framerate={}", self.framerate);
+                if self.fixed_input_size() {
+                    filter.push_str(":video_size=1920x1080");
                 }
-                _ => vec![
-                    "-init_hw_device",
-                    "d3d11va",
-                    "-filter_complex",
-                    "ddagrab=0,hwdownload,format=bgra",
-                ],
-            },
-            Self::GdiGrab => match encoder {
-                Encoder::H264Nvenc | Encoder::H264Qsv => vec![
-                    "-f",
-                    "gdigrab",
-                    "-framerate",
-                    "30",
-                    "-video_size",
-                    "1920x1080",
-                    "-i",
-                    "desktop",
-                ],
-                _ => vec!["-f", "gdigrab", "-framerate", "30", "-i", "desktop"],
-            },
-            _ => return Err(ErrorKind::PlatformUnavailable),
-        };
-        Ok(arguments)
+                let hardware_frames = matches!(
+                    self.encoder,
+                    Encoder::H264Nvenc | Encoder::H264Qsv | Encoder::HevcNvenc | Encoder::Av1Nvenc
+                );
+                if !hardware_frames || self.height.is_some() {
+                    filter.push_str(",hwdownload,format=bgra");
+                }
+                if let Some(height) = self.height {
+                    filter.push_str(&format!(",scale=trunc(oh*a/2)*2:{height}"));
+                }
+                command.args(["-init_hw_device", "d3d11va", "-filter_complex", &filter]);
+            }
+            Device::GdiGrab => {
+                command.args(["-f", "gdigrab", "-framerate", &self.framerate.to_string()]);
+                if self.fixed_input_size() {
+                    command.args(["-video_size", "1920x1080"]);
+                }
+                command.args(["-i", "desktop"]);
+                if let Some(height) = self.height {
+                    command.args(["-vf", &format!("scale=trunc(oh*a/2)*2:{height}")]);
+                }
+            }
+            _ => return Err(ErrorKind::PlatformUnavailable.into()),
+        }
+        Ok(())
     }
 }
 
@@ -166,51 +234,37 @@ pub(crate) fn encoder_from_str(value: &str) -> std::result::Result<Encoder, ()> 
 
 pub(crate) fn prepare_sender(
     config: &RecordingConfig,
-    width: u32,
-    height: u32,
     capabilities: &Capabilities,
-    video_capabilities: &VideoCapabilities,
+    formats: &[VideoMediaFormat],
 ) -> std::result::Result<VideoMediaDescriptor, VideoUnavailable> {
-    prepare_sender_from_capabilities(config, width, height, capabilities, video_capabilities)
-}
-
-fn prepare_sender_from_capabilities(
-    config: &RecordingConfig,
-    width: u32,
-    height: u32,
-    capabilities: &Capabilities,
-    generic: &VideoCapabilities,
-) -> std::result::Result<VideoMediaDescriptor, VideoUnavailable> {
-    let available = generic.formats(VideoSource::Display)?;
     if !capabilities.encoders.contains(&config.encoder)
         || !capabilities.devices.contains(&config.device)
+        || config
+            .height
+            .is_some_and(|height| !(1..=MAX_VIDEO_DIMENSION).contains(&height))
     {
         return Err(VideoUnavailable::ConfigurationUnavailable);
     }
 
-    let descriptor = VideoMediaDescriptor::display(config.encoder.codec(), width, height);
     let format = VideoMediaFormat::MpegTs(config.encoder.codec());
-    if available.contains(&format) {
-        Ok(descriptor)
-    } else {
-        Err(VideoUnavailable::FormatUnavailable(format))
+    if !formats.contains(&format) {
+        return Err(VideoUnavailable::FormatUnavailable(format));
     }
+
+    let (width, height) = config.media_dimensions();
+    let descriptor = VideoMediaDescriptor::display(config.encoder.codec(), width, height);
+    if !descriptor.is_valid() {
+        return Err(VideoUnavailable::ConfigurationUnavailable);
+    }
+    Ok(descriptor)
 }
 
 impl RecordingConfig {
     fn make_command(&self, test: bool) -> Result<Command> {
-        let mut command = Command::new("ffmpeg");
-        command.args(self.device.to_args(self.encoder)?);
-
-        // sets the video size if specified
-        if let Some(height) = self.height {
-            command.arg("-vf");
-            command.arg(format!("trunc(oh*a/2)*2:{}", height));
-        }
-
+        let mut command = command("ffmpeg");
+        self.capture_input(&mut command)?;
         if test {
-            command.arg("-frames:v");
-            command.arg("1");
+            command.args(["-frames:v", "1"]);
         }
 
         command.args([
@@ -232,67 +286,92 @@ impl RecordingConfig {
 
     pub(crate) async fn test_config(&self) -> Result<ExitStatus> {
         let mut command = self.make_command(true)?;
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-
-        #[cfg(target_os = "windows")]
-        {
-            command.creation_flags(CREATION_FLAGS);
-        }
+        command.stdout(Stdio::null());
 
         let mut child = command.spawn()?;
-        child.wait().await.map_err(Into::into)
+        match timeout(VIDEO_NEGOTIATION_TIMEOUT, child.wait()).await {
+            Ok(status) => Ok(status?),
+            Err(error) => {
+                child.kill().await?;
+                Err(error.into())
+            }
+        }
     }
-}
-
-struct PlaybackConfig {
-    decoder: Decoder,
 }
 
 impl PlaybackConfig {
     fn make_command(&self) -> Command {
-        let mut command = Command::new("ffplay");
-
-        command.args(["-vcodec", self.decoder.into(), "-f", "mpegts", "-i", "-"]);
-
+        let mut command = command("ffplay");
+        command.args([
+            "-vcodec",
+            self.decoder.into(),
+            "-f",
+            "mpegts",
+            "-i",
+            "-",
+            "-autoexit",
+            "-x",
+            &self.width.to_string(),
+            "-y",
+            &self.height.to_string(),
+            "-flags",
+            "low_delay",
+            "-analyzeduration",
+            "1",
+            "-window_title",
+            "Telepathy Screenshare",
+        ]);
         command
     }
 }
 
-fn make_playback_command(
-    descriptor: VideoMediaDescriptor,
-    decoders: &[Decoder],
-) -> std::result::Result<Command, ErrorKind> {
-    let config = PlaybackConfig {
-        decoder: select_decoder(decoders, descriptor)?,
-    };
-    let mut command = config.make_command();
-    command.args([
-        "-x",
-        &descriptor.dimensions().0.to_string(),
-        "-y",
-        &descriptor.dimensions().1.to_string(),
-        "-flags",
-        "low_delay",
-        "-analyzeduration",
-        "1",
-        "-window_title",
-        "Telepathy Screenshare",
-    ]);
-    Ok(command)
+type Startup = tokio::sync::oneshot::Sender<VideoWorkerStartup>;
+
+fn report_startup(startup: &mut Option<Startup>, event: VideoWorkerStartup) {
+    if let Some(startup) = startup.take() {
+        let _ = startup.send(event);
+    }
 }
 
-fn select_decoder(
-    decoders: &[Decoder],
-    descriptor: VideoMediaDescriptor,
-) -> std::result::Result<Decoder, ErrorKind> {
-    decoders
-        .iter()
-        .copied()
-        .find(|decoder| decoder.codec() == descriptor.codec())
-        .ok_or(ErrorKind::NoEncoderAvailable)
+fn exit_result(status: ExitStatus) -> Result<()> {
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!("video process exited with {status}")).into())
+    }
+}
+
+// Drop the media pipe before waiting so a normally finishing child can observe EOF.
+async fn finish(child: &mut Child, transfer: Result<()>, cancelled: bool) -> Result<()> {
+    if cancelled || transfer.is_err() {
+        if let Some(status) = child.try_wait()? {
+            if !cancelled {
+                exit_result(status)?;
+            }
+        } else {
+            child.kill().await?;
+        }
+        return transfer;
+    }
+    match timeout(Duration::from_secs(2), child.wait()).await {
+        Ok(status) => exit_result(status?),
+        Err(error) => {
+            child.kill().await?;
+            Err(error.into())
+        }
+    }
+}
+
+fn require_media(ready: bool) -> Result<()> {
+    if ready {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "video stream ended before its first media bytes",
+        )
+        .into())
+    }
 }
 
 #[instrument(name = "screenshare.record", skip_all)]
@@ -300,135 +379,88 @@ pub(crate) async fn run_sender<S>(
     transport: &mut S,
     stop: &CancellationToken,
     config: RecordingConfig,
-    startup: tokio::sync::oneshot::Sender<VideoWorkerStartup>,
+    startup: Startup,
 ) -> Result<()>
 where
     S: futures_util::Sink<Bytes> + Unpin,
     S::Error: std::fmt::Display,
 {
     info!(event = "screenshare_record_start", ?config);
+    capture(config.make_command(false), transport, stop, startup).await
+}
 
-    let startup_result: Result<_> = (|| {
-        let mut command = config.make_command(false)?;
-        command.stdout(Stdio::piped()).stderr(Stdio::null());
-
-        #[cfg(target_os = "windows")]
-        command.creation_flags(CREATION_FLAGS);
-
-        let mut child = command.spawn()?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| Error::from(ErrorKind::PlatformUnavailable))?;
-        Ok((child, stdout))
-    })();
-    let (mut child, mut stdout) = match startup_result {
-        Ok(state) => {
-            let _ = startup.send(VideoWorkerStartup::Ready);
-            state
-        }
-        Err(error) => {
-            let _ = startup.send(VideoWorkerStartup::Failed);
-            return Err(error);
-        }
-    };
-
-    let future = super::forward_capture_chunks(&mut stdout, transport);
-
-    select! {
-        _ = future => {
-            info!("Recording finished");
-        }
-        _ = stop.cancelled() => {
-            info!("Recording stopped");
-        }
-    }
-
-    drop(stdout);
-    terminate_and_reap(&mut child).await;
-    Ok(())
+async fn capture<S>(
+    command: Result<Command>,
+    transport: &mut S,
+    stop: &CancellationToken,
+    startup: Startup,
+) -> Result<()>
+where
+    S: futures_util::Sink<Bytes> + Unpin,
+    S::Error: std::fmt::Display,
+{
+    let mut startup = Some(startup);
+    let result = async {
+        let mut child = command?.stdout(Stdio::piped()).spawn()?;
+        let mut stdout = child.stdout.take().ok_or(ErrorKind::PlatformUnavailable)?;
+        let transfer = select! {
+            biased;
+            _ = stop.cancelled() => Ok(()),
+            result = async {
+                if timeout(VIDEO_NEGOTIATION_TIMEOUT, super::forward_capture_chunk(&mut stdout, transport)).await?? {
+                    report_startup(&mut startup, VideoWorkerStartup::Ready);
+                    super::forward_capture_chunks(&mut stdout, transport).await?;
+                }
+                Ok(())
+            } => result,
+        };
+        drop(stdout);
+        finish(&mut child, transfer, stop.is_cancelled()).await?;
+        require_media(stop.is_cancelled() || startup.is_none())
+    }.await;
+    report_startup(&mut startup, VideoWorkerStartup::Failed);
+    result
 }
 
 #[instrument(name = "screenshare.playback", skip_all)]
 pub(crate) async fn run_receiver<S, E>(
     transport: &mut S,
     stop: &CancellationToken,
-    descriptor: VideoMediaDescriptor,
-    startup: tokio::sync::oneshot::Sender<VideoWorkerStartup>,
+    config: PlaybackConfig,
+    startup: Startup,
 ) -> Result<()>
 where
     S: futures_util::Stream<Item = std::result::Result<bytes::BytesMut, E>> + Unpin,
+    E: std::fmt::Display,
 {
     info!("Starting screen playback");
-    let (capabilities, _) = probe_capabilities().await.into_parts();
-    let startup_result: Result<_> = (|| {
-        let mut command = make_playback_command(descriptor, &capabilities._decoders)?;
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        #[cfg(target_os = "windows")]
-        command.creation_flags(CREATION_FLAGS);
-        let mut child = command.spawn()?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| Error::from(ErrorKind::PlatformUnavailable))?;
-        Ok((child, stdin))
-    })();
-    let (mut child, mut stdin) = match startup_result {
-        Ok(state) => {
-            let _ = startup.send(VideoWorkerStartup::Ready);
-            state
-        }
-        Err(error) => {
-            let _ = startup.send(VideoWorkerStartup::Failed);
-            return Err(error);
-        }
-    };
-
-    let future = super::forward_playback_frames(transport, &mut stdin);
-
-    select! {
-        _ = future => {
-            info!("Playback finished");
-        }
-        _ = stop.cancelled() => {
-            info!("Playback stopped");
-        }
-    }
-
-    drop(stdin);
-    terminate_and_reap(&mut child).await;
-    Ok(())
-}
-
-async fn terminate_and_reap(child: &mut tokio::process::Child) {
-    if tokio::time::timeout(std::time::Duration::from_secs(1), child.wait())
-        .await
-        .is_ok()
-    {
-        return;
-    }
-    let _ = child.kill().await;
-    let _ = child.wait().await;
-}
-
-fn parse_codecs(output: Output, regex: &Regex) -> Vec<String> {
-    let output_str = String::from_utf8_lossy(&output.stdout);
-
-    regex
-        .captures_iter(&output_str)
-        .filter_map(|cap| cap.get(1))
-        .map(|cap| cap.as_str().to_string())
-        .collect()
+    let mut startup = Some(startup);
+    let result = async {
+        let mut child = config.make_command().stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
+        let mut stdin = child.stdin.take().ok_or(ErrorKind::PlatformUnavailable)?;
+        let transfer = select! {
+            biased;
+            _ = stop.cancelled() => Ok(()),
+            status = child.wait() => status.map_err(Into::into).and_then(exit_result),
+            result = async {
+                if timeout(VIDEO_NEGOTIATION_TIMEOUT, super::forward_playback_frame(transport, &mut stdin)).await?? {
+                    report_startup(&mut startup, VideoWorkerStartup::Ready);
+                    super::forward_playback_frames(transport, &mut stdin).await?;
+                }
+                Ok(())
+            } => result,
+        };
+        drop(stdin);
+        finish(&mut child, transfer, stop.is_cancelled()).await?;
+        require_media(stop.is_cancelled() || startup.is_none())
+    }.await;
+    report_startup(&mut startup, VideoWorkerStartup::Failed);
+    result
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Device, Encoder, make_playback_command, prepare_sender_from_capabilities, select_decoder,
-    };
+    use super::{CapabilityProbe, Device, Encoder, prepare_sender};
     use crate::internal::error::{Error, ErrorKind};
     use crate::internal::video::platform::Decoder;
     use crate::internal::video::{VideoCodec, VideoMediaDescriptor};
@@ -439,7 +471,7 @@ mod tests {
     fn recording_config() -> RecordingConfig {
         RecordingConfig {
             encoder: Encoder::H264Nvenc,
-            device: Device::X11Grab,
+            device: Device::GdiGrab,
             bitrate: 4_000_000,
             framerate: 60,
             height: Some(720),
@@ -457,8 +489,87 @@ mod tests {
         )
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn capture_rejected_by_ffmpeg_fails_before_ready() {
+        let config = recording_config();
+        let (startup, event) = tokio::sync::oneshot::channel();
+        let mut sink = futures_util::sink::drain();
+        let result = super::run_sender(
+            &mut sink,
+            &tokio_util::sync::CancellationToken::new(),
+            config,
+            startup,
+        )
+        .await;
+        assert_eq!(
+            event.await.unwrap(),
+            crate::internal::video::VideoWorkerStartup::Failed
+        );
+        assert!(result.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn capture_forwards_media_and_preserves_late_process_failure() {
+        let mut command = super::command("sh");
+        command.args(["-c", "printf encoded-media; exit 23"]);
+        use futures_util::StreamExt;
+        use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
+        let (writer, reader) = tokio::io::duplex(128);
+        let mut chunks = FramedWrite::new(writer, LengthDelimitedCodec::new());
+        let (startup, event) = tokio::sync::oneshot::channel();
+        let result = super::capture(
+            Ok(command),
+            &mut chunks,
+            &tokio_util::sync::CancellationToken::new(),
+            startup,
+        )
+        .await;
+        assert_eq!(
+            event.await.unwrap(),
+            crate::internal::video::VideoWorkerStartup::Ready
+        );
+        drop(chunks);
+        let mut frames = FramedRead::new(reader, LengthDelimitedCodec::new());
+        let mut received = Vec::new();
+        while let Some(frame) = frames.next().await {
+            received.extend_from_slice(&frame.unwrap());
+        }
+        assert_eq!(&received, b"encoded-media");
+        assert!(result.unwrap_err().to_string().contains("23"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sender_only_becomes_ready_after_transport_accepts_media() {
+        let mut command = super::command("sh");
+        command.args(["-c", "printf encoded-media"]);
+        let (output, input) = tokio::io::duplex(128);
+        drop(input);
+        let mut transport = tokio_util::codec::FramedWrite::new(
+            output,
+            tokio_util::codec::LengthDelimitedCodec::new(),
+        );
+        let (startup, event) = tokio::sync::oneshot::channel();
+
+        let result = super::capture(
+            Ok(command),
+            &mut transport,
+            &tokio_util::sync::CancellationToken::new(),
+            startup,
+        )
+        .await;
+
+        assert_eq!(
+            event.await.unwrap(),
+            crate::internal::video::VideoWorkerStartup::Failed
+        );
+        assert!(result.is_err());
+    }
+
     #[test]
-    fn sender_command_preserves_current_ffmpeg_arguments() {
+    fn gdi_capture_uses_configured_framerate_and_scaled_output() {
         let config = RecordingConfig {
             encoder: Encoder::H264Nvenc,
             device: Device::GdiGrab,
@@ -476,13 +587,13 @@ mod tests {
                 "-f",
                 "gdigrab",
                 "-framerate",
-                "30",
+                "60",
                 "-video_size",
                 "1920x1080",
                 "-i",
                 "desktop",
                 "-vf",
-                "trunc(oh*a/2)*2:720",
+                "scale=trunc(oh*a/2)*2:720",
                 "-c:v",
                 "h264_nvenc",
                 "-delay",
@@ -499,13 +610,22 @@ mod tests {
     }
 
     #[test]
-    fn receiver_command_preserves_current_ffplay_arguments() {
-        let descriptor = VideoMediaDescriptor::display(VideoCodec::H264, 1280, 720);
-        let command = make_playback_command(
-            descriptor,
-            &[Decoder::H264Cuvid, Decoder::H264Qsv, Decoder::H264],
-        )
-        .unwrap();
+    fn receiver_command_uses_local_decoder_and_window_size() {
+        let descriptor = VideoMediaDescriptor::display(VideoCodec::H264, 1920, 1080);
+        let caps = Capabilities {
+            _decoders: vec![Decoder::H264Cuvid, Decoder::H264Qsv, Decoder::H264],
+            ..Default::default()
+        };
+        let generic = super::video_capabilities(None, Some(&caps._decoders), &[]);
+        let local = crate::types::ScreenshareConfig::from(crate::types::ScreenshareConfigDisk {
+            recording_config: None,
+            width: 960,
+            height: 540,
+        });
+        let command = CapabilityProbe::new(caps, generic)
+            .prepare_receiver(descriptor, &local)
+            .unwrap()
+            .make_command();
         let (program, arguments) = command_parts(&command);
 
         assert_eq!(program, "ffplay");
@@ -518,10 +638,11 @@ mod tests {
                 "mpegts",
                 "-i",
                 "-",
+                "-autoexit",
                 "-x",
-                "1280",
+                "960",
                 "-y",
-                "720",
+                "540",
                 "-flags",
                 "low_delay",
                 "-analyzeduration",
@@ -532,50 +653,116 @@ mod tests {
         );
     }
 
-    #[test]
-    fn implemented_devices_preserve_command_arguments() {
-        assert_eq!(
-            Device::DesktopDuplication
-                .to_args(Encoder::H264Nvenc)
-                .unwrap(),
-            [
-                "-init_hw_device",
-                "d3d11va",
-                "-filter_complex",
-                "ddagrab=video_size=1920x1080",
-            ]
-        );
-        assert_eq!(
-            Device::GdiGrab.to_args(Encoder::H264Nvenc).unwrap(),
-            [
-                "-f",
-                "gdigrab",
-                "-framerate",
-                "30",
-                "-video_size",
-                "1920x1080",
-                "-i",
-                "desktop",
-            ]
-        );
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_and_stalled_listings_never_advertise_codecs() {
+        use std::time::Duration;
+        use tokio::process::Command;
+        let mut failed = Command::new("sh");
+        failed.args(["-c", "echo ' V..... libx264 H.264'; exit 1"]);
         assert!(
-            Device::devices()
-                .iter()
-                .all(|device| device.to_args(Encoder::Libx264).is_ok())
+            super::listing(failed, Duration::from_secs(2))
+                .await
+                .is_none()
         );
-        #[cfg(target_os = "windows")]
+
+        let mut stalled = Command::new("sleep");
+        stalled.arg("60");
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                super::listing(stalled, Duration::from_millis(100))
+            )
+            .await
+            .expect("a stalled listing must be stopped")
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn windows_devices_require_the_corresponding_ffmpeg_input_or_filter() {
+        let demuxers = " D   gdigrab         GDI screen capture\n D   x11grab         X11";
+        let filters = " ... ddagrab           |->V       Grab Desktop via DXGI";
+
         assert_eq!(
-            Device::devices(),
+            super::windows_devices(demuxers, filters),
             [Device::DesktopDuplication, Device::GdiGrab]
         );
-        #[cfg(not(target_os = "windows"))]
-        assert!(Device::devices().is_empty());
+        assert_eq!(
+            super::windows_devices("", filters),
+            [Device::DesktopDuplication]
+        );
+        assert_eq!(super::windows_devices(demuxers, ""), [Device::GdiGrab]);
+        assert!(
+            super::windows_devices(
+                " D   x11grab    replaces gdigrab",
+                " ... crop    replacement for ddagrab"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn native_capture_can_offer_media_before_desktop_size_is_known() {
+        let caps = Capabilities {
+            encoders: vec![Encoder::Libx264],
+            devices: vec![Device::GdiGrab, Device::DesktopDuplication],
+            ..Default::default()
+        };
+        let generic = super::video_capabilities(Some(&caps.encoders), None, &caps.devices);
+        let formats = generic.formats(super::VideoSource::Display).unwrap();
+        for device in &caps.devices {
+            let config = RecordingConfig {
+                encoder: Encoder::Libx264,
+                device: device.clone(),
+                height: None,
+                ..recording_config()
+            };
+            let descriptor = prepare_sender(&config, &caps, formats).expect("native-size offer");
+            assert_eq!(descriptor.dimensions(), (0, 0));
+            assert!(descriptor.is_valid());
+        }
+    }
+
+    #[test]
+    fn invalid_saved_height_is_rejected_for_native_size_capture() {
+        let config = RecordingConfig {
+            device: Device::GdiGrab,
+            encoder: Encoder::Libx264,
+            height: Some(u32::MAX),
+            ..recording_config()
+        };
+        let caps = Capabilities {
+            encoders: vec![config.encoder],
+            devices: vec![config.device.clone()],
+            ..Default::default()
+        };
+        let formats = [super::VideoMediaFormat::MpegTs(VideoCodec::H264)];
+        assert_eq!(
+            prepare_sender(&config, &caps, &formats),
+            Err(VideoUnavailable::ConfigurationUnavailable)
+        );
+    }
+
+    #[test]
+    fn desktop_duplication_scales_in_its_capture_graph() {
+        let mut config = recording_config();
+        config.device = Device::DesktopDuplication;
+        let command = config.make_command(false).unwrap();
+        let (_, args) = command_parts(&command);
+        assert!(args.iter().any(|arg| arg == "ddagrab=framerate=60:video_size=1920x1080,hwdownload,format=bgra,scale=trunc(oh*a/2)*2:720"));
+        assert!(!args.iter().any(|arg| arg == "-vf"));
+        assert_eq!(config.media_dimensions(), (1280, 720));
     }
 
     #[test]
     fn unimplemented_device_returns_typed_error_without_panicking() {
         assert!(matches!(
-            recording_config().make_command(false),
+            RecordingConfig {
+                device: Device::X11Grab,
+                ..recording_config()
+            }
+            .make_command(false),
             Err(Error {
                 kind: ErrorKind::PlatformUnavailable
             })
@@ -583,24 +770,22 @@ mod tests {
     }
 
     #[test]
-    fn decoder_selection_uses_first_compatible_local_decoder() {
-        let descriptor = VideoMediaDescriptor::display(VideoCodec::H264, 1_280, 720);
-        let decoders = [Decoder::Hevc, Decoder::H264Qsv, Decoder::H264];
-
-        assert!(matches!(
-            select_decoder(&decoders, descriptor),
-            Ok(Decoder::H264Qsv)
-        ));
-    }
-
-    #[test]
-    fn decoder_selection_fails_when_local_probe_has_no_compatible_decoder() {
-        let descriptor = VideoMediaDescriptor::display(VideoCodec::Av1, 1_280, 720);
-
-        assert!(matches!(
-            select_decoder(&[Decoder::H264, Decoder::Hevc], descriptor),
-            Err(ErrorKind::NoEncoderAvailable)
-        ));
+    fn receiver_rejects_codec_missing_from_snapshot() {
+        let caps = Capabilities {
+            _decoders: vec![Decoder::H264],
+            ..Default::default()
+        };
+        let generic = super::video_capabilities(None, Some(&caps._decoders), &[]);
+        let result = CapabilityProbe::new(caps, generic).prepare_receiver(
+            VideoMediaDescriptor::display(VideoCodec::Av1, 1920, 1080),
+            &crate::types::ScreenshareConfig::default(),
+        );
+        assert_eq!(
+            result,
+            Err(VideoUnavailable::FormatUnavailable(
+                super::VideoMediaFormat::MpegTs(VideoCodec::Av1)
+            ))
+        );
     }
 
     #[test]
@@ -609,7 +794,7 @@ mod tests {
             _available: true,
             encoders: vec![Encoder::Libx264],
             _decoders: Vec::new(),
-            devices: vec![Device::X11Grab],
+            devices: vec![Device::GdiGrab],
         };
 
         let generic = super::video_capabilities(
@@ -617,12 +802,10 @@ mod tests {
             Some(&capabilities._decoders),
             &capabilities.devices,
         );
-        let result = prepare_sender_from_capabilities(
+        let result = prepare_sender(
             &recording_config(),
-            1_280,
-            720,
             &capabilities,
-            &generic,
+            generic.formats(super::VideoSource::Display).unwrap(),
         );
 
         assert_eq!(result, Err(VideoUnavailable::ConfigurationUnavailable));
@@ -634,7 +817,7 @@ mod tests {
             _available: true,
             encoders: vec![Encoder::H264Nvenc],
             _decoders: Vec::new(),
-            devices: vec![Device::GdiGrab],
+            devices: vec![Device::DesktopDuplication],
         };
 
         let generic = super::video_capabilities(
@@ -642,12 +825,10 @@ mod tests {
             Some(&capabilities._decoders),
             &capabilities.devices,
         );
-        let result = prepare_sender_from_capabilities(
+        let result = prepare_sender(
             &recording_config(),
-            1_280,
-            720,
             &capabilities,
-            &generic,
+            generic.formats(super::VideoSource::Display).unwrap(),
         );
 
         assert_eq!(result, Err(VideoUnavailable::ConfigurationUnavailable));
@@ -659,17 +840,15 @@ mod tests {
             _available: false,
             encoders: vec![Encoder::H264Nvenc],
             _decoders: Vec::new(),
-            devices: vec![Device::X11Grab],
+            devices: vec![Device::GdiGrab],
         };
         let generic =
             super::video_capabilities(Some(&capabilities.encoders), None, &capabilities.devices);
 
-        let result = prepare_sender_from_capabilities(
+        let result = prepare_sender(
             &recording_config(),
-            1_280,
-            720,
             &capabilities,
-            &generic,
+            generic.formats(super::VideoSource::Display).unwrap(),
         );
 
         assert!(result.is_ok());

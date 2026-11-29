@@ -1,9 +1,11 @@
 pub mod platform;
 pub mod transport;
 
-use crate::internal::utils::JoinHandle;
+use crate::internal::utils::spawn_task;
 use speedy::{Readable, Writable};
-use tokio::sync::{Mutex, Notify};
+use std::future::Future;
+use std::sync::Arc;
+use tokio::sync::{Mutex, mpsc::UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) const VIDEO_PROTOCOL_REVISION: u8 = 1;
@@ -61,26 +63,53 @@ impl VideoAttempt {
     }
 }
 
+#[derive(Debug)]
+enum ReservationPhase {
+    WaitingReady,
+    Starting,
+    WorkerInstalled,
+    Active,
+    Stopping {
+        terminal: VideoLifecycleEvent,
+        joined: CancellationToken,
+    },
+}
+
+#[derive(Debug)]
 struct VideoReservation {
     attempt: VideoAttempt,
     role: VideoRole,
-    phase: VideoPhase,
+    phase: ReservationPhase,
     descriptor: VideoMediaDescriptor,
     cancellation: CancellationToken,
-    worker: Option<JoinHandle<()>>,
 }
 
-impl std::fmt::Debug for VideoReservation {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("VideoReservation")
-            .field("attempt", &self.attempt)
-            .field("role", &self.role)
-            .field("phase", &self.phase)
-            .field("descriptor", &self.descriptor)
-            .field("cancellation", &self.cancellation)
-            .field("worker_installed", &self.worker.is_some())
-            .finish()
+impl VideoReservation {
+    fn event(
+        &self,
+        peer_id: &str,
+        phase: VideoPhase,
+        terminal_reason: Option<VideoTerminalReason>,
+    ) -> VideoLifecycleEvent {
+        VideoLifecycleEvent {
+            identity: VideoSessionIdentity {
+                peer_id: peer_id.to_owned(),
+                session_id: self.attempt.session_id(),
+            },
+            role: self.role,
+            source: self.descriptor.source(),
+            phase,
+            terminal_reason,
+        }
+    }
+
+    fn launch(&self) -> VideoLaunch {
+        VideoLaunch {
+            attempt: self.attempt,
+            role: self.role,
+            descriptor: self.descriptor,
+            cancellation: self.cancellation.clone(),
+        }
     }
 }
 
@@ -88,24 +117,43 @@ impl std::fmt::Debug for VideoReservation {
 struct VideoSlotState {
     generation: LocalVideoGeneration,
     reservation: Option<VideoReservation>,
-    pending_terminal: Option<(VideoAttempt, VideoTerminalReason)>,
 }
 
-impl Default for VideoSlotState {
-    fn default() -> Self {
-        Self {
-            generation: LocalVideoGeneration::initial(),
-            reservation: None,
-            pending_terminal: None,
+impl VideoSlotState {
+    fn offer_reply(&self, offer: VideoOffer, local_offer_wins: bool) -> Option<VideoControl> {
+        if VideoControl::Offer(offer).validate().is_err() {
+            return Some(VideoControl::reject(
+                offer.session_id,
+                VideoRejectReason::InvalidDescriptor,
+            ));
         }
+        let current = self.reservation.as_ref()?;
+        let same_session = current.attempt.session_id() == offer.session_id;
+        if same_session
+            && current.role == VideoRole::Receiver
+            && current.descriptor == offer.descriptor
+            && !matches!(current.phase, ReservationPhase::Stopping { .. })
+        {
+            return Some(VideoControl::ready(offer.session_id));
+        }
+        if !same_session
+            && matches!(current.phase, ReservationPhase::WaitingReady)
+            && !local_offer_wins
+        {
+            return None;
+        }
+        Some(VideoControl::reject(
+            offer.session_id,
+            VideoRejectReason::SessionUnavailable,
+        ))
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct VideoSlot {
+    peer_id: String,
+    events: UnboundedSender<VideoLifecycleEvent>,
     state: Mutex<VideoSlotState>,
-    idle: Notify,
-    terminal: Notify,
 }
 
 #[derive(Debug, Clone)]
@@ -135,135 +183,143 @@ impl VideoLaunch {
 }
 
 #[derive(Debug)]
-pub struct VideoDisplacement {
-    reservation: VideoReservation,
-}
-
-impl VideoDisplacement {
-    fn new(reservation: VideoReservation) -> Self {
-        reservation.cancellation.cancel();
-        Self { reservation }
-    }
-
-    pub async fn cancel_and_join(
-        mut self,
-        peer_id: String,
-        reason: VideoTerminalReason,
-    ) -> VideoLifecycleEvent {
-        if let Some(worker) = self.reservation.worker.take() {
-            let _ = worker.await;
-        }
-        VideoLifecycleEvent {
-            identity: VideoSessionIdentity {
-                peer_id,
-                session_id: self.reservation.attempt.session_id(),
-            },
-            role: self.reservation.role,
-            source: self.reservation.descriptor.source(),
-            phase: VideoPhase::Terminal,
-            terminal_reason: Some(reason),
-        }
-    }
-}
-
-#[derive(Debug)]
 pub enum VideoSlotEffect {
     Ignored,
     Send(VideoControl),
     Launch(VideoLaunch),
     SendAndLaunch(VideoControl, VideoLaunch),
-    DisplaceAndSendAndLaunch(VideoDisplacement, VideoControl, VideoLaunch),
-    Terminal(VideoAttempt, VideoTerminalReason),
+    Terminal(VideoLifecycleEvent),
 }
 
 impl VideoSlotEffect {
     #[cfg(test)]
     fn launch(self) -> Option<VideoLaunch> {
         match self {
-            Self::Launch(launch)
-            | Self::SendAndLaunch(_, launch)
-            | Self::DisplaceAndSendAndLaunch(_, _, launch) => Some(launch),
-            Self::Ignored | Self::Send(_) | Self::Terminal(_, _) => None,
+            Self::Launch(launch) | Self::SendAndLaunch(_, launch) => Some(launch),
+            Self::Ignored | Self::Send(_) | Self::Terminal(_) => None,
         }
     }
 }
 
 impl VideoSlot {
-    pub async fn start_local(&self, descriptor: VideoMediaDescriptor) -> Option<VideoControl> {
+    pub fn new(peer_id: String, events: UnboundedSender<VideoLifecycleEvent>) -> Self {
+        Self {
+            peer_id,
+            events,
+            state: Mutex::new(VideoSlotState {
+                generation: LocalVideoGeneration::initial(),
+                reservation: None,
+            }),
+        }
+    }
+
+    pub async fn start_local(
+        &self,
+        descriptor: VideoMediaDescriptor,
+    ) -> Option<(VideoAttempt, VideoControl)> {
         let mut state = self.state.lock().await;
-        if state.reservation.is_some() {
+        if state.reservation.is_some() || !descriptor.is_valid() {
             return None;
         }
-        state.generation = state.generation.next();
         let session_id = VideoSessionId::new();
-        state.reservation = Some(VideoReservation {
-            attempt: VideoAttempt::new(session_id, state.generation),
-            role: VideoRole::Sender,
-            phase: VideoPhase::WaitingReady,
-            descriptor,
-            cancellation: CancellationToken::new(),
-            worker: None,
-        });
-        Some(VideoControl::offer(session_id, descriptor))
+        let reservation = self.reserve(&mut state, session_id, VideoRole::Sender, descriptor);
+        Some((
+            reservation.attempt,
+            VideoControl::offer(session_id, descriptor),
+        ))
+    }
+
+    pub(crate) async fn offer_reply(
+        &self,
+        offer: VideoOffer,
+        local_offer_wins: bool,
+    ) -> Option<VideoControl> {
+        self.state.lock().await.offer_reply(offer, local_offer_wins)
     }
 
     pub async fn receive(&self, control: VideoControl, local_offer_wins: bool) -> VideoSlotEffect {
-        let mut state = self.state.lock().await;
         match control {
-            VideoControl::Offer(offer) => match state.reservation.as_ref() {
-                None => {
-                    let (control, launch) = Self::accept_remote_offer(&mut state, offer);
-                    VideoSlotEffect::SendAndLaunch(control, launch)
+            VideoControl::Offer(offer) => {
+                let mut state = self.state.lock().await;
+                if let Some(reply) = state.offer_reply(offer, local_offer_wins) {
+                    return VideoSlotEffect::Send(reply);
                 }
-                Some(current)
-                    if current.attempt.accepts(control) && current.role == VideoRole::Receiver =>
-                {
-                    VideoSlotEffect::Send(VideoControl::ready(control.session_id()))
+                if let Some(current) = state.reservation.as_ref() {
+                    // WaitingReady owns no worker. Displacement completes before admitting the receiver.
+                    current.cancellation.cancel();
+                    let _ = self.events.send(current.event(
+                        &self.peer_id,
+                        VideoPhase::Terminal,
+                        Some(VideoTerminalReason::Rejected),
+                    ));
                 }
-                Some(current)
-                    if current.role == VideoRole::Sender
-                        && current.phase == VideoPhase::WaitingReady
-                        && !local_offer_wins =>
-                {
-                    let displaced = VideoDisplacement::new(
-                        state
-                            .reservation
-                            .take()
-                            .expect("matching reservation checked"),
-                    );
-                    let (control, launch) = Self::accept_remote_offer(&mut state, offer);
-                    VideoSlotEffect::DisplaceAndSendAndLaunch(displaced, control, launch)
-                }
-                Some(_) => VideoSlotEffect::Send(VideoControl::reject(
-                    control.session_id(),
-                    VideoRejectReason::SessionUnavailable,
-                )),
-            },
-            VideoControl::Ready { .. } => match state.reservation.as_mut() {
-                Some(current)
-                    if current.role == VideoRole::Sender
-                        && current.phase == VideoPhase::WaitingReady
-                        && current.attempt.accepts(control) =>
-                {
-                    current.phase = VideoPhase::Starting;
-                    VideoSlotEffect::Launch(Self::launch(current))
-                }
-                Some(current)
-                    if current.role == VideoRole::Sender
-                        && current.phase == VideoPhase::Starting
-                        && current.attempt.accepts(control) =>
-                {
-                    VideoSlotEffect::Ignored
-                }
-                Some(_) | None => VideoSlotEffect::Ignored,
-            },
-            VideoControl::Reject { .. } => {
-                Self::terminal_if_current(&mut state, control, VideoTerminalReason::Rejected)
+                let reservation = self.reserve(
+                    &mut state,
+                    offer.session_id,
+                    VideoRole::Receiver,
+                    offer.descriptor,
+                );
+                VideoSlotEffect::SendAndLaunch(
+                    VideoControl::ready(offer.session_id),
+                    reservation.launch(),
+                )
             }
-            VideoControl::Stop { reason, .. } => {
-                Self::terminal_if_current(&mut state, control, reason)
+            VideoControl::Ready { .. } => {
+                let mut state = self.state.lock().await;
+                let Some(current) = state.reservation.as_mut().filter(|current| {
+                    current.attempt.accepts(control)
+                        && matches!(current.phase, ReservationPhase::WaitingReady)
+                }) else {
+                    return VideoSlotEffect::Ignored;
+                };
+                current.phase = ReservationPhase::Starting;
+                let _ = self
+                    .events
+                    .send(current.event(&self.peer_id, VideoPhase::Starting, None));
+                VideoSlotEffect::Launch(current.launch())
             }
+            VideoControl::Reject { session_id, .. } => self
+                .stop_matching(
+                    |current| {
+                        current.attempt.session_id() == session_id
+                            && matches!(current.phase, ReservationPhase::WaitingReady)
+                    },
+                    VideoTerminalReason::Rejected,
+                )
+                .await
+                .map_or(VideoSlotEffect::Ignored, VideoSlotEffect::Terminal),
+            VideoControl::Stop {
+                session_id, reason, ..
+            } => self
+                .stop_session(session_id, reason)
+                .await
+                .map_or(VideoSlotEffect::Ignored, VideoSlotEffect::Terminal),
         }
+    }
+
+    fn reserve<'a>(
+        &self,
+        state: &'a mut VideoSlotState,
+        session_id: VideoSessionId,
+        role: VideoRole,
+        descriptor: VideoMediaDescriptor,
+    ) -> &'a VideoReservation {
+        state.generation = state.generation.next();
+        let (phase, event_phase) = match role {
+            VideoRole::Sender => (ReservationPhase::WaitingReady, VideoPhase::Offering),
+            VideoRole::Receiver => (ReservationPhase::Starting, VideoPhase::Starting),
+        };
+        let reservation = state.reservation.insert(VideoReservation {
+            attempt: VideoAttempt::new(session_id, state.generation),
+            role,
+            phase,
+            descriptor,
+            cancellation: CancellationToken::new(),
+        });
+        let _ = self
+            .events
+            .send(reservation.event(&self.peer_id, event_phase, None));
+        reservation
     }
 
     pub async fn receive_offer(
@@ -282,200 +338,156 @@ impl VideoSlot {
             .await
     }
 
-    pub async fn install(&self, launch: &VideoLaunch, worker: JoinHandle<()>) -> bool {
+    pub async fn install(
+        self: &Arc<Self>,
+        launch: &VideoLaunch,
+        worker: impl Future<Output = VideoTerminalReason> + Send + 'static,
+    ) -> bool {
         let mut state = self.state.lock().await;
-        let matches = state.reservation.as_ref().is_some_and(|reservation| {
-            reservation.attempt == launch.attempt
-                && reservation.phase == VideoPhase::Starting
-                && reservation.worker.is_none()
+        let Some(current) = state.reservation.as_mut().filter(|current| {
+            current.attempt == launch.attempt && matches!(current.phase, ReservationPhase::Starting)
+        }) else {
+            return false;
+        };
+        current.phase = ReservationPhase::WorkerInstalled;
+        let slot = Arc::clone(self);
+        let attempt = launch.attempt;
+        // Register a supervisor while holding the lock. It owns the join even if every waiter leaves.
+        spawn_task(async move {
+            let reason = spawn_task(worker)
+                .await
+                .unwrap_or(VideoTerminalReason::Failed);
+            slot.worker_joined(attempt, reason).await;
         });
-        if matches {
-            let reservation = state
-                .reservation
-                .as_mut()
-                .expect("matching reservation checked above");
-            reservation.worker = Some(worker);
-            return true;
-        }
-        drop(state);
-        launch.cancellation.cancel();
-        let _ = worker.await;
-        false
+        true
+    }
+
+    pub(crate) async fn active_session(&self) -> Option<VideoLifecycleEvent> {
+        let state = self.state.lock().await;
+        let current = state.reservation.as_ref()?;
+        matches!(current.phase, ReservationPhase::Active)
+            .then(|| current.event(&self.peer_id, VideoPhase::Active, None))
     }
 
     pub async fn complete_startup(
         &self,
         launch: &VideoLaunch,
         startup: VideoWorkerStartup,
-        peer_id: String,
     ) -> Option<VideoLifecycleEvent> {
         if startup != VideoWorkerStartup::Ready {
             return None;
         }
         let mut state = self.state.lock().await;
-        let reservation = state.reservation.as_mut()?;
-        if reservation.attempt != launch.attempt
-            || reservation.phase != VideoPhase::Starting
-            || reservation.worker.is_none()
+        let current = state.reservation.as_mut()?;
+        if current.attempt != launch.attempt
+            || !matches!(current.phase, ReservationPhase::WorkerInstalled)
         {
             return None;
         }
-        reservation.phase = VideoPhase::Active;
-        Some(VideoLifecycleEvent {
-            identity: VideoSessionIdentity {
-                peer_id,
-                session_id: reservation.attempt.session_id(),
-            },
-            role: reservation.role,
-            source: reservation.descriptor.source(),
-            phase: VideoPhase::Active,
-            terminal_reason: None,
-        })
+        current.phase = ReservationPhase::Active;
+        let event = current.event(&self.peer_id, VideoPhase::Active, None);
+        let _ = self.events.send(event.clone());
+        Some(event)
+    }
+
+    async fn worker_joined(&self, attempt: VideoAttempt, reason: VideoTerminalReason) {
+        let mut state = self.state.lock().await;
+        let Some(current) = state
+            .reservation
+            .as_ref()
+            .filter(|current| current.attempt == attempt)
+        else {
+            return;
+        };
+        match &current.phase {
+            ReservationPhase::Stopping { terminal, joined } => {
+                let _ = self.events.send(terminal.clone());
+                joined.cancel();
+            }
+            _ => {
+                let _ = self.events.send(current.event(
+                    &self.peer_id,
+                    VideoPhase::Terminal,
+                    Some(reason),
+                ));
+            }
+        }
+        state.reservation = None;
     }
 
     pub(crate) async fn cancel_current_and_join(
         &self,
         reason: VideoTerminalReason,
-    ) -> Option<VideoTerminalReason> {
-        let attempt = self.state.lock().await.reservation.as_ref()?.attempt;
-        self.cancel_and_join(attempt, reason).await
+    ) -> Option<VideoLifecycleEvent> {
+        self.stop_matching(|_| true, reason).await
+    }
+
+    pub(crate) async fn stop_session(
+        &self,
+        session_id: VideoSessionId,
+        reason: VideoTerminalReason,
+    ) -> Option<VideoLifecycleEvent> {
+        self.stop_matching(|current| current.attempt.session_id() == session_id, reason)
+            .await
     }
 
     pub async fn cancel_and_join(
         &self,
         attempt: VideoAttempt,
         reason: VideoTerminalReason,
-    ) -> Option<VideoTerminalReason> {
-        loop {
-            let idle = self.idle.notified();
-            tokio::pin!(idle);
-            idle.as_mut().enable();
-            let worker = {
-                let mut state = self.state.lock().await;
-                let current = state.reservation.as_mut()?;
-                if current.attempt != attempt {
-                    return None;
-                }
-                if current.phase == VideoPhase::Stopping {
-                    None
-                } else {
-                    current.phase = VideoPhase::Stopping;
-                    current.cancellation.cancel();
-                    Some(current.worker.take())
-                }
-            };
-            let Some(worker) = worker else {
-                idle.await;
-                continue;
-            };
-            if let Some(worker) = worker {
-                let _ = worker.await;
-            }
-            let mut state = self.state.lock().await;
-            if state
-                .reservation
-                .as_ref()
-                .is_some_and(|current| current.attempt == attempt)
-            {
-                state.reservation = None;
-                state.pending_terminal = None;
-                drop(state);
-                self.idle.notify_waiters();
-                return Some(reason);
-            }
-            return None;
-        }
-    }
-
-    pub async fn current_event(
-        &self,
-        peer_id: String,
-        phase: VideoPhase,
-        terminal_reason: Option<VideoTerminalReason>,
     ) -> Option<VideoLifecycleEvent> {
-        let state = self.state.lock().await;
-        let current = state.reservation.as_ref()?;
-        Some(VideoLifecycleEvent {
-            identity: VideoSessionIdentity {
-                peer_id,
-                session_id: current.attempt.session_id(),
+        self.stop_matching(|current| current.attempt == attempt, reason)
+            .await
+    }
+
+    pub(crate) async fn expire_waiting_ready(
+        &self,
+        attempt: VideoAttempt,
+    ) -> Option<VideoLifecycleEvent> {
+        self.stop_matching(
+            |current| {
+                current.attempt == attempt
+                    && matches!(current.phase, ReservationPhase::WaitingReady)
             },
-            role: current.role,
-            source: current.descriptor.source(),
-            phase,
-            terminal_reason,
-        })
+            VideoTerminalReason::Failed,
+        )
+        .await
     }
 
-    pub(crate) async fn report_terminal(&self, attempt: VideoAttempt, reason: VideoTerminalReason) {
-        let mut state = self.state.lock().await;
-        if state.pending_terminal.is_none()
-            && state.reservation.as_ref().is_some_and(|current| {
-                current.attempt == attempt && current.phase != VideoPhase::Stopping
-            })
-        {
-            state.pending_terminal = Some((attempt, reason));
-            drop(state);
-            self.terminal.notify_one();
-        }
-    }
-
-    pub(crate) async fn terminal_notified(&self) {
-        self.terminal.notified().await;
-    }
-
-    pub(crate) async fn take_terminal(&self) -> Option<(VideoAttempt, VideoTerminalReason)> {
-        self.state.lock().await.pending_terminal.take()
-    }
-
-    pub(crate) async fn expire_waiting_ready(&self) -> Option<(VideoAttempt, VideoTerminalReason)> {
-        let state = self.state.lock().await;
-        let current = state.reservation.as_ref()?;
-        if current.role != VideoRole::Sender || current.phase != VideoPhase::WaitingReady {
-            return None;
-        }
-        Some((current.attempt, VideoTerminalReason::Failed))
-    }
-
-    fn accept_remote_offer(
-        state: &mut VideoSlotState,
-        offer: VideoOffer,
-    ) -> (VideoControl, VideoLaunch) {
-        state.generation = state.generation.next();
-        let session_id = VideoControl::Offer(offer).session_id();
-        state.reservation = Some(VideoReservation {
-            attempt: VideoAttempt::new(session_id, state.generation),
-            role: VideoRole::Receiver,
-            phase: VideoPhase::Starting,
-            descriptor: offer.descriptor,
-            cancellation: CancellationToken::new(),
-            worker: None,
-        });
-        let launch = Self::launch(state.reservation.as_ref().expect("reservation inserted"));
-        (VideoControl::ready(session_id), launch)
-    }
-
-    fn terminal_if_current(
-        state: &mut VideoSlotState,
-        control: VideoControl,
+    async fn stop_matching(
+        &self,
+        matches: impl FnOnce(&VideoReservation) -> bool,
         reason: VideoTerminalReason,
-    ) -> VideoSlotEffect {
-        let Some(current) = state.reservation.as_ref() else {
-            return VideoSlotEffect::Ignored;
+    ) -> Option<VideoLifecycleEvent> {
+        let (joined, claim) = {
+            let mut state = self.state.lock().await;
+            let current = state.reservation.as_mut()?;
+            if !matches(current) {
+                return None;
+            }
+            if let ReservationPhase::Stopping { joined, .. } = &current.phase {
+                (joined.clone(), None)
+            } else {
+                let terminal = current.event(&self.peer_id, VideoPhase::Terminal, Some(reason));
+                current.cancellation.cancel();
+                if matches!(
+                    current.phase,
+                    ReservationPhase::WaitingReady | ReservationPhase::Starting
+                ) {
+                    let _ = self.events.send(terminal.clone());
+                    state.reservation = None;
+                    return Some(terminal);
+                }
+                let joined = CancellationToken::new();
+                current.phase = ReservationPhase::Stopping {
+                    terminal: terminal.clone(),
+                    joined: joined.clone(),
+                };
+                (joined, Some(terminal))
+            }
         };
-        if !current.attempt.accepts(control) {
-            return VideoSlotEffect::Ignored;
-        }
-        VideoSlotEffect::Terminal(current.attempt, reason)
-    }
-
-    fn launch(reservation: &VideoReservation) -> VideoLaunch {
-        VideoLaunch {
-            attempt: reservation.attempt,
-            role: reservation.role,
-            descriptor: reservation.descriptor,
-            cancellation: reservation.cancellation.clone(),
-        }
+        joined.cancelled().await;
+        claim
     }
 }
 
@@ -541,10 +553,11 @@ impl VideoMediaDescriptor {
     }
 
     pub(crate) const fn is_valid(self) -> bool {
-        self.width > 0
-            && self.height > 0
-            && self.width <= MAX_VIDEO_DIMENSION
-            && self.height <= MAX_VIDEO_DIMENSION
+        // A display captured at native size can negotiate before the first frame reveals its dimensions.
+        matches!(
+            (self.width, self.height),
+            (0, 0) | (1..=MAX_VIDEO_DIMENSION, 1..=MAX_VIDEO_DIMENSION)
+        )
     }
 }
 
@@ -553,6 +566,12 @@ pub struct VideoOffer {
     revision: u8,
     session_id: VideoSessionId,
     descriptor: VideoMediaDescriptor,
+}
+
+impl VideoOffer {
+    pub(crate) const fn descriptor(&self) -> VideoMediaDescriptor {
+        self.descriptor
+    }
 }
 
 #[derive(Readable, Writable, Debug, Clone, Copy, PartialEq, Eq)]
@@ -705,8 +724,16 @@ mod tests {
         LocalVideoGeneration, VideoAttempt, VideoCodec, VideoControl, VideoMediaDescriptor,
         VideoPreamble, VideoProtocolError, VideoSessionId, decode_preamble, encode_preamble,
     };
+    use super::{
+        VideoLaunch, VideoLifecycleEvent, VideoPhase, VideoSlot, VideoSlotEffect,
+        VideoTerminalReason, VideoWorkerStartup,
+    };
     use crate::internal::state::SessionState;
     use speedy::Writable;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::{mpsc, oneshot};
+    use tokio::time::timeout;
 
     #[test]
     fn preamble_round_trip_preserves_identity_and_descriptor() {
@@ -799,245 +826,384 @@ mod tests {
         assert!(!attempt.accepts(replacement));
     }
 
-    #[tokio::test]
-    async fn slot_remains_reserved_until_matching_worker_joins() {
-        let slot = std::sync::Arc::new(super::VideoSlot::default());
-        let descriptor = VideoMediaDescriptor::display(VideoCodec::H264, 1920, 1080);
-        let offer = slot
-            .start_local(descriptor)
-            .await
-            .expect("first offer reserves slot");
-        let launch = slot
-            .receive(VideoControl::ready(offer.session_id()), true)
+    fn slot() -> (Arc<VideoSlot>, mpsc::UnboundedReceiver<VideoLifecycleEvent>) {
+        let (events, observed) = mpsc::unbounded_channel();
+        (
+            Arc::new(VideoSlot::new("alice-desktop".into(), events)),
+            observed,
+        )
+    }
+
+    async fn ready_sender(slot: &VideoSlot) -> VideoLaunch {
+        let descriptor = VideoMediaDescriptor::display(VideoCodec::H264, 1280, 720);
+        let (_, offer) = slot.start_local(descriptor).await.expect("first offer");
+        slot.receive(VideoControl::ready(offer.session_id()), true)
             .await
             .launch()
-            .expect("ready starts matching sender");
-        let worker_exited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let worker_exited_clone = std::sync::Arc::clone(&worker_exited);
-        let cancellation = launch.cancellation().clone();
-        let worker = tokio::spawn(async move {
-            cancellation.cancelled().await;
-            tokio::task::yield_now().await;
-            worker_exited_clone.store(true, std::sync::atomic::Ordering::Relaxed);
-        });
-        slot.install(&launch, worker).await;
-
-        let cleanup = tokio::spawn({
-            let slot = std::sync::Arc::clone(&slot);
-            async move {
-                slot.cancel_and_join(launch.attempt(), super::VideoTerminalReason::Stopped)
-                    .await
-            }
-        });
-
-        assert_eq!(
-            cleanup.await.expect("cleanup joins"),
-            Some(super::VideoTerminalReason::Stopped)
-        );
-        assert!(worker_exited.load(std::sync::atomic::Ordering::Relaxed));
-        assert!(
-            slot.current_event("peer".to_string(), super::VideoPhase::Terminal, None)
-                .await
-                .is_none()
-        );
+            .expect("matching ready starts the sender")
     }
 
     #[tokio::test]
-    async fn stale_worker_installation_cancels_and_joins_without_clearing_replacement() {
-        let slot = super::VideoSlot::default();
-        let descriptor = VideoMediaDescriptor::display(VideoCodec::H264, 1920, 1080);
-        let first = slot.start_local(descriptor).await.expect("first offer");
-        let first_launch = slot
-            .receive(VideoControl::ready(first.session_id()), true)
-            .await
-            .launch()
-            .expect("first launch");
-        slot.cancel_and_join(first_launch.attempt(), super::VideoTerminalReason::Stopped)
-            .await;
-        let second = slot
-            .start_local(descriptor)
-            .await
-            .expect("replacement offer");
-        let stale_joined = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stale_joined_clone = std::sync::Arc::clone(&stale_joined);
-        let cancellation = first_launch.cancellation().clone();
-        let stale_worker = tokio::spawn(async move {
-            cancellation.cancelled().await;
-            stale_joined_clone.store(true, std::sync::atomic::Ordering::Relaxed);
-        });
-
-        slot.install(&first_launch, stale_worker).await;
-
-        assert!(stale_joined.load(std::sync::atomic::Ordering::Relaxed));
+    async fn cancelling_first_stop_waiter_still_releases_slot_after_worker_exits() {
+        let (slot, mut events) = slot();
+        let launch = ready_sender(&slot).await;
+        let attempt = launch.attempt();
+        let (release, released) = oneshot::channel();
         assert!(
-            slot.current_event("peer".to_string(), super::VideoPhase::WaitingReady, None)
-                .await
-                .is_some()
+            slot.install(&launch, async move {
+                released.await.unwrap();
+                VideoTerminalReason::TransportEnded
+            })
+            .await
         );
-        assert_ne!(first.session_id(), second.session_id());
+        assert!(slot.active_session().await.is_none());
+        let active = slot
+            .complete_startup(&launch, VideoWorkerStartup::Ready)
+            .await
+            .unwrap();
+        assert_eq!(active.identity.session_id, attempt.session_id());
+        assert_eq!(slot.active_session().await, Some(active.clone()));
+        let stop = tokio::spawn({
+            let slot = Arc::clone(&slot);
+            async move {
+                slot.stop_session(attempt.session_id(), VideoTerminalReason::Stopped)
+                    .await
+            }
+        });
+        launch.cancellation().cancelled().await;
+        assert!(slot.active_session().await.is_none());
+        stop.abort();
+        assert!(stop.await.unwrap_err().is_cancelled());
+        assert!(slot.start_local(launch.descriptor()).await.is_none());
+        release.send(()).unwrap();
+        let teardown = timeout(
+            Duration::from_secs(2),
+            slot.cancel_and_join(attempt, VideoTerminalReason::Teardown),
+        )
+        .await
+        .expect("slot owns cleanup when the first stop waiter disappears");
+        assert!(teardown.is_none());
+        for phase in [
+            VideoPhase::Offering,
+            VideoPhase::Starting,
+            VideoPhase::Active,
+            VideoPhase::Terminal,
+        ] {
+            let event = events.try_recv().unwrap();
+            assert_eq!(event.identity, active.identity);
+            assert_eq!(event.phase, phase);
+            assert_eq!(
+                event.terminal_reason,
+                (phase == VideoPhase::Terminal).then_some(VideoTerminalReason::Stopped)
+            );
+        }
+        assert!(events.try_recv().is_err());
+        assert!(slot.start_local(launch.descriptor()).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn display_geometry_is_either_unspecified_or_a_bounded_pair_through_negotiation() {
+        let max = super::MAX_VIDEO_DIMENSION;
+        for (width, height, valid) in [
+            (0, 0, true),
+            (1, 1, true),
+            (max, max, true),
+            (0, 1080, false),
+            (1920, 0, false),
+            (max + 1, 1080, false),
+            (1920, max + 1, false),
+        ] {
+            let descriptor = VideoMediaDescriptor::display(VideoCodec::H264, width, height);
+            let (sender, _) = slot();
+            assert_eq!(
+                sender.start_local(descriptor).await.is_some(),
+                valid,
+                "local {width}x{height}"
+            );
+            let session_id = VideoSessionId::new();
+            let control = VideoControl::offer(session_id, descriptor);
+            let (receiver, _) = slot();
+            let effect = receiver.receive(control, true).await;
+            let preamble = VideoPreamble::new(session_id, descriptor);
+            let wire_bytes = preamble.write_to_vec().unwrap();
+            if valid {
+                assert!(matches!(effect, VideoSlotEffect::SendAndLaunch(_, _)));
+                assert_eq!(encode_preamble(&preamble).unwrap(), wire_bytes);
+                assert_eq!(decode_preamble(&wire_bytes), Ok(preamble));
+            } else {
+                assert!(matches!(
+                    effect,
+                    VideoSlotEffect::Send(VideoControl::Reject {
+                        reason: super::VideoRejectReason::InvalidDescriptor,
+                        ..
+                    })
+                ));
+                assert_eq!(
+                    encode_preamble(&preamble),
+                    Err(VideoProtocolError::InvalidDimensions)
+                );
+                assert_eq!(
+                    decode_preamble(&wire_bytes),
+                    Err(VideoProtocolError::InvalidDimensions)
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_worker_is_never_polled_and_cannot_affect_replacement() {
+        let (slot, _events) = slot();
+        let launch = ready_sender(&slot).await;
+        let terminal = slot
+            .cancel_and_join(launch.attempt(), VideoTerminalReason::Stopped)
+            .await
+            .unwrap();
+        let (replacement, _) = slot.start_local(launch.descriptor()).await.unwrap();
+        let (started, observed) = oneshot::channel();
+        assert!(
+            !slot
+                .install(&launch, async move {
+                    started.send(()).unwrap();
+                    VideoTerminalReason::Failed
+                })
+                .await
+        );
+        assert!(
+            observed.await.is_err(),
+            "obsolete worker must be dropped without polling"
+        );
+        assert!(
+            slot.complete_startup(&launch, VideoWorkerStartup::Ready)
+                .await
+                .is_none()
+        );
+        assert!(
+            slot.stop_session(terminal.identity.session_id, VideoTerminalReason::Stopped)
+                .await
+                .is_none()
+        );
+        let event = slot.expire_waiting_ready(replacement).await.unwrap();
+        assert_eq!(event.identity.session_id, replacement.session_id());
     }
 
     #[tokio::test]
     async fn concurrent_terminal_claims_wait_for_one_join_and_emit_once() {
-        let slot = std::sync::Arc::new(super::VideoSlot::default());
-        let descriptor = VideoMediaDescriptor::display(VideoCodec::H264, 1920, 1080);
-        let offer = slot
-            .start_local(descriptor)
-            .await
-            .expect("offer reserves slot");
-        let launch = slot
-            .receive(VideoControl::ready(offer.session_id()), true)
-            .await
-            .launch()
-            .expect("ready launches sender");
-        let release = std::sync::Arc::new(tokio::sync::Notify::new());
-        let (worker_cancelled, cancelled) = tokio::sync::oneshot::channel();
-        let worker_release = std::sync::Arc::clone(&release);
-        let cancellation = launch.cancellation().clone();
-        let worker = tokio::spawn(async move {
-            cancellation.cancelled().await;
-            let _ = worker_cancelled.send(());
-            worker_release.notified().await;
-        });
-        slot.install(&launch, worker).await;
+        let (slot, mut events) = slot();
+        let launch = ready_sender(&slot).await;
         let attempt = launch.attempt();
-        let first = tokio::spawn({
-            let slot = std::sync::Arc::clone(&slot);
-            async move {
-                slot.cancel_and_join(attempt, super::VideoTerminalReason::Stopped)
-                    .await
-            }
-        });
-        let second = tokio::spawn({
-            let slot = std::sync::Arc::clone(&slot);
-            async move {
-                slot.cancel_and_join(attempt, super::VideoTerminalReason::Teardown)
-                    .await
-            }
-        });
-        cancelled.await.expect("worker observes cancellation");
-        tokio::task::yield_now().await;
-        assert!(!first.is_finished());
-        assert!(!second.is_finished());
-
-        release.notify_one();
-
-        let outcomes = [
-            first.await.expect("first cleanup joins"),
-            second.await.expect("second cleanup joins"),
-        ];
-        assert_eq!(
-            outcomes.iter().filter(|outcome| outcome.is_some()).count(),
-            1
-        );
+        let (release, released) = oneshot::channel();
         assert!(
-            slot.current_event("peer".to_string(), super::VideoPhase::Terminal, None)
-                .await
-                .is_none()
+            slot.install(&launch, async move {
+                released.await.unwrap();
+                VideoTerminalReason::TransportEnded
+            })
+            .await
         );
+        let first = tokio::spawn({
+            let slot = Arc::clone(&slot);
+            async move {
+                slot.cancel_and_join(attempt, VideoTerminalReason::Stopped)
+                    .await
+            }
+        });
+        launch.cancellation().cancelled().await;
+        let second = slot.cancel_current_and_join(VideoTerminalReason::Teardown);
+        tokio::pin!(second);
+        assert!(futures_util::poll!(&mut second).is_pending());
+        assert!(!first.is_finished());
+        release.send(()).unwrap();
+        let terminal = first.await.unwrap().unwrap();
+        assert!(second.await.is_none());
+        assert_eq!(terminal.terminal_reason, Some(VideoTerminalReason::Stopped));
+        assert_eq!(events.try_recv().unwrap().phase, VideoPhase::Offering);
+        assert_eq!(events.try_recv().unwrap().phase, VideoPhase::Starting);
+        assert_eq!(events.try_recv().unwrap(), terminal);
+        assert!(events.try_recv().is_err());
     }
 
     #[tokio::test]
     async fn session_teardown_waits_for_installed_video_worker() {
-        let (sender, _receiver) = tokio::sync::mpsc::channel(1);
-        let state = std::sync::Arc::new(SessionState::new(&sender));
-        let descriptor = VideoMediaDescriptor::display(VideoCodec::H264, 1920, 1080);
-        let offer = state
-            .video_slot
-            .start_local(descriptor)
-            .await
-            .expect("offer reserves slot");
-        let launch = state
-            .video_slot
-            .receive(VideoControl::ready(offer.session_id()), true)
-            .await
-            .launch()
-            .expect("ready launches sender");
-        let release = std::sync::Arc::new(tokio::sync::Notify::new());
-        let (worker_cancelled, cancelled) = tokio::sync::oneshot::channel();
-        let worker_release = std::sync::Arc::clone(&release);
-        let cancellation = launch.cancellation().clone();
-        let worker = tokio::spawn(async move {
-            cancellation.cancelled().await;
-            let _ = worker_cancelled.send(());
-            worker_release.notified().await;
-        });
-        state.video_slot.install(&launch, worker).await;
-        let teardown = tokio::spawn({
-            let state = std::sync::Arc::clone(&state);
-            async move { state.teardown().await }
-        });
-        cancelled.await.expect("worker observes cancellation");
-        assert!(!teardown.is_finished());
-
-        release.notify_one();
-
-        teardown.await.expect("session teardown joins");
+        let (sender, _receiver) = mpsc::channel(1);
+        let (events, mut observed) = mpsc::unbounded_channel();
+        let state = Arc::new(SessionState::new(
+            &sender,
+            VideoSlot::new("alice-desktop".into(), events),
+        ));
+        let launch = ready_sender(&state.video_slot).await;
+        let (release, released) = oneshot::channel();
         assert!(
             state
                 .video_slot
-                .current_event("peer".to_string(), super::VideoPhase::Terminal, None)
+                .install(&launch, async move {
+                    released.await.unwrap();
+                    VideoTerminalReason::TransportEnded
+                })
                 .await
-                .is_none()
         );
+        let active = state
+            .video_slot
+            .complete_startup(&launch, VideoWorkerStartup::Ready)
+            .await
+            .expect("installed worker activates");
+        let teardown = tokio::spawn({
+            let state = Arc::clone(&state);
+            async move { state.teardown().await }
+        });
+        launch.cancellation().cancelled().await;
+        assert!(!teardown.is_finished());
+        release.send(()).unwrap();
+        teardown.await.unwrap();
+        assert_eq!(observed.try_recv().unwrap().phase, VideoPhase::Offering);
+        assert_eq!(observed.try_recv().unwrap().phase, VideoPhase::Starting);
+        assert_eq!(observed.try_recv().unwrap(), active);
+        let terminal = observed.try_recv().unwrap();
+        assert_eq!(terminal.identity, active.identity);
+        assert_eq!(terminal.phase, VideoPhase::Terminal);
+        assert_eq!(
+            terminal.terminal_reason,
+            Some(VideoTerminalReason::Teardown)
+        );
+        assert!(observed.try_recv().is_err());
     }
 
     #[tokio::test]
-    async fn slot_resolves_crossed_offers_and_expires_only_waiting_sender() {
-        let slot = super::VideoSlot::default();
-        let descriptor = VideoMediaDescriptor::display(VideoCodec::H264, 1920, 1080);
-        let local_offer = slot
-            .start_local(descriptor)
+    async fn receiving_stop_claims_the_worker_even_if_the_controller_drops_its_wait() {
+        let (slot, mut events) = slot();
+        let launch = ready_sender(&slot).await;
+        let attempt = launch.attempt();
+        let (release, released) = oneshot::channel();
+        assert!(
+            slot.install(&launch, async move {
+                released.await.unwrap();
+                VideoTerminalReason::TransportEnded
+            })
             .await
-            .expect("local offer reserves slot");
-        let remote_id = VideoSessionId::new();
+        );
+        {
+            let receive = slot.receive(
+                VideoControl::stop(attempt.session_id(), VideoTerminalReason::Stopped),
+                true,
+            );
+            tokio::pin!(receive);
+            assert!(
+                futures_util::poll!(&mut receive).is_pending(),
+                "receiving Stop must claim and join the worker"
+            );
+        }
+        assert!(launch.cancellation().is_cancelled());
+        release.send(()).unwrap();
+        assert!(
+            slot.cancel_current_and_join(VideoTerminalReason::Teardown)
+                .await
+                .is_none()
+        );
+        assert_eq!(events.try_recv().unwrap().phase, VideoPhase::Offering);
+        assert_eq!(events.try_recv().unwrap().phase, VideoPhase::Starting);
+        let terminal = events.try_recv().unwrap();
+        assert_eq!(terminal.identity.session_id, attempt.session_id());
+        assert_eq!(terminal.terminal_reason, Some(VideoTerminalReason::Stopped));
+        assert!(events.try_recv().is_err());
+    }
 
-        assert_eq!(slot.start_local(descriptor).await, None);
-        let remote_launch = slot
-            .receive(VideoControl::offer(remote_id, descriptor), false)
+    #[tokio::test]
+    async fn offer_preflight_and_admission_recheck_the_same_reservation() {
+        let (slot, mut events) = slot();
+        let descriptor = VideoMediaDescriptor::display(VideoCodec::H264, 1280, 720);
+        let session_id = VideoSessionId::new();
+        let control = VideoControl::offer(session_id, descriptor);
+        let VideoControl::Offer(offer) = control else {
+            unreachable!()
+        };
+        assert_eq!(slot.offer_reply(offer, true).await, None);
+        let (local, _) = slot.start_local(descriptor).await.unwrap();
+        let reject = VideoControl::reject(session_id, super::VideoRejectReason::SessionUnavailable);
+        assert_eq!(slot.offer_reply(offer, true).await, Some(reject));
+        assert!(
+            matches!(slot.receive(control, true).await, VideoSlotEffect::Send(reply) if reply == reject)
+        );
+        assert!(slot.offer_reply(offer, false).await.is_none());
+        let launch = slot.receive(control, false).await.launch().unwrap();
+        assert_eq!(
+            events.try_recv().unwrap().identity.session_id,
+            local.session_id()
+        );
+        let displaced = events.try_recv().unwrap();
+        assert_eq!(displaced.identity.session_id, local.session_id());
+        assert_eq!(
+            displaced.terminal_reason,
+            Some(VideoTerminalReason::Rejected)
+        );
+        assert_eq!(events.try_recv().unwrap().identity.session_id, session_id);
+        assert_eq!(
+            slot.offer_reply(offer, false).await,
+            Some(VideoControl::ready(session_id))
+        );
+        assert!(
+            matches!(slot.receive(control, false).await, VideoSlotEffect::Send(reply) if reply == VideoControl::ready(session_id))
+        );
+        assert!(events.try_recv().is_err());
+        let (release, released) = oneshot::channel();
+        assert!(
+            slot.install(&launch, async move {
+                released.await.unwrap();
+                VideoTerminalReason::TransportEnded
+            })
+            .await
+        );
+        let stopping = slot.stop_session(session_id, VideoTerminalReason::Stopped);
+        tokio::pin!(stopping);
+        assert!(futures_util::poll!(&mut stopping).is_pending());
+        assert_eq!(slot.offer_reply(offer, false).await, Some(reject));
+        release.send(()).unwrap();
+        assert_eq!(stopping.await.unwrap().identity.session_id, session_id);
+    }
+
+    #[tokio::test]
+    async fn stale_waiting_deadline_never_expires_replacement_or_starting_sender() {
+        let (slot, mut events) = slot();
+        let descriptor = VideoMediaDescriptor::display(VideoCodec::H264, 1920, 1080);
+        let (first, _) = slot.start_local(descriptor).await.unwrap();
+        let expired = slot.expire_waiting_ready(first).await.unwrap();
+        assert_eq!(expired.identity.session_id, first.session_id());
+        assert_eq!(expired.terminal_reason, Some(VideoTerminalReason::Failed));
+        let (second, _) = slot.start_local(descriptor).await.unwrap();
+        assert!(slot.expire_waiting_ready(first).await.is_none());
+        let launch = slot
+            .receive(VideoControl::ready(second.session_id()), true)
             .await
             .launch()
-            .expect("winning remote offer starts receiver");
-        assert_eq!(remote_launch.role(), super::VideoRole::Receiver);
-        assert_eq!(slot.expire_waiting_ready().await, None);
+            .unwrap();
+        assert!(slot.expire_waiting_ready(second).await.is_none());
         assert!(matches!(
             slot.receive(
-                VideoControl::stop(
-                    local_offer.session_id(),
-                    super::VideoTerminalReason::Stopped
+                VideoControl::reject(
+                    second.session_id(),
+                    super::VideoRejectReason::SessionUnavailable
                 ),
-                false
+                true
             )
             .await,
-            super::VideoSlotEffect::Ignored
+            VideoSlotEffect::Ignored
         ));
-        let terminal = slot
-            .receive(
-                VideoControl::stop(remote_id, super::VideoTerminalReason::Stopped),
-                false,
-            )
-            .await;
-        assert!(matches!(
-            terminal,
-            super::VideoSlotEffect::Terminal(_, super::VideoTerminalReason::Stopped)
-        ));
-        slot.cancel_and_join(remote_launch.attempt(), super::VideoTerminalReason::Stopped)
-            .await;
-
-        let offer = slot
-            .start_local(descriptor)
+        assert!(
+            slot.install(&launch, async { VideoTerminalReason::Failed })
+                .await
+        );
+        assert_eq!(events.recv().await.unwrap().phase, VideoPhase::Offering);
+        assert_eq!(events.recv().await.unwrap(), expired);
+        assert_eq!(events.recv().await.unwrap().phase, VideoPhase::Offering);
+        assert_eq!(events.recv().await.unwrap().phase, VideoPhase::Starting);
+        let ended = timeout(Duration::from_secs(2), events.recv())
             .await
-            .expect("second local offer reserves slot");
-        let expired = slot
-            .expire_waiting_ready()
-            .await
-            .expect("waiting offer expires");
-        assert_eq!(expired.1, super::VideoTerminalReason::Failed);
-        slot.cancel_and_join(expired.0, expired.1).await;
-        assert!(matches!(
-            slot.receive(VideoControl::ready(offer.session_id()), true)
-                .await,
-            super::VideoSlotEffect::Ignored
-        ));
+            .unwrap()
+            .unwrap();
+        assert_eq!(ended.identity.session_id, second.session_id());
+        assert_eq!(ended.terminal_reason, Some(VideoTerminalReason::Failed));
+        assert!(
+            slot.cancel_and_join(second, VideoTerminalReason::Teardown)
+                .await
+                .is_none()
+        );
+        assert!(events.try_recv().is_err());
     }
 }

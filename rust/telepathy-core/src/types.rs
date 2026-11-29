@@ -1,7 +1,5 @@
 use crate::internal::error::{Error, ErrorKind};
 use crate::internal::messages::Attachment;
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-use crate::internal::spawn_task;
 use crate::internal::video::VideoMediaDescriptor;
 use crate::internal::video::platform::{self, Decoder, Device, Encoder};
 use atomic_float::AtomicF32;
@@ -348,13 +346,6 @@ pub struct VideoCapabilities {
 }
 
 impl VideoCapabilities {
-    #[cfg_attr(
-        not(any(target_os = "windows", target_os = "macos", target_os = "linux")),
-        expect(
-            dead_code,
-            reason = "only used by the desktop ffmpeg backend and tests"
-        )
-    )]
     pub(crate) fn formats(
         &self,
         source: VideoSource,
@@ -645,9 +636,6 @@ impl Default for NetworkConfig {
 #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(opaque))]
 #[derive(Clone)]
 pub struct ScreenshareConfig {
-    /// the screenshare capabilities. default until loaded
-    capabilities: Arc<RwLock<Capabilities>>,
-
     /// a validated recording configuration
     pub(crate) recording_config: Arc<RwLock<Option<RecordingConfig>>>,
 
@@ -678,7 +666,6 @@ impl From<&ScreenshareConfig> for ScreenshareConfigDisk {
 impl Default for ScreenshareConfig {
     fn default() -> Self {
         Self {
-            capabilities: Default::default(),
             recording_config: Default::default(),
             width: Arc::new(AtomicU32::new(1280)),
             height: Arc::new(AtomicU32::new(720)),
@@ -687,22 +674,6 @@ impl Default for ScreenshareConfig {
 }
 
 impl ScreenshareConfig {
-    // this function must be async to use spawn
-    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-    pub async fn new(buffer: Vec<u8>) -> Self {
-        let disk_config = ScreenshareConfigDisk::read_from_buffer(&buffer);
-        let config = disk_config.map(ScreenshareConfig::from).unwrap_or_default();
-
-        let capabilities_clone = Arc::clone(&config.capabilities);
-        spawn_task(async move {
-            let (compatibility, _) = platform::probe_capabilities().await.into_parts();
-            *capabilities_clone.write().await = compatibility;
-        });
-
-        config
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     pub async fn new(buffer: Vec<u8>) -> Self {
         ScreenshareConfigDisk::read_from_buffer(&buffer)
             .map(ScreenshareConfig::from)
@@ -710,43 +681,34 @@ impl ScreenshareConfig {
     }
 
     pub async fn capabilities(&self) -> Capabilities {
-        self.capabilities.read().await.clone()
+        platform::probe_capabilities().await.into_parts().0
     }
 
     pub async fn video_capabilities(&self) -> VideoCapabilities {
-        self.probe_video_capabilities().await
-    }
-
-    async fn probe_video_capabilities(&self) -> VideoCapabilities {
-        let (compatibility, capabilities) = platform::probe_capabilities().await.into_parts();
-        *self.capabilities.write().await = compatibility;
-        capabilities
+        platform::probe_capabilities().await.into_parts().1
     }
 
     pub(crate) async fn prepare_video_sender(
         &self,
         source: VideoSource,
     ) -> std::result::Result<(RecordingConfig, VideoMediaDescriptor), VideoUnavailable> {
+        let (compatibility, video) = platform::probe_capabilities().await.into_parts();
+        let formats = video.formats(source)?;
         let config = self
-            .recording_config
-            .read()
+            .recording_config()
             .await
-            .clone()
             .ok_or(VideoUnavailable::ConfigurationUnavailable)?;
-        match source {
-            VideoSource::Display => {
-                let capabilities = self.probe_video_capabilities().await;
-                let compatibility = self.capabilities.read().await;
-                let descriptor = platform::prepare_sender(
-                    &config,
-                    self.width.load(Relaxed),
-                    self.height.load(Relaxed),
-                    &compatibility,
-                    &capabilities,
-                )?;
-                Ok((config, descriptor))
-            }
-        }
+        let descriptor = platform::prepare_sender(&config, &compatibility, formats)?;
+        Ok((config, descriptor))
+    }
+
+    pub(crate) async fn prepare_video_receiver(
+        &self,
+        descriptor: VideoMediaDescriptor,
+    ) -> std::result::Result<platform::PlaybackConfig, VideoUnavailable> {
+        platform::probe_capabilities()
+            .await
+            .prepare_receiver(descriptor, self)
     }
 
     pub async fn recording_config(&self) -> Option<RecordingConfig> {
@@ -806,7 +768,6 @@ impl ScreenshareConfig {
 impl From<ScreenshareConfigDisk> for ScreenshareConfig {
     fn from(d: ScreenshareConfigDisk) -> Self {
         Self {
-            capabilities: Arc::new(RwLock::new(Capabilities::default())),
             recording_config: Arc::new(RwLock::new(d.recording_config)),
             width: Arc::new(AtomicU32::new(d.width)),
             height: Arc::new(AtomicU32::new(d.height)),
@@ -1093,6 +1054,22 @@ mod tests {
     const VALID_PKARR: &str = "https://pkarr.iroh.example/";
     const VALID_DNS_ENDPOINT: &str = "1.1.1.1:53";
     const VALID_ORIGIN_DOMAIN: &str = "dns.iroh.example";
+
+    #[cfg(not(target_os = "windows"))]
+    #[tokio::test]
+    async fn fresh_profile_reports_adapter_reason_before_missing_settings() {
+        let config = ScreenshareConfig::default();
+        let source = super::VideoSource::Display;
+        let reason = config.prepare_video_sender(source).await.unwrap_err();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        assert!(matches!(
+            reason,
+            super::VideoUnavailable::SourceUnavailable(super::VideoSource::Display)
+                | super::VideoUnavailable::RuntimeUnavailable
+        ));
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        assert_eq!(reason, super::VideoUnavailable::PlatformUnsupported);
+    }
 
     #[test]
     fn screenshare_disk_bytes_preserve_desktop_recording_values() {

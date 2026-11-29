@@ -14,6 +14,14 @@ import 'package:telepathy/models/index.dart';
 /// otherwise users see a hung "Connecting" state with no failure reason.
 enum CallLifecycle { idle, connecting, active, ending }
 
+bool _sameVideoIdentity(
+        VideoSessionIdentity? first, VideoSessionIdentity? second) =>
+    identical(first, second) ||
+    (first != null &&
+        second != null &&
+        first.peerId == second.peerId &&
+        listEquals(first.sessionId.field0, second.sessionId.field0));
+
 /// A controller which helps bridge the gap between the UI and backend.
 class StateController extends ChangeNotifier {
   Contact? _activeContact;
@@ -37,13 +45,14 @@ class StateController extends ChangeNotifier {
   final Map<String, SessionStatus> sessions = {};
 
   ManagerState _sessionManagerState = ManagerState.stopped;
-  VideoSessionIdentity? _sendingScreenshareIdentity;
-  VideoSessionIdentity? _receivingScreenshareIdentity;
-  VideoSessionIdentity? _stoppedSendingScreenshareIdentity;
-  final Set<VideoSessionIdentity> _terminalSendingScreenshareIdentities = {};
-  final Set<VideoSessionIdentity> _terminalReceivingScreenshareIdentities = {};
-  bool isSendingScreenshare = false;
-  bool isReceivingScreenshare = false;
+  VideoLifecycleEvent? _activeShare;
+  VideoSessionIdentity? _stoppedSender;
+  int _videoRevision = 0;
+
+  VideoSessionIdentity? get sendingScreenshareIdentity =>
+      isSendingScreenshare ? _activeShare!.identity : null;
+  bool get isSendingScreenshare => _activeShare?.role == VideoRole.sender;
+  bool get isReceivingScreenshare => _activeShare?.role == VideoRole.receiver;
 
   Contact? get activeContact => _activeContact;
 
@@ -246,6 +255,7 @@ class StateController extends ChangeNotifier {
       return false;
     }
     _callLifecycle = CallLifecycle.ending;
+    _clearVideoSession();
     notifyListeners();
     return true;
   }
@@ -254,6 +264,7 @@ class StateController extends ChangeNotifier {
     this.status = status;
 
     if (status == 'Inactive') {
+      _clearVideoSession();
       _activeContact = null;
       _activeRoom = null;
       _pendingContact = null;
@@ -348,77 +359,68 @@ class StateController extends ChangeNotifier {
     });
   }
 
-  void handleVideoLifecycle(VideoLifecycleEvent event) {
-    if (event.source != VideoSource.display) return;
-
-    if (event.phase == VideoPhase.active) {
-      if (!isCallActive) return;
-      if (event.role == VideoRole.sender) {
-        if (event.identity == _stoppedSendingScreenshareIdentity) return;
-        if (_terminalSendingScreenshareIdentities.contains(event.identity)) {
-          return;
-        }
-        _terminalSendingScreenshareIdentities.remove(event.identity);
-        _sendingScreenshareIdentity = event.identity;
-        isSendingScreenshare = true;
-      } else {
-        if (_terminalReceivingScreenshareIdentities.contains(event.identity)) {
-          return;
-        }
-        _terminalReceivingScreenshareIdentities.remove(event.identity);
-        _receivingScreenshareIdentity = event.identity;
-        isReceivingScreenshare = true;
-      }
-      notifyListeners();
+  /// A lifecycle callback may belong to an earlier call to the same peer.
+  /// Read the live slot on notification and when a direct call becomes active.
+  Future<void> refreshVideoSession(
+    Future<VideoLifecycleEvent?> Function({required Contact contact}) read, {
+    VideoLifecycleEvent? notification,
+  }) async {
+    final contact = _activeContact;
+    final attempt = _callAttempt;
+    if (_callLifecycle != CallLifecycle.active ||
+        _activeRoom != null ||
+        attempt == null ||
+        contact == null) {
       return;
     }
 
-    if (event.phase != VideoPhase.terminal) return;
-
-    var handled = false;
-    if (event.role == VideoRole.sender) {
-      _terminalSendingScreenshareIdentities.add(event.identity);
-      if (event.identity == _sendingScreenshareIdentity) {
-        _sendingScreenshareIdentity = null;
-        isSendingScreenshare = false;
-        handled = true;
-      }
-      if (event.identity == _stoppedSendingScreenshareIdentity) {
-        _stoppedSendingScreenshareIdentity = null;
-        handled = true;
-      }
-    } else {
-      _terminalReceivingScreenshareIdentities.add(event.identity);
-      if (event.identity == _receivingScreenshareIdentity) {
-        _receivingScreenshareIdentity = null;
-        isReceivingScreenshare = false;
-        handled = true;
-      }
+    final peer = contact.peerId();
+    if (notification != null &&
+        (notification.source != VideoSource.display ||
+            notification.identity.peerId != peer)) {
+      return;
     }
 
-    if (!handled) return;
+    final revision = ++_videoRevision;
+    var active = await read(contact: contact);
+    if (revision != _videoRevision ||
+        !isCurrentCallAttempt(attempt) ||
+        _callLifecycle != CallLifecycle.active ||
+        _activeRoom != null ||
+        !identical(contact, _activeContact)) {
+      return;
+    }
+
+    if (active != null &&
+        (active.identity.peerId != peer ||
+            active.phase != VideoPhase.active ||
+            active.source != VideoSource.display ||
+            (active.role == VideoRole.sender &&
+                _sameVideoIdentity(active.identity, _stoppedSender)))) {
+      active = null;
+    }
+    if (active?.role == _activeShare?.role &&
+        _sameVideoIdentity(active?.identity, _activeShare?.identity)) {
+      return;
+    }
+    _activeShare = active;
     notifyListeners();
   }
 
-  VideoSessionIdentity? stopSendingScreenshare() {
-    final identity = _sendingScreenshareIdentity;
-    if (identity == null) return null;
-
-    _sendingScreenshareIdentity = null;
-    _stoppedSendingScreenshareIdentity = identity;
-    isSendingScreenshare = false;
+  bool stopSendingScreenshare(VideoSessionIdentity expected) {
+    if (!_sameVideoIdentity(expected, sendingScreenshareIdentity)) return false;
+    // A pending snapshot may still report this sender while Rust handles Stop.
+    // A replacement in that same snapshot must still be allowed through.
+    _stoppedSender = expected;
+    _activeShare = null;
     notifyListeners();
-    return identity;
+    return true;
   }
 
-  void clearScreenshares() {
-    _sendingScreenshareIdentity = null;
-    _receivingScreenshareIdentity = null;
-    _stoppedSendingScreenshareIdentity = null;
-    _terminalSendingScreenshareIdentities.clear();
-    _terminalReceivingScreenshareIdentities.clear();
-    isSendingScreenshare = false;
-    isReceivingScreenshare = false;
+  void _clearVideoSession() {
+    ++_videoRevision;
+    _activeShare = null;
+    _stoppedSender = null;
   }
 
   /// A group of actions run when the call ends.
@@ -428,7 +430,7 @@ class StateController extends ChangeNotifier {
     _activeRoom = null;
     _callTimer.stop();
     _callTimer.reset();
-    clearScreenshares();
+    _clearVideoSession();
 
     if (_startRequestPending) {
       // Keep the target, attempt, and operation until the original start future

@@ -170,6 +170,14 @@ Future<void> main(List<String> args) async {
     }
   }
 
+  late final Telepathy telepathy;
+
+  void refreshVideo([VideoLifecycleEvent? event]) {
+    // Rust starts servicing snapshot commands after Connected returns.
+    unawaited(stateController.refreshVideoSession(telepathy.activeVideoSession,
+        notification: event));
+  }
+
   /// called when the call state changes
   FutureOr<void> callState(CallState state) async {
     if (!stateController.hasLiveCall) {
@@ -187,12 +195,14 @@ Future<void> main(List<String> args) async {
         // pending slot first). Stale callbacks for idle/ending/attempts are
         // rejected. The start future can resolve after this callback, so it
         // must not own promotion.
-        if (!stateController
-            .handleConnectedEvent(stateController.currentCallAttempt)) {
+        final attempt = stateController.currentCallAttempt;
+        if (!stateController.handleConnectedEvent(attempt)) {
           return;
         }
+        refreshVideo();
         bytes = await readSeaBytes('connected');
-        if (stateController.callLifecycle != CallLifecycle.active) {
+        if (!stateController.isCurrentCallAttempt(attempt) ||
+            stateController.callLifecycle != CallLifecycle.active) {
           return;
         }
       case CallState_Waiting():
@@ -251,9 +261,9 @@ Future<void> main(List<String> args) async {
       statistics: statisticsController.setStatistics,
       messageReceived: chatStateController.messageReceived,
       managerActive: stateController.setSessionManager,
-      videoLifecycle: stateController.handleVideoLifecycle);
+      videoLifecycle: refreshVideo);
 
-  final telepathy = Telepathy(
+  telepathy = Telepathy(
       host: host,
       networkConfig: networkSettingsController.networkConfig,
       screenshareConfig: networkSettingsController.screenshareConfig,

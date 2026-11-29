@@ -25,17 +25,13 @@ A video session can finish through local stop, remote control, a timeout, transp
 
 ## Guidance
 
-Make the per-peer `VideoSlot` the single owner of each `VideoAttempt` and its worker. A local start records a fresh session identity and generation in a reservation before it sends an offer. The worker installs only while that exact attempt is still `Starting`; a stale installation cancels and joins itself instead of attaching to a replacement reservation.
+An active direct call owns its video slot. A reservation identifies an attempt by its session ID and local generation. Stop requests, startup results, and timeouts apply only while that reservation still matches.
 
-Terminal paths must claim the reservation by moving it to `Stopping`, cancel its token, take and join the worker, then clear the reservation and notify idle. A second terminal path waits for idle instead of joining or clearing the same worker again. `VideoSlot::cancel_and_join` implements this ordering in `rust/telepathy-core/src/internal/video.rs`.
-
-Session teardown must invoke `cancel_current_and_join` after signalling call and session cancellation. `SessionState::teardown` does this before returning in `rust/telepathy-core/src/internal/state.rs`.
+Register the worker under the slot lock before it can run. A supervisor owns its join handle. The first stop transitions the reservation to `Stopping` and cancels the worker. Callers can wait for the join, and dropping a caller leaves the supervisor running. Once the worker exits and releases its I/O, the slot publishes one terminal event and wakes waiters. A new attempt can then reserve the slot.
 
 ## Why This Matters
 
-The corrected teardown regression showed that cancelling only the session token leaves an installed video worker blocked on its own token. The session could appear torn down while the worker still held transport or platform resources.
-
-The reservation remains occupied until the worker join completes, so a new generation cannot reuse the slot early. The full attempt identity also prevents a late worker result from mutating or terminating a replacement session.
+A caller can abandon a stop request at any await. If that request holds the only join handle, subsequent teardown can wait forever for a notification that nobody will send. The supervisor keeps the worker and the terminal transition under the same owner for the whole attempt.
 
 ## When to Apply
 
@@ -45,22 +41,9 @@ The reservation remains occupied until the worker join completes, so a new gener
 
 ## Examples
 
-The installation guard requires matching attempt identity, `Starting` phase, and no installed worker before storing the handle. Otherwise it cancels the launch and awaits the worker.
+The installation API takes an unstarted worker future. A stale launch is dropped before it can open a stream or start a process. The slot publishes lifecycle events from the transitions that change the reservation, preserving their order for observers. Flutter handles a notification by reading the active video from the current direct call and discards a pending read if the call changes. This also handles delayed notifications from an earlier call to the same peer.
 
-```rust
-if reservation.attempt == launch.attempt
-    && reservation.phase == VideoPhase::Starting
-    && reservation.worker.is_none()
-{
-    reservation.phase = VideoPhase::Active;
-    reservation.worker = Some(worker);
-} else {
-    launch.cancellation.cancel();
-    let _ = worker.await;
-}
-```
-
-The sender and receiver race stream creation against cancellation and reset or stop interrupted streams in `rust/telepathy-core/src/internal/video/transport.rs`. Integration coverage verifies that teardown does not make the slot idle before a blocked worker is released and joined in `rust/telepathy-core/tests/core_integration_test/video_sessions/lifecycle.rs`.
+See the worker installation and cancellation tests in [the slot implementation](../../../rust/telepathy-core/src/internal/video.rs) and the real-stream coverage in [the video lifecycle tests](../../../rust/telepathy-core/tests/core_integration_test/video_sessions/lifecycle.rs).
 
 ## Related
 

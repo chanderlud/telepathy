@@ -25,12 +25,11 @@ use crate::internal::state::{
     PreparedSwitchLease, RoomState, SessionState,
 };
 pub(crate) use crate::internal::utils::{JoinHandle, spawn_task};
-use crate::internal::video::VideoControl;
 use crate::overlay::Overlay;
 use crate::types::{
     CallState, ChatMessage, CodecConfig, Contact, NetworkConfig, ScreenshareConfig,
-    VideoCapabilities, VideoPhase, VideoSessionIdentity, VideoSource, VideoStartOutcome,
-    VideoStopOutcome, VideoTerminalReason,
+    VideoCapabilities, VideoLifecycleEvent, VideoSessionIdentity, VideoSource, VideoStartOutcome,
+    VideoStopOutcome,
 };
 use chrono::Local;
 use iroh::{PublicKey, SecretKey};
@@ -939,6 +938,11 @@ where
         Ok(())
     }
 
+    /// Returns the active video for this contact's current direct call.
+    pub async fn active_video_session(&self, contact: &Contact) -> Option<VideoLifecycleEvent> {
+        self.inner.active_video_session(contact.peer_id).await
+    }
+
     pub async fn request_video_source(
         &self,
         contact: &Contact,
@@ -953,30 +957,9 @@ where
         let Ok(peer) = identity.peer_id.parse::<PublicKey>() else {
             return VideoStopOutcome::NotFound;
         };
-        let Some(state) = self.inner.session_states.read().await.get(&peer).cloned() else {
-            return VideoStopOutcome::NotFound;
-        };
-        let Some(event) = state
-            .video_slot
-            .current_event(peer.to_string(), VideoPhase::Stopping, None)
-            .await
-        else {
-            return VideoStopOutcome::NotFound;
-        };
-        if event.identity.session_id != identity.session_id {
-            return VideoStopOutcome::NotFound;
-        }
-        self.inner.observe_video_lifecycle(event);
-        let _ = state
-            .message_sender
-            .send(ProtocolMessage::Video {
-                control: VideoControl::stop(identity.session_id, VideoTerminalReason::Stopped),
-            })
-            .await;
         self.inner
-            .finish_current_video(&state, peer, VideoTerminalReason::Stopped)
-            .await;
-        VideoStopOutcome::Stopped
+            .stop_video_source(peer, identity.session_id)
+            .await
     }
 
     pub async fn video_capabilities(&self) -> VideoCapabilities {

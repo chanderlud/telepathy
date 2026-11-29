@@ -1,16 +1,21 @@
 use crate::internal::error::{Error as CoreError, ErrorKind as CoreErrorKind};
 use crate::internal::video::platform;
 use crate::internal::video::{
-    VIDEO_MEDIA_MAX_FRAME_LENGTH, VIDEO_NEGOTIATION_TIMEOUT, VIDEO_PREAMBLE_MAX_LENGTH,
-    VideoPreamble, VideoProtocolError, VideoWorkerStartup, decode_preamble, encode_preamble,
+    VIDEO_MEDIA_MAX_FRAME_LENGTH, VIDEO_PREAMBLE_MAX_LENGTH, VideoPreamble, VideoProtocolError,
+    VideoWorkerStartup, decode_preamble, encode_preamble,
 };
 use crate::types::RecordingConfig;
 use iroh::endpoint::{Connection, VarInt};
+use std::future::Future;
 use std::io::{Error, ErrorKind, Result};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::oneshot;
+#[cfg(not(target_family = "wasm"))]
+use tokio::time::{Instant, sleep_until};
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
+#[cfg(target_family = "wasm")]
+use wasmtimer::{std::Instant, tokio::sleep_until};
 
 fn protocol_error(error: VideoProtocolError) -> Error {
     Error::new(
@@ -46,17 +51,32 @@ where
     decode_preamble(&bytes).map_err(protocol_error)
 }
 
-pub(crate) async fn read_preamble_until_cancelled<R>(
-    reader: &mut R,
+async fn negotiate<T, E: Into<Error>>(
+    deadline: Instant,
     cancellation: &CancellationToken,
-) -> Result<VideoPreamble>
-where
-    R: AsyncRead + Unpin,
-{
+    operation: impl Future<Output = std::result::Result<T, E>>,
+) -> Result<T> {
+    if Instant::now() >= deadline {
+        return Err(ErrorKind::TimedOut.into());
+    }
     tokio::select! {
         biased;
         _ = cancellation.cancelled() => Err(Error::new(ErrorKind::Interrupted, "video transport cancelled")),
-        preamble = read_preamble(reader) => preamble,
+        _ = sleep_until(deadline) => Err(ErrorKind::TimedOut.into()),
+        result = operation => result.map_err(Into::into),
+    }
+}
+
+fn failed_startup(
+    startup: oneshot::Sender<VideoWorkerStartup>,
+    error: Error,
+    cancellation: &CancellationToken,
+) -> std::result::Result<(), CoreError> {
+    let _ = startup.send(VideoWorkerStartup::Failed);
+    if cancellation.is_cancelled() {
+        Ok(())
+    } else {
+        Err(error.into())
     }
 }
 
@@ -64,40 +84,23 @@ pub(crate) async fn run_sender(
     connection: &Connection,
     preamble: VideoPreamble,
     config: RecordingConfig,
+    deadline: Instant,
     cancellation: &CancellationToken,
     startup: oneshot::Sender<VideoWorkerStartup>,
 ) -> std::result::Result<(), CoreError> {
-    let mut stream = tokio::select! {
-        biased;
-        _ = cancellation.cancelled() => {
-            let _ = startup.send(VideoWorkerStartup::Failed);
-            return Ok(());
-        },
-        _ = tokio::time::sleep(VIDEO_NEGOTIATION_TIMEOUT) => {
-            let _ = startup.send(VideoWorkerStartup::Failed);
-            return Err(CoreErrorKind::TransportSend.into());
-        },
-        stream = connection.open_uni() => match stream {
-            Ok(stream) => stream,
-            Err(_) => {
-                let _ = startup.send(VideoWorkerStartup::Failed);
-                return Err(CoreErrorKind::TransportSend.into());
-            }
-        },
+    let mut stream = match negotiate(deadline, cancellation, connection.open_uni()).await {
+        Ok(stream) => stream,
+        Err(error) => return failed_startup(startup, error, cancellation),
     };
-    let preamble_result = tokio::select! {
-        biased;
-        _ = cancellation.cancelled() => {
-            let _ = stream.reset(VarInt::from_u32(1));
-            let _ = startup.send(VideoWorkerStartup::Failed);
-            return Ok(());
-        },
-        result = write_preamble(&mut stream, preamble) => result,
-    };
-    if let Err(error) = preamble_result {
+    if let Err(error) = negotiate(
+        deadline,
+        cancellation,
+        write_preamble(&mut stream, preamble),
+    )
+    .await
+    {
         let _ = stream.reset(VarInt::from_u32(1));
-        let _ = startup.send(VideoWorkerStartup::Failed);
-        return Err(error.into());
+        return failed_startup(startup, error, cancellation);
     }
     let codec = LengthDelimitedCodec::builder()
         .max_frame_length(VIDEO_MEDIA_MAX_FRAME_LENGTH)
@@ -116,33 +119,20 @@ pub(crate) async fn run_sender(
 pub(crate) async fn run_receiver(
     connection: &Connection,
     expected: VideoPreamble,
+    playback: platform::PlaybackConfig,
+    deadline: Instant,
     cancellation: &CancellationToken,
     startup: oneshot::Sender<VideoWorkerStartup>,
 ) -> std::result::Result<(), CoreError> {
-    let mut stream = tokio::select! {
-        biased;
-        _ = cancellation.cancelled() => {
-            let _ = startup.send(VideoWorkerStartup::Failed);
-            return Ok(());
-        },
-        _ = tokio::time::sleep(VIDEO_NEGOTIATION_TIMEOUT) => {
-            let _ = startup.send(VideoWorkerStartup::Failed);
-            return Err(CoreErrorKind::TransportRecv.into());
-        },
-        stream = connection.accept_uni() => match stream {
-            Ok(stream) => stream,
-            Err(_) => {
-                let _ = startup.send(VideoWorkerStartup::Failed);
-                return Err(CoreErrorKind::TransportRecv.into());
-            }
-        },
+    let mut stream = match negotiate(deadline, cancellation, connection.accept_uni()).await {
+        Ok(stream) => stream,
+        Err(error) => return failed_startup(startup, error, cancellation),
     };
-    let preamble = match read_preamble_until_cancelled(&mut stream, cancellation).await {
+    let preamble = match negotiate(deadline, cancellation, read_preamble(&mut stream)).await {
         Ok(preamble) => preamble,
         Err(error) => {
             let _ = stream.stop(VarInt::from_u32(1));
-            let _ = startup.send(VideoWorkerStartup::Failed);
-            return Err(error.into());
+            return failed_startup(startup, error, cancellation);
         }
     };
     if preamble != expected {
@@ -154,8 +144,7 @@ pub(crate) async fn run_receiver(
         .max_frame_length(VIDEO_MEDIA_MAX_FRAME_LENGTH)
         .new_codec();
     let mut framed = FramedRead::new(stream, codec);
-    let result =
-        platform::run_receiver(&mut framed, cancellation, expected.descriptor, startup).await;
+    let result = platform::run_receiver(&mut framed, cancellation, playback, startup).await;
     let mut stream = framed.into_inner();
     if result.is_err() && !cancellation.is_cancelled() {
         let _ = stream.stop(VarInt::from_u32(1));
@@ -165,8 +154,9 @@ pub(crate) async fn run_receiver(
 
 #[cfg(test)]
 mod tests {
-    use super::{read_preamble, read_preamble_until_cancelled, run_receiver, write_preamble};
+    use super::{Instant, negotiate, read_preamble, run_receiver, write_preamble};
     use crate::internal::ALPN;
+    use crate::internal::video::platform::{Decoder, PlaybackConfig};
     use crate::internal::video::{
         VIDEO_MEDIA_MAX_FRAME_LENGTH, VideoCodec, VideoControl, VideoMediaDescriptor, VideoPhase,
         VideoPreamble, VideoSessionId, VideoSlot, VideoTerminalReason, VideoWorkerStartup,
@@ -174,15 +164,23 @@ mod tests {
     use bytes::Bytes;
     use futures_util::{SinkExt, StreamExt};
     use iroh::endpoint::Connection;
+    use std::time::Duration;
     use tokio::io::duplex;
     use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
     use tokio_util::sync::CancellationToken;
 
     async fn iroh_pair() -> (iroh::Endpoint, iroh::Endpoint, Connection, Connection) {
+        iroh_pair_with_config(Default::default()).await
+    }
+
+    async fn iroh_pair_with_config(
+        config: iroh::endpoint::QuicTransportConfig,
+    ) -> (iroh::Endpoint, iroh::Endpoint, Connection, Connection) {
         use iroh::endpoint::presets;
 
         let server = iroh::Endpoint::builder(presets::N0)
             .relay_mode(iroh::RelayMode::Disabled)
+            .transport_config(config)
             .alpns(vec![ALPN.to_vec()])
             .bind()
             .await
@@ -229,12 +227,36 @@ mod tests {
         let cancel = tokio_util::sync::CancellationToken::new();
         cancel.cancel();
 
-        let result = read_preamble_until_cancelled(&mut receiver, &cancel).await;
+        let result = negotiate(
+            Instant::now() + Duration::from_secs(1),
+            &cancel,
+            read_preamble(&mut receiver),
+        )
+        .await;
 
         assert_eq!(
             result.expect_err("cancelled read fails").kind(),
             std::io::ErrorKind::Interrupted
         );
+    }
+
+    #[tokio::test]
+    async fn elapsed_deadline_leaves_buffered_preamble_unread() {
+        let (mut sender, mut receiver) = duplex(128);
+        let preamble = VideoPreamble::new(
+            VideoSessionId::new(),
+            VideoMediaDescriptor::display(VideoCodec::H264, 1280, 720),
+        );
+        write_preamble(&mut sender, preamble).await.unwrap();
+        let error = negotiate(
+            Instant::now(),
+            &CancellationToken::new(),
+            read_preamble(&mut receiver),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(read_preamble(&mut receiver).await.unwrap(), preamble);
     }
 
     #[tokio::test]
@@ -319,7 +341,15 @@ mod tests {
         let cancellation = CancellationToken::new();
         let (startup_sender, startup_receiver) = tokio::sync::oneshot::channel();
         let receiver = tokio::spawn(async move {
-            run_receiver(&inbound, expected, &cancellation, startup_sender).await
+            run_receiver(
+                &inbound,
+                expected,
+                PlaybackConfig::new(Decoder::H264, 800, 600),
+                Instant::now() + Duration::from_secs(5),
+                &cancellation,
+                startup_sender,
+            )
+            .await
         });
         let mut stream = outbound.open_uni().await.expect("uni stream opens");
         write_preamble(&mut stream, mismatched)
@@ -336,25 +366,134 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn receiver_fails_startup_if_peer_stalls_mid_preamble() {
+        let (client, server, outbound, inbound) = iroh_pair().await;
+        let expected = VideoPreamble::new(
+            VideoSessionId::new(),
+            VideoMediaDescriptor::display(VideoCodec::H264, 1280, 720),
+        );
+        let mut stream = outbound.open_uni().await.expect("uni stream opens");
+        stream
+            .write_all(&[0, 37, 1])
+            .await
+            .expect("partial preamble writes");
+        let cancellation = CancellationToken::new();
+        let (startup, observed) = tokio::sync::oneshot::channel();
+        let worker = run_receiver(
+            &inbound,
+            expected,
+            PlaybackConfig::new(Decoder::H264, 800, 600),
+            Instant::now() + Duration::from_secs(2),
+            &cancellation,
+            startup,
+        );
+        let (result, startup) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(worker, observed)
+        })
+        .await
+        .expect("incomplete preamble must not strand the worker");
+        assert!(matches!(result.unwrap_err().kind,
+            crate::internal::error::ErrorKind::Io(error) if error.kind() == std::io::ErrorKind::TimedOut));
+        assert_eq!(startup.unwrap(), VideoWorkerStartup::Failed);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), stream.stopped())
+                .await
+                .expect("receiver stops the stream")
+                .unwrap(),
+            Some(iroh::endpoint::VarInt::from_u32(1))
+        );
+        client.close().await;
+        server.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sender_fails_startup_if_peer_cannot_accept_the_whole_preamble() {
+        use crate::internal::error::ErrorKind;
+        use crate::internal::video::platform::{Device, Encoder};
+        use crate::types::RecordingConfig;
+        use iroh::endpoint::{QuicTransportConfig, VarInt};
+
+        let transport = QuicTransportConfig::builder()
+            .stream_receive_window(VarInt::from_u32(3))
+            .build();
+        let (client, server, outbound, inbound) = iroh_pair_with_config(transport).await;
+        let preamble = VideoPreamble::new(
+            VideoSessionId::new(),
+            VideoMediaDescriptor::display(VideoCodec::H264, 1280, 720),
+        );
+        let config = RecordingConfig {
+            encoder: Encoder::Libx264,
+            device: Device::X11Grab,
+            bitrate: 2_000_000,
+            framerate: 30,
+            height: Some(720),
+        };
+        let (startup, observed) = tokio::sync::oneshot::channel();
+        let worker_connection = outbound.clone();
+        let worker = tokio::spawn(async move {
+            super::run_sender(
+                &worker_connection,
+                preamble,
+                config,
+                Instant::now() + Duration::from_secs(2),
+                &CancellationToken::new(),
+                startup,
+            )
+            .await
+        });
+        let mut stream = tokio::time::timeout(Duration::from_secs(5), inbound.accept_uni())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut first_byte = [0; 1];
+        stream
+            .read_exact(&mut first_byte)
+            .await
+            .expect("sender begins writing the preamble");
+        let error = tokio::time::timeout(Duration::from_secs(5), worker)
+            .await
+            .expect("blocked writer exits")
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            matches!(error.kind, ErrorKind::Io(error) if error.kind() == std::io::ErrorKind::TimedOut)
+        );
+        assert_eq!(observed.await.unwrap(), VideoWorkerStartup::Failed);
+        let remaining = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(64))
+            .await
+            .expect("sender resets the incomplete stream");
+        assert!(
+            matches!(remaining, Err(iroh::endpoint::ReadToEndError::Read(iroh::endpoint::ReadError::Reset(code))) if code == VarInt::from_u32(1))
+        );
+        client.close().await;
+        server.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn real_iroh_accept_wait_is_cancelled_and_joined() {
         let (client, server, _outbound, inbound) = iroh_pair().await;
         let cancellation = CancellationToken::new();
-        let worker_cancellation = cancellation.clone();
-        let worker = tokio::spawn(async move {
-            tokio::select! {
-                biased;
-                _ = worker_cancellation.cancelled() => true,
-                _ = inbound.accept_uni() => false,
-            }
-        });
-
-        cancellation.cancel();
-
-        assert!(
-            worker
-                .await
-                .expect("accept worker joins after cancellation")
+        let expected = VideoPreamble::new(
+            VideoSessionId::new(),
+            VideoMediaDescriptor::display(VideoCodec::H264, 1280, 720),
         );
+        let (startup, observed) = tokio::sync::oneshot::channel();
+        let receiver = run_receiver(
+            &inbound,
+            expected,
+            PlaybackConfig::new(Decoder::H264, 800, 600),
+            Instant::now() + Duration::from_secs(15),
+            &cancellation,
+            startup,
+        );
+        tokio::pin!(receiver);
+        assert!(futures_util::poll!(&mut receiver).is_pending());
+        cancellation.cancel();
+        tokio::time::timeout(Duration::from_secs(2), receiver)
+            .await
+            .expect("cancelled receiver exits")
+            .expect("cancel is a clean shutdown");
+        assert_eq!(observed.await.unwrap(), VideoWorkerStartup::Failed);
         client.close().await;
         server.close().await;
     }
@@ -365,7 +504,8 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let (client, server, _outbound, inbound) = iroh_pair().await;
-        let slot = Arc::new(VideoSlot::default());
+        let (events, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        let slot = Arc::new(VideoSlot::new("peer".into(), events));
         let descriptor = VideoMediaDescriptor::display(VideoCodec::H264, 1280, 720);
         let session_id = VideoSessionId::new();
         let launch = slot
@@ -376,24 +516,27 @@ mod tests {
         let joined = Arc::new(AtomicBool::new(false));
         let worker_joined = Arc::clone(&joined);
         let cancellation = launch.cancellation().clone();
-        let worker = tokio::spawn(async move {
+        let worker = async move {
             tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => {}
                 _ = inbound.accept_uni() => {}
             }
             worker_joined.store(true, Ordering::Relaxed);
-        });
+            VideoTerminalReason::TransportEnded
+        };
         assert!(slot.install(&launch, worker).await);
 
         slot.cancel_and_join(launch.attempt(), VideoTerminalReason::Teardown)
             .await;
 
         assert!(joined.load(Ordering::Relaxed));
-        assert!(
-            slot.current_event("peer".to_string(), VideoPhase::Terminal, None,)
-                .await
-                .is_none()
+        assert_eq!(observed.try_recv().unwrap().phase, VideoPhase::Starting);
+        let terminal = observed.try_recv().unwrap();
+        assert_eq!(terminal.identity.session_id, session_id);
+        assert_eq!(
+            terminal.terminal_reason,
+            Some(VideoTerminalReason::Teardown)
         );
         client.close().await;
         server.close().await;

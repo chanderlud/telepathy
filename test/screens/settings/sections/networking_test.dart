@@ -545,6 +545,11 @@ bool _isValidIpLiteral(String value) {
 
 class _FakeTelepathy implements Telepathy {
   @override
+  Future<VideoLifecycleEvent?> activeVideoSession(
+          {required Contact contact}) async =>
+      null;
+
+  @override
   bool get isDisposed => false;
 
   @override

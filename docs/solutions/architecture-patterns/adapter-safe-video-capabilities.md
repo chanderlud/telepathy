@@ -26,11 +26,9 @@ Generic video sessions retain serializable internal `Device`, `Encoder`, and `De
 
 Select one private adapter at compile time in `rust/telepathy-core/src/internal/video/platform.rs`: the desktop FFmpeg adapter for Windows, macOS, and Linux, or the unsupported adapter elsewhere. Keep the coordinator and public contract independent of that selection.
 
-Treat the fresh adapter probe as the source of capability truth. `desktop_ffmpeg::video_capabilities` advertises a display source only when it has both a device and an encoder result. `Device::devices` currently supplies capture devices only on Windows, while `Device::to_args` returns a typed platform-unavailable error for unimplemented paths. Therefore a desktop build on macOS or Linux must not advertise display capture merely because the adapter compiled or a `RecordingConfig` can deserialize.
+Use one probe snapshot for each attempt. On Windows, the adapter checks the installed FFmpeg demuxers and filters for GDI and Desktop Duplication capture. It checks the encoder listing for send and the ffplay decoder listing for receive. Each command has a deadline and must exit successfully.
 
-Validate the selected configuration again in `desktop_ffmpeg::prepare_sender`. Missing current devices or encoders return `VideoUnavailable::ConfigurationUnavailable`; missing source formats return the corresponding typed unavailability. The unsupported adapter returns `VideoUnavailable::PlatformUnsupported` for capabilities and sender preparation.
-
-For playback, `desktop_ffmpeg::run_receiver` probes locally immediately before startup. `select_decoder` chooses the first decoder from that fresh local probe list whose codec matches the negotiated `VideoMediaDescriptor`. Decoder preference is local probe order, not sender configuration or a global cross-platform order.
+Sender preparation checks the saved recording configuration against that snapshot and keeps the selected configuration through Ready. Receiver preparation selects a decoder and the local window dimensions before accepting the offer. The media descriptor can carry unspecified dimensions until capture yields its first frame.
 
 ## Why This Matters
 
@@ -56,7 +54,7 @@ if !capabilities.encoders.contains(&config.encoder)
 }
 ```
 
-The verified adapter tests cover the same boundary: `unimplemented_device_returns_typed_error_without_panicking`, `sender_start_rejects_encoder_removed_after_preflight`, `sender_start_rejects_device_removed_after_preflight`, and `decoder_selection_uses_first_compatible_local_decoder` in `rust/telepathy-core/src/internal/video/platform/desktop_ffmpeg.rs`. `unsupported_adapter_query_and_start_report_typed_unavailable` in `rust/telepathy-core/src/internal/video/platform.rs` covers the selected unsupported contract.
+The [desktop adapter tests](../../../rust/telepathy-core/src/internal/video/platform/desktop_ffmpeg.rs) cover backend discovery, stale settings, local window sizing, process exit, and readiness. The [platform tests](../../../rust/telepathy-core/src/internal/video/platform.rs) cover unsupported targets.
 
 ## Related
 

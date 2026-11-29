@@ -11,24 +11,21 @@ use tokio_util::sync::CancellationToken;
 #[tokio::test(flavor = "multi_thread")]
 async fn malformed_preamble_and_over_limit_frame_fail_on_real_iroh_streams() {
     let pair = IrohPair::connect().await;
-    let sender_connection = pair.outbound.clone();
-    let malformed = tokio::spawn(async move {
-        let mut stream = sender_connection.open_uni().await.expect("stream opens");
-        stream
-            .write_u16((VIDEO_PREAMBLE_MAX_LENGTH + 1) as u16)
-            .await
-            .expect("length writes");
-        stream.finish().expect("stream finishes");
-    });
+    let mut incomplete = pair.outbound.open_uni().await.expect("stream opens");
+    incomplete
+        .write_u16((VIDEO_PREAMBLE_MAX_LENGTH + 1) as u16)
+        .await
+        .expect("length writes");
     let mut malformed_stream = pair.inbound.accept_uni().await.expect("stream accepted");
     assert_eq!(
-        read_preamble(&mut malformed_stream)
+        timeout(Duration::from_secs(2), read_preamble(&mut malformed_stream))
             .await
+            .expect("oversized length is rejected while the peer still holds the body open")
             .expect_err("oversized preamble fails")
             .kind(),
         std::io::ErrorKind::InvalidData
     );
-    malformed.await.expect("malformed sender joins");
+    drop(malformed_stream);
 
     let sender_connection = pair.outbound.clone();
     let oversized = tokio::spawn(async move {
