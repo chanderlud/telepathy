@@ -20,3 +20,15 @@ window.initializeTelepathyWasm = async () => {
         module_or_path: new URL('pkg/telepathy_core_bg.wasm', document.baseURI),
     });
 };
+
+const workerVersion = JSON.parse(document.currentScript.dataset.workerVersion);
+const controller = navigator.serviceWorker?.controller;
+const bootstrapUrl = new URL('flutter_bootstrap.js', document.baseURI);
+// An older Flutter worker may serve its cached bootstrap on the first reload.
+if (workerVersion && controller &&
+    new URL(controller.scriptURL).searchParams.get('v') !== workerVersion) {
+    bootstrapUrl.searchParams.set('v', workerVersion);
+}
+const bootstrap = document.createElement('script');
+bootstrap.src = bootstrapUrl;
+document.head.append(bootstrap);

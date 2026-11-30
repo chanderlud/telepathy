@@ -7,12 +7,10 @@ void main() {
     final indexHtml = File('web/index.html').readAsStringSync();
     final startupJs = File('web/startup.js').readAsStringSync();
     const firstFrameListener = "window.addEventListener('flutter-first-frame'";
-    const startupScript = '<script src="startup.js"></script>';
-    const bootstrapScript =
-        '<script src="flutter_bootstrap.js" async></script>';
+    const startupScript = '<script src="startup.js"';
 
     expect(indexHtml, contains('<title>Telepathy</title>'));
-    expect(indexHtml, contains(bootstrapScript));
+    expect(indexHtml, contains(startupScript));
     expect(indexHtml, contains('id="telepathy-loader"'));
     expect(indexHtml, contains('role="status"'));
     expect(indexHtml, contains('aria-live="polite"'));
@@ -24,9 +22,7 @@ void main() {
     expect(startupJs, contains("loader.classList.add('is-hidden')"));
     expect(startupJs, contains('loader.remove()'));
 
-    final startupScriptIndex = indexHtml.indexOf(startupScript);
-    final bootstrapScriptIndex = indexHtml.indexOf(bootstrapScript);
-    expect(startupScriptIndex, greaterThanOrEqualTo(0));
-    expect(bootstrapScriptIndex, greaterThan(startupScriptIndex));
+    expect(startupJs.indexOf('document.head.append(bootstrap)'),
+        greaterThan(startupJs.indexOf(firstFrameListener)));
   });
 }
