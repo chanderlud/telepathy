@@ -4,6 +4,7 @@ import argparse
 import functools
 import http.server
 import pathlib
+import shutil
 import threading
 
 from playwright.sync_api import Error, sync_playwright
@@ -33,9 +34,12 @@ def check_startup(directory, chrome):
 
 
 def open_in_chrome(url, chrome):
+    executable = shutil.which(chrome)
+    if executable is None:
+        raise SystemExit(f"Chrome executable not found: {chrome}")
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
-            executable_path=chrome,
+            executable_path=executable,
             args=[
                 "--enable-unsafe-swiftshader",
                 "--use-fake-device-for-media-stream",
