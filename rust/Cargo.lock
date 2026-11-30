@@ -4213,7 +4213,7 @@ dependencies = [
 
 [[package]]
 name = "telepathy_core"
-version = "2.9.0"
+version = "2.9.1"
 dependencies = [
  "async-trait",
  "atomic_float",
