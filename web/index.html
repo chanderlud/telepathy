@@ -78,13 +78,6 @@
     <img class="telepathy-loader__logo" src="icons/Icon-512.png" alt="">
     <div class="telepathy-loader__indicator" aria-hidden="true"></div>
 </div>
-<script>
-    window.addEventListener('flutter-first-frame', () => {
-        const loader = document.getElementById('telepathy-loader');
-        loader.classList.add('is-hidden');
-        loader.addEventListener('transitionend', () => loader.remove(), {once: true});
-    });
-</script>
-<script src="flutter_bootstrap.js" async></script>
+<script src="startup.js" data-worker-version='{{flutter_service_worker_version}}'></script>
 </body>
 </html>
