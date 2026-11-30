@@ -438,6 +438,14 @@ where
             }
         };
 
+        // An offer that has not been answered yet may be parked on the callee's side by
+        // a dial collision; remember the hang-up so a replacement session can deliver it.
+        if owner.state == CallSlotState::PendingOutgoing
+            && let Some(peer) = owner.direct_peer
+        {
+            self.inner.record_withdrawn_offer(peer);
+        }
+
         if let Some(end_audio_test) = self.inner.core_state.end_audio_test.lock().await.as_ref() {
             debug!("ending audio test");
             end_audio_test.notify_one();

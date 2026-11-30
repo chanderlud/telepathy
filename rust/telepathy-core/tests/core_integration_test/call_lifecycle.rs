@@ -89,6 +89,11 @@ async fn start_call_waits_for_trusted_session_attempt_and_cancellation_leaves_no
     )
     .await;
 
+    // The peer is unreachable, so an unparked dial emits `Connecting`, fails
+    // every retry within milliseconds, and overwrites it with `Inactive`.
+    // Parking the `Connecting` callback holds the dial task (and therefore the
+    // trusted session attempt) in flight until the test releases it.
+    client.session_status_probe.park_connecting();
     client.telepathy.start_session(&contact_b).await;
     let operation = CancellationToken::new();
     let call = client
@@ -96,9 +101,6 @@ async fn start_call_waits_for_trusted_session_attempt_and_cancellation_leaves_no
         .start_call_with_operation(&contact_b, &operation);
     tokio::pin!(call);
 
-    // The peer is unreachable, so its attempt can fail all retries within a few
-    // milliseconds; only a poll gated on the Connecting emission is guaranteed
-    // to observe the attempt still in flight.
     client
         .session_status_probe
         .wait_for(peer_b.as_bytes(), SessionStatus::Connecting)
@@ -118,6 +120,7 @@ async fn start_call_waits_for_trusted_session_attempt_and_cancellation_leaves_no
         &client,
         "cancelling while waiting for session availability must not claim a call slot",
     );
+    client.session_status_probe.release_connecting();
     client.telepathy.shutdown().await;
 }
 
@@ -146,6 +149,9 @@ async fn shutdown_wakes_waiting_start_call_without_claiming_call_slot() {
     )
     .await;
 
+    // Park the dial inside its `Connecting` callback so the trusted attempt
+    // cannot fail on its own: only shutdown can resolve the waiting start_call.
+    client.session_status_probe.park_connecting();
     client.telepathy.start_session(&contact_b).await;
     client
         .session_status_probe
@@ -164,24 +170,34 @@ async fn shutdown_wakes_waiting_start_call_without_claiming_call_slot() {
         "waiting for an unreachable session must not claim the call slot",
     );
 
-    tokio::time::timeout(Duration::from_secs(5), client.telepathy.shutdown())
-        .await
-        .expect("shutdown should complete promptly while start_call is waiting");
-
-    let shutdown_result = tokio::time::timeout(
-        Duration::from_secs(5),
-        std::future::poll_fn(|context| Poll::Ready(call.as_mut().poll(context))),
-    )
+    // Drive shutdown alongside the waiting call. The dial is still parked, so
+    // the call can only resolve because shutdown terminalized the attempt.
+    let shutdown = client.telepathy.shutdown();
+    tokio::pin!(shutdown);
+    let mut shutdown_finished = false;
+    let call_result = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            tokio::select! {
+                result = call.as_mut() => break result,
+                () = shutdown.as_mut(), if !shutdown_finished => shutdown_finished = true,
+            }
+        }
+    })
     .await
-    .expect("shutdown must wake the waiting start_call promptly");
-    let error = match shutdown_result {
-        Poll::Ready(result) => result.expect_err("shutdown must not create a call"),
-        Poll::Pending => panic!("shutdown must not leave start_call pending"),
-    };
-    assert!(
-        error.to_string().contains("Runtime not ready") || error.to_string().contains("No session"),
-        "expected shutdown to end the call attempt cleanly, got {error}"
+    .expect("shutdown must wake the waiting start_call while its dial is still parked");
+    let error = call_result.expect_err("shutdown must not create a call");
+    assert_eq!(
+        error.to_string(),
+        "No session found for contact",
+        "shutdown must end the waiting call attempt as having no session"
     );
+
+    client.session_status_probe.release_connecting();
+    if !shutdown_finished {
+        tokio::time::timeout(Duration::from_secs(5), shutdown)
+            .await
+            .expect("shutdown should complete once the parked dial is released");
+    }
     assert_call_slot_idle(
         &client,
         "shutdown must leave the call slot idle after waking start_call",
@@ -3577,11 +3593,13 @@ async fn wait_for_prompt_parked<H>(
 }
 
 /// Recreates `test_caller_cancel_during_glare_then_room` from
-/// `core-concurrency-races-pass-02`: caller cancellation completes while glare
-/// replacement is blocked, then collision re-drive must not reclaim a direct-call
-/// slot or raise another prompt before both peers join the room.
+/// `core-concurrency-races-pass-02` (#91): Alice hangs up while Bob's winning
+/// dial is still held on her side, so her call ends before the replacement
+/// session exists and no live stream carries her goodbye. Bob's parked prompt
+/// must still be withdrawn promptly, well inside the offer window it would
+/// otherwise wait out, and both peers must then join the room straight away
+/// without a second prompt.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "regression for core-concurrency-races-pass-02; current collision re-drive reacquires the cancelled direct-call slot, rejects the immediate room join as busy, and opens a second prompt"]
 async fn caller_cancel_during_glare_allows_immediate_room_join_without_second_prompt() {
     init_test_tracing();
     let relay_map = shared_relay_map();
@@ -3589,6 +3607,7 @@ async fn caller_cancel_during_glare_allows_immediate_room_join_without_second_pr
     let (client_a, client_b, contact_a, contact_b, accept_probe_b, call_states_a) =
         setup_parked_prompt_glare(relay_map, &codec_config).await;
     let peer_a = contact_a.get_peer_id();
+    let peer_b = contact_b.get_peer_id();
     let shutdown_guard = TwoClientShutdownGuard {
         a: &client_a,
         b: &client_b,
@@ -3604,17 +3623,27 @@ async fn caller_cancel_during_glare_allows_immediate_room_join_without_second_pr
         .get(&peer_a)
         .map(|state| state.id())
         .expect("bob should register the listener session");
+    // Hold Bob's winning dial on Alice's side right after its handshake, so
+    // Alice's replacement session cannot install before she hangs up.
+    client_a.contact_lookup_probe.park_next(peer_b.as_bytes());
     client_b.session_status_probe.release_connecting();
+    client_a.contact_lookup_probe.wait_parked().await;
     wait_for_prompt_parked(&client_b, &peer_a, listener_id).await;
 
     client_a.telepathy.end_call().await;
+    client_a.contact_lookup_probe.release_parked();
+
+    // The parked prompt expires on its own after the 10 s offer window; the
+    // hang-up has to reach Bob well before that.
+    tokio::time::timeout(Duration::from_secs(3), accept_probe_b.wait_cancelled())
+        .await
+        .expect("bob's parked prompt must be withdrawn when alice hangs up during glare");
 
     let room_members = common::sorted_room_members(&contact_a, &contact_b);
     let (join_a, join_b) = tokio::join!(
         client_a.telepathy.join_room(room_members.clone()),
         client_b.telepathy.join_room(room_members),
     );
-    accept_probe_b.wait_cancelled().await;
     let states_a = call_state_snapshot(&call_states_a);
     let opened_prompts = accept_probe_b.opened.load(Relaxed);
 
@@ -3630,6 +3659,78 @@ async fn caller_cancel_during_glare_allows_immediate_room_join_without_second_pr
         "collision cleanup must not re-drive the cancelled call into a second prompt"
     );
     assert_no_busy_end(&states_a, "caller after cancellation and room join");
+}
+
+/// The other #91 ordering, from System Tests Nightly run 46325584578: Alice
+/// hangs up just as Bob's winning dial replaces the listener session carrying
+/// her offer. Her plain goodbye still reaches that session and cancels the
+/// prompt, but by the time it releases the pending slot the session has been
+/// replaced. The hang-up must still release Bob's slot rather than keep it for
+/// a re-drive that will never come, so the room join that follows the visible
+/// cancellation succeeds.
+#[tokio::test(flavor = "multi_thread")]
+async fn caller_hang_up_racing_callee_glare_win_releases_callee_slot() {
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+    let codec_config = CodecConfig::new(true, true, 5.0);
+    let (client_a, client_b, contact_a, contact_b, accept_probe_b, call_states_a) =
+        setup_parked_prompt_glare(relay_map, &codec_config).await;
+    let peer_a = contact_a.get_peer_id();
+    let peer_b = contact_b.get_peer_id();
+    let shutdown_guard = TwoClientShutdownGuard {
+        a: &client_a,
+        b: &client_b,
+        dropped: AtomicBool::new(false),
+    };
+
+    // Hold Bob's session map so his winning dial queues on it right after its
+    // contact lookup, and hold that dial on Alice's side so her hang-up travels
+    // on the old session.
+    let bob_lookups = client_b.contact_lookup_probe.count(peer_a.as_bytes());
+    client_a.contact_lookup_probe.park_next(peer_b.as_bytes());
+    let bob_sessions = client_b.telepathy.inner.session_states.write().await;
+    client_b.session_status_probe.release_connecting();
+    client_b
+        .contact_lookup_probe
+        .wait_for(peer_a.as_bytes(), bob_lookups + 1)
+        .await;
+    client_a.contact_lookup_probe.wait_parked().await;
+
+    // Alice's goodbye is written once end_call returns. Bob's old session
+    // reads it as soon as it lands and queues its slot release behind the dial
+    // on the fair lock, so the dial installs first and the release sees a
+    // replaced session. Nothing on Bob's side is observable while that release
+    // waits on the lock, so allow the local delivery a bounded moment. A late
+    // delivery fails this test instead of passing it: the old session would
+    // then stop first and park the prompt, which never shows as cancelled.
+    client_a.telepathy.end_call().await;
+    sleep(Duration::from_millis(500)).await;
+    drop(bob_sessions);
+
+    tokio::time::timeout(Duration::from_secs(3), accept_probe_b.wait_cancelled())
+        .await
+        .expect("bob's prompt must close promptly when alice hangs up during glare");
+
+    // Bob joins the moment his prompt disappears, as a user would.
+    let room_members = common::sorted_room_members(&contact_a, &contact_b);
+    let join_b = client_b.telepathy.join_room(room_members.clone()).await;
+    client_a.contact_lookup_probe.release_parked();
+    let join_a = client_a.telepathy.join_room(room_members).await;
+    let states_a = call_state_snapshot(&call_states_a);
+    let opened_prompts = accept_probe_b.opened.load(Relaxed);
+
+    shutdown_guard.disarm();
+    drop(shutdown_guard);
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
+
+    join_b.expect("bob's slot must be free once his prompt shows as cancelled");
+    join_a.expect("alice should join the room after hanging up");
+    assert_eq!(
+        opened_prompts, 1,
+        "the hang-up must not lead to a second prompt"
+    );
+    assert_no_busy_end(&states_a, "caller after hang-up and room join");
 }
 
 /// Manager reset must cancel a parked accept prompt and release its retained

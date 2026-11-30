@@ -221,6 +221,31 @@ impl SessionStatusProbe {
             .unwrap_or_default()
     }
 
+    /// Waits up to `within` for at least `expected` Connected statuses for
+    /// `peer_id` and returns the count observed. Connected is emitted by the
+    /// session's connection monitor on its first one-second tick, so it trails
+    /// the session being installed.
+    pub(super) async fn wait_for_connected_count(
+        &self,
+        peer_id: &[u8],
+        expected: usize,
+        within: Duration,
+    ) -> usize {
+        let wait = async {
+            loop {
+                let changed = self.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if self.connected_count(peer_id) >= expected {
+                    return;
+                }
+                changed.await;
+            }
+        };
+        let _ = tokio::time::timeout(within, wait).await;
+        self.connected_count(peer_id)
+    }
+
     fn record(&self, peer_id: &[u8], status: SessionStatus) -> bool {
         let is_connecting = matches!(status, SessionStatus::Connecting);
         if matches!(status, SessionStatus::Connected { .. }) {
@@ -375,21 +400,48 @@ impl InputSampleRateGate {
 /// locking `CoreState::output_device`, which is `pub(crate)`.
 #[derive(Clone, Default)]
 pub(super) struct OutputOpenGate {
-    released: Arc<(Mutex<bool>, Condvar)>,
+    state: Arc<(Mutex<OutputOpenGateState>, Condvar)>,
+}
+
+#[derive(Default)]
+struct OutputOpenGateState {
+    entered: bool,
+    released: bool,
 }
 
 impl OutputOpenGate {
     pub(super) fn release(&self) {
-        let (released, wake) = &*self.released;
-        *released.lock().unwrap() = true;
+        let (state, wake) = &*self.state;
+        state.lock().unwrap().released = true;
         wake.notify_all();
     }
 
+    /// Blocks the calling thread until `open_output` is parked on the gate.
+    ///
+    /// Call this off the async workers (`spawn_blocking`). The parked
+    /// `open_output` holds a runtime worker, and a task woken from inside that
+    /// poll lands in the worker's LIFO slot, which other workers cannot steal,
+    /// so an async waiter there would never run to release the gate.
+    pub(super) fn wait_until_entered(&self) {
+        let (state, wake) = &*self.state;
+        let (state, timeout) = wake
+            .wait_timeout_while(state.lock().unwrap(), Duration::from_secs(30), |state| {
+                !state.entered
+            })
+            .unwrap();
+        assert!(
+            state.entered && !timeout.timed_out(),
+            "open_output never reached the output gate"
+        );
+    }
+
     fn wait(&self) {
-        let (released, wake) = &*self.released;
-        let mut released = released.lock().unwrap();
-        while !*released {
-            released = wake.wait(released).unwrap();
+        let (state, wake) = &*self.state;
+        let mut state = state.lock().unwrap();
+        state.entered = true;
+        wake.notify_all();
+        while !state.released {
+            state = wake.wait(state).unwrap();
         }
     }
 }
@@ -852,7 +904,8 @@ pub(super) enum ManagerLifecycle {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct ManagerStartingGate {
-    started: Arc<AtomicBool>,
+    /// Number of manager setup iterations that have parked on the gate.
+    entries: Arc<AtomicUsize>,
     started_notify: Arc<Notify>,
     released: Arc<AtomicBool>,
     released_notify: Arc<Notify>,
@@ -864,13 +917,21 @@ impl ManagerStartingGate {
     }
 
     pub(super) async fn wait_started(&self) {
-        let notified = self.started_notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if self.started.load(Relaxed) {
-            return;
+        self.wait_entries(1).await;
+    }
+
+    /// Waits until `count` setup iterations (the initial start plus any
+    /// restarts) have parked on the gate.
+    pub(super) async fn wait_entries(&self, count: usize) {
+        loop {
+            let notified = self.started_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.entries.load(Relaxed) >= count {
+                return;
+            }
+            notified.await;
         }
-        notified.await;
     }
 
     pub(super) fn release(&self) {
@@ -885,7 +946,7 @@ impl ManagerStartingGate {
         if self.released.load(Relaxed) {
             return;
         }
-        self.started.store(true, Relaxed);
+        self.entries.fetch_add(1, Relaxed);
         self.started_notify.notify_waiters();
         notified.await;
     }

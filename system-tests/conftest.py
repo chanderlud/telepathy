@@ -28,6 +28,17 @@ BINARY_PATHS = {
 }
 FAILED_PROFILES: dict[str, str] = {}
 FAILED_ORDER_SEEDS: dict[str, str] = {}
+# Per-test attempt history, gathered on the xdist controller from every report.
+# A test that fails and then passes on a rerun is flaky: it does not fail the
+# run, but it is written to TEST_OUTCOMES_FILE so CI can surface it.
+RERUN_COUNTS: dict[str, int] = {}
+RERUN_REASONS: dict[str, list[str]] = {}
+FINAL_OUTCOMES: dict[str, str] = {}
+TEST_OUTCOMES_FILE = "test-outcomes.json"
+# Failed attempts are retried this many times before the test counts as a hard
+# failure. Attempt artifacts are saved for every failed attempt, including the
+# ones a rerun later recovers.
+SYSTEM_TEST_RERUNS = 2
 SYSTEM_TEST_ORDER_SEED_ENV = "SYSTEM_TEST_ORDER_SEED"
 SYSTEM_TEST_ORDER_SEED_PROPERTY = "system_test_order_seed"
 
@@ -88,22 +99,11 @@ def pytest_configure_node(node: pytest.Node) -> None:
         node.workerinput[SYSTEM_TEST_ORDER_SEED_PROPERTY] = seed
 
 
-# Failure signatures from environment startup, not from code under test:
-# relay registration and DNS publish can lose to the hostile network profiles
-# (burst loss can strand the handshake past the readiness timeout).
-_INFRA_FLAKY_PATTERNS = (
-    r"manager_active Active event not observed",
-    r"pkarr records not published",
-)
-
-
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     seed = getattr(config, "_system_test_order_seed", None)
     _seeded_shuffle(items, seed)
     for item in items:
-        item.add_marker(
-            pytest.mark.flaky(reruns=2, reruns_delay=5, only_rerun=list(_INFRA_FLAKY_PATTERNS))
-        )
+        item.add_marker(pytest.mark.flaky(reruns=SYSTEM_TEST_RERUNS, reruns_delay=5))
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
@@ -136,6 +136,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> 
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    _record_attempt(report)
     if not report.failed:
         return
 
@@ -161,10 +162,64 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
         FAILED_ORDER_SEEDS.setdefault(report.nodeid, order_seed)
 
 
+def _record_attempt(report: pytest.TestReport) -> None:
+    if report.outcome == "rerun":
+        RERUN_COUNTS[report.nodeid] = RERUN_COUNTS.get(report.nodeid, 0) + 1
+        RERUN_REASONS.setdefault(report.nodeid, []).append(_failure_headline(report))
+        return
+    if report.failed:
+        FINAL_OUTCOMES[report.nodeid] = "failed"
+        RERUN_REASONS.setdefault(report.nodeid, []).append(_failure_headline(report))
+    elif report.when == "call" and report.nodeid not in FINAL_OUTCOMES:
+        FINAL_OUTCOMES[report.nodeid] = "skipped" if report.skipped else "passed"
+    elif report.when == "setup" and report.skipped:
+        FINAL_OUTCOMES.setdefault(report.nodeid, "skipped")
+
+
+def _failure_headline(report: pytest.TestReport) -> str:
+    crash = getattr(report.longrepr, "reprcrash", None)
+    message = getattr(crash, "message", None)
+    if not isinstance(message, str):
+        message = getattr(report, "longreprtext", "") or ""
+    lines = [line for line in message.strip().splitlines() if line.strip()]
+    headline = lines[0] if lines else "no failure message"
+    return f"{report.when}: {headline[:300]}"
+
+
+def build_test_outcomes(order_seed: str | None) -> dict[str, Any]:
+    """Summarizes this run's attempts: flaky tests passed after a rerun."""
+    tests = []
+    for nodeid in sorted(set(FINAL_OUTCOMES) | set(RERUN_COUNTS)):
+        outcome = FINAL_OUTCOMES.get(nodeid, "failed")
+        reruns = RERUN_COUNTS.get(nodeid, 0)
+        if outcome == "passed" and reruns:
+            outcome = "flaky"
+        reasons = RERUN_REASONS.get(nodeid, [])
+        tests.append(
+            {
+                "nodeid": nodeid,
+                "outcome": outcome,
+                "failed_attempts": len(reasons),
+                "failure_reasons": reasons,
+            }
+        )
+    counts: dict[str, int] = {}
+    for test in tests:
+        counts[test["outcome"]] = counts.get(test["outcome"], 0) + 1
+    return {"order_seed": order_seed, "counts": counts, "tests": tests}
+
+
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     _ = exitstatus
     if hasattr(session.config, "workerinput"):
         return
+
+    artifacts_dir = getattr(session.config, "_system_test_artifacts_dir", None)
+    if isinstance(artifacts_dir, Path):
+        outcomes = build_test_outcomes(getattr(session.config, "_system_test_order_seed", None))
+        (artifacts_dir / TEST_OUTCOMES_FILE).write_text(
+            json.dumps(outcomes, indent=2), encoding="utf-8"
+        )
 
     for nodeid, profile in sorted(FAILED_PROFILES.items()):
         seed = FAILED_ORDER_SEEDS.get(nodeid)

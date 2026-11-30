@@ -20,6 +20,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
+use telepathy_core::internal::state::CallSlotState;
 use telepathy_core::types::{CallState, CodecConfig, Contact, SessionStatus};
 use tokio::sync::Notify;
 use tokio::time::sleep;
@@ -245,6 +246,160 @@ async fn stale_room_goodbye_during_rejoin_negotiation_survives_until_peer_affirm
     shutdown_guard.disarm();
     drop(shutdown_guard);
     client_a.telepathy.end_call().await;
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
+}
+
+/// A room handshake that ends before admission must still discard the
+/// `start_call` permit `join_room` latched on the session. `join_room`
+/// notifies every member session; a session that answers the peer's room
+/// `Hello` instead of dialing never consumes that permit. When the local
+/// `end_call` abandons the admission, a surviving permit wakes the idle
+/// session with no room installed, so it dials the former room peer as a
+/// direct call: the slot flips to `PendingOutgoing` (an immediate
+/// `join_room` fails with `CallAlreadyActive`) and the peer, still in its
+/// room, answers `Busy`.
+///
+/// Bob's `Connected` delivery is parked, so his handshake is deterministically
+/// waiting on admission when he ends the room. The permit is seeded so the
+/// test does not depend on which side's session dialed the room leg.
+#[tokio::test(flavor = "multi_thread")]
+async fn aborted_room_admission_discards_latched_start_call_permit() {
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+    let codec_config = CodecConfig::new(true, true, 5.0);
+    let key_a = SecretKey::generate();
+    let key_b = SecretKey::generate();
+    let contact_a = Contact::new("Amélie Laurent".to_string(), key_a.public().to_string())
+        .expect("contact a invalid");
+    let contact_b = Contact::new("Björn Ødegaard".to_string(), key_b.public().to_string())
+        .expect("contact b invalid");
+    let peer_a = contact_a.get_peer_id().to_string();
+    let peer_b = contact_b.get_peer_id().to_string();
+    let members = sorted_room_members(&contact_a, &contact_b);
+
+    let call_states_a = Arc::new(Mutex::new(Vec::new()));
+    let call_states_b = Arc::new(Mutex::new(Vec::new()));
+    let connected_gate_b = ConnectedCallbackGate::new();
+
+    let client_a = build_client(
+        relay_map,
+        key_a,
+        vec![contact_b.clone()],
+        &codec_config,
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        call_states_a.clone(),
+    )
+    .await;
+    let client_b = build_client_with_connected_gate(
+        relay_map,
+        key_b,
+        vec![contact_a.clone()],
+        &codec_config,
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        call_states_b.clone(),
+        connected_gate_b.clone(),
+    )
+    .await;
+    let shutdown_guard = TwoClientShutdownGuard {
+        a: &client_a,
+        b: &client_b,
+        dropped: AtomicBool::new(false),
+    };
+
+    client_a.telepathy.start_session(&contact_b).await;
+    client_b.telepathy.start_session(&contact_a).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+
+    let (join_a, join_b) = tokio::join!(
+        client_a.telepathy.join_room(members.clone()),
+        client_b.telepathy.join_room(members.clone()),
+    );
+    join_a.expect("alice should join the room");
+    join_b.expect("bob should join the room");
+    wait_for_room_join_count(&call_states_a, &peer_b, 1).await;
+    // Bob's controller is parked delivering Connected before it admits the
+    // leg, so Bob's session handshake is waiting on admission.
+    connected_gate_b.wait_for_connected().await;
+
+    let b_session_for_a = client_b
+        .telepathy
+        .inner
+        .session_states
+        .read()
+        .await
+        .get(&contact_a.get_peer_id())
+        .cloned()
+        .expect("bob should have a session for alice while in the room");
+    b_session_for_a.start_call.notify_one();
+    // Every slot acquisition bumps the ownership generation and releases keep
+    // it, so an unchanged generation after the window proves nothing claimed
+    // the slot, even for a stray dial too brief for the state sampler to see.
+    let room_slot_b = client_b
+        .telepathy
+        .inner
+        .core_state
+        .call_slot
+        .snapshot()
+        .expect("call slot snapshot should succeed");
+    assert_eq!(room_slot_b.state, CallSlotState::RoomCall);
+
+    client_b.telepathy.end_call().await;
+    connected_gate_b.release();
+
+    assert_slot_remains_outside_direct_call_states(
+        &client_b,
+        &contact_a.get_peer_id(),
+        "bob",
+        Duration::from_secs(2),
+    )
+    .await;
+    let idle_slot_b = client_b
+        .telepathy
+        .inner
+        .core_state
+        .call_slot
+        .snapshot()
+        .expect("call slot snapshot should succeed");
+    assert_eq!(
+        (idle_slot_b.state, idle_slot_b.generation),
+        (CallSlotState::Idle, room_slot_b.generation),
+        "nothing may claim bob's slot after he abandons the room; \
+         room={room_slot_b:?} after={idle_slot_b:?}"
+    );
+    let states_b = call_state_snapshot(&call_states_b);
+    assert!(
+        !states_b
+            .iter()
+            .any(|state| matches!(state, CallState::CallEnded(..))),
+        "bob must not dial alice directly after abandoning the room admission; \
+         got states={states_b:?}"
+    );
+
+    client_b
+        .telepathy
+        .join_room(members)
+        .await
+        .expect("bob should rejoin once his abandoned room has released the slot");
+    // Bob's first admission was abandoned before RoomJoin, so his only
+    // RoomJoin for alice comes from the rejoin.
+    wait_for_room_join_count(&call_states_b, &peer_a, 1).await;
+    wait_for_room_join_count(&call_states_a, &peer_b, 2).await;
+
+    shutdown_guard.disarm();
+    drop(shutdown_guard);
+    client_a.telepathy.end_call().await;
+    client_b.telepathy.end_call().await;
     client_a.telepathy.shutdown().await;
     client_b.telepathy.shutdown().await;
 }
@@ -572,19 +727,23 @@ async fn cancelled_room_interrupts_gated_peer_output_setup() {
         .await;
 
     let operation_a = CancellationToken::new();
-    // Cancel A's room operation once its per-peer `setup_output` reaches the
-    // host (recorded as `OpenOutput`), then release the gate so the cancelled
-    // call can return. Without the cancellation race A's room controller
-    // strands on the gated `open_output`; with the race, cancelling interrupts
-    // it and tears this generation down.
+    // Cancel A's room operation while its per-peer `setup_output` is parked in
+    // the gated `open_output`, then release the gate so the cancelled call can
+    // return. Without the cancellation race A's room controller strands on the
+    // gated `open_output`; with the race, cancelling interrupts it and tears
+    // this generation down.
+    //
+    // The gate itself is the only signal that A is parked there. B's
+    // `RoomJoin(a)` is not: B emits it after its own local admission, right
+    // after sending its HelloAck, so cancelling on it can tear A's room down
+    // before A ever reaches `setup_output`. The waiter runs on a blocking
+    // thread because the parked `open_output` holds a runtime worker; see
+    // `OutputOpenGate::wait_until_entered`.
     let cancel_after_open_output = {
-        let device_probe = device_probe.clone();
         let operation = operation_a.clone();
         let output_gate = output_gate.clone();
-        tokio::spawn(async move {
-            device_probe
-                .wait_for(DeviceSelectionOperation::OpenOutput, MOCK_DEVICE_ID, 1)
-                .await;
+        tokio::task::spawn_blocking(move || {
+            output_gate.wait_until_entered();
             operation.cancel();
             output_gate.release();
         })
@@ -601,16 +760,13 @@ async fn cancelled_room_interrupts_gated_peer_output_setup() {
         .await
         .expect("client b should join room");
 
-    // B observing A's RoomJoin means the room handshake completed both ways; A
-    // has therefore received B's Join and its `setup_output` is blocked inside
-    // the gated `open_output`.
-    wait_for_room_join_count(&call_states_b, &peer_a, 1).await;
-
-    operation_a.cancel();
-    output_gate.release();
     cancel_after_open_output
         .await
         .expect("output gate cancellation task should finish");
+    // The gated open was A's per-peer output on the selected device.
+    device_probe
+        .wait_for(DeviceSelectionOperation::OpenOutput, MOCK_DEVICE_ID, 1)
+        .await;
 
     wait_for_slot_idle(&client_a, &peer_a).await;
     assert!(
@@ -1514,6 +1670,11 @@ async fn room_end_releases_slot_and_allows_rejoin() {
     b_session_for_a.start_call.notify_one();
 
     client_a.telepathy.end_call().await;
+    // A's teardown goodbye reaches B while B is still in the room, so B
+    // correctly reports A's departure. Waiting for it before B ends makes the
+    // gen-1 event order deterministic; otherwise B's own end_call races the
+    // goodbye and the Leave appears only when the goodbye wins.
+    wait_for_room_leave_count(&call_states_b, &peer_a, 1).await;
     client_b.telepathy.end_call().await;
     wait_for_slot_idle(&client_a, &peer_a).await;
     wait_for_slot_idle(&client_b, &peer_b).await;
@@ -1591,8 +1752,9 @@ async fn room_end_releases_slot_and_allows_rejoin() {
 
     // The post-rejoin window must not produce a spurious `RoomLeave` after
     // the second `RoomJoin` — exact failure mode from the system-test artifacts.
+    // B's single baseline Leave is A's gen-1 departure observed above.
     wait_for_no_extra_room_leave(&call_states_a, &peer_b, 0, Duration::from_secs(3)).await;
-    wait_for_no_extra_room_leave(&call_states_b, &peer_a, 0, Duration::from_secs(3)).await;
+    wait_for_no_extra_room_leave(&call_states_b, &peer_a, 1, Duration::from_secs(3)).await;
 
     let states_a = call_state_snapshot(&call_states_a);
     let states_b = call_state_snapshot(&call_states_b);
@@ -1601,13 +1763,9 @@ async fn room_end_releases_slot_and_allows_rejoin() {
         0,
         "client a should not observe a RoomLeave for client b across the end_call -> join_room cycle; got states={states_a:?}"
     );
-    assert_eq!(
-        room_leave_count(&states_b, &peer_a),
-        0,
-        "client b should not observe a RoomLeave for client a across the end_call -> join_room cycle; got states={states_b:?}"
-    );
-    // Intermediate `end_call` -> `join_room` is a local slot transition (Idle
+    // A's own `end_call` -> `join_room` is a local slot transition (Idle
     // asserted above), not a wire `RoomLeave` — locked in as `Join, Join`.
+    // B saw A leave its still-active gen-1 room exactly once, then rejoined.
     assert_room_event_sequence(
         &states_a,
         &peer_b,
@@ -1616,7 +1774,11 @@ async fn room_end_releases_slot_and_allows_rejoin() {
     assert_room_event_sequence(
         &states_b,
         &peer_a,
-        [RoomEventKind::Join, RoomEventKind::Join],
+        [
+            RoomEventKind::Join,
+            RoomEventKind::Leave,
+            RoomEventKind::Join,
+        ],
     );
 
     shutdown_guard.disarm();
