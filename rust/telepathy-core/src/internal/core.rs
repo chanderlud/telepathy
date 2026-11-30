@@ -2109,6 +2109,24 @@ where
                     &mut pending_slot,
                 )
                 .await?;
+                // A plain goodbye is the caller hanging up on this offer. When our own dial
+                // replaced this session meanwhile, `release_pending` keeps the generation for
+                // the replacement, but no re-drive is coming: drop the prompt instead of
+                // parking it, and release the generation (a newer call keeps its slot, as
+                // the release only matches this negotiation's snapshot).
+                if matches!(
+                    result,
+                    Ok(ProtocolMessage::Goodbye {
+                        reason: GoodbyeReason::None
+                    })
+                ) {
+                    if let Some(guard) = prompt_guard.as_mut() {
+                        guard.disarm();
+                    }
+                    if let Some(slot) = pending_slot.take() {
+                        slot.release()?;
+                    }
+                }
                 if let Some(cancel) = cancel_prompt {
                     cancel.notify_one();
                 }

@@ -52,6 +52,26 @@ call on Bob's side fails with `CallAlreadyActive` until then.
 No new message type was needed: `Goodbye` already means "the offer is over",
 and an idle session previously ignored it as unexpected.
 
+## The second ordering
+
+The first PR CI nightly with flake reporting (run 46325584578) caught a closer
+ordering: Alice's plain goodbye reaches Bob's old session and cancels the
+prompt, but Bob's winning dial has replaced that session by the time it
+releases the pending slot. `release_pending` keeps the generation for a
+replaced session, so the replacement can adopt it, and the prompt guard then
+parks the already-cancelled prompt (or the generation leaks). Bob sees the
+prompt disappear, but his slot stays held.
+
+A plain `Goodbye` during the prompt is the caller hanging up, so that branch
+now disarms the guard and releases this negotiation's generation regardless
+of whether the session was replaced. The release is generation-matched, so a
+newer call keeps its slot.
+
+`caller_hang_up_racing_callee_glare_win_releases_callee_slot` forces it: the
+test holds Bob's session map while his dial queues on it, so the old
+session's release queues behind the dial on the fair lock and sees a replaced
+session.
+
 ## Testing the ordering
 
 `caller_cancel_during_glare_allows_immediate_room_join_without_second_prompt`
