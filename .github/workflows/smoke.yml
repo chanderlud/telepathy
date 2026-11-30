@@ -198,25 +198,3 @@ jobs:
           $bad = Select-String -Path app.log, app-err.log -Pattern 'Unhandled Exception|PanicException|MissingPluginException' -ErrorAction SilentlyContinue
           if ($bad) { $bad; exit 1 }
           Stop-Process -Id $p.Id -Force
-
-  web:
-    runs-on: ubuntu-24.04
-    name: Launch on Web (headless Chrome)
-    steps:
-      - name: Download Web artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: telepathy_ubuntu-24.04_web
-          path: build/web
-
-      - name: Launch app and assert clean startup
-        run: |
-          set -eux
-          python3 -m http.server 8080 --directory build/web/telepathy > /dev/null 2>&1 &
-          SERVER_PID=$!
-          google-chrome --headless=new --no-sandbox --disable-gpu \
-            --enable-logging=stderr --v=0 --virtual-time-budget=20000 \
-            --dump-dom http://localhost:8080 > dom.html 2> console.log || true
-          kill $SERVER_PID || true
-          grep -qE 'flt-scene-host|flutter-view|flt-glass-pane' dom.html
-          ! grep -E 'Uncaught|MissingPluginException|Panicked' console.log

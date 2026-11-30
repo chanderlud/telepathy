@@ -5,7 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   test('web loading screen remains branded until Flutter first frame', () {
     final indexHtml = File('web/index.html').readAsStringSync();
+    final startupJs = File('web/startup.js').readAsStringSync();
     const firstFrameListener = "window.addEventListener('flutter-first-frame'";
+    const startupScript = '<script src="startup.js"></script>';
     const bootstrapScript =
         '<script src="flutter_bootstrap.js" async></script>';
 
@@ -18,12 +20,13 @@ void main() {
     expect(indexHtml, contains('#222425'));
     expect(indexHtml, contains('#5538e5'));
     expect(indexHtml, contains('transition: opacity'));
-    expect(indexHtml, contains("loader.classList.add('is-hidden')"));
-    expect(indexHtml, contains('loader.remove()'));
+    expect(startupJs, contains(firstFrameListener));
+    expect(startupJs, contains("loader.classList.add('is-hidden')"));
+    expect(startupJs, contains('loader.remove()'));
 
-    final firstFrameListenerIndex = indexHtml.indexOf(firstFrameListener);
+    final startupScriptIndex = indexHtml.indexOf(startupScript);
     final bootstrapScriptIndex = indexHtml.indexOf(bootstrapScript);
-    expect(firstFrameListenerIndex, greaterThanOrEqualTo(0));
-    expect(bootstrapScriptIndex, greaterThan(firstFrameListenerIndex));
+    expect(startupScriptIndex, greaterThanOrEqualTo(0));
+    expect(bootstrapScriptIndex, greaterThan(startupScriptIndex));
   });
 }

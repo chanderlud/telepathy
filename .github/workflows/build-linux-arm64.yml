@@ -1,0 +1,112 @@
+name: Build Linux ARM64
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/build-linux-arm64.yml
+      - .github/workflows/release.yml
+      - linux/**
+      - rust_builder/**
+      - rust/Cargo.lock
+      - pubspec.lock
+      - distribute_options.yaml
+  workflow_call:
+    inputs:
+      sha:
+        description: Validated commit SHA to build for a release
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build on Ubuntu ${{ matrix.ubuntu }} ARM64
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ubuntu: '20.04'
+            lld: lld-10
+            libstdcpp: libstdc++-10-dev
+            # Newer ARM64 Dart SDKs require glibc 2.34. Focal ships 2.31.
+            flutter_ref: '3.44.8'
+          - ubuntu: '22.04'
+            lld: lld-14
+            libstdcpp: libstdc++-12-dev
+          - ubuntu: '24.04'
+            lld: lld-18
+            libstdcpp: libstdc++-12-dev
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Cache Cargo downloads
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo-cache/registry/index
+            ~/.cargo-cache/registry/cache
+            ~/.cargo-cache/git/db
+          key: cargo-cross-ubuntu${{ matrix.ubuntu }}-aarch64-${{ hashFiles('rust/**/Cargo.lock') }}
+          restore-keys: cargo-cross-ubuntu${{ matrix.ubuntu }}-aarch64-
+
+      - name: Build and package in Ubuntu ${{ matrix.ubuntu }}
+        env:
+          UBUNTU_VERSION: ${{ matrix.ubuntu }}
+          LLD_PACKAGE: ${{ matrix.lld }}
+          LIBSTDCPP_PACKAGE: ${{ matrix.libstdcpp }}
+          FLUTTER_REF: ${{ matrix.flutter_ref || 'stable' }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          mkdir -p "$HOME/.cargo-cache/registry" "$HOME/.cargo-cache/git" artifacts
+
+          docker run --rm --pull=always --platform linux/arm64 \
+            --volume "$GITHUB_WORKSPACE:/workspace" --workdir /workspace \
+            --volume "$HOME/.cargo-cache/registry:/root/.cargo/registry" \
+            --volume "$HOME/.cargo-cache/git:/root/.cargo/git" \
+            --env UBUNTU_VERSION --env LLD_PACKAGE --env LIBSTDCPP_PACKAGE --env FLUTTER_REF \
+            --env DEBIAN_FRONTEND=noninteractive --env CARGO_TERM_COLOR=always \
+            --interactive "ubuntu:$UBUNTU_VERSION" bash -seuo pipefail <<'BUILD'
+          getconf GNU_LIBC_VERSION
+          apt-get update -q
+          apt-get install -q -y protobuf-compiler clang cmake git ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev "$LIBSTDCPP_PACKAGE" libasound2-dev libsecret-1-dev \
+            rpm patchelf dpkg-cross ca-certificates curl unzip "$LLD_PACKAGE" \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+
+          # Cargokit builds with stable. Install it inside each fresh container.
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
+            sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
+          export PATH="$HOME/.cargo/bin:/flutter/bin:$HOME/.pub-cache/bin:$PATH"
+          rustup run stable rustc --version --verbose
+
+          git config --global --add safe.directory /workspace
+          git clone --depth 1 --branch "$FLUTTER_REF" https://github.com/flutter/flutter.git /flutter
+          flutter --version
+          dart pub global activate flutter_distributor
+
+          if [[ "$UBUNTU_VERSION" == '20.04' ]]; then
+            export CC=clang CXX=clang++
+            export CC_aarch64_unknown_linux_gnu=clang CXX_aarch64_unknown_linux_gnu=clang++
+          fi
+          "${CC:-cc}" --version
+
+          flutter_distributor release --name=distribution --jobs=release-distribution-linux-deb,release-distribution-linux-rpm
+          mv dist/*/telepathy-*-linux.deb artifacts/telepathy.deb
+          mv dist/*/telepathy-*-linux.rpm artifacts/telepathy.rpm
+          mv build/linux/arm64/release/bundle artifacts/telepathy
+          BUILD
+
+      - name: Upload ARM64 artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: telepathy_ubuntu${{ matrix.ubuntu }}_aarch64
+          path: artifacts
+          if-no-files-found: error

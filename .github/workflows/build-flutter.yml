@@ -160,8 +160,18 @@ jobs:
         run: flutter build ios ${{ startsWith(github.ref, 'refs/tags/') && '--release' || '--debug' }} --no-codesign
 
       - name: Build Flutter
-        if: matrix.info.target != 'macos' && matrix.info.target != 'ios' && (matrix.info.target != 'linux' || !startsWith(github.ref, 'refs/tags/'))
-        run: flutter build ${{ matrix.info.target }} ${{ startsWith(github.ref, 'refs/tags/') && '--release' || '--debug' }} ${{ matrix.info.target == 'web' && startsWith(github.ref, 'refs/tags/') && '--base-href /' || '' }}
+        if: matrix.info.target != 'macos' && matrix.info.target != 'ios' && matrix.info.target != 'web' && (matrix.info.target != 'linux' || !startsWith(github.ref, 'refs/tags/'))
+        run: flutter build ${{ matrix.info.target }} ${{ startsWith(github.ref, 'refs/tags/') && '--release' || '--debug' }}
+
+      - name: Compile Flutter web
+        if: matrix.info.target == 'web'
+        run: flutter build web ${{ startsWith(github.ref, 'refs/tags/') && '--release --base-href /' || '--debug' }} --no-web-resources-cdn
+
+      - name: Launch web with Cloudflare Pages headers
+        if: matrix.info.target == 'web'
+        run: |
+          python3 -m pip install --target "$RUNNER_TEMP/web-smoke" playwright==1.61.0
+          PYTHONPATH="$RUNNER_TEMP/web-smoke" python3 .github/scripts/smoke_web.py build/web
 
       - name: Package deb & rpm
         if: matrix.info.target == 'linux' && startsWith(github.ref, 'refs/tags/')

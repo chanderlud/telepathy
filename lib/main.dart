@@ -12,10 +12,11 @@ import 'package:telepathy/app.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';
-import 'package:telepathy/core/rust/frb_generated.dart';
 import 'package:telepathy/core/rust/overlay.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/rust_init.dart'
+    if (dart.library.js_interop) 'package:telepathy/core/rust_init_web.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:telepathy/core/rust/flutter/logging.dart';
 
@@ -26,7 +27,7 @@ Future<void> main(List<String> args) async {
   }
 
   try {
-    await RustLib.init();
+    await initRust();
   } catch (e, st) {
     debugPrint('RustLib.init failed: $e');
     debugPrint('$st');
