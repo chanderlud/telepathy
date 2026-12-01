@@ -5,7 +5,8 @@ use super::common;
 use super::common::{
     ClientHarness, DEFAULT_SAMPLE_RATE, PendingAcceptProbe, TwoClientShutdownGuard,
     assert_call_slot_idle, build_client, build_client_with_accept_probe, call_state_snapshot,
-    init_test_tracing, shared_relay_map, wait_for_connected, wait_for_log_line, wait_for_sessions,
+    init_test_tracing, log_lines_containing, shared_relay_map, wait_for_connected,
+    wait_for_log_line, wait_for_sessions,
 };
 use iroh::{RelayMap, SecretKey};
 use std::sync::atomic::Ordering::Relaxed;
@@ -15,7 +16,7 @@ use std::time::Duration;
 use telepathy_audio::devices::{AudioHost, MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::callbacks::{MockCoreCallbacks, MockCoreStatisticsCallback};
-use telepathy_core::internal::state::CallSlotState;
+use telepathy_core::internal::state::{CallSlotState, SessionState};
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig, NetworkConfig, ScreenshareConfig};
@@ -646,6 +647,132 @@ async fn race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_
         "alice must reach Connected on the call bob accepted",
     )
     .await;
+
+    shutdown_guard.disarm();
+    drop(shutdown_guard);
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
+}
+
+/// Finding `call_negotiation-4`
+/// (docs/findings/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-4).
+///
+/// Mechanism: `start_call` acquires the `PendingOutgoing` slot and notifies the session
+/// that is current under the map read lock. When a dial collision installs a replacement
+/// before that session polls the permit, the replaced session still runs
+/// `negotiate_outgoing_call`, `acquire_outgoing_call_slot` answers `StaleSession`, and the
+/// stale session reported `CallEnded("A call is already active")` even though the
+/// replacement re-arms the same pending call (`session_rearmed_pending_outgoing`) and
+/// connects it.
+///
+/// The collision install is synchronous, so the test reproduces the state it leaves
+/// behind directly: it swaps Alice's map entry for Bob to a fresh `SessionState` (the
+/// replacement, as `session_lifecycle` does for stale-Hello coverage), holds the
+/// pending outgoing slot the way `start_call` does, and hands the `start_call` permit to
+/// the replaced session. Once that session has skipped the call, the real session is
+/// restored as the replacement and re-armed exactly like `session_outer` does, and the call
+/// must connect with no `CallEnded` before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn race_call_negotiation_stale_session_start_call_reports_spurious_already_active() {
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+    let codec_config = CodecConfig::new(true, true, 5.0);
+    let key_a = SecretKey::generate();
+    let key_b = SecretKey::generate();
+    let contact_a = Contact::new("Amélie Durand".to_string(), key_a.public().to_string())
+        .expect("contact a invalid");
+    let contact_b = Contact::new("Bartholomew Okafor".to_string(), key_b.public().to_string())
+        .expect("contact b invalid");
+    let peer_b = contact_b.get_peer_id();
+    let call_states_a = Arc::new(Mutex::new(Vec::new()));
+    let call_states_b = Arc::new(Mutex::new(Vec::new()));
+
+    let client_a = build_client(
+        relay_map,
+        key_a,
+        vec![contact_b.clone()],
+        &codec_config,
+        mock_host(),
+        call_states_a.clone(),
+    )
+    .await;
+    let client_b = build_client(
+        relay_map,
+        key_b,
+        vec![contact_a.clone()],
+        &codec_config,
+        mock_host(),
+        call_states_b.clone(),
+    )
+    .await;
+    let shutdown_guard = TwoClientShutdownGuard {
+        a: &client_a,
+        b: &client_b,
+        dropped: AtomicBool::new(false),
+    };
+
+    client_a.telepathy.start_session(&contact_b).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+
+    // A collision winner has been installed for Bob; the session it replaces has not
+    // been torn down yet.
+    let replaced = {
+        let mut states = client_a.telepathy.inner.session_states.write().await;
+        let replaced = states
+            .get(&peer_b)
+            .cloned()
+            .expect("alice has a session for bob");
+        states.insert(peer_b, Arc::new(SessionState::new_for_test()));
+        replaced
+    };
+
+    // `start_call` acquired the pending outgoing slot and notified the session that was
+    // current a moment earlier.
+    let call_slot = &client_a.telepathy.inner.core_state.call_slot;
+    assert!(
+        call_slot
+            .try_acquire(CallSlotState::PendingOutgoing, Some(peer_b))
+            .expect("call slot acquire"),
+        "precondition: alice's slot is idle before the call"
+    );
+    replaced.start_call.notify_one();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while log_lines_containing(&["outgoing_call_left_to_replacement"]).is_empty()
+        && log_lines_containing(&["outgoing_call_skipped_stale_session"]).is_empty()
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the replaced session never consumed the start_call permit"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // The replacement takes over: it is the current session and re-arms the pending
+    // outgoing call, as `session_outer` does on start.
+    client_a
+        .telepathy
+        .inner
+        .session_states
+        .write()
+        .await
+        .insert(peer_b, Arc::clone(&replaced));
+    replaced.start_call.notify_one();
+
+    let connected = wait_for_call_state_after(
+        &call_states_a,
+        0,
+        is_connected,
+        Duration::from_secs(10),
+        "alice connects the call the replacement re-armed",
+    )
+    .await;
+    let before_connected = call_state_snapshot(&call_states_a)[..connected].to_vec();
+    assert!(
+        !before_connected.iter().any(is_call_ended),
+        "the replaced session reported the call it handed to its replacement as ended: \
+         {before_connected:?}"
+    );
 
     shutdown_guard.disarm();
     drop(shutdown_guard);

@@ -2217,6 +2217,18 @@ where
                     return Ok(OutgoingNegotiationOutcome::SessionStopped);
                 }
                 OutgoingSlotDecision::StaleSession => {
+                    // `start_call` notified this session just before a collision replaced
+                    // it. The replacement re-arms the pending outgoing call and connects it,
+                    // so reporting "already active" from here would contradict that call.
+                    let snapshot = call_slot.snapshot()?;
+                    if snapshot.state == CallSlotState::PendingOutgoing
+                        && snapshot.direct_peer == Some(peer)
+                        && session_relation(&self.session_states, peer, io.state.id).await
+                            == SessionRelation::Replaced
+                    {
+                        info!(event = "outgoing_call_left_to_replacement", peer.id = %peer);
+                        return Ok(OutgoingNegotiationOutcome::CallEnded);
+                    }
                     info!(event = "outgoing_call_skipped_stale_session", peer.id = %peer);
                     let message = CallEndMessage::from_text(CALL_END_ALREADY_ACTIVE);
                     self.callbacks
