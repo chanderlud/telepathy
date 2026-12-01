@@ -6,7 +6,7 @@ use super::common::{
     ClientHarness, DEFAULT_SAMPLE_RATE, PendingAcceptProbe, TwoClientShutdownGuard,
     assert_call_slot_idle, build_client, build_client_with_accept_probe, call_state_snapshot,
     init_test_tracing, log_lines_containing, shared_relay_map, wait_for_connected,
-    wait_for_log_line, wait_for_sessions,
+    wait_for_log_line, wait_for_log_line_count, wait_for_sessions,
 };
 use iroh::{RelayMap, SecretKey};
 use std::sync::atomic::Ordering::Relaxed;
@@ -22,15 +22,19 @@ use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig, NetworkConfig, ScreenshareConfig};
 use tokio::sync::Notify;
 
-/// Parks the statistics `post` observation once armed.
+/// Parks a callback observation once armed (statistics `post` or chat `message_received`).
 ///
-/// `statistics_collector` awaits `post(...)` inside its `update_interval` select arm, so a
+/// As a statistics park: `statistics_collector` awaits `post(...)` inside its `update_interval` select arm, so a
 /// parked `post` keeps the collector task alive after `stop_io` is cancelled. `call()` then
 /// blocks on `statistics_handle.await` during teardown, *after* `call_controller` has
 /// returned and *before* `call_handshake` releases the call slot. That is the window in
 /// which the slot is still `ActiveDirect` but nobody polls `SessionState::end_call` anymore.
+///
+/// As a chat park: `call_controller` awaits `message_received` inline in its loop, so a
+/// parked chat delivery keeps the controller from reading the control stream or polling
+/// `end_call` until the park is released.
 #[derive(Clone, Default)]
-struct StatisticsPark {
+struct CallbackPark {
     armed: Arc<AtomicBool>,
     entered: Arc<AtomicUsize>,
     entered_notify: Arc<Notify>,
@@ -38,7 +42,7 @@ struct StatisticsPark {
     released_notify: Arc<Notify>,
 }
 
-impl StatisticsPark {
+impl CallbackPark {
     fn arm(&self) {
         self.armed.store(true, Relaxed);
     }
@@ -74,13 +78,15 @@ impl StatisticsPark {
 }
 
 /// Minimal callback mock for the client whose call teardown must be parked: every
-/// observation resolves immediately except `statistics_callback().post` once the park
-/// is armed. Mirrors `construct_mock_callbacks` in `common.rs` minus the probes this
-/// module does not need (the shared constructor has no control point for `post`).
+/// observation resolves immediately except `statistics_callback().post` and
+/// `message_received` once their park is armed. Mirrors `construct_mock_callbacks` in
+/// `common.rs` minus the probes this module does not need (the shared constructor has no
+/// control point for `post` or chat delivery).
 fn stats_parked_callbacks(
     contacts: Vec<Contact>,
     call_states: Arc<Mutex<Vec<CallState>>>,
-    park: StatisticsPark,
+    park: CallbackPark,
+    chat_park: CallbackPark,
     accept_handle: fn() -> tokio::task::JoinHandle<bool>,
 ) -> MockCoreCallbacks {
     let mut mock = MockCoreCallbacks::new();
@@ -123,6 +129,15 @@ fn stats_parked_callbacks(
         })
     });
 
+    mock.expect_message_received().returning(move |_| {
+        let chat_park = chat_park.clone();
+        Box::pin(async move {
+            if chat_park.armed.load(Relaxed) {
+                chat_park.wait_released().await;
+            }
+        })
+    });
+
     mock.expect_statistics_callback().returning(move || {
         let park = park.clone();
         let mut mock = MockCoreStatisticsCallback::new();
@@ -148,7 +163,8 @@ async fn build_client_with_stats_park<H>(
     codec_config: &CodecConfig,
     host: H,
     call_states: Arc<Mutex<Vec<CallState>>>,
-    park: StatisticsPark,
+    park: CallbackPark,
+    chat_park: CallbackPark,
     accept_handle: fn() -> tokio::task::JoinHandle<bool>,
 ) -> ClientHarness<H>
 where
@@ -162,7 +178,7 @@ where
         None,
         Some(common::shared_address_lookup().clone()),
     );
-    let mock = stats_parked_callbacks(contacts, call_states, park, accept_handle);
+    let mock = stats_parked_callbacks(contacts, call_states, park, chat_park, accept_handle);
     let mut telepathy: common::MockTelepathyHandle<H> = TelepathyHandle::new(
         host,
         &network_config,
@@ -293,7 +309,7 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
     let accept_probe_b = PendingAcceptProbe::default();
-    let stats_park_a = StatisticsPark::default();
+    let stats_park_a = CallbackPark::default();
 
     let client_a = build_client_with_stats_park(
         relay_map,
@@ -303,6 +319,7 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
         mock_host(),
         call_states_a.clone(),
         stats_park_a.clone(),
+        CallbackPark::default(),
         auto_accept_prompt,
     )
     .await;
@@ -482,7 +499,8 @@ async fn race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot
         &codec_config,
         mock_host(),
         call_states_b.clone(),
-        StatisticsPark::default(),
+        CallbackPark::default(),
+        CallbackPark::default(),
         crashing_accept_prompt,
     )
     .await;
@@ -773,6 +791,199 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
         "the replaced session reported the call it handed to its replacement as ended: \
          {before_connected:?}"
     );
+
+    shutdown_guard.disarm();
+    drop(shutdown_guard);
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
+}
+
+/// Finding `call_negotiation-5`
+/// (docs/findings/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-5).
+///
+/// Mechanism: in a double hang-up both `call_controller`s exit on their own `end_call`
+/// and each writes a plain `Goodbye`. The goodbyes cross, so neither controller reads the
+/// peer's; each lands on the peer's session after its call is over. On the callee side it
+/// is harmless: the caller's goodbye precedes its next `Hello` on the stream, so the idle
+/// session reads it first and ignores it. The caller's next `Hello`, however, is not
+/// ordered against the peer's goodbye: when the caller redials before reading it, the
+/// stale goodbye is the first message `negotiate_outgoing_call` sees and
+/// `handle_outgoing_hello_response` ends the new call with "did not accept". The callee,
+/// which never sent a goodbye for the new offer, accepts it and connects alone; the
+/// caller drops its `HelloAck` as `session_message_unexpected`, so the callee stays on
+/// a call nobody else is in (system test `test_call_double_hang_up_then_next_call_connects`).
+///
+/// Interleaving forced by the test:
+/// 1. Alice calls Bob; Bob auto-accepts; both reach `Connected`.
+/// 2. Bob's chat delivery is parked and Alice sends a chat, so Bob's `call_controller`
+///    sits inside `message_received`: it reads nothing and polls nothing.
+/// 3. Bob hangs up: his `end_call` latches a permit for the live call and blocks on the
+///    slot release.
+/// 4. Alice hangs up: her controller writes a goodbye (unread by Bob's parked controller)
+///    and releases her slot. She redials at once; her negotiation sends `Hello` and waits
+///    for `HelloAck` (`outgoing_negotiation_waiting_hello_ack`).
+/// 5. Bob's park is released. His controller's biased select takes the hang-up before the
+///    queued goodbye and writes its own goodbye, which reaches Alice's waiting negotiation.
+///    Bob's idle session then reads Alice's goodbye (ignored) and her new `Hello`.
+///
+/// Invariant: the call placed after the double hang-up connects on both sides; it must
+/// never leave one side `Connected` while the other ended it.
+#[tokio::test(flavor = "multi_thread")]
+async fn race_call_negotiation_crossing_hang_up_goodbye_ends_next_call_on_one_side_only() {
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+    let codec_config = CodecConfig::new(true, true, 5.0);
+    let key_a = SecretKey::generate();
+    let key_b = SecretKey::generate();
+    let peer_b = key_b.public().to_string();
+    let contact_a = Contact::new("Amélie Durand".to_string(), key_a.public().to_string())
+        .expect("contact a invalid");
+    let contact_b =
+        Contact::new("Bartholomew Okafor".to_string(), peer_b.clone()).expect("contact b invalid");
+
+    let call_states_a = Arc::new(Mutex::new(Vec::new()));
+    let call_states_b = Arc::new(Mutex::new(Vec::new()));
+    let chat_park_b = CallbackPark::default();
+
+    let client_a = build_client_with_stats_park(
+        relay_map,
+        key_a,
+        vec![contact_b.clone()],
+        &codec_config,
+        mock_host(),
+        call_states_a.clone(),
+        CallbackPark::default(),
+        CallbackPark::default(),
+        auto_accept_prompt,
+    )
+    .await;
+    let client_b = build_client_with_stats_park(
+        relay_map,
+        key_b,
+        vec![contact_a.clone()],
+        &codec_config,
+        mock_host(),
+        call_states_b.clone(),
+        CallbackPark::default(),
+        chat_park_b.clone(),
+        auto_accept_prompt,
+    )
+    .await;
+    let shutdown_guard = TwoClientShutdownGuard {
+        a: &client_a,
+        b: &client_b,
+        dropped: AtomicBool::new(false),
+    };
+
+    client_a.telepathy.start_session(&contact_b).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+
+    // First call: both sides connect.
+    client_a
+        .telepathy
+        .start_call(&contact_b)
+        .await
+        .expect("alice starts the first call");
+    wait_for_connected(&call_states_a, "alice connects the first call").await;
+    wait_for_connected(&call_states_b, "bob connects the first call").await;
+
+    // Park Bob's controller inside the chat delivery so it stops reading the stream.
+    chat_park_b.arm();
+    let mut chat = client_a.telepathy.build_chat(
+        &contact_b,
+        "On raccroche tous les deux ? 📞".to_string(),
+        vec![],
+    );
+    client_a
+        .telepathy
+        .send_chat(&mut chat)
+        .await
+        .expect("alice's chat goes out on the live call");
+    tokio::time::timeout(Duration::from_secs(10), chat_park_b.wait_entered())
+        .await
+        .expect("bob's controller parks inside message_received once the chat arrives");
+
+    // Bob hangs up: the first poll latches the hang-up for his live call, which cannot be
+    // observed until the controller leaves the parked chat delivery.
+    let mut end_call_b = Box::pin(client_b.telepathy.end_call());
+    assert!(
+        tokio::time::timeout(Duration::ZERO, end_call_b.as_mut())
+            .await
+            .is_err(),
+        "precondition: bob's end_call blocks while his parked controller holds the slot"
+    );
+
+    // Alice hangs up at the same moment and redials straight away.
+    tokio::time::timeout(Duration::from_secs(10), client_a.telepathy.end_call())
+        .await
+        .expect("alice's end_call returns once her controller releases the slot");
+    assert_call_slot_idle(&client_a, "alice's slot is free after her hang-up");
+    let baseline_a = call_state_snapshot(&call_states_a).len();
+    let baseline_b = call_state_snapshot(&call_states_b).len();
+    client_a
+        .telepathy
+        .start_call(&contact_b)
+        .await
+        .expect("alice redials bob on the same session");
+    wait_for_log_line_count(
+        &["outgoing_negotiation_waiting_hello_ack", &peer_b],
+        2,
+        "alice's second Hello is on the wire",
+    )
+    .await;
+    assert_eq!(
+        client_b.telepathy.inner.core_state.call_slot.current(),
+        CallSlotState::ActiveDirect,
+        "precondition: bob is still in the first call, so his goodbye has not been written"
+    );
+
+    // Bob's controller resumes: it writes its hang-up goodbye into Alice's negotiation.
+    chat_park_b.release();
+    tokio::time::timeout(Duration::from_secs(10), end_call_b)
+        .await
+        .expect("bob's end_call returns once his first call releases the slot");
+
+    let first_a = wait_for_call_state_after(
+        &call_states_a,
+        baseline_a,
+        |state| is_connected(state) || is_call_ended(state),
+        Duration::from_secs(15),
+        "alice settles the call she placed after the double hang-up",
+    )
+    .await;
+    let settled_a = call_state_snapshot(&call_states_a)[first_a].clone();
+    let first_b = wait_for_call_state_after(
+        &call_states_b,
+        baseline_b,
+        |state| is_connected(state) || is_call_ended(state),
+        Duration::from_secs(15),
+        "bob settles the call alice placed after the double hang-up",
+    )
+    .await;
+    let settled_b = call_state_snapshot(&call_states_b)[first_b].clone();
+    assert!(
+        is_connected(&settled_a) && is_connected(&settled_b),
+        "the call placed after a double hang-up must connect on both sides; bob's goodbye for \
+         the previous call must not end it (alice: {settled_a:?}, bob: {settled_b:?})"
+    );
+    assert_eq!(
+        log_lines_containing(&["stale_call_goodbye_ignored", &peer_b]).len(),
+        1,
+        "the interleaving must deliver bob's previous-call goodbye into alice's negotiation"
+    );
+
+    // The connected call is real on both ends: a hang-up reaches the other side.
+    client_a.telepathy.end_call().await;
+    wait_for_call_state_after(
+        &call_states_b,
+        first_b + 1,
+        is_call_ended,
+        Duration::from_secs(10),
+        "bob observes alice ending the second call",
+    )
+    .await;
+    assert_call_slot_idle(&client_a, "alice's slot is free after the second call");
+    assert_call_slot_idle(&client_b, "bob's slot is free after the second call");
 
     shutdown_guard.disarm();
     drop(shutdown_guard);
