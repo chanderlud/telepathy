@@ -59,6 +59,8 @@ pub enum ErrorKind {
     NoEncoderAvailable,
     NoIdentityAvailable,
     CallAlreadyActive,
+    /// Chat was sent to a contact without an active direct call.
+    NoActiveCall,
     SessionStopped,
     NoSessionForContact,
     ManagerRestartDuringCall,
@@ -246,6 +248,7 @@ impl Display for Error {
                 ErrorKind::NoEncoderAvailable => "No encoder available".to_string(),
                 ErrorKind::NoIdentityAvailable => "No identity available".to_string(),
                 ErrorKind::CallAlreadyActive => "A call is already active".to_string(),
+                ErrorKind::NoActiveCall => "No active call with this contact".to_string(),
                 ErrorKind::SessionStopped => "Session stopped".to_string(),
                 ErrorKind::NoSessionForContact => "No session found for contact".to_string(),
                 ErrorKind::ManagerRestartDuringCall =>

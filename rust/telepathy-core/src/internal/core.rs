@@ -2819,6 +2819,10 @@ where
     ) -> Result<CallControllerOutcome> {
         let identity = self.peer_id().await;
         let mut stream_errors_open = true;
+        // Chat left in the session channel by an earlier call (sent just before it
+        // ended) belongs to that call. Discard it before `CallVideo::new` opens this
+        // call's registration, which is what admits new chat from `send_chat`.
+        while o.message_receiver.try_recv().is_ok() {}
         let mut video = CallVideo::new(
             o.state,
             &self.core_state.screenshare_config,

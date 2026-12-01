@@ -34,11 +34,21 @@ failed 5/5.
 
 | ID | Status | Location | Mechanism | Test | Observed failure |
 |---|---|---|---|---|---|
-| protocol_transport-1 | confirmed | `internal.rs` `send_chat` (channel created in `core.rs` `initialize_session`, `channel::<ProtocolMessage>(8)`) | `send_chat` awaits a bounded per-session channel that only `call_controller` drains; with a connected session and no call it fills after 8 messages and the 9th blocks forever | `race_protocol_transport_send_chat_blocks_forever_without_active_call` | 5/5 FAIL — `send_chat #9` still pending after 5 s |
-| protocol_transport-2 | confirmed | same | Chat accepted outside a call is parked in the session channel and flushed to the peer by the next call's controller | `race_protocol_transport_stale_chat_is_flushed_on_the_next_call` | 5/5 FAIL — B receives `"typed-before-any-call"` during the next call |
+| protocol_transport-1 | fixed | `internal.rs` `send_chat` (channel created in `core.rs` `initialize_session`, `channel::<ProtocolMessage>(8)`) | `send_chat` awaits a bounded per-session channel that only `call_controller` drains; with a connected session and no call it fills after 8 messages and the 9th blocks forever | `race_protocol_transport_send_chat_blocks_forever_without_active_call` | 5/5 FAIL — `send_chat #9` still pending after 5 s; passes after the fix |
+| protocol_transport-2 | fixed | same | Chat accepted outside a call is parked in the session channel and flushed to the peer by the next call's controller | `race_protocol_transport_stale_chat_is_flushed_on_the_next_call`, `race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_next_call` | 5/5 FAIL — B receives `"typed-before-any-call"` during the next call; passes after the fix |
 | protocol_transport-3 | suspected | `connections.rs` `RoomConnectionRegistry` (`removed: HashSet<usize>`) | `Connection::stable_id()` is the heap address of the connection state; removed ids are never pruned, so a reconnect allocated at a recycled address is treated as removed and never receives room audio | none (not forceable through the API) | — |
 
 ## protocol_transport-1: `send_chat` blocks forever once the session chat channel is full
+
+**Status: Fixed.** `send_chat` now requires an `ActiveDirect` slot for the receiver and the
+running call controller's per-call registration (`SessionState::video_commands(owner)`),
+returns `ErrorKind::NoActiveCall` ("No active call with this contact") otherwise, and races the
+channel send against that registration closing. Write-up:
+[chat-outside-active-call-parked-2026-12-01.md](../../solutions/runtime-errors/chat-outside-active-call-parked-2026-12-01.md).
+
+The original test asserted that the first eight sends with no call return `Ok`, which encoded
+the defect as the contract; it now asserts that all nine return `NoActiveCall` promptly. The
+no-session path, which used to return `Ok(())` and drop the message, returns the same error.
 
 **Location.** `TelepathyHandle::send_chat` (`rust/telepathy-core/src/internal.rs`) looks the
 peer's `SessionState` up in `session_states` and does
@@ -83,6 +93,18 @@ return `ErrorKind::NoActiveCall`) instead of awaiting a channel nobody drains. I
 the next call" is ever intended, it must be bounded and documented; today it is neither.
 
 ## protocol_transport-2: chat queued outside a call is flushed into the next call
+
+**Status: Fixed.** Same gate as protocol_transport-1, plus `call_controller` drains the session
+channel with `try_recv` before `CallVideo::new` opens the call's registration, so chat accepted
+for an earlier call that ended before writing it is discarded instead of delivered into the
+next call. The original test expected the pre-call send to return `Ok`; it now expects
+`NoActiveCall` and also checks that a message sent inside the call is delivered (and is the
+only one). The new `race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_next_call`
+covers the variant the gate alone cannot: eight messages accepted while A's controller is held
+in a parked `message_received` callback, a ninth waiting for capacity, then a hang-up and a
+second call on the same session. It fails without the drain (B receives the eight stale
+messages) and without the `closed()` race (the ninth send stays blocked and lands in the
+second call).
 
 **Location.** Same channel; `call_controller` starts its loop with
 `select! { ... o.message_receiver.recv() => write_message(...) }` and nothing drains stale
