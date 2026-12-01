@@ -1969,7 +1969,28 @@ where
                 if let Some(guard) = prompt_guard.as_mut() {
                     guard.disarm();
                 }
-                if !accept_result? {
+                let accepted = match accept_result {
+                    Ok(accepted) => accepted,
+                    Err(error) => {
+                        // The platform prompt task died without answering. Give up the
+                        // pending generation and decline before reporting the failure;
+                        // nothing else owns it once this negotiation returns.
+                        error!(event = "accept_prompt_task_failed", ?error);
+                        release_pending(
+                            &self.session_states,
+                            peer,
+                            io.state.id,
+                            &mut pending_slot,
+                        )
+                        .await?;
+                        if let Some(cancel) = cancel_prompt.as_ref() {
+                            cancel.notify_one();
+                        }
+                        _ = write_message(io.send, &ProtocolMessage::Reject).await;
+                        return Err(error.into());
+                    }
+                };
+                if !accepted {
                     if io.state.stop_session.is_cancelled() {
                         abort_negotiation_session_stopped(
                             &self.session_states,
