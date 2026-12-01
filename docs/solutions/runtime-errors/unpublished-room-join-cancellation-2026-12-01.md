@@ -92,6 +92,11 @@ snapshot, so a stale `end_call` cannot cancel a newer join.
   cancelled join finishes a blocking device query.
 - A join cancelled by shutdown returns `Ok(())`, the same as a join whose
   `operation` was cancelled.
+- Other room members may briefly see the member join and then leave. While
+  the join is pending, its admission accepts the handshakes that members
+  already in the room keep dialing; cancelling the join drops those
+  connections, so the members get `RoomJoin` followed by `RoomLeave`. The
+  member who hung up never enters the room.
 
 ## Prevention
 
@@ -104,6 +109,11 @@ snapshot, so a stale `end_call` cannot cancel a newer join.
   `race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot`,
   `race_room_controller_shutdown_never_returns_while_join_controller_is_in_setup`,
   `race_room_controller_shutdown_during_pre_spawn_join_publishes_no_room`.
+- System tests in `system-tests/tests/test_scenarios.py` force the same windows
+  over real networking with CLI audio-device stalls:
+  `test_room_end_call_during_join_setup_leaves_room`,
+  `test_room_shutdown_during_join_setup_exits`,
+  `test_room_cancelled_join_releases_slot_for_retry`.
 
 ## Related Issues
 
