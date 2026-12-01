@@ -1,8 +1,9 @@
 use crate::events::Event;
+use crate::stalls::{StallKind, StallTarget, Stalls};
 use std::collections::HashMap;
 use std::sync::Arc;
 use telepathy_core::native::NativeCallbacks;
-use telepathy_core::types::Contact;
+use telepathy_core::types::{Contact, ManagerState, SessionStatus};
 use tokio::sync::{Mutex, RwLock, oneshot, watch};
 use uuid::Uuid;
 
@@ -13,15 +14,21 @@ pub struct Hub {
     pub event_tx: tokio::sync::mpsc::UnboundedSender<Event>,
     pub contacts: Arc<RwLock<HashMap<String, Contact>>>,
     pub pending_prompts: Arc<Mutex<HashMap<String, PromptSlot>>>,
+    stalls: Stalls,
 }
 
 impl Hub {
     pub fn new(event_tx: tokio::sync::mpsc::UnboundedSender<Event>) -> Self {
         Self {
+            stalls: Stalls::new(event_tx.clone()),
             event_tx,
             contacts: Arc::new(RwLock::new(HashMap::new())),
             pending_prompts: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub fn stalls(&self) -> &Stalls {
+        &self.stalls
     }
 
     pub fn build_callbacks(&self) -> NativeCallbacks {
@@ -35,6 +42,9 @@ impl Hub {
         let tx_for_message = self.event_tx.clone();
         let tx_for_manager = self.event_tx.clone();
         let tx_for_video = self.event_tx.clone();
+        let stalls_for_get_contact = self.stalls.clone();
+        let stalls_for_session_status = self.stalls.clone();
+        let stalls_for_manager = self.stalls.clone();
 
         NativeCallbacks::new(
             move |contact_id, ringtone, response_tx, mut cancel_rx| {
@@ -77,10 +87,16 @@ impl Hub {
             },
             move |peer_id| {
                 let contacts = Arc::clone(&contacts_for_get_contact);
+                let stalls = stalls_for_get_contact.clone();
                 Box::pin(async move {
-                    let peer = peer_id;
-                    let guard = contacts.read().await;
-                    guard.values().find(|c| c.id_eq(peer.clone())).cloned()
+                    let found = {
+                        let guard = contacts.read().await;
+                        guard.values().find(|c| c.id_eq(peer_id.clone())).cloned()
+                    };
+                    stalls
+                        .hold(StallKind::GetContact, StallTarget::PeerBytes(&peer_id))
+                        .await;
+                    found
                 })
             },
             move |state| {
@@ -91,7 +107,13 @@ impl Hub {
             },
             move |(peer, status)| {
                 let tx = tx_for_session_status.clone();
+                let stalls = stalls_for_session_status.clone();
                 Box::pin(async move {
+                    if matches!(status, SessionStatus::Connecting) {
+                        stalls
+                            .hold(StallKind::SessionConnecting, StallTarget::PeerId(&peer))
+                            .await;
+                    }
                     let _ = tx.send(Event::SessionStatus { peer, status });
                 })
             },
@@ -116,7 +138,13 @@ impl Hub {
             },
             move |state| {
                 let tx = tx_for_manager.clone();
+                let stalls = stalls_for_manager.clone();
                 Box::pin(async move {
+                    if matches!(state, ManagerState::Stopped) {
+                        stalls
+                            .hold(StallKind::ManagerStopped, StallTarget::Any)
+                            .await;
+                    }
                     let _ = tx.send(Event::ManagerActive(state));
                 })
             },
