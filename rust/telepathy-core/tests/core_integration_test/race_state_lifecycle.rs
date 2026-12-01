@@ -1,6 +1,6 @@
 //! Race-hunt reproductions: state_lifecycle scope.
 //!
-//! See docs/plans/2026-12-01-core-race-hunt/state_lifecycle.md for the findings
+//! See docs/findings/2026-12-01-core-race-hunt/state_lifecycle.md for the findings
 //! these tests reproduce. Every test here FAILS on the current code.
 
 use super::common::{
@@ -179,7 +179,7 @@ async fn start_ready(handle: &mut MockHandle) {
     }
 }
 
-/// Finding `state_lifecycle-1` (docs/plans/2026-12-01-core-race-hunt/state_lifecycle.md#state_lifecycle-1).
+/// Finding `state_lifecycle-1` (docs/findings/2026-12-01-core-race-hunt/state_lifecycle.md#state_lifecycle-1).
 ///
 /// Mechanism: `TelepathyCore::session_manager` tears the manager down in this order:
 /// `manager_state(Stopped).await` **first**, then `cancel_outbound_connections`,
@@ -379,7 +379,7 @@ async fn call_ended_recorded_after(call_states: &Arc<Mutex<Vec<CallState>>>, aft
     }
 }
 
-/// Finding `state_lifecycle-2` (docs/plans/2026-12-01-core-race-hunt/state_lifecycle.md#state_lifecycle-2).
+/// Finding `state_lifecycle-2` (docs/findings/2026-12-01-core-race-hunt/state_lifecycle.md#state_lifecycle-2).
 ///
 /// Mechanism: `TelepathyHandle::stop_session` replaces the desired runtime, which
 /// cancels the current manager iteration; its teardown runs `reset_sessions`,

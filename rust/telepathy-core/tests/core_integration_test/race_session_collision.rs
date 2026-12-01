@@ -1,5 +1,5 @@
 //! Race-hunt reproductions: session_collision scope.
-//! See docs/plans/2026-12-01-core-race-hunt/session_collision.md
+//! See docs/findings/2026-12-01-core-race-hunt/session_collision.md
 
 use super::common::{
     DEFAULT_SAMPLE_RATE, ManagerLifecycle, build_client, build_client_with_options,

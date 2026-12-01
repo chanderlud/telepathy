@@ -1,5 +1,5 @@
 //! Race-hunt reproductions: protocol_transport scope (orchestrator).
-//! See docs/plans/2026-12-01-core-race-hunt/protocol_transport.md
+//! See docs/findings/2026-12-01-core-race-hunt/protocol_transport.md
 
 use super::common::{
     ClientHarness, ContactLookupProbe, DEFAULT_SAMPLE_RATE, ManagerLifecycle, MockTelepathyHandle,

@@ -1,5 +1,5 @@
 //! Race-hunt reproductions: manager_dials scope.
-//! See docs/plans/2026-12-01-core-race-hunt/manager_dials.md
+//! See docs/findings/2026-12-01-core-race-hunt/manager_dials.md
 
 use super::common::{
     DEFAULT_SAMPLE_RATE, ManagerLifecycle, build_client_with_options, init_test_tracing,

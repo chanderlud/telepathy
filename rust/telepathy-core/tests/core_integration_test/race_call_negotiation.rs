@@ -1,5 +1,5 @@
 //! Race-hunt reproductions: call_negotiation scope.
-//! See docs/plans/2026-12-01-core-race-hunt/call_negotiation.md
+//! See docs/findings/2026-12-01-core-race-hunt/call_negotiation.md
 
 use super::common;
 use super::common::{
@@ -240,7 +240,7 @@ fn is_call_ended(state: &CallState) -> bool {
 }
 
 /// Finding `call_negotiation-1`
-/// (docs/plans/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-1).
+/// (docs/findings/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-1).
 ///
 /// Mechanism: `SessionState::end_call` is a `Notify` whose permit outlives the call it
 /// was raised for. `TelepathyHandle::end_call` snapshots the slot, calls
@@ -424,7 +424,7 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
 }
 
 /// Finding `call_negotiation-3`
-/// (docs/plans/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-3).
+/// (docs/findings/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-3).
 ///
 /// Mechanism: in `negotiate_incoming_call` the accepted branch starts with
 /// `if !accept_result?` while `pending_slot` still owns the `PendingIncoming`
@@ -519,7 +519,7 @@ async fn race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot
 }
 
 /// Finding `call_negotiation-2`
-/// (docs/plans/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-2).
+/// (docs/findings/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-2).
 ///
 /// Mechanism: same latched `SessionState::end_call` permit as `call_negotiation-1`,
 /// raised through the public API while an incoming offer is prompting.

@@ -1,5 +1,5 @@
 //! Race-hunt reproductions: room_controller scope.
-//! See docs/plans/2026-12-01-core-race-hunt/room_controller.md
+//! See docs/findings/2026-12-01-core-race-hunt/room_controller.md
 
 use super::common::{
     CallbackCapturingAudioHost, ClientHarness, DeviceSelectionOperation, DeviceSelectionProbe,
@@ -19,7 +19,7 @@ use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
 /// Finding `room_controller-1`
-/// (docs/plans/2026-12-01-core-race-hunt/room_controller.md#room_controller-1).
+/// (docs/findings/2026-12-01-core-race-hunt/room_controller.md#room_controller-1).
 ///
 /// Mechanism: `TelepathyHandle::end_call` resolves the owner snapshot to a teardown
 /// handle at observation time. For a `RoomCall` owner it only knows two handles:
@@ -322,7 +322,7 @@ where
 }
 
 /// Finding `room_controller-2`
-/// (docs/plans/2026-12-01-core-race-hunt/room_controller.md#room_controller-2).
+/// (docs/findings/2026-12-01-core-race-hunt/room_controller.md#room_controller-2).
 ///
 /// Mechanism: `join_room_with_operation` claims the `RoomCall` slot and installs
 /// the pending admission, then runs `setup_call`, the handle lock and the controller

@@ -1,5 +1,5 @@
 //! Race-hunt reproductions: video_transport scope.
-//! See docs/plans/2026-12-01-core-race-hunt/video_transport.md
+//! See docs/findings/2026-12-01-core-race-hunt/video_transport.md
 //!
 //! No reproduction landed here. The offer/Ready/worker/stream paths cannot be reached from
 //! this harness on Linux: `RecordingConfig::capture_input` has no Linux capture device, so
