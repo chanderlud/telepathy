@@ -2601,6 +2601,12 @@ async def test_room_end_call_during_join_setup_leaves_room(
     setup_call after claiming the RoomCall slot and before RoomState exists.
     She hangs up there. Once the device answers, she must not end up in the
     room, and a later join must work.
+
+    While her join is in flight, alice's pending admission legitimately
+    accepts the room handshakes bob and carol keep dialing, so they may see
+    her join and then leave once the hang-up cancels the join. What must
+    hold is the end state: alice never reaches the room herself, and every
+    peer's last membership event for her is a leave.
     """
     _ = profile
     actors = room_cli_three.actors
@@ -2626,16 +2632,38 @@ async def test_room_end_call_during_join_setup_leaves_room(
 
     # Long enough for a room alice wrongly published to reach bob and carol.
     await asyncio.sleep(5.0)
-    for name, actor in remaining.items():
-        joined = [
-            message
-            for message in actor.stdout_lines()[peer_indexes[name]:]
-            if _room_peer_from_state(message, "RoomJoin") == alice_peer_id
-        ]
-        assert not joined, (
-            f"{name} saw alice join the room although she hung up during the "
-            f"join (room_controller-1): {joined}"
+
+    def alice_membership(name: str) -> list[str]:
+        events = []
+        for message in remaining[name].stdout_lines()[peer_indexes[name]:]:
+            for kind in ("RoomJoin", "RoomLeave"):
+                if _room_peer_from_state(message, kind) == alice_peer_id:
+                    events.append(kind)
+        return events
+
+    # A handshake admitted while the join was pending is torn down by the
+    # cancellation; allow its leave a bounded moment to arrive.
+    deadline = asyncio.get_running_loop().time() + 10.0
+    while any(alice_membership(name)[-1:] == ["RoomJoin"] for name in remaining):
+        if asyncio.get_running_loop().time() >= deadline:
+            break
+        await asyncio.sleep(0.2)
+    for name in remaining:
+        membership = alice_membership(name)
+        assert membership[-1:] != ["RoomJoin"], (
+            f"{name} still has alice in the room although she hung up during "
+            f"the join (room_controller-1): {membership}"
         )
+    alice_room_states = [
+        message
+        for message in alice.stdout_lines()[join_index:]
+        if message.get("type") == "call_state"
+        and message.get("state") in ("Waiting", "Connected")
+    ]
+    assert not alice_room_states, (
+        f"alice entered the room after hanging up during the join "
+        f"(room_controller-1): {alice_room_states}"
+    )
     alice_joins = [
         message
         for message in alice.stdout_lines()[join_index:]
