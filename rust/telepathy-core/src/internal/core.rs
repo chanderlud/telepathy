@@ -2,7 +2,9 @@
 //! negotiates incoming or outgoing calls, then transitions into direct [`call_handshake`]
 //! or room [`room_handshake`] handling.
 
+pub(crate) mod manager_states;
 mod video_call;
+use manager_states::ManagerStates;
 use video_call::CallVideo;
 
 use crate::internal::callbacks::CoreCallbacks;
@@ -288,6 +290,7 @@ where
         let (start_session, mut receive_session) = channel(8);
 
         self.start_session = Some(start_session);
+        let manager_states = ManagerStates::spawn(Arc::clone(&self.callbacks));
 
         // start the session manager
         let manager_clone = self.clone();
@@ -308,7 +311,7 @@ where
                         }
                     };
                     let result = manager_clone
-                        .session_manager(&mut receive_session, runtime.clone())
+                        .session_manager(&mut receive_session, runtime.clone(), &manager_states)
                         .await;
 
                     match result {
@@ -328,10 +331,7 @@ where
                                     error = %mark_error
                                 );
                             }
-                            manager_clone
-                                .callbacks
-                                .manager_state(ManagerState::Failed)
-                                .await;
+                            manager_states.emit(ManagerState::Failed);
                             Span::current().record("restart_count", retries);
                             error!(
                                 event = "session_manager_failed",
@@ -352,6 +352,10 @@ where
                         }
                     }
                 }
+                // The manager's last state (normally the final `Stopped`) has been
+                // handed to the frontend before the manager handle completes. This
+                // does not wait for the frontend to answer it.
+                manager_states.flush_invocations().await;
             }
             .in_current_span(),
         ))
@@ -367,6 +371,7 @@ where
         &self,
         start: &mut Receiver<(PublicKey, u64)>,
         runtime: RuntimeSnapshot,
+        manager_states: &ManagerStates,
     ) -> Result<ManagerIterationOutcome> {
         let setup_started = Instant::now();
         let iteration_cancellation = runtime.cancellation.clone();
@@ -374,12 +379,14 @@ where
         let Some(identity) = runtime.identity.as_ref() else {
             return Err(ErrorKind::NoIdentityAvailable.into());
         };
-        let setup_result = self.setup_endpoint(identity, &iteration_cancellation).await;
+        let setup_result = self
+            .setup_endpoint(identity, &iteration_cancellation, manager_states)
+            .await;
 
         let endpoint = match setup_result {
             Ok(Some(endpoint)) => endpoint,
             Ok(None) => {
-                self.callbacks.manager_state(ManagerState::Stopped).await;
+                manager_states.emit(ManagerState::Stopped);
                 return if self.core_state.stop_manager.is_cancelled() {
                     Ok(ManagerIterationOutcome::Shutdown)
                 } else {
@@ -446,17 +453,10 @@ where
                 {
                     break ManagerIterationOutcome::Continue;
                 }
-                let callbacks = Arc::clone(&self.callbacks);
-                let callback_cancellation = iteration_cancellation.clone();
-                let manager_stop = self.core_state.stop_manager.clone();
-                spawn_task(async move {
-                    select! {
-                        biased;
-                        _ = manager_stop.cancelled() => (),
-                        _ = callback_cancellation.cancelled() => (),
-                        _ = callbacks.manager_state(ManagerState::Active) => (),
-                    }
-                });
+                // Abandoned when the iteration is superseded or tears down
+                // (`stop_manager` breaks the loop straight into the teardown, which
+                // cancels `iteration_scope` before it emits `Stopped`).
+                manager_states.emit_until(ManagerState::Active, iteration_scope.clone());
                 if iteration_cancellation.is_cancelled() || !self.core_state.is_runtime_applied()? {
                     break ManagerIterationOutcome::Continue;
                 }
@@ -587,7 +587,7 @@ where
         iteration_scope.cancel();
         room_dials.cancel_all();
         self.pending_room_admission.cancel_current();
-        self.callbacks.manager_state(ManagerState::Stopped).await;
+        manager_states.emit(ManagerState::Stopped);
         self.cancel_outbound_connections.notify_waiters();
         self.outbound_attempts.write().await.clear();
         self.reset_sessions().await;
