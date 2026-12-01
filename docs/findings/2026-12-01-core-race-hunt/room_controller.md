@@ -14,13 +14,22 @@ RoomState, RoomConnectionRegistry, and the join_room / end_call paths in
 internal.rs. Reproductions live in
 rust/telepathy-core/tests/core_integration_test/race_room_controller.rs.
 
+Resolution status (2026-12-01, branch `codex/race-fix-room-join`):
+room_controller-1, -2 and -3 (both variants) share one root cause and are
+**fixed**. A room join between slot acquisition and `RoomState` publication had
+no teardown handle the public API could reach. Write-up:
+[unpublished-room-join-cancellation-2026-12-01.md](../../solutions/runtime-errors/unpublished-room-join-cancellation-2026-12-01.md).
+room_controller-4 is left documented (mitigated by the reconcile pass).
+room_controller-5 is refuted for the controller maps; the registry half was
+fixed under protocol_transport-3.
+
 | ID | status | location | mechanism | test | observed failure |
 |---|---|---|---|---|---|
-| room_controller-1 | confirmed | internal.rs:428 end_call + internal.rs:503 join_room_with_operation (slot owned, RoomState not published) | end_call resolves a RoomCall owner to a teardown handle at observation time; before publication there is none, so the hang-up is a silent no-op and the join completes | race_room_controller_end_call_during_pre_publication_join_is_dropped | FAIL 20/20 tries (2 runs x 10 with --retries 9, the second under 40-way CPU load; the earlier 5/5 run agrees): "end_call during the pre-publication join window must cancel the in-flight join: room_generation=Some(1) slot=RoomCall" |
-| room_controller-2 | confirmed | internal.rs:513-608 join_room_with_operation (drop at the first yield, ready_receiver) | a dropped join future orphans its controller with no teardown signal; the slot stays RoomCall with no room until the orphan finishes setup_input | race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot | FAIL 20/20 tries (2 runs x 10 with --retries 9, the second under 40-way CPU load; the orphan parked in open_input on every try): "a dropped pre-spawn join_room must release the RoomCall slot: orphan_parked_in_input_open=true slot=RoomCall ... slot_after_gate_release=Some(Idle)" — retry rejected with CallAlreadyActive while parked; slot Idle only after the gate is released. The pre-gate revision flaked (2 FAIL / 1 PASS under load). |
-| room_controller-3 | confirmed (post-spawn variant); the pre-spawn variant is still suspected | internal.rs:771 shutdown + core.rs:576-585 manager teardown vs. join_room publication | shutdown never signals a controller that has not published: the manager teardown takes room_state (None) and finishes, then shutdown awaits the controller, which publishes a room after shutdown began and runs until the user hangs up | race_room_controller_shutdown_never_returns_while_join_controller_is_in_setup | FAIL 10/10 tries: `shutdown()` still pending after the 8 s bound, with the join returning `Ok` and room generation `Some(1)` |
-| room_controller-4 | suspected | core.rs:3045 / 3092 / 3906 discard_stale_room_start_call | the post-loop drain of SessionState::start_call is not generation-scoped; a rejoin trigger that fires while the previous generation's handshake is still exiting is consumed | — | not reproduced (the 1s reconcile tick masks it) |
-| room_controller-5 | suspected (cross-ref) | core.rs:3437 connections.contains_key(&connection_id), 3549 peer_connections | maps keyed by Connection::stable_id (heap address) inherit the ABA recorded in protocol_transport.md; a recycled address makes a fresh Join look like a duplicate and get Aborted | — | not reproducible via the API |
+| room_controller-1 | **Fixed** — end_call cancels the join's per-join token, stored in the pending admission | internal.rs:428 end_call + internal.rs:503 join_room_with_operation (slot owned, RoomState not published) | end_call resolves a RoomCall owner to a teardown handle at observation time; before publication there is none, so the hang-up is a silent no-op and the join completes | race_room_controller_end_call_during_pre_publication_join_is_dropped | FAIL 20/20 tries (2 runs x 10 with --retries 9, the second under 40-way CPU load; the earlier 5/5 run agrees): "end_call during the pre-publication join window must cancel the in-flight join: room_generation=Some(1) slot=RoomCall" |
+| room_controller-2 | **Fixed** — a drop guard cancels the join and releases the slot if no controller was spawned; the join yields after setup_call | internal.rs:513-608 join_room_with_operation (drop at the first yield, ready_receiver) | a dropped join future orphans its controller with no teardown signal; the slot stays RoomCall with no room until the orphan finishes setup_input | race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot | FAIL 20/20 tries (2 runs x 10 with --retries 9, the second under 40-way CPU load; the orphan parked in open_input on every try): "a dropped pre-spawn join_room must release the RoomCall slot: orphan_parked_in_input_open=true slot=RoomCall ... slot_after_gate_release=Some(Idle)" — retry rejected with CallAlreadyActive while parked; slot Idle only after the gate is released. The pre-gate revision flaked (2 FAIL / 1 PASS under load). |
+| room_controller-3 | **Fixed** (both variants; pre-spawn now confirmed) — shutdown cancels the pending join after stop_manager | internal.rs:771 shutdown + core.rs:576-585 manager teardown vs. join_room publication | shutdown never signals a controller that has not published: the manager teardown takes room_state (None) and finishes, then shutdown awaits the controller, which publishes a room after shutdown began and runs until the user hangs up | race_room_controller_shutdown_never_returns_while_join_controller_is_in_setup, race_room_controller_shutdown_during_pre_spawn_join_publishes_no_room (pre-spawn) | FAIL 10/10 tries: `shutdown()` still pending after the 8 s bound, with the join returning `Ok` and room generation `Some(1)` |
+| room_controller-4 | suspected; **not fixed** (mitigated by design, see section) | core.rs:3045 / 3092 / 3906 discard_stale_room_start_call | the post-loop drain of SessionState::start_call is not generation-scoped; a rejoin trigger that fires while the previous generation's handshake is still exiting is consumed | — | not reproduced (the 1s reconcile tick masks it) |
+| room_controller-5 | **refuted** for the controller maps; the RoomConnectionRegistry half is **fixed** as protocol_transport-3 | core.rs:3437 connections.contains_key(&connection_id), 3549 peer_connections | maps keyed by Connection::stable_id (heap address) inherit the ABA recorded in protocol_transport.md; a recycled address makes a fresh Join look like a duplicate and get Aborted | — | not reproducible via the API |
 
 ## room_controller-1: end_call is a silent no-op while join_room owns the RoomCall slot before RoomState exists
 
@@ -58,6 +67,17 @@ per-join CancellationToken in PendingRoomAdmission that join_room_with_operation
 selects on at every pre-publication await (releasing the slot and finishing the
 admission exactly like the operation branches do), and have end_call cancel it
 when the snapshot matches the registry owner.
+
+Resolution: **fixed** as suggested. `join_room_with_operation` derives
+`join_cancel = operation.child_token()`, stores it in `PendingRoomAdmission` and
+uses it in place of `operation` for every later step and for the controller.
+`end_call` calls `cancel_pending_room_join(owner)` before it reads `room_state`
+(the join writes `room_state` before removing its admission, so one of the two
+is always found), then waits for the bounded slot release as usual. The join also
+yields after `setup_call` and re-checks the token, so a hang-up during the device
+query releases the slot without spawning a controller. The test passes. It takes
+about 6 s because it holds the device gate until `end_call` returns, so
+`end_call` runs out its 5 s bounded wait for the release.
 
 ## room_controller-2: a dropped join_room future orphans its controller and holds the RoomCall slot hostage
 
@@ -127,6 +147,18 @@ handed off), or make the controller treat a dropped ready_receiver /
 publication_sender as teardown before it enters setup_input, so a dropped join
 tears its orphan down immediately.
 
+Resolution: **fixed** with a drop guard. `UnpublishedRoomJoinGuard` cancels
+`join_cancel` when the join future is dropped before publication. If the
+controller has not been spawned yet, the guard also releases the slot
+(`release_if_match`, generation safe). After the spawn, the controller's existing
+`operation` branches tear it down. The guard is disarmed at publication. The
+test's abort lands while `setup_call` is blocked; the abort only takes effect at
+the join's next yield point. Before the fix that point was `ready_receiver`,
+after the controller spawn. The join now yields right after `setup_call`, so the
+aborted future is dropped before any controller exists: the slot is idle at once,
+`open_input` is never entered and the retry succeeds. That yield also covers a
+caller timeout that elapses during the device query.
+
 ## room_controller-3: shutdown never returns while a room controller is in setup (post-spawn variant confirmed)
 
 TelepathyHandle::shutdown (internal.rs:771) runs TelepathyCore::shutdown
@@ -174,11 +206,31 @@ manager task to exit removes that ordering hole; the test then failed 10/10.
 
 The pre-spawn variant (the join still inside `setup_call` when shutdown runs:
 shutdown returns, then the join spawns a controller after shutdown returned and
-publishes a room no manager will ever reconcile) is not yet reproduced.
+publishes a room no manager will ever reconcile) was not reproduced during the
+hunt. It is now reproduced by
+`race_room_controller_shutdown_during_pre_spawn_join_publishes_no_room`. The join
+parks in `setup_call` on the `InputSampleRateGate`, `shutdown()` runs to completion,
+then both gates are released. Without the fix the join returns `Ok`, publishes
+room generation 1 and opens the input device after shutdown returned (see
+Observed output).
 
 Fix direction: join_room_with_operation should
 select on stop_manager at each pre-publication await (as wait_for_runtime_applied
 already does) and the controller should treat stop_manager as a teardown signal.
+
+Resolution: **fixed** for both variants. `TelepathyCore::shutdown` cancels
+`stop_manager` and then the pending join's `join_cancel`. The controller already
+tears down on that token, and the join checks it at every pre-publication step.
+A join that installs its admission after shutdown's sweep checks `stop_manager`
+right after installing. Both sides go through the registry mutex, so one of them
+always sees the other. In the post-spawn variant shutdown now returns as soon as
+the controller's input open completes. In the pre-spawn variant shutdown still
+returns without waiting for the join, which it cannot reach: the join's future
+belongs to its caller. The join then returns without spawning a controller or
+publishing a room. The selects observing the token are not `biased`, so a
+cancellation that lands in the same poll as a ready future can let one more step
+run. Every such step is followed by an explicit `is_cancelled()` check before
+publication, so no room is published.
 
 ## room_controller-4: start_call drain is not generation-scoped (suspected)
 
@@ -198,6 +250,19 @@ cleanup_room_controller, well before the slot is released, so the drain normally
 precedes any rejoin's notify. Fix direction: tag the permit with the room
 generation the same way reconcile_room_call is tagged.
 
+Assessment (2026-12-01): **not fixed; mitigated by design.** Both drain sites
+(`room_handshake`'s exit and `abandon_room_handshake`) call
+`request_room_reconcile()` right after the drain. The `abandon_room_handshake`
+doc comment already says the discarded permit "may belong to a newer
+generation". That reconcile pass re-dials any member of the live room that is
+not admitted through the generation-tagged `reconcile_room_call`. The first
+rearm for a new generation is immediate, and later ones follow
+`room_dial_backoff`, which starts at about 100 ms. So an eaten trigger costs
+at most one backoff step; the leg is not lost. Fixing it properly would mean
+generation-tagging `SessionState::start_call`, which direct calls share and
+which the call_negotiation fixes are changing in parallel. That is not a
+small, safe change for this branch.
+
 ## Refuted hypotheses
 
 - Lost wakeup on room_reconcile (hypothesis 2): request_room_reconcile uses
@@ -213,6 +278,16 @@ generation the same way reconcile_room_call is tagged.
 - RoomConnectionRegistry removed-set growth (hypothesis 5): the registry is
   created per room_controller call, so growth is bounded by one room's churn.
   The stable_id ABA is recorded by the protocol_transport hunt.
+- Controller id maps under stable_id reuse (room_controller-5): `connections` holds
+  each `RoomConnection` (and so its `Connection`) while its id is a key, so
+  `contains_key` can only match the same live connection. A `peer_connections`
+  value whose connection was dropped can only alias a new connection in a
+  replace-with-nothing path that is a no-op. A `Leave` carries the id of a
+  connection that the handshake keeps alive until the `Leave` is queued; the
+  controller channel is FIFO, so the `Leave` is processed before any `Join`
+  from a connection that could reuse that address. The ABA is real only in
+  `RoomConnectionRegistry`'s permanent tombstones, fixed under
+  protocol_transport-3.
 - Output task ending on a full kanal channel: setup_output uses an unbounded
   channel, try_send only fails when the receiver is dropped.
 
@@ -290,3 +365,22 @@ race_room_controller_shutdown_never_returns_while_join_controller_is_in_setup (1
     panicked at telepathy-core/tests/core_integration_test/race_room_controller.rs:635:5:
 
     BUG room_controller-3: shutdown() never returned while a room controller was parked in setup_input; join outcome: Ok: the join completed; room generation after shutdown began: Some(1); slot while parked: CallSlotSnapshot { state: RoomCall, direct_peer: None, generation: 1 }
+
+race_room_controller_shutdown_during_pre_spawn_join_publishes_no_room (pre-spawn
+variant, added on `codex/race-fix-room-join`), run against the unfixed production
+code with the new test file (`--retries 2`, 3/3 tries FAIL, same assertion each time):
+
+    TRY 3 FAIL [   8.584s] (3/4) telepathy_core::core_integration_test race_room_controller::race_room_controller_shutdown_during_pre_spawn_join_publishes_no_room
+    panicked at telepathy-core/tests/core_integration_test/race_room_controller.rs:744:5:
+    a join interrupted by shutdown must not spawn a controller or publish a room after shutdown returned: room_generation=Some(1) input_opened=true states=[Waiting]
+
+The same run re-confirmed the three original reproductions on the unfixed code
+(3/3 FAIL each, identical assertions to the ones above).
+
+After the fix (same command, default profile):
+
+    PASS [   0.871s] race_room_controller_shutdown_during_pre_spawn_join_publishes_no_room
+    PASS [   0.934s] race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot
+    PASS [   0.943s] race_room_controller_shutdown_never_returns_while_join_controller_is_in_setup
+    PASS [   6.159s] race_room_controller_end_call_during_pre_publication_join_is_dropped
+    Summary [   6.162s] 4 tests run: 4 passed, 138 skipped

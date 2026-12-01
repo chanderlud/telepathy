@@ -154,8 +154,23 @@ where
         &self,
         owner: CallSlotSnapshot,
         members: &[PublicKey],
+        join_cancel: CancellationToken,
     ) -> PendingRoomAdmissionLease {
-        self.pending_room_admission.install(owner, members)
+        self.pending_room_admission
+            .install(owner, members, join_cancel)
+    }
+
+    /// Cancels the unpublished room join that owns `owner`, if there is one.
+    ///
+    /// Returns `false` when no pending join holds that exact slot snapshot (the room
+    /// has already published its `RoomState`, or the slot belongs to something else).
+    pub(crate) fn cancel_pending_room_join(&self, owner: CallSlotSnapshot) -> bool {
+        self.pending_room_admission.cancel_join_if_match(owner)
+    }
+
+    /// Cancels whatever room join is still between slot acquisition and publication.
+    pub(crate) fn cancel_any_pending_room_join(&self) {
+        self.pending_room_admission.cancel_join();
     }
 
     pub(crate) fn request_room_reconcile(&self) {
@@ -3961,6 +3976,9 @@ struct PendingRoomAdmission {
     members: HashSet<PublicKey>,
     expected_room_hash: u64,
     completion: CancellationToken,
+    /// Tears down the join that installed this admission (and its controller) before
+    /// it publishes `RoomState`; `end_call` and `shutdown` reach the join through it.
+    join_cancel: CancellationToken,
 }
 
 #[derive(Clone)]
@@ -3970,7 +3988,12 @@ struct PendingRoomNegotiationSnapshot {
 }
 
 impl PendingRoomAdmissionRegistry {
-    fn install(&self, owner: CallSlotSnapshot, members: &[PublicKey]) -> PendingRoomAdmissionLease {
+    fn install(
+        &self,
+        owner: CallSlotSnapshot,
+        members: &[PublicKey],
+        join_cancel: CancellationToken,
+    ) -> PendingRoomAdmissionLease {
         let completion = CancellationToken::new();
         let expected_room_hash = room_hash_for_peers(members);
         let previous = self
@@ -3982,6 +4005,7 @@ impl PendingRoomAdmissionRegistry {
                 members: members.iter().copied().collect(),
                 expected_room_hash,
                 completion: completion.clone(),
+                join_cancel,
             });
         if let Some(previous) = previous {
             previous.completion.cancel();
@@ -4036,6 +4060,31 @@ impl PendingRoomAdmissionRegistry {
         };
         if let Some(pending) = pending {
             pending.completion.cancel();
+        }
+    }
+
+    fn cancel_join_if_match(&self, owner: CallSlotSnapshot) -> bool {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match guard.as_ref() {
+            Some(pending) if pending.owner == owner => {
+                pending.join_cancel.cancel();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn cancel_join(&self) {
+        if let Some(pending) = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+        {
+            pending.join_cancel.cancel();
         }
     }
 
