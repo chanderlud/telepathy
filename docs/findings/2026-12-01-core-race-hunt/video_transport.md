@@ -22,10 +22,10 @@ Linux at all.
 
 | ID | Status | Location | Mechanism | Test | Observed failure |
 |---|---|---|---|---|---|
-| video_transport-1 | suspected | `core/video_call.rs:328-342` | `VideoCommand::Stop` awaits the worker join inside the call controller loop; every other control arm (Goodbye, chat, `end_call`, `stop_session`, other video actions) is starved until the worker exits | none (unreachable, see below) | — |
-| video_transport-2 | suspected | `core.rs:2753-2754`, `core/video_call.rs:42-51` | `stop_all(Teardown)` publishes Terminal events to an unbounded channel drained by an independent forwarder task; nothing orders `video_lifecycle(Terminal)` before `call_state(CallEnded)` | none (unreachable) | — |
-| video_transport-3 | suspected | `core.rs:2880-2882`, `video/transport.rs:29` | Owner-mismatch guard drops `VideoAction::Accepted`/`Identified` streams; dropping a quinn `RecvStream` sends `STOP_SENDING(0)`, and `0 == VIDEO_STREAM_CLOSED`, so the sender reads a dropped stream as a clean receiver close | none (unreachable) | — |
-| video_transport-4 | suspected (defensive) | `video/transport.rs:155-166` | `run_receiver` waits for `cancellation.cancelled()` after the router closes; correct only because `stop_all` always follows `CallVideo`'s drop | none | — |
+| video_transport-1 | suspected; assessed, left open (real, not a small fix) | `core/video_call.rs:328-342` | `VideoCommand::Stop` awaits the worker join inside the call controller loop; every other control arm (Goodbye, chat, `end_call`, `stop_session`, other video actions) is starved until the worker exits | none (unreachable, see below) | — |
+| video_transport-2 | suspected; assessed, left open (benign in Flutter) | `core.rs:2753-2754`, `core/video_call.rs:42-51` | `stop_all(Teardown)` publishes Terminal events to an unbounded channel drained by an independent forwarder task; nothing orders `video_lifecycle(Terminal)` before `call_state(CallEnded)` | none (unreachable) | — |
+| video_transport-3 | suspected; assessed, left open (unreachable today) | `core.rs:2880-2882`, `video/transport.rs:29` | Owner-mismatch guard drops `VideoAction::Accepted`/`Identified` streams; dropping a quinn `RecvStream` sends `STOP_SENDING(0)`, and `0 == VIDEO_STREAM_CLOSED`, so the sender reads a dropped stream as a clean receiver close | none (unreachable) | — |
+| video_transport-4 | suspected (defensive); assessed, left open (unreachable today) | `video/transport.rs:155-166` | `run_receiver` waits for `cancellation.cancelled()` after the router closes; correct only because `stop_all` always follows `CallVideo`'s drop | none | — |
 | H1 stale owner → command lands on a new call | refuted | `state.rs:79-83, 142-153, 1115-1127` | slot `generation` is bumped on every idle→non-idle acquisition and checked by `video_commands(owner)` | — | — |
 | H2 two live offers / stale Ready matched | refuted | `video.rs:178-199, 238-252` | `start_local` reserves under the table lock; `ready` requires phase `Offering` and role `Sender`; a late Ready/Stop/Reject for an expired id is a no-op | — | — |
 | H5 unreadable envelope ends the call | refuted | `core/video_call.rs:349-366` | scoped to the named session; replies only when `opens_session` | — | — |
@@ -149,6 +149,16 @@ Fix direction: claim under the lock and send `Stop` to the peer immediately; mov
 publishes Terminal, so the awaiting caller can be answered from `worker_joined` via a oneshot
 in the `Stopping` entry).
 
+**Assessment (fix pass, 2026-12-01): real, left open.** The mechanism holds: `handle_command(Stop)`
+awaits `VideoSessions::stop`, which waits for the worker join on the controller task, so every
+other `select!` arm in `call_controller` waits for ffmpeg shutdown. The stall is bounded by worker
+exit. The skill forbids timeouts inside workers, so that exit is the only bound. The fix moves the join
+out of the controller and answers `stop_video_source` from the supervisor. That changes the
+joined-teardown protocol (`docs/solutions/architecture-patterns/joined-video-session-teardown.md`)
+for both `stop` and `stop_all`, which is not a small, locally verifiable change. It also cannot
+be exercised on Linux, where no core can send a share. It needs the Linux capture arm or a Windows
+harness first.
+
 ## video_transport-2: Terminal video events are not ordered before CallEnded (suspected)
 
 `call` (`core.rs:2741-2754`) awaits `video_state.video.stop_all(Teardown)` after
@@ -166,6 +176,17 @@ Fix direction: make the forwarder a drain-on-drop or have `stop_all` await the f
  acknowledgement (e.g. a bounded channel with a sent-count/ack pair) before `call` proceeds
 past `stop_all`, or emit CallEnded only after the video table is confirmed drained.
 
+**Assessment (fix pass, 2026-12-01): real ordering gap, benign for the shipped frontend, left
+open.** Nothing orders the forwarder against `call_state`. Flutter, however, cannot be hurt by a
+late Terminal. `StateController.endOfCall` clears `_videoSessions`. `videoLifecycle` handles a
+Terminal by `_videoSessions.remove(key)` and returns early when nothing was removed, so a late
+Terminal is a no-op. A non-terminal event needs an active lifecycle on the same direct peer, so
+nothing is added back. The "re-insertion" worst case above does not happen. The only visible loss
+is a sender failure toast (`rejected`/`failed`/`transportEnded`) whose Terminal is delivered
+after `CallEnded`. Teardown Terminals carry `Teardown`, which never toasts. Ordering the
+forwarder needs an acknowledgement channel through `VideoSessions`, which is out of proportion
+to that effect.
+
 ## video_transport-3: dropped Accepted/Identified streams read as a clean receiver close (suspected)
 
 `call_controller` (`core.rs:2879-2883`) applies a `VideoAction` only while
@@ -182,6 +203,21 @@ mostly closed by `biased;` ordering with `end_call`/`stop_session` ahead of `nex
 Fix direction: on owner mismatch, `stream.stop(VIDEO_STREAM_REFUSED)` explicitly instead of
 dropping, and reserve a non-zero code for "closed" vs. quinn's default.
 
+**Assessment (fix pass, 2026-12-01): mechanism confirmed, unreachable today, left open.** iroh
+uses noq 1.5.0, not quinn. Its `Drop for RecvStream` (`noq-1.5.0/src/recv_stream.rs:613-638`)
+sends `stop(0)` unless `all_data_read`. An explicit `RecvStream::stop` sets `all_data_read`
+(`:288-300`), so an explicit stop does replace the implicit code. The owner-mismatch branch
+cannot run while the loop is live, though. `o.owner` is the `ActiveDirect` snapshot from
+`activate_direct_call`, and no path changes an `ActiveDirect` slot under a running controller.
+`release_if_match` callers use their own snapshot, and the direct-call one runs after `call()`
+returns. `release_if_pending_for_peer` and `clear_pending_direct` touch pending states only. The
+unconditional `release()` belongs to `audio_test`, which owns an `AudioTest` slot. Revisit if
+a parallel fix adds an `ActiveDirect` release (for example on `reset_sessions`). The fix is then
+an explicit `stop(VIDEO_STREAM_REFUSED)` in that `call_controller` arm.
+**Do not renumber `VIDEO_STREAM_CLOSED`.** Released receivers stop a finished stream with 0. Stream
+codes are outside `VIDEO_PROTOCOL_REVISION`, so a new code would make new senders report an old
+receiver's normal close as a failure, and old senders would do the reverse.
+
 ## video_transport-4: `run_receiver` depends on `stop_all` always following the router (suspected, defensive)
 
 `run_receiver` (`video/transport.rs:155-166`): when the oneshot from `InboundStreams::expect`
@@ -193,6 +229,14 @@ a future refactor that moves the stop), the receiver worker waits forever and th
 publishes Terminal. The sender's `run_sender` does not have this shape because `open_uni`/`write_preamble`
 are wrapped in `cancellable`. Fix direction: bound the wait with the session deadline, or
 cancel the session token from `CallVideo::drop`.
+
+**Assessment (fix pass, 2026-12-01): unreachable today, left open.** Between
+`controller_future.await` and `stop_all` in `call` there is no `?` or other early return. The
+only task abort in core (`helpers.rs` `abort_room_task`, native-only) targets room I/O tasks, not
+direct calls. Session teardown runs `SessionState::teardown` → `stop_all(Teardown)` itself. The
+skill forbids a worker-side timeout, and cancelling from `CallVideo::drop` would need a synchronous
+cancel path on `VideoSessions` that does not exist. Leave it as a review note for any refactor
+that moves `stop_all`.
 
 ## Refutations (evidence)
 

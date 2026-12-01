@@ -966,26 +966,49 @@ where
         }
     }
 
-    /// Sends a chat message
+    /// Sends a chat message to the peer of the active direct call.
+    ///
+    /// Chat only travels inside a direct call: the session's chat channel is read
+    /// by that call's controller alone. Without a live controller for the
+    /// receiver this returns [`ErrorKind::NoActiveCall`] instead of queueing the
+    /// message for some later call, and a send waiting for channel capacity fails
+    /// the same way when the call ends underneath it.
     pub async fn send_chat(&self, message: &mut ChatMessage) -> Result<()> {
         if !chat_message_fits_frame(&message.text, &message.attachments) {
             return Err(ErrorKind::AttachmentsTooLarge.into());
         }
 
-        let Some(state) = self
-            .inner
-            .session_states
-            .read()
-            .await
-            .get(&message.receiver)
-            .cloned()
-        else {
+        let owner = self.inner.core_state.call_slot.snapshot()?;
+        let state = if owner.state == CallSlotState::ActiveDirect
+            && owner.direct_peer == Some(message.receiver)
+        {
+            self.inner
+                .session_states
+                .read()
+                .await
+                .get(&message.receiver)
+                .cloned()
+        } else {
+            None
+        };
+        // The controller's per-call command registration is keyed by the slot
+        // owner and closes when that controller exits, so it proves the message
+        // will be read by this call rather than parked for a later one.
+        let controller = match state {
+            Some(state) => state
+                .video_commands(owner)
+                .await
+                .map(|controller| (state, controller)),
+            None => None,
+        };
+        let Some((state, controller)) = controller else {
             warn!(
                 event = "edge_case",
-                case = "send_chat_without_session",
-                peer.id = %message.receiver
+                case = "send_chat_without_active_call",
+                peer.id = %message.receiver,
+                slot.state = ?owner.state
             );
-            return Ok(());
+            return Err(ErrorKind::NoActiveCall.into());
         };
 
         // take the data out of each attachment. the frontend doesn't need it
@@ -1003,12 +1026,13 @@ where
             attachments,
         };
 
-        state
-            .message_sender
-            .send(message)
-            .await
-            .map_err(|_| Error::from(ErrorKind::MpscSend))?;
-        Ok(())
+        tokio::select! {
+            biased;
+            _ = controller.closed() => Err(ErrorKind::NoActiveCall.into()),
+            sent = state.message_sender.send(message) => {
+                sent.map_err(|_| Error::from(ErrorKind::MpscSend))
+            }
+        }
     }
 
     pub async fn request_video_source(
