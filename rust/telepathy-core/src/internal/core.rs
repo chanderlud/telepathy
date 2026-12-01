@@ -399,6 +399,11 @@ where
 
         // handles to threads spawned by the session manager
         let mut handles: Vec<JoinHandle<()>> = Vec::new();
+        // Cancelled when this iteration is superseded or starts its teardown. Every
+        // dial and accept spawned below re-checks it under the session-map write
+        // lock before publishing a session, so none can publish one after the
+        // teardown's `reset_sessions()` drained the map.
+        let iteration_scope = iteration_cancellation.child_token();
         let (dial_events, mut dial_event_receiver) = unbounded_channel();
         let mut direct_dials = HashSet::new();
         let mut room_dials = RoomDialScheduler::default();
@@ -424,8 +429,11 @@ where
                     let self_clone = self.clone();
                     let endpoint_clone = endpoint.clone();
                     let events = dial_events.clone();
+                    let dial_scope = iteration_scope.clone();
                     handles.push(spawn_task(async move {
-                        self_clone.open_session(peer_id, endpoint_clone).await;
+                        self_clone
+                            .open_session(peer_id, endpoint_clone, dial_scope)
+                            .await;
                         let _ = events.send(ManagerDialEvent::DirectCompleted(peer_id, attempt_id));
                     }));
                 }
@@ -480,7 +488,7 @@ where
                     // stalls every queued incoming connection behind one slow or
                     // abandoned handshake until the QUIC idle timeout fires.
                     let self_clone = self.clone();
-                    let accept_cancellation = iteration_cancellation.clone();
+                    let accept_cancellation = iteration_scope.clone();
                     handles.push(spawn_task(
                         async move {
                             self_clone
@@ -506,6 +514,7 @@ where
                             &direct_dials,
                             &mut room_dials,
                             &mut handles,
+                            &iteration_scope,
                         )
                         .await;
                 }
@@ -518,6 +527,7 @@ where
                             &direct_dials,
                             &mut room_dials,
                             &mut handles,
+                            &iteration_scope,
                         )
                         .await;
                 }
@@ -530,6 +540,7 @@ where
                             &direct_dials,
                             &mut room_dials,
                             &mut handles,
+                            &iteration_scope,
                         )
                         .await;
                 }
@@ -556,9 +567,10 @@ where
                         let self_clone = self.clone();
                         let endpoint_clone = endpoint.clone();
                         let events = dial_events.clone();
+                        let dial_scope = iteration_scope.clone();
                         handles.push(spawn_task(async move {
                             self_clone
-                                .open_session(peer_id, endpoint_clone)
+                                .open_session(peer_id, endpoint_clone, dial_scope)
                                 .await;
                             let _ = events.send(ManagerDialEvent::DirectCompleted(peer_id, attempt_id));
                         }));
@@ -572,6 +584,7 @@ where
         };
 
         debug!(event = "manager_teardown_start");
+        iteration_scope.cancel();
         room_dials.cancel_all();
         self.pending_room_admission.cancel_current();
         self.callbacks.manager_state(ManagerState::Stopped).await;
@@ -594,6 +607,7 @@ where
         Ok(outcome)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn reconcile_room_dials(
         &self,
         local_peer: &PublicKey,
@@ -602,6 +616,7 @@ where
         direct_dials: &HashSet<PublicKey>,
         room_dials: &mut RoomDialScheduler,
         handles: &mut Vec<JoinHandle<()>>,
+        iteration_scope: &CancellationToken,
     ) {
         let desired = self.room_state.read().await.as_ref().and_then(|state| {
             (!state.cancel.is_cancelled()).then(|| {
@@ -665,15 +680,24 @@ where
             let self_clone = self.clone();
             let endpoint_clone = endpoint.clone();
             let events = events.clone();
+            let dial_scope = iteration_scope.clone();
             handles.push(spawn_task(async move {
                 self_clone
-                    .open_room_session(launch, outbound_generation, endpoint_clone, events)
+                    .open_room_session(
+                        launch,
+                        outbound_generation,
+                        endpoint_clone,
+                        events,
+                        dial_scope,
+                    )
                     .await;
             }));
         }
     }
 
-    /// Completes one incoming handshake and starts its session.
+    /// Completes one incoming handshake and starts its session. `iteration_cancellation`
+    /// is the manager iteration's scope; `initialize_session` re-checks it before
+    /// publishing, because the contact lookup below can outlast the iteration.
     async fn accept_incoming_session(
         &self,
         accepting: Accepting,
@@ -712,7 +736,14 @@ where
 
         let candidate_attempt = self.handoff_incoming_candidate(peer_id);
         if let Err(error) = self
-            .initialize_session(peer_id, connection, None, candidate_attempt, None)
+            .initialize_session(
+                peer_id,
+                connection,
+                None,
+                candidate_attempt,
+                None,
+                &iteration_cancellation,
+            )
             .await
         {
             error!(event = "session_init_failed", error = %error);
@@ -725,6 +756,7 @@ where
         outbound_generation: u64,
         endpoint: Endpoint,
         events: UnboundedSender<ManagerDialEvent>,
+        iteration_scope: CancellationToken,
     ) {
         let peer = launch.peer;
         self.emit_outbound_status(peer, outbound_generation, SessionStatus::Connecting)
@@ -752,6 +784,7 @@ where
                                 Some(outbound_generation),
                                 None,
                                 None,
+                                &iteration_scope,
                             )
                             .await
                         {
@@ -780,7 +813,12 @@ where
         skip_all,
         fields(peer.id = %peer)
     )]
-    async fn open_session(&self, peer: PublicKey, endpoint: Endpoint) {
+    async fn open_session(
+        &self,
+        peer: PublicKey,
+        endpoint: Endpoint,
+        iteration_scope: CancellationToken,
+    ) {
         // Held until the dial fails or its session has resolved any collision.
         let in_flight = self.in_flight_dials.begin(peer);
         let generation = self.begin_outbound_attempt(peer).await;
@@ -819,7 +857,10 @@ where
         };
 
         select! {
-            _ = self.cancel_outbound_connections.notified() => {
+            biased;
+            // A token, unlike `notify_waiters()`, is still observed by a dial that
+            // was inside its Connecting callback when the teardown started.
+            _ = iteration_scope.cancelled() => {
                 warn!(event = "outbound_connection_canceled", peer = %peer);
             }
             result = connect_future => {
@@ -832,6 +873,7 @@ where
                             Some(generation),
                             None,
                             Some(in_flight),
+                            &iteration_scope,
                         )
                         .await
                     {
@@ -859,6 +901,7 @@ where
         outbound_generation: Option<u64>,
         incoming_candidate: Option<IncomingCandidateLease>,
         mut dial_landing: Option<InFlightDial>,
+        iteration_scope: &CancellationToken,
     ) -> Result<()> {
         let session_generation = match outbound_generation {
             Some(generation) => generation,
@@ -893,6 +936,15 @@ where
         let keep_new_session =
             should_keep_new_session(&local_peer, &peer, connection.side().is_client());
         let mut states = self.session_states.write().await;
+        // Checked under the same write lock `reset_sessions()` drains with: the
+        // session either lands before the drain and is torn down with the rest, or
+        // sees the cancelled iteration here and is never published.
+        if iteration_scope.is_cancelled() || self.core_state.stop_manager.is_cancelled() {
+            drop(states);
+            info!(event = "session_init_manager_stopped", peer.id = %peer);
+            connection.close(VarInt::from_u32(0), b"manager stopped");
+            return Ok(());
+        }
         let mut deferred_candidate = None;
         let mut retained_transport = None;
         let old_state_option = if let Some(old_state) = states.get(&peer).cloned() {
