@@ -4141,6 +4141,10 @@ struct IncomingRoomDecision {
 #[derive(Clone, Default)]
 struct PendingRoomAdmissionRegistry {
     inner: Arc<StdMutex<Option<PendingRoomAdmission>>>,
+    /// The join that installed the current admission, kept apart from `inner` so it
+    /// stays reachable by `end_call` and `shutdown` until it publishes `RoomState` or
+    /// is dropped, even after a manager teardown took the admission out of `inner`.
+    unpublished_join: Arc<StdMutex<Option<UnpublishedRoomJoin>>>,
 }
 
 struct PendingRoomAdmission {
@@ -4148,15 +4152,25 @@ struct PendingRoomAdmission {
     members: HashSet<PublicKey>,
     expected_room_hash: u64,
     completion: CancellationToken,
-    /// Tears down the join that installed this admission (and its controller) before
-    /// it publishes `RoomState`; `end_call` and `shutdown` reach the join through it.
-    join_cancel: CancellationToken,
+}
+
+/// Tears down a join (and its controller) that holds the `RoomCall` slot but has not
+/// published `RoomState`.
+struct UnpublishedRoomJoin {
+    owner: CallSlotSnapshot,
+    cancel: CancellationToken,
 }
 
 #[derive(Clone)]
 struct PendingRoomNegotiationSnapshot {
     expected_room_hash: u64,
     completion: CancellationToken,
+}
+
+fn lock_unpoisoned<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl PendingRoomAdmissionRegistry {
@@ -4177,11 +4191,14 @@ impl PendingRoomAdmissionRegistry {
                 members: members.iter().copied().collect(),
                 expected_room_hash,
                 completion: completion.clone(),
-                join_cancel,
             });
         if let Some(previous) = previous {
             previous.completion.cancel();
         }
+        *lock_unpoisoned(&self.unpublished_join) = Some(UnpublishedRoomJoin {
+            owner,
+            cancel: join_cancel,
+        });
         PendingRoomAdmissionLease {
             registry: self.clone(),
             owner,
@@ -4219,6 +4236,12 @@ impl PendingRoomAdmissionRegistry {
     }
 
     fn finish_if_match(&self, owner: CallSlotSnapshot) {
+        {
+            let mut join = lock_unpoisoned(&self.unpublished_join);
+            if join.as_ref().is_some_and(|join| join.owner == owner) {
+                join.take();
+            }
+        }
         let pending = {
             let mut guard = self
                 .inner
@@ -4236,13 +4259,9 @@ impl PendingRoomAdmissionRegistry {
     }
 
     fn cancel_join_if_match(&self, owner: CallSlotSnapshot) -> bool {
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match guard.as_ref() {
-            Some(pending) if pending.owner == owner => {
-                pending.join_cancel.cancel();
+        match lock_unpoisoned(&self.unpublished_join).as_ref() {
+            Some(join) if join.owner == owner => {
+                join.cancel.cancel();
                 true
             }
             _ => false,
@@ -4250,13 +4269,8 @@ impl PendingRoomAdmissionRegistry {
     }
 
     fn cancel_join(&self) {
-        if let Some(pending) = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-        {
-            pending.join_cancel.cancel();
+        if let Some(join) = lock_unpoisoned(&self.unpublished_join).as_ref() {
+            join.cancel.cancel();
         }
     }
 
@@ -5681,6 +5695,71 @@ mod tests {
         };
 
         assert!(!ringtone_is_within_limit(&ringtone));
+    }
+
+    /// A manager teardown takes the pending admission out of the registry
+    /// (`cancel_current`). That must not hide the unpublished join from `end_call` and
+    /// `shutdown`: in CI the teardown ran between `shutdown`'s `stop_manager` cancel and
+    /// its sweep, the sweep found nothing, and the join published a room after
+    /// shutdown began (room_controller-3 follow-up).
+    #[test]
+    fn unpublished_join_stays_cancellable_after_manager_teardown_takes_admission() {
+        let registry = PendingRoomAdmissionRegistry::default();
+        let owner = CallSlotSnapshot {
+            state: CallSlotState::RoomCall,
+            direct_peer: None,
+            generation: 7,
+        };
+        let members = [
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        ];
+
+        // shutdown's sweep after the teardown
+        let join_cancel = CancellationToken::new();
+        let lease = registry.install(owner, &members, join_cancel.clone());
+        registry.cancel_current();
+        assert!(
+            !registry.allows(&members[0], owner),
+            "teardown revokes the admission"
+        );
+        registry.cancel_join();
+        assert!(
+            join_cancel.is_cancelled(),
+            "shutdown must still reach the unpublished join"
+        );
+        drop(lease);
+
+        // end_call after the teardown, only for the join that owns the slot
+        let join_cancel = CancellationToken::new();
+        let lease = registry.install(owner, &members, join_cancel.clone());
+        registry.cancel_current();
+        let stale_owner = CallSlotSnapshot {
+            generation: owner.generation - 1,
+            ..owner
+        };
+        assert!(!registry.cancel_join_if_match(stale_owner));
+        assert!(!join_cancel.is_cancelled());
+        assert!(registry.cancel_join_if_match(owner));
+        assert!(join_cancel.is_cancelled());
+        drop(lease);
+
+        // once published, the join is reached through RoomState instead
+        let join_cancel = CancellationToken::new();
+        let lease = registry.install(owner, &members, join_cancel.clone());
+        lease.publish();
+        registry.cancel_join();
+        assert!(!registry.cancel_join_if_match(owner));
+        assert!(
+            !join_cancel.is_cancelled(),
+            "a published join is not cancelled by the sweep"
+        );
+
+        // a dropped join leaves nothing behind
+        let join_cancel = CancellationToken::new();
+        drop(registry.install(owner, &members, join_cancel.clone()));
+        assert!(!registry.cancel_join_if_match(owner));
+        assert!(!join_cancel.is_cancelled());
     }
     use super::{
         MANAGER_RETRY_BASE_MS, MANAGER_RETRY_MAX_MS, manager_retry_delay_ms,

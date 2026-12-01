@@ -69,6 +69,16 @@ the caller's operation still cancels the join. The token is reachable from:
   disarmed once `RoomState` is published, because `end_call` and the manager
   teardown reach the room through `room_state` from then on.
 
+The registry keeps the join's token in its own slot (`unpublished_join`), apart
+from the admission itself. Every manager teardown takes the admission out of the
+registry (`cancel_current`), and on a multi-threaded runtime that teardown can
+run between `shutdown`'s `stop_manager.cancel()` and its sweep: cancelling the
+token wakes the manager task first. When the token lived inside the admission,
+the sweep then found nothing, the join published a room after shutdown began,
+and `shutdown()` waited on its controller forever. The system test
+`test_room_shutdown_during_join_setup_exits` caught this in 2 of 24 CI attempts.
+The slot is cleared only when the join publishes or its lease is dropped.
+
 `join_room_with_operation` also yields once after `setup_call` and re-checks
 the token. `setup_call` can block the worker on a synchronous device query.
 Without a yield, a caller that aborted or timed out the join during the query
@@ -109,6 +119,8 @@ snapshot, so a stale `end_call` cannot cancel a newer join.
   `race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot`,
   `race_room_controller_shutdown_never_returns_while_join_controller_is_in_setup`,
   `race_room_controller_shutdown_during_pre_spawn_join_publishes_no_room`.
+- Unit test `unpublished_join_stays_cancellable_after_manager_teardown_takes_admission`
+  in `src/internal/core.rs` pins the registry invariant behind the CI race.
 - System tests in `system-tests/tests/test_scenarios.py` force the same windows
   over real networking with CLI audio-device stalls:
   `test_room_end_call_during_join_setup_leaves_room`,
