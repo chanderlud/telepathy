@@ -2,7 +2,9 @@
 //! negotiates incoming or outgoing calls, then transitions into direct [`call_handshake`]
 //! or room [`room_handshake`] handling.
 
+pub(crate) mod manager_states;
 mod video_call;
+use manager_states::ManagerStates;
 use video_call::CallVideo;
 
 use crate::internal::callbacks::CoreCallbacks;
@@ -303,6 +305,7 @@ where
         let (start_session, mut receive_session) = channel(8);
 
         self.start_session = Some(start_session);
+        let manager_states = ManagerStates::spawn(Arc::clone(&self.callbacks));
 
         // start the session manager
         let manager_clone = self.clone();
@@ -323,7 +326,7 @@ where
                         }
                     };
                     let result = manager_clone
-                        .session_manager(&mut receive_session, runtime.clone())
+                        .session_manager(&mut receive_session, runtime.clone(), &manager_states)
                         .await;
 
                     match result {
@@ -343,10 +346,7 @@ where
                                     error = %mark_error
                                 );
                             }
-                            manager_clone
-                                .callbacks
-                                .manager_state(ManagerState::Failed)
-                                .await;
+                            manager_states.emit(ManagerState::Failed);
                             Span::current().record("restart_count", retries);
                             error!(
                                 event = "session_manager_failed",
@@ -367,6 +367,10 @@ where
                         }
                     }
                 }
+                // The manager's last state (normally the final `Stopped`) has been
+                // handed to the frontend before the manager handle completes. This
+                // does not wait for the frontend to answer it.
+                manager_states.flush_invocations().await;
             }
             .in_current_span(),
         ))
@@ -382,6 +386,7 @@ where
         &self,
         start: &mut Receiver<(PublicKey, u64)>,
         runtime: RuntimeSnapshot,
+        manager_states: &ManagerStates,
     ) -> Result<ManagerIterationOutcome> {
         let setup_started = Instant::now();
         let iteration_cancellation = runtime.cancellation.clone();
@@ -389,12 +394,14 @@ where
         let Some(identity) = runtime.identity.as_ref() else {
             return Err(ErrorKind::NoIdentityAvailable.into());
         };
-        let setup_result = self.setup_endpoint(identity, &iteration_cancellation).await;
+        let setup_result = self
+            .setup_endpoint(identity, &iteration_cancellation, manager_states)
+            .await;
 
         let endpoint = match setup_result {
             Ok(Some(endpoint)) => endpoint,
             Ok(None) => {
-                self.callbacks.manager_state(ManagerState::Stopped).await;
+                manager_states.emit(ManagerState::Stopped);
                 return if self.core_state.stop_manager.is_cancelled() {
                     Ok(ManagerIterationOutcome::Shutdown)
                 } else {
@@ -414,6 +421,11 @@ where
 
         // handles to threads spawned by the session manager
         let mut handles: Vec<JoinHandle<()>> = Vec::new();
+        // Cancelled when this iteration is superseded or starts its teardown. Every
+        // dial and accept spawned below re-checks it under the session-map write
+        // lock before publishing a session, so none can publish one after the
+        // teardown's `reset_sessions()` drained the map.
+        let iteration_scope = iteration_cancellation.child_token();
         let (dial_events, mut dial_event_receiver) = unbounded_channel();
         let mut direct_dials = HashSet::new();
         let mut room_dials = RoomDialScheduler::default();
@@ -439,8 +451,11 @@ where
                     let self_clone = self.clone();
                     let endpoint_clone = endpoint.clone();
                     let events = dial_events.clone();
+                    let dial_scope = iteration_scope.clone();
                     handles.push(spawn_task(async move {
-                        self_clone.open_session(peer_id, endpoint_clone).await;
+                        self_clone
+                            .open_session(peer_id, endpoint_clone, dial_scope)
+                            .await;
                         let _ = events.send(ManagerDialEvent::DirectCompleted(peer_id, attempt_id));
                     }));
                 }
@@ -453,17 +468,10 @@ where
                 {
                     break ManagerIterationOutcome::Continue;
                 }
-                let callbacks = Arc::clone(&self.callbacks);
-                let callback_cancellation = iteration_cancellation.clone();
-                let manager_stop = self.core_state.stop_manager.clone();
-                spawn_task(async move {
-                    select! {
-                        biased;
-                        _ = manager_stop.cancelled() => (),
-                        _ = callback_cancellation.cancelled() => (),
-                        _ = callbacks.manager_state(ManagerState::Active) => (),
-                    }
-                });
+                // Abandoned when the iteration is superseded or tears down
+                // (`stop_manager` breaks the loop straight into the teardown, which
+                // cancels `iteration_scope` before it emits `Stopped`).
+                manager_states.emit_until(ManagerState::Active, iteration_scope.clone());
                 if iteration_cancellation.is_cancelled() || !self.core_state.is_runtime_applied()? {
                     break ManagerIterationOutcome::Continue;
                 }
@@ -495,7 +503,7 @@ where
                     // stalls every queued incoming connection behind one slow or
                     // abandoned handshake until the QUIC idle timeout fires.
                     let self_clone = self.clone();
-                    let accept_cancellation = iteration_cancellation.clone();
+                    let accept_cancellation = iteration_scope.clone();
                     handles.push(spawn_task(
                         async move {
                             self_clone
@@ -521,6 +529,7 @@ where
                             &direct_dials,
                             &mut room_dials,
                             &mut handles,
+                            &iteration_scope,
                         )
                         .await;
                 }
@@ -533,6 +542,7 @@ where
                             &direct_dials,
                             &mut room_dials,
                             &mut handles,
+                            &iteration_scope,
                         )
                         .await;
                 }
@@ -545,6 +555,7 @@ where
                             &direct_dials,
                             &mut room_dials,
                             &mut handles,
+                            &iteration_scope,
                         )
                         .await;
                 }
@@ -571,9 +582,10 @@ where
                         let self_clone = self.clone();
                         let endpoint_clone = endpoint.clone();
                         let events = dial_events.clone();
+                        let dial_scope = iteration_scope.clone();
                         handles.push(spawn_task(async move {
                             self_clone
-                                .open_session(peer_id, endpoint_clone)
+                                .open_session(peer_id, endpoint_clone, dial_scope)
                                 .await;
                             let _ = events.send(ManagerDialEvent::DirectCompleted(peer_id, attempt_id));
                         }));
@@ -587,9 +599,10 @@ where
         };
 
         debug!(event = "manager_teardown_start");
+        iteration_scope.cancel();
         room_dials.cancel_all();
         self.pending_room_admission.cancel_current();
-        self.callbacks.manager_state(ManagerState::Stopped).await;
+        manager_states.emit(ManagerState::Stopped);
         self.cancel_outbound_connections.notify_waiters();
         self.outbound_attempts.write().await.clear();
         self.reset_sessions().await;
@@ -598,17 +611,26 @@ where
             state.end_call.notify_one();
             state.cancel.cancel();
         }
-        // join all sessions created in manager
+        // join all sessions created in manager; a task that panicked must not skip
+        // the remaining joins or the endpoint close below
+        let mut join_error = None;
         for handle in handles {
-            handle.await?;
+            if let Err(error) = handle.await {
+                error!(event = "manager_task_join_failed", error = %error);
+                join_error.get_or_insert(error);
+            }
         }
         debug!(event = "manager_session_handles_joined");
         // TODO this currently takes 3 seconds when there are outgoing connections, i think we need to decouple the UI disappearing from the shutdown
         endpoint.close().await;
         debug!(event = "endpoint_closed");
+        if let Some(error) = join_error {
+            return Err(error.into());
+        }
         Ok(outcome)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn reconcile_room_dials(
         &self,
         local_peer: &PublicKey,
@@ -617,6 +639,7 @@ where
         direct_dials: &HashSet<PublicKey>,
         room_dials: &mut RoomDialScheduler,
         handles: &mut Vec<JoinHandle<()>>,
+        iteration_scope: &CancellationToken,
     ) {
         let desired = self.room_state.read().await.as_ref().and_then(|state| {
             (!state.cancel.is_cancelled()).then(|| {
@@ -680,15 +703,24 @@ where
             let self_clone = self.clone();
             let endpoint_clone = endpoint.clone();
             let events = events.clone();
+            let dial_scope = iteration_scope.clone();
             handles.push(spawn_task(async move {
                 self_clone
-                    .open_room_session(launch, outbound_generation, endpoint_clone, events)
+                    .open_room_session(
+                        launch,
+                        outbound_generation,
+                        endpoint_clone,
+                        events,
+                        dial_scope,
+                    )
                     .await;
             }));
         }
     }
 
-    /// Completes one incoming handshake and starts its session.
+    /// Completes one incoming handshake and starts its session. `iteration_cancellation`
+    /// is the manager iteration's scope; `initialize_session` re-checks it before
+    /// publishing, because the contact lookup below can outlast the iteration.
     async fn accept_incoming_session(
         &self,
         accepting: Accepting,
@@ -727,7 +759,14 @@ where
 
         let candidate_attempt = self.handoff_incoming_candidate(peer_id);
         if let Err(error) = self
-            .initialize_session(peer_id, connection, None, candidate_attempt, None)
+            .initialize_session(
+                peer_id,
+                connection,
+                None,
+                candidate_attempt,
+                None,
+                &iteration_cancellation,
+            )
             .await
         {
             error!(event = "session_init_failed", error = %error);
@@ -740,6 +779,7 @@ where
         outbound_generation: u64,
         endpoint: Endpoint,
         events: UnboundedSender<ManagerDialEvent>,
+        iteration_scope: CancellationToken,
     ) {
         let peer = launch.peer;
         self.emit_outbound_status(peer, outbound_generation, SessionStatus::Connecting)
@@ -767,6 +807,7 @@ where
                                 Some(outbound_generation),
                                 None,
                                 None,
+                                &iteration_scope,
                             )
                             .await
                         {
@@ -795,7 +836,12 @@ where
         skip_all,
         fields(peer.id = %peer)
     )]
-    async fn open_session(&self, peer: PublicKey, endpoint: Endpoint) {
+    async fn open_session(
+        &self,
+        peer: PublicKey,
+        endpoint: Endpoint,
+        iteration_scope: CancellationToken,
+    ) {
         // Held until the dial fails or its session has resolved any collision.
         let in_flight = self.in_flight_dials.begin(peer);
         let generation = self.begin_outbound_attempt(peer).await;
@@ -834,7 +880,10 @@ where
         };
 
         select! {
-            _ = self.cancel_outbound_connections.notified() => {
+            biased;
+            // A token, unlike `notify_waiters()`, is still observed by a dial that
+            // was inside its Connecting callback when the teardown started.
+            _ = iteration_scope.cancelled() => {
                 warn!(event = "outbound_connection_canceled", peer = %peer);
             }
             result = connect_future => {
@@ -847,6 +896,7 @@ where
                             Some(generation),
                             None,
                             Some(in_flight),
+                            &iteration_scope,
                         )
                         .await
                     {
@@ -874,6 +924,7 @@ where
         outbound_generation: Option<u64>,
         incoming_candidate: Option<IncomingCandidateLease>,
         mut dial_landing: Option<InFlightDial>,
+        iteration_scope: &CancellationToken,
     ) -> Result<()> {
         let session_generation = match outbound_generation {
             Some(generation) => generation,
@@ -908,6 +959,15 @@ where
         let keep_new_session =
             should_keep_new_session(&local_peer, &peer, connection.side().is_client());
         let mut states = self.session_states.write().await;
+        // Checked under the same write lock `reset_sessions()` drains with: the
+        // session either lands before the drain and is torn down with the rest, or
+        // sees the cancelled iteration here and is never published.
+        if iteration_scope.is_cancelled() || self.core_state.stop_manager.is_cancelled() {
+            drop(states);
+            info!(event = "session_init_manager_stopped", peer.id = %peer);
+            connection.close(VarInt::from_u32(0), b"manager stopped");
+            return Ok(());
+        }
         let mut deferred_candidate = None;
         let mut retained_transport = None;
         let old_state_option = if let Some(old_state) = states.get(&peer).cloned() {

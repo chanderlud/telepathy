@@ -25,10 +25,16 @@ CARGO_TARGET_DIR=<target> cargo nextest run -p telepathy_core --test core_integr
 
 ## Summary
 
+**Status (2026-12-01):** session_collision-1 and session_collision-2 are **Fixed**
+by the same change as manager_dials-1/-2: `initialize_session` re-checks the
+manager iteration's cancellation token (and `stop_manager`) under the
+`session_states` write lock and closes the connection instead of publishing.
+Write-up: [manager-iteration-scope-for-dials-and-accepts-2026-12-01.md](../../solutions/runtime-errors/manager-iteration-scope-for-dials-and-accepts-2026-12-01.md).
+
 | ID | Status | Location | Mechanism | Test | Observed failure |
 |---|---|---|---|---|---|
-| session_collision-1 | confirmed | `core.rs` `accept_incoming_session` (~677–721) / `initialize_session` (~855–900) | Incoming accept races the manager iteration only during the QUIC handshake; after the `get_contact` await it publishes a session with no re-validation, so an accept that resumes after `reset_sessions` drained the map installs a ghost session the teardown then waits on forever | `race_session_collision_incoming_accept_publishes_ghost_session_after_iteration_cancel` | `restart_manager must complete once the parked accept resumes …` (5/5 tries) |
-| session_collision-2 | confirmed | same, reached through `TelepathyHandle::stop_session` (`internal.rs` ~795) | `stop_session(P)` cancels the manager iteration (desired-runtime replacement); a parked incoming accept from P resumes after the drain and installs a live session for the contact the user just deleted; the removal's runtime revision is never applied | `race_session_collision_stop_session_lets_parked_incoming_session_survive` | `stop_session's runtime revision must be applied once the parked accept resumes …` (5/5 tries) |
+| session_collision-1 | **Fixed** — `initialize_session` refuses to publish on a cancelled manager iteration (checked under the map write lock) | `core.rs` `accept_incoming_session` (~677–721) / `initialize_session` (~855–900) | Incoming accept races the manager iteration only during the QUIC handshake; after the `get_contact` await it publishes a session with no re-validation, so an accept that resumes after `reset_sessions` drained the map installs a ghost session the teardown then waits on forever | `race_session_collision_incoming_accept_publishes_ghost_session_after_iteration_cancel` | `restart_manager must complete once the parked accept resumes …` (5/5 tries) |
+| session_collision-2 | **Fixed** — same change; `stop_session` cancels the iteration token, so the parked accept closes its connection | same, reached through `TelepathyHandle::stop_session` (`internal.rs` ~795) | `stop_session(P)` cancels the manager iteration (desired-runtime replacement); a parked incoming accept from P resumes after the drain and installs a live session for the contact the user just deleted; the removal's runtime revision is never applied | `race_session_collision_stop_session_lets_parked_incoming_session_survive` | `stop_session's runtime revision must be applied once the parked accept resumes …` (5/5 tries) |
 
 ## Evidence
 
@@ -80,7 +86,8 @@ current code; they are recorded so the next reader does not repeat the work.
 
 ## Suspected, not reproduced (out of time / adjacent scope)
 
-* **Same ghost-session mechanism via our own outbound dial**
+* **Same ghost-session mechanism via our own outbound dial** (**Fixed**: this is
+  manager_dials-1)
   (`open_session` → `connect_future` → `initialize_session`): the dial task is
   spawned by the manager loop and joined in the same `for handle in handles`
   loop; `cancel_outbound_connections.notify_waiters()` is a lost-wakeup-prone

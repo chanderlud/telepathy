@@ -1,6 +1,7 @@
 #[cfg(not(target_family = "wasm"))]
 use crate::internal::MAX_RINGTONE_LENGTH;
 use crate::internal::callbacks::CoreCallbacks;
+use crate::internal::core::manager_states::ManagerStates;
 use crate::internal::core::{
     OutgoingSlotDecision, PendingDirectCallSlot, RoomControllerCleanup, RoomControllerOutcome,
     TelepathyCore,
@@ -60,13 +61,15 @@ where
         &self,
         identity: &SecretKey,
         iteration_cancellation: &CancellationToken,
+        manager_states: &ManagerStates,
     ) -> Result<Option<Endpoint>> {
         trace!(event = "endpoint_launch", config = ?self.core_state.network_config);
+        let starting = manager_states.emit_and_wait(ManagerState::Starting);
         select! {
             biased;
             _ = self.core_state.stop_manager.cancelled() => return Ok(None),
             _ = iteration_cancellation.cancelled() => return Ok(None),
-            _ = self.callbacks.manager_state(ManagerState::Starting) => (),
+            _ = starting => (),
         }
 
         let mut endpoint_builder = Endpoint::builder(presets::Empty)

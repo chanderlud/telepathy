@@ -23,7 +23,7 @@ test has to fail five consecutive tries to be reported FAILED.
 
 | ID | status | location | mechanism | test | observed failure |
 |---|---|---|---|---|---|
-| state_lifecycle-1 | confirmed | `core.rs:577` (`session_manager` teardown), also `core.rs:382` (`setup_endpoint -> Ok(None)`) and `core.rs:333` (`Failed` in the retry loop) | manager teardown awaits `manager_state(Stopped)` (and `Failed`) inline before `reset_sessions`, handle joins and `endpoint.close()`; a stalled frontend callback pins the manager task | `race_state_lifecycle_shutdown_does_not_wait_for_stalled_stopped_callback`, `race_state_lifecycle_restart_manager_is_not_pinned_by_stalled_stopped_callback`, `race_state_lifecycle_shutdown_interrupting_setup_parks_on_stopped_callback` | `shutdown waited on the stalled ManagerState::Stopped callback …` / `restart_manager pinned behind the stalled ManagerState::Stopped callback …` / `shutdown interrupting a gated setup parked on the Stopped callback …` — 5/5 tries FAIL on each |
+| state_lifecycle-1 | **Fixed** — every `manager_state` callback goes through one ordered dispatcher that invokes states in emission order without waiting for `Stopped`/`Failed` to be answered | `core.rs:577` (`session_manager` teardown), also `core.rs:382` (`setup_endpoint -> Ok(None)`) and `core.rs:333` (`Failed` in the retry loop) | manager teardown awaits `manager_state(Stopped)` (and `Failed`) inline before `reset_sessions`, handle joins and `endpoint.close()`; a stalled frontend callback pins the manager task | `race_state_lifecycle_shutdown_does_not_wait_for_stalled_stopped_callback`, `race_state_lifecycle_restart_manager_is_not_pinned_by_stalled_stopped_callback`, `race_state_lifecycle_shutdown_interrupting_setup_parks_on_stopped_callback` | `shutdown waited on the stalled ManagerState::Stopped callback …` / `restart_manager pinned behind the stalled ManagerState::Stopped callback …` / `shutdown interrupting a gated setup parked on the Stopped callback …` — 5/5 tries FAIL on each |
 | state_lifecycle-2 | **fixed** — teardown no longer raises `end_call`; the controller's `stop_session` arm reports `CallEnded("The session was stopped")` unless a collision replacement took the call over | `core.rs:2872-2881` (`call_controller` Silent), `core.rs:2747` (`call` → `Ok(None)`), `core.rs:2631-2639` (`call_handshake` terminal payload), `state.rs:1213-1219` (`teardown`) | an active call ended by `reset_sessions` (`stop_session`/`set_identity`) takes the same `Silent` path as a user hang-up, so the frontend never receives `CallEnded` | `race_state_lifecycle_stop_session_during_active_call_emits_no_call_ended` | `active call torn down by stop_session emitted no CallEnded …` — every try that reported a result failed at the assertion (TRY 5 FAIL in a dedicated run); one try in one run was reported `TERM` at the same elapsed time (see note) |
 
 Checked and *not* reproduced (see the last section): lost wakeups on
@@ -32,6 +32,16 @@ drop vs. session task; identity-switch gate bypass; post-shutdown
 `start_manager`; stale messages across session replacement.
 
 ## state_lifecycle-1: manager teardown is pinned by a stalled `ManagerState::Stopped` callback
+
+**Status: Fixed (2026-12-01).** `ManagerStates` (`core/manager_states.rs`) is
+a per-manager dispatcher task that invokes each `manager_state` callback in
+emission order and parks unanswered ones, so the teardown, the
+`setup_endpoint -> Ok(None)` return and the retry loop's `Failed` never wait
+for the frontend, and a late `Stopped` can never reach the frontend after
+the next iteration's `Starting`/`Active`. `Starting` is still awaited, but only
+inside its existing cancellation `select!`. The bounded
+`wait_for_runtime_applied` idea below was not needed. Write-up:
+[manager-stopped-callback-pins-teardown-2026-12-01.md](../../solutions/runtime-errors/manager-stopped-callback-pins-teardown-2026-12-01.md).
 
 ### Where
 

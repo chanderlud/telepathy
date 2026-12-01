@@ -85,12 +85,59 @@ fn runtime_config() -> NetworkConfig {
     )
 }
 
+/// Records every `manager_state` invocation (the moment the callback is called,
+/// which is when the Flutter binding posts the message), in invocation order.
+#[derive(Clone, Default)]
+struct ManagerStateLog {
+    states: Arc<Mutex<Vec<String>>>,
+    changed: Arc<Notify>,
+}
+
+impl ManagerStateLog {
+    fn record(&self, state: &ManagerState) {
+        self.states.lock().unwrap().push(format!("{state:?}"));
+        self.changed.notify_waiters();
+    }
+
+    fn snapshot(&self) -> Vec<String> {
+        self.states.lock().unwrap().clone()
+    }
+
+    /// Waits (bounded) until at least `count` invocations were recorded.
+    async fn wait_for_len(&self, count: usize) -> Vec<String> {
+        let wait = async {
+            loop {
+                let changed = self.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                let states = self.snapshot();
+                if states.len() >= count {
+                    return states;
+                }
+                changed.await;
+            }
+        };
+        match timeout(Duration::from_secs(10), wait).await {
+            Ok(states) => states,
+            Err(_) => panic!(
+                "expected {count} manager_state invocations, got {:?}",
+                self.snapshot()
+            ),
+        }
+    }
+}
+
 /// Minimal callback set mirroring `construct_mock_callbacks` (single manager
 /// lifecycle, no contacts) with the `Stopped` observation parked on `stopped`
 /// and, when given, the `Starting` observation parked on `starting`.
 /// Every other observation resolves immediately so the only stall in the
-/// system is the one under test.
-fn gated_callbacks(starting: Option<CallbackGate>, stopped: CallbackGate) -> MockCoreCallbacks {
+/// system is the one under test. Every `manager_state` invocation is recorded
+/// in `log`.
+fn gated_callbacks(
+    starting: Option<CallbackGate>,
+    stopped: CallbackGate,
+    log: ManagerStateLog,
+) -> MockCoreCallbacks {
     let mut mock = MockCoreCallbacks::new();
 
     mock.expect_session_status()
@@ -98,33 +145,53 @@ fn gated_callbacks(starting: Option<CallbackGate>, stopped: CallbackGate) -> Moc
 
     match starting {
         Some(gate) => {
+            let log = log.clone();
             mock.expect_manager_state()
                 .withf(|state| matches!(state, ManagerState::Starting))
                 .times(..)
-                .returning(move |_| {
+                .returning(move |state| {
+                    log.record(&state);
                     let gate = gate.clone();
                     Box::pin(async move { gate.wait_released().await })
                 });
         }
         None => {
+            let log = log.clone();
             mock.expect_manager_state()
                 .withf(|state| matches!(state, ManagerState::Starting))
                 .times(..)
-                .returning(|_| Box::pin(async {}));
+                .returning(move |state| {
+                    log.record(&state);
+                    Box::pin(async {})
+                });
         }
     }
 
+    let active_log = log.clone();
     mock.expect_manager_state()
         .withf(|state| matches!(state, ManagerState::Active))
         .times(..)
-        .returning(|_| Box::pin(async {}));
+        .returning(move |state| {
+            active_log.record(&state);
+            Box::pin(async {})
+        });
 
+    let stopped_log = log.clone();
     mock.expect_manager_state()
         .withf(|state| matches!(state, ManagerState::Stopped))
         .times(..)
-        .returning(move |_| {
+        .returning(move |state| {
+            stopped_log.record(&state);
             let gate = stopped.clone();
             Box::pin(async move { gate.wait_released().await })
+        });
+
+    mock.expect_manager_state()
+        .withf(|state| matches!(state, ManagerState::Failed))
+        .times(..)
+        .returning(move |state| {
+            log.record(&state);
+            Box::pin(async {})
         });
 
     mock.expect_get_contacts()
@@ -150,7 +217,11 @@ fn gated_callbacks(starting: Option<CallbackGate>, stopped: CallbackGate) -> Moc
     mock
 }
 
-fn gated_handle(starting: Option<&CallbackGate>, stopped: &CallbackGate) -> MockHandle {
+fn gated_handle(
+    starting: Option<&CallbackGate>,
+    stopped: &CallbackGate,
+    log: &ManagerStateLog,
+) -> MockHandle {
     TelepathyHandle::new(
         MockAudioHost::new(
             MockAudioInput::default(),
@@ -162,7 +233,7 @@ fn gated_handle(starting: Option<&CallbackGate>, stopped: &CallbackGate) -> Mock
         &ScreenshareConfig::default(),
         &Overlay::default(),
         &CodecConfig::new(true, true, 5.0),
-        gated_callbacks(starting.cloned(), stopped.clone()),
+        gated_callbacks(starting.cloned(), stopped.clone(), log.clone()),
     )
 }
 
@@ -209,7 +280,7 @@ async fn start_ready(handle: &mut MockHandle) {
 async fn race_state_lifecycle_shutdown_does_not_wait_for_stalled_stopped_callback() {
     init_test_tracing();
     let gate = CallbackGate::new();
-    let mut handle = gated_handle(None, &gate);
+    let mut handle = gated_handle(None, &gate, &ManagerStateLog::default());
     start_ready(&mut handle).await;
 
     let shutdown = tokio::spawn(async move {
@@ -260,7 +331,7 @@ async fn race_state_lifecycle_shutdown_does_not_wait_for_stalled_stopped_callbac
 async fn race_state_lifecycle_restart_manager_is_not_pinned_by_stalled_stopped_callback() {
     init_test_tracing();
     let gate = CallbackGate::new();
-    let mut handle = gated_handle(None, &gate);
+    let mut handle = gated_handle(None, &gate, &ManagerStateLog::default());
     start_ready(&mut handle).await;
 
     let restart = tokio::spawn(async move {
@@ -283,6 +354,119 @@ async fn race_state_lifecycle_restart_manager_is_not_pinned_by_stalled_stopped_c
          the superseded manager iteration cannot finish teardown, so the new \
          runtime revision is never applied"
     );
+}
+
+/// Regression for the state_lifecycle-1 fix: teardown no longer waits for
+/// `Stopped` to be *answered*, but the frontend treats the manager state as a
+/// level, so the callbacks must still be *invoked* in emission order. A
+/// `Stopped` from the superseded iteration that reached the frontend after the
+/// new iteration's `Starting`/`Active` would leave the UI showing a stopped
+/// manager that is actually running.
+///
+/// The old iteration's `Stopped` is parked for the whole test (the frontend
+/// never answers it). The restart must still complete, and the recorded
+/// invocation order must be the old iteration's `Starting`, `Active`, `Stopped`,
+/// then the new iteration's `Starting` and `Active`, with the stalled `Stopped`
+/// still unanswered when the new `Active` is invoked.
+#[tokio::test(flavor = "multi_thread")]
+async fn race_state_lifecycle_restart_invokes_manager_states_in_order_past_stalled_stopped() {
+    init_test_tracing();
+    let gate = CallbackGate::new();
+    let log = ManagerStateLog::default();
+    let mut handle = gated_handle(None, &gate, &log);
+    start_ready(&mut handle).await;
+    let handle = Arc::new(handle);
+
+    let restart = {
+        let handle = Arc::clone(&handle);
+        tokio::spawn(async move { handle.restart_manager().await })
+    };
+    if timeout(Duration::from_secs(10), gate.wait_entered())
+        .await
+        .is_err()
+    {
+        gate.release();
+        panic!("the superseded iteration never invoked Stopped");
+    }
+    let restart_result = timeout(Duration::from_secs(10), restart).await;
+    let states = log.wait_for_len(5).await;
+    let stopped_still_parked = !gate.released.load(Relaxed);
+    gate.release();
+    let _ = timeout(Duration::from_secs(10), handle.shutdown()).await;
+
+    match restart_result {
+        Ok(Ok(Ok(()))) => {}
+        other => panic!("restart_manager must apply the new runtime: {other:?}"),
+    }
+    assert!(
+        stopped_still_parked,
+        "precondition: the old iteration's Stopped stayed unanswered"
+    );
+    assert_eq!(
+        states,
+        ["Starting", "Active", "Stopped", "Starting", "Active"],
+        "manager_state callbacks must be invoked in emission order across a restart \
+         whose Stopped callback is stalled"
+    );
+}
+
+/// Same ordering contract on the path where a restart interrupts endpoint setup:
+/// `setup_endpoint` abandons the unanswered `Starting`, the iteration emits
+/// `Stopped` and returns, and the next iteration emits `Starting` again with no
+/// teardown in between. Both `Stopped` and the first `Starting` stay
+/// unanswered; the recorded invocation order must still be `Starting`,
+/// `Stopped`, `Starting`, `Active`.
+#[tokio::test(flavor = "multi_thread")]
+async fn race_state_lifecycle_restart_during_setup_invokes_stopped_before_next_starting() {
+    init_test_tracing();
+    let starting_gate = CallbackGate::new();
+    let stopped_gate = CallbackGate::new();
+    let log = ManagerStateLog::default();
+    let mut handle = gated_handle(Some(&starting_gate), &stopped_gate, &log);
+    let identity = SecretKey::generate();
+    handle
+        .set_identity(&identity.to_bytes())
+        .await
+        .expect("failed to install test identity");
+    handle.start_manager().await;
+    let handle = Arc::new(handle);
+
+    if timeout(Duration::from_secs(10), starting_gate.wait_entered())
+        .await
+        .is_err()
+    {
+        starting_gate.release();
+        stopped_gate.release();
+        panic!("manager never reached the Starting callback");
+    }
+    let restart = {
+        let handle = Arc::clone(&handle);
+        tokio::spawn(async move { handle.restart_manager().await })
+    };
+    // The interrupted iteration's Stopped and the next iteration's Starting are
+    // both invoked while the Starting gate is still closed.
+    let before_release = log.wait_for_len(3).await;
+    starting_gate.release();
+    let restart_result = timeout(Duration::from_secs(10), restart).await;
+    let states = log.wait_for_len(4).await;
+    let stopped_still_parked = !stopped_gate.released.load(Relaxed);
+    stopped_gate.release();
+    let _ = timeout(Duration::from_secs(10), handle.shutdown()).await;
+
+    match restart_result {
+        Ok(Ok(Ok(()))) => {}
+        other => panic!("restart_manager must apply the new runtime: {other:?}"),
+    }
+    assert!(
+        stopped_still_parked,
+        "precondition: the interrupted iteration's Stopped stayed unanswered"
+    );
+    assert_eq!(
+        before_release,
+        ["Starting", "Stopped", "Starting"],
+        "the interrupted iteration's Stopped must be invoked before the next Starting"
+    );
+    assert_eq!(states, ["Starting", "Stopped", "Starting", "Active"]);
 }
 
 /// Finding `state_lifecycle-1`, second site (`core.rs:382`, the
@@ -314,7 +498,11 @@ async fn race_state_lifecycle_shutdown_interrupting_setup_parks_on_stopped_callb
     init_test_tracing();
     let starting_gate = CallbackGate::new();
     let stopped_gate = CallbackGate::new();
-    let mut handle = gated_handle(Some(&starting_gate), &stopped_gate);
+    let mut handle = gated_handle(
+        Some(&starting_gate),
+        &stopped_gate,
+        &ManagerStateLog::default(),
+    );
 
     let identity = SecretKey::generate();
     handle

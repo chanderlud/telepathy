@@ -15,10 +15,18 @@ Scope: `start_manager`, `session_manager` (teardown), `open_session`,
 
 ## Summary
 
+**Status (2026-12-01):** manager_dials-1 and manager_dials-2 are **Fixed**. Each
+manager iteration now owns a child `CancellationToken` (`iteration_scope`) that is
+cancelled as the first teardown step; direct dials select on it instead of the
+`notify_waiters()` signal, and `initialize_session` re-checks it (and
+`stop_manager`) under the `session_states` write lock before publishing. The
+unnumbered `handle.await?` suspect is also **Fixed** (see the end of this doc).
+Write-up: [manager-iteration-scope-for-dials-and-accepts-2026-12-01.md](../../solutions/runtime-errors/manager-iteration-scope-for-dials-and-accepts-2026-12-01.md).
+
 | ID | status | location | mechanism | test | observed failure |
 |---|---|---|---|---|---|
-| manager_dials-1 | confirmed | `core.rs:783-849` (`open_session`), `core.rs:578` (teardown `notify_waiters`) | Direct dial parked in `session_status(Connecting)` misses `cancel_outbound_connections.notify_waiters()`; no re-validation before `initialize_session` | `race_manager_dials_parked_connecting_dial_survives_manager_teardown` | see below |
-| manager_dials-2 | confirmed | `core.rs:677-712` (`accept_incoming_session`), `core.rs:587-588` (`handle.await?`) | Incoming accept parked in `get_contact` after the handshake never re-checks `stop_manager`/`iteration_cancellation` before `initialize_session` | `race_manager_dials_parked_incoming_accept_survives_manager_teardown` | see below |
+| manager_dials-1 | **Fixed** — dials select on the per-iteration token; `initialize_session` re-checks it under the map write lock | `core.rs:783-849` (`open_session`), `core.rs:578` (teardown `notify_waiters`) | Direct dial parked in `session_status(Connecting)` misses `cancel_outbound_connections.notify_waiters()`; no re-validation before `initialize_session` | `race_manager_dials_parked_connecting_dial_survives_manager_teardown` | see below |
+| manager_dials-2 | **Fixed** — accepts carry the per-iteration token and `initialize_session` re-checks it under the map write lock | `core.rs:677-712` (`accept_incoming_session`), `core.rs:587-588` (`handle.await?`) | Incoming accept parked in `get_contact` after the handshake never re-checks `stop_manager`/`iteration_cancellation` before `initialize_session` | `race_manager_dials_parked_incoming_accept_survives_manager_teardown` | see below |
 
 ## Evidence
 
@@ -140,5 +148,5 @@ Checked by reading the code; none of these held up, so no test was written.
 
 ### Suspected but not reproduced
 
-* `session_manager` teardown propagates a `JoinError` from `handle.await?` and skips both the remaining joins and `endpoint.close()` (`core.rs:587-588`). The endpoint is dropped at the end of the function so iroh closes it asynchronously; the manager retry loop then starts a new iteration while old session tasks may still be running. Low confidence that this is user-visible; not reproduced.
-* `open_session` and `open_room_session` use an unbiased `select!` between cancellation and `connect`. Room dials are protected by the post-connect re-check; direct dials are not (covered by manager_dials-1's fix direction).
+* **Fixed (no test).** `session_manager` teardown propagated a `JoinError` from `handle.await?` and skipped both the remaining joins and `endpoint.close()` (`core.rs:587-588`). The mechanism is real: a panicked session/dial/accept task returned early, the remaining handles were detached, and the retry loop started a new iteration while the old endpoint (kept alive by the detached tasks' clones) and its session tasks were still running. The teardown now logs each join failure, joins every handle, closes the endpoint, and then returns the first join error, so the manager still reports `Failed` and retries as before. A deterministic test would need a task to panic on demand, which only a test-only production hook could provide, so none was added.
+* **Fixed with manager_dials-1.** `open_session` and `open_room_session` used an unbiased `select!` between cancellation and `connect`. Direct dials now select `biased;` on the iteration token, and every dial (room dials included) is re-checked under the map write lock in `initialize_session`, so the arm order no longer decides whether a session is published.

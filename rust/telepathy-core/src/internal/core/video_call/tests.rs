@@ -534,7 +534,7 @@ mod direct_call {
             let core = handle.inner.clone();
             let peer = client.id();
             let session = tokio::spawn(async move {
-                core.initialize_session(peer, inbound, None, None, None)
+                core.initialize_session(peer, inbound, None, None, None, &CancellationToken::new())
                     .await
             });
             let (send, recv) = outbound.open_bi().await.unwrap();
