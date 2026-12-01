@@ -113,7 +113,7 @@ where
         },
     );
 
-    let mut commands = spawn_command_dispatcher(hub.clone(), output_tx.clone());
+    let (mut commands, dispatcher) = spawn_command_dispatcher(hub.clone(), output_tx.clone());
     loop {
         tokio::select! {
             sig = tokio::signal::ctrl_c() => {
@@ -153,6 +153,11 @@ where
     hub.stalls().release_all();
     let _ = forwarder_stop.send(());
     let _ = forwarder.await;
+    // The dispatcher owns an output sender and only ends at stdin EOF; a
+    // frontend that keeps stdin open after shutdown must not keep the writer,
+    // and so the process, alive.
+    dispatcher.abort();
+    let _ = dispatcher.await;
     drop(telepathy);
     drop(hub);
     drop(output_tx);
@@ -186,11 +191,12 @@ fn spawn_event_forwarder(
 
 /// Reads stdin on a plain thread (a pending tokio stdin read would hold the
 /// runtime open after shutdown), answers control commands at once and queues
-/// every other command for the sequential command loop.
+/// every other command for the sequential command loop. The returned task
+/// holds an output sender until stdin closes, so the caller aborts it on exit.
 fn spawn_command_dispatcher(
     hub: Hub,
     output_tx: UnboundedSender<OutputLine>,
-) -> UnboundedReceiver<Envelope> {
+) -> (UnboundedReceiver<Envelope>, JoinHandle<()>) {
     let (line_tx, mut line_rx) = unbounded_channel::<std::io::Result<String>>();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
@@ -202,7 +208,7 @@ fn spawn_command_dispatcher(
     });
 
     let (command_tx, command_rx) = unbounded_channel();
-    tokio::spawn(async move {
+    let dispatcher = tokio::spawn(async move {
         while let Some(line) = line_rx.recv().await {
             let line = match line {
                 Ok(line) => line,
@@ -244,7 +250,7 @@ fn spawn_command_dispatcher(
             }
         }
     });
-    command_rx
+    (command_rx, dispatcher)
 }
 
 async fn handle_control(hub: &Hub, command: Command) -> std::result::Result<(), String> {
