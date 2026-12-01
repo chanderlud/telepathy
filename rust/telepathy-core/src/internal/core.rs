@@ -2856,8 +2856,8 @@ where
         // so a parked frontend observation cannot keep the controller (and thus
         // `TelepathyHandle::end_call`) blocked indefinitely. If teardown wins,
         // emit the same best-effort goodbye the in-loop `end_call` branch does
-        // and return Silent so `call`/`call_handshake` proceed to release the
-        // slot without an extra CallEnded observation.
+        // and proceed to release the slot: a local hang-up ends silently, a
+        // session teardown reports the end of the call.
         let call_slot = &self.core_state.call_slot;
         let connected_delivered = self
             .deliver_callback_against_teardown_with(
@@ -2872,7 +2872,7 @@ where
                 peer.id = %peer
             );
             _ = write_message(o.control_send, &ProtocolMessage::goodbye()).await;
-            return Ok(CallControllerOutcome::Silent);
+            return Ok(session_teardown_outcome(&self.session_states, peer, o.state).await);
         }
 
         loop {
@@ -2899,7 +2899,12 @@ where
                     break Ok(CallControllerOutcome::Silent);
                 },
                 _ = o.state.stop_session.cancelled() => {
-                    break Ok(CallControllerOutcome::Silent);
+                    // The backend tore the session down under the call (`stop_session`,
+                    // identity switch, manager restart or shutdown); the frontend did not
+                    // ask for this, so it must still learn that the call is over.
+                    info!(event = "call_controller_session_stopped", peer.id = %peer);
+                    _ = write_message(o.control_send, &ProtocolMessage::goodbye()).await;
+                    break Ok(session_teardown_outcome(&self.session_states, peer, o.state).await);
                 }
                 action = video.next_action() => {
                     if self.core_state.call_slot.snapshot()? == o.owner {
@@ -3881,6 +3886,28 @@ impl RoomControllerOutcome {
 enum CallControllerOutcome {
     Silent,
     Notify { message: String, remote: bool },
+}
+
+/// How a direct call ends when a teardown signal won over the controller. A call whose
+/// session the backend removed (`stop_session`, `reset_sessions`) reports `CallEnded`: the
+/// frontend did not ask for it. A local hang-up stays silent because the frontend
+/// initiated it, and so does a session replaced by a collision winner, whose call the
+/// caller re-drives on the replacement.
+async fn session_teardown_outcome(
+    session_states: &Arc<RwLock<HashMap<PublicKey, Arc<SessionState>>>>,
+    peer: PublicKey,
+    state: &SessionState,
+) -> CallControllerOutcome {
+    if state.stop_session.is_cancelled()
+        && session_relation(session_states, peer, state.id).await != SessionRelation::Replaced
+    {
+        CallControllerOutcome::Notify {
+            message: CallEndMessage::from_error(&ErrorKind::SessionStopped.into()).into_string(),
+            remote: false,
+        }
+    } else {
+        CallControllerOutcome::Silent
+    }
 }
 
 pub(crate) struct OptionalCallArgs<'a> {
