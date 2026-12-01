@@ -8,11 +8,40 @@ deterministic integration test that **fails on the current code** (`master` @
 
 Branch: `codex/core-network-race-hunts`.
 
+## Status: all confirmed findings fixed
+
+Every confirmed finding is fixed on this branch, and its reproduction is kept as
+the regression test (all `race_*` tests pass). The fix pass also confirmed and
+fixed four of the suspected candidates. The sections below describe the bugs as
+found on `master` @ 82e8612; the scope docs carry a per-finding status, and
+each root cause has a solution doc.
+
+| Finding(s) | Status | Solution |
+|---|---|---|
+| manager_dials-1, manager_dials-2, session_collision-1, session_collision-2 | Fixed: dials and accepts carry their manager iteration's token and re-check it under the session-map lock before publishing | [manager-iteration-scope-for-dials-and-accepts](../../solutions/runtime-errors/manager-iteration-scope-for-dials-and-accepts-2026-12-01.md) |
+| state_lifecycle-1 | Fixed: one ordered dispatcher invokes every `manager_state` callback in emission order; teardown never waits for `Stopped`/`Failed` to be answered | [manager-stopped-callback-pins-teardown](../../solutions/runtime-errors/manager-stopped-callback-pins-teardown-2026-12-01.md) |
+| manager_dials (unnumbered, `handle.await?`) | Fixed (suspected; no test): teardown joins every handle and closes the endpoint before returning the first error | same as above |
+| call_negotiation-1, call_negotiation-2 | Fixed: hang-ups carry the call-slot generation they target; `end_call` on a ringing offer declines it | [end-call-permit-outlives-its-call](../../solutions/runtime-errors/end-call-permit-outlives-its-call-2026-12-01.md) |
+| state_lifecycle-2 | Fixed: a call torn down by the backend reports `CallEnded("The session was stopped")` unless a collision replacement took it over | [session-teardown-ends-active-call-silently](../../solutions/runtime-errors/session-teardown-ends-active-call-silently-2026-12-01.md) |
+| call_negotiation-3 | Fixed: a failed prompt task releases the pending slot, closes the prompt and rejects the caller | [crashed-accept-prompt-leaks-pending-slot](../../solutions/runtime-errors/crashed-accept-prompt-leaks-pending-slot-2026-12-01.md) |
+| call_negotiation-4 | Fixed (was suspected; new deterministic test) | [stale-session-reports-replacement-call-ended](../../solutions/runtime-errors/stale-session-reports-replacement-call-ended-2026-12-01.md) |
+| room_controller-1, room_controller-2, room_controller-3 (both variants) | Fixed: each join has its own cancellation token reachable from `end_call`, `shutdown` and a drop guard until `RoomState` is published (pre-spawn variant was suspected; new test) | [unpublished-room-join-cancellation](../../solutions/runtime-errors/unpublished-room-join-cancellation-2026-12-01.md) |
+| protocol_transport-3 | Fixed (suspected; no test, allocator reuse cannot be forced): removal markers hold the removed `Connection` until the uplink applies them | [room-connection-tombstone-address-reuse](../../solutions/runtime-errors/room-connection-tombstone-address-reuse-2026-12-01.md) |
+| protocol_transport-1, protocol_transport-2 | Fixed: `send_chat` returns `NoActiveCall` unless a live direct call with the receiver exists; the call controller drains stale chat when it starts | [chat-outside-active-call-parked](../../solutions/runtime-errors/chat-outside-active-call-parked-2026-12-01.md) |
+| room_controller-4 | Open (mitigated): a discarded rejoin trigger is re-driven by the room reconcile within one backoff step | [room_controller.md](room_controller.md) |
+| room_controller-5 | Not a bug for the controller maps: every id compared there belongs to a live connection | [room_controller.md](room_controller.md) |
+| video_transport-1 … -4 | Open, assessed: not reachable on Linux and no small safe fix; see the scope doc | [video_transport.md](video_transport.md) |
+
+System tests in `system-tests/tests/test_scenarios.py` cover the same
+behaviour end to end. `telepathy-cli` can stall chosen frontend callbacks and
+audio-device calls, and dispatch `join_room` without waiting, so each scenario
+forces the race window. All of these scenarios fail on `master`.
+
 ## How to run the reproductions
 
 ```sh
 cd rust
-# every race-hunt test (expected RED on this branch)
+# every race-hunt test (regression tests; green once the fixes landed)
 cargo nextest run -p telepathy_core --test core_integration_test --features integration-testing \
   -E 'test(race_)'
 # one scope
@@ -22,8 +51,8 @@ cargo nextest run -p telepathy_core --test core_integration_test --features inte
 
 The repo nextest profile (`rust/.config/nextest.toml`) sets `retries = 4`; a test
 must fail on all five attempts to be reported FAILED, which is the determinism
-evidence for each confirmed finding. Passing `race_*` tests are not reproductions
-and are not supposed to exist on this branch.
+evidence for each confirmed finding on `master` @ 82e8612. With the fixes in
+place every `race_*` test passes and stays as a regression test.
 
 ## Test files
 

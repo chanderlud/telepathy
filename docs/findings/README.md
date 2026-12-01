@@ -20,5 +20,5 @@ blocked the reproduction so the next attempt can start there.
 
 | Folder | Subject | State |
 |---|---|---|
-| [`2026-12-01-core-race-hunt/`](2026-12-01-core-race-hunt/README.md) | Race conditions and other concurrency bugs in the `telepathy-core` networking code | 14 confirmed, 9 suspected; all 16 reproductions still red |
+| [`2026-12-01-core-race-hunt/`](2026-12-01-core-race-hunt/README.md) | Race conditions and other concurrency bugs in the `telepathy-core` networking code | 14 confirmed and fixed; 4 suspected confirmed and fixed; room_controller-4 and video_transport-1…4 open; reproductions kept as green regression tests |
 
