@@ -1,0 +1,147 @@
+name: call_end_while_ringing_then_call
+# Covers call_negotiation-2 (docs/findings/2026-12-01-core-race-hunt/call_negotiation.md).
+# The callee hangs up (end_call) while an incoming call is still ringing. The
+# ring must be resolved (the caller sees the call end) and the hang-up must not
+# outlive that offer: the next call between the same peers, which the callee
+# accepts, must reach Connected on both sides and stay connected. Before the
+# fix end_call stores a Notify permit on the session that silently ends the
+# next accepted call (no Connected, no CallEnded on the callee).
+steps:
+  - actor: alice
+    expect_event:
+      type: ready
+      timeout: 10.0
+      match:
+        version: "*"
+  - actor: bob
+    expect_event:
+      type: ready
+      timeout: 10.0
+      match:
+        version: "*"
+  - concurrent:
+      - actor: alice
+        send:
+          cmd: add_contact
+          args:
+            contact_id: bob
+            peer_id: ${bob.peer_id}
+        expect_ack:
+          ok: true
+      - actor: bob
+        send:
+          cmd: add_contact
+          args:
+            contact_id: alice
+            peer_id: ${alice.peer_id}
+        expect_ack:
+          ok: true
+  - concurrent:
+      - actor: alice
+        send:
+          cmd: start_session
+          args:
+            contact_id: bob
+        expect_ack:
+          ok: true
+      - actor: bob
+        send:
+          cmd: start_session
+          args:
+            contact_id: alice
+        expect_ack:
+          ok: true
+  - actor: alice
+    expect_event:
+      type: session_status
+      timeout: 45.0
+      match:
+        status: Connected
+        peer: ${bob.peer_id}
+  - actor: bob
+    expect_event:
+      type: session_status
+      timeout: 45.0
+      match:
+        status: Connected
+        peer: ${alice.peer_id}
+
+  # --- first call rings; the callee hangs up instead of answering ---
+  - actor: alice
+    send:
+      cmd: start_call
+      args:
+        contact_id: bob
+    expect_ack:
+      ok: true
+  - actor: bob
+    expect_event:
+      type: accept_call_prompt
+      timeout: 20.0
+      match:
+        contact_id: alice
+  - actor: bob
+    send:
+      cmd: end_call
+    send_timeout: 10.0
+    expect_ack:
+      ok: true
+  # The caller sees the rung-out call end (declined after the fix; before the
+  # fix only the offer expiry ends it, which this generous bound tolerates).
+  - actor: alice
+    expect_event:
+      type: call_state
+      timeout: 20.0
+      match:
+        state: CallEnded
+  # Settle so a still-expiring first offer cannot answer the second call Busy
+  # on the unfixed build; the fixed build is already idle here.
+  - sleep: 2.0
+
+  # --- second call is accepted and must connect ---
+  - actor: alice
+    send:
+      cmd: start_call
+      args:
+        contact_id: bob
+    expect_ack:
+      ok: true
+  - actor: bob
+    expect_event:
+      type: accept_call_prompt
+      timeout: 20.0
+      match:
+        contact_id: alice
+  - actor: bob
+    send:
+      cmd: accept_call
+      args:
+        request_id: ${bob.request_id}
+        accept: true
+    expect_ack:
+      ok: true
+  - actor: alice
+    expect_event:
+      type: call_state
+      timeout: 20.0
+      match:
+        state: Connected
+  - actor: bob
+    expect_event:
+      type: call_state
+      timeout: 20.0
+      match:
+        state: Connected
+  # ... and stay connected until explicitly ended.
+  - actor: bob
+    expect_absent:
+      type: call_state
+      timeout: 3.0
+      match:
+        state: CallEnded
+  - actor: alice
+    expect_absent:
+      type: call_state
+      timeout: 1.0
+      match:
+        state: CallEnded
