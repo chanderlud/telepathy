@@ -1826,20 +1826,11 @@ async def test_start_manager_ack_precedes_active_event(
 # --- Race-fix coverage (docs/findings/2026-12-01-core-race-hunt) -------------
 #
 # These drive the user-visible behavior that the 2026-12-01 race fixes change,
-# through real processes over the relay/DNS network. They cannot force the exact
-# interleavings of the in-process race tests, so each one asserts the invariant
-# that must hold in every outcome of the race it widens.
-
-# Slow enough that a direct session dial (DNS lookup plus a QUIC handshake over
-# the relay, RTT about 2 x delay) is still in flight when the next command lands.
-HIGH_LATENCY_DIAL_PROFILE = NetworkProfile(
-    name="high_latency_dial",
-    delay_ms=800,
-    jitter_ms=0,
-    loss_pct=0.0,
-    burst_loss=False,
-    seed=105,
-)
+# through real processes over the relay/DNS network. Where a window can be
+# forced, the CLI's frontend stalls (stall_callback / release_callback) park
+# the exact frontend call the race needs and the test synchronizes on the
+# callback_stalled event; otherwise a test asserts the invariant that must hold
+# in every outcome of the race it widens.
 
 # Second hang-up delays for the double hang-up sweep. None sends both end_call
 # commands at once; a number waits for the caller's call controller to exit on
@@ -2137,120 +2128,104 @@ async def test_chat_without_call_not_flushed_into_call(
     _assert_only_in_call_chat_delivered(cli_pair["bob"])
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
-async def test_room_end_call_right_after_join_leaves_room(
-    room_cli_three: RoomCliGroup,
-    profile: NetworkProfile,
-) -> None:
-    """room_controller-1: end_call right after join_room leaves the user out of the room."""
-    _ = profile
-    actors = room_cli_three.actors
-    alice = actors["alice"]
-    members = _room_member_peer_ids(actors)
-    alice_peer_id = alice.identity_peer_id
-    await _add_all_contacts(actors)
+# --- Forced interleavings through CLI frontend stalls --------------------------
 
-    await _join_room_from_actor("alice", alice, members)
-    left_index = len(alice.stdout_lines())
-    await _send_ok(alice, "alice", {"cmd": "end_call", "args": {}}, timeout=15.0)
+# How long a teardown may take once nothing it legitimately waits on is stalled.
+# A fixed build needs about 0.3 s for a new endpoint and up to 3 s for endpoint
+# close. On the unfixed build a released dial installs a ghost session that
+# pins the teardown until its idle QUIC transport dies, observed at 15-16 s,
+# so the bound sits well between the two.
+TEARDOWN_ACK_BOUND_SECONDS = 10.0
+# The manager emits manager_active(Stopped) right before it cancels in-flight
+# dials and drains the session map. Releasing a parked call after that event
+# (plus this margin for the drain) lands it after the teardown, where the
+# race-hunt findings need it. Aiming aid only: assertions never depend on it.
+TEARDOWN_AIM_GRACE_SECONDS = 0.3
 
-    remaining = {name: actor for name, actor in actors.items() if name != "alice"}
-    await asyncio.gather(
-        *(_join_room_from_actor(name, actor, members) for name, actor in remaining.items())
+
+def _is_callback_stalled(message: dict, kind: str, contact_id: str | None = None) -> bool:
+    return (
+        message.get("kind") == "event"
+        and message.get("type") == "callback_stalled"
+        and message.get("callback") == kind
+        and (contact_id is None or message.get("contact_id") == contact_id)
     )
-    # Settled membership must be exactly {bob, carol}: a lingering alice fails it.
-    await wait_for_room_mesh_connected(remaining, timeout=120.0)
-    for name, actor in remaining.items():
-        assert alice_peer_id not in _settled_room_members(actor.stdout_lines()), (
-            f"{name} still has alice as a room member after alice hung up"
-        )
-    alice_joins = [
-        message
-        for message in alice.stdout_lines()[left_index:]
-        if _room_peer_from_state(message, "RoomJoin") is not None
-    ]
-    assert not alice_joins, f"alice joined room peers after end_call: {alice_joins}"
-
-    # A later join works (the slot was released and no stale room remains).
-    await _join_room_from_actor("alice", alice, members)
-    await wait_for_room_mesh_connected(actors, timeout=120.0)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
-async def test_room_shutdown_right_after_join_exits(
-    room_cli_three: RoomCliGroup,
-    profile: NetworkProfile,
+async def _arm_stall(
+    actor: CliProcess, actor_name: str, kind: str, contact_id: str | None = None
 ) -> None:
-    """room_controller-3: shutdown during a room join completes and the process exits."""
-    _ = profile
-    actors = room_cli_three.actors
-    alice = actors["alice"]
-    members = _room_member_peer_ids(actors)
-    await _add_all_contacts(actors)
+    args: dict = {"kind": kind}
+    if contact_id is not None:
+        args["contact_id"] = contact_id
+    await _send_ok(actor, actor_name, {"cmd": "stall_callback", "args": args}, timeout=5.0)
 
-    remaining = {name: actor for name, actor in actors.items() if name != "alice"}
-    await asyncio.gather(
-        *(_join_room_from_actor(name, actor, members) for name, actor in remaining.items())
+
+async def _release_stall(actor: CliProcess, actor_name: str, kind: str) -> None:
+    # Answered by the CLI's dispatcher even while a teardown command blocks.
+    await _send_ok(
+        actor, actor_name, {"cmd": "release_callback", "args": {"kind": kind}}, timeout=5.0
     )
-    await wait_for_room_mesh_connected(remaining, timeout=120.0)
 
-    # alice's room handshakes with bob and carol are in flight when she shuts down.
-    await _join_room_from_actor("alice", alice, members)
-    await _send_ok(alice, "alice", {"cmd": "shutdown"}, timeout=20.0)
+
+async def _wait_for_stall(
+    actor: CliProcess,
+    start_index: int,
+    kind: str,
+    contact_id: str | None = None,
+    *,
+    timeout: float = 30.0,
+) -> dict:
+    return await _wait_for_message_since(
+        actor,
+        start_index,
+        lambda message: _is_callback_stalled(message, kind, contact_id),
+        timeout=timeout,
+        description=f"{kind} callback parked on the stall",
+    )
+
+
+async def _aim_after_manager_teardown(actor: CliProcess, start_index: int) -> bool:
     try:
-        exit_code = await alice.wait_exit(timeout=10.0)
-    except asyncio.TimeoutError as exc:
-        raise AssertionError("alice acked shutdown but did not exit within 10s") from exc
-    assert exit_code == 0, f"alice exited with {exit_code} after shutdown"
-
-    # The others settle back to a room without alice.
-    await wait_for_room_mesh_connected(remaining, timeout=120.0)
-
-
-async def _start_dial_and_wait_connecting(
-    alice: CliProcess, bob_peer_id: str
-) -> int:
-    index = len(alice.stdout_lines())
-    await _send_ok(alice, "alice", {"cmd": "start_session", "args": {"contact_id": "bob"}})
-    await _wait_for_message_since(
-        alice,
-        index,
-        lambda message: _is_session_status(message, bob_peer_id, "Connecting"),
-        timeout=10.0,
-        description="alice session to bob Connecting",
-    )
-    connected_early = [
-        message
-        for message in alice.stdout_lines()[index:]
-        if _is_session_status(message, bob_peer_id, "Connected")
-    ]
-    assert not connected_early, (
-        "premise: the dial must still be in flight; the high-latency profile "
-        f"did not slow it down enough: {connected_early}"
-    )
-    return index
+        await _wait_for_message_since(
+            actor,
+            start_index,
+            lambda message: _manager_state_from_event(message) == "Stopped",
+            timeout=10.0,
+            description="manager_active Stopped",
+        )
+    except AssertionError:
+        return False
+    await asyncio.sleep(TEARDOWN_AIM_GRACE_SECONDS)
+    return True
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "profile", [HIGH_LATENCY_DIAL_PROFILE], ids=lambda profile: profile.name
-)
-async def test_session_restart_manager_during_dial(
-    topology: TopologyManager,
-    cli_pair: dict[str, CliProcess],
-    profile: NetworkProfile,
+def _start_teardown(actor: CliProcess, command: dict) -> asyncio.Task:
+    return asyncio.create_task(actor.send(command))
+
+
+async def _expect_teardown_ack(
+    task: asyncio.Task, actor_name: str, command: str, *, finding: str, situation: str
 ) -> None:
-    """manager_dials-1/-2, session_collision-1: restart_manager with dials in flight.
+    try:
+        response = await asyncio.wait_for(task, timeout=TEARDOWN_ACK_BOUND_SECONDS)
+    except asyncio.TimeoutError as exc:
+        raise AssertionError(
+            f"{actor_name} {command} did not return within "
+            f"{TEARDOWN_ACK_BOUND_SECONDS:.0f}s {situation} ({finding})"
+        ) from exc
+    assert response.get("ok") is True, f"{actor_name} {command} failed: {response}"
 
-    Both peers dial, so alice has an outgoing dial and an incoming accept in
-    flight when she restarts her manager. The restart must complete promptly
-    and a fresh start_session afterwards must connect both sides.
-    """
-    _ = topology, profile
-    alice = cli_pair["alice"]
-    bob = cli_pair["bob"]
+
+async def _expect_clean_exit(actor: CliProcess, actor_name: str) -> None:
+    try:
+        exit_code = await actor.wait_exit(timeout=10.0)
+    except asyncio.TimeoutError as exc:
+        raise AssertionError(f"{actor_name} acked shutdown but did not exit within 10s") from exc
+    assert exit_code == 0, f"{actor_name} exited with {exit_code} after shutdown"
+
+
+async def _add_pair_contacts(alice: CliProcess, bob: CliProcess) -> tuple[str, str]:
     alice_peer_id = alice.identity_peer_id
     bob_peer_id = bob.identity_peer_id
     assert isinstance(alice_peer_id, str) and isinstance(bob_peer_id, str)
@@ -2258,11 +2233,12 @@ async def test_session_restart_manager_during_dial(
         _add_contact(alice, "bob", bob_peer_id),
         _add_contact(bob, "alice", alice_peer_id),
     )
-    await _send_ok(bob, "bob", {"cmd": "start_session", "args": {"contact_id": "alice"}})
-    await _start_dial_and_wait_connecting(alice, bob_peer_id)
+    return alice_peer_id, bob_peer_id
 
-    await _send_ok(alice, "alice", {"cmd": "restart_manager"}, timeout=20.0)
 
+async def _expect_fresh_session(
+    alice: CliProcess, bob: CliProcess, alice_peer_id: str, bob_peer_id: str
+) -> None:
     alice_index = len(alice.stdout_lines())
     bob_index = len(bob.stdout_lines())
     await _send_ok(
@@ -2273,106 +2249,435 @@ async def test_session_restart_manager_during_dial(
             alice,
             alice_index,
             lambda message: _is_session_status(message, bob_peer_id, "Connected"),
-            timeout=90.0,
-            description="alice session to bob Connected after restart_manager",
+            timeout=60.0,
+            description="alice fresh session to bob Connected",
         ),
         _wait_for_message_since(
             bob,
             bob_index,
             lambda message: _is_session_status(message, alice_peer_id, "Connected"),
-            timeout=90.0,
-            description="bob session to alice Connected after alice's restart_manager",
+            timeout=60.0,
+            description="bob fresh session to alice Connected",
         ),
     )
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "profile", [HIGH_LATENCY_DIAL_PROFILE], ids=lambda profile: profile.name
-)
-async def test_session_stop_session_during_dial_leaves_no_ghost(
-    topology: TopologyManager,
-    cli_pair: dict[str, CliProcess],
-    profile: NetworkProfile,
-) -> None:
-    """manager_dials-1, session_collision-2: deleting a contact mid-dial.
-
-    alice dials bob (bob knows alice but does not dial back, so nothing
-    re-creates the session), then deletes him while the dial is in flight:
-    stop_session plus remove_contact, the app's contact-deletion path. No
-    session for bob may appear afterwards; re-adding him connects again.
-    """
-    _ = topology, profile
-    alice = cli_pair["alice"]
-    bob = cli_pair["bob"]
-    alice_peer_id = alice.identity_peer_id
-    bob_peer_id = bob.identity_peer_id
-    assert isinstance(alice_peer_id, str) and isinstance(bob_peer_id, str)
-    await asyncio.gather(
-        _add_contact(alice, "bob", bob_peer_id),
-        _add_contact(bob, "alice", alice_peer_id),
-    )
-    await _start_dial_and_wait_connecting(alice, bob_peer_id)
-
-    await _send_ok(
-        alice, "alice", {"cmd": "stop_session", "args": {"contact_id": "bob"}}, timeout=15.0
-    )
-    await _send_ok(alice, "alice", {"cmd": "remove_contact", "args": {"id": "bob"}})
-
-    # Events emitted before the ack can be written after it; let them drain,
-    # then watch for longer than the in-flight dial could take to land.
+async def _expect_no_ghost_session(alice: CliProcess, bob_peer_id: str, finding: str) -> None:
+    # Events emitted before the release can still be in flight; let them drain,
+    # then watch for longer than a released dial or accept needs to land.
     await asyncio.sleep(2.0)
     ghost_index = len(alice.stdout_lines())
-    await asyncio.sleep(12.0)
+    await asyncio.sleep(10.0)
     ghosts = [
         message
         for message in alice.stdout_lines()[ghost_index:]
         if _is_session_status(message, bob_peer_id, "Connected")
     ]
     assert not ghosts, (
-        "alice reports a live session for the contact she deleted mid-dial "
-        f"(ghost session): {ghosts[:3]}"
-    )
-
-    await _add_contact(alice, "bob", bob_peer_id)
-    alice_index = len(alice.stdout_lines())
-    await _send_ok(
-        alice, "alice", {"cmd": "start_session", "args": {"contact_id": "bob"}}, timeout=30.0
-    )
-    await _wait_for_message_since(
-        alice,
-        alice_index,
-        lambda message: _is_session_status(message, bob_peer_id, "Connected"),
-        timeout=90.0,
-        description="alice session to bob Connected after re-adding him",
+        "alice reports a live session for the contact she deleted while its "
+        f"session was being set up (ghost session, {finding}): {ghosts[:3]}"
     )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "profile", [HIGH_LATENCY_DIAL_PROFILE], ids=lambda profile: profile.name
-)
-async def test_session_shutdown_during_dial_exits(
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_manager_restart_with_stalled_stopped_callback(
     topology: TopologyManager,
     cli_pair: dict[str, CliProcess],
     profile: NetworkProfile,
 ) -> None:
-    """manager_dials-1, state_lifecycle-1: shutdown with a dial in flight exits promptly."""
+    """state_lifecycle-1: restart_manager must not wait for a stalled Stopped callback.
+
+    The frontend stops answering manager_active(Stopped). restart_manager must
+    still return while it is stalled; after the frontend recovers, a fresh
+    session connects.
+    """
     _ = topology, profile
     alice = cli_pair["alice"]
     bob = cli_pair["bob"]
+    await _connect_pair_sessions(alice, bob)
+    alice_peer_id, bob_peer_id = alice.identity_peer_id, bob.identity_peer_id
+    assert isinstance(alice_peer_id, str) and isinstance(bob_peer_id, str)
+
+    await _arm_stall(alice, "alice", "manager_stopped")
+    restart = _start_teardown(alice, {"cmd": "restart_manager"})
+    await _expect_teardown_ack(
+        restart,
+        "alice",
+        "restart_manager",
+        finding="state_lifecycle-1",
+        situation="while the frontend's Stopped callback was stalled",
+    )
+    await _release_stall(alice, "alice", "manager_stopped")
+    await _expect_fresh_session(alice, bob, alice_peer_id, bob_peer_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_shutdown_with_stalled_stopped_callback(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+) -> None:
+    """state_lifecycle-1: shutdown completes although the Stopped callback is stalled."""
+    _ = topology, profile
+    alice = cli_pair["alice"]
+    await _connect_pair_sessions(alice, cli_pair["bob"])
+
+    await _arm_stall(alice, "alice", "manager_stopped")
+    shutdown = _start_teardown(alice, {"cmd": "shutdown"})
+    await _expect_teardown_ack(
+        shutdown,
+        "alice",
+        "shutdown",
+        finding="state_lifecycle-1",
+        situation="while the frontend's Stopped callback was stalled",
+    )
+    await _expect_clean_exit(alice, "alice")
+
+
+async def _park_outgoing_dial(alice: CliProcess) -> None:
+    """alice dials bob; the dial parks in her frontend's Connecting callback,
+    before it registers for teardown cancellation (manager_dials-1)."""
+    index = len(alice.stdout_lines())
+    await _arm_stall(alice, "alice", "session_connecting", "bob")
+    await _send_ok(alice, "alice", {"cmd": "start_session", "args": {"contact_id": "bob"}})
+    await _wait_for_stall(alice, index, "session_connecting", "bob")
+
+
+async def _park_incoming_accept(alice: CliProcess, bob: CliProcess) -> None:
+    """bob dials alice; her accept parks in the get_contact lookup, after the
+    QUIC handshake and before the session is installed (manager_dials-2)."""
+    index = len(alice.stdout_lines())
+    await _arm_stall(alice, "alice", "get_contact", "bob")
+    await _send_ok(bob, "bob", {"cmd": "start_session", "args": {"contact_id": "alice"}})
+    await _wait_for_stall(alice, index, "get_contact", "bob")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_session_restart_manager_with_parked_outgoing_dial(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+) -> None:
+    """manager_dials-1: a dial parked in the Connecting callback across restart_manager.
+
+    Park the dial, restart the manager, release the callback after the
+    teardown: restart_manager must return and a fresh session must connect.
+    """
+    _ = topology, profile
+    alice = cli_pair["alice"]
+    bob = cli_pair["bob"]
+    alice_peer_id, bob_peer_id = await _add_pair_contacts(alice, bob)
+    await _park_outgoing_dial(alice)
+
+    teardown_index = len(alice.stdout_lines())
+    restart = _start_teardown(alice, {"cmd": "restart_manager"})
+    await _aim_after_manager_teardown(alice, teardown_index)
+    await _release_stall(alice, "alice", "session_connecting")
+    await _expect_teardown_ack(
+        restart,
+        "alice",
+        "restart_manager",
+        finding="manager_dials-1",
+        situation="after the dial parked in the Connecting callback was released",
+    )
+    await _expect_fresh_session(alice, bob, alice_peer_id, bob_peer_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_session_remove_contact_with_parked_outgoing_dial(
+    room_cli_three: RoomCliGroup,
+    profile: NetworkProfile,
+) -> None:
+    """manager_dials-1 through stop_session: deleting a contact while another dial is parked.
+
+    alice has a live session to bob and a dial to carol parked in her
+    Connecting callback. She deletes bob, which tears down the manager
+    iteration; the parked dial misses that teardown. Afterwards bob must have
+    no session (he never dials back) and the manager must come back: a session
+    to carol connects.
+    """
+    _ = profile
+    await _remove_contact_while_parked(
+        room_cli_three.actors,
+        stall_kind="session_connecting",
+        park=_park_dial_to_carol,
+        finding="manager_dials-1",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_session_shutdown_with_parked_outgoing_dial(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+) -> None:
+    """manager_dials-1: shutdown with a dial parked in the Connecting callback exits."""
+    _ = topology, profile
+    alice = cli_pair["alice"]
+    await _add_pair_contacts(alice, cli_pair["bob"])
+    await _park_outgoing_dial(alice)
+
+    teardown_index = len(alice.stdout_lines())
+    shutdown = _start_teardown(alice, {"cmd": "shutdown"})
+    await _aim_after_manager_teardown(alice, teardown_index)
+    await _release_stall(alice, "alice", "session_connecting")
+    await _expect_teardown_ack(
+        shutdown,
+        "alice",
+        "shutdown",
+        finding="manager_dials-1",
+        situation="after the dial parked in the Connecting callback was released",
+    )
+    await _expect_clean_exit(alice, "alice")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_session_restart_manager_with_parked_incoming_accept(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+) -> None:
+    """manager_dials-2, session_collision-1: an accept parked in get_contact across restart.
+
+    The released accept must not install a session on the torn-down manager
+    iteration: restart_manager returns and a fresh session connects.
+    """
+    _ = topology, profile
+    alice = cli_pair["alice"]
+    bob = cli_pair["bob"]
+    alice_peer_id, bob_peer_id = await _add_pair_contacts(alice, bob)
+    await _park_incoming_accept(alice, bob)
+
+    teardown_index = len(alice.stdout_lines())
+    restart = _start_teardown(alice, {"cmd": "restart_manager"})
+    await _aim_after_manager_teardown(alice, teardown_index)
+    await _release_stall(alice, "alice", "get_contact")
+    await _expect_teardown_ack(
+        restart,
+        "alice",
+        "restart_manager",
+        finding="manager_dials-2 / session_collision-1",
+        situation="after the accept parked in get_contact was released",
+    )
+    await _expect_fresh_session(alice, bob, alice_peer_id, bob_peer_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_session_remove_contact_with_parked_incoming_accept(
+    room_cli_three: RoomCliGroup,
+    profile: NetworkProfile,
+) -> None:
+    """session_collision-2: deleting a contact while another contact's accept is parked.
+
+    alice has a live session to bob; carol dials her and the accept parks in
+    alice's get_contact lookup for carol. alice deletes bob. The released accept
+    must not publish a session on the torn-down iteration: bob has no session
+    afterwards and the manager comes back, so a session to carol connects.
+    """
+    _ = profile
+    await _remove_contact_while_parked(
+        room_cli_three.actors,
+        stall_kind="get_contact",
+        park=_park_accept_from_carol,
+        finding="session_collision-2",
+    )
+
+
+async def _park_dial_to_carol(alice: CliProcess, carol: CliProcess) -> None:
+    _ = carol
+    index = len(alice.stdout_lines())
+    await _arm_stall(alice, "alice", "session_connecting", "carol")
+    await _send_ok(alice, "alice", {"cmd": "start_session", "args": {"contact_id": "carol"}})
+    await _wait_for_stall(alice, index, "session_connecting", "carol")
+
+
+async def _park_accept_from_carol(alice: CliProcess, carol: CliProcess) -> None:
+    index = len(alice.stdout_lines())
+    await _arm_stall(alice, "alice", "get_contact", "carol")
+    await _send_ok(carol, "carol", {"cmd": "start_session", "args": {"contact_id": "alice"}})
+    await _wait_for_stall(alice, index, "get_contact", "carol")
+
+
+async def _remove_contact_while_parked(
+    actors: dict[str, CliProcess],
+    *,
+    stall_kind: str,
+    park,
+    finding: str,
+) -> None:
+    alice, bob, carol = actors["alice"], actors["bob"], actors["carol"]
     alice_peer_id = alice.identity_peer_id
     bob_peer_id = bob.identity_peer_id
-    assert isinstance(alice_peer_id, str) and isinstance(bob_peer_id, str)
+    carol_peer_id = carol.identity_peer_id
+    assert all(isinstance(peer, str) for peer in (alice_peer_id, bob_peer_id, carol_peer_id))
     await asyncio.gather(
         _add_contact(alice, "bob", bob_peer_id),
+        _add_contact(alice, "carol", carol_peer_id),
         _add_contact(bob, "alice", alice_peer_id),
+        _add_contact(carol, "alice", alice_peer_id),
     )
-    await _start_dial_and_wait_connecting(alice, bob_peer_id)
+    index = len(alice.stdout_lines())
+    await _send_ok(alice, "alice", {"cmd": "start_session", "args": {"contact_id": "bob"}})
+    await _wait_for_message_since(
+        alice,
+        index,
+        lambda message: _is_session_status(message, bob_peer_id, "Connected"),
+        timeout=45.0,
+        description="alice session to bob Connected",
+    )
+    await park(alice, carol)
 
-    await _send_ok(alice, "alice", {"cmd": "shutdown"}, timeout=15.0)
+    teardown_index = len(alice.stdout_lines())
+    await _send_ok(
+        alice,
+        "alice",
+        {"cmd": "remove_contact", "args": {"id": "bob", "stop_session": True}},
+        timeout=TEARDOWN_ACK_BOUND_SECONDS,
+    )
+    await _aim_after_manager_teardown(alice, teardown_index)
+    await _release_stall(alice, "alice", stall_kind)
+    await _expect_no_ghost_session(alice, bob_peer_id, finding)
+
+    # The removal's runtime must have been applied: start_session waits for
+    # it (bounded) and a session to carol connects.
+    carol_index = len(alice.stdout_lines())
     try:
-        exit_code = await alice.wait_exit(timeout=10.0)
+        response = await asyncio.wait_for(
+            alice.send({"cmd": "start_session", "args": {"contact_id": "carol"}}), timeout=30.0
+        )
     except asyncio.TimeoutError as exc:
-        raise AssertionError("alice acked shutdown but did not exit within 10s") from exc
-    assert exit_code == 0, f"alice exited with {exit_code} after shutdown"
+        raise AssertionError(
+            "alice start_session to carol did not return within 30s after deleting "
+            f"bob: the manager never came back from the teardown ({finding})"
+        ) from exc
+    assert response.get("ok") is True, (
+        f"alice start_session to carol failed after deleting bob: the manager "
+        f"did not come back from the teardown ({finding}). ack={response}"
+    )
+    await _wait_for_message_since(
+        alice,
+        carol_index,
+        lambda message: _is_session_status(message, carol_peer_id, "Connected"),
+        timeout=60.0,
+        description=f"alice session to carol Connected after deleting bob ({finding})",
+    )
+
+
+async def _room_with_bob_and_carol(group: RoomCliGroup) -> tuple[list[str], dict[str, CliProcess]]:
+    actors = group.actors
+    members = _room_member_peer_ids(actors)
+    await _add_all_contacts(actors)
+    remaining = {name: actor for name, actor in actors.items() if name != "alice"}
+    await asyncio.gather(
+        *(_join_room_from_actor(name, actor, members) for name, actor in remaining.items())
+    )
+    await wait_for_room_mesh_connected(remaining, timeout=120.0)
+    return members, remaining
+
+
+async def _dispatch_join(alice: CliProcess, members: list[str]) -> None:
+    await _send_ok(
+        alice, "alice", {"cmd": "join_room", "args": {"members": members, "wait": False}}
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_room_end_call_during_join_setup_leaves_room(
+    room_cli_three: RoomCliGroup,
+    profile: NetworkProfile,
+) -> None:
+    """room_controller-1: end_call while join_room owns the slot but has not published.
+
+    alice's input device is slow to report its format, so her join parks in
+    setup_call after claiming the RoomCall slot and before RoomState exists.
+    She hangs up there. Once the device answers, she must not end up in the
+    room, and a later join must work.
+    """
+    _ = profile
+    actors = room_cli_three.actors
+    alice = actors["alice"]
+    alice_peer_id = alice.identity_peer_id
+    members, remaining = await _room_with_bob_and_carol(room_cli_three)
+
+    join_index = len(alice.stdout_lines())
+    await _arm_stall(alice, "alice", "audio_input_sample_rate")
+    await _dispatch_join(alice, members)
+    await _wait_for_stall(alice, join_index, "audio_input_sample_rate", timeout=15.0)
+
+    await _send_ok(alice, "alice", {"cmd": "end_call", "args": {}}, timeout=15.0)
+    peer_indexes = {name: len(actor.stdout_lines()) for name, actor in remaining.items()}
+    await _release_stall(alice, "alice", "audio_input_sample_rate")
+    await _wait_for_message_since(
+        alice,
+        join_index,
+        lambda message: message.get("type") == "join_room_result",
+        timeout=30.0,
+        description="alice join_room_result",
+    )
+
+    # Long enough for a room alice wrongly published to reach bob and carol.
+    await asyncio.sleep(5.0)
+    for name, actor in remaining.items():
+        joined = [
+            message
+            for message in actor.stdout_lines()[peer_indexes[name]:]
+            if _room_peer_from_state(message, "RoomJoin") == alice_peer_id
+        ]
+        assert not joined, (
+            f"{name} saw alice join the room although she hung up during the "
+            f"join (room_controller-1): {joined}"
+        )
+    alice_joins = [
+        message
+        for message in alice.stdout_lines()[join_index:]
+        if _room_peer_from_state(message, "RoomJoin") is not None
+    ]
+    assert not alice_joins, f"alice joined room peers after end_call: {alice_joins}"
+
+    await _join_room_from_actor("alice", alice, members)
+    await wait_for_room_mesh_connected(actors, timeout=120.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_room_shutdown_during_join_setup_exits(
+    room_cli_three: RoomCliGroup,
+    profile: NetworkProfile,
+) -> None:
+    """room_controller-3: shutdown while the room controller is opening the input.
+
+    alice's input device is slow to open, so her room controller parks in
+    setup_input before the room is published. She shuts down; the device then
+    opens. Shutdown must return and the process exit, and bob and carol settle
+    back to a room without her.
+    """
+    _ = profile
+    alice = room_cli_three.actors["alice"]
+    members, remaining = await _room_with_bob_and_carol(room_cli_three)
+
+    join_index = len(alice.stdout_lines())
+    await _arm_stall(alice, "alice", "audio_input_open")
+    await _dispatch_join(alice, members)
+    await _wait_for_stall(alice, join_index, "audio_input_open", timeout=15.0)
+
+    teardown_index = len(alice.stdout_lines())
+    shutdown = _start_teardown(alice, {"cmd": "shutdown"})
+    await _aim_after_manager_teardown(alice, teardown_index)
+    await _release_stall(alice, "alice", "audio_input_open")
+    await _expect_teardown_ack(
+        shutdown,
+        "alice",
+        "shutdown",
+        finding="room_controller-3",
+        situation="after the room controller parked in setup_input was released",
+    )
+    await _expect_clean_exit(alice, "alice")
+    await wait_for_room_mesh_connected(remaining, timeout=120.0)
