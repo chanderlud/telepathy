@@ -596,14 +596,22 @@ where
             state.end_call.notify_one();
             state.cancel.cancel();
         }
-        // join all sessions created in manager
+        // join all sessions created in manager; a task that panicked must not skip
+        // the remaining joins or the endpoint close below
+        let mut join_error = None;
         for handle in handles {
-            handle.await?;
+            if let Err(error) = handle.await {
+                error!(event = "manager_task_join_failed", error = %error);
+                join_error.get_or_insert(error);
+            }
         }
         debug!(event = "manager_session_handles_joined");
         // TODO this currently takes 3 seconds when there are outgoing connections, i think we need to decouple the UI disappearing from the shutdown
         endpoint.close().await;
         debug!(event = "endpoint_closed");
+        if let Some(error) = join_error {
+            return Err(error.into());
+        }
         Ok(outcome)
     }
 
