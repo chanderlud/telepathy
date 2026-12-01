@@ -24,7 +24,7 @@ test has to fail five consecutive tries to be reported FAILED.
 | ID | status | location | mechanism | test | observed failure |
 |---|---|---|---|---|---|
 | state_lifecycle-1 | confirmed | `core.rs:577` (`session_manager` teardown), also `core.rs:382` (`setup_endpoint -> Ok(None)`) and `core.rs:333` (`Failed` in the retry loop) | manager teardown awaits `manager_state(Stopped)` (and `Failed`) inline before `reset_sessions`, handle joins and `endpoint.close()`; a stalled frontend callback pins the manager task | `race_state_lifecycle_shutdown_does_not_wait_for_stalled_stopped_callback`, `race_state_lifecycle_restart_manager_is_not_pinned_by_stalled_stopped_callback`, `race_state_lifecycle_shutdown_interrupting_setup_parks_on_stopped_callback` | `shutdown waited on the stalled ManagerState::Stopped callback …` / `restart_manager pinned behind the stalled ManagerState::Stopped callback …` / `shutdown interrupting a gated setup parked on the Stopped callback …` — 5/5 tries FAIL on each |
-| state_lifecycle-2 | confirmed | `core.rs:2872-2881` (`call_controller` Silent), `core.rs:2747` (`call` → `Ok(None)`), `core.rs:2631-2639` (`call_handshake` terminal payload), `state.rs:1213-1219` (`teardown`) | an active call ended by `reset_sessions` (`stop_session`/`set_identity`) takes the same `Silent` path as a user hang-up, so the frontend never receives `CallEnded` | `race_state_lifecycle_stop_session_during_active_call_emits_no_call_ended` | `active call torn down by stop_session emitted no CallEnded …` — every try that reported a result failed at the assertion (TRY 5 FAIL in a dedicated run); one try in one run was reported `TERM` at the same elapsed time (see note) |
+| state_lifecycle-2 | **fixed** — teardown no longer raises `end_call`; the controller's `stop_session` arm reports `CallEnded("The session was stopped")` unless a collision replacement took the call over | `core.rs:2872-2881` (`call_controller` Silent), `core.rs:2747` (`call` → `Ok(None)`), `core.rs:2631-2639` (`call_handshake` terminal payload), `state.rs:1213-1219` (`teardown`) | an active call ended by `reset_sessions` (`stop_session`/`set_identity`) takes the same `Silent` path as a user hang-up, so the frontend never receives `CallEnded` | `race_state_lifecycle_stop_session_during_active_call_emits_no_call_ended` | `active call torn down by stop_session emitted no CallEnded …` — every try that reported a result failed at the assertion (TRY 5 FAIL in a dedicated run); one try in one run was reported `TERM` at the same elapsed time (see note) |
 
 Checked and *not* reproduced (see the last section): lost wakeups on
 `CallSlot::released`, `start_call`, `reconcile_room_call`, `end_call`; `SessionState`
@@ -213,6 +213,19 @@ released" — presumes the event is emitted at all; here it is not.
 - `teardown()` could also skip the `end_call.notify_one()` for sessions whose
   slot is `ActiveDirect`/`RoomCall` so the `stop_session` arm is the one that
   fires, but the explicit outcome in `call_controller` is the robust fix.
+
+### Resolution (2026-12-01)
+
+**Fixed.** `SessionState::teardown` no longer raises `end_call`, which is now reserved for local
+hang-ups (scoped to a call-slot generation, see call_negotiation-1). In `call_controller`, the
+`stop_session` arm, and the `Connected` delivery race when `stop_session` wins it, send a best-effort
+`Goodbye` and, when the session map holds no replacement for the peer, return
+`Notify { message: CALL_END_SESSION_STOPPED, remote: false }`. `call_handshake` then emits
+`CallEnded("The session was stopped", false)` after releasing the slot. A local hang-up
+stays silent, and so does a call whose session a collision winner replaced: the caller
+re-drives it on the replacement (`call_lifecycle::redriven_offer_reaches_callee_before_callers_goodbye`
+pins that contract). The regression test passes unchanged. See
+[Session Teardown Must Report the End of an Active Call](../../solutions/runtime-errors/session-teardown-ends-active-call-silently-2026-12-01.md).
 
 ## Checked and not reproduced
 
