@@ -13,6 +13,12 @@ pub struct EncoderSettings {
     pub residual_bits: f32, // 2-8
     pub frames_per_chunk: u16,
     pub vbr: bool,
+    /// VBR encoder effort, 0..=6. Zero keeps the fast two-candidate analysis
+    /// and the scalar encode pass (output identical to earlier releases). One
+    /// through six enable the residual-path beam search from upstream
+    /// sea-codec v0.8.0, trading encode time for quality; larger values are
+    /// clamped to six. Periods longer than 20 frames use the scalar pass.
+    pub vbr_residual_beam_width: u8,
 }
 
 impl Default for EncoderSettings {
@@ -23,6 +29,7 @@ impl Default for EncoderSettings {
             scale_factor_frames: 20,
             residual_bits: 3.0,
             vbr: false,
+            vbr_residual_beam_width: 0,
         }
     }
 }
