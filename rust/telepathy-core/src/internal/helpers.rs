@@ -744,6 +744,23 @@ where
     where
         F: Future<Output = ()> + Send,
     {
+        self.deliver_callback_against_teardown_with(end_call.notified(), stop_signals, callback)
+            .await
+    }
+
+    /// [`Self::deliver_callback_against_teardown`] with the hang-up signal given as a
+    /// future, for callers that filter `end_call` permits (direct calls ignore permits
+    /// raised for an earlier call on the same session).
+    pub(crate) async fn deliver_callback_against_teardown_with<E, F>(
+        &self,
+        end_call: E,
+        stop_signals: &[&CancellationToken],
+        callback: F,
+    ) -> bool
+    where
+        E: Future<Output = ()> + Send,
+        F: Future<Output = ()> + Send,
+    {
         use std::future::Future;
         use std::pin::Pin;
         use std::task::{Context, Poll};
@@ -761,7 +778,7 @@ where
         // Do not switch back to `std::pin::pin!`: under edition 2024 it
         // expands to `super let`, which `flutter_rust_bridge_codegen`'s
         // bundled `syn` cannot parse, blocking all pub-API codegen cycles.
-        let mut end_call_future = Box::pin(end_call.notified());
+        let mut end_call_future = Box::pin(end_call);
         let mut callback = Box::pin(callback);
 
         // Biased: end_call -> each token -> callback. Teardown always wins over

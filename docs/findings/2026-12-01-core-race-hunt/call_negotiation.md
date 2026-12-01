@@ -16,10 +16,10 @@ registries and `TelepathyHandle::start_call`/`end_call`. Tests live in
 
 | ID | status | location | mechanism | test | observed failure |
 |---|---|---|---|---|---|
-| call_negotiation-1 | confirmed | `rust/telepathy-core/src/internal.rs:428` (`end_call`), `core.rs:2872` (`call_controller`), `core.rs:2280` (`negotiate_outgoing_call`) | `SessionState::end_call` is a `Notify` whose permit outlives the call it was raised for; an `end_call` landing in the teardown window (controller gone, slot still `ActiveDirect`) latches a permit that ends the *next* call on the session silently | `race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_call_silently` | `timed out waiting for alice must reach Connected on the call after the double hang-up ...; states recorded since the baseline: []` |
-| call_negotiation-2 | confirmed | `core.rs:1880` (`negotiate_incoming_call` accept select), `internal.rs:428` | Same latched permit, raised while an incoming offer is prompting: the select never polls `end_call`, the hang-up is ignored, and the permit tears down the call the user then accepts | `race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_silently` | `timed out waiting for bob must reach Connected after accepting ...; states recorded since the baseline: []` |
-| call_negotiation-3 | confirmed | `core.rs:1976` (`accept_result?`), `core.rs:1466-1483` (`session_outer` error path) | An `Err(JoinError)` from the platform accept task returns from `negotiate_incoming_call` with the `PendingIncoming` slot still held and nothing parked; the error is not session-critical, so the session keeps running with a slot nobody owns | `race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot` | `a crashed accept prompt must not leave the PendingIncoming slot owned by nobody` (`left: PendingIncoming, right: Idle`) |
-| call_negotiation-4 | suspected | `core.rs:2166` (`OutgoingSlotDecision::StaleSession`), `core.rs:899-933` (collision install) | A `start_call` permit notified to a session that is replaced before it polls is consumed by the stale session between map install and `teardown()`; it emits `CallEnded("already active")` while the replacement connects the call | none (window is synchronous; no deterministic hook) | — |
+| call_negotiation-1 | **fixed** — hang-ups are tagged with the call-slot generation; stale permits are discarded | `rust/telepathy-core/src/internal.rs:428` (`end_call`), `core.rs:2872` (`call_controller`), `core.rs:2280` (`negotiate_outgoing_call`) | `SessionState::end_call` is a `Notify` whose permit outlives the call it was raised for; an `end_call` landing in the teardown window (controller gone, slot still `ActiveDirect`) latches a permit that ends the *next* call on the session silently | `race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_call_silently` | `timed out waiting for alice must reach Connected on the call after the double hang-up ...; states recorded since the baseline: []` |
+| call_negotiation-2 | **fixed** — `end_call` on a ringing offer declines it; stale permits are discarded | `core.rs:1880` (`negotiate_incoming_call` accept select), `internal.rs:428` | Same latched permit, raised while an incoming offer is prompting: the select never polls `end_call`, the hang-up is ignored, and the permit tears down the call the user then accepts | `race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_silently` | `timed out waiting for bob must reach Connected after accepting ...; states recorded since the baseline: []` |
+| call_negotiation-3 | **fixed** — a failed prompt task releases the pending slot and rejects before the error propagates | `core.rs:1976` (`accept_result?`), `core.rs:1466-1483` (`session_outer` error path) | An `Err(JoinError)` from the platform accept task returns from `negotiate_incoming_call` with the `PendingIncoming` slot still held and nothing parked; the error is not session-critical, so the session keeps running with a slot nobody owns | `race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot` | `a crashed accept prompt must not leave the PendingIncoming slot owned by nobody` (`left: PendingIncoming, right: Idle`) |
+| call_negotiation-4 | **fixed** (mechanism confirmed by reading; post-install state reproduced) — a replaced session leaves the pending outgoing call to its replacement without a callback | `core.rs:2166` (`OutgoingSlotDecision::StaleSession`), `core.rs:899-933` (collision install) | A `start_call` permit notified to a session that is replaced before it polls is consumed by the stale session between map install and `teardown()`; it emits `CallEnded("already active")` while the replacement connects the call | `race_call_negotiation_stale_session_start_call_reports_spurious_already_active` | `CallEnded("A call is already active")` before `Connected` |
 
 ## call_negotiation-1: An `end_call` during the remote-hangup teardown window latches a permit that ends the next call silently
 
@@ -87,6 +87,15 @@ call starts — in `call_handshake` before `call()` and at the top of
 token (`CancellationToken` stored in the slot snapshot) that `end_call` cancels
 against the generation it snapshotted.
 
+### Resolution (2026-12-01)
+
+**Fixed.** `TelepathyHandle::end_call` now records the call-slot generation it targets
+(`SessionState::request_end_call`), and every direct-call consumer waits on
+`SessionState::end_call_requested`, which drops permits whose generation no longer owns
+the slot (`stale_end_call_discarded`). `SessionState::teardown` stops raising `end_call`
+(teardown is `stop_session`). The regression test passes unchanged. See
+[A Hang-Up Permit Must Not Outlive the Call It Was Raised For](../../solutions/runtime-errors/end-call-permit-outlives-its-call-2026-12-01.md).
+
 ## call_negotiation-2: `end_call` while an offer is ringing is ignored and then ends the call the user accepts
 
 ### Interleaving
@@ -131,6 +140,21 @@ Same permit drain as call_negotiation-1 so the accepted call connects. In
 addition, `end_call` against a `PendingIncoming` owner should resolve the prompt
 as a rejection (cancel the prompt handle and let the `Ok(false)` branch send
 `Reject` and release the slot) instead of returning without doing anything.
+
+### Resolution (2026-12-01)
+
+**Fixed.** The accept-prompt `select!` now polls `end_call_requested`: a hang-up on a ringing
+offer declines it (pending generation released, prompt closed, `Reject` sent), so
+`end_call` returns as soon as the slot is free and leaves no permit behind. The stale-permit
+part is covered by the call_negotiation-1 fix.
+
+**Test changed.** The original test asserted, as a precondition, that `end_call` during the
+prompt does *not* close it and then accepted the same offer. That encoded the bug as the
+contract (the doc above already called the ignored hang-up a bug). The test now requires
+`end_call` to return within 3 s (its release timeout is 5 s) with Bob's slot idle, Bob's
+prompt cancelled and Alice told the call ended, then places a second call on the same
+session that both sides must connect. On the pre-fix code it fails at the first step.
+See [the solution doc](../../solutions/runtime-errors/end-call-permit-outlives-its-call-2026-12-01.md).
 
 ## call_negotiation-3: A crashed accept prompt leaks the `PendingIncoming` slot
 
@@ -184,6 +208,14 @@ mirroring `AcceptPromptGuard`. `session_outer`'s error path could also treat a
 `PendingIncoming` slot for this peer as releasable when the session is current
 and no transfer is parked.
 
+### Resolution (2026-12-01)
+
+**Fixed.** `negotiate_incoming_call` matches on the prompt result; on `Err(JoinError)` it
+releases the pending generation, closes the prompt and sends a best-effort `Reject` before
+returning the error (the session still logs `session_error_recoverable`). The regression test
+passes unchanged. See
+[A Crashed Accept Prompt Must Release Its Pending Call Slot](../../solutions/runtime-errors/crashed-accept-prompt-leaks-pending-slot-2026-12-01.md).
+
 ## call_negotiation-4 (suspected): stale `start_call` permit emits a spurious `CallEnded("already active")` while the replacement connects the call
 
 `start_call_with_operation` notifies the session that is current under the read
@@ -204,6 +236,21 @@ recorded as suspected. Fix direction: in the `StaleSession` branch do not emit
 `CallEnded` when the slot is still `PendingOutgoing` for this peer (the
 replacement owns it); or cancel the old session's `stop_session` before
 publishing the replacement in the map.
+
+### Resolution (2026-12-01)
+
+**Fixed.** The mechanism holds on reading. Between `start_call`'s notify and the replaced
+session's teardown, nothing stops it from consuming the permit, and the replacement
+re-arms the same `PendingOutgoing` call. In the `StaleSession` branch, a session that sees a
+replacement in the map while the slot is still `PendingOutgoing` for the peer now logs
+`outgoing_call_left_to_replacement` and returns without a callback; every other stale case
+keeps its `CallEnded`. The new test
+`race_call_negotiation_stale_session_start_call_reports_spurious_already_active` reproduces the
+post-install state deterministically: it swaps the map entry to `SessionState::new_for_test`,
+holds the pending slot, hands the permit to the replaced session, then restores it as the
+replacement and re-arms. On the pre-fix code it records
+`CallEnded("A call is already active")` before `Connected`. See
+[A Replaced Session Must Not Report the Call Its Replacement Connects](../../solutions/runtime-errors/stale-session-reports-replacement-call-ended-2026-12-01.md).
 
 ## Investigated and not reproduced
 

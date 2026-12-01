@@ -490,7 +490,7 @@ where
             && let Some(session_state) = self.inner.session_states.read().await.get(&peer)
         {
             debug!("ending call");
-            session_state.end_call.notify_one();
+            session_state.request_end_call(owner);
         } else {
             warn!("end_call failed to end anything");
             return;

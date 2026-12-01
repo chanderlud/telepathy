@@ -1628,7 +1628,7 @@ where
                     let hung_up = select! {
                         _ = self.wait_for_winning_dial(peer) => false,
                         _ = io.state.stop_session.cancelled() => false,
-                        _ = io.state.end_call.notified() => true,
+                        _ = io.state.end_call_requested(&self.core_state.call_slot) => true,
                     };
                     let replaced = io.state.stop_session.is_cancelled()
                         || !is_session_still_current(&self.session_states, peer, io.state.id).await;
@@ -1683,7 +1683,7 @@ where
                             io.state.id,
                             deadline,
                         ) => wait,
-                        _ = io.state.end_call.notified() => {
+                        _ = io.state.end_call_requested(&self.core_state.call_slot) => {
                             info!(event = "end_call_notified_waiting_replacement");
                             return Ok(HelloResponse::EndedSilently);
                         }
@@ -1897,6 +1897,7 @@ where
                 cancel_prompt_clone.clone().expect("prompt cancel missing"),
             )
         });
+        let has_prompt = prompt_guard.is_some();
         let accept_future = async {
             if let Some(guard) = prompt_guard.as_mut() {
                 select! {
@@ -1934,6 +1935,31 @@ where
                 .await?;
                 Ok(IncomingNegotiationOutcome::SessionStopped)
             }
+            _ = io.state.end_call_requested(call_slot), if has_prompt => {
+                // The local user hung up on the ringing offer: decline it so the caller
+                // hears back at once and the pending slot is free when `end_call` returns.
+                info!(event = "accept_prompt_declined_by_end_call", peer.id = %peer);
+                if let Some(guard) = prompt_guard.as_mut() {
+                    guard.disarm();
+                }
+                release_pending(
+                    &self.session_states,
+                    peer,
+                    io.state.id,
+                    &mut pending_slot,
+                )
+                .await?;
+                // A hang-up ends this offer even when our own dial replaced the session
+                // meanwhile; the release only matches this negotiation's generation.
+                if let Some(slot) = pending_slot.take() {
+                    slot.release()?;
+                }
+                if let Some(cancel) = cancel_prompt.as_ref() {
+                    cancel.notify_one();
+                }
+                write_message(io.send, &ProtocolMessage::Reject).await?;
+                Ok(IncomingNegotiationOutcome::ContinueSession)
+            }
             _ = sleep(HELLO_TIMEOUT) => {
                 // An open offer cannot outlive the caller's own negotiation timeout;
                 // without this, a prompt whose caller died after a collision transfer
@@ -1958,7 +1984,28 @@ where
                 if let Some(guard) = prompt_guard.as_mut() {
                     guard.disarm();
                 }
-                if !accept_result? {
+                let accepted = match accept_result {
+                    Ok(accepted) => accepted,
+                    Err(error) => {
+                        // The platform prompt task died without answering. Give up the
+                        // pending generation and decline before reporting the failure;
+                        // nothing else owns it once this negotiation returns.
+                        error!(event = "accept_prompt_task_failed", ?error);
+                        release_pending(
+                            &self.session_states,
+                            peer,
+                            io.state.id,
+                            &mut pending_slot,
+                        )
+                        .await?;
+                        if let Some(cancel) = cancel_prompt.as_ref() {
+                            cancel.notify_one();
+                        }
+                        _ = write_message(io.send, &ProtocolMessage::Reject).await;
+                        return Err(error.into());
+                    }
+                };
+                if !accepted {
                     if io.state.stop_session.is_cancelled() {
                         abort_negotiation_session_stopped(
                             &self.session_states,
@@ -2185,6 +2232,18 @@ where
                     return Ok(OutgoingNegotiationOutcome::SessionStopped);
                 }
                 OutgoingSlotDecision::StaleSession => {
+                    // `start_call` notified this session just before a collision replaced
+                    // it. The replacement re-arms the pending outgoing call and connects it,
+                    // so reporting "already active" from here would contradict that call.
+                    let snapshot = call_slot.snapshot()?;
+                    if snapshot.state == CallSlotState::PendingOutgoing
+                        && snapshot.direct_peer == Some(peer)
+                        && session_relation(&self.session_states, peer, io.state.id).await
+                            == SessionRelation::Replaced
+                    {
+                        info!(event = "outgoing_call_left_to_replacement", peer.id = %peer);
+                        return Ok(OutgoingNegotiationOutcome::CallEnded);
+                    }
                     info!(event = "outgoing_call_skipped_stale_session", peer.id = %peer);
                     let message = CallEndMessage::from_text(CALL_END_ALREADY_ACTIVE);
                     self.callbacks
@@ -2258,9 +2317,8 @@ where
             select! {
                 _ = io.state.stop_session.cancelled() => {
                     info!(event = "session_stopped_waiting_hello_ack");
-                    // Teardown cancels stop_session and notifies end_call together, so this
-                    // branch can win the race. Send the same replacement goodbye as the
-                    // end_call branch so the callee keeps its prompt.
+                    // Send the same replacement goodbye as the end_call branch so the callee
+                    // keeps its prompt.
                     if io.state.was_replaced_by_outbound() {
                         send_session_stopped_goodbye(io.send, io.state).await;
                     }
@@ -2292,7 +2350,7 @@ where
                     .await?;
                     return Ok(OutgoingNegotiationOutcome::CallEnded);
                 }
-                _ = io.state.end_call.notified() => {
+                _ = io.state.end_call_requested(call_slot) => {
                     info!(event = "end_call_notified_waiting_hello_ack");
                     // When our own collision winner replaced this session, tell the callee
                     // so it keeps its prompt for the call re-driven on the replacement.
@@ -2747,7 +2805,7 @@ where
 
             let video_state = Arc::clone(o.state);
             let controller_future =
-                self.call_controller(o, call_state.peer, end_call, &mut stream_error_receiver);
+                self.call_controller(o, call_state.peer, &mut stream_error_receiver);
 
             info!(event = "call_controller_starting");
 
@@ -2829,7 +2887,6 @@ where
         &self,
         o: OptionalCallArgs<'_>,
         peer: PublicKey,
-        end_call: &Arc<Notify>,
         stream_errors: &mut UnboundedReceiver<AudioStreamError>,
     ) -> Result<CallControllerOutcome> {
         let identity = self.peer_id().await;
@@ -2847,11 +2904,12 @@ where
         // so a parked frontend observation cannot keep the controller (and thus
         // `TelepathyHandle::end_call`) blocked indefinitely. If teardown wins,
         // emit the same best-effort goodbye the in-loop `end_call` branch does
-        // and return Silent so `call`/`call_handshake` proceed to release the
-        // slot without an extra CallEnded observation.
+        // and proceed to release the slot: a local hang-up ends silently, a
+        // session teardown reports the end of the call.
+        let call_slot = &self.core_state.call_slot;
         let connected_delivered = self
-            .deliver_callback_against_teardown(
-                end_call,
+            .deliver_callback_against_teardown_with(
+                o.state.end_call_requested(call_slot),
                 &[&o.state.stop_session],
                 self.callbacks.call_state(CallState::Connected),
             )
@@ -2862,7 +2920,7 @@ where
                 peer.id = %peer
             );
             _ = write_message(o.control_send, &ProtocolMessage::goodbye()).await;
-            return Ok(CallControllerOutcome::Silent);
+            return Ok(session_teardown_outcome(&self.session_states, peer, o.state).await);
         }
 
         loop {
@@ -2884,12 +2942,17 @@ where
                     stream_errors_open = false;
                 }
                 // ends the call
-                _ = end_call.notified() => {
+                _ = o.state.end_call_requested(call_slot) => {
                     write_message(o.control_send, &ProtocolMessage::goodbye()).await?;
                     break Ok(CallControllerOutcome::Silent);
                 },
                 _ = o.state.stop_session.cancelled() => {
-                    break Ok(CallControllerOutcome::Silent);
+                    // The backend tore the session down under the call (`stop_session`,
+                    // identity switch, manager restart or shutdown); the frontend did not
+                    // ask for this, so it must still learn that the call is over.
+                    info!(event = "call_controller_session_stopped", peer.id = %peer);
+                    _ = write_message(o.control_send, &ProtocolMessage::goodbye()).await;
+                    break Ok(session_teardown_outcome(&self.session_states, peer, o.state).await);
                 }
                 action = video.next_action() => {
                     if self.core_state.call_slot.snapshot()? == o.owner {
@@ -3871,6 +3934,28 @@ impl RoomControllerOutcome {
 enum CallControllerOutcome {
     Silent,
     Notify { message: String, remote: bool },
+}
+
+/// How a direct call ends when a teardown signal won over the controller. A call whose
+/// session the backend removed (`stop_session`, `reset_sessions`) reports `CallEnded`: the
+/// frontend did not ask for it. A local hang-up stays silent because the frontend
+/// initiated it, and so does a session replaced by a collision winner, whose call the
+/// caller re-drives on the replacement.
+async fn session_teardown_outcome(
+    session_states: &Arc<RwLock<HashMap<PublicKey, Arc<SessionState>>>>,
+    peer: PublicKey,
+    state: &SessionState,
+) -> CallControllerOutcome {
+    if state.stop_session.is_cancelled()
+        && session_relation(session_states, peer, state.id).await != SessionRelation::Replaced
+    {
+        CallControllerOutcome::Notify {
+            message: CallEndMessage::from_error(&ErrorKind::SessionStopped.into()).into_string(),
+            remote: false,
+        }
+    } else {
+        CallControllerOutcome::Silent
+    }
 }
 
 pub(crate) struct OptionalCallArgs<'a> {

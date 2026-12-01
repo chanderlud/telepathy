@@ -5,7 +5,8 @@ use super::common;
 use super::common::{
     ClientHarness, DEFAULT_SAMPLE_RATE, PendingAcceptProbe, TwoClientShutdownGuard,
     assert_call_slot_idle, build_client, build_client_with_accept_probe, call_state_snapshot,
-    init_test_tracing, shared_relay_map, wait_for_connected, wait_for_log_line, wait_for_sessions,
+    init_test_tracing, log_lines_containing, shared_relay_map, wait_for_connected,
+    wait_for_log_line, wait_for_sessions,
 };
 use iroh::{RelayMap, SecretKey};
 use std::sync::atomic::Ordering::Relaxed;
@@ -15,7 +16,7 @@ use std::time::Duration;
 use telepathy_audio::devices::{AudioHost, MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::callbacks::{MockCoreCallbacks, MockCoreStatisticsCallback};
-use telepathy_core::internal::state::CallSlotState;
+use telepathy_core::internal::state::{CallSlotState, SessionState};
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig, NetworkConfig, ScreenshareConfig};
@@ -523,31 +524,25 @@ async fn race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot
 ///
 /// Mechanism: same latched `SessionState::end_call` permit as `call_negotiation-1`,
 /// raised through the public API while an incoming offer is prompting.
-/// `TelepathyHandle::end_call` accepts a `PendingIncoming` owner and notifies
-/// `session_state.end_call`, but the accept-prompt select in
-/// `negotiate_incoming_call` never polls `end_call` (only `stop_session`, the offer
-/// expiry, the prompt and incoming messages). The hang-up is silently ignored, the
-/// permit stays latched, and when the user then accepts, `call_controller`'s
-/// `Connected` delivery is raced against that stale permit, returns `false`, sends a
-/// goodbye and yields `Silent`: the callee's prompt resolves as accepted and nothing
-/// else ever arrives — no `Connected`, no `CallEnded`.
+/// `TelepathyHandle::end_call` accepts a `PendingIncoming` owner and notified
+/// `session_state.end_call`, but the accept-prompt select in `negotiate_incoming_call`
+/// never polled `end_call`: the hang-up was ignored (`end_call` blocked for its full
+/// release timeout with the prompt still ringing), the permit stayed latched, and the
+/// call the user accepted next was torn down by it with no `Connected` and no
+/// `CallEnded` on the callee.
+///
+/// Contract pinned here: `end_call` while an offer rings declines it — the prompt
+/// closes, the caller is rejected, the slot is free when `end_call` returns — and leaves
+/// nothing behind that could end the next call on the same session.
 ///
 /// Interleaving forced by the test:
 /// 1. Alice calls Bob; Bob's accept prompt opens.
-/// 2. Bob calls `end_call` (polled once with `timeout(Duration::ZERO)`, so its
-///    synchronous prefix latches `end_call` on his session; it is asserted pending on
-///    `wait_for_release` because the slot stays `PendingIncoming`).
-/// 3. Bob accepts the prompt.
+/// 2. Bob calls `end_call`; it must return well inside its 5 s release timeout, with the
+///    prompt cancelled, Bob's slot idle and Alice told the call ended.
+/// 3. Alice calls Bob again on the same session and Bob accepts: both must connect.
 ///
-/// Fails on current code at `wait_for_call_state_after(&call_states_b, ..)`: after
-/// accepting, Bob's transcript never contains `Connected` (nor `CallEnded`); Alice
-/// reaches `Connected` and immediately gets the stale-permit goodbye.
-///
-/// Fix direction: the accepted call must connect — drain the `end_call` permit when a
-/// call starts (as in `call_negotiation-1`). Separately, `end_call` against a
-/// `PendingIncoming` owner should resolve the prompt as a rejection rather than return
-/// without doing anything; that is a contract question for the fix author, so this test
-/// only pins the silent-vanish.
+/// On the pre-fix code `end_call` only returned through its timeout, the prompt was
+/// never cancelled, and the accepted call never reached `Connected` on Bob's side.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_silently() {
     init_test_tracing();
@@ -600,25 +595,39 @@ async fn race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_
         .expect("alice starts the call");
     accept_probe_b.wait_opened().await;
 
-    // Bob hangs up on the ringing offer through the public API. The first poll runs
-    // the synchronous prefix (the `PendingIncoming` owner is accepted, `end_call` is
-    // notified) and must then block: the prompt is still open and the slot stays
-    // `PendingIncoming` with the same generation.
-    let mut end_call_b = Box::pin(client_b.telepathy.end_call());
-    assert!(
-        tokio::time::timeout(Duration::ZERO, end_call_b.as_mut())
-            .await
-            .is_err(),
-        "precondition: end_call must block while the accept prompt keeps the slot pending"
+    // Bob hangs up on the ringing offer through the public API. It must decline the
+    // offer instead of waiting out END_CALL_SLOT_RELEASE_TIMEOUT (5 s) on a prompt
+    // nobody closes.
+    tokio::time::timeout(Duration::from_secs(3), client_b.telepathy.end_call())
+        .await
+        .expect("end_call on a ringing offer must decline it and return once the slot is free");
+    assert_call_slot_idle(
+        &client_b,
+        "bob's pending slot must be released when end_call returns",
     );
-    assert_eq!(
-        accept_probe_b.cancelled.load(Relaxed),
+    // The prompt is closed right after the release (release before notify), and the
+    // platform prompt task records it asynchronously.
+    tokio::time::timeout(Duration::from_secs(5), accept_probe_b.wait_cancelled())
+        .await
+        .expect("end_call while the offer rings must close bob's accept prompt");
+    wait_for_call_state_after(
+        &call_states_a,
         0,
-        "precondition: end_call during the prompt does not resolve the prompt"
-    );
-    drop(end_call_b);
+        is_call_ended,
+        Duration::from_secs(10),
+        "alice must learn that bob declined the offer",
+    )
+    .await;
 
+    // Second call on the very same session: nothing the hang-up raised may end it.
+    let baseline_a = call_state_snapshot(&call_states_a).len();
     let baseline_b = call_state_snapshot(&call_states_b).len();
+    client_a
+        .telepathy
+        .start_call(&contact_b)
+        .await
+        .expect("alice calls bob again on the same session");
+    accept_probe_b.wait_opened_count(2).await;
     accept_probe_b.accept();
 
     wait_for_call_state_after(
@@ -627,9 +636,143 @@ async fn race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_
         is_connected,
         Duration::from_secs(10),
         "bob must reach Connected after accepting \
-         (the end_call he pressed while it rang must not silently end the accepted call)",
+         (the end_call he pressed on the earlier offer must not end the accepted call)",
     )
     .await;
+    wait_for_call_state_after(
+        &call_states_a,
+        baseline_a,
+        is_connected,
+        Duration::from_secs(10),
+        "alice must reach Connected on the call bob accepted",
+    )
+    .await;
+
+    shutdown_guard.disarm();
+    drop(shutdown_guard);
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
+}
+
+/// Finding `call_negotiation-4`
+/// (docs/findings/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-4).
+///
+/// Mechanism: `start_call` acquires the `PendingOutgoing` slot and notifies the session
+/// that is current under the map read lock. When a dial collision installs a replacement
+/// before that session polls the permit, the replaced session still runs
+/// `negotiate_outgoing_call`, `acquire_outgoing_call_slot` answers `StaleSession`, and the
+/// stale session reported `CallEnded("A call is already active")` even though the
+/// replacement re-arms the same pending call (`session_rearmed_pending_outgoing`) and
+/// connects it.
+///
+/// The collision install is synchronous, so the test reproduces the state it leaves
+/// behind directly: it swaps Alice's map entry for Bob to a fresh `SessionState` (the
+/// replacement, as `session_lifecycle` does for stale-Hello coverage), holds the
+/// pending outgoing slot the way `start_call` does, and hands the `start_call` permit to
+/// the replaced session. Once that session has skipped the call, the real session is
+/// restored as the replacement and re-armed exactly like `session_outer` does, and the call
+/// must connect with no `CallEnded` before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn race_call_negotiation_stale_session_start_call_reports_spurious_already_active() {
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+    let codec_config = CodecConfig::new(true, true, 5.0);
+    let key_a = SecretKey::generate();
+    let key_b = SecretKey::generate();
+    let contact_a = Contact::new("Amélie Durand".to_string(), key_a.public().to_string())
+        .expect("contact a invalid");
+    let contact_b = Contact::new("Bartholomew Okafor".to_string(), key_b.public().to_string())
+        .expect("contact b invalid");
+    let peer_b = contact_b.get_peer_id();
+    let call_states_a = Arc::new(Mutex::new(Vec::new()));
+    let call_states_b = Arc::new(Mutex::new(Vec::new()));
+
+    let client_a = build_client(
+        relay_map,
+        key_a,
+        vec![contact_b.clone()],
+        &codec_config,
+        mock_host(),
+        call_states_a.clone(),
+    )
+    .await;
+    let client_b = build_client(
+        relay_map,
+        key_b,
+        vec![contact_a.clone()],
+        &codec_config,
+        mock_host(),
+        call_states_b.clone(),
+    )
+    .await;
+    let shutdown_guard = TwoClientShutdownGuard {
+        a: &client_a,
+        b: &client_b,
+        dropped: AtomicBool::new(false),
+    };
+
+    client_a.telepathy.start_session(&contact_b).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+
+    // A collision winner has been installed for Bob; the session it replaces has not
+    // been torn down yet.
+    let replaced = {
+        let mut states = client_a.telepathy.inner.session_states.write().await;
+        let replaced = states
+            .get(&peer_b)
+            .cloned()
+            .expect("alice has a session for bob");
+        states.insert(peer_b, Arc::new(SessionState::new_for_test()));
+        replaced
+    };
+
+    // `start_call` acquired the pending outgoing slot and notified the session that was
+    // current a moment earlier.
+    let call_slot = &client_a.telepathy.inner.core_state.call_slot;
+    assert!(
+        call_slot
+            .try_acquire(CallSlotState::PendingOutgoing, Some(peer_b))
+            .expect("call slot acquire"),
+        "precondition: alice's slot is idle before the call"
+    );
+    replaced.start_call.notify_one();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while log_lines_containing(&["outgoing_call_left_to_replacement"]).is_empty()
+        && log_lines_containing(&["outgoing_call_skipped_stale_session"]).is_empty()
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the replaced session never consumed the start_call permit"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // The replacement takes over: it is the current session and re-arms the pending
+    // outgoing call, as `session_outer` does on start.
+    client_a
+        .telepathy
+        .inner
+        .session_states
+        .write()
+        .await
+        .insert(peer_b, Arc::clone(&replaced));
+    replaced.start_call.notify_one();
+
+    let connected = wait_for_call_state_after(
+        &call_states_a,
+        0,
+        is_connected,
+        Duration::from_secs(10),
+        "alice connects the call the replacement re-armed",
+    )
+    .await;
+    let before_connected = call_state_snapshot(&call_states_a)[..connected].to_vec();
+    assert!(
+        !before_connected.iter().any(is_call_ended),
+        "the replaced session reported the call it handed to its replacement as ended: \
+         {before_connected:?}"
+    );
 
     shutdown_guard.disarm();
     drop(shutdown_guard);
