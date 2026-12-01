@@ -1,0 +1,24 @@
+# Findings
+
+Investigated but not yet fixed problems. Each finding records where the defect
+is, its mechanism, the interleaving or input that triggers it, a reproduction
+that fails until the fix lands, and the suggested fix direction.
+
+This is the counterpart of [`docs/solutions/`](../solutions/), which documents
+problems that are already solved. When a finding is fixed:
+
+- keep its reproduction as the regression test and make sure it is green;
+- document the fix under `docs/solutions/` with a link back to the finding;
+- update the finding's status row, or replace the finding with a link to its
+  solution once that doc exists.
+
+A finding is marked *suspected* when the mechanism is verified by reading but
+no deterministic reproduction could be written. Such an entry says what
+blocked the reproduction so the next attempt can start there.
+
+## Investigations
+
+| Folder | Subject | State |
+|---|---|---|
+| [`2026-12-01-core-race-hunt/`](2026-12-01-core-race-hunt/README.md) | Race conditions and other concurrency bugs in the `telepathy-core` networking code | 14 confirmed and fixed; 4 suspected confirmed and fixed; room_controller-4 and video_transport-1…4 open; reproductions kept as green regression tests |
+

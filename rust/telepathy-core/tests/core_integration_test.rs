@@ -12,6 +12,20 @@ mod common;
 mod device_failures;
 #[path = "core_integration_test/identity_switch.rs"]
 mod identity_switch;
+#[path = "core_integration_test/race_call_negotiation.rs"]
+mod race_call_negotiation;
+#[path = "core_integration_test/race_manager_dials.rs"]
+mod race_manager_dials;
+#[path = "core_integration_test/race_protocol_transport.rs"]
+mod race_protocol_transport;
+#[path = "core_integration_test/race_room_controller.rs"]
+mod race_room_controller;
+#[path = "core_integration_test/race_session_collision.rs"]
+mod race_session_collision;
+#[path = "core_integration_test/race_state_lifecycle.rs"]
+mod race_state_lifecycle;
+#[path = "core_integration_test/race_video_transport.rs"]
+mod race_video_transport;
 #[path = "core_integration_test/room_lifecycle.rs"]
 mod room_lifecycle;
 #[path = "core_integration_test/runtime_readiness.rs"]

@@ -46,7 +46,7 @@ For unit variants, `args` may be `{}` or may be omitted.
 |---|---|
 | `set_identity` | `key_b64: string` (standard base64 of the raw key bytes) |
 | `add_contact` | `id: string`, `nickname: string`, `peer_id: string` |
-| `remove_contact` | `id: string` |
+| `remove_contact` | `id: string`, `stop_session?: bool` (default `false`; `true` also stops the contact's session, as deleting a contact in the app does) |
 | `start_manager` | _(none)_ |
 | `restart_manager` | _(none)_ |
 | `shutdown` | _(none)_ |
@@ -55,7 +55,7 @@ For unit variants, `args` may be `{}` or may be omitted.
 | `start_call` | `contact_id: string` |
 | `end_call` | _(none)_ |
 | `accept_call` | `request_id: string`, `accept: bool` |
-| `join_room` | `members: [string]` (array of peer ID strings) |
+| `join_room` | `members: [string]` (array of peer ID strings), `wait?: bool` (default `true`; `false` acks on dispatch and reports the outcome as a `join_room_result` event) |
 | `send_chat` | `contact_id: string`, `text: string`, `attachments: [{name: string, data_b64: string}]` |
 | `audio_test` | _(none)_ |
 | `set_muted` | `value: bool` |
@@ -70,6 +70,47 @@ For unit variants, `args` may be `{}` or may be omitted.
 | `set_output_device` | `id: string \| null` |
 | `drain_audio_frame_indices` | _(none; system-test audio capture only)_ |
 | `list_devices` | _(none)_ |
+| `stall_callback` | `kind: string`, `contact_id?: string` (see [Frontend stalls](#frontend-stalls)) |
+| `release_callback` | `kind: string` |
+| `crash_accept_prompt` | `contact_id?: string` (the next accept prompt for that contact, or any contact, crashes; see [Frontend stalls](#frontend-stalls)) |
+| `cancel_join` | `request_id?: string` (aborts the `join_room` sent with `wait: false` whose command `id` matches, or every one in flight; error ack if none) |
+
+Commands run one at a time in arrival order, except `stall_callback`,
+`release_callback` and `crash_accept_prompt`, which are answered as soon as
+they are read, even while another command (for example a blocked
+`restart_manager`) is still running.
+A `join_room` dispatched with `wait: false` holds a read lock on the client,
+so a later `start_manager` waits for it.
+
+### Frontend stalls
+
+System tests use stalls to model a frozen UI or a slow audio device. While a
+stall is armed, every matching call parks until `release_callback` for that
+kind, and each parked call emits a `callback_stalled` event. Nothing is stalled
+unless a stall is armed. When stdin closes, all stalls are released; an
+explicit `shutdown` keeps them armed so it can be checked against a stalled
+frontend.
+
+| `kind` | Parks | `contact_id` |
+|---|---|---|
+| `manager_stopped` | the `manager_active(Stopped)` callback | not allowed |
+| `session_connecting` | the `session_status(Connecting)` callback | optional filter |
+| `get_contact` | the contact lookup; the answer is taken when the call arrives | optional filter |
+| `audio_input_sample_rate` | the audio host's input format query (call and room setup) | not allowed |
+| `audio_input_open` | the audio host's input open (call and room controller setup) | not allowed |
+
+A parked callback is delivered when it is released, so its own event (for
+example `manager_active`) appears after the release.
+
+`crash_accept_prompt` arms a one-shot fault: the next matching accept-prompt
+callback emits `callback_crashed` and panics. The callback runs inside the
+core's prompt task, so the core observes the prompt task failing (a
+`JoinError`), as when the platform side of a prompt crashes. Declining or
+dropping the response is different: the core treats that as a normal decline.
+
+`cancel_join` drops the join future the way a cancelled or timed-out caller
+would. A join parked in a synchronous audio host call is dropped at its next
+yield, after that call returns; no `join_room_result` is emitted for it.
 
 ## Output Format
 
@@ -224,6 +265,32 @@ Emitted if the caller hangs up before the prompt is answered:
 
 ```json
 {"kind":"event","type":"accept_call_canceled","request_id":"<uuid>"}
+```
+
+#### `callback_stalled`
+
+Emitted when a frontend callback or audio host call parks on an armed stall:
+
+```json
+{"kind":"event","type":"callback_stalled","callback":"get_contact","contact_id":"bob"}
+```
+
+#### `callback_crashed`
+
+Emitted right before an accept-prompt callback panics on request
+(`crash_accept_prompt`):
+
+```json
+{"kind":"event","type":"callback_crashed","callback":"accept_call","contact_id":"alice"}
+```
+
+#### `join_room_result`
+
+Emitted when a `join_room` sent with `wait: false` finishes. `request_id` is
+the command's `id`; `error` is present only when `ok` is `false`:
+
+```json
+{"kind":"event","type":"join_room_result","request_id":"7","ok":false,"error":"A call is already active"}
 ```
 
 #### `error`
