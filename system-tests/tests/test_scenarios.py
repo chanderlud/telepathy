@@ -8,6 +8,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime
@@ -2681,3 +2682,199 @@ async def test_room_shutdown_during_join_setup_exits(
     )
     await _expect_clean_exit(alice, "alice")
     await wait_for_room_mesh_connected(remaining, timeout=120.0)
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_room_cancelled_join_releases_slot_for_retry(
+    room_cli_three: RoomCliGroup,
+    profile: NetworkProfile,
+) -> None:
+    """room_controller-2: a dropped join_room future must not hold the RoomCall slot.
+
+    alice's join parks in setup_call (slow input format query) after claiming
+    the slot; the caller then drops the join (cancel_join). Once the query
+    returns, the same poll spawns the room controller and the join future is
+    dropped, orphaning the controller, which parks opening the slow input. An
+    immediate retry must not fail with CallAlreadyActive, and the room works.
+    """
+    _ = profile
+    actors = room_cli_three.actors
+    alice = actors["alice"]
+    members, _remaining = await _room_with_bob_and_carol(room_cli_three)
+    cancelled_id = f"join-cancelled-{uuid.uuid4()}"
+    retry_id = f"join-retry-{uuid.uuid4()}"
+
+    join_index = len(alice.stdout_lines())
+    await _arm_stall(alice, "alice", "audio_input_sample_rate")
+    await _arm_stall(alice, "alice", "audio_input_open")
+    await _send_ok(
+        alice,
+        "alice",
+        {"id": cancelled_id, "cmd": "join_room", "args": {"members": members, "wait": False}},
+    )
+    await _wait_for_stall(alice, join_index, "audio_input_sample_rate", timeout=15.0)
+    await _send_ok(
+        alice, "alice", {"cmd": "cancel_join", "args": {"request_id": cancelled_id}}
+    )
+
+    orphan_index = len(alice.stdout_lines())
+    await _release_stall(alice, "alice", "audio_input_sample_rate")
+    # Unfixed: the orphaned controller parks in open_input while owning the
+    # slot. A fixed build may release the slot without opening the input, so
+    # this is observed, not required.
+    try:
+        await _wait_for_stall(alice, orphan_index, "audio_input_open", timeout=5.0)
+        orphan_parked = True
+    except AssertionError:
+        orphan_parked = False
+
+    retry_index = len(alice.stdout_lines())
+    await _send_ok(
+        alice,
+        "alice",
+        {"id": retry_id, "cmd": "join_room", "args": {"members": members, "wait": False}},
+    )
+    # The retry either fails at once (slot leaked) or claims the slot and
+    # reaches its own input open, which is still stalled.
+    outcome = await _wait_for_message_since(
+        alice,
+        retry_index,
+        lambda message: (
+            message.get("type") == "join_room_result"
+            and message.get("request_id") == retry_id
+        )
+        or _is_callback_stalled(message, "audio_input_open"),
+        timeout=15.0,
+        description="retry join_room claimed the slot or finished",
+    )
+    if outcome.get("type") == "join_room_result":
+        assert outcome.get("ok") is True, (
+            "join_room retried right after a cancelled join failed: the dropped "
+            "join's orphaned controller still owns the RoomCall slot "
+            f"(room_controller-2). orphan_parked_in_input_open={orphan_parked} "
+            f"result={outcome}"
+        )
+
+    await _release_stall(alice, "alice", "audio_input_open")
+    result = await _wait_for_message_since(
+        alice,
+        retry_index,
+        lambda message: message.get("type") == "join_room_result"
+        and message.get("request_id") == retry_id,
+        timeout=30.0,
+        description="retry join_room_result",
+    )
+    assert result.get("ok") is True, f"alice retry join_room failed: {result}"
+    await wait_for_room_mesh_connected(actors, timeout=120.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_call_crashed_accept_prompt_releases_callee(
+    room_cli_three: RoomCliGroup,
+    profile: NetworkProfile,
+) -> None:
+    """call_negotiation-3: a crashed accept prompt must not leak the callee's call slot.
+
+    bob's prompt for alice's call crashes (the prompt task panics, so the core
+    sees Err(JoinError)). bob must then be able to call carol, and alice must be
+    told promptly that her call is over. (A call back to alice would not show
+    the leak: a pending incoming slot for the same peer is treated as glare.)
+    """
+    _ = profile
+    actors = room_cli_three.actors
+    alice, bob, carol = actors["alice"], actors["bob"], actors["carol"]
+    peers = {name: actor.identity_peer_id for name, actor in actors.items()}
+    assert all(isinstance(peer, str) for peer in peers.values())
+    await asyncio.gather(
+        _add_contact(alice, "bob", peers["bob"]),
+        _add_contact(bob, "alice", peers["alice"]),
+        _add_contact(bob, "carol", peers["carol"]),
+        _add_contact(carol, "bob", peers["bob"]),
+    )
+    indexes = {name: len(actor.stdout_lines()) for name, actor in actors.items()}
+    await asyncio.gather(
+        _send_ok(alice, "alice", {"cmd": "start_session", "args": {"contact_id": "bob"}}),
+        _send_ok(bob, "bob", {"cmd": "start_session", "args": {"contact_id": "carol"}}),
+    )
+    for owner, peer in (("alice", "bob"), ("bob", "alice"), ("bob", "carol"), ("carol", "bob")):
+        await _wait_for_message_since(
+            actors[owner],
+            indexes[owner],
+            lambda message, peer=peer: _is_session_status(message, peers[peer], "Connected"),
+            timeout=45.0,
+            description=f"{owner} session to {peer} Connected",
+        )
+
+    await _send_ok(
+        bob, "bob", {"cmd": "crash_accept_prompt", "args": {"contact_id": "alice"}}
+    )
+    loop = asyncio.get_running_loop()
+    alice_index = len(alice.stdout_lines())
+    bob_index = len(bob.stdout_lines())
+    started = loop.time()
+    await _send_ok(alice, "alice", {"cmd": "start_call", "args": {"contact_id": "bob"}})
+    await _wait_for_message_since(
+        bob,
+        bob_index,
+        lambda message: message.get("type") == "callback_crashed",
+        timeout=20.0,
+        description="bob's accept prompt crashed",
+    )
+    # Generous here; promptness is asserted last so the slot leak, the core
+    # of the finding, is what an unfixed build reports.
+    await _wait_for_message_since(
+        alice,
+        alice_index,
+        lambda message: _is_call_state(message, "CallEnded"),
+        timeout=20.0,
+        description="alice call_state CallEnded after bob's prompt crashed",
+    )
+    caller_ended_after = loop.time() - started
+
+    bob_index = len(bob.stdout_lines())
+    carol_index = len(carol.stdout_lines())
+    response = await asyncio.wait_for(
+        bob.send({"cmd": "start_call", "args": {"contact_id": "carol"}}), timeout=20.0
+    )
+    assert response.get("ok") is True, (
+        "bob cannot call carol after his accept prompt for alice crashed: the "
+        f"crashed prompt leaked his PendingIncoming call slot (call_negotiation-3). ack={response}"
+    )
+    prompt = await _wait_for_message_since(
+        carol,
+        carol_index,
+        lambda message: message.get("type") == "accept_call_prompt"
+        and message.get("contact_id") == "bob",
+        timeout=20.0,
+        description="carol accept_call_prompt for bob's call",
+    )
+    await _send_ok(
+        carol,
+        "carol",
+        {"cmd": "accept_call", "args": {"request_id": prompt.get("request_id"), "accept": True}},
+    )
+    await asyncio.gather(
+        _wait_for_message_since(
+            carol,
+            carol_index,
+            lambda message: _is_call_state(message, "Connected"),
+            timeout=20.0,
+            description="carol Connected on bob's call",
+        ),
+        _wait_for_message_since(
+            bob,
+            bob_index,
+            lambda message: _is_call_state(message, "Connected"),
+            timeout=20.0,
+            description="bob Connected on his call to carol",
+        ),
+    )
+
+    assert caller_ended_after < 5.0, (
+        f"alice waited {caller_ended_after:.1f}s for her call to end after bob's "
+        "prompt crashed; the crashed prompt must reject the call instead of "
+        "leaving the caller to her 10 s hello timeout (call_negotiation-3)"
+    )
