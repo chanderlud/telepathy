@@ -1,0 +1,160 @@
+name: chat_without_call_not_flushed_into_call
+# Covers protocol_transport-2 (docs/findings/2026-12-01-core-race-hunt/protocol_transport.md).
+# Chat sent while a session is connected but no call is active must never be
+# delivered inside a later, unrelated call. Before the fix the messages park in
+# the session channel and the next call's controller flushes them to the peer.
+# Three sends stay under the channel bound so the unfixed build reaches the
+# call. test_scenarios.py asserts bob's whole transcript afterwards.
+#
+# CONTRACT KNOB: the expected ack for send_chat with a connected session but no
+# active call. The chat-gating fix decides the contract; set the anchor below to
+#   {ok: false}    send_chat is rejected with an error ack (default assumption),
+#   {ok: true}     send_chat is accepted and the message is dropped,
+#   {kind: ack}    accept either, asserting only that the ack arrives promptly.
+# Every send also has a 3 s send_timeout: a blocked send_chat fails the step.
+x-chat-ack-without-call: &chat_ack_without_call
+  ok: false
+steps:
+  - actor: alice
+    expect_event:
+      type: ready
+      timeout: 10.0
+      match:
+        version: "*"
+  - actor: bob
+    expect_event:
+      type: ready
+      timeout: 10.0
+      match:
+        version: "*"
+  - concurrent:
+      - actor: alice
+        send:
+          cmd: add_contact
+          args:
+            contact_id: bob
+            peer_id: ${bob.peer_id}
+        expect_ack:
+          ok: true
+      - actor: bob
+        send:
+          cmd: add_contact
+          args:
+            contact_id: alice
+            peer_id: ${alice.peer_id}
+        expect_ack:
+          ok: true
+  - concurrent:
+      - actor: alice
+        send:
+          cmd: start_session
+          args:
+            contact_id: bob
+        expect_ack:
+          ok: true
+      - actor: bob
+        send:
+          cmd: start_session
+          args:
+            contact_id: alice
+        expect_ack:
+          ok: true
+  - actor: alice
+    expect_event:
+      type: session_status
+      timeout: 45.0
+      match:
+        status: Connected
+        peer: ${bob.peer_id}
+  - actor: bob
+    expect_event:
+      type: session_status
+      timeout: 45.0
+      match:
+        status: Connected
+        peer: ${alice.peer_id}
+
+  # --- chats with a connected session and no call ---
+  - actor: alice
+    send:
+      cmd: send_chat
+      args:
+        contact_id: bob
+        text: "Typed before any call: are we still on for Thursday?"
+        attachments: []
+    send_timeout: 3.0
+    expect_ack: *chat_ack_without_call
+  - actor: alice
+    send:
+      cmd: send_chat
+      args:
+        contact_id: bob
+        text: "Second one — привет 👋"
+        attachments: []
+    send_timeout: 3.0
+    expect_ack: *chat_ack_without_call
+  - actor: alice
+    send:
+      cmd: send_chat
+      args:
+        contact_id: bob
+        text: ""
+        attachments: []
+    send_timeout: 3.0
+    expect_ack: *chat_ack_without_call
+
+  # --- a later, unrelated call ---
+  - actor: alice
+    send:
+      cmd: start_call
+      args:
+        contact_id: bob
+    expect_ack:
+      ok: true
+  - actor: bob
+    expect_event:
+      type: accept_call_prompt
+      timeout: 20.0
+      match:
+        contact_id: alice
+  - actor: bob
+    send:
+      cmd: accept_call
+      args:
+        request_id: ${bob.request_id}
+        accept: true
+    expect_ack:
+      ok: true
+  - actor: alice
+    expect_event:
+      type: call_state
+      timeout: 20.0
+      match:
+        state: Connected
+  - actor: bob
+    expect_event:
+      type: call_state
+      timeout: 20.0
+      match:
+        state: Connected
+
+  # Positive control: chat inside the call is delivered, so the absence of the
+  # earlier messages is meaningful. The test function asserts that this is the
+  # ONLY message bob ever received.
+  - sleep: 2.0
+  - actor: alice
+    send:
+      cmd: send_chat
+      args:
+        contact_id: bob
+        text: "In the call now — can you hear me? 🎧"
+        attachments: []
+    send_timeout: 5.0
+    expect_ack:
+      ok: true
+  - actor: bob
+    expect_event:
+      type: message_received
+      timeout: 15.0
+      match:
+        text: "In the call now — can you hear me? 🎧"

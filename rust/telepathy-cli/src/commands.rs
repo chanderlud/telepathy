@@ -1,9 +1,15 @@
 use serde::Deserialize;
 
+use crate::stalls::StallKind;
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ChatAttachment {
     pub name: String,
     pub data_b64: String,
+}
+
+fn wait_for_completion() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -19,6 +25,11 @@ pub enum Command {
     },
     RemoveContact {
         id: String,
+        /// Also stops the contact's session, as deleting a contact in the app
+        /// does. The contact leaves the lookup table first, so no lookup that
+        /// starts after this command can still find it.
+        #[serde(default)]
+        stop_session: bool,
     },
     StartManager,
     RestartManager,
@@ -39,6 +50,10 @@ pub enum Command {
     },
     JoinRoom {
         members: Vec<String>,
+        /// When false the join is dispatched and acked at once; its outcome
+        /// arrives later as a join_room_result event.
+        #[serde(default = "wait_for_completion")]
+        wait: bool,
     },
     SendChat {
         contact_id: String,
@@ -78,6 +93,41 @@ pub enum Command {
     },
     DrainAudioFrameIndices,
     ListDevices,
+    /// Parks matching frontend callbacks until release_callback (handled as
+    /// soon as it is read, even while another command is running).
+    StallCallback {
+        kind: StallKind,
+        #[serde(default)]
+        contact_id: Option<String>,
+    },
+    ReleaseCallback {
+        kind: StallKind,
+    },
+    /// Makes the next accept prompt for contact_id (any contact if omitted)
+    /// crash: the prompt callback panics inside the core's prompt task.
+    CrashAcceptPrompt {
+        #[serde(default)]
+        contact_id: Option<String>,
+    },
+    /// Aborts the in-flight join_room dispatched with wait: false whose
+    /// command id is request_id (every in-flight one if omitted).
+    CancelJoin {
+        #[serde(default)]
+        request_id: Option<String>,
+    },
+}
+
+impl Command {
+    /// Control commands only touch the CLI's own frontend state, so they are
+    /// answered immediately instead of queueing behind a running command.
+    pub fn is_control(&self) -> bool {
+        matches!(
+            self,
+            Self::StallCallback { .. }
+                | Self::ReleaseCallback { .. }
+                | Self::CrashAcceptPrompt { .. }
+        )
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -85,4 +135,62 @@ pub struct Envelope {
     pub id: String,
     #[serde(flatten)]
     pub cmd: Command,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Command, Envelope};
+    use crate::stalls::StallKind;
+
+    fn parse(line: &str) -> Command {
+        serde_json::from_str::<Envelope>(line)
+            .expect("command parses")
+            .cmd
+    }
+
+    #[test]
+    fn existing_command_shapes_keep_their_defaults() {
+        match parse(r#"{"id":"1","cmd":"join_room","args":{"members":["a","b"]}}"#) {
+            Command::JoinRoom { members, wait } => {
+                assert_eq!(members, ["a", "b"]);
+                assert!(wait, "join_room waits for completion unless asked not to");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        match parse(r#"{"id":"2","cmd":"remove_contact","args":{"id":"zoë"}}"#) {
+            Command::RemoveContact { id, stop_session } => {
+                assert_eq!(id, "zoë");
+                assert!(
+                    !stop_session,
+                    "remove_contact only edits the contact list by default"
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stall_commands_parse_and_are_control_commands() {
+        let stall = parse(
+            r#"{"id":"3","cmd":"stall_callback","args":{"kind":"get_contact","contact_id":"bob"}}"#,
+        );
+        assert!(stall.is_control());
+        assert!(matches!(
+            stall,
+            Command::StallCallback { kind: StallKind::GetContact, contact_id: Some(ref id) } if id == "bob"
+        ));
+
+        let release =
+            parse(r#"{"id":"4","cmd":"release_callback","args":{"kind":"audio_input_open"}}"#);
+        assert!(release.is_control());
+        assert!(!parse(r#"{"id":"5","cmd":"shutdown"}"#).is_control());
+
+        assert!(
+            serde_json::from_str::<Envelope>(
+                r#"{"id":"6","cmd":"stall_callback","args":{"kind":"call_state"}}"#
+            )
+            .is_err(),
+            "unknown stall kinds are rejected"
+        );
+    }
 }

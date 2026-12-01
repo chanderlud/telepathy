@@ -3,6 +3,8 @@ use telepathy_core::types::{
     CallState, ChatMessage, ManagerState, SessionStatus, Statistics, VideoLifecycleEvent,
 };
 
+use crate::stalls::StallKind;
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
@@ -39,6 +41,23 @@ pub enum Event {
     },
     AcceptCallCanceled {
         request_id: String,
+    },
+    /// A frontend callback or audio host call parked on an armed stall.
+    CallbackStalled {
+        callback: StallKind,
+        contact_id: Option<String>,
+    },
+    /// A frontend callback crashed on request (crash_accept_prompt).
+    CallbackCrashed {
+        callback: String,
+        contact_id: String,
+    },
+    /// Outcome of a join_room dispatched with wait: false.
+    JoinRoomResult {
+        request_id: String,
+        ok: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     Error {
         id: Option<String>,

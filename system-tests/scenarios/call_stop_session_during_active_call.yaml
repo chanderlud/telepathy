@@ -1,0 +1,196 @@
+name: call_stop_session_during_active_call
+# Covers state_lifecycle-2 (docs/findings/2026-12-01-core-race-hunt/state_lifecycle.md).
+# A call torn down by stop_session (the "contact deleted" entry point) must end
+# with a frontend-visible CallEnded on BOTH sides. Before the fix the local side
+# takes the silent user-hang-up path: no CallEnded, so the app stays on the call
+# screen while the backend slot is already Idle. Afterwards a fresh session and
+# call between the same peers must connect.
+steps:
+  - actor: alice
+    expect_event:
+      type: ready
+      timeout: 10.0
+      match:
+        version: "*"
+  - actor: bob
+    expect_event:
+      type: ready
+      timeout: 10.0
+      match:
+        version: "*"
+  - concurrent:
+      - actor: alice
+        send:
+          cmd: add_contact
+          args:
+            contact_id: bob
+            peer_id: ${bob.peer_id}
+        expect_ack:
+          ok: true
+      - actor: bob
+        send:
+          cmd: add_contact
+          args:
+            contact_id: alice
+            peer_id: ${alice.peer_id}
+        expect_ack:
+          ok: true
+  - concurrent:
+      - actor: alice
+        send:
+          cmd: start_session
+          args:
+            contact_id: bob
+        expect_ack:
+          ok: true
+      - actor: bob
+        send:
+          cmd: start_session
+          args:
+            contact_id: alice
+        expect_ack:
+          ok: true
+  - actor: alice
+    expect_event:
+      type: session_status
+      timeout: 45.0
+      match:
+        status: Connected
+        peer: ${bob.peer_id}
+  - actor: bob
+    expect_event:
+      type: session_status
+      timeout: 45.0
+      match:
+        status: Connected
+        peer: ${alice.peer_id}
+
+  # --- active call ---
+  - actor: alice
+    send:
+      cmd: start_call
+      args:
+        contact_id: bob
+    expect_ack:
+      ok: true
+  - actor: bob
+    expect_event:
+      type: accept_call_prompt
+      timeout: 20.0
+      match:
+        contact_id: alice
+  - actor: bob
+    send:
+      cmd: accept_call
+      args:
+        request_id: ${bob.request_id}
+        accept: true
+    expect_ack:
+      ok: true
+  - actor: alice
+    expect_event:
+      type: call_state
+      timeout: 20.0
+      match:
+        state: Connected
+  - actor: bob
+    expect_event:
+      type: call_state
+      timeout: 20.0
+      match:
+        state: Connected
+
+  # --- stop the session under the active call ---
+  - actor: alice
+    send:
+      cmd: stop_session
+      args:
+        contact_id: bob
+    send_timeout: 15.0
+    expect_ack:
+      ok: true
+  # The local side must learn that its call is over.
+  - actor: alice
+    expect_event:
+      type: call_state
+      timeout: 15.0
+      match:
+        state: CallEnded
+  # The peer sees the call end as well (Goodbye from the stopped session).
+  - actor: bob
+    expect_event:
+      type: call_state
+      timeout: 20.0
+      match:
+        state: CallEnded
+
+  # --- a new session and call between the same peers connect ---
+  - actor: alice
+    send:
+      cmd: start_session
+      args:
+        contact_id: bob
+    send_timeout: 30.0
+    expect_ack:
+      ok: true
+  - actor: alice
+    expect_event:
+      type: session_status
+      timeout: 45.0
+      match:
+        status: Connected
+        peer: ${bob.peer_id}
+  - actor: bob
+    expect_event:
+      type: session_status
+      timeout: 45.0
+      match:
+        status: Connected
+        peer: ${alice.peer_id}
+
+  # --- second call on the new session ---
+  - actor: alice
+    send:
+      cmd: start_call
+      args:
+        contact_id: bob
+    expect_ack:
+      ok: true
+  - actor: bob
+    expect_event:
+      type: accept_call_prompt
+      timeout: 20.0
+      match:
+        contact_id: alice
+  - actor: bob
+    send:
+      cmd: accept_call
+      args:
+        request_id: ${bob.request_id}
+        accept: true
+    expect_ack:
+      ok: true
+  - actor: alice
+    expect_event:
+      type: call_state
+      timeout: 20.0
+      match:
+        state: Connected
+  - actor: bob
+    expect_event:
+      type: call_state
+      timeout: 20.0
+      match:
+        state: Connected
+  - actor: alice
+    expect_absent:
+      type: call_state
+      timeout: 3.0
+      match:
+        state: CallEnded
+  - actor: bob
+    expect_absent:
+      type: call_state
+      timeout: 1.0
+      match:
+        state: CallEnded
