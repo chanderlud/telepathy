@@ -20,6 +20,7 @@ registries and `TelepathyHandle::start_call`/`end_call`. Tests live in
 | call_negotiation-2 | **fixed** — `end_call` on a ringing offer declines it; stale permits are discarded | `core.rs:1880` (`negotiate_incoming_call` accept select), `internal.rs:428` | Same latched permit, raised while an incoming offer is prompting: the select never polls `end_call`, the hang-up is ignored, and the permit tears down the call the user then accepts | `race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_silently` | `timed out waiting for bob must reach Connected after accepting ...; states recorded since the baseline: []` |
 | call_negotiation-3 | **fixed** — a failed prompt task releases the pending slot and rejects before the error propagates | `core.rs:1976` (`accept_result?`), `core.rs:1466-1483` (`session_outer` error path) | An `Err(JoinError)` from the platform accept task returns from `negotiate_incoming_call` with the `PendingIncoming` slot still held and nothing parked; the error is not session-critical, so the session keeps running with a slot nobody owns | `race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot` | `a crashed accept prompt must not leave the PendingIncoming slot owned by nobody` (`left: PendingIncoming, right: Idle`) |
 | call_negotiation-4 | **fixed** (mechanism confirmed by reading; post-install state reproduced) — a replaced session leaves the pending outgoing call to its replacement without a callback | `core.rs:2166` (`OutgoingSlotDecision::StaleSession`), `core.rs:899-933` (collision install) | A `start_call` permit notified to a session that is replaced before it polls is consumed by the stale session between map install and `teardown()`; it emits `CallEnded("already active")` while the replacement connects the call | `race_call_negotiation_stale_session_start_call_reports_spurious_already_active` | `CallEnded("A call is already active")` before `Connected` |
+| call_negotiation-5 | **fixed** (found by the system test) — a session that ended its call with its own goodbye ignores the peer's first plain goodbye while redialing | `core.rs` `negotiate_outgoing_call` / `handle_outgoing_hello_response` (`Goodbye` arm), `call_controller` | In a double hang-up both controllers write a plain `Goodbye` and neither reads the other's. The caller redials before reading the peer's goodbye, so it lands in the new negotiation and ends it ("did not accept") while the peer auto-accepts the new `Hello` and connects alone | `race_call_negotiation_crossing_hang_up_goodbye_ends_next_call_on_one_side_only` | `alice: CallEnded("Bartholomew Okafor did not accept the call", true), bob: Connected` |
 
 ## call_negotiation-1: An `end_call` during the remote-hangup teardown window latches a permit that ends the next call silently
 
@@ -251,6 +252,77 @@ holds the pending slot, hands the permit to the replaced session, then restores 
 replacement and re-arms. On the pre-fix code it records
 `CallEnded("A call is already active")` before `Connected`. See
 [A Replaced Session Must Not Report the Call Its Replacement Connects](../../solutions/runtime-errors/stale-session-reports-replacement-call-ended-2026-12-01.md).
+
+## call_negotiation-5: The peer's crossing hang-up goodbye ends the next outgoing call on one side only
+
+Found by the system test `test_call_double_hang_up_then_next_call_connects`, which
+failed once in ten full system-test passes on `codex/core-network-race-hunts`
+(artifacts `/tmp/telepathy-system-tests-artifacts/ten-pass-8`).
+
+### Interleaving
+
+1. Alice and Bob are in a direct call. Both hang up at about the same time. Each
+   `call_controller` takes its `end_call` branch and writes `Goodbye { reason: None }`,
+   so the two goodbyes cross and neither controller reads the other's.
+2. Alice's controller exits and her slot is released. She calls Bob again at once:
+   `negotiate_outgoing_call` writes `Hello` and waits for `HelloAck`.
+3. Bob's goodbye for the call that just ended arrives now. `handle_outgoing_hello_response`
+   treats a plain goodbye as terminal: Alice gets `CallEnded("bob did not accept the call")`
+   and releases the slot.
+4. Bob's idle session reads Alice's goodbye (`session_message_unexpected`), then her new
+   `Hello`, auto-accepts, sends `HelloAck` and starts `call_controller`: Bob is `Connected`.
+5. Alice's idle session drops the `HelloAck` as `session_message_unexpected` and sends
+   nothing, so Bob's controller stays in the call (only `call_controller_unexpected_message
+   KeepAlive` every 10 s). Split brain: Bob is stuck on the call screen.
+
+Only the caller is exposed. Bob's goodbye is written inside the previous call, while
+Alice's new `Hello` is written after hers, so on Bob's stream Alice's goodbye always
+comes first and his idle session discards it. On Alice's side nothing orders Bob's
+goodbye against her redial.
+
+### Evidence
+
+System test (alice, then bob, relative seconds):
+
+```
+alice 29.029 outgoing_negotiation_waiting_hello_ack
+alice        CallEnded('bob did not accept the call')
+alice 29.087 session_message_received HelloAck -> session_message_unexpected HelloAck
+bob   29.049 session_message_unexpected Goodbye -> Hello offer_id=3222671205714445254
+bob          call_controller_starting
+bob   +10 s, +20 s call_controller_unexpected_message KeepAlive
+```
+
+Deterministic reproduction: Bob's chat delivery is parked and Alice sends a chat, so
+Bob's controller sits inside `message_received` and reads nothing. Bob's `end_call`
+latches a hang-up for the live call; Alice hangs up and redials until her second
+`outgoing_negotiation_waiting_hello_ack`; then Bob's controller is released, takes the
+hang-up first (biased select) and writes its goodbye into Alice's negotiation. On the
+pre-fix tree it fails 5/5 (`--stress-count 5 --retries 0`, ~0.85 s each):
+
+```
+panicked at telepathy-core/tests/core_integration_test/race_call_negotiation.rs:964:5:
+the call placed after a double hang-up must connect on both sides; bob's goodbye for the
+previous call must not end it (alice: CallEnded("Bartholomew Okafor did not accept the call", true), bob: Connected)
+```
+
+and its trace matches the system test: Bob's listener logs `session_message_unexpected
+Goodbye` and `call_controller_starting`, Alice's dialer logs `session_message_unexpected
+HelloAck`.
+
+### Resolution (2026-12-01)
+
+**Fixed** without a wire change. When a call controller ends the call with our own goodbye
+(hang-up, stream error, or teardown during `Connected`) it records on the session that the
+peer's goodbye for that call may cross it (`SessionState::expect_crossing_goodbye`). The
+session's next read outside a call settles the record (`observe_peer_message`): a goodbye
+consumes it, and anything else the peer can only send after that call (keep-alive,
+`Hello`, `HelloAck`, `Reject`, `Busy`) clears it. Chat and video do not touch it. While
+a direct outgoing negotiation waits for `HelloAck`, a plain goodbye that consumes the
+record is logged as `stale_call_goodbye_ignored` and skipped. The regression test passes,
+and the system scenario passed 10/10 twice with no reruns. The second run kept all
+artifacts, and one iteration logged `stale_call_goodbye_ignored` and still connected.
+See [The Peer's Crossing Hang-Up Goodbye Ends the Next Outgoing Call](../../solutions/runtime-errors/stale-call-goodbye-ends-next-outgoing-call-2026-12-01.md).
 
 ## Investigated and not reproduced
 
