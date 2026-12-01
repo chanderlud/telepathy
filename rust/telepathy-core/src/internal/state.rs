@@ -1079,6 +1079,12 @@ pub struct SessionState {
     /// for adoption by the replacement instead of being cancelled.
     replaced_by_outbound: AtomicBool,
 
+    /// Set when the last direct call on this session ended with our own `Goodbye` (local
+    /// hang-up or stream error) before we read the peer's. If the peer hung up at the same
+    /// time, its goodbye for that finished call is still in flight. See
+    /// [`Self::observe_peer_message`].
+    crossing_goodbye_possible: AtomicBool,
+
     room_admission: AtomicU64,
 
     reconcile_room_generation: AtomicU64,
@@ -1103,6 +1109,7 @@ impl SessionState {
             video_commands: RwLock::new(None),
             finished: Default::default(),
             replaced_by_outbound: AtomicBool::new(false),
+            crossing_goodbye_possible: AtomicBool::new(false),
             room_admission: AtomicU64::new(0),
             reconcile_room_generation: AtomicU64::new(0),
             deferred_room_predecessor: Default::default(),
@@ -1150,6 +1157,31 @@ impl SessionState {
 
     pub(crate) fn was_replaced_by_outbound(&self) -> bool {
         self.replaced_by_outbound.load(Relaxed)
+    }
+
+    /// Records that the direct call on this session just ended with our goodbye, so a
+    /// goodbye the peer wrote for the same call may cross it and arrive after the call.
+    pub(crate) fn expect_crossing_goodbye(&self) {
+        self.crossing_goodbye_possible.store(true, Relaxed);
+    }
+
+    /// Tracks a message read from the peer outside a call and returns whether it is the
+    /// goodbye for the previous call that crossed ours (see [`Self::expect_crossing_goodbye`]).
+    ///
+    /// The peer writes that goodbye from inside the previous call, so it reaches us ahead of
+    /// everything the peer sends after that call: keep-alives, a `Hello`, or an answer to
+    /// our next `Hello`. Any such message therefore proves no crossing goodbye is still
+    /// pending. Chat and video were written during the previous call and may sit ahead of
+    /// the goodbye, so they leave the record untouched.
+    pub(crate) fn observe_peer_message(&self, message: &ProtocolMessage) -> bool {
+        match message {
+            ProtocolMessage::Chat { .. } | ProtocolMessage::Video { .. } => false,
+            ProtocolMessage::Goodbye { .. } => self.crossing_goodbye_possible.swap(false, Relaxed),
+            _ => {
+                self.crossing_goodbye_possible.store(false, Relaxed);
+                false
+            }
+        }
     }
 
     pub(crate) fn can_restore_room_predecessor(&self) -> bool {

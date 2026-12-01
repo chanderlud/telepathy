@@ -2473,6 +2473,24 @@ where
                             return Err(error);
                         }
                         Ok(Ok(message)) => {
+                            // In a double hang-up the peer's goodbye for the previous call
+                            // crosses ours and can land here, ahead of the peer's answer to
+                            // this Hello. A callee never answers a direct Hello with a plain
+                            // goodbye, and a dialing peer withdraws its own offer only after
+                            // its Hello, so a plain goodbye that comes first is that stale one.
+                            let crossing_goodbye = io.state.observe_peer_message(&message);
+                            if crossing_goodbye
+                                && !is_in_room
+                                && matches!(
+                                    message,
+                                    ProtocolMessage::Goodbye {
+                                        reason: GoodbyeReason::None
+                                    }
+                                )
+                            {
+                                info!(event = "stale_call_goodbye_ignored", peer.id = %peer);
+                                continue;
+                            }
                             // Intercept room goodbyes before the handler: one may be a stale
                             // teardown goodbye from the previous room generation, so the
                             // negotiation waits out the grace deadline for an affirmative
@@ -2560,8 +2578,10 @@ where
                 let remote_audio_header;
                 let peer_room_hash;
                 let offer_id;
+                let message = result?;
+                io.state.observe_peer_message(&message);
 
-                match result? {
+                match message {
                     ProtocolMessage::Hello { ringtone, audio_header, room_hash, offer_id: offered } => {
                         if !audio_header.is_valid() {
                             warn!(event = "invalid_audio_header_rejected");
@@ -2984,6 +3004,7 @@ where
                 peer.id = %peer
             );
             _ = write_message(o.control_send, &ProtocolMessage::goodbye()).await;
+            o.state.expect_crossing_goodbye();
             return Ok(session_teardown_outcome(&self.session_states, peer, o.state).await);
         }
 
@@ -3001,6 +3022,7 @@ where
                             },
                         )
                         .await;
+                        o.state.expect_crossing_goodbye();
                         break Ok(CallControllerOutcome::Notify { message, remote: false });
                     }
                     stream_errors_open = false;
@@ -3008,6 +3030,7 @@ where
                 // ends the call
                 _ = o.state.end_call_requested(call_slot) => {
                     write_message(o.control_send, &ProtocolMessage::goodbye()).await?;
+                    o.state.expect_crossing_goodbye();
                     break Ok(CallControllerOutcome::Silent);
                 },
                 _ = o.state.stop_session.cancelled() => {
