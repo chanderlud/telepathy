@@ -36,7 +36,7 @@ failed 5/5.
 |---|---|---|---|---|---|
 | protocol_transport-1 | confirmed | `internal.rs` `send_chat` (channel created in `core.rs` `initialize_session`, `channel::<ProtocolMessage>(8)`) | `send_chat` awaits a bounded per-session channel that only `call_controller` drains; with a connected session and no call it fills after 8 messages and the 9th blocks forever | `race_protocol_transport_send_chat_blocks_forever_without_active_call` | 5/5 FAIL — `send_chat #9` still pending after 5 s |
 | protocol_transport-2 | confirmed | same | Chat accepted outside a call is parked in the session channel and flushed to the peer by the next call's controller | `race_protocol_transport_stale_chat_is_flushed_on_the_next_call` | 5/5 FAIL — B receives `"typed-before-any-call"` during the next call |
-| protocol_transport-3 | suspected | `connections.rs` `RoomConnectionRegistry` (`removed: HashSet<usize>`) | `Connection::stable_id()` is the heap address of the connection state; removed ids are never pruned, so a reconnect allocated at a recycled address is treated as removed and never receives room audio | none (not forceable through the API) | — |
+| protocol_transport-3 | **Fixed** (suspected; mechanism verified in noq 1.5.0) — tombstones hold the removed `Connection` and are consumed by the uplink on its next frame | `connections.rs` `RoomConnectionRegistry` (`removed: HashSet<usize>`) | `Connection::stable_id()` is the heap address of the connection state; removed ids are never pruned, so a reconnect allocated at a recycled address is treated as removed and never receives room audio | none (not forceable through the API) | — |
 
 ## protocol_transport-1: `send_chat` blocks forever once the session chat channel is full
 
@@ -157,6 +157,19 @@ tombstone while a matching connection is still in `pending` (clear it once the p
 longer contains the id). Add a unit test in `connections.rs` that pushes two live connections,
 removes one, and asserts the other still receives on `send` — the current test module already
 constructs `RoomConnectionRegistry` directly.
+
+**Resolution (2026-12-01, branch `codex/race-fix-room-join`): fixed.** A tombstone now holds a
+clone of the removed `Connection`, so its address cannot be reused while the tombstone exists,
+and `DynamicConnection::send` takes and drops all tombstones after applying them (it drains
+`pending` first, so a removal that lands between the two steps is applied on the next frame).
+A tombstone therefore lives for at most one uplink frame instead of the whole room. No unit test
+was added. The suggested test (remove one of two live connections) passes on the old code too,
+because the bug needs allocator address reuse, which a test cannot force. Also,
+`connections.rs` has no existing harness that builds a `Connection` (its test module only
+covers the jitter buffer). The room controller's own `stable_id` maps (room_controller-5) were
+re-checked and are sound: every id they compare belongs to a connection kept alive by the map
+entry or by the handshake that sends `Leave`. Write-up:
+[room-connection-tombstone-address-reuse-2026-12-01.md](../../solutions/runtime-errors/room-connection-tombstone-address-reuse-2026-12-01.md).
 
 ## Checked and found sound
 

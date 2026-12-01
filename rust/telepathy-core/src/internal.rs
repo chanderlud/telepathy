@@ -18,8 +18,8 @@ use crate::internal::core::{RoomControllerStart, TelepathyCore};
 use crate::internal::error::{Error, ErrorKind};
 use crate::internal::messages::{Attachment, ProtocolMessage};
 use crate::internal::state::{
-    CallSlotAcquireResult, CallSlotState, EarlyCallState, PreparedIdentitySwitch,
-    PreparedSwitchLease, RoomState, SessionState,
+    CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState, EarlyCallState,
+    PreparedIdentitySwitch, PreparedSwitchLease, RoomState, SessionState,
 };
 pub(crate) use crate::internal::utils::{JoinHandle, spawn_task};
 use crate::overlay::Overlay;
@@ -173,6 +173,34 @@ async fn abort_room_generation(
     cancel.cancel();
     end_call.notify_one();
     let _ = completion.await;
+}
+
+/// Tears a room join down when its future is dropped before `RoomState` is published.
+///
+/// Before the controller is spawned the join itself owns the `RoomCall` slot, so the
+/// guard releases it. Afterwards the controller owns teardown: the cancelled token makes
+/// it close its input and release the slot. Disarmed once the room is published, because
+/// `end_call` and the manager teardown reach it through `room_state` from then on.
+struct UnpublishedRoomJoinGuard<'a> {
+    call_slot: &'a CallSlot,
+    owner: CallSlotSnapshot,
+    join_cancel: CancellationToken,
+    controller_spawned: bool,
+    armed: bool,
+}
+
+impl Drop for UnpublishedRoomJoinGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.join_cancel.cancel();
+        if !self.controller_spawned
+            && let Err(error) = self.call_slot.release_if_match(self.owner)
+        {
+            error!(event = "room_join_drop_slot_release_failed", %error);
+        }
+    }
 }
 
 impl<C, H> TelepathyHandle<C, H>
@@ -449,6 +477,12 @@ where
         if let Some(end_audio_test) = self.inner.core_state.end_audio_test.lock().await.as_ref() {
             debug!("ending audio test");
             end_audio_test.notify_one();
+        } else if owner.state == CallSlotState::RoomCall
+            && self.inner.cancel_pending_room_join(owner)
+        {
+            // The join still owns the slot and has not published RoomState; cancelling it
+            // releases the slot (or tears its controller down) before the room appears.
+            debug!("ending unpublished room join");
         } else if let Some(room_state) = self.inner.room_state.read().await.as_ref() {
             debug!("ending room");
             room_state.end_call.notify_one();
@@ -524,11 +558,30 @@ where
         else {
             return Err(ErrorKind::CallAlreadyActive.into());
         };
+        // Every later step and the controller observe this token instead of `operation`.
+        // Besides the caller's operation (parent), `end_call` and `shutdown` cancel it
+        // through the pending admission, and dropping this future before publication
+        // cancels it through `join_guard`.
+        let join_cancel = operation.child_token();
         // No await/yield is allowed between slot acquisition and admission publication.
-        let mut pending_admission = Some(
-            self.inner
-                .install_pending_room_admission(room_owner, &members),
-        );
+        let mut pending_admission = Some(self.inner.install_pending_room_admission(
+            room_owner,
+            &members,
+            join_cancel.clone(),
+        ));
+        let mut join_guard = UnpublishedRoomJoinGuard {
+            call_slot: &self.inner.core_state.call_slot,
+            owner: room_owner,
+            join_cancel: join_cancel.clone(),
+            controller_spawned: false,
+            armed: true,
+        };
+        // `shutdown` cancels `stop_manager` before it cancels the pending join, so a join
+        // installed after that sweep sees the stopped manager here.
+        if self.inner.core_state.stop_manager.is_cancelled() {
+            join_cancel.cancel();
+        }
+        let operation = &join_cancel;
 
         if operation.is_cancelled() {
             let _ = self
@@ -593,6 +646,19 @@ where
                 }
             }
         };
+        // `setup_call` can block this worker on a device query. Yield once so a caller that
+        // aborted or timed out the join meanwhile drops it here, before a controller opens
+        // the input device, then re-check cancellation for an `end_call` or `shutdown`
+        // that arrived during the query.
+        tokio::task::yield_now().await;
+        if operation.is_cancelled() {
+            let _ = self
+                .inner
+                .core_state
+                .call_slot
+                .release_if_match(room_owner)?;
+            return Ok(());
+        }
         // acquire fresh generation for the new state
         let room_generation = self
             .inner
@@ -648,6 +714,7 @@ where
                 }
                 .in_current_span(),
             ));
+            join_guard.controller_spawned = true;
         }
 
         let setup_has_stream_error = tokio::select! {
@@ -691,6 +758,7 @@ where
         if let Some(pending_admission) = pending_admission.take() {
             pending_admission.publish();
         }
+        join_guard.armed = false;
         self.inner.request_room_reconcile();
         if operation.is_cancelled() {
             drop(publication_sender);

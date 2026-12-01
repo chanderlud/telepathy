@@ -3,7 +3,8 @@ use crate::internal::error::Error;
 use bytes::Bytes;
 use iroh::endpoint::Connection;
 use kanal::{AsyncReceiver, Sender};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+use std::mem;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicU32, AtomicUsize};
 use std::sync::{Arc, Mutex};
@@ -37,16 +38,21 @@ const KEEP_ALIVE_PACKET_SIZE: usize = HEADER_SIZE + 1;
 ///
 /// Connections are keyed by [`Connection::stable_id`] so duplicate joins and
 /// leaves can remove the exact socket even after a peer reconnects.
+///
+/// `stable_id` is the heap address of the connection state, so it is only unique
+/// among live connections. A tombstone therefore holds the removed `Connection`
+/// itself, which keeps that address from being handed to a reconnect, and the
+/// uplink consumes tombstones once it has applied them.
 pub(crate) struct RoomConnectionRegistry {
     pending: Mutex<Vec<Connection>>,
-    removed: Mutex<HashSet<usize>>,
+    removed: Mutex<Vec<Connection>>,
 }
 
 impl Default for RoomConnectionRegistry {
     fn default() -> Self {
         Self {
             pending: Mutex::new(Vec::new()),
-            removed: Mutex::new(HashSet::new()),
+            removed: Mutex::new(Vec::new()),
         }
     }
 }
@@ -58,18 +64,26 @@ impl RoomConnectionRegistry {
 
     pub(crate) fn remove(&self, connection: &Connection) {
         let connection_id = connection.stable_id();
-        self.removed.lock().unwrap().insert(connection_id);
+        {
+            let mut removed = self.removed.lock().unwrap();
+            if !removed
+                .iter()
+                .any(|tombstone| tombstone.stable_id() == connection_id)
+            {
+                removed.push(connection.clone());
+            }
+        }
         self.pending
             .lock()
             .unwrap()
             .retain(|pending| pending.stable_id() != connection_id);
     }
 
-    fn is_removed(&self, connection: &Connection) -> bool {
-        self.removed
-            .lock()
-            .unwrap()
-            .contains(&connection.stable_id())
+    /// Takes the tombstones recorded since the last call. Callers must drain
+    /// `pending` first, so a connection removed after that drain is either still
+    /// tombstoned here or kept for the next call.
+    fn take_removed(&self) -> Vec<Connection> {
+        mem::take(&mut *self.removed.lock().unwrap())
     }
 
     fn drain_pending(&self) -> Vec<Connection> {
@@ -151,14 +165,22 @@ pub(crate) struct DynamicConnection {
 
 impl TelepathyConnection for DynamicConnection {
     fn send(&mut self, packet: &Bytes) -> usize {
-        for connection in self.new_connections.drain_pending() {
-            if !self.new_connections.is_removed(&connection) {
+        let pending = self.new_connections.drain_pending();
+        let removed = self.new_connections.take_removed();
+        let is_removed = |connection: &Connection| {
+            removed
+                .iter()
+                .any(|tombstone| tombstone.stable_id() == connection.stable_id())
+        };
+        for connection in pending {
+            if !is_removed(&connection) {
                 self.connections.push(connection);
             }
         }
 
         self.connections
-            .retain(|connection| !self.new_connections.is_removed(connection));
+            .retain(|connection| !is_removed(connection));
+        drop(removed);
 
         // send the bytes to all connections, dropping any that error
         let mut i = 0;

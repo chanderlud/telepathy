@@ -501,6 +501,9 @@ where
 
     pub async fn shutdown(&self) {
         self.core_state.stop_manager.cancel();
+        // A room join that has not published RoomState is invisible to the manager
+        // teardown and to the handle list, so cancel it directly.
+        self.cancel_any_pending_room_join();
         self.reset_sessions().await;
     }
 
