@@ -111,6 +111,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Clone)]
 pub struct Stalls {
     gates: Arc<Mutex<HashMap<StallKind, Arc<Gate>>>>,
+    prompt_crashes: Arc<Mutex<Vec<Option<String>>>>,
     events: UnboundedSender<Event>,
 }
 
@@ -118,8 +119,33 @@ impl Stalls {
     pub fn new(events: UnboundedSender<Event>) -> Self {
         Self {
             gates: Arc::default(),
+            prompt_crashes: Arc::default(),
             events,
         }
+    }
+
+    /// Arms a one-shot crash of the next accept prompt for contact_id (any
+    /// contact when None).
+    pub fn arm_prompt_crash(&self, contact_id: Option<String>) {
+        lock(&self.prompt_crashes).push(contact_id);
+    }
+
+    /// Consumes an armed prompt crash matching contact_id and announces it.
+    /// The caller then panics inside the prompt callback.
+    pub fn take_prompt_crash(&self, contact_id: &str) -> bool {
+        let mut crashes = lock(&self.prompt_crashes);
+        let Some(position) = crashes
+            .iter()
+            .position(|armed| armed.as_deref().is_none_or(|armed| armed == contact_id))
+        else {
+            return false;
+        };
+        crashes.remove(position);
+        let _ = self.events.send(Event::CallbackCrashed {
+            callback: "accept_call".to_string(),
+            contact_id: contact_id.to_string(),
+        });
+        true
     }
 
     /// Arms a stall; re-arming a kind releases calls parked on the old stall.
@@ -384,5 +410,34 @@ mod tests {
         stalls.arm(StallKind::AudioInputOpen, None);
         parked.join().expect("thread released");
         assert!(stalls.release(StallKind::AudioInputOpen));
+    }
+
+    #[test]
+    fn prompt_crash_is_one_shot_and_contact_scoped() {
+        let (stalls, mut events) = stalls();
+        assert!(!stalls.take_prompt_crash("alice"), "nothing armed");
+
+        stalls.arm_prompt_crash(Some("alice".to_string()));
+        assert!(!stalls.take_prompt_crash("zoë"), "another contact's prompt");
+        assert!(stalls.take_prompt_crash("alice"));
+        assert!(
+            !stalls.take_prompt_crash("alice"),
+            "consumed by the first prompt"
+        );
+
+        match events.try_recv().expect("crash announced") {
+            Event::CallbackCrashed {
+                callback,
+                contact_id,
+            } => assert_eq!(
+                (callback.as_str(), contact_id.as_str()),
+                ("accept_call", "alice")
+            ),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(
+            events.try_recv().is_err(),
+            "only the consumed crash is announced"
+        );
     }
 }

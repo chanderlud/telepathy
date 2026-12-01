@@ -72,10 +72,13 @@ For unit variants, `args` may be `{}` or may be omitted.
 | `list_devices` | _(none)_ |
 | `stall_callback` | `kind: string`, `contact_id?: string` (see [Frontend stalls](#frontend-stalls)) |
 | `release_callback` | `kind: string` |
+| `crash_accept_prompt` | `contact_id?: string` (the next accept prompt for that contact, or any contact, crashes; see [Frontend stalls](#frontend-stalls)) |
+| `cancel_join` | `request_id?: string` (aborts the `join_room` sent with `wait: false` whose command `id` matches, or every one in flight; error ack if none) |
 
-Commands run one at a time in arrival order, except `stall_callback` and
-`release_callback`, which are answered as soon as they are read, even while
-another command (for example a blocked `restart_manager`) is still running.
+Commands run one at a time in arrival order, except `stall_callback`,
+`release_callback` and `crash_accept_prompt`, which are answered as soon as
+they are read, even while another command (for example a blocked
+`restart_manager`) is still running.
 A `join_room` dispatched with `wait: false` holds a read lock on the client,
 so a later `start_manager` waits for it.
 
@@ -98,6 +101,16 @@ frontend.
 
 A parked callback is delivered when it is released, so its own event (for
 example `manager_active`) appears after the release.
+
+`crash_accept_prompt` arms a one-shot fault: the next matching accept-prompt
+callback emits `callback_crashed` and panics. The callback runs inside the
+core's prompt task, so the core observes the prompt task failing (a
+`JoinError`), as when the platform side of a prompt crashes. Declining or
+dropping the response is different: the core treats that as a normal decline.
+
+`cancel_join` drops the join future the way a cancelled or timed-out caller
+would. A join parked in a synchronous audio host call is dropped at its next
+yield, after that call returns; no `join_room_result` is emitted for it.
 
 ## Output Format
 
@@ -260,6 +273,15 @@ Emitted when a frontend callback or audio host call parks on an armed stall:
 
 ```json
 {"kind":"event","type":"callback_stalled","callback":"get_contact","contact_id":"bob"}
+```
+
+#### `callback_crashed`
+
+Emitted right before an accept-prompt callback panics on request
+(`crash_accept_prompt`):
+
+```json
+{"kind":"event","type":"callback_crashed","callback":"accept_call","contact_id":"alice"}
 ```
 
 #### `join_room_result`

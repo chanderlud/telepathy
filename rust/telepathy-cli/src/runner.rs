@@ -267,6 +267,13 @@ async fn handle_control(hub: &Hub, command: Command) -> std::result::Result<(), 
                 Err(format!("no stall armed for {kind:?}"))
             }
         }
+        Command::CrashAcceptPrompt { contact_id } => {
+            if let Some(contact_id) = contact_id.as_deref() {
+                contact_by_id(hub, contact_id).await?;
+            }
+            hub.stalls().arm_prompt_crash(contact_id);
+            Ok(())
+        }
         _ => Err("not a control command".to_string()),
     }
 }
@@ -299,14 +306,49 @@ where
         let telepathy = Arc::clone(shared).read_owned().await;
         let events = hub.event_tx.clone();
         let request_id = envelope.id;
-        tokio::spawn(async move {
+        let joins = Arc::clone(&hub.detached_joins);
+        // Hold the registry lock across the spawn so the task cannot finish
+        // and deregister before it is registered.
+        let mut registry = joins
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let task_joins = Arc::clone(&joins);
+        let task_request_id = request_id.clone();
+        let task = tokio::spawn(async move {
             let result = telepathy.join_room(members).await;
+            task_joins
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&task_request_id);
             let _ = events.send(Event::JoinRoomResult {
-                request_id,
+                request_id: task_request_id,
                 ok: result.is_ok(),
                 error: result.err(),
             });
         });
+        registry.insert(request_id, task.abort_handle());
+        return CommandOutcome::AckOk;
+    }
+    if let Command::CancelJoin { request_id } = envelope.cmd {
+        // Drops the join_room future the way a cancelled or timed-out caller
+        // would. A join parked in a synchronous audio call is dropped at its
+        // next yield, after that call returns.
+        let cancelled: Vec<_> = {
+            let mut joins = hub
+                .detached_joins
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match request_id {
+                Some(id) => joins.remove(&id).into_iter().collect(),
+                None => joins.drain().map(|(_, handle)| handle).collect(),
+            }
+        };
+        if cancelled.is_empty() {
+            return CommandOutcome::AckErr("no join_room in flight to cancel".to_string());
+        }
+        for handle in cancelled {
+            handle.abort();
+        }
         return CommandOutcome::AckOk;
     }
 
@@ -479,9 +521,12 @@ where
             "supported": false,
             "reason": "NativeTelepathy does not currently expose list device APIs"
         })),
-        Command::StallCallback { .. } | Command::ReleaseCallback { .. } => {
+        Command::StallCallback { .. }
+        | Command::ReleaseCallback { .. }
+        | Command::CrashAcceptPrompt { .. } => {
             CommandOutcome::AckErr("control commands are handled by the dispatcher".to_string())
         }
+        Command::CancelJoin { .. } => unreachable!("handled before taking the read lock"),
     }
 }
 

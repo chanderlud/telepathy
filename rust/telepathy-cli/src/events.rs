@@ -47,6 +47,11 @@ pub enum Event {
         callback: StallKind,
         contact_id: Option<String>,
     },
+    /// A frontend callback crashed on request (crash_accept_prompt).
+    CallbackCrashed {
+        callback: String,
+        contact_id: String,
+    },
     /// Outcome of a join_room dispatched with wait: false.
     JoinRoomResult {
         request_id: String,

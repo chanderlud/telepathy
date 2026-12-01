@@ -103,6 +103,18 @@ pub enum Command {
     ReleaseCallback {
         kind: StallKind,
     },
+    /// Makes the next accept prompt for contact_id (any contact if omitted)
+    /// crash: the prompt callback panics inside the core's prompt task.
+    CrashAcceptPrompt {
+        #[serde(default)]
+        contact_id: Option<String>,
+    },
+    /// Aborts the in-flight join_room dispatched with wait: false whose
+    /// command id is request_id (every in-flight one if omitted).
+    CancelJoin {
+        #[serde(default)]
+        request_id: Option<String>,
+    },
 }
 
 impl Command {
@@ -111,7 +123,9 @@ impl Command {
     pub fn is_control(&self) -> bool {
         matches!(
             self,
-            Self::StallCallback { .. } | Self::ReleaseCallback { .. }
+            Self::StallCallback { .. }
+                | Self::ReleaseCallback { .. }
+                | Self::CrashAcceptPrompt { .. }
         )
     }
 }

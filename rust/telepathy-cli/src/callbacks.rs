@@ -1,10 +1,11 @@
 use crate::events::Event;
 use crate::stalls::{StallKind, StallTarget, Stalls};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use telepathy_core::native::NativeCallbacks;
 use telepathy_core::types::{Contact, ManagerState, SessionStatus};
 use tokio::sync::{Mutex, RwLock, oneshot, watch};
+use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 type PromptSlot = (oneshot::Sender<bool>, watch::Sender<bool>);
@@ -14,6 +15,8 @@ pub struct Hub {
     pub event_tx: tokio::sync::mpsc::UnboundedSender<Event>,
     pub contacts: Arc<RwLock<HashMap<String, Contact>>>,
     pub pending_prompts: Arc<Mutex<HashMap<String, PromptSlot>>>,
+    /// join_room commands dispatched with wait: false, keyed by command id.
+    pub detached_joins: Arc<StdMutex<HashMap<String, AbortHandle>>>,
     stalls: Stalls,
 }
 
@@ -24,6 +27,7 @@ impl Hub {
             event_tx,
             contacts: Arc::new(RwLock::new(HashMap::new())),
             pending_prompts: Arc::new(Mutex::new(HashMap::new())),
+            detached_joins: Arc::default(),
         }
     }
 
@@ -45,9 +49,15 @@ impl Hub {
         let stalls_for_get_contact = self.stalls.clone();
         let stalls_for_session_status = self.stalls.clone();
         let stalls_for_manager = self.stalls.clone();
+        let stalls_for_accept = self.stalls.clone();
 
         NativeCallbacks::new(
             move |contact_id, ringtone, response_tx, mut cancel_rx| {
+                // Runs inside the core's prompt task, so this panic models a
+                // crashed platform prompt: the core sees Err(JoinError).
+                if stalls_for_accept.take_prompt_crash(&contact_id) {
+                    panic!("accept prompt for {contact_id} crashed (crash_accept_prompt)");
+                }
                 let request_id = Uuid::new_v4().to_string();
                 let request_id_for_cancel = request_id.clone();
                 let prompts = Arc::clone(&prompts_for_accept);
