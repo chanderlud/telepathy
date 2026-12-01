@@ -523,31 +523,25 @@ async fn race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot
 ///
 /// Mechanism: same latched `SessionState::end_call` permit as `call_negotiation-1`,
 /// raised through the public API while an incoming offer is prompting.
-/// `TelepathyHandle::end_call` accepts a `PendingIncoming` owner and notifies
-/// `session_state.end_call`, but the accept-prompt select in
-/// `negotiate_incoming_call` never polls `end_call` (only `stop_session`, the offer
-/// expiry, the prompt and incoming messages). The hang-up is silently ignored, the
-/// permit stays latched, and when the user then accepts, `call_controller`'s
-/// `Connected` delivery is raced against that stale permit, returns `false`, sends a
-/// goodbye and yields `Silent`: the callee's prompt resolves as accepted and nothing
-/// else ever arrives — no `Connected`, no `CallEnded`.
+/// `TelepathyHandle::end_call` accepts a `PendingIncoming` owner and notified
+/// `session_state.end_call`, but the accept-prompt select in `negotiate_incoming_call`
+/// never polled `end_call`: the hang-up was ignored (`end_call` blocked for its full
+/// release timeout with the prompt still ringing), the permit stayed latched, and the
+/// call the user accepted next was torn down by it with no `Connected` and no
+/// `CallEnded` on the callee.
+///
+/// Contract pinned here: `end_call` while an offer rings declines it — the prompt
+/// closes, the caller is rejected, the slot is free when `end_call` returns — and leaves
+/// nothing behind that could end the next call on the same session.
 ///
 /// Interleaving forced by the test:
 /// 1. Alice calls Bob; Bob's accept prompt opens.
-/// 2. Bob calls `end_call` (polled once with `timeout(Duration::ZERO)`, so its
-///    synchronous prefix latches `end_call` on his session; it is asserted pending on
-///    `wait_for_release` because the slot stays `PendingIncoming`).
-/// 3. Bob accepts the prompt.
+/// 2. Bob calls `end_call`; it must return well inside its 5 s release timeout, with the
+///    prompt cancelled, Bob's slot idle and Alice told the call ended.
+/// 3. Alice calls Bob again on the same session and Bob accepts: both must connect.
 ///
-/// Fails on current code at `wait_for_call_state_after(&call_states_b, ..)`: after
-/// accepting, Bob's transcript never contains `Connected` (nor `CallEnded`); Alice
-/// reaches `Connected` and immediately gets the stale-permit goodbye.
-///
-/// Fix direction: the accepted call must connect — drain the `end_call` permit when a
-/// call starts (as in `call_negotiation-1`). Separately, `end_call` against a
-/// `PendingIncoming` owner should resolve the prompt as a rejection rather than return
-/// without doing anything; that is a contract question for the fix author, so this test
-/// only pins the silent-vanish.
+/// On the pre-fix code `end_call` only returned through its timeout, the prompt was
+/// never cancelled, and the accepted call never reached `Connected` on Bob's side.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_silently() {
     init_test_tracing();
@@ -600,25 +594,39 @@ async fn race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_
         .expect("alice starts the call");
     accept_probe_b.wait_opened().await;
 
-    // Bob hangs up on the ringing offer through the public API. The first poll runs
-    // the synchronous prefix (the `PendingIncoming` owner is accepted, `end_call` is
-    // notified) and must then block: the prompt is still open and the slot stays
-    // `PendingIncoming` with the same generation.
-    let mut end_call_b = Box::pin(client_b.telepathy.end_call());
-    assert!(
-        tokio::time::timeout(Duration::ZERO, end_call_b.as_mut())
-            .await
-            .is_err(),
-        "precondition: end_call must block while the accept prompt keeps the slot pending"
+    // Bob hangs up on the ringing offer through the public API. It must decline the
+    // offer instead of waiting out END_CALL_SLOT_RELEASE_TIMEOUT (5 s) on a prompt
+    // nobody closes.
+    tokio::time::timeout(Duration::from_secs(3), client_b.telepathy.end_call())
+        .await
+        .expect("end_call on a ringing offer must decline it and return once the slot is free");
+    assert_call_slot_idle(
+        &client_b,
+        "bob's pending slot must be released when end_call returns",
     );
-    assert_eq!(
-        accept_probe_b.cancelled.load(Relaxed),
+    // The prompt is closed right after the release (release before notify), and the
+    // platform prompt task records it asynchronously.
+    tokio::time::timeout(Duration::from_secs(5), accept_probe_b.wait_cancelled())
+        .await
+        .expect("end_call while the offer rings must close bob's accept prompt");
+    wait_for_call_state_after(
+        &call_states_a,
         0,
-        "precondition: end_call during the prompt does not resolve the prompt"
-    );
-    drop(end_call_b);
+        is_call_ended,
+        Duration::from_secs(10),
+        "alice must learn that bob declined the offer",
+    )
+    .await;
 
+    // Second call on the very same session: nothing the hang-up raised may end it.
+    let baseline_a = call_state_snapshot(&call_states_a).len();
     let baseline_b = call_state_snapshot(&call_states_b).len();
+    client_a
+        .telepathy
+        .start_call(&contact_b)
+        .await
+        .expect("alice calls bob again on the same session");
+    accept_probe_b.wait_opened_count(2).await;
     accept_probe_b.accept();
 
     wait_for_call_state_after(
@@ -627,7 +635,15 @@ async fn race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_
         is_connected,
         Duration::from_secs(10),
         "bob must reach Connected after accepting \
-         (the end_call he pressed while it rang must not silently end the accepted call)",
+         (the end_call he pressed on the earlier offer must not end the accepted call)",
+    )
+    .await;
+    wait_for_call_state_after(
+        &call_states_a,
+        baseline_a,
+        is_connected,
+        Duration::from_secs(10),
+        "alice must reach Connected on the call bob accepted",
     )
     .await;
 
