@@ -10,6 +10,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from inspect import unwrap
@@ -2169,6 +2170,33 @@ async def _release_stall(actor: CliProcess, actor_name: str, kind: str) -> None:
     )
 
 
+async def _release_stall_during_shutdown(
+    actor: CliProcess, actor_name: str, kind: str, shutdown: asyncio.Task
+) -> None:
+    """Releases a parked callback while `shutdown` may still be running.
+
+    The CLI stops reading commands once shutdown returns and then exits, so a
+    release sent after a shutdown that did not need it is never acked. Such a
+    release is excused only when shutdown has already acked; a shutdown that
+    still waits for the parked callback must see the release land.
+    """
+    if shutdown.done():
+        return
+    release = asyncio.create_task(_release_stall(actor, actor_name, kind))
+    await asyncio.wait({release, shutdown}, return_when=asyncio.FIRST_COMPLETED)
+    if not release.done():
+        release.cancel()
+        with suppress(asyncio.CancelledError):
+            await release
+        return
+    if release.exception() is not None and not shutdown.done():
+        # The write or ack may have failed because the CLI is exiting after its
+        # shutdown ack, which the harness may not have read yet.
+        await asyncio.wait({shutdown}, timeout=TEARDOWN_ACK_BOUND_SECONDS)
+    if not shutdown.done():
+        release.result()
+
+
 async def _wait_for_stall(
     actor: CliProcess,
     start_index: int,
@@ -2263,15 +2291,16 @@ async def _expect_fresh_session(
     )
 
 
-async def _expect_no_ghost_session(alice: CliProcess, bob_peer_id: str, finding: str) -> None:
-    # Events emitted before the release can still be in flight; let them drain,
-    # then watch for longer than a released dial or accept needs to land.
-    await asyncio.sleep(2.0)
-    ghost_index = len(alice.stdout_lines())
-    await asyncio.sleep(10.0)
+async def _expect_no_ghost_session(
+    alice: CliProcess, bob_peer_id: str, finding: str, release_index: int
+) -> None:
+    # alice's legitimate session to bob reported Connected before the contact was
+    # removed, so any Connected for bob logged after the release is the released
+    # dial or accept publishing a ghost. Watch for longer than one needs to land.
+    await asyncio.sleep(12.0)
     ghosts = [
         message
-        for message in alice.stdout_lines()[ghost_index:]
+        for message in alice.stdout_lines()[release_index:]
         if _is_session_status(message, bob_peer_id, "Connected")
     ]
     assert not ghosts, (
@@ -2426,7 +2455,7 @@ async def test_session_shutdown_with_parked_outgoing_dial(
     teardown_index = len(alice.stdout_lines())
     shutdown = _start_teardown(alice, {"cmd": "shutdown"})
     await _aim_after_manager_teardown(alice, teardown_index)
-    await _release_stall(alice, "alice", "session_connecting")
+    await _release_stall_during_shutdown(alice, "alice", "session_connecting", shutdown)
     await _expect_teardown_ack(
         shutdown,
         "alice",
@@ -2543,8 +2572,9 @@ async def _remove_contact_while_parked(
         timeout=TEARDOWN_ACK_BOUND_SECONDS,
     )
     await _aim_after_manager_teardown(alice, teardown_index)
+    release_index = len(alice.stdout_lines())
     await _release_stall(alice, "alice", stall_kind)
-    await _expect_no_ghost_session(alice, bob_peer_id, finding)
+    await _expect_no_ghost_session(alice, bob_peer_id, finding, release_index)
 
     # The removal's runtime must have been applied: start_session waits for
     # it (bounded) and a session to carol connects.
@@ -2700,7 +2730,7 @@ async def test_room_shutdown_during_join_setup_exits(
     teardown_index = len(alice.stdout_lines())
     shutdown = _start_teardown(alice, {"cmd": "shutdown"})
     await _aim_after_manager_teardown(alice, teardown_index)
-    await _release_stall(alice, "alice", "audio_input_open")
+    await _release_stall_during_shutdown(alice, "alice", "audio_input_open", shutdown)
     await _expect_teardown_ack(
         shutdown,
         "alice",
