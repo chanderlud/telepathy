@@ -148,16 +148,17 @@ where
         }
     }
 
+    // The dispatcher owns an output sender and only ends at stdin EOF; a
+    // frontend that keeps stdin open after shutdown must not keep the writer,
+    // and so the process, alive. Stopping it first also means no
+    // stall_callback can re-arm a stall after the release below.
+    dispatcher.abort();
+    let _ = dispatcher.await;
     // Unpark anything still stalled so blocked audio host calls cannot hold
     // runtime worker threads past exit.
     hub.stalls().release_all();
     let _ = forwarder_stop.send(());
     let _ = forwarder.await;
-    // The dispatcher owns an output sender and only ends at stdin EOF; a
-    // frontend that keeps stdin open after shutdown must not keep the writer,
-    // and so the process, alive.
-    dispatcher.abort();
-    let _ = dispatcher.await;
     drop(telepathy);
     drop(hub);
     drop(output_tx);
@@ -249,6 +250,10 @@ fn spawn_command_dispatcher(
                 ),
             }
         }
+        // stdin closed or failed: the frontend is gone. Release stalls here as
+        // well, because the command loop only notices once its current command
+        // returns, and that command may itself be parked on a stall.
+        hub.stalls().release_all();
     });
     (command_rx, dispatcher)
 }
