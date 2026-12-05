@@ -153,9 +153,94 @@ pub enum SessionStatus {
     Connected {
         relayed: bool,
         remote_address: String,
+        security: SessionSecurity,
+    },
+    /// Closed right after the handshake because one side requires a post-quantum key
+    /// exchange that this connection did not negotiate.
+    Refused {
+        refusal: SessionRefusal,
     },
     Inactive,
     Unknown,
+}
+
+/// Which side refused a session, and why.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub enum SessionRefusal {
+    /// Local policy requires post-quantum key exchange and the peer only negotiated
+    /// `key_exchange` (an IANA group name such as `X25519`).
+    NotPostQuantum { key_exchange: String },
+    /// The peer requires post-quantum key exchange and closed the session.
+    PeerRequiresPostQuantum,
+}
+
+/// Which key exchanges a session may use.
+#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EncryptionPolicy {
+    /// Offer hybrid X25519MLKEM768 first and accept classical X25519 when the peer
+    /// cannot do post-quantum key exchange.
+    #[default]
+    PreferPostQuantum,
+    /// Close every session that did not negotiate a post-quantum key exchange.
+    RequirePostQuantum,
+}
+
+/// Cryptographic parameters of one session.
+///
+/// Fields are public because this is a read-only snapshot handed across the Flutter
+/// bridge; it has no invariants to protect.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct SessionSecurity {
+    /// IANA name of the negotiated TLS key exchange group, e.g. `X25519MLKEM768`.
+    pub key_exchange: String,
+    /// Whether the key exchange includes ML-KEM.
+    pub post_quantum: bool,
+    /// IANA name of the TLS 1.3 cipher suite, e.g. `TLS13_AES_256_GCM_SHA384`.
+    pub cipher_suite: String,
+}
+
+/// How a network path reaches the peer.
+#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
+pub enum PathKind {
+    DirectIpv4,
+    DirectIpv6,
+    Relay,
+    Other,
+}
+
+/// Live statistics for one network path of a session.
+///
+/// Fields are public because this is a read-only snapshot handed across the Flutter
+/// bridge; it has no invariants to protect.
+#[derive(Debug, Serialize, Clone)]
+pub struct PathDetails {
+    pub kind: PathKind,
+    /// Socket address for direct paths, relay name for relayed paths.
+    pub address: String,
+    /// Whether iroh currently sends application data on this path.
+    pub selected: bool,
+    pub rtt_ms: u64,
+    pub sent_packets: u64,
+    pub lost_packets: u64,
+    /// Congestion window in bytes.
+    pub congestion_window: u64,
+    pub congestion_events: u64,
+    /// Congestion controller bandwidth estimate in bits per second, when available.
+    pub bandwidth_estimate: Option<u64>,
+}
+
+/// Snapshot of one live session's connection, refreshed every second.
+///
+/// Fields are public because this is a read-only snapshot handed across the Flutter
+/// bridge; it has no invariants to protect.
+#[derive(Debug, Serialize, Clone)]
+pub struct ConnectionDetails {
+    pub peer_id: String,
+    pub security: SessionSecurity,
+    pub connected_seconds: u64,
+    pub upload_bytes_per_second: u64,
+    pub download_bytes_per_second: u64,
+    pub paths: Vec<PathDetails>,
 }
 
 #[derive(Serialize, Clone, Debug)]

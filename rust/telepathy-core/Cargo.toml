@@ -26,6 +26,9 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 kanal = "0.1.1"
 lazy_static = "1"
 mockall = { version = "0.15", optional = true }
+# Must resolve to the same noq as iroh: session security downcasts iroh's TLS handshake
+# data to noq's type. The session_security integration tests fail if the versions split.
+noq = { version = "1.5", default-features = false, features = ["rustls"] }
 serde = { version = "1", features = ["derive"] }
 speedy = "=0.8.7"
 telepathy-audio = { path = "../telepathy-audio" }

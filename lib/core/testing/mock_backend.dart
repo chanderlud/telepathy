@@ -35,6 +35,18 @@ class MockPeers {
   static const String margaret = 'mock-peer-margaret';
 }
 
+/// Session parameters the mock reports, matching what the core negotiates.
+class MockSecurity {
+  static const SessionSecurity hybrid = SessionSecurity(
+      keyExchange: 'X25519MLKEM768',
+      postQuantum: true,
+      cipherSuite: 'TLS13_AES_256_GCM_SHA384');
+  static const SessionSecurity classical = SessionSecurity(
+      keyExchange: 'X25519',
+      postQuantum: false,
+      cipherSuite: 'TLS13_AES_256_GCM_SHA384');
+}
+
 /// A pure-Dart [Contact] with mutable fields so the edit dialog behaves
 /// exactly like it does against the Rust-backed contact.
 class MockContact implements Contact {
@@ -163,7 +175,9 @@ class MockTelepathy implements Telepathy {
     _stateController.updateSession((
       peerId,
       const SessionStatus.connected(
-          relayed: false, remoteAddress: '192.168.1.42:4160'),
+          relayed: false,
+          remoteAddress: '192.168.1.42',
+          security: MockSecurity.hybrid),
     ));
   }
 
@@ -251,6 +265,89 @@ class MockTelepathy implements Telepathy {
 
   @override
   void setEfficiencyMode({required bool enabled}) {}
+
+  @override
+  void setEncryptionPolicy({required EncryptionPolicy policy}) {
+    if (policy != EncryptionPolicy.requirePostQuantum) return;
+    // Mirrors the core: live sessions that aren't post-quantum are refused.
+    for (final MapEntry<String, SessionStatus> entry
+        in _stateController.sessions.entries.toList()) {
+      final SessionStatus status = entry.value;
+      if (status is SessionStatus_Connected && !status.security.postQuantum) {
+        _stateController.updateSession((
+          entry.key,
+          SessionStatus.refused(
+              refusal: SessionRefusal.notPostQuantum(
+                  keyExchange: status.security.keyExchange)),
+        ));
+      }
+    }
+  }
+
+  final DateTime _startedAt = DateTime.now();
+
+  @override
+  Future<List<ConnectionDetails>> connectionDetails() async {
+    final int seconds = DateTime.now().difference(_startedAt).inSeconds + 768;
+    return [
+      for (final MapEntry<String, SessionStatus> entry
+          in _stateController.sessions.entries)
+        if (entry.value case final SessionStatus_Connected status)
+          ConnectionDetails(
+            peerId: entry.key,
+            security: status.security,
+            connectedSeconds: BigInt.from(seconds),
+            uploadBytesPerSecond: BigInt.from(4100 + seconds % 7 * 30),
+            downloadBytesPerSecond: BigInt.from(3900 + seconds % 5 * 40),
+            paths: status.relayed
+                ? [
+                    PathDetails(
+                      kind: PathKind.relay,
+                      address: status.remoteAddress,
+                      selected: true,
+                      rttMs: BigInt.from(96),
+                      sentPackets: BigInt.from(seconds * 52),
+                      lostPackets: BigInt.from(seconds ~/ 70),
+                      congestionWindow: BigInt.from(24800),
+                      congestionEvents: BigInt.from(5),
+                    ),
+                  ]
+                : [
+                    PathDetails(
+                      kind: PathKind.directIpv4,
+                      address: '${status.remoteAddress}:41873',
+                      selected: true,
+                      rttMs: BigInt.from(41),
+                      sentPackets: BigInt.from(seconds * 57),
+                      lostPackets: BigInt.from(seconds ~/ 500),
+                      congestionWindow: BigInt.from(38400),
+                      congestionEvents: BigInt.from(3),
+                      bandwidthEstimate: BigInt.from(8100000),
+                    ),
+                    PathDetails(
+                      kind: PathKind.directIpv6,
+                      address: '[2001:db8::7c]:41873',
+                      selected: false,
+                      rttMs: BigInt.from(44),
+                      sentPackets: BigInt.from(96),
+                      lostPackets: BigInt.zero,
+                      congestionWindow: BigInt.from(14720),
+                      congestionEvents: BigInt.zero,
+                    ),
+                    PathDetails(
+                      kind: PathKind.relay,
+                      address: 'usw1-1',
+                      selected: false,
+                      rttMs: BigInt.from(88),
+                      sentPackets: BigInt.from(52),
+                      lostPackets: BigInt.zero,
+                      congestionWindow: BigInt.from(14720),
+                      congestionEvents: BigInt.zero,
+                    ),
+                  ],
+          ),
+    ];
+  }
 
   @override
   Future<void> setIdentity({required List<int> key}) async {}
@@ -422,12 +519,17 @@ void _seedDemoData(
   stateController.updateSession((
     MockPeers.ada,
     const SessionStatus.connected(
-        relayed: false, remoteAddress: '192.168.1.42:4160'),
+        relayed: false,
+        remoteAddress: '192.168.1.42',
+        security: MockSecurity.hybrid),
   ));
   stateController.updateSession((
     MockPeers.grace,
+    // Grace uses the web app, which can't do post-quantum key exchange.
     const SessionStatus.connected(
-        relayed: true, remoteAddress: 'usw1-1.relay.iroh.network'),
+        relayed: true,
+        remoteAddress: 'usw1-1',
+        security: MockSecurity.classical),
   ));
   stateController
       .updateSession((MockPeers.alan, const SessionStatus.connecting()));

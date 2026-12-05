@@ -11,7 +11,7 @@ part 'types.freezed.dart';
 
 // These functions are ignored because they are not marked as `pub`: `clamp_contact_output_volume`, `contact_output_volume_from_parts`, `contact_output_volume_in_range`, `field_error`, `formats`, `new`, `new`, `parse_bind_addresses`, `poison_field_error`, `prepare_video_receiver`, `prepare_video_sender`, `relay_map_from_urls`, `serialize_timestamp_rfc3339_utc`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ScreenshareConfigDisk`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `hash`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `speedy_convert_slice_endianness`, `speedy_convert_slice_endianness`, `speedy_flip_endianness`, `speedy_flip_endianness`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_slice_as_bytes`, `speedy_slice_as_bytes`, `speedy_slice_from_bytes`, `speedy_slice_from_bytes`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `hash`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `speedy_convert_slice_endianness`, `speedy_convert_slice_endianness`, `speedy_flip_endianness`, `speedy_flip_endianness`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_slice_as_bytes`, `speedy_slice_as_bytes`, `speedy_slice_from_bytes`, `speedy_slice_from_bytes`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Capabilities>>
 abstract class Capabilities implements RustOpaqueInterface {
@@ -222,6 +222,49 @@ sealed class CallState with _$CallState {
   ) = CallState_CallEnded;
 }
 
+/// Snapshot of one live session's connection, refreshed every second.
+///
+/// Fields are public because this is a read-only snapshot handed across the Flutter
+/// bridge; it has no invariants to protect.
+class ConnectionDetails {
+  final String peerId;
+  final SessionSecurity security;
+  final BigInt connectedSeconds;
+  final BigInt uploadBytesPerSecond;
+  final BigInt downloadBytesPerSecond;
+  final List<PathDetails> paths;
+
+  const ConnectionDetails({
+    required this.peerId,
+    required this.security,
+    required this.connectedSeconds,
+    required this.uploadBytesPerSecond,
+    required this.downloadBytesPerSecond,
+    required this.paths,
+  });
+
+  @override
+  int get hashCode =>
+      peerId.hashCode ^
+      security.hashCode ^
+      connectedSeconds.hashCode ^
+      uploadBytesPerSecond.hashCode ^
+      downloadBytesPerSecond.hashCode ^
+      paths.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ConnectionDetails &&
+          runtimeType == other.runtimeType &&
+          peerId == other.peerId &&
+          security == other.security &&
+          connectedSeconds == other.connectedSeconds &&
+          uploadBytesPerSecond == other.uploadBytesPerSecond &&
+          downloadBytesPerSecond == other.downloadBytesPerSecond &&
+          paths == other.paths;
+}
+
 class DartError implements FrbException {
   final String message;
 
@@ -238,6 +281,20 @@ class DartError implements FrbException {
       other is DartError &&
           runtimeType == other.runtimeType &&
           message == other.message;
+}
+
+/// Which key exchanges a session may use.
+enum EncryptionPolicy {
+  /// Offer hybrid X25519MLKEM768 first and accept classical X25519 when the peer
+  /// cannot do post-quantum key exchange.
+  preferPostQuantum,
+
+  /// Close every session that did not negotiate a post-quantum key exchange.
+  requirePostQuantum,
+  ;
+
+  static Future<EncryptionPolicy> default_() =>
+      RustLib.instance.api.crateTypesEncryptionPolicyDefault();
 }
 
 enum ManagerState {
@@ -317,6 +374,127 @@ class NetworkConfigUpdateError implements FrbException {
           message == other.message;
 }
 
+/// Live statistics for one network path of a session.
+///
+/// Fields are public because this is a read-only snapshot handed across the Flutter
+/// bridge; it has no invariants to protect.
+class PathDetails {
+  final PathKind kind;
+
+  /// Socket address for direct paths, relay name for relayed paths.
+  final String address;
+
+  /// Whether iroh currently sends application data on this path.
+  final bool selected;
+  final BigInt rttMs;
+  final BigInt sentPackets;
+  final BigInt lostPackets;
+
+  /// Congestion window in bytes.
+  final BigInt congestionWindow;
+  final BigInt congestionEvents;
+
+  /// Congestion controller bandwidth estimate in bits per second, when available.
+  final BigInt? bandwidthEstimate;
+
+  const PathDetails({
+    required this.kind,
+    required this.address,
+    required this.selected,
+    required this.rttMs,
+    required this.sentPackets,
+    required this.lostPackets,
+    required this.congestionWindow,
+    required this.congestionEvents,
+    this.bandwidthEstimate,
+  });
+
+  @override
+  int get hashCode =>
+      kind.hashCode ^
+      address.hashCode ^
+      selected.hashCode ^
+      rttMs.hashCode ^
+      sentPackets.hashCode ^
+      lostPackets.hashCode ^
+      congestionWindow.hashCode ^
+      congestionEvents.hashCode ^
+      bandwidthEstimate.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PathDetails &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          address == other.address &&
+          selected == other.selected &&
+          rttMs == other.rttMs &&
+          sentPackets == other.sentPackets &&
+          lostPackets == other.lostPackets &&
+          congestionWindow == other.congestionWindow &&
+          congestionEvents == other.congestionEvents &&
+          bandwidthEstimate == other.bandwidthEstimate;
+}
+
+/// How a network path reaches the peer.
+enum PathKind {
+  directIpv4,
+  directIpv6,
+  relay,
+  other,
+  ;
+}
+
+@freezed
+sealed class SessionRefusal with _$SessionRefusal {
+  const SessionRefusal._();
+
+  /// Local policy requires post-quantum key exchange and the peer only negotiated
+  /// `key_exchange` (an IANA group name such as `X25519`).
+  const factory SessionRefusal.notPostQuantum({
+    required String keyExchange,
+  }) = SessionRefusal_NotPostQuantum;
+
+  /// The peer requires post-quantum key exchange and closed the session.
+  const factory SessionRefusal.peerRequiresPostQuantum() =
+      SessionRefusal_PeerRequiresPostQuantum;
+}
+
+/// Cryptographic parameters of one session.
+///
+/// Fields are public because this is a read-only snapshot handed across the Flutter
+/// bridge; it has no invariants to protect.
+class SessionSecurity {
+  /// IANA name of the negotiated TLS key exchange group, e.g. `X25519MLKEM768`.
+  final String keyExchange;
+
+  /// Whether the key exchange includes ML-KEM.
+  final bool postQuantum;
+
+  /// IANA name of the TLS 1.3 cipher suite, e.g. `TLS13_AES_256_GCM_SHA384`.
+  final String cipherSuite;
+
+  const SessionSecurity({
+    required this.keyExchange,
+    required this.postQuantum,
+    required this.cipherSuite,
+  });
+
+  @override
+  int get hashCode =>
+      keyExchange.hashCode ^ postQuantum.hashCode ^ cipherSuite.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SessionSecurity &&
+          runtimeType == other.runtimeType &&
+          keyExchange == other.keyExchange &&
+          postQuantum == other.postQuantum &&
+          cipherSuite == other.cipherSuite;
+}
+
 @freezed
 sealed class SessionStatus with _$SessionStatus {
   const SessionStatus._();
@@ -325,7 +503,14 @@ sealed class SessionStatus with _$SessionStatus {
   const factory SessionStatus.connected({
     required bool relayed,
     required String remoteAddress,
+    required SessionSecurity security,
   }) = SessionStatus_Connected;
+
+  /// Closed right after the handshake because one side requires a post-quantum key
+  /// exchange that this connection did not negotiate.
+  const factory SessionStatus.refused({
+    required SessionRefusal refusal,
+  }) = SessionStatus_Refused;
   const factory SessionStatus.inactive() = SessionStatus_Inactive;
   const factory SessionStatus.unknown() = SessionStatus_Unknown;
 }

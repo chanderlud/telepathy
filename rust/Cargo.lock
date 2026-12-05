@@ -4229,6 +4229,7 @@ dependencies = [
  "lazy_static",
  "mockall",
  "ndk-context",
+ "noq",
  "objc2",
  "objc2-foundation",
  "ring",

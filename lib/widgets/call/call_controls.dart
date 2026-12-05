@@ -381,25 +381,7 @@ class _CallControlsState extends State<CallControls> {
                                           : 'assets/icons/Speaker.svg',
                                       width: 28)),
                               IconButton(
-                                  onPressed: () {
-                                    Navigator.push(
-                                        context,
-                                        MaterialPageRoute(
-                                          builder: (context) => Scaffold(body:
-                                              LayoutBuilder(builder:
-                                                  (BuildContext context,
-                                                      BoxConstraints
-                                                          constraints) {
-                                            return Title(
-                                              title: 'Telepathy - Settings',
-                                              color: const Color(0xFF000000),
-                                              child: SettingsPage(
-                                                constraints: constraints,
-                                              ),
-                                            );
-                                          })),
-                                        ));
-                                  },
+                                  onPressed: () => openSettings(context),
                                   icon: SvgPicture.asset(
                                       'assets/icons/Settings.svg')),
                               const SizedBox(width: 1),

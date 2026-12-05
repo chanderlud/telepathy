@@ -416,7 +416,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
           dynamic raw);
 
   @protected
+  SessionRefusal dco_decode_box_autoadd_session_refusal(dynamic raw);
+
+  @protected
+  SessionSecurity dco_decode_box_autoadd_session_security(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  BigInt dco_decode_box_autoadd_u_64(dynamic raw);
 
   @protected
   VideoMediaFormat dco_decode_box_autoadd_video_media_format(dynamic raw);
@@ -435,7 +444,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CallState dco_decode_call_state(dynamic raw);
 
   @protected
+  ConnectionDetails dco_decode_connection_details(dynamic raw);
+
+  @protected
   DartError dco_decode_dart_error(dynamic raw);
+
+  @protected
+  EncryptionPolicy dco_decode_encryption_policy(dynamic raw);
 
   @protected
   double dco_decode_f_32(dynamic raw);
@@ -456,6 +471,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<AudioDevice> dco_decode_list_audio_device(dynamic raw);
+
+  @protected
+  List<ConnectionDetails> dco_decode_list_connection_details(dynamic raw);
+
+  @protected
+  List<PathDetails> dco_decode_list_path_details(dynamic raw);
 
   @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
@@ -500,6 +521,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
+  BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
+
+  @protected
   VideoTerminalReason? dco_decode_opt_box_autoadd_video_terminal_reason(
       dynamic raw);
 
@@ -508,6 +532,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  PathDetails dco_decode_path_details(dynamic raw);
+
+  @protected
+  PathKind dco_decode_path_kind(dynamic raw);
 
   @protected
   (bool, bool, double) dco_decode_record_bool_bool_f_32(dynamic raw);
@@ -535,6 +565,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   (String, SessionStatus) dco_decode_record_string_session_status(dynamic raw);
 
   @protected
+  SessionRefusal dco_decode_session_refusal(dynamic raw);
+
+  @protected
+  SessionSecurity dco_decode_session_security(dynamic raw);
+
+  @protected
   SessionStatus dco_decode_session_status(dynamic raw);
 
   @protected
@@ -545,6 +581,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int dco_decode_u_32(dynamic raw);
+
+  @protected
+  BigInt dco_decode_u_64(dynamic raw);
 
   @protected
   int dco_decode_u_8(dynamic raw);
@@ -889,7 +928,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
           SseDeserializer deserializer);
 
   @protected
+  SessionRefusal sse_decode_box_autoadd_session_refusal(
+      SseDeserializer deserializer);
+
+  @protected
+  SessionSecurity sse_decode_box_autoadd_session_security(
+      SseDeserializer deserializer);
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
 
   @protected
   VideoMediaFormat sse_decode_box_autoadd_video_media_format(
@@ -911,7 +961,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CallState sse_decode_call_state(SseDeserializer deserializer);
 
   @protected
+  ConnectionDetails sse_decode_connection_details(SseDeserializer deserializer);
+
+  @protected
   DartError sse_decode_dart_error(SseDeserializer deserializer);
+
+  @protected
+  EncryptionPolicy sse_decode_encryption_policy(SseDeserializer deserializer);
 
   @protected
   double sse_decode_f_32(SseDeserializer deserializer);
@@ -932,6 +988,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<AudioDevice> sse_decode_list_audio_device(SseDeserializer deserializer);
+
+  @protected
+  List<ConnectionDetails> sse_decode_list_connection_details(
+      SseDeserializer deserializer);
+
+  @protected
+  List<PathDetails> sse_decode_list_path_details(SseDeserializer deserializer);
 
   @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
@@ -979,6 +1042,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
+  BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
   VideoTerminalReason? sse_decode_opt_box_autoadd_video_terminal_reason(
       SseDeserializer deserializer);
 
@@ -987,6 +1053,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  PathDetails sse_decode_path_details(SseDeserializer deserializer);
+
+  @protected
+  PathKind sse_decode_path_kind(SseDeserializer deserializer);
 
   @protected
   (bool, bool, double) sse_decode_record_bool_bool_f_32(
@@ -1017,6 +1089,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       SseDeserializer deserializer);
 
   @protected
+  SessionRefusal sse_decode_session_refusal(SseDeserializer deserializer);
+
+  @protected
+  SessionSecurity sse_decode_session_security(SseDeserializer deserializer);
+
+  @protected
   SessionStatus sse_decode_session_status(SseDeserializer deserializer);
 
   @protected
@@ -1027,6 +1105,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
+
+  @protected
+  BigInt sse_decode_u_64(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_8(SseDeserializer deserializer);
@@ -1424,7 +1505,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
           RecordingConfig self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_session_refusal(
+      SessionRefusal self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_session_security(
+      SessionSecurity self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_video_media_format(
@@ -1446,7 +1538,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_call_state(CallState self, SseSerializer serializer);
 
   @protected
+  void sse_encode_connection_details(
+      ConnectionDetails self, SseSerializer serializer);
+
+  @protected
   void sse_encode_dart_error(DartError self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_encryption_policy(
+      EncryptionPolicy self, SseSerializer serializer);
 
   @protected
   void sse_encode_f_32(double self, SseSerializer serializer);
@@ -1468,6 +1568,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_audio_device(
       List<AudioDevice> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_connection_details(
+      List<ConnectionDetails> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_path_details(
+      List<PathDetails> self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
@@ -1516,6 +1624,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_box_autoadd_video_terminal_reason(
       VideoTerminalReason? self, SseSerializer serializer);
 
@@ -1525,6 +1636,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_list_prim_u_8_strict(
       Uint8List? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_path_details(PathDetails self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_path_kind(PathKind self, SseSerializer serializer);
 
   @protected
   void sse_encode_record_bool_bool_f_32(
@@ -1551,6 +1668,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       (String, SessionStatus) self, SseSerializer serializer);
 
   @protected
+  void sse_encode_session_refusal(
+      SessionRefusal self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_session_security(
+      SessionSecurity self, SseSerializer serializer);
+
+  @protected
   void sse_encode_session_status(SessionStatus self, SseSerializer serializer);
 
   @protected
@@ -1561,6 +1686,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_u_64(BigInt self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_8(int self, SseSerializer serializer);

@@ -631,6 +631,12 @@ class _FakeTelepathy implements Telepathy {
   void setEfficiencyMode({required bool enabled}) {}
 
   @override
+  void setEncryptionPolicy({required EncryptionPolicy policy}) {}
+
+  @override
+  Future<List<ConnectionDetails>> connectionDetails() async => const [];
+
+  @override
   Future<void> setIdentity({required List<int> key}) async {}
 
   @override

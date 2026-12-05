@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
+import 'package:telepathy/core/theme/tokens.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/flutter.dart';
@@ -57,6 +58,8 @@ class ContactWidgetState extends State<ContactWidget> {
     bool online = status is SessionStatus_Connected;
     bool connecting = status is SessionStatus_Connecting;
     bool inactive = status is SessionStatus_Inactive;
+    final SessionRefusal? refusal =
+        status is SessionStatus_Refused ? status.refusal : null;
     final connectedStatus = online ? status : null;
 
     return InkWell(
@@ -231,7 +234,7 @@ class ContactWidgetState extends State<ContactWidget> {
                   overflow: TextOverflow.ellipsis,
                   maxLines: 1),
             ),
-            if (inactive) ...[
+            if (inactive || refusal != null) ...[
               IconButton(
                   onPressed: () {
                     telepathy.startSession(contact: widget.contact);
@@ -247,7 +250,36 @@ class ContactWidgetState extends State<ContactWidget> {
                   child: CircularProgressIndicator(strokeWidth: 3)),
               const SizedBox(width: 10)
             ],
-            if (!online && !connecting)
+            if (refusal != null)
+              Padding(
+                padding: const EdgeInsets.only(left: 4, right: 6),
+                child: AnchoredPopover(
+                  width: 300,
+                  contentBuilder: (context, _) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      StatusChip(
+                          label: refusalLabel(refusal),
+                          tone: StatusTone.danger,
+                          icon: refusedIcon),
+                      const SizedBox(height: 8),
+                      Text(
+                          refusalExplanation(
+                              refusal, widget.contact.nickname()),
+                          style: TelepathyText.caption),
+                    ],
+                  ),
+                  anchorBuilder: (context, toggle) => StatusChip(
+                    label: 'Refused',
+                    tone: StatusTone.danger,
+                    icon: refusedIcon,
+                    semanticsLabel: 'Session refused. Show why',
+                    onTap: toggle,
+                  ),
+                ),
+              )
+            else if (!online && !connecting)
               Padding(
                   padding: const EdgeInsets.only(left: 7, right: 10),
                   child: SvgPicture.asset(

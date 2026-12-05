@@ -560,8 +560,14 @@ where
         self.callbacks.session_status(status, peer).await;
     }
 
-    /// Emits the inactive session status, checking for newer sessions and staleness
-    pub(crate) async fn emit_inactive(&self, peer: PublicKey, session_generation: u64) {
+    /// Emits the status of a session that ended or was refused (`Inactive` or
+    /// `Refused`), unless a newer attempt or a live session for the peer owns its status.
+    pub(crate) async fn emit_session_closed(
+        &self,
+        peer: PublicKey,
+        session_generation: u64,
+        status: SessionStatus,
+    ) {
         let has_newer_outbound_attempt = self
             .outbound_attempts
             .read()
@@ -589,9 +595,7 @@ where
             return;
         }
 
-        self.callbacks
-            .session_status(SessionStatus::Inactive, peer)
-            .await;
+        self.callbacks.session_status(status, peer).await;
     }
 
     #[cfg(target_family = "wasm")]

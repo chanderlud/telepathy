@@ -16,6 +16,7 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/testing/mock_backend.dart' show MockSecurity;
 import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/core/utils/sound_effects.dart';
 import 'package:telepathy/models/index.dart';
@@ -418,7 +419,10 @@ void _markContactConnected(StateController controller, Contact contact) {
   controller.updateSession(
     (
       contact.peerId(),
-      const SessionStatus.connected(relayed: true, remoteAddress: '127.0.0.1')
+      const SessionStatus.connected(
+          relayed: true,
+          remoteAddress: '127.0.0.1',
+          security: MockSecurity.hybrid)
     ),
   );
 }

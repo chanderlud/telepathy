@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
+import 'package:telepathy/widgets/call/session_security_badge.dart';
 import 'package:telepathy/widgets/common/index.dart';
 
 /// A widget which displays details about the call.
@@ -31,12 +32,23 @@ class CallDetailsWidget extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Consumer<StateController>(builder:
-                (BuildContext context, StateController stateController, _) {
-              return Text(
-                  '${stateController.activeRoom != null ? "Room" : "Call"} ${stateController.status.toLowerCase()}',
-                  style: Theme.of(context).textTheme.titleLarge);
-            }),
+            Row(
+              children: [
+                Expanded(
+                  child: Consumer<StateController>(builder:
+                      (BuildContext context, StateController stateController,
+                          _) {
+                    return Text(
+                        '${stateController.activeRoom != null ? "Room" : "Call"} ${stateController.status.toLowerCase()}',
+                        style: Theme.of(context).textTheme.titleLarge,
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1);
+                  }),
+                ),
+                const SizedBox(width: 8),
+                const SessionSecurityBadge(),
+              ],
+            ),
             const SizedBox(height: 8),
             Expanded(
               child: Column(

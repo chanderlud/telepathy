@@ -7,6 +7,7 @@ import 'package:telepathy/screens/settings/header.dart';
 import 'package:telepathy/screens/settings/logs.dart';
 import 'package:telepathy/screens/settings/menu.dart';
 import 'package:telepathy/screens/settings/sections/audio_video.dart';
+import 'package:telepathy/screens/settings/sections/connections.dart';
 import 'package:telepathy/screens/settings/sections/general.dart';
 import 'package:telepathy/screens/settings/sections/networking.dart';
 import 'package:telepathy/screens/settings/sections/overlay.dart';
@@ -17,14 +18,39 @@ enum SettingsSection {
   audioVideo,
   profiles,
   networking,
+  connections,
   logs,
   overlay,
 }
 
+/// Opens the settings page on [initialSection].
+void openSettings(BuildContext context,
+    {SettingsSection initialSection = SettingsSection.general}) {
+  Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => Scaffold(body: LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+          return Title(
+            title: 'Telepathy - Settings',
+            color: const Color(0xFF000000),
+            child: SettingsPage(
+              constraints: constraints,
+              initialSection: initialSection,
+            ),
+          );
+        })),
+      ));
+}
+
 class SettingsPage extends StatefulWidget {
   final BoxConstraints constraints;
+  final SettingsSection initialSection;
 
-  const SettingsPage({super.key, required this.constraints});
+  const SettingsPage(
+      {super.key,
+      required this.constraints,
+      this.initialSection = SettingsSection.general});
 
   @override
   SettingsPageState createState() => SettingsPageState();
@@ -32,7 +58,7 @@ class SettingsPage extends StatefulWidget {
 
 class SettingsPageState extends State<SettingsPage>
     with SingleTickerProviderStateMixin {
-  SettingsSection _section = SettingsSection.general;
+  late SettingsSection _section = widget.initialSection;
   bool? showMenu;
 
   final TextEditingController _searchController = TextEditingController();
@@ -160,6 +186,8 @@ class SettingsPageState extends State<SettingsPage>
                                   const ProfileSettings(),
                                 SettingsSection.networking => NetworkSettings(
                                     key: _key, constraints: constraints),
+                                SettingsSection.connections =>
+                                  const ConnectionsSettings(),
                                 SettingsSection.general =>
                                   GeneralSettings(constraints: constraints),
                                 SettingsSection.logs => LogsSettings(
