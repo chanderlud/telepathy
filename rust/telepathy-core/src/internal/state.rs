@@ -1064,6 +1064,11 @@ pub struct SessionState {
 
     pub(crate) end_call: Arc<Notify>,
 
+    /// Call-slot generation targeted by the latest local hang-up on this session.
+    /// `end_call` permits outlive the call they were raised for, so consumers only
+    /// honor a permit whose generation still owns the slot (see [`Self::end_call_requested`]).
+    end_call_generation: AtomicU64,
+
     pub(crate) video: Arc<VideoSessions>,
     video_commands: RwLock<Option<(CallSlotSnapshot, Sender<VideoCommand>)>>,
 
@@ -1073,6 +1078,12 @@ pub struct SessionState {
     /// dial completing against a live session); a pending accept prompt then parks
     /// for adoption by the replacement instead of being cancelled.
     replaced_by_outbound: AtomicBool,
+
+    /// Set when the last direct call on this session ended with our own `Goodbye` (local
+    /// hang-up or stream error) before we read the peer's. If the peer hung up at the same
+    /// time, its goodbye for that finished call is still in flight. See
+    /// [`Self::observe_peer_message`].
+    crossing_goodbye_possible: AtomicBool,
 
     room_admission: AtomicU64,
 
@@ -1093,10 +1104,12 @@ impl SessionState {
             upload_bandwidth: Default::default(),
             download_bandwidth: Default::default(),
             end_call: Default::default(),
+            end_call_generation: AtomicU64::new(0),
             video: Arc::new(video),
             video_commands: RwLock::new(None),
             finished: Default::default(),
             replaced_by_outbound: AtomicBool::new(false),
+            crossing_goodbye_possible: AtomicBool::new(false),
             room_admission: AtomicU64::new(0),
             reconcile_room_generation: AtomicU64::new(0),
             deferred_room_predecessor: Default::default(),
@@ -1146,6 +1159,31 @@ impl SessionState {
         self.replaced_by_outbound.load(Relaxed)
     }
 
+    /// Records that the direct call on this session just ended with our goodbye, so a
+    /// goodbye the peer wrote for the same call may cross it and arrive after the call.
+    pub(crate) fn expect_crossing_goodbye(&self) {
+        self.crossing_goodbye_possible.store(true, Relaxed);
+    }
+
+    /// Tracks a message read from the peer outside a call and returns whether it is the
+    /// goodbye for the previous call that crossed ours (see [`Self::expect_crossing_goodbye`]).
+    ///
+    /// The peer writes that goodbye from inside the previous call, so it reaches us ahead of
+    /// everything the peer sends after that call: keep-alives, a `Hello`, or an answer to
+    /// our next `Hello`. Any such message therefore proves no crossing goodbye is still
+    /// pending. Chat and video were written during the previous call and may sit ahead of
+    /// the goodbye, so they leave the record untouched.
+    pub(crate) fn observe_peer_message(&self, message: &ProtocolMessage) -> bool {
+        match message {
+            ProtocolMessage::Chat { .. } | ProtocolMessage::Video { .. } => false,
+            ProtocolMessage::Goodbye { .. } => self.crossing_goodbye_possible.swap(false, Relaxed),
+            _ => {
+                self.crossing_goodbye_possible.store(false, Relaxed);
+                false
+            }
+        }
+    }
+
     pub(crate) fn can_restore_room_predecessor(&self) -> bool {
         !self.stop_session.is_cancelled() && !self.is_finished()
     }
@@ -1173,6 +1211,38 @@ impl SessionState {
         match self.reconcile_room_generation.swap(0, Acquire) {
             0 => None,
             generation => Some(generation),
+        }
+    }
+
+    /// Asks the direct call that owns `owner` on this session to hang up.
+    pub(crate) fn request_end_call(&self, owner: CallSlotSnapshot) {
+        self.end_call_generation.store(owner.generation, Release);
+        self.end_call.notify_one();
+    }
+
+    /// Resolves once a local hang-up targets the call that currently owns `call_slot`.
+    ///
+    /// A hang-up that lands after its call stopped polling (between the controller exiting
+    /// and the slot release), or a stream error reported after the controller is gone,
+    /// leaves an `end_call` permit behind. Such permits name an older generation and are
+    /// consumed and dropped here so they cannot end a later call on the same session.
+    /// Session teardown is signalled through `stop_session`, which every consumer polls.
+    pub(crate) async fn end_call_requested(&self, call_slot: &CallSlot) {
+        loop {
+            self.end_call.notified().await;
+            let target = self.end_call_generation.load(Acquire);
+            match call_slot.snapshot() {
+                Ok(current)
+                    if current.state == CallSlotState::Idle || current.generation != target =>
+                {
+                    debug!(
+                        event = "stale_end_call_discarded",
+                        target_generation = target,
+                        current = ?current,
+                    );
+                }
+                _ => return,
+            }
         }
     }
 
@@ -1211,9 +1281,8 @@ impl SessionState {
     }
 
     pub(crate) async fn teardown(&self) {
-        // stops any call
-        self.end_call.notify_one();
-        // stops the session loop
+        // stops the session loop and any call or negotiation on it; `end_call` is reserved
+        // for local hang-ups so a call can tell the two apart
         self.stop_session.cancel();
         self.video.stop_all(VideoTerminalReason::Teardown).await;
     }

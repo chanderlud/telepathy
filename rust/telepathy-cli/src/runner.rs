@@ -2,18 +2,28 @@ use crate::callbacks::Hub;
 use crate::commands::{Command, Envelope};
 use crate::events::Event;
 use crate::output::{OutputLine, spawn_writer};
+use crate::stalls::StallingAudioHost;
 use crate::test_audio::FrameCapture;
 use anyhow::{Context, Result};
 use base64::Engine;
 use serde_json::json;
+use std::io::BufRead;
+use std::sync::Arc;
 use telepathy_audio::devices::{
     AudioHost, CpalAudioHost, MockAudioHost, MockAudioInput, MockAudioOutput,
 };
 use telepathy_core::native::NativeTelepathy;
 use telepathy_core::types::{CodecConfig, Contact, NetworkConfig};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::{RwLock, oneshot};
+use tokio::task::JoinHandle;
 
 const MAX_PARSE_LINE_LEN: usize = 240;
+
+/// The client is shared so a join dispatched with wait: false can run while
+/// later commands (end_call, shutdown) are handled. Only start_manager needs
+/// the write half.
+type SharedTelepathy<H> = Arc<RwLock<NativeTelepathy<StallingAudioHost<H>>>>;
 
 #[derive(Debug, Clone)]
 pub struct RunOptions {
@@ -51,8 +61,8 @@ async fn run_with_host<H>(
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (output_tx, output_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (event_tx, event_rx) = unbounded_channel();
+    let (output_tx, output_rx) = unbounded_channel();
     let writer = spawn_writer(output_rx);
     let hub = Hub::new(event_tx);
     let callbacks = hub.build_callbacks();
@@ -83,13 +93,18 @@ where
     };
     let codec_config = CodecConfig::new(true, true, 5.0);
     let video_config = telepathy_core::types::ScreenshareConfig::default();
-    let mut telepathy = NativeTelepathy::with_host(
-        audio_host,
+    let telepathy: SharedTelepathy<H> = Arc::new(RwLock::new(NativeTelepathy::with_host(
+        StallingAudioHost::new(audio_host, hub.stalls().clone()),
         &network_config,
         &video_config,
         &codec_config,
         callbacks,
-    );
+    )));
+
+    // Events are forwarded independently of command handling, so callbacks
+    // that fire while a command is still running (a teardown in progress) are
+    // visible immediately.
+    let (forwarder_stop, forwarder) = spawn_event_forwarder(event_rx, output_tx.clone());
 
     send_event(
         &output_tx,
@@ -98,89 +113,180 @@ where
         },
     );
 
-    let stdin = tokio::io::stdin();
-    let mut lines = BufReader::new(stdin).lines();
-    let mut should_exit = false;
-
-    while !should_exit {
+    let (mut commands, dispatcher) = spawn_command_dispatcher(hub.clone(), output_tx.clone());
+    loop {
         tokio::select! {
-            maybe_event = event_rx.recv() => {
-                if let Some(event) = maybe_event {
-                    send_event(&output_tx, event);
-                }
-            }
             sig = tokio::signal::ctrl_c() => {
                 if sig.is_ok() {
-                    telepathy.shutdown().await;
+                    hub.stalls().release_all();
+                    telepathy.read().await.shutdown().await;
                 }
-                should_exit = true;
+                break;
             }
-            line_result = lines.next_line() => {
-                match line_result {
-                    Ok(Some(line)) => {
-                        match serde_json::from_str::<Envelope>(&line) {
-                            Ok(envelope) => {
-                                let id = envelope.id.clone();
-                                match handle_command(
-                                    &mut telepathy,
-                                    audio_frame_indices.as_ref(),
-                                    &hub,
-                                    envelope,
-                                ).await {
-                                    CommandOutcome::AckOk => send_ack_ok(&output_tx, id),
-                                    CommandOutcome::AckErr(message) => send_ack_err(&output_tx, id, message),
-                                    CommandOutcome::Result(data) => send_result(&output_tx, id, data),
-                                    CommandOutcome::Shutdown => {
-                                        telepathy.shutdown().await;
-                                        send_ack_ok(&output_tx, id);
-                                        should_exit = true;
-                                    }
-                                }
-                            }
-                            Err(err) => {
-                                send_event(
-                                    &output_tx,
-                                    Event::Error {
-                                        id: None,
-                                        message: format!(
-                                            "invalid command JSON: {}; line={}",
-                                            err,
-                                            truncate_line(&line)
-                                        ),
-                                    },
-                                );
-                            }
-                        }
-                    }
-                    Ok(None) => {
-                        telepathy.shutdown().await;
-                        should_exit = true;
-                    }
-                    Err(err) => {
-                        send_event(
-                            &output_tx,
-                            Event::Error {
-                                id: None,
-                                message: format!("stdin read error: {err}"),
-                            },
-                        );
-                        telepathy.shutdown().await;
-                        should_exit = true;
+            envelope = commands.recv() => {
+                let Some(envelope) = envelope else {
+                    // stdin closed (or failed): the frontend is gone, so
+                    // nothing may stay stalled while the backend shuts down.
+                    hub.stalls().release_all();
+                    telepathy.read().await.shutdown().await;
+                    break;
+                };
+                let id = envelope.id.clone();
+                match handle_command(&telepathy, audio_frame_indices.as_ref(), &hub, envelope).await {
+                    CommandOutcome::AckOk => send_ack_ok(&output_tx, id),
+                    CommandOutcome::AckErr(message) => send_ack_err(&output_tx, id, message),
+                    CommandOutcome::Result(data) => send_result(&output_tx, id, data),
+                    CommandOutcome::Shutdown => {
+                        // Stalls stay armed: shutdown must complete with a
+                        // stalled frontend.
+                        telepathy.read().await.shutdown().await;
+                        send_ack_ok(&output_tx, id);
+                        break;
                     }
                 }
             }
         }
     }
 
-    while let Ok(event) = event_rx.try_recv() {
-        send_event(&output_tx, event);
-    }
-
+    // The dispatcher owns an output sender and only ends at stdin EOF; a
+    // frontend that keeps stdin open after shutdown must not keep the writer,
+    // and so the process, alive. Stopping it first also means no
+    // stall_callback can re-arm a stall after the release below.
+    dispatcher.abort();
+    let _ = dispatcher.await;
+    // Unpark anything still stalled so blocked audio host calls cannot hold
+    // runtime worker threads past exit.
+    hub.stalls().release_all();
+    let _ = forwarder_stop.send(());
+    let _ = forwarder.await;
     drop(telepathy);
     drop(hub);
     drop(output_tx);
     let _ = writer.await;
     Ok(())
+}
+
+fn spawn_event_forwarder(
+    mut events: UnboundedReceiver<Event>,
+    output_tx: UnboundedSender<OutputLine>,
+) -> (oneshot::Sender<()>, JoinHandle<()>) {
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let handle = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                event = events.recv() => match event {
+                    Some(event) => send_event(&output_tx, event),
+                    None => break,
+                },
+                _ = &mut stop_rx => {
+                    while let Ok(event) = events.try_recv() {
+                        send_event(&output_tx, event);
+                    }
+                    break;
+                }
+            }
+        }
+    });
+    (stop_tx, handle)
+}
+
+/// Reads stdin on a plain thread (a pending tokio stdin read would hold the
+/// runtime open after shutdown), answers control commands at once and queues
+/// every other command for the sequential command loop. The returned task
+/// holds an output sender until stdin closes, so the caller aborts it on exit.
+fn spawn_command_dispatcher(
+    hub: Hub,
+    output_tx: UnboundedSender<OutputLine>,
+) -> (UnboundedReceiver<Envelope>, JoinHandle<()>) {
+    let (line_tx, mut line_rx) = unbounded_channel::<std::io::Result<String>>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let failed = line.is_err();
+            if line_tx.send(line).is_err() || failed {
+                break;
+            }
+        }
+    });
+
+    let (command_tx, command_rx) = unbounded_channel();
+    let dispatcher = tokio::spawn(async move {
+        while let Some(line) = line_rx.recv().await {
+            let line = match line {
+                Ok(line) => line,
+                Err(err) => {
+                    send_event(
+                        &output_tx,
+                        Event::Error {
+                            id: None,
+                            message: format!("stdin read error: {err}"),
+                        },
+                    );
+                    break;
+                }
+            };
+            match serde_json::from_str::<Envelope>(&line) {
+                Ok(envelope) if envelope.cmd.is_control() => {
+                    let id = envelope.id.clone();
+                    match handle_control(&hub, envelope.cmd).await {
+                        Ok(()) => send_ack_ok(&output_tx, id),
+                        Err(message) => send_ack_err(&output_tx, id, message),
+                    }
+                }
+                Ok(envelope) => {
+                    if command_tx.send(envelope).is_err() {
+                        break;
+                    }
+                }
+                Err(err) => send_event(
+                    &output_tx,
+                    Event::Error {
+                        id: None,
+                        message: format!(
+                            "invalid command JSON: {}; line={}",
+                            err,
+                            truncate_line(&line)
+                        ),
+                    },
+                ),
+            }
+        }
+        // stdin closed or failed: the frontend is gone. Release stalls here as
+        // well, because the command loop only notices once its current command
+        // returns, and that command may itself be parked on a stall.
+        hub.stalls().release_all();
+    });
+    (command_rx, dispatcher)
+}
+
+async fn handle_control(hub: &Hub, command: Command) -> std::result::Result<(), String> {
+    match command {
+        Command::StallCallback { kind, contact_id } => {
+            let contact = match contact_id {
+                Some(_) if !kind.accepts_contact() => {
+                    return Err(format!("stall kind {kind:?} does not take a contact_id"));
+                }
+                Some(contact_id) => Some(contact_by_id(hub, &contact_id).await?),
+                None => None,
+            };
+            hub.stalls().arm(kind, contact);
+            Ok(())
+        }
+        Command::ReleaseCallback { kind } => {
+            if hub.stalls().release(kind) {
+                Ok(())
+            } else {
+                Err(format!("no stall armed for {kind:?}"))
+            }
+        }
+        Command::CrashAcceptPrompt { contact_id } => {
+            if let Some(contact_id) = contact_id.as_deref() {
+                contact_by_id(hub, contact_id).await?;
+            }
+            hub.stalls().arm_prompt_crash(contact_id);
+            Ok(())
+        }
+        _ => Err("not a control command".to_string()),
+    }
 }
 
 enum CommandOutcome {
@@ -191,7 +297,7 @@ enum CommandOutcome {
 }
 
 async fn handle_command<H>(
-    telepathy: &mut NativeTelepathy<H>,
+    shared: &SharedTelepathy<H>,
     audio_frame_indices: Option<&FrameCapture>,
     hub: &Hub,
     envelope: Envelope,
@@ -199,6 +305,65 @@ async fn handle_command<H>(
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
+    if matches!(envelope.cmd, Command::StartManager) {
+        shared.write().await.start_manager().await;
+        return CommandOutcome::AckOk;
+    }
+    if let Command::JoinRoom {
+        members,
+        wait: false,
+    } = envelope.cmd
+    {
+        let telepathy = Arc::clone(shared).read_owned().await;
+        let events = hub.event_tx.clone();
+        let request_id = envelope.id;
+        let joins = Arc::clone(&hub.detached_joins);
+        // Hold the registry lock across the spawn so the task cannot finish
+        // and deregister before it is registered.
+        let mut registry = joins
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let task_joins = Arc::clone(&joins);
+        let task_request_id = request_id.clone();
+        let task = tokio::spawn(async move {
+            let result = telepathy.join_room(members).await;
+            task_joins
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&task_request_id);
+            let _ = events.send(Event::JoinRoomResult {
+                request_id: task_request_id,
+                ok: result.is_ok(),
+                error: result.err(),
+            });
+        });
+        registry.insert(request_id, task.abort_handle());
+        return CommandOutcome::AckOk;
+    }
+    if let Command::CancelJoin { request_id } = envelope.cmd {
+        // Drops the join_room future the way a cancelled or timed-out caller
+        // would. A join parked in a synchronous audio call is dropped at its
+        // next yield, after that call returns.
+        let cancelled: Vec<_> = {
+            let mut joins = hub
+                .detached_joins
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match request_id {
+                Some(id) => joins.remove(&id).into_iter().collect(),
+                None => joins.drain().map(|(_, handle)| handle).collect(),
+            }
+        };
+        if cancelled.is_empty() {
+            return CommandOutcome::AckErr("no join_room in flight to cancel".to_string());
+        }
+        for handle in cancelled {
+            handle.abort();
+        }
+        return CommandOutcome::AckOk;
+    }
+
+    let telepathy = shared.read().await;
     match envelope.cmd {
         Command::SetIdentity { key_b64 } => {
             let decoded = match base64::engine::general_purpose::STANDARD.decode(key_b64) {
@@ -224,14 +389,18 @@ where
             }
             Err(err) => CommandOutcome::AckErr(err.message),
         },
-        Command::RemoveContact { id } => {
-            hub.contacts.write().await.remove(&id);
-            CommandOutcome::AckOk
+        Command::RemoveContact { id, stop_session } => {
+            let removed = hub.contacts.write().await.remove(&id);
+            match (stop_session, removed) {
+                (false, _) => CommandOutcome::AckOk,
+                (true, Some(contact)) => {
+                    telepathy.stop_session(&contact).await;
+                    CommandOutcome::AckOk
+                }
+                (true, None) => CommandOutcome::AckErr(format!("unknown contact_id: {id}")),
+            }
         }
-        Command::StartManager => {
-            telepathy.start_manager().await;
-            CommandOutcome::AckOk
-        }
+        Command::StartManager => unreachable!("handled before taking the read lock"),
         Command::RestartManager => match telepathy.restart_manager().await {
             Ok(()) => CommandOutcome::AckOk,
             Err(err) => CommandOutcome::AckErr(err),
@@ -279,7 +448,7 @@ where
                 }
             }
         }
-        Command::JoinRoom { members } => match telepathy.join_room(members).await {
+        Command::JoinRoom { members, .. } => match telepathy.join_room(members).await {
             Ok(()) => CommandOutcome::AckOk,
             Err(err) => CommandOutcome::AckErr(err),
         },
@@ -363,6 +532,12 @@ where
             "supported": false,
             "reason": "NativeTelepathy does not currently expose list device APIs"
         })),
+        Command::StallCallback { .. }
+        | Command::ReleaseCallback { .. }
+        | Command::CrashAcceptPrompt { .. } => {
+            CommandOutcome::AckErr("control commands are handled by the dispatcher".to_string())
+        }
+        Command::CancelJoin { .. } => unreachable!("handled before taking the read lock"),
     }
 }
 

@@ -41,6 +41,11 @@ class ScenarioRunner:
                 await self._run_restart_actor_step(step["restart_actor"], actors)
                 continue
 
+            if "sleep" in step:
+                # Settling delay only: never use it as positive synchronization.
+                await asyncio.sleep(float(step["sleep"]))
+                continue
+
             actor_name = step.get("actor")
             if actor_name not in actors:
                 raise AssertionError(f"unknown actor '{actor_name}' in scenario")

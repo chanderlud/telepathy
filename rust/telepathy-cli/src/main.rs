@@ -16,6 +16,7 @@ mod commands;
 mod events;
 mod output;
 mod runner;
+mod stalls;
 mod test_audio;
 
 use anyhow::{Result, anyhow};

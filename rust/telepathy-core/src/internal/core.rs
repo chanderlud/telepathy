@@ -2,7 +2,9 @@
 //! negotiates incoming or outgoing calls, then transitions into direct [`call_handshake`]
 //! or room [`room_handshake`] handling.
 
+pub(crate) mod manager_states;
 mod video_call;
+use manager_states::ManagerStates;
 use video_call::CallVideo;
 
 use crate::internal::callbacks::CoreCallbacks;
@@ -154,8 +156,23 @@ where
         &self,
         owner: CallSlotSnapshot,
         members: &[PublicKey],
+        join_cancel: CancellationToken,
     ) -> PendingRoomAdmissionLease {
-        self.pending_room_admission.install(owner, members)
+        self.pending_room_admission
+            .install(owner, members, join_cancel)
+    }
+
+    /// Cancels the unpublished room join that owns `owner`, if there is one.
+    ///
+    /// Returns `false` when no pending join holds that exact slot snapshot (the room
+    /// has already published its `RoomState`, or the slot belongs to something else).
+    pub(crate) fn cancel_pending_room_join(&self, owner: CallSlotSnapshot) -> bool {
+        self.pending_room_admission.cancel_join_if_match(owner)
+    }
+
+    /// Cancels whatever room join is still between slot acquisition and publication.
+    pub(crate) fn cancel_any_pending_room_join(&self) {
+        self.pending_room_admission.cancel_join();
     }
 
     pub(crate) fn request_room_reconcile(&self) {
@@ -288,6 +305,7 @@ where
         let (start_session, mut receive_session) = channel(8);
 
         self.start_session = Some(start_session);
+        let manager_states = ManagerStates::spawn(Arc::clone(&self.callbacks));
 
         // start the session manager
         let manager_clone = self.clone();
@@ -308,7 +326,7 @@ where
                         }
                     };
                     let result = manager_clone
-                        .session_manager(&mut receive_session, runtime.clone())
+                        .session_manager(&mut receive_session, runtime.clone(), &manager_states)
                         .await;
 
                     match result {
@@ -328,10 +346,7 @@ where
                                     error = %mark_error
                                 );
                             }
-                            manager_clone
-                                .callbacks
-                                .manager_state(ManagerState::Failed)
-                                .await;
+                            manager_states.emit(ManagerState::Failed);
                             Span::current().record("restart_count", retries);
                             error!(
                                 event = "session_manager_failed",
@@ -352,6 +367,10 @@ where
                         }
                     }
                 }
+                // The manager's last state (normally the final `Stopped`) has been
+                // handed to the frontend before the manager handle completes. This
+                // does not wait for the frontend to answer it.
+                manager_states.flush_invocations().await;
             }
             .in_current_span(),
         ))
@@ -367,6 +386,7 @@ where
         &self,
         start: &mut Receiver<(PublicKey, u64)>,
         runtime: RuntimeSnapshot,
+        manager_states: &ManagerStates,
     ) -> Result<ManagerIterationOutcome> {
         let setup_started = Instant::now();
         let iteration_cancellation = runtime.cancellation.clone();
@@ -374,12 +394,14 @@ where
         let Some(identity) = runtime.identity.as_ref() else {
             return Err(ErrorKind::NoIdentityAvailable.into());
         };
-        let setup_result = self.setup_endpoint(identity, &iteration_cancellation).await;
+        let setup_result = self
+            .setup_endpoint(identity, &iteration_cancellation, manager_states)
+            .await;
 
         let endpoint = match setup_result {
             Ok(Some(endpoint)) => endpoint,
             Ok(None) => {
-                self.callbacks.manager_state(ManagerState::Stopped).await;
+                manager_states.emit(ManagerState::Stopped);
                 return if self.core_state.stop_manager.is_cancelled() {
                     Ok(ManagerIterationOutcome::Shutdown)
                 } else {
@@ -399,6 +421,11 @@ where
 
         // handles to threads spawned by the session manager
         let mut handles: Vec<JoinHandle<()>> = Vec::new();
+        // Cancelled when this iteration is superseded or starts its teardown. Every
+        // dial and accept spawned below re-checks it under the session-map write
+        // lock before publishing a session, so none can publish one after the
+        // teardown's `reset_sessions()` drained the map.
+        let iteration_scope = iteration_cancellation.child_token();
         let (dial_events, mut dial_event_receiver) = unbounded_channel();
         let mut direct_dials = HashSet::new();
         let mut room_dials = RoomDialScheduler::default();
@@ -424,8 +451,11 @@ where
                     let self_clone = self.clone();
                     let endpoint_clone = endpoint.clone();
                     let events = dial_events.clone();
+                    let dial_scope = iteration_scope.clone();
                     handles.push(spawn_task(async move {
-                        self_clone.open_session(peer_id, endpoint_clone).await;
+                        self_clone
+                            .open_session(peer_id, endpoint_clone, dial_scope)
+                            .await;
                         let _ = events.send(ManagerDialEvent::DirectCompleted(peer_id, attempt_id));
                     }));
                 }
@@ -438,17 +468,10 @@ where
                 {
                     break ManagerIterationOutcome::Continue;
                 }
-                let callbacks = Arc::clone(&self.callbacks);
-                let callback_cancellation = iteration_cancellation.clone();
-                let manager_stop = self.core_state.stop_manager.clone();
-                spawn_task(async move {
-                    select! {
-                        biased;
-                        _ = manager_stop.cancelled() => (),
-                        _ = callback_cancellation.cancelled() => (),
-                        _ = callbacks.manager_state(ManagerState::Active) => (),
-                    }
-                });
+                // Abandoned when the iteration is superseded or tears down
+                // (`stop_manager` breaks the loop straight into the teardown, which
+                // cancels `iteration_scope` before it emits `Stopped`).
+                manager_states.emit_until(ManagerState::Active, iteration_scope.clone());
                 if iteration_cancellation.is_cancelled() || !self.core_state.is_runtime_applied()? {
                     break ManagerIterationOutcome::Continue;
                 }
@@ -480,7 +503,7 @@ where
                     // stalls every queued incoming connection behind one slow or
                     // abandoned handshake until the QUIC idle timeout fires.
                     let self_clone = self.clone();
-                    let accept_cancellation = iteration_cancellation.clone();
+                    let accept_cancellation = iteration_scope.clone();
                     handles.push(spawn_task(
                         async move {
                             self_clone
@@ -506,6 +529,7 @@ where
                             &direct_dials,
                             &mut room_dials,
                             &mut handles,
+                            &iteration_scope,
                         )
                         .await;
                 }
@@ -518,6 +542,7 @@ where
                             &direct_dials,
                             &mut room_dials,
                             &mut handles,
+                            &iteration_scope,
                         )
                         .await;
                 }
@@ -530,6 +555,7 @@ where
                             &direct_dials,
                             &mut room_dials,
                             &mut handles,
+                            &iteration_scope,
                         )
                         .await;
                 }
@@ -556,9 +582,10 @@ where
                         let self_clone = self.clone();
                         let endpoint_clone = endpoint.clone();
                         let events = dial_events.clone();
+                        let dial_scope = iteration_scope.clone();
                         handles.push(spawn_task(async move {
                             self_clone
-                                .open_session(peer_id, endpoint_clone)
+                                .open_session(peer_id, endpoint_clone, dial_scope)
                                 .await;
                             let _ = events.send(ManagerDialEvent::DirectCompleted(peer_id, attempt_id));
                         }));
@@ -572,9 +599,10 @@ where
         };
 
         debug!(event = "manager_teardown_start");
+        iteration_scope.cancel();
         room_dials.cancel_all();
         self.pending_room_admission.cancel_current();
-        self.callbacks.manager_state(ManagerState::Stopped).await;
+        manager_states.emit(ManagerState::Stopped);
         self.cancel_outbound_connections.notify_waiters();
         self.outbound_attempts.write().await.clear();
         self.reset_sessions().await;
@@ -583,17 +611,26 @@ where
             state.end_call.notify_one();
             state.cancel.cancel();
         }
-        // join all sessions created in manager
+        // join all sessions created in manager; a task that panicked must not skip
+        // the remaining joins or the endpoint close below
+        let mut join_error = None;
         for handle in handles {
-            handle.await?;
+            if let Err(error) = handle.await {
+                error!(event = "manager_task_join_failed", error = %error);
+                join_error.get_or_insert(error);
+            }
         }
         debug!(event = "manager_session_handles_joined");
         // TODO this currently takes 3 seconds when there are outgoing connections, i think we need to decouple the UI disappearing from the shutdown
         endpoint.close().await;
         debug!(event = "endpoint_closed");
+        if let Some(error) = join_error {
+            return Err(error.into());
+        }
         Ok(outcome)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn reconcile_room_dials(
         &self,
         local_peer: &PublicKey,
@@ -602,6 +639,7 @@ where
         direct_dials: &HashSet<PublicKey>,
         room_dials: &mut RoomDialScheduler,
         handles: &mut Vec<JoinHandle<()>>,
+        iteration_scope: &CancellationToken,
     ) {
         let desired = self.room_state.read().await.as_ref().and_then(|state| {
             (!state.cancel.is_cancelled()).then(|| {
@@ -665,15 +703,24 @@ where
             let self_clone = self.clone();
             let endpoint_clone = endpoint.clone();
             let events = events.clone();
+            let dial_scope = iteration_scope.clone();
             handles.push(spawn_task(async move {
                 self_clone
-                    .open_room_session(launch, outbound_generation, endpoint_clone, events)
+                    .open_room_session(
+                        launch,
+                        outbound_generation,
+                        endpoint_clone,
+                        events,
+                        dial_scope,
+                    )
                     .await;
             }));
         }
     }
 
-    /// Completes one incoming handshake and starts its session.
+    /// Completes one incoming handshake and starts its session. `iteration_cancellation`
+    /// is the manager iteration's scope; `initialize_session` re-checks it before
+    /// publishing, because the contact lookup below can outlast the iteration.
     async fn accept_incoming_session(
         &self,
         accepting: Accepting,
@@ -712,7 +759,14 @@ where
 
         let candidate_attempt = self.handoff_incoming_candidate(peer_id);
         if let Err(error) = self
-            .initialize_session(peer_id, connection, None, candidate_attempt, None)
+            .initialize_session(
+                peer_id,
+                connection,
+                None,
+                candidate_attempt,
+                None,
+                &iteration_cancellation,
+            )
             .await
         {
             error!(event = "session_init_failed", error = %error);
@@ -725,6 +779,7 @@ where
         outbound_generation: u64,
         endpoint: Endpoint,
         events: UnboundedSender<ManagerDialEvent>,
+        iteration_scope: CancellationToken,
     ) {
         let peer = launch.peer;
         self.emit_outbound_status(peer, outbound_generation, SessionStatus::Connecting)
@@ -752,6 +807,7 @@ where
                                 Some(outbound_generation),
                                 None,
                                 None,
+                                &iteration_scope,
                             )
                             .await
                         {
@@ -780,7 +836,12 @@ where
         skip_all,
         fields(peer.id = %peer)
     )]
-    async fn open_session(&self, peer: PublicKey, endpoint: Endpoint) {
+    async fn open_session(
+        &self,
+        peer: PublicKey,
+        endpoint: Endpoint,
+        iteration_scope: CancellationToken,
+    ) {
         // Held until the dial fails or its session has resolved any collision.
         let in_flight = self.in_flight_dials.begin(peer);
         let generation = self.begin_outbound_attempt(peer).await;
@@ -819,7 +880,10 @@ where
         };
 
         select! {
-            _ = self.cancel_outbound_connections.notified() => {
+            biased;
+            // A token, unlike `notify_waiters()`, is still observed by a dial that
+            // was inside its Connecting callback when the teardown started.
+            _ = iteration_scope.cancelled() => {
                 warn!(event = "outbound_connection_canceled", peer = %peer);
             }
             result = connect_future => {
@@ -832,6 +896,7 @@ where
                             Some(generation),
                             None,
                             Some(in_flight),
+                            &iteration_scope,
                         )
                         .await
                     {
@@ -859,6 +924,7 @@ where
         outbound_generation: Option<u64>,
         incoming_candidate: Option<IncomingCandidateLease>,
         mut dial_landing: Option<InFlightDial>,
+        iteration_scope: &CancellationToken,
     ) -> Result<()> {
         let session_generation = match outbound_generation {
             Some(generation) => generation,
@@ -893,6 +959,15 @@ where
         let keep_new_session =
             should_keep_new_session(&local_peer, &peer, connection.side().is_client());
         let mut states = self.session_states.write().await;
+        // Checked under the same write lock `reset_sessions()` drains with: the
+        // session either lands before the drain and is torn down with the rest, or
+        // sees the cancelled iteration here and is never published.
+        if iteration_scope.is_cancelled() || self.core_state.stop_manager.is_cancelled() {
+            drop(states);
+            info!(event = "session_init_manager_stopped", peer.id = %peer);
+            connection.close(VarInt::from_u32(0), b"manager stopped");
+            return Ok(());
+        }
         let mut deferred_candidate = None;
         let mut retained_transport = None;
         let old_state_option = if let Some(old_state) = states.get(&peer).cloned() {
@@ -1613,7 +1688,7 @@ where
                     let hung_up = select! {
                         _ = self.wait_for_winning_dial(peer) => false,
                         _ = io.state.stop_session.cancelled() => false,
-                        _ = io.state.end_call.notified() => true,
+                        _ = io.state.end_call_requested(&self.core_state.call_slot) => true,
                     };
                     let replaced = io.state.stop_session.is_cancelled()
                         || !is_session_still_current(&self.session_states, peer, io.state.id).await;
@@ -1668,7 +1743,7 @@ where
                             io.state.id,
                             deadline,
                         ) => wait,
-                        _ = io.state.end_call.notified() => {
+                        _ = io.state.end_call_requested(&self.core_state.call_slot) => {
                             info!(event = "end_call_notified_waiting_replacement");
                             return Ok(HelloResponse::EndedSilently);
                         }
@@ -1882,6 +1957,7 @@ where
                 cancel_prompt_clone.clone().expect("prompt cancel missing"),
             )
         });
+        let has_prompt = prompt_guard.is_some();
         let accept_future = async {
             if let Some(guard) = prompt_guard.as_mut() {
                 select! {
@@ -1919,6 +1995,31 @@ where
                 .await?;
                 Ok(IncomingNegotiationOutcome::SessionStopped)
             }
+            _ = io.state.end_call_requested(call_slot), if has_prompt => {
+                // The local user hung up on the ringing offer: decline it so the caller
+                // hears back at once and the pending slot is free when `end_call` returns.
+                info!(event = "accept_prompt_declined_by_end_call", peer.id = %peer);
+                if let Some(guard) = prompt_guard.as_mut() {
+                    guard.disarm();
+                }
+                release_pending(
+                    &self.session_states,
+                    peer,
+                    io.state.id,
+                    &mut pending_slot,
+                )
+                .await?;
+                // A hang-up ends this offer even when our own dial replaced the session
+                // meanwhile; the release only matches this negotiation's generation.
+                if let Some(slot) = pending_slot.take() {
+                    slot.release()?;
+                }
+                if let Some(cancel) = cancel_prompt.as_ref() {
+                    cancel.notify_one();
+                }
+                write_message(io.send, &ProtocolMessage::Reject).await?;
+                Ok(IncomingNegotiationOutcome::ContinueSession)
+            }
             _ = sleep(HELLO_TIMEOUT) => {
                 // An open offer cannot outlive the caller's own negotiation timeout;
                 // without this, a prompt whose caller died after a collision transfer
@@ -1943,7 +2044,28 @@ where
                 if let Some(guard) = prompt_guard.as_mut() {
                     guard.disarm();
                 }
-                if !accept_result? {
+                let accepted = match accept_result {
+                    Ok(accepted) => accepted,
+                    Err(error) => {
+                        // The platform prompt task died without answering. Give up the
+                        // pending generation and decline before reporting the failure;
+                        // nothing else owns it once this negotiation returns.
+                        error!(event = "accept_prompt_task_failed", ?error);
+                        release_pending(
+                            &self.session_states,
+                            peer,
+                            io.state.id,
+                            &mut pending_slot,
+                        )
+                        .await?;
+                        if let Some(cancel) = cancel_prompt.as_ref() {
+                            cancel.notify_one();
+                        }
+                        _ = write_message(io.send, &ProtocolMessage::Reject).await;
+                        return Err(error.into());
+                    }
+                };
+                if !accepted {
                     if io.state.stop_session.is_cancelled() {
                         abort_negotiation_session_stopped(
                             &self.session_states,
@@ -2170,6 +2292,18 @@ where
                     return Ok(OutgoingNegotiationOutcome::SessionStopped);
                 }
                 OutgoingSlotDecision::StaleSession => {
+                    // `start_call` notified this session just before a collision replaced
+                    // it. The replacement re-arms the pending outgoing call and connects it,
+                    // so reporting "already active" from here would contradict that call.
+                    let snapshot = call_slot.snapshot()?;
+                    if snapshot.state == CallSlotState::PendingOutgoing
+                        && snapshot.direct_peer == Some(peer)
+                        && session_relation(&self.session_states, peer, io.state.id).await
+                            == SessionRelation::Replaced
+                    {
+                        info!(event = "outgoing_call_left_to_replacement", peer.id = %peer);
+                        return Ok(OutgoingNegotiationOutcome::CallEnded);
+                    }
                     info!(event = "outgoing_call_skipped_stale_session", peer.id = %peer);
                     let message = CallEndMessage::from_text(CALL_END_ALREADY_ACTIVE);
                     self.callbacks
@@ -2243,9 +2377,8 @@ where
             select! {
                 _ = io.state.stop_session.cancelled() => {
                     info!(event = "session_stopped_waiting_hello_ack");
-                    // Teardown cancels stop_session and notifies end_call together, so this
-                    // branch can win the race. Send the same replacement goodbye as the
-                    // end_call branch so the callee keeps its prompt.
+                    // Send the same replacement goodbye as the end_call branch so the callee
+                    // keeps its prompt.
                     if io.state.was_replaced_by_outbound() {
                         send_session_stopped_goodbye(io.send, io.state).await;
                     }
@@ -2277,7 +2410,7 @@ where
                     .await?;
                     return Ok(OutgoingNegotiationOutcome::CallEnded);
                 }
-                _ = io.state.end_call.notified() => {
+                _ = io.state.end_call_requested(call_slot) => {
                     info!(event = "end_call_notified_waiting_hello_ack");
                     // When our own collision winner replaced this session, tell the callee
                     // so it keeps its prompt for the call re-driven on the replacement.
@@ -2340,6 +2473,24 @@ where
                             return Err(error);
                         }
                         Ok(Ok(message)) => {
+                            // In a double hang-up the peer's goodbye for the previous call
+                            // crosses ours and can land here, ahead of the peer's answer to
+                            // this Hello. A callee never answers a direct Hello with a plain
+                            // goodbye, and a dialing peer withdraws its own offer only after
+                            // its Hello, so a plain goodbye that comes first is that stale one.
+                            let crossing_goodbye = io.state.observe_peer_message(&message);
+                            if crossing_goodbye
+                                && !is_in_room
+                                && matches!(
+                                    message,
+                                    ProtocolMessage::Goodbye {
+                                        reason: GoodbyeReason::None
+                                    }
+                                )
+                            {
+                                info!(event = "stale_call_goodbye_ignored", peer.id = %peer);
+                                continue;
+                            }
                             // Intercept room goodbyes before the handler: one may be a stale
                             // teardown goodbye from the previous room generation, so the
                             // negotiation waits out the grace deadline for an affirmative
@@ -2427,8 +2578,10 @@ where
                 let remote_audio_header;
                 let peer_room_hash;
                 let offer_id;
+                let message = result?;
+                io.state.observe_peer_message(&message);
 
-                match result? {
+                match message {
                     ProtocolMessage::Hello { ringtone, audio_header, room_hash, offer_id: offered } => {
                         if !audio_header.is_valid() {
                             warn!(event = "invalid_audio_header_rejected");
@@ -2732,7 +2885,7 @@ where
 
             let video_state = Arc::clone(o.state);
             let controller_future =
-                self.call_controller(o, call_state.peer, end_call, &mut stream_error_receiver);
+                self.call_controller(o, call_state.peer, &mut stream_error_receiver);
 
             info!(event = "call_controller_starting");
 
@@ -2814,11 +2967,14 @@ where
         &self,
         o: OptionalCallArgs<'_>,
         peer: PublicKey,
-        end_call: &Arc<Notify>,
         stream_errors: &mut UnboundedReceiver<AudioStreamError>,
     ) -> Result<CallControllerOutcome> {
         let identity = self.peer_id().await;
         let mut stream_errors_open = true;
+        // Chat left in the session channel by an earlier call (sent just before it
+        // ended) belongs to that call. Discard it before `CallVideo::new` opens this
+        // call's registration, which is what admits new chat from `send_chat`.
+        while o.message_receiver.try_recv().is_ok() {}
         let mut video = CallVideo::new(
             o.state,
             &self.core_state.screenshare_config,
@@ -2832,11 +2988,12 @@ where
         // so a parked frontend observation cannot keep the controller (and thus
         // `TelepathyHandle::end_call`) blocked indefinitely. If teardown wins,
         // emit the same best-effort goodbye the in-loop `end_call` branch does
-        // and return Silent so `call`/`call_handshake` proceed to release the
-        // slot without an extra CallEnded observation.
+        // and proceed to release the slot: a local hang-up ends silently, a
+        // session teardown reports the end of the call.
+        let call_slot = &self.core_state.call_slot;
         let connected_delivered = self
-            .deliver_callback_against_teardown(
-                end_call,
+            .deliver_callback_against_teardown_with(
+                o.state.end_call_requested(call_slot),
                 &[&o.state.stop_session],
                 self.callbacks.call_state(CallState::Connected),
             )
@@ -2847,7 +3004,8 @@ where
                 peer.id = %peer
             );
             _ = write_message(o.control_send, &ProtocolMessage::goodbye()).await;
-            return Ok(CallControllerOutcome::Silent);
+            o.state.expect_crossing_goodbye();
+            return Ok(session_teardown_outcome(&self.session_states, peer, o.state).await);
         }
 
         loop {
@@ -2864,17 +3022,24 @@ where
                             },
                         )
                         .await;
+                        o.state.expect_crossing_goodbye();
                         break Ok(CallControllerOutcome::Notify { message, remote: false });
                     }
                     stream_errors_open = false;
                 }
                 // ends the call
-                _ = end_call.notified() => {
+                _ = o.state.end_call_requested(call_slot) => {
                     write_message(o.control_send, &ProtocolMessage::goodbye()).await?;
+                    o.state.expect_crossing_goodbye();
                     break Ok(CallControllerOutcome::Silent);
                 },
                 _ = o.state.stop_session.cancelled() => {
-                    break Ok(CallControllerOutcome::Silent);
+                    // The backend tore the session down under the call (`stop_session`,
+                    // identity switch, manager restart or shutdown); the frontend did not
+                    // ask for this, so it must still learn that the call is over.
+                    info!(event = "call_controller_session_stopped", peer.id = %peer);
+                    _ = write_message(o.control_send, &ProtocolMessage::goodbye()).await;
+                    break Ok(session_teardown_outcome(&self.session_states, peer, o.state).await);
                 }
                 action = video.next_action() => {
                     if self.core_state.call_slot.snapshot()? == o.owner {
@@ -3858,6 +4023,28 @@ enum CallControllerOutcome {
     Notify { message: String, remote: bool },
 }
 
+/// How a direct call ends when a teardown signal won over the controller. A call whose
+/// session the backend removed (`stop_session`, `reset_sessions`) reports `CallEnded`: the
+/// frontend did not ask for it. A local hang-up stays silent because the frontend
+/// initiated it, and so does a session replaced by a collision winner, whose call the
+/// caller re-drives on the replacement.
+async fn session_teardown_outcome(
+    session_states: &Arc<RwLock<HashMap<PublicKey, Arc<SessionState>>>>,
+    peer: PublicKey,
+    state: &SessionState,
+) -> CallControllerOutcome {
+    if state.stop_session.is_cancelled()
+        && session_relation(session_states, peer, state.id).await != SessionRelation::Replaced
+    {
+        CallControllerOutcome::Notify {
+            message: CallEndMessage::from_error(&ErrorKind::SessionStopped.into()).into_string(),
+            remote: false,
+        }
+    } else {
+        CallControllerOutcome::Silent
+    }
+}
+
 pub(crate) struct OptionalCallArgs<'a> {
     owner: CallSlotSnapshot,
     connection: &'a Connection,
@@ -3954,6 +4141,10 @@ struct IncomingRoomDecision {
 #[derive(Clone, Default)]
 struct PendingRoomAdmissionRegistry {
     inner: Arc<StdMutex<Option<PendingRoomAdmission>>>,
+    /// The join that installed the current admission, kept apart from `inner` so it
+    /// stays reachable by `end_call` and `shutdown` until it publishes `RoomState` or
+    /// is dropped, even after a manager teardown took the admission out of `inner`.
+    unpublished_join: Arc<StdMutex<Option<UnpublishedRoomJoin>>>,
 }
 
 struct PendingRoomAdmission {
@@ -3963,14 +4154,32 @@ struct PendingRoomAdmission {
     completion: CancellationToken,
 }
 
+/// Tears down a join (and its controller) that holds the `RoomCall` slot but has not
+/// published `RoomState`.
+struct UnpublishedRoomJoin {
+    owner: CallSlotSnapshot,
+    cancel: CancellationToken,
+}
+
 #[derive(Clone)]
 struct PendingRoomNegotiationSnapshot {
     expected_room_hash: u64,
     completion: CancellationToken,
 }
 
+fn lock_unpoisoned<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl PendingRoomAdmissionRegistry {
-    fn install(&self, owner: CallSlotSnapshot, members: &[PublicKey]) -> PendingRoomAdmissionLease {
+    fn install(
+        &self,
+        owner: CallSlotSnapshot,
+        members: &[PublicKey],
+        join_cancel: CancellationToken,
+    ) -> PendingRoomAdmissionLease {
         let completion = CancellationToken::new();
         let expected_room_hash = room_hash_for_peers(members);
         let previous = self
@@ -3986,6 +4195,10 @@ impl PendingRoomAdmissionRegistry {
         if let Some(previous) = previous {
             previous.completion.cancel();
         }
+        *lock_unpoisoned(&self.unpublished_join) = Some(UnpublishedRoomJoin {
+            owner,
+            cancel: join_cancel,
+        });
         PendingRoomAdmissionLease {
             registry: self.clone(),
             owner,
@@ -4023,6 +4236,12 @@ impl PendingRoomAdmissionRegistry {
     }
 
     fn finish_if_match(&self, owner: CallSlotSnapshot) {
+        {
+            let mut join = lock_unpoisoned(&self.unpublished_join);
+            if join.as_ref().is_some_and(|join| join.owner == owner) {
+                join.take();
+            }
+        }
         let pending = {
             let mut guard = self
                 .inner
@@ -4036,6 +4255,22 @@ impl PendingRoomAdmissionRegistry {
         };
         if let Some(pending) = pending {
             pending.completion.cancel();
+        }
+    }
+
+    fn cancel_join_if_match(&self, owner: CallSlotSnapshot) -> bool {
+        match lock_unpoisoned(&self.unpublished_join).as_ref() {
+            Some(join) if join.owner == owner => {
+                join.cancel.cancel();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn cancel_join(&self) {
+        if let Some(join) = lock_unpoisoned(&self.unpublished_join).as_ref() {
+            join.cancel.cancel();
         }
     }
 
@@ -5460,6 +5695,71 @@ mod tests {
         };
 
         assert!(!ringtone_is_within_limit(&ringtone));
+    }
+
+    /// A manager teardown takes the pending admission out of the registry
+    /// (`cancel_current`). That must not hide the unpublished join from `end_call` and
+    /// `shutdown`: in CI the teardown ran between `shutdown`'s `stop_manager` cancel and
+    /// its sweep, the sweep found nothing, and the join published a room after
+    /// shutdown began (room_controller-3 follow-up).
+    #[test]
+    fn unpublished_join_stays_cancellable_after_manager_teardown_takes_admission() {
+        let registry = PendingRoomAdmissionRegistry::default();
+        let owner = CallSlotSnapshot {
+            state: CallSlotState::RoomCall,
+            direct_peer: None,
+            generation: 7,
+        };
+        let members = [
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        ];
+
+        // shutdown's sweep after the teardown
+        let join_cancel = CancellationToken::new();
+        let lease = registry.install(owner, &members, join_cancel.clone());
+        registry.cancel_current();
+        assert!(
+            !registry.allows(&members[0], owner),
+            "teardown revokes the admission"
+        );
+        registry.cancel_join();
+        assert!(
+            join_cancel.is_cancelled(),
+            "shutdown must still reach the unpublished join"
+        );
+        drop(lease);
+
+        // end_call after the teardown, only for the join that owns the slot
+        let join_cancel = CancellationToken::new();
+        let lease = registry.install(owner, &members, join_cancel.clone());
+        registry.cancel_current();
+        let stale_owner = CallSlotSnapshot {
+            generation: owner.generation - 1,
+            ..owner
+        };
+        assert!(!registry.cancel_join_if_match(stale_owner));
+        assert!(!join_cancel.is_cancelled());
+        assert!(registry.cancel_join_if_match(owner));
+        assert!(join_cancel.is_cancelled());
+        drop(lease);
+
+        // once published, the join is reached through RoomState instead
+        let join_cancel = CancellationToken::new();
+        let lease = registry.install(owner, &members, join_cancel.clone());
+        lease.publish();
+        registry.cancel_join();
+        assert!(!registry.cancel_join_if_match(owner));
+        assert!(
+            !join_cancel.is_cancelled(),
+            "a published join is not cancelled by the sweep"
+        );
+
+        // a dropped join leaves nothing behind
+        let join_cancel = CancellationToken::new();
+        drop(registry.install(owner, &members, join_cancel.clone()));
+        assert!(!registry.cancel_join_if_match(owner));
+        assert!(!join_cancel.is_cancelled());
     }
     use super::{
         MANAGER_RETRY_BASE_MS, MANAGER_RETRY_MAX_MS, manager_retry_delay_ms,

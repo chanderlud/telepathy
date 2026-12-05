@@ -129,6 +129,16 @@ class CliProcess:
     def stdout_lines(self) -> list[dict]:
         return list(self._stdout_log)
 
+    async def wait_exit(self, timeout: float) -> int:
+        """Waits for the CLI to exit on its own and returns its exit code.
+
+        Raises asyncio.TimeoutError if the process is still running after
+        timeout seconds; the process is left running for fixture teardown.
+        """
+        if self._proc is None:
+            raise RuntimeError("CLI process is not started")
+        return await asyncio.wait_for(self._proc.wait(), timeout=timeout)
+
     async def _drain_stderr(self) -> None:
         assert self._proc is not None
         assert self._proc.stderr is not None
