@@ -219,11 +219,15 @@ class NetworkSettingsController with ChangeNotifier {
   }
 
   Future<CodecConfig> loadCodecConfig() async {
-    return CodecConfig(
+    final config = CodecConfig(
       enabled: await options.getBool('codecEnabled') ?? true,
       vbr: await options.getBool('codecVbr') ?? true,
       residualBits: await options.getDouble('codecResidualBits') ?? 5.0,
     );
+    final int vbrEffort = await options.getInt('codecVbrEffort') ?? 0;
+    config.setVbrEffort(
+        effort: vbrEffort.clamp(0, config.maxVbrEffort()).toInt());
+    return config;
   }
 
   Future<void> saveCodecConfig() async {
@@ -231,6 +235,7 @@ class NetworkSettingsController with ChangeNotifier {
     await options.setBool('codecEnabled', values.$1);
     await options.setBool('codecVbr', values.$2);
     await options.setDouble('codecResidualBits', values.$3);
+    await options.setInt('codecVbrEffort', codecConfig.vbrEffort());
   }
 
   Future<void> updateCodecEnabled(bool enabled) async {
@@ -249,6 +254,13 @@ class NetworkSettingsController with ChangeNotifier {
     final num clamped = residualBits.clamp(2.0, 8.0);
     final double rounded = (clamped.toDouble() * 10).round() / 10;
     codecConfig.setResidualBits(residualBits: rounded);
+    await saveCodecConfig();
+    notifyListeners();
+  }
+
+  Future<void> updateCodecVbrEffort(int effort) async {
+    codecConfig.setVbrEffort(
+        effort: effort.clamp(0, codecConfig.maxVbrEffort()).toInt());
     await saveCodecConfig();
     notifyListeners();
   }

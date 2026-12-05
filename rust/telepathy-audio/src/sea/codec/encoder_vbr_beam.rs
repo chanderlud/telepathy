@@ -10,7 +10,7 @@ use super::{
     lms::{LMS_LEN, SeaLMS},
 };
 
-const MAX_RESIDUAL_BEAM_WIDTH: usize = 6;
+const MAX_RESIDUAL_BEAM_WIDTH: usize = crate::sea::encoder::MAX_VBR_EFFORT as usize;
 /// Longest period (in frames) the beam can trace back. Encoders configured
 /// with a larger `scale_factor_frames` fall back to the scalar encode pass.
 pub(super) const MAX_PERIOD_FRAMES: usize = 20;
