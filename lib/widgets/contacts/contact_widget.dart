@@ -1,15 +1,9 @@
-// TextInput is still built on Material's TextField, which needs a Material
-// ancestor inside the dialog.
-// TODO(text-components): drop this import once TpTextField lands.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart' show Material, MaterialType;
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/widgets/common/index.dart';
 import 'package:telepathy/core/rust/types.dart';
 
 import 'call_start_lifecycle.dart';
@@ -106,43 +100,38 @@ class ContactWidgetState extends State<ContactWidget> {
                 ),
               ],
             ),
-            // TODO(text-components): remove once TpTextField/TpSelect land
-            content: Material(
-              type: MaterialType.transparency,
-              textStyle: DefaultTextStyle.of(context).style,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextInput(
-                      enabled: !_isCallTarget(stateController),
-                      controller: _nicknameInput,
-                      labelText: 'Nickname',
-                      onChanged: (value) {
-                        widget.contact.setNickname(nickname: value);
-                      }),
-                  const SizedBox(height: 20),
-                  Text('Output Volume', style: context.tp.type.large),
-                  TpSlider(
-                      value: contactOutputVolume,
-                      semanticLabel: 'Output volume',
-                      onChanged: (value) {
-                        setDialogState(() {
-                          contactOutputVolume = value;
-                        });
-                        widget.contact.setOutputVolume(decibel: value);
-                        telepathy.setContactOutputVolume(
-                          contact: widget.contact,
-                        );
-                      },
-                      onChangeEnd: (_) {
-                        profilesController.saveContacts();
-                      },
-                      min: -15,
-                      max: 15,
-                      label: '${contactOutputVolume.toStringAsFixed(2)} db'),
-                ],
-              ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TpTextField(
+                    enabled: !_isCallTarget(stateController),
+                    controller: _nicknameInput,
+                    label: 'Nickname',
+                    onChanged: (value) {
+                      widget.contact.setNickname(nickname: value);
+                    }),
+                const SizedBox(height: 20),
+                Text('Output Volume', style: context.tp.type.large),
+                TpSlider(
+                    value: contactOutputVolume,
+                    semanticLabel: 'Output volume',
+                    onChanged: (value) {
+                      setDialogState(() {
+                        contactOutputVolume = value;
+                      });
+                      widget.contact.setOutputVolume(decibel: value);
+                      telepathy.setContactOutputVolume(
+                        contact: widget.contact,
+                      );
+                    },
+                    onChangeEnd: (_) {
+                      profilesController.saveContacts();
+                    },
+                    min: -15,
+                    max: 15,
+                    label: '${contactOutputVolume.toStringAsFixed(2)} db'),
+              ],
             ),
             actions: [
               TpButton(

@@ -36,17 +36,26 @@ class _RecordingTelepathy extends FakeTelepathy {
   }
 }
 
-/// A contact that keeps the output volume the dialog writes to it.
+/// A contact that keeps the output volume and nickname the dialog writes to
+/// it.
 class _VolumeContact extends FakeContact {
-  _VolumeContact({required super.id, required super.contactNickname});
+  _VolumeContact({required super.id, required super.contactNickname})
+      : _nickname = contactNickname;
 
   final List<double> volumes = <double>[];
+  String _nickname;
 
   @override
   double outputVolume() => volumes.isEmpty ? 0.0 : volumes.last;
 
   @override
   void setOutputVolume({required double decibel}) => volumes.add(decibel);
+
+  @override
+  String nickname() => _nickname;
+
+  @override
+  void setNickname({required String nickname}) => _nickname = nickname;
 }
 
 /// Contact and room rows, their edit and delete dialogs, the room-details
@@ -170,6 +179,29 @@ void main() {
       expect(telepathy.stoppedSessions, ['peer-grace-hopper']);
       expect(find.text('Edit Contact'), findsNothing);
     });
+
+    testWidgets('typing in the nickname field renames the contact as it goes',
+        (WidgetTester tester) async {
+      await pumpRow(tester, ContactWidget(contact: grace));
+
+      await tester.tap(find.text('Grace Hopper (ENIAC)'));
+      await tester.pumpAndSettle();
+
+      final Finder field = textFieldLabelled('Nickname');
+      expect(tester.widget<EditableText>(field).controller.text,
+          'Grace Hopper (ENIAC)',
+          reason: 'the field starts with the current nickname');
+
+      await tester.enterText(field, 'Amazing Grace 🐞');
+      await tester.pump();
+      expect(grace.nickname(), 'Amazing Grace 🐞',
+          reason: 'each keystroke is written to the contact');
+
+      await tester.tap(buttonOf(find.text('Save')));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit Contact'), findsNothing);
+      expect(grace.nickname(), 'Amazing Grace 🐞');
+    });
   });
 
   group('room row', () {
@@ -243,6 +275,29 @@ void main() {
 
       expect(harness.profilesController.rooms, isNot(contains('room-retro')));
       expect(find.text('Edit Room'), findsNothing);
+    });
+
+    testWidgets('a new nickname is only applied when Save is pressed',
+        (WidgetTester tester) async {
+      await pumpRow(tester, RoomWidget(room: room));
+
+      await tester.tap(find.text('Friday Retro · Q4'));
+      await tester.pumpAndSettle();
+      final Finder field = textFieldLabelled('Nickname');
+      expect(tester.widget<EditableText>(field).controller.text,
+          'Friday Retro · Q4');
+
+      await tester.enterText(field, 'Retro (renamed)');
+      await tester.pump();
+      expect(room.nickname, 'Friday Retro · Q4',
+          reason: 'typing alone does not rename the room');
+
+      await tester.tap(buttonOf(find.text('Save')));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit Room'), findsNothing);
+      expect(room.nickname, 'Retro (renamed)');
+      expect(find.text('Retro (renamed)'), findsOneWidget,
+          reason: 'the row shows the new name');
     });
   });
 
