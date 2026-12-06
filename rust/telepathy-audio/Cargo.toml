@@ -2,6 +2,8 @@
 name = "telepathy-audio"
 version = "0.3.0"
 edition = "2024"
+# nnnoiseless uses f32::algebraic_add/algebraic_mul, stable since Rust 1.98.
+rust-version = "1.98"
 description = "Audio processing library for telepathy with device management, codec support, and SIMD optimization"
 license = "MIT"
 
