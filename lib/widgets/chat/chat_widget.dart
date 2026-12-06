@@ -1,22 +1,10 @@
-// TODO(text-components): remove once TpTextField and TpContextMenu land.
-// The message input is still a Material TextField, and the attachment menu
-// (CustomPositionedDialog) still uses InkWell.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart'
-    show
-        FloatingLabelBehavior,
-        InputDecoration,
-        Material,
-        MaterialType,
-        OutlineInputBorder,
-        TextField;
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/types.dart';
-import 'package:telepathy/widgets/common/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
+import 'package:telepathy/widgets/chat/attachment_menu.dart';
 import 'package:telepathy/widgets/chat/message_item.dart';
 import 'package:telepathy/widgets/chat/selected_attachments.dart';
 import 'package:telepathy/ui/ui.dart';
@@ -29,10 +17,6 @@ class ChatWidget extends StatefulWidget {
 }
 
 class ChatWidgetState extends State<ChatWidget> {
-  static OutlineInputBorder _noBorder(TpColors colors) => OutlineInputBorder(
-        borderSide: BorderSide(color: colors.transparent),
-      );
-
   final FocusNode _focusNode = FocusNode();
   late final ChatInputController _chatInputController;
   late final StateController _stateController;
@@ -166,25 +150,17 @@ class ChatWidgetState extends State<ChatWidget> {
                       ),
                     Flexible(
                         fit: FlexFit.loose,
-                        child: TextField(
+                        child: TpTextField.bare(
                           focusNode: _focusNode,
                           controller: chatStateController.messageInput,
                           enabled: chatStateController.active,
                           onSubmitted: (message) {
                             sendMessage(message);
                           },
-                          decoration: InputDecoration(
-                            labelText: chatStateController.active
-                                ? 'Message'
-                                : 'Chat disabled',
-                            floatingLabelBehavior: FloatingLabelBehavior.never,
-                            disabledBorder: _noBorder(context.tp.colors),
-                            border: _noBorder(context.tp.colors),
-                            focusedBorder: _noBorder(context.tp.colors),
-                            enabledBorder: _noBorder(context.tp.colors),
-                            contentPadding:
-                                const EdgeInsets.symmetric(horizontal: 2),
-                          ),
+                          hint: chatStateController.active
+                              ? 'Message'
+                              : 'Chat disabled',
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
                         )),
                     if (chatStateController.active)
                       TpIconButton(
@@ -211,26 +187,7 @@ class ChatWidgetState extends State<ChatWidget> {
   }
 
   void showAttachmentMenu(Offset position, File? file) {
-    final theme = context.tp;
-    final bool reduceMotion =
-        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    showGeneralDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: 'Dismiss',
-      barrierColor: theme.colors.transparent,
-      transitionDuration: theme.motion
-          .scaled(theme.motion.base, disableAnimations: reduceMotion),
-      pageBuilder: (BuildContext context, _, __) {
-        // TODO(text-components): remove once TpContextMenu replaces
-        // CustomPositionedDialog. Its InkWell rows need a Material
-        // ancestor, which the route does not provide.
-        return Material(
-          type: MaterialType.transparency,
-          child: CustomPositionedDialog(position: position, file: file),
-        );
-      },
-    );
+    showChatAttachmentMenu(context, globalPosition: position, file: file);
   }
 
   void showImagePreview(Image image) {

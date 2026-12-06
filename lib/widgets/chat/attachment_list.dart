@@ -40,7 +40,7 @@ class AttachmentList extends StatelessWidget {
             // wash out the picture.
             showStateOverlay: false,
             onPressed: () => onShowImagePreview(file.$2!),
-            onSecondaryTapUp: (details) =>
+            onSecondaryTapDown: (details) =>
                 onShowAttachmentMenu(details.globalPosition, file.$1),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(context.tp.radii.sm),
@@ -54,7 +54,7 @@ class AttachmentList extends StatelessWidget {
       // announced as a button.
       return TpPressable(
         isButton: false,
-        onSecondaryTapUp: (details) =>
+        onSecondaryTapDown: (details) =>
             onShowAttachmentMenu(details.globalPosition, file.$1),
         child: Text('Attachment: ${attachment.$1}'),
       );

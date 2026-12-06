@@ -1,11 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
-// TODO(text-components): remove once TpTextField/TpSelect land. The
-// settings page pushed from here still uses Material text fields and
-// dropdowns, which need a Material ancestor.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart' show Material, MaterialType;
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
@@ -102,9 +97,10 @@ class _CallControlsState extends State<CallControls> {
           // Keeps the page above the on-screen keyboard, as Scaffold did.
           padding:
               EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-          // TODO(text-components): remove once TpTextField/TpSelect land.
-          child: Material(
-            type: MaterialType.transparency,
+          // The shell has no page text style yet (plan PR 8), so the route
+          // sets the app-wide default itself.
+          child: DefaultTextStyle(
+            style: context.tp.type.base,
             child: LayoutBuilder(
               builder: (BuildContext context, BoxConstraints constraints) {
                 return Title(

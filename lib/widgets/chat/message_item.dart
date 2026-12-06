@@ -1,7 +1,4 @@
 import 'package:telepathy/core/utils/io_shim.dart';
-// TODO(text-components): remove once TpSelectableText lands.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart' show SelectableText;
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/widgets/chat/attachment_list.dart';
 import 'package:telepathy/core/rust/types.dart';
@@ -50,7 +47,7 @@ class MessageItem extends StatelessWidget {
               // Flexible lets long messages wrap inside the bubble instead
               // of overflowing the row.
               Flexible(
-                child: SelectableText(
+                child: TpSelectableText(
                   message.text,
                   // The accent selection would vanish on the accent-filled
                   // sent bubble, so sent text selects in translucent white.
