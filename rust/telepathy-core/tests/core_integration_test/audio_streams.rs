@@ -4,15 +4,16 @@ use super::common::{
     assert_call_slot_idle, assert_no_call_ended_contains, assert_room_event_sequence, build_client,
     build_client_with_accept_probe, build_client_with_options, call_state_snapshot,
     init_test_tracing, shared_relay_map, simulated_realtime_denied, simulated_stream_error,
-    sorted_room_members, stream_error_scenario, wait_for_call_ended_contains, wait_for_connected,
-    wait_for_no_extra_room_leave, wait_for_room_join_count, wait_for_room_leave_count,
-    wait_for_sessions, wait_for_slot_idle, wait_for_slot_room_call,
+    simulated_xrun, sorted_room_members, stream_error_scenario, wait_for_call_ended_contains,
+    wait_for_connected, wait_for_no_extra_room_leave, wait_for_room_join_count,
+    wait_for_room_leave_count, wait_for_sessions, wait_for_slot_idle, wait_for_slot_room_call,
 };
 
 use iroh::SecretKey;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use telepathy_audio::CpalError;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig};
@@ -545,27 +546,51 @@ async fn normal_call_stream_error_surfaces_local_message(trigger_input: bool) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn audio_test_input_realtime_denied_keeps_stream_running() {
-    audio_test_realtime_denied_keeps_stream_running(true).await;
+    audio_test_stream_diagnostic_keeps_stream_running(true, simulated_realtime_denied()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn audio_test_output_realtime_denied_keeps_stream_running() {
-    audio_test_realtime_denied_keeps_stream_running(false).await;
+    audio_test_stream_diagnostic_keeps_stream_running(false, simulated_realtime_denied()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn normal_call_input_realtime_denied_keeps_call_connected() {
-    normal_call_realtime_denied_keeps_call_connected(true).await;
+    normal_call_stream_diagnostic_keeps_call_connected(true, simulated_realtime_denied()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn normal_call_output_realtime_denied_keeps_call_connected() {
-    normal_call_realtime_denied_keeps_call_connected(false).await;
+    normal_call_stream_diagnostic_keeps_call_connected(false, simulated_realtime_denied()).await;
 }
 
-/// `RealtimeDenied` must not end the audio test. The stream keeps its error
-/// callback, so a later fatal error is the one that ends the test.
-async fn audio_test_realtime_denied_keeps_stream_running(trigger_input: bool) {
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_test_input_xrun_keeps_stream_running() {
+    audio_test_stream_diagnostic_keeps_stream_running(true, simulated_xrun()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_test_output_xrun_keeps_stream_running() {
+    audio_test_stream_diagnostic_keeps_stream_running(false, simulated_xrun()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn normal_call_input_xrun_keeps_call_connected() {
+    normal_call_stream_diagnostic_keeps_call_connected(true, simulated_xrun()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn normal_call_output_xrun_keeps_call_connected() {
+    normal_call_stream_diagnostic_keeps_call_connected(false, simulated_xrun()).await;
+}
+
+/// A non-fatal diagnostic (`RealtimeDenied` or `Xrun`) must not end the audio
+/// test. The stream keeps its error callback, so a later fatal error is the one
+/// that ends the test.
+async fn audio_test_stream_diagnostic_keeps_stream_running(
+    trigger_input: bool,
+    diagnostic: CpalError,
+) {
     init_test_tracing();
     let relay_map = shared_relay_map();
 
@@ -573,7 +598,7 @@ async fn audio_test_realtime_denied_keeps_stream_running(trigger_input: bool) {
 
     let key = SecretKey::generate();
     let contact = Contact::new(
-        "realtime-denied-audio-test".to_string(),
+        "stream-diagnostic-audio-test".to_string(),
         key.public().to_string(),
     )
     .expect("contact invalid");
@@ -594,9 +619,10 @@ async fn audio_test_realtime_denied_keeps_stream_running(trigger_input: bool) {
 
     let (probe, _, simulated_message) =
         stream_error_scenario(trigger_input, &input_error_probe, &output_error_probe);
+    let diagnostic_text = diagnostic.to_string();
     let (result, ()) = tokio::join!(async { client.telepathy.audio_test().await }, async {
         probe.wait_captured().await;
-        probe.trigger_retained(simulated_realtime_denied());
+        probe.trigger_retained(diagnostic);
         probe.trigger(simulated_stream_error(simulated_message));
     });
 
@@ -607,8 +633,8 @@ async fn audio_test_realtime_denied_keeps_stream_running(trigger_input: bool) {
         "audio_test should end on the fatal stream error, got {rendered}"
     );
     assert!(
-        !rendered.contains("SCHED_FIFO"),
-        "RealtimeDenied must not end the audio test, got {rendered}"
+        !rendered.contains(&diagnostic_text),
+        "{diagnostic_text:?} must not end the audio test, got {rendered}"
     );
     assert_call_slot_idle(
         &client,
@@ -618,9 +644,12 @@ async fn audio_test_realtime_denied_keeps_stream_running(trigger_input: bool) {
     client.telepathy.shutdown().await;
 }
 
-/// `RealtimeDenied` during a connected call must leave the call running, so a
-/// later user hangup is silent on both sides.
-async fn normal_call_realtime_denied_keeps_call_connected(trigger_input: bool) {
+/// A non-fatal diagnostic (`RealtimeDenied` or `Xrun`) during a connected call
+/// must leave the call running, so a later user hangup is silent on both sides.
+async fn normal_call_stream_diagnostic_keeps_call_connected(
+    trigger_input: bool,
+    diagnostic: CpalError,
+) {
     init_test_tracing();
     let relay_map = shared_relay_map();
     let codec_config = CodecConfig::new(true, true, 5.0);
@@ -628,12 +657,12 @@ async fn normal_call_realtime_denied_keeps_call_connected(trigger_input: bool) {
     let key_a = SecretKey::generate();
     let key_b = SecretKey::generate();
     let contact_a = Contact::new(
-        "realtime-denied-client-a".to_string(),
+        "stream-diagnostic-client-a".to_string(),
         key_a.public().to_string(),
     )
     .expect("contact a invalid");
     let contact_b = Contact::new(
-        "realtime-denied-client-b".to_string(),
+        "stream-diagnostic-client-b".to_string(),
         key_b.public().to_string(),
     )
     .expect("contact b invalid");
@@ -695,7 +724,8 @@ async fn normal_call_realtime_denied_keeps_call_connected(trigger_input: bool) {
     // The callback sends synchronously and the call controller polls stream
     // errors before hangups, so a fatal classification would end the call with
     // device-error copy before this hangup is seen.
-    probe.trigger_retained(simulated_realtime_denied());
+    let diagnostic_text = diagnostic.to_string();
+    probe.trigger_retained(diagnostic);
     client_a.telepathy.end_call().await;
 
     wait_for_call_ended_contains(&call_states_b, "", true, "bob").await;
@@ -708,7 +738,7 @@ async fn normal_call_realtime_denied_keeps_call_connected(trigger_input: bool) {
                 state,
                 CallState::CallEnded(message, _) if !message.is_empty()
             )),
-            "{label} should only see a silent hangup after RealtimeDenied; states were {states:?}"
+            "{label} should only see a silent hangup after {diagnostic_text:?}; states were {states:?}"
         );
     }
     assert_no_call_ended_contains(&call_states_a, local_failure_message, "alice");
