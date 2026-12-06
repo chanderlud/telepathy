@@ -2,8 +2,20 @@
 /// the Flutter widgets layer. Import this instead of Material.
 library;
 
+export 'components/tp_button.dart';
+export 'components/tp_icon.dart';
+export 'components/tp_icon_button.dart';
+export 'components/tp_misc.dart';
+export 'components/tp_slider.dart';
+export 'components/tp_switch.dart';
+export 'components/tp_tabs.dart';
+export 'components/tp_tooltip.dart';
+export 'foundation/tp_density.dart';
 export 'foundation/tp_focus_ring.dart';
 export 'foundation/tp_pressable.dart';
+export 'foundation/tp_state_overlay.dart';
+export 'shell/tp_page_route.dart';
+export 'shell/tp_scroll_behavior.dart';
 export 'theme/tp_colors.dart';
 export 'theme/tp_metrics.dart';
 export 'theme/tp_theme.dart';
