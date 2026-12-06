@@ -2,7 +2,9 @@
 /// Details: https://fzyzcjy.github.io/flutter_rust_bridge/manual/integrate/builtin
 
 import java.nio.file.Paths
+import javax.inject.Inject
 import org.apache.tools.ant.taskdefs.condition.Os
+import org.gradle.process.ExecOperations
 
 CargoKitPlugin.file = buildscript.sourceFile
 
@@ -14,6 +16,10 @@ class CargoKitExtension {
 }
 
 abstract class CargoKitBuildTask extends DefaultTask {
+
+    // Gradle 9 removed Project#exec; ExecOperations is the supported replacement.
+    @Inject
+    abstract ExecOperations getExecOperations()
 
     @Input
     String buildMode
@@ -60,26 +66,26 @@ abstract class CargoKitBuildTask extends DefaultTask {
         def rootProjectDir = project.rootProject.projectDir
         
         if (!Os.isFamily(Os.FAMILY_WINDOWS)) {
-            project.exec {
-                commandLine 'chmod', '+x', path
+            execOperations.exec { spec ->
+                spec.commandLine 'chmod', '+x', path
             }
         }
         
-        project.exec {
-            executable path
-            args "build-gradle"
-            environment "CARGOKIT_ROOT_PROJECT_DIR", rootProjectDir
-            environment "CARGOKIT_TOOL_TEMP_DIR", "${buildDir}/build_tool"
-            environment "CARGOKIT_MANIFEST_DIR", manifestDir
-            environment "CARGOKIT_CONFIGURATION", buildMode
-            environment "CARGOKIT_TARGET_TEMP_DIR", buildDir
-            environment "CARGOKIT_OUTPUT_DIR", outputDir
-            environment "CARGOKIT_NDK_VERSION", ndkVersion
-            environment "CARGOKIT_SDK_DIR", sdkDirectory
-            environment "CARGOKIT_COMPILE_SDK_VERSION", compileSdkVersion
-            environment "CARGOKIT_MIN_SDK_VERSION", minSdkVersion
-            environment "CARGOKIT_TARGET_PLATFORMS", targetPlatforms.join(",")
-            environment "CARGOKIT_JAVA_HOME", System.properties['java.home']
+        execOperations.exec { spec ->
+            spec.executable path
+            spec.args "build-gradle"
+            spec.environment "CARGOKIT_ROOT_PROJECT_DIR", rootProjectDir
+            spec.environment "CARGOKIT_TOOL_TEMP_DIR", "${buildDir}/build_tool"
+            spec.environment "CARGOKIT_MANIFEST_DIR", manifestDir
+            spec.environment "CARGOKIT_CONFIGURATION", buildMode
+            spec.environment "CARGOKIT_TARGET_TEMP_DIR", buildDir
+            spec.environment "CARGOKIT_OUTPUT_DIR", outputDir
+            spec.environment "CARGOKIT_NDK_VERSION", ndkVersion
+            spec.environment "CARGOKIT_SDK_DIR", sdkDirectory
+            spec.environment "CARGOKIT_COMPILE_SDK_VERSION", compileSdkVersion
+            spec.environment "CARGOKIT_MIN_SDK_VERSION", minSdkVersion
+            spec.environment "CARGOKIT_TARGET_PLATFORMS", targetPlatforms.join(",")
+            spec.environment "CARGOKIT_JAVA_HOME", System.properties['java.home']
         }
     }
 }
