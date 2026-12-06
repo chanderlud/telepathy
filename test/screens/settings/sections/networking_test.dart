@@ -10,6 +10,7 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/screens/settings/sections/networking.dart';
+import 'package:telepathy/ui/ui.dart';
 
 import '../../../support/control_finders.dart';
 import '../../../support/test_page.dart';
@@ -294,6 +295,18 @@ void main() {
       reason:
           'typed NetworkConfigField.backendError errors must render in the dedicated backend-error banner',
     );
+    // The banner reads as an error: danger-tinted error icon, danger text.
+    final Finder bannerText =
+        find.text('Backend error: poisoned lock: session manager');
+    expect(tester.widget<Text>(bannerText).style?.color,
+        TpThemeData.dark().colors.dangerText);
+    final Finder bannerIcon = find.descendant(
+      of: find.ancestor(of: bannerText, matching: find.byType(Row)).first,
+      matching: find.byType(TpIcon),
+    );
+    expect(tester.widget<TpIcon>(bannerIcon).asset, TpIcons.errorCircle);
+    expect(tester.widget<TpIcon>(bannerIcon).color,
+        TpThemeData.dark().colors.danger);
 
     // The error must NOT be attributed to any per-input slot -- in
     // particular it must not leak onto the listen-port or

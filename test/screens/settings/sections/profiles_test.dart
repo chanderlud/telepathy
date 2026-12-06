@@ -199,6 +199,89 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Retry Cleanup'), findsNothing);
+
+    // The notice keeps the 4 s the snackbar it replaced stayed up for.
+    await tester.pump(const Duration(milliseconds: 3500));
+    expect(
+      find.text('Profile deleted. Cleanup will retry at next startup.'),
+      findsOneWidget,
+    );
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Profile deleted. Cleanup will retry at next startup.'),
+      findsNothing,
+    );
+  });
+
+  testWidgets('Cancel closes the delete dialog without deleting',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController()
+      ..addProfile('Ada Lovelace')
+      ..addProfile('Grace Hopper');
+
+    await tester.pumpProfileSettings(profilesController: profilesController);
+
+    await tester.tap(_deleteButtonFor('Grace Hopper'));
+    await tester.pumpAndSettle();
+    expect(find.text('Are you sure you want to delete this profile?'),
+        findsOneWidget);
+
+    await tester.tap(buttonOf(find.text('Cancel')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Are you sure you want to delete this profile?'),
+        findsNothing);
+    expect(profilesController.removeCalls, isEmpty);
+    expect(find.text('Grace Hopper'), findsOneWidget);
+  });
+
+  testWidgets('Escape dismisses the create dialog without creating a profile',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController();
+
+    await tester.pumpProfileSettings(profilesController: profilesController);
+    await tester.openCreateProfileDialog();
+    await tester.enterText(find.byType(EditableText), 'Zoë’s Laptop');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Create Profile'), findsNothing);
+    expect(profilesController.createdNames, isEmpty);
+  });
+
+  testWidgets('Copy Peer ID copies the row profile peer ID',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController()
+      ..addProfile('Ada Lovelace')
+      ..addProfile('Grace Hopper');
+    final List<Object?> clipboard = <Object?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (MethodCall call) async {
+        if (call.method == 'Clipboard.setData') {
+          clipboard.add((call.arguments as Map<Object?, Object?>)['text']);
+        }
+        return null;
+      },
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+
+    await tester.pumpProfileSettings(profilesController: profilesController);
+
+    final Finder copyGrace = buttonOf(find.descendant(
+      of: find
+          .ancestor(of: find.text('Grace Hopper'), matching: find.byType(Row))
+          .first,
+      matching: find.bySemanticsLabel('Copy Peer ID'),
+    ));
+    expect(tester.getSemantics(copyGrace),
+        isSemantics(tooltip: 'Copy Peer ID', isButton: true));
+    await tester.tap(copyGrace);
+    await tester.pump();
+
+    expect(clipboard, <Object?>['peer-profile-1']);
   });
 }
 
