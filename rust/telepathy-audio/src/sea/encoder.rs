@@ -6,6 +6,15 @@ use crate::sea::codec::{
 use bytes::BytesMut;
 use nnnoiseless::FRAME_SIZE;
 
+/// Highest VBR encoder effort; larger requests are clamped to this value.
+pub const MAX_VBR_EFFORT: u8 = 6;
+
+/// VBR encoder effort suggested for real-time calls. Measured on Linux
+/// x86_64 it adds roughly 110 µs per 10 ms frame and about 1 dB of SNR over
+/// the fast encoder; effort 6 costs about twice as much again for a further
+/// ~0.3 dB.
+pub const RECOMMENDED_VBR_EFFORT: u8 = 2;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct EncoderSettings {
     pub scale_factor_bits: u8,
@@ -13,6 +22,13 @@ pub struct EncoderSettings {
     pub residual_bits: f32, // 2-8
     pub frames_per_chunk: u16,
     pub vbr: bool,
+    /// VBR encoder effort, 0..=6. Zero keeps the fast two-candidate analysis
+    /// and the scalar encode pass (output identical to earlier releases). One
+    /// through six enable the residual-path beam search from upstream
+    /// sea-codec v0.8.0, trading encode time for quality; larger values are
+    /// clamped to [`MAX_VBR_EFFORT`]. Periods longer than 20 frames use the
+    /// scalar pass. Ignored in CBR mode.
+    pub vbr_residual_beam_width: u8,
 }
 
 impl Default for EncoderSettings {
@@ -23,6 +39,7 @@ impl Default for EncoderSettings {
             scale_factor_frames: 20,
             residual_bits: 3.0,
             vbr: false,
+            vbr_residual_beam_width: 0,
         }
     }
 }

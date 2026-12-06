@@ -44,7 +44,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1306791125;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -556097712;
 
 // Section: executor
 
@@ -594,6 +594,53 @@ fn wire__crate__types__CodecConfig_default_impl(
         },
     )
 }
+fn wire__crate__types__CodecConfig_max_vbr_effort_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "CodecConfig_max_vbr_effort",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<CodecConfig>,
+            >>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let mut api_that_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_that, 0, false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_that_guard = api_that_guard.unwrap();
+                let output_ok =
+                    Ok::<_, ()>(crate::types::CodecConfig::max_vbr_effort(&*api_that_guard))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__types__CodecConfig_new_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -624,6 +671,54 @@ fn wire__crate__types__CodecConfig_new_impl(
                     api_enabled,
                     api_vbr,
                     api_residual_bits,
+                ))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__types__CodecConfig_recommended_vbr_effort_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "CodecConfig_recommended_vbr_effort",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<CodecConfig>,
+            >>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let mut api_that_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_that, 0, false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_that_guard = api_that_guard.unwrap();
+                let output_ok = Ok::<_, ()>(crate::types::CodecConfig::recommended_vbr_effort(
+                    &*api_that_guard,
                 ))?;
                 std::result::Result::Ok(output_ok)
             })())
@@ -780,6 +875,55 @@ fn wire__crate__types__CodecConfig_set_vbr_impl(
         },
     )
 }
+fn wire__crate__types__CodecConfig_set_vbr_effort_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "CodecConfig_set_vbr_effort",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<CodecConfig>,
+            >>::sse_decode(&mut deserializer);
+            let api_effort = <u8>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let mut api_that_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_that, 0, false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_that_guard = api_that_guard.unwrap();
+                let output_ok = Ok::<_, ()>({
+                    crate::types::CodecConfig::set_vbr_effort(&*api_that_guard, api_effort);
+                })?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__types__CodecConfig_to_values_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -822,6 +966,53 @@ fn wire__crate__types__CodecConfig_to_values_impl(
                 let api_that_guard = api_that_guard.unwrap();
                 let output_ok =
                     Ok::<_, ()>(crate::types::CodecConfig::to_values(&*api_that_guard))?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
+fn wire__crate__types__CodecConfig_vbr_effort_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "CodecConfig_vbr_effort",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<CodecConfig>,
+            >>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let mut api_that_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_that, 0, false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_that_guard = api_that_guard.unwrap();
+                let output_ok =
+                    Ok::<_, ()>(crate::types::CodecConfig::vbr_effort(&*api_that_guard))?;
                 std::result::Result::Ok(output_ok)
             })())
         },
@@ -7136,123 +7327,123 @@ fn pde_ffi_dispatcher_primary_impl(
     match func_id {
         1 => wire__crate__types__Capabilities_default_impl(port, ptr, rust_vec_len, data_len),
         12 => wire__crate__types__CodecConfig_default_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__types__Contact_get_peer_id_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__types__FrontendNotify_notified_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__types__NetworkConfig_default_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__overlay__Overlay_default_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__overlay__Overlay_disable_impl(port, ptr, rust_vec_len, data_len),
-        44 => wire__crate__overlay__Overlay_enable_impl(port, ptr, rust_vec_len, data_len),
-        45 => wire__crate__overlay__Overlay_hide_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__overlay__Overlay_move_overlay_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__overlay__Overlay_new_impl(port, ptr, rust_vec_len, data_len),
-        49 => wire__crate__overlay__Overlay_set_background_color_impl(
+        23 => wire__crate__types__Contact_get_peer_id_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__types__FrontendNotify_notified_impl(port, ptr, rust_vec_len, data_len),
+        37 => wire__crate__types__NetworkConfig_default_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__overlay__Overlay_default_impl(port, ptr, rust_vec_len, data_len),
+        47 => wire__crate__overlay__Overlay_disable_impl(port, ptr, rust_vec_len, data_len),
+        48 => wire__crate__overlay__Overlay_enable_impl(port, ptr, rust_vec_len, data_len),
+        49 => wire__crate__overlay__Overlay_hide_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__overlay__Overlay_move_overlay_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__overlay__Overlay_new_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__overlay__Overlay_set_background_color_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        50 => wire__crate__overlay__Overlay_set_font_color_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__overlay__Overlay_set_font_height_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__overlay__Overlay_show_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__flutter__PreparedIdentitySwitch_commit_impl(
+        54 => wire__crate__overlay__Overlay_set_font_color_impl(port, ptr, rust_vec_len, data_len),
+        55 => wire__crate__overlay__Overlay_set_font_height_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__overlay__Overlay_show_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__flutter__PreparedIdentitySwitch_commit_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        59 => wire__crate__types__ScreenshareConfig_capabilities_impl(
+        63 => wire__crate__types__ScreenshareConfig_capabilities_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        60 => wire__crate__types__ScreenshareConfig_default_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__types__ScreenshareConfig_new_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__types__ScreenshareConfig_recording_config_impl(
+        64 => wire__crate__types__ScreenshareConfig_default_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__types__ScreenshareConfig_new_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__types__ScreenshareConfig_recording_config_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        64 => wire__crate__types__ScreenshareConfig_update_recording_config_impl(
+        68 => wire__crate__types__ScreenshareConfig_update_recording_config_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        65 => wire__crate__types__ScreenshareConfig_video_capabilities_impl(
+        69 => wire__crate__types__ScreenshareConfig_video_capabilities_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        68 => wire__crate__player__SoundPlayer_play_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__player__SoundPlayer_update_output_device_impl(
+        72 => wire__crate__player__SoundPlayer_play_impl(port, ptr, rust_vec_len, data_len),
+        73 => wire__crate__player__SoundPlayer_update_output_device_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        72 => wire__crate__flutter__Telepathy_audio_test_impl(port, ptr, rust_vec_len, data_len),
-        74 => wire__crate__flutter__Telepathy_end_call_impl(port, ptr, rust_vec_len, data_len),
-        75 => wire__crate__flutter__Telepathy_join_room_impl(port, ptr, rust_vec_len, data_len),
-        76 => wire__crate__flutter__Telepathy_list_devices_impl(port, ptr, rust_vec_len, data_len),
-        80 => wire__crate__flutter__Telepathy_prepare_identity_switch_impl(
+        76 => wire__crate__flutter__Telepathy_audio_test_impl(port, ptr, rust_vec_len, data_len),
+        78 => wire__crate__flutter__Telepathy_end_call_impl(port, ptr, rust_vec_len, data_len),
+        79 => wire__crate__flutter__Telepathy_join_room_impl(port, ptr, rust_vec_len, data_len),
+        80 => wire__crate__flutter__Telepathy_list_devices_impl(port, ptr, rust_vec_len, data_len),
+        84 => wire__crate__flutter__Telepathy_prepare_identity_switch_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        81 => wire__crate__flutter__Telepathy_request_video_source_impl(
+        85 => wire__crate__flutter__Telepathy_request_video_source_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        82 => {
+        86 => {
             wire__crate__flutter__Telepathy_restart_manager_impl(port, ptr, rust_vec_len, data_len)
         }
-        84 => wire__crate__flutter__Telepathy_send_chat_impl(port, ptr, rust_vec_len, data_len),
-        89 => wire__crate__flutter__Telepathy_set_identity_impl(port, ptr, rust_vec_len, data_len),
-        90 => {
+        88 => wire__crate__flutter__Telepathy_send_chat_impl(port, ptr, rust_vec_len, data_len),
+        93 => wire__crate__flutter__Telepathy_set_identity_impl(port, ptr, rust_vec_len, data_len),
+        94 => {
             wire__crate__flutter__Telepathy_set_input_device_impl(port, ptr, rust_vec_len, data_len)
         }
-        92 => wire__crate__flutter__Telepathy_set_model_impl(port, ptr, rust_vec_len, data_len),
-        94 => wire__crate__flutter__Telepathy_set_output_device_impl(
+        96 => wire__crate__flutter__Telepathy_set_model_impl(port, ptr, rust_vec_len, data_len),
+        98 => wire__crate__flutter__Telepathy_set_output_device_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        99 => wire__crate__flutter__Telepathy_shutdown_impl(port, ptr, rust_vec_len, data_len),
-        100 => wire__crate__flutter__Telepathy_start_call_impl(port, ptr, rust_vec_len, data_len),
-        101 => {
+        103 => wire__crate__flutter__Telepathy_shutdown_impl(port, ptr, rust_vec_len, data_len),
+        104 => wire__crate__flutter__Telepathy_start_call_impl(port, ptr, rust_vec_len, data_len),
+        105 => {
             wire__crate__flutter__Telepathy_start_manager_impl(port, ptr, rust_vec_len, data_len)
         }
-        102 => {
+        106 => {
             wire__crate__flutter__Telepathy_start_session_impl(port, ptr, rust_vec_len, data_len)
         }
-        103 => wire__crate__flutter__Telepathy_stop_session_impl(port, ptr, rust_vec_len, data_len),
-        104 => wire__crate__flutter__Telepathy_stop_video_source_impl(
+        107 => wire__crate__flutter__Telepathy_stop_session_impl(port, ptr, rust_vec_len, data_len),
+        108 => wire__crate__flutter__Telepathy_stop_video_source_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        105 => wire__crate__flutter__Telepathy_video_capabilities_impl(
+        109 => wire__crate__flutter__Telepathy_video_capabilities_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        108 => wire__crate__player__load_ringtone_impl(port, ptr, rust_vec_len, data_len),
-        111 => wire__crate__flutter__utils__screenshare_available_impl(
+        112 => wire__crate__player__load_ringtone_impl(port, ptr, rust_vec_len, data_len),
+        115 => wire__crate__flutter__utils__screenshare_available_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        112 => wire__crate__types__statistics_default_impl(port, ptr, rust_vec_len, data_len),
+        116 => wire__crate__types__statistics_default_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -7287,83 +7478,89 @@ fn pde_ffi_dispatcher_sync_impl(
         9 => wire__crate__types__ChatMessage_clear_attachments_impl(ptr, rust_vec_len, data_len),
         10 => wire__crate__types__ChatMessage_is_sender_impl(ptr, rust_vec_len, data_len),
         11 => wire__crate__types__ChatMessage_time_impl(ptr, rust_vec_len, data_len),
-        13 => wire__crate__types__CodecConfig_new_impl(ptr, rust_vec_len, data_len),
-        14 => wire__crate__types__CodecConfig_set_enabled_impl(ptr, rust_vec_len, data_len),
-        15 => wire__crate__types__CodecConfig_set_residual_bits_impl(ptr, rust_vec_len, data_len),
-        16 => wire__crate__types__CodecConfig_set_vbr_impl(ptr, rust_vec_len, data_len),
-        17 => wire__crate__types__CodecConfig_to_values_impl(ptr, rust_vec_len, data_len),
-        18 => wire__crate__types__Contact_from_parts_impl(ptr, rust_vec_len, data_len),
-        20 => wire__crate__types__Contact_id_impl(ptr, rust_vec_len, data_len),
-        21 => wire__crate__types__Contact_id_eq_impl(ptr, rust_vec_len, data_len),
-        22 => wire__crate__types__Contact_new_impl(ptr, rust_vec_len, data_len),
-        23 => wire__crate__types__Contact_nickname_impl(ptr, rust_vec_len, data_len),
-        24 => wire__crate__types__Contact_output_volume_impl(ptr, rust_vec_len, data_len),
-        25 => wire__crate__types__Contact_peer_id_impl(ptr, rust_vec_len, data_len),
-        26 => wire__crate__types__Contact_pub_clone_impl(ptr, rust_vec_len, data_len),
-        27 => wire__crate__types__Contact_set_nickname_impl(ptr, rust_vec_len, data_len),
-        28 => wire__crate__types__Contact_set_output_volume_impl(ptr, rust_vec_len, data_len),
-        29 => wire__crate__flutter__FlutterCallbacks_new_impl(ptr, rust_vec_len, data_len),
-        30 => wire__crate__player__FlutterSoundHandle_cancel_impl(ptr, rust_vec_len, data_len),
-        32 => wire__crate__types__FrontendNotify_notify_impl(ptr, rust_vec_len, data_len),
-        34 => {
+        13 => wire__crate__types__CodecConfig_max_vbr_effort_impl(ptr, rust_vec_len, data_len),
+        14 => wire__crate__types__CodecConfig_new_impl(ptr, rust_vec_len, data_len),
+        15 => {
+            wire__crate__types__CodecConfig_recommended_vbr_effort_impl(ptr, rust_vec_len, data_len)
+        }
+        16 => wire__crate__types__CodecConfig_set_enabled_impl(ptr, rust_vec_len, data_len),
+        17 => wire__crate__types__CodecConfig_set_residual_bits_impl(ptr, rust_vec_len, data_len),
+        18 => wire__crate__types__CodecConfig_set_vbr_impl(ptr, rust_vec_len, data_len),
+        19 => wire__crate__types__CodecConfig_set_vbr_effort_impl(ptr, rust_vec_len, data_len),
+        20 => wire__crate__types__CodecConfig_to_values_impl(ptr, rust_vec_len, data_len),
+        21 => wire__crate__types__CodecConfig_vbr_effort_impl(ptr, rust_vec_len, data_len),
+        22 => wire__crate__types__Contact_from_parts_impl(ptr, rust_vec_len, data_len),
+        24 => wire__crate__types__Contact_id_impl(ptr, rust_vec_len, data_len),
+        25 => wire__crate__types__Contact_id_eq_impl(ptr, rust_vec_len, data_len),
+        26 => wire__crate__types__Contact_new_impl(ptr, rust_vec_len, data_len),
+        27 => wire__crate__types__Contact_nickname_impl(ptr, rust_vec_len, data_len),
+        28 => wire__crate__types__Contact_output_volume_impl(ptr, rust_vec_len, data_len),
+        29 => wire__crate__types__Contact_peer_id_impl(ptr, rust_vec_len, data_len),
+        30 => wire__crate__types__Contact_pub_clone_impl(ptr, rust_vec_len, data_len),
+        31 => wire__crate__types__Contact_set_nickname_impl(ptr, rust_vec_len, data_len),
+        32 => wire__crate__types__Contact_set_output_volume_impl(ptr, rust_vec_len, data_len),
+        33 => wire__crate__flutter__FlutterCallbacks_new_impl(ptr, rust_vec_len, data_len),
+        34 => wire__crate__player__FlutterSoundHandle_cancel_impl(ptr, rust_vec_len, data_len),
+        36 => wire__crate__types__FrontendNotify_notify_impl(ptr, rust_vec_len, data_len),
+        38 => {
             wire__crate__types__NetworkConfig_get_bind_addresses_impl(ptr, rust_vec_len, data_len)
         }
-        35 => wire__crate__types__NetworkConfig_get_dns_endpoint_impl(ptr, rust_vec_len, data_len),
-        36 => wire__crate__types__NetworkConfig_get_dns_origin_domain_impl(
+        39 => wire__crate__types__NetworkConfig_get_dns_endpoint_impl(ptr, rust_vec_len, data_len),
+        40 => wire__crate__types__NetworkConfig_get_dns_origin_domain_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        37 => wire__crate__types__NetworkConfig_get_listen_port_impl(ptr, rust_vec_len, data_len),
-        38 => wire__crate__types__NetworkConfig_get_pkarr_relay_impl(ptr, rust_vec_len, data_len),
-        39 => wire__crate__types__NetworkConfig_get_relays_impl(ptr, rust_vec_len, data_len),
-        40 => wire__crate__types__NetworkConfig_new_impl(ptr, rust_vec_len, data_len),
-        41 => wire__crate__types__NetworkConfig_update_impl(ptr, rust_vec_len, data_len),
-        48 => wire__crate__overlay__Overlay_screen_resolution_impl(ptr, rust_vec_len, data_len),
-        54 => wire__crate__types__RecordingConfig_bitrate_impl(ptr, rust_vec_len, data_len),
-        55 => wire__crate__types__RecordingConfig_device_impl(ptr, rust_vec_len, data_len),
-        56 => wire__crate__types__RecordingConfig_encoder_impl(ptr, rust_vec_len, data_len),
-        57 => wire__crate__types__RecordingConfig_framerate_impl(ptr, rust_vec_len, data_len),
-        58 => wire__crate__types__RecordingConfig_height_impl(ptr, rust_vec_len, data_len),
-        63 => wire__crate__types__ScreenshareConfig_to_bytes_impl(ptr, rust_vec_len, data_len),
-        66 => wire__crate__player__SoundPlayer_host_impl(ptr, rust_vec_len, data_len),
-        67 => wire__crate__player__SoundPlayer_new_impl(ptr, rust_vec_len, data_len),
-        70 => {
+        41 => wire__crate__types__NetworkConfig_get_listen_port_impl(ptr, rust_vec_len, data_len),
+        42 => wire__crate__types__NetworkConfig_get_pkarr_relay_impl(ptr, rust_vec_len, data_len),
+        43 => wire__crate__types__NetworkConfig_get_relays_impl(ptr, rust_vec_len, data_len),
+        44 => wire__crate__types__NetworkConfig_new_impl(ptr, rust_vec_len, data_len),
+        45 => wire__crate__types__NetworkConfig_update_impl(ptr, rust_vec_len, data_len),
+        52 => wire__crate__overlay__Overlay_screen_resolution_impl(ptr, rust_vec_len, data_len),
+        58 => wire__crate__types__RecordingConfig_bitrate_impl(ptr, rust_vec_len, data_len),
+        59 => wire__crate__types__RecordingConfig_device_impl(ptr, rust_vec_len, data_len),
+        60 => wire__crate__types__RecordingConfig_encoder_impl(ptr, rust_vec_len, data_len),
+        61 => wire__crate__types__RecordingConfig_framerate_impl(ptr, rust_vec_len, data_len),
+        62 => wire__crate__types__RecordingConfig_height_impl(ptr, rust_vec_len, data_len),
+        67 => wire__crate__types__ScreenshareConfig_to_bytes_impl(ptr, rust_vec_len, data_len),
+        70 => wire__crate__player__SoundPlayer_host_impl(ptr, rust_vec_len, data_len),
+        71 => wire__crate__player__SoundPlayer_new_impl(ptr, rust_vec_len, data_len),
+        74 => {
             wire__crate__player__SoundPlayer_update_output_volume_impl(ptr, rust_vec_len, data_len)
         }
-        71 => wire__crate__flutter__StartOperation_cancel_impl(ptr, rust_vec_len, data_len),
-        73 => wire__crate__flutter__Telepathy_build_chat_impl(ptr, rust_vec_len, data_len),
-        77 => wire__crate__flutter__Telepathy_new_impl(ptr, rust_vec_len, data_len),
-        78 => wire__crate__flutter__Telepathy_new_start_operation_impl(ptr, rust_vec_len, data_len),
-        79 => wire__crate__flutter__Telepathy_pause_statistics_impl(ptr, rust_vec_len, data_len),
-        83 => wire__crate__flutter__Telepathy_resume_statistics_impl(ptr, rust_vec_len, data_len),
-        85 => wire__crate__flutter__Telepathy_set_contact_output_volume_impl(
+        75 => wire__crate__flutter__StartOperation_cancel_impl(ptr, rust_vec_len, data_len),
+        77 => wire__crate__flutter__Telepathy_build_chat_impl(ptr, rust_vec_len, data_len),
+        81 => wire__crate__flutter__Telepathy_new_impl(ptr, rust_vec_len, data_len),
+        82 => wire__crate__flutter__Telepathy_new_start_operation_impl(ptr, rust_vec_len, data_len),
+        83 => wire__crate__flutter__Telepathy_pause_statistics_impl(ptr, rust_vec_len, data_len),
+        87 => wire__crate__flutter__Telepathy_resume_statistics_impl(ptr, rust_vec_len, data_len),
+        89 => wire__crate__flutter__Telepathy_set_contact_output_volume_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        86 => wire__crate__flutter__Telepathy_set_deafened_impl(ptr, rust_vec_len, data_len),
-        87 => wire__crate__flutter__Telepathy_set_denoise_impl(ptr, rust_vec_len, data_len),
-        88 => wire__crate__flutter__Telepathy_set_efficiency_mode_impl(ptr, rust_vec_len, data_len),
-        91 => wire__crate__flutter__Telepathy_set_input_volume_impl(ptr, rust_vec_len, data_len),
-        93 => wire__crate__flutter__Telepathy_set_muted_impl(ptr, rust_vec_len, data_len),
-        95 => wire__crate__flutter__Telepathy_set_output_volume_impl(ptr, rust_vec_len, data_len),
-        96 => wire__crate__flutter__Telepathy_set_play_custom_ringtones_impl(
+        90 => wire__crate__flutter__Telepathy_set_deafened_impl(ptr, rust_vec_len, data_len),
+        91 => wire__crate__flutter__Telepathy_set_denoise_impl(ptr, rust_vec_len, data_len),
+        92 => wire__crate__flutter__Telepathy_set_efficiency_mode_impl(ptr, rust_vec_len, data_len),
+        95 => wire__crate__flutter__Telepathy_set_input_volume_impl(ptr, rust_vec_len, data_len),
+        97 => wire__crate__flutter__Telepathy_set_muted_impl(ptr, rust_vec_len, data_len),
+        99 => wire__crate__flutter__Telepathy_set_output_volume_impl(ptr, rust_vec_len, data_len),
+        100 => wire__crate__flutter__Telepathy_set_play_custom_ringtones_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        97 => wire__crate__flutter__Telepathy_set_rms_threshold_impl(ptr, rust_vec_len, data_len),
-        98 => wire__crate__flutter__Telepathy_set_send_custom_ringtone_impl(
+        101 => wire__crate__flutter__Telepathy_set_rms_threshold_impl(ptr, rust_vec_len, data_len),
+        102 => wire__crate__flutter__Telepathy_set_send_custom_ringtone_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        106 => wire__crate__flutter__logging__create_log_stream_impl(ptr, rust_vec_len, data_len),
-        107 => wire__crate__flutter__utils__generate_keys_impl(ptr, rust_vec_len, data_len),
-        109 => wire__crate__flutter__utils__room_hash_impl(ptr, rust_vec_len, data_len),
-        110 => wire__crate__flutter__logging__rust_set_up_impl(ptr, rust_vec_len, data_len),
-        113 => wire__crate__flutter__utils__validate_peer_id_impl(ptr, rust_vec_len, data_len),
+        110 => wire__crate__flutter__logging__create_log_stream_impl(ptr, rust_vec_len, data_len),
+        111 => wire__crate__flutter__utils__generate_keys_impl(ptr, rust_vec_len, data_len),
+        113 => wire__crate__flutter__utils__room_hash_impl(ptr, rust_vec_len, data_len),
+        114 => wire__crate__flutter__logging__rust_set_up_impl(ptr, rust_vec_len, data_len),
+        117 => wire__crate__flutter__utils__validate_peer_id_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

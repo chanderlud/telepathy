@@ -368,10 +368,20 @@ class _AudioSettingsState extends State<AudioSettings> {
         Consumer<NetworkSettingsController>(
           builder: (BuildContext context,
               NetworkSettingsController networkSettingsController, _) {
-            final values = networkSettingsController.codecConfig.toValues();
+            final codecConfig = networkSettingsController.codecConfig;
+            final values = codecConfig.toValues();
             final bool codecEnabled = values.$1;
             final bool codecVbr = values.$2;
             final double residualBits = values.$3.clamp(2.0, 8.0).toDouble();
+            final int maxVbrEffort = codecConfig.maxVbrEffort();
+            final int recommendedVbrEffort = codecConfig.recommendedVbrEffort();
+            final int vbrEffort =
+                codecConfig.vbrEffort().clamp(0, maxVbrEffort).toInt();
+            final String vbrEffortLabel = vbrEffort == 0
+                ? 'Off'
+                : vbrEffort == recommendedVbrEffort
+                    ? '$vbrEffort (Recommended)'
+                    : '$vbrEffort';
 
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -397,6 +407,27 @@ class _AudioSettingsState extends State<AudioSettings> {
                       },
                     ),
                   ),
+                  if (codecVbr) ...[
+                    const SizedBox(height: 12),
+                    _settingsSwitchRow(
+                      label: 'VBR Effort',
+                      trailing: Text(
+                        vbrEffortLabel,
+                        style: const TextStyle(fontSize: 16),
+                      ),
+                    ),
+                    Slider(
+                      min: 0,
+                      max: maxVbrEffort.toDouble(),
+                      divisions: maxVbrEffort,
+                      value: vbrEffort.toDouble(),
+                      label: vbrEffortLabel,
+                      onChanged: (value) {
+                        networkSettingsController
+                            .updateCodecVbrEffort(value.round());
+                      },
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   const Text(
                     'Residual Bits',

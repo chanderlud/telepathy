@@ -273,14 +273,18 @@ where
             .sink(KanalSink::new(sender));
 
         if codec_enabled {
-            builder = builder.codec(
-                if vbr {
-                    CodecBitrateMode::Vbr
-                } else {
-                    CodecBitrateMode::Cbr
-                },
-                residual_bits,
-            )
+            builder = builder
+                .codec(
+                    if vbr {
+                        CodecBitrateMode::Vbr
+                    } else {
+                        CodecBitrateMode::Cbr
+                    },
+                    residual_bits,
+                )
+                // encoder-only, so the local preference applies even when the
+                // peer is the one that asked for VBR
+                .codec_vbr_effort(self.core_state.codec_config.vbr_effort());
         }
 
         if self.core_state.denoise.load(Relaxed) {

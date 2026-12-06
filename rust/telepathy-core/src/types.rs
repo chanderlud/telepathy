@@ -16,7 +16,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::RwLock as StdRwLock;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32};
+use telepathy_audio::sea::encoder::{MAX_VBR_EFFORT, RECOMMENDED_VBR_EFFORT};
 use tokio::sync::{Notify, RwLock};
 use url::Url;
 use uuid::Uuid;
@@ -801,6 +802,10 @@ pub struct CodecConfig {
 
     /// the compression level
     pub(crate) residual_bits: Arc<AtomicF32>,
+
+    /// local VBR encoder effort (0 = fast encoder). Encoder-only, so it is
+    /// not negotiated with the peer and applies whenever this side encodes VBR.
+    pub(crate) vbr_effort: Arc<AtomicU8>,
 }
 
 impl CodecConfig {
@@ -810,7 +815,20 @@ impl CodecConfig {
             enabled: Arc::new(AtomicBool::new(enabled)),
             vbr: Arc::new(AtomicBool::new(vbr)),
             residual_bits: Arc::new(AtomicF32::new(residual_bits)),
+            vbr_effort: Arc::new(AtomicU8::new(0)),
         }
+    }
+
+    /// Highest accepted VBR encoder effort.
+    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
+    pub fn max_vbr_effort(&self) -> u8 {
+        MAX_VBR_EFFORT
+    }
+
+    /// VBR encoder effort suggested for live calls.
+    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
+    pub fn recommended_vbr_effort(&self) -> u8 {
+        RECOMMENDED_VBR_EFFORT
     }
 
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
@@ -826,6 +844,18 @@ impl CodecConfig {
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
     pub fn set_residual_bits(&self, residual_bits: f32) {
         self.residual_bits.store(residual_bits, Relaxed);
+    }
+
+    /// Sets the local VBR encoder effort; values above the maximum effort are
+    /// clamped. Takes effect when the next call or audio test starts.
+    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
+    pub fn set_vbr_effort(&self, effort: u8) {
+        self.vbr_effort.store(effort.min(MAX_VBR_EFFORT), Relaxed);
+    }
+
+    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
+    pub fn vbr_effort(&self) -> u8 {
+        self.vbr_effort.load(Relaxed)
     }
 
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]

@@ -36,6 +36,7 @@ class AppTheme {
         trackShape: CustomTrackShape(),
         inactiveTrackColor: const Color(0xFF121212),
         activeTrackColor: Color(primaryColor),
+        tickMarkShape: SliderTickMarkShape.noTickMark,
         mouseCursor: WidgetStateMouseCursor.clickable,
       ),
       colorScheme: colorScheme,
