@@ -7,6 +7,7 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/testing/mock_backend.dart' show MockSecurity;
 import 'package:telepathy/screens/settings/sections/connections.dart';
+import 'package:telepathy/widgets/common/custom_switch.dart';
 
 import '../../../support/fake_contact.dart';
 import '../../../widgets/home/support/layout_harness.dart';
@@ -81,11 +82,12 @@ void main() {
   setUpAll(Harness.loadAppFont);
 
   Future<(Harness, _RecordingTelepathy)> pumpSection(
-      WidgetTester tester, List<ConnectionDetails> details) async {
+      WidgetTester tester, List<ConnectionDetails> details,
+      {double width = 650}) async {
     final harness = await Harness.create();
     harness.addContact(FakeContact(id: anaPeerId, contactNickname: 'Ana Lima'));
     final telepathy = _RecordingTelepathy(details);
-    setCanvasSize(tester, const Size(1000, 900));
+    setCanvasSize(tester, Size(width + 40, 900));
     await tester.pumpWidget(MultiProvider(
       providers: [
         ChangeNotifierProvider<ProfilesController>.value(
@@ -98,9 +100,9 @@ void main() {
       ],
       child: MaterialApp(
         theme: ThemeData(fontFamily: 'Nunito'),
-        home: const Scaffold(
+        home: Scaffold(
           body: SingleChildScrollView(
-            child: SizedBox(width: 650, child: ConnectionsSettings()),
+            child: SizedBox(width: width, child: const ConnectionsSettings()),
           ),
         ),
       ),
@@ -118,7 +120,7 @@ void main() {
     final (harness, telepathy) = await pumpSection(tester, const []);
 
     expect(find.textContaining("web app can't connect"), findsNothing);
-    await tester.tap(find.text('Post-quantum only'));
+    await tester.tap(find.byType(CustomSwitch));
     await tester.pump();
 
     expect(telepathy.policies, [EncryptionPolicy.requirePostQuantum]);
@@ -130,7 +132,7 @@ void main() {
         reason: 'the choice survives a restart');
     expect(find.textContaining("web app can't connect"), findsOneWidget);
 
-    await tester.tap(find.textContaining('Prefer post-quantum'));
+    await tester.tap(find.byType(CustomSwitch));
     await tester.pump();
     expect(telepathy.policies.last, EncryptionPolicy.preferPostQuantum);
     expect(find.textContaining("web app can't connect"), findsNothing);
@@ -159,6 +161,19 @@ void main() {
     expect(find.text('192.168.1.42:41873'), findsOneWidget);
     expect(find.text('Direct IPv4'), findsOneWidget);
     expect(find.text('8.1 Mb/s'), findsOneWidget);
+    await unmount(tester);
+  });
+
+  testWidgets('phone width keeps every column inside the table',
+      (WidgetTester tester) async {
+    // A RenderFlex overflow fails the test, so this pins the compact layout.
+    await pumpSection(tester, liveSessions, width: 350);
+
+    expect(find.text('Classical'), findsNothing,
+        reason: 'narrow tables show the shield without a label');
+    expect(find.bySemanticsLabel('Classical encryption'), findsOneWidget);
+    expect(find.bySemanticsLabel('Post-quantum encryption'), findsOneWidget);
+    expect(find.text('Relay'), findsOneWidget);
     await unmount(tester);
   });
 

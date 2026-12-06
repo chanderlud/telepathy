@@ -18,12 +18,19 @@ abstract final class TelepathyColors {
   static const Color raised = Color(0xFF27292A);
 
   static const Color divider = Color(0xFF33363A);
-  static const Color foreground = Color(0xFFF2F2F2);
-  static const Color muted = Color(0xFFA3A8AD);
 
-  static const Color positive = Color(0xFF3DDC97);
-  static const Color caution = Color(0xFFF5B041);
-  static const Color danger = Color(0xFFEF5350);
+  /// Pill outline, matching the room member chips (35% of the white outline).
+  static const Color outline = Color(0x59FFFFFF);
+  static const Color foreground = Color(0xFFFFFFFF);
+
+  /// Secondary text, matching the existing `Colors.grey.shade400` labels.
+  static const Color muted = Color(0xFFBDBDBD);
+
+  /// Status colors already used by the app: the online dot, the networking
+  /// warning, and the stopped session manager.
+  static const Color positive = Color(0xFF22C55E);
+  static const Color caution = Color(0xFFFFC107);
+  static const Color danger = Color(0xFFDC2626);
 }
 
 /// Text styles for the custom widgets. Each names the app font so text renders the

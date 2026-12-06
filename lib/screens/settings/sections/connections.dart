@@ -9,6 +9,8 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/theme/tokens.dart';
 import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/widgets/call/session_security_badge.dart'
+    show securityIcon;
 import 'package:telepathy/widgets/common/index.dart';
 
 /// Settings section for the session encryption policy and the live connection table.
@@ -44,43 +46,62 @@ class _EncryptionPolicySection extends StatelessWidget {
       context.read<Telepathy>().setEncryptionPolicy(policy: value);
     }
 
+    final bool required = policy == EncryptionPolicy.requirePostQuantum;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
         const Text('Session encryption', style: TelepathyText.heading),
-        const SizedBox(height: 2),
-        const Text('Applies to calls, rooms, chat and screen sharing.',
-            style: TelepathyText.caption),
-        const SizedBox(height: 12),
-        OptionCard(
-          title: 'Prefer post-quantum',
-          note: '(recommended)',
-          description:
-              'Uses X25519 + ML-KEM-768 whenever the other device supports it, '
-              'and falls back to X25519 otherwise.',
-          selected: policy == EncryptionPolicy.preferPostQuantum,
-          onSelected: () => select(EncryptionPolicy.preferPostQuantum),
+        const SizedBox(height: 8),
+        // Same row shape as the Networking toggles.
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text('Post-quantum only',
+                style: TextStyle(fontWeight: FontWeight.w600)),
+            CustomSwitch(
+              value: required,
+              disabled: kIsWeb,
+              onChanged: (bool value) => select(value
+                  ? EncryptionPolicy.requirePostQuantum
+                  : EncryptionPolicy.preferPostQuantum),
+            ),
+          ],
         ),
-        const SizedBox(height: 10),
-        OptionCard(
-          title: 'Post-quantum only',
-          description: kIsWeb
-              ? "Not available in the web app, which can't use post-quantum key exchange yet."
-              : "Refuses sessions that can't use a post-quantum key exchange.",
-          enabled: !kIsWeb,
-          selected: policy == EncryptionPolicy.requirePostQuantum,
-          onSelected: () => select(EncryptionPolicy.requirePostQuantum),
+        const Text(
+          kIsWeb
+              ? "Not available in the web app, which can't use post-quantum "
+                  'key exchange yet.'
+              : 'Telepathy always offers X25519 + ML-KEM-768 and falls back to '
+                  "classical X25519 when the other device can't use it. Turn "
+                  'this on to refuse those sessions instead.',
+          style: TelepathyText.caption,
         ),
-        if (policy == EncryptionPolicy.requirePostQuantum) ...[
-          const SizedBox(height: 12),
-          const Notice(
-            tone: StatusTone.caution,
-            icon: classicalIcon,
-            text:
-                "Contacts using the web app can't connect to you while this is on. "
-                "Sessions that aren't post-quantum end right away, and you'll see who "
-                'was refused.',
+        if (required) ...[
+          const SizedBox(height: 14),
+          // Same treatment as the Networking page warning.
+          const Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              StatusIcon(
+                icon: classicalIcon,
+                tone: StatusTone.caution,
+                semanticsLabel: 'Warning',
+                size: 20,
+              ),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  "Contacts using the web app can't connect to you while this "
+                  "is on. Sessions that aren't post-quantum end right away.",
+                  style: TextStyle(
+                    color: Color(0xFFFF8F00),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ],
@@ -173,6 +194,7 @@ class _ActiveConnectionsState extends State<ActiveConnections> {
                               session: session,
                               compact: compact,
                               expanded: _expanded.contains(session.peerId),
+                              isLast: identical(session, details.last),
                               onToggle: () => setState(() {
                                 if (!_expanded.remove(session.peerId)) {
                                   _expanded.add(session.peerId);
@@ -253,6 +275,7 @@ class _SessionRow extends StatefulWidget {
     required this.session,
     required this.compact,
     required this.expanded,
+    required this.isLast,
     required this.onToggle,
   });
 
@@ -260,6 +283,9 @@ class _SessionRow extends StatefulWidget {
   final ConnectionDetails session;
   final bool compact;
   final bool expanded;
+
+  /// The panel's own padding closes the table, so the last row has no rule.
+  final bool isLast;
   final VoidCallback onToggle;
 
   @override
@@ -283,6 +309,7 @@ class _SessionRowState extends State<_SessionRow> {
         fontFeatures: [FontFeature.tabularFigures()]);
 
     return Semantics(
+      container: true,
       button: true,
       expanded: widget.expanded,
       label: 'Connection with ${widget.name}',
@@ -297,7 +324,7 @@ class _SessionRowState extends State<_SessionRow> {
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
             decoration: BoxDecoration(
               color: _hovered ? const Color(0x08FFFFFF) : null,
-              border: widget.expanded
+              border: widget.expanded || widget.isLast
                   ? null
                   : const Border(
                       bottom: BorderSide(color: TelepathyColors.divider)),
@@ -308,16 +335,20 @@ class _SessionRowState extends State<_SessionRow> {
                     style: TelepathyText.label.copyWith(fontSize: 13),
                     overflow: TextOverflow.ellipsis,
                     maxLines: 1),
-                session.security.postQuantum
-                    ? const StatusChip(
-                        label: 'PQ',
-                        tone: StatusTone.positive,
-                        icon: postQuantumIcon,
-                        semanticsLabel: 'Post-quantum')
-                    : const StatusChip(
-                        label: 'Classical',
-                        tone: StatusTone.caution,
-                        icon: classicalIcon),
+                // Narrow tables show the shield alone, as the contact rows do.
+                if (widget.compact)
+                  securityIcon(session.security)
+                else if (session.security.postQuantum)
+                  const StatusChip(
+                      label: 'PQ',
+                      tone: StatusTone.positive,
+                      icon: postQuantumIcon,
+                      semanticsLabel: 'Post-quantum')
+                else
+                  const StatusChip(
+                      label: 'Classical',
+                      tone: StatusTone.caution,
+                      icon: classicalIcon),
                 Text(_routeLabel(path), style: value),
                 Text(path == null ? '—' : '${path.rttMs} ms', style: value),
                 Text(formatLoss(lost, sent), style: value),

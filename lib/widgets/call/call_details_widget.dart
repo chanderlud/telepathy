@@ -6,11 +6,23 @@ import 'package:telepathy/widgets/call/session_security_badge.dart';
 import 'package:telepathy/widgets/common/index.dart';
 
 /// A widget which displays details about the call.
-class CallDetailsWidget extends StatelessWidget {
+class CallDetailsWidget extends StatefulWidget {
   const CallDetailsWidget({super.key});
 
   @override
+  State<CallDetailsWidget> createState() => _CallDetailsWidgetState();
+}
+
+class _CallDetailsWidgetState extends State<CallDetailsWidget> {
+  /// Whether the card shows the session encryption instead of call statistics.
+  bool _showSecurity = false;
+
+  @override
   Widget build(BuildContext context) {
+    final List<SecurityParticipant> participants = activeCallParticipants(
+        context.watch<StateController>(), context.watch<ProfilesController>());
+    final bool showSecurity = _showSecurity && participants.isNotEmpty;
+
     return LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
       // The loss chart is the only dispensable element; drop it when the
@@ -45,109 +57,128 @@ class CallDetailsWidget extends StatelessWidget {
                         maxLines: 1);
                   }),
                 ),
-                const SizedBox(width: 8),
-                const SessionSecurityBadge(),
+                if (participants.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  SessionSecurityBadge(
+                    participants: participants,
+                    expanded: showSecurity,
+                    onToggle: () =>
+                        setState(() => _showSecurity = !showSecurity),
+                  ),
+                ],
               ],
             ),
             const SizedBox(height: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (showChart) ...[
-                    Flexible(
-                      fit: FlexFit.loose,
-                      child: RepaintBoundary(
-                        child: Selector<StatisticsController, int>(
-                          selector: (context, c) => c.lossWindowVersion,
-                          builder: (context, version, child) {
-                            final controller =
-                                context.read<StatisticsController>();
-                            return GradientMiniLineChart(
-                              values: controller.lossWindow,
-                              version: version,
-                              maxValue: controller.lossWindowMax,
-                              strokeWidth: 2,
+            if (showSecurity)
+              Expanded(
+                child: SingleChildScrollView(
+                  child: SessionSecurityDetails(
+                    participants: participants,
+                    isRoom: context.read<StateController>().activeRoom != null,
+                  ),
+                ),
+              )
+            else
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (showChart) ...[
+                      Flexible(
+                        fit: FlexFit.loose,
+                        child: RepaintBoundary(
+                          child: Selector<StatisticsController, int>(
+                            selector: (context, c) => c.lossWindowVersion,
+                            builder: (context, version, child) {
+                              final controller =
+                                  context.read<StatisticsController>();
+                              return GradientMiniLineChart(
+                                values: controller.lossWindow,
+                                version: version,
+                                maxValue: controller.lossWindowMax,
+                                strokeWidth: 2,
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                    ],
+                    Text('Input level',
+                        style: Theme.of(context).textTheme.labelLarge),
+                    const SizedBox(height: 7),
+                    RepaintBoundary(
+                      child: Selector<StatisticsController, double>(
+                        selector: (context, c) => c.inputLevel,
+                        builder: (context, inputLevel, child) {
+                          return AudioLevel(
+                              level: inputLevel, numRectangles: 20);
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 9),
+                    Text('Output level',
+                        style: Theme.of(context).textTheme.labelLarge),
+                    const SizedBox(height: 7),
+                    RepaintBoundary(
+                      child: Selector<StatisticsController, double>(
+                        selector: (context, c) => c.outputLevel,
+                        builder: (context, outputLevel, child) {
+                          return AudioLevel(
+                              level: outputLevel, numRectangles: 20);
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Selector<StatisticsController, int>(
+                          selector: (context, c) => c.latency,
+                          builder: (context, latency, child) {
+                            Color color = getColor(latency / 200);
+                            return Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                SvgPicture.asset('assets/icons/Latency.svg',
+                                    colorFilter: ColorFilter.mode(
+                                        color, BlendMode.srcIn),
+                                    semanticsLabel: 'Latency icon'),
+                                const SizedBox(width: 7),
+                                Text('$latency ms',
+                                    style:
+                                        Theme.of(context).textTheme.bodySmall),
+                              ],
                             );
                           },
                         ),
-                      ),
+                        const Spacer(),
+                        SvgPicture.asset('assets/icons/Upload.svg',
+                            semanticsLabel: 'Upload icon'),
+                        const SizedBox(width: 4),
+                        Selector<StatisticsController, String>(
+                          selector: (context, c) => c.upload,
+                          builder: (context, upload, child) {
+                            return Text(upload,
+                                style: Theme.of(context).textTheme.bodySmall);
+                          },
+                        ),
+                        const Spacer(),
+                        SvgPicture.asset('assets/icons/Download.svg',
+                            semanticsLabel: 'Download icon'),
+                        const SizedBox(width: 4),
+                        Selector<StatisticsController, String>(
+                          selector: (context, c) => c.download,
+                          builder: (context, download, child) {
+                            return Text(download,
+                                style: Theme.of(context).textTheme.bodySmall);
+                          },
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 6),
                   ],
-                  Text('Input level',
-                      style: Theme.of(context).textTheme.labelLarge),
-                  const SizedBox(height: 7),
-                  RepaintBoundary(
-                    child: Selector<StatisticsController, double>(
-                      selector: (context, c) => c.inputLevel,
-                      builder: (context, inputLevel, child) {
-                        return AudioLevel(level: inputLevel, numRectangles: 20);
-                      },
-                    ),
-                  ),
-                  const SizedBox(height: 9),
-                  Text('Output level',
-                      style: Theme.of(context).textTheme.labelLarge),
-                  const SizedBox(height: 7),
-                  RepaintBoundary(
-                    child: Selector<StatisticsController, double>(
-                      selector: (context, c) => c.outputLevel,
-                      builder: (context, outputLevel, child) {
-                        return AudioLevel(
-                            level: outputLevel, numRectangles: 20);
-                      },
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Selector<StatisticsController, int>(
-                        selector: (context, c) => c.latency,
-                        builder: (context, latency, child) {
-                          Color color = getColor(latency / 200);
-                          return Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              SvgPicture.asset('assets/icons/Latency.svg',
-                                  colorFilter:
-                                      ColorFilter.mode(color, BlendMode.srcIn),
-                                  semanticsLabel: 'Latency icon'),
-                              const SizedBox(width: 7),
-                              Text('$latency ms',
-                                  style: Theme.of(context).textTheme.bodySmall),
-                            ],
-                          );
-                        },
-                      ),
-                      const Spacer(),
-                      SvgPicture.asset('assets/icons/Upload.svg',
-                          semanticsLabel: 'Upload icon'),
-                      const SizedBox(width: 4),
-                      Selector<StatisticsController, String>(
-                        selector: (context, c) => c.upload,
-                        builder: (context, upload, child) {
-                          return Text(upload,
-                              style: Theme.of(context).textTheme.bodySmall);
-                        },
-                      ),
-                      const Spacer(),
-                      SvgPicture.asset('assets/icons/Download.svg',
-                          semanticsLabel: 'Download icon'),
-                      const SizedBox(width: 4),
-                      Selector<StatisticsController, String>(
-                        selector: (context, c) => c.download,
-                        builder: (context, download, child) {
-                          return Text(download,
-                              style: Theme.of(context).textTheme.bodySmall);
-                        },
-                      ),
-                    ],
-                  ),
-                ],
+                ),
               ),
-            ),
           ],
         ),
       );

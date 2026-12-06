@@ -1,7 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/core/theme/tokens.dart';
 
-/// A low-emphasis button: a quiet filled rectangle with a label.
+/// A low-emphasis button drawn like the app's pills: neutral fill and outline.
 class SoftButton extends StatefulWidget {
   const SoftButton({super.key, required this.label, required this.onPressed});
 
@@ -18,6 +18,7 @@ class _SoftButtonState extends State<SoftButton> {
   @override
   Widget build(BuildContext context) {
     return Semantics(
+      container: true,
       button: true,
       label: widget.label,
       excludeSemantics: true,
@@ -30,13 +31,15 @@ class _SoftButtonState extends State<SoftButton> {
           onTap: widget.onPressed,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 120),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
             decoration: BoxDecoration(
-              color: _hovered ? TelepathyColors.divider : TelepathyColors.panel,
-              borderRadius: BorderRadius.circular(8),
+              color:
+                  _hovered ? TelepathyColors.divider : TelepathyColors.raised,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: TelepathyColors.outline),
             ),
             child: Text(widget.label,
-                style: TelepathyText.label.copyWith(fontSize: 13)),
+                style: TelepathyText.body.copyWith(fontSize: 13)),
           ),
         ),
       ),

@@ -2,7 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:telepathy/core/theme/tokens.dart';
 
-/// Meaning carried by a [StatusChip]'s color.
+/// Meaning carried by a status icon's color.
 enum StatusTone {
   positive(TelepathyColors.positive),
   caution(TelepathyColors.caution),
@@ -14,7 +14,11 @@ enum StatusTone {
   final Color color;
 }
 
-/// A compact pill with an optional icon. Tappable when [onTap] is set.
+/// A pill in the style of the room member chips and the Session Manager badge:
+/// neutral fill, faint outline, and an icon whose color carries the status.
+///
+/// Tappable when [onTap] is set; [expanded] adds a chevron for pills that open
+/// details in place.
 class StatusChip extends StatelessWidget {
   const StatusChip({
     super.key,
@@ -22,6 +26,7 @@ class StatusChip extends StatelessWidget {
     required this.tone,
     this.icon,
     this.onTap,
+    this.expanded,
     this.semanticsLabel,
   });
 
@@ -31,6 +36,9 @@ class StatusChip extends StatelessWidget {
   /// Path of an SVG asset drawn in the tone color.
   final String? icon;
   final VoidCallback? onTap;
+
+  /// Whether the details this pill controls are open; null for plain pills.
+  final bool? expanded;
   final String? semanticsLabel;
 
   @override
@@ -38,8 +46,9 @@ class StatusChip extends StatelessWidget {
     final Widget pill = Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
-        color: tone.color.withValues(alpha: 0.13),
-        borderRadius: BorderRadius.circular(999),
+        color: TelepathyColors.raised,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: TelepathyColors.outline),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -47,8 +56,8 @@ class StatusChip extends StatelessWidget {
           if (icon != null) ...[
             SvgPicture.asset(
               icon!,
-              width: 14,
-              height: 14,
+              width: 15,
+              height: 15,
               colorFilter: ColorFilter.mode(tone.color, BlendMode.srcIn),
             ),
             const SizedBox(width: 6),
@@ -56,19 +65,32 @@ class StatusChip extends StatelessWidget {
           Text(
             label,
             maxLines: 1,
-            style: TextStyle(
+            style: const TextStyle(
               fontFamily: TelepathyText.fontFamily,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: tone.color,
+              fontSize: 13,
+              color: TelepathyColors.foreground,
             ),
           ),
+          if (expanded != null) ...[
+            const SizedBox(width: 2),
+            SvgPicture.asset(
+              expanded!
+                  ? 'assets/icons/DropdownUp.svg'
+                  : 'assets/icons/DropdownDown.svg',
+              width: 16,
+              height: 16,
+              colorFilter: const ColorFilter.mode(
+                  TelepathyColors.muted, BlendMode.srcIn),
+            ),
+          ],
         ],
       ),
     );
 
     return Semantics(
+      container: true,
       button: onTap != null,
+      expanded: expanded,
       label: semanticsLabel ?? label,
       excludeSemantics: true,
       child: onTap == null
@@ -81,6 +103,33 @@ class StatusChip extends StatelessWidget {
                 child: pill,
               ),
             ),
+    );
+  }
+}
+
+/// A bare status icon, for places where a pill would crowd the layout.
+class StatusIcon extends StatelessWidget {
+  const StatusIcon({
+    super.key,
+    required this.icon,
+    required this.tone,
+    required this.semanticsLabel,
+    this.size = 16,
+  });
+
+  final String icon;
+  final StatusTone tone;
+  final String semanticsLabel;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return SvgPicture.asset(
+      icon,
+      width: size,
+      height: size,
+      semanticsLabel: semanticsLabel,
+      colorFilter: ColorFilter.mode(tone.color, BlendMode.srcIn),
     );
   }
 }

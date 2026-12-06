@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/core/theme/tokens.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/flutter.dart';
+import 'package:telepathy/widgets/call/session_security_badge.dart'
+    show securityIcon;
+import 'package:telepathy/widgets/contacts/session_security_dialog.dart';
 import 'package:telepathy/widgets/common/index.dart';
 import 'package:telepathy/core/rust/types.dart';
 
@@ -253,30 +255,13 @@ class ContactWidgetState extends State<ContactWidget> {
             if (refusal != null)
               Padding(
                 padding: const EdgeInsets.only(left: 4, right: 6),
-                child: AnchoredPopover(
-                  width: 300,
-                  contentBuilder: (context, _) => Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      StatusChip(
-                          label: refusalLabel(refusal),
-                          tone: StatusTone.danger,
-                          icon: refusedIcon),
-                      const SizedBox(height: 8),
-                      Text(
-                          refusalExplanation(
-                              refusal, widget.contact.nickname()),
-                          style: TelepathyText.caption),
-                    ],
-                  ),
-                  anchorBuilder: (context, toggle) => StatusChip(
-                    label: 'Refused',
-                    tone: StatusTone.danger,
-                    icon: refusedIcon,
-                    semanticsLabel: 'Session refused. Show why',
-                    onTap: toggle,
-                  ),
+                child: StatusChip(
+                  label: 'Refused',
+                  tone: StatusTone.danger,
+                  icon: refusedIcon,
+                  semanticsLabel: 'Session refused. Show why',
+                  onTap: () => showSessionSecurityDialog(context,
+                      name: widget.contact.nickname(), status: status),
                 ),
               )
             else if (!online && !connecting)
@@ -297,6 +282,25 @@ class ContactWidgetState extends State<ContactWidget> {
                   mainAxisAlignment: MainAxisAlignment.end,
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    Semantics(
+                      container: true,
+                      button: true,
+                      label: 'Encryption details',
+                      excludeSemantics: true,
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => showSessionSecurityDialog(context,
+                              name: widget.contact.nickname(), status: status),
+                          child: Padding(
+                            padding: const EdgeInsets.all(6),
+                            child: securityIcon(connectedStatus.security),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 2),
                     Text(connectedStatus.relayed ? 'relayed' : 'direct'),
                     const SizedBox(width: 5),
                     Flexible(

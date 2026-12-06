@@ -8,6 +8,9 @@ import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
+import 'package:telepathy/widgets/call/session_security_badge.dart'
+    show securityIcon;
+import 'package:telepathy/widgets/contacts/session_security_dialog.dart';
 
 const Color onlineDotColor = Color(0xFF22c55e);
 const Color offlineDotColor = Color(0xFF6b7280);
@@ -40,6 +43,13 @@ class RoomDetailsWidget extends StatelessWidget {
     }
 
     final List<String> online = [...room.online, profilesController.peerId];
+
+    /// The member's session encryption, when there is a live session.
+    SessionStatus_Connected? sessionOf(String peerId) =>
+        switch (stateController.sessions[peerId]) {
+          final SessionStatus_Connected status => status,
+          _ => null,
+        };
     final List<String> offline =
         room.peerIds.where((p) => !online.contains(p)).toList();
 
@@ -108,6 +118,7 @@ class RoomDetailsWidget extends StatelessWidget {
                     label: 'Online',
                     color: onlineDotColor,
                     names: online.map(nicknameOf).toList(),
+                    sessions: online.map(sessionOf).toList(),
                   ),
                   if (offline.isNotEmpty)
                     _MemberSection(
@@ -130,10 +141,15 @@ class _MemberSection extends StatelessWidget {
   final Color color;
   final List<String> names;
 
+  /// Live session per name, when known; drawn as a shield after the name that
+  /// opens the session's encryption details.
+  final List<SessionStatus_Connected?>? sessions;
+
   const _MemberSection({
     required this.label,
     required this.color,
     required this.names,
+    this.sessions,
   });
 
   @override
@@ -156,8 +172,23 @@ class _MemberSection extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              for (final String name in names)
-                MemberStatusChip(name: name, dotColor: color),
+              for (final (int i, String name) in names.indexed)
+                MemberStatusChip(
+                  name: name,
+                  dotColor: color,
+                  trailing: switch (sessions?[i]) {
+                    final SessionStatus_Connected status => MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => showSessionSecurityDialog(context,
+                              name: name, status: status),
+                          child: securityIcon(status.security, size: 14),
+                        ),
+                      ),
+                    null => null,
+                  },
+                ),
             ],
           ),
         ],
@@ -173,7 +204,11 @@ class MemberStatusChip extends StatelessWidget {
   final String name;
   final Color? dotColor;
 
-  const MemberStatusChip({super.key, required this.name, this.dotColor});
+  /// Optional status icon after the name, such as the session's encryption.
+  final Widget? trailing;
+
+  const MemberStatusChip(
+      {super.key, required this.name, this.dotColor, this.trailing});
 
   @override
   Widget build(BuildContext context) {
@@ -209,6 +244,10 @@ class MemberStatusChip extends StatelessWidget {
               maxLines: 1,
             ),
           ),
+          if (trailing != null) ...[
+            const SizedBox(width: 6),
+            trailing!,
+          ],
         ],
       ),
     );
