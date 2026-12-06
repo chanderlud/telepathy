@@ -3,7 +3,8 @@ import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
 /// A horizontal slider: a 4 px track that fills with the accent color up to
-/// an 18 px thumb, inside a 48 px tall layout box.
+/// a solid 18 px accent thumb, inside a [height] tall layout box (48 px by
+/// default).
 ///
 /// The track spans the full width (the thumb center reaches both edges).
 /// Drag or tap to set the value; while dragging, [label] is shown in a
@@ -23,8 +24,10 @@ class TpSlider extends StatefulWidget {
     this.onChangeStart,
     this.onChangeEnd,
     this.focusNode,
+    this.height = TpSlider.defaultHeight,
   })  : assert(min < max),
-        assert(divisions == null || divisions > 0);
+        assert(divisions == null || divisions > 0),
+        assert(height >= thumbSize + 4);
 
   final double value;
 
@@ -43,7 +46,12 @@ class TpSlider extends StatefulWidget {
   final ValueChanged<double>? onChangeEnd;
   final FocusNode? focusNode;
 
-  static const double height = 48;
+  /// Height of the layout box, which is also the vertical hit area. Dense
+  /// layouts such as the call controls pass a smaller value; the track and
+  /// thumb stay centered and the same size.
+  final double height;
+
+  static const double defaultHeight = 48;
   static const double trackHeight = 4;
   static const double thumbSize = 18;
 
@@ -170,13 +178,12 @@ class _TpSliderState extends State<TpSlider> {
     final bool active = _enabled && (_dragging || _hovered);
 
     Widget slider = CustomPaint(
-      size: const Size(double.infinity, TpSlider.height),
+      size: Size(double.infinity, widget.height),
       painter: _SliderPainter(
         fraction: fraction,
         activeColor: theme.colors.accent,
         inactiveColor: theme.colors.bgSunken,
         thumbColor: theme.colors.accent,
-        thumbRing: theme.colors.onAccent,
         thumbSize: active ? TpSlider.thumbSize + 2 : TpSlider.thumbSize,
         focusColor: _focusHighlight ? theme.colors.focusRing : null,
         focusGap: theme.focus.gap,
@@ -256,7 +263,7 @@ class _TpSliderState extends State<TpSlider> {
           onEnter: (_) => setState(() => _hovered = true),
           onExit: (_) => setState(() => _hovered = false),
           child: SizedBox(
-            height: TpSlider.height,
+            height: widget.height,
             width: double.infinity,
             child: slider,
           ),
@@ -272,7 +279,6 @@ class _SliderPainter extends CustomPainter {
     required this.activeColor,
     required this.inactiveColor,
     required this.thumbColor,
-    required this.thumbRing,
     required this.thumbSize,
     required this.focusColor,
     required this.focusGap,
@@ -283,7 +289,6 @@ class _SliderPainter extends CustomPainter {
   final Color activeColor;
   final Color inactiveColor;
   final Color thumbColor;
-  final Color thumbRing;
   final double thumbSize;
   final Color? focusColor;
   final double focusGap;
@@ -306,8 +311,7 @@ class _SliderPainter extends CustomPainter {
       );
     }
     final Offset center = Offset(x, cy);
-    canvas.drawCircle(center, thumbSize / 2, Paint()..color = thumbRing);
-    canvas.drawCircle(center, thumbSize / 2 - 2, Paint()..color = thumbColor);
+    canvas.drawCircle(center, thumbSize / 2, Paint()..color = thumbColor);
     if (focusColor != null) {
       canvas.drawCircle(
         center,
@@ -326,7 +330,6 @@ class _SliderPainter extends CustomPainter {
       old.activeColor != activeColor ||
       old.inactiveColor != inactiveColor ||
       old.thumbColor != thumbColor ||
-      old.thumbRing != thumbRing ||
       old.thumbSize != thumbSize ||
       old.focusColor != focusColor;
 }

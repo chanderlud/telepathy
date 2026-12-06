@@ -35,6 +35,11 @@ class CallControls extends StatefulWidget {
   State<CallControls> createState() => _CallControlsState();
 }
 
+/// Layout height of the call-control sliders: the 20 px hover thumb plus
+/// 8 px above and below, so three labelled sliders fit the panel without
+/// scrolling.
+const double _sliderHeight = 36;
+
 class _CallControlsState extends State<CallControls> {
   late final PeriodicNotifier _notifier;
   late final StreamSubscription<VideoLifecycleEvent> _videoFailures;
@@ -236,10 +241,11 @@ class _CallControlsState extends State<CallControls> {
             child: Center(child: body),
           );
         }),
-        // The sliders live in a scrollable region so the bottom control bar
-        // is never pushed out of view on short layouts (issue #58, case 2).
-        // When everything fits, the scroll view simply fills the space the
-        // old Spacer absorbed.
+        // The sliders use a dense row height so they fit without scrolling
+        // at every regular window size. The scroll view is only a fallback
+        // for very short windows, where it keeps the bottom control bar in
+        // view (issue #58, case 2). When everything fits it has no scroll
+        // extent and simply fills the space the old Spacer absorbed.
         Expanded(
           child: SingleChildScrollView(
             child: Padding(
@@ -267,6 +273,7 @@ class _CallControlsState extends State<CallControls> {
                               },
                               min: -15,
                               max: 15,
+                              height: _sliderHeight,
                               semanticLabel: 'Output Volume',
                               label: '${outputVolume.toStringAsFixed(2)} db'),
                           SizedBox(height: isCompact ? 0 : 2),
@@ -293,6 +300,7 @@ class _CallControlsState extends State<CallControls> {
                               },
                               min: -15,
                               max: 15,
+                              height: _sliderHeight,
                               semanticLabel: 'Input Volume',
                               label: '${inputVolume.toStringAsFixed(2)} db'),
                           SizedBox(height: isCompact ? 0 : 2),
@@ -319,6 +327,7 @@ class _CallControlsState extends State<CallControls> {
                               },
                               min: -16,
                               max: 50,
+                              height: _sliderHeight,
                               semanticLabel: 'Input Sensitivity',
                               label:
                                   '${inputSensitivity.toStringAsFixed(2)} db'),

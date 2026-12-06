@@ -26,7 +26,7 @@ What changed from the plan, and why:
   - `IconButton` uses standard density everywhere, while buttons, switches, and fields follow the platform density (compact on desktop, 48 px touch targets on mobile).
   - Comfortable density changes only vertical padding.
   - `TpDensity` reproduces these rules.
-- **Visible sizes stayed close to today's.** The switch keeps its visible size (44 × 26 track, 20 px knob, 60 px wide box) instead of the 34 × 20 track in the table above. The slider thumb is an 18 px accent circle with a white ring.
+- **Visible sizes stayed close to today's.** The switch keeps its visible size (44 × 26 track, 20 px knob, 60 px wide box) instead of the 34 × 20 track in the table above. The slider thumb is a solid 18 px accent circle with no ring. The call-control sliders use a 36 px layout height so the panel fits without scrolling.
 - **Slider keyboard steps:** arrows move one division or 5%, Page Up and Page Down move 20%, and Home and End jump to the ends. The value bubble is a solid accent chip, so it stays readable over the row label it can overlap.
 - **Call-control slider labels stay at 15 px.** Unifying them to 16 px pushed each slider row down by a couple of pixels in the real renderer, and layout parity took priority. The slider tracks sit at exactly the old pixel rows.
 - **Buttons and fields stay readable on dark surfaces.**

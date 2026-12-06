@@ -83,6 +83,37 @@ void main() {
     expectBottomBarVisible(tester, const Size(620, 400));
   });
 
+  // Regular window sizes in both branches, including heights just above
+  // and below the compact breakpoint where the panel is tightest.
+  for (final Size canvas in const <Size>[
+    Size(400, 800),
+    Size(600, 690),
+    Size(605, 600),
+    Size(605, 560),
+    Size(1280, 720),
+    Size(1280, 690),
+    Size(1280, 600),
+  ]) {
+    testWidgets(
+        'sliders fit without scrolling at '
+        '${canvas.width.toInt()}x${canvas.height.toInt()}',
+        (WidgetTester tester) async {
+      final harness = await Harness.create();
+      final contact = FakeContact(id: 'c1', contactNickname: 'Profile 3');
+      harness.addContact(contact);
+      harness.startCallWith(contact);
+
+      setCanvasSize(tester, canvas);
+      await pumpApp(tester, harness);
+
+      final ScrollableState scrollable = tester.state(find.descendant(
+          of: find.byType(CallControls), matching: find.byType(Scrollable)));
+      expect(scrollable.position.maxScrollExtent, 0,
+          reason: 'the slider section scrolls at a regular window size');
+      expectBottomBarVisible(tester, canvas);
+    });
+  }
+
   testWidgets(
       'very short heights make the sliders scroll instead of '
       'clipping the bar', (WidgetTester tester) async {

@@ -94,7 +94,7 @@ class TpMenuPanel extends StatelessWidget {
       constraints: BoxConstraints(minWidth: minWidth),
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: background ?? theme.colors.bgRaised,
+          color: background ?? theme.colors.bgOverlay,
           borderRadius: radius,
           border: Border.all(color: theme.colors.borderSubtle),
           boxShadow: <BoxShadow>[
@@ -262,21 +262,33 @@ class _TpMenuItemState extends State<TpMenuItem> {
       ),
     );
 
-    return TpPressable(
+    final BorderRadius radius = BorderRadius.circular(theme.radii.sm);
+    return TpPressable.builder(
       focusNode: _focusNode,
       onPressed: enabled ? _activate : null,
       selected: widget.selected,
       semanticLabel: null,
-      borderRadius: BorderRadius.circular(theme.radii.sm),
-      child: widget.selected
-          ? DecoratedBox(
-              decoration: BoxDecoration(
-                color: theme.colors.accent.withValues(alpha: 0.22),
-                borderRadius: BorderRadius.circular(theme.radii.sm),
-              ),
-              child: row,
-            )
-          : row,
+      borderRadius: radius,
+      // Rows paint their own fill: the shared hover overlay is too faint
+      // to track the pointer on the lighter menu surface.
+      showStateOverlay: false,
+      child: row,
+      builder: (BuildContext context, Set<WidgetState> states, Widget? row) {
+        Color fill = widget.selected
+            ? theme.colors.menuSelected
+            : theme.colors.transparent;
+        if (states.contains(WidgetState.pressed)) {
+          fill = Color.alphaBlend(theme.colors.pressedOverlay,
+              Color.alphaBlend(theme.colors.menuHighlight, fill));
+        } else if (states.contains(WidgetState.hovered) ||
+            states.contains(WidgetState.focused)) {
+          fill = Color.alphaBlend(theme.colors.menuHighlight, fill);
+        }
+        return DecoratedBox(
+          decoration: BoxDecoration(color: fill, borderRadius: radius),
+          child: row,
+        );
+      },
     );
   }
 }

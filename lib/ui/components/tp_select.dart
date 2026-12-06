@@ -182,7 +182,6 @@ class _TpSelectState<T> extends State<TpSelect<T>> {
       controller: _menu,
       matchAnchorWidth: true,
       minWidth: 0,
-      background: theme.colors.bgPanel,
       menuChildren: <Widget>[
         for (final TpSelectItem<T> item in widget.items)
           TpMenuItem(

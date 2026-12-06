@@ -48,6 +48,10 @@ class TpColors {
   Color get bgPanel => const Color(0xFF191919);
   Color get bgApp => const Color(0xFF222425);
   Color get bgRaised => const Color(0xFF27292A);
+
+  /// Floating surfaces such as menus and dropdown lists. Lighter than
+  /// [bgRaised] so they lift off the fields and cards that open them.
+  Color get bgOverlay => const Color(0xFF323437);
   Color get scrim => const Color(0x8A000000);
   Color get transparent => const Color(0x00000000);
 
@@ -80,6 +84,13 @@ class TpColors {
   // Interaction state overlays drawn over a component's own fill.
   Color get hoverOverlay => const Color(0x0DFFFFFF);
   Color get pressedOverlay => const Color(0x17FFFFFF);
+
+  /// Hover and keyboard highlight for rows in menus and dropdown lists.
+  Color get menuHighlight => const Color(0x1AFFFFFF);
+
+  /// The selected row in a menu or dropdown list: a solid accent fill with
+  /// [onAccent] text, matching selected navigation items.
+  Color get menuSelected => accent;
 
   static TpColors lerp(TpColors a, TpColors b, double t) {
     return TpColors._(
