@@ -6,5 +6,6 @@ export 'file_utils.dart';
 export 'format_utils.dart';
 export 'io_shim.dart';
 export 'layout_context.dart';
+export 'security_format.dart';
 export 'sound_effects.dart';
 export 'update_checker.dart';

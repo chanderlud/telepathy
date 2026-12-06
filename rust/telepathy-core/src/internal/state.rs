@@ -2,13 +2,15 @@ use crate::internal::Result;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::error::ErrorKind;
 use crate::internal::messages::{AudioHeader, ProtocolMessage, RoomMessage};
+use crate::internal::security::{POST_QUANTUM_REQUIRED, POST_QUANTUM_REQUIRED_REASON};
 use crate::internal::video::{VideoMediaDescriptor, VideoSessions};
 use crate::types::{
-    CodecConfig, Contact, NetworkConfig, RecordingConfig, ScreenshareConfig, SessionStatus,
-    VideoSessionId, VideoStartOutcome, VideoStopOutcome, VideoTerminalReason,
+    CodecConfig, ConnectionDetails, Contact, NetworkConfig, PathDetails, PathKind, RecordingConfig,
+    ScreenshareConfig, SessionSecurity, SessionStatus, VideoSessionId, VideoStartOutcome,
+    VideoStopOutcome, VideoTerminalReason,
 };
 use atomic_float::AtomicF32;
-use iroh::endpoint::{Connection, Path};
+use iroh::endpoint::{Connection, VarInt};
 use iroh::{PublicKey, SecretKey, TransportAddr};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -16,6 +18,8 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
+#[cfg(not(target_family = "wasm"))]
+use std::time::Instant;
 use telepathy_audio::RnnModel;
 use telepathy_audio::internal::utils::db_to_multiplier;
 use tokio::select;
@@ -26,6 +30,8 @@ use tokio::time::interval;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
+#[cfg(target_family = "wasm")]
+use wasmtimer::std::Instant;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::interval;
 
@@ -515,6 +521,9 @@ pub struct CoreState {
 
     /// Decreases the statistics update rate
     pub(crate) efficiency_mode: Arc<AtomicBool>,
+
+    /// Close sessions that did not negotiate a post-quantum key exchange
+    pub(crate) require_post_quantum: Arc<AtomicBool>,
 
     /// Pauses statistics callbacks when window is minimized
     pub(crate) statistics_paused: Arc<AtomicBool>,
@@ -1062,6 +1071,9 @@ pub struct SessionState {
     /// a shared download bandwidth value for the session
     pub(crate) download_bandwidth: Arc<AtomicUsize>,
 
+    /// latest connection snapshot from the connection monitor
+    connection_details: StdMutex<Option<ConnectionDetails>>,
+
     pub(crate) end_call: Arc<Notify>,
 
     /// Call-slot generation targeted by the latest local hang-up on this session.
@@ -1103,6 +1115,7 @@ impl SessionState {
             latency: Default::default(),
             upload_bandwidth: Default::default(),
             download_bandwidth: Default::default(),
+            connection_details: Default::default(),
             end_call: Default::default(),
             end_call_generation: AtomicU64::new(0),
             video: Arc::new(video),
@@ -1287,17 +1300,23 @@ impl SessionState {
         self.video.stop_all(VideoTerminalReason::Teardown).await;
     }
 
-    /// monitors the session connection to update bandwidth, latency, and push session statuses
+    /// Monitors the session connection: publishes latency and bandwidth, pushes
+    /// `SessionStatus::Connected`, and refreshes the connection details snapshot.
     pub(crate) async fn connection_monitor<C>(
         &self,
         connection: Connection,
         callbacks: Arc<C>,
         peer: PublicKey,
+        security: SessionSecurity,
+        require_post_quantum: Arc<AtomicBool>,
     ) where
         C: CoreCallbacks + Send + Sync + 'static,
     {
         let mut interval = interval(Duration::from_secs(1));
         interval.tick().await;
+        let started = Instant::now();
+        let initial = connection.stats();
+        let (mut last_tx, mut last_rx) = (initial.udp_tx.bytes, initial.udp_rx.bytes);
 
         loop {
             select! {
@@ -1307,16 +1326,32 @@ impl SessionState {
                         break;
                     }
 
+                    // the policy may have been tightened since the handshake
+                    if !security.post_quantum && require_post_quantum.load(Relaxed) {
+                        warn!(
+                            event = "session_closed_by_post_quantum_policy",
+                            peer.id = %peer,
+                            key_exchange = %security.key_exchange
+                        );
+                        connection.close(
+                            VarInt::from_u32(POST_QUANTUM_REQUIRED),
+                            POST_QUANTUM_REQUIRED_REASON,
+                        );
+                        break;
+                    }
+
                     // track overall bandwidth across all connections
-                    self.upload_bandwidth.store(connection.stats().udp_tx.bytes as usize, Relaxed);
-                    self.download_bandwidth.store(connection.stats().udp_rx.bytes as usize, Relaxed);
+                    let stats = connection.stats();
+                    self.upload_bandwidth.store(stats.udp_tx.bytes as usize, Relaxed);
+                    self.download_bandwidth.store(stats.udp_rx.bytes as usize, Relaxed);
 
-                    let paths = connection.paths();
                     let mut max_data = u64::MIN;
-                    let mut primary_connection: Option<Path> = None;
+                    let mut busiest: Option<(bool, String, Duration)> = None;
+                    let mut selected: Option<(bool, String, Duration)> = None;
+                    let mut paths = Vec::new();
 
-                    for path in paths.iter() {
-                        let stats = path.stats();
+                    for path in connection.paths().iter() {
+                        let path_stats = path.stats();
                         // Log scalar fields only: `Path`'s Debug output includes the whole
                         // QUIC connection state, which is costly to format every second for
                         // every path of every session.
@@ -1328,27 +1363,58 @@ impl SessionState {
                             path.rtt_ms = path.rtt().as_millis() as u64,
                         );
 
-                        // the connection with the most bandwidth should be considered primary
-                        let bandwidth = stats.udp_rx.bytes + stats.udp_tx.bytes;
+                        let (kind, address) = describe_path(path.remote_addr());
+                        paths.push(PathDetails {
+                            kind,
+                            address,
+                            selected: path.is_selected(),
+                            rtt_ms: path.rtt().as_millis() as u64,
+                            sent_packets: path_stats.sent_packets,
+                            lost_packets: path_stats.lost_packets,
+                            congestion_window: path_stats.cwnd,
+                            congestion_events: path_stats.congestion_events,
+                            bandwidth_estimate: path_stats.bandwidth_estimate,
+                        });
+
+                        let remote_address = match path.remote_addr() {
+                            TransportAddr::Ip(socket) => socket.ip().to_string(),
+                            TransportAddr::Relay(relay_url) => relay_identifier(relay_url),
+                            TransportAddr::Custom(_) => "custom".to_string(),
+                            _ => "unknown".to_string(),
+                        };
+                        let candidate = (path.is_relay(), remote_address, path.rtt());
+                        if path.is_selected() {
+                            selected = Some(candidate.clone());
+                        }
+                        let bandwidth = path_stats.udp_rx.bytes + path_stats.udp_tx.bytes;
                         if bandwidth > max_data {
                             max_data = bandwidth;
-                            primary_connection = Some(path);
+                            busiest = Some(candidate);
                         }
                     }
 
-                    if let Some(primary_connection) = primary_connection {
-                        self.latency.store(primary_connection.rtt().as_millis() as usize, Relaxed);
+                    self.set_connection_details(Some(ConnectionDetails {
+                        peer_id: peer.to_string(),
+                        security: security.clone(),
+                        connected_seconds: started.elapsed().as_secs(),
+                        upload_bytes_per_second: stats.udp_tx.bytes.saturating_sub(last_tx),
+                        download_bytes_per_second: stats.udp_rx.bytes.saturating_sub(last_rx),
+                        paths,
+                    }));
+                    (last_tx, last_rx) = (stats.udp_tx.bytes, stats.udp_rx.bytes);
+
+                    // The primary path is the one iroh currently sends on. Cumulative
+                    // bytes would keep favoring a relay path long after a direct path
+                    // takes over, so they are only a fallback.
+                    if let Some((relayed, remote_address, rtt)) = selected.or(busiest) {
+                        self.latency.store(rtt.as_millis() as usize, Relaxed);
 
                         callbacks
                             .session_status(
                                 SessionStatus::Connected {
-                                    relayed: primary_connection.is_relay(),
-                                    remote_address: match primary_connection.remote_addr() {
-                                        TransportAddr::Ip(socket) => socket.ip().to_string(),
-                                        TransportAddr::Relay(relay_url) => relay_identifier(relay_url),
-                                        TransportAddr::Custom(_) => "custom".to_string(),
-                                        _ => "unknown".to_string(),
-                                    },
+                                    relayed,
+                                    remote_address,
+                                    security: security.clone(),
                                 },
                                 peer,
                             )
@@ -1358,6 +1424,23 @@ impl SessionState {
                     }
                 }
             }
+        }
+
+        self.set_connection_details(None);
+    }
+
+    /// The latest connection snapshot, or `None` before the first monitor tick and after
+    /// the connection closes.
+    pub(crate) fn connection_details(&self) -> Option<ConnectionDetails> {
+        self.connection_details
+            .lock()
+            .ok()
+            .and_then(|details| details.clone())
+    }
+
+    fn set_connection_details(&self, details: Option<ConnectionDetails>) {
+        if let Ok(mut current) = self.connection_details.lock() {
+            *current = details;
         }
     }
 }
@@ -1383,6 +1466,16 @@ impl PeerVolume {
             volume: Arc::new(AtomicF32::new(decibel)),
             multiplier: Arc::new(AtomicF32::new(db_to_multiplier(decibel))),
         }
+    }
+}
+
+/// Classifies a path's remote address for the connection details table.
+fn describe_path(address: &TransportAddr) -> (PathKind, String) {
+    match address {
+        TransportAddr::Ip(socket) if socket.is_ipv4() => (PathKind::DirectIpv4, socket.to_string()),
+        TransportAddr::Ip(socket) => (PathKind::DirectIpv6, socket.to_string()),
+        TransportAddr::Relay(relay_url) => (PathKind::Relay, relay_identifier(relay_url)),
+        _ => (PathKind::Other, "custom".to_string()),
     }
 }
 

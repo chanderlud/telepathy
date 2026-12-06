@@ -499,6 +499,295 @@ class _$CallState_CallEndedCopyWithImpl<$Res>
 }
 
 /// @nodoc
+mixin _$SessionRefusal {
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        (other.runtimeType == runtimeType && other is SessionRefusal);
+  }
+
+  @override
+  int get hashCode => runtimeType.hashCode;
+
+  @override
+  String toString() {
+    return 'SessionRefusal()';
+  }
+}
+
+/// @nodoc
+class $SessionRefusalCopyWith<$Res> {
+  $SessionRefusalCopyWith(SessionRefusal _, $Res Function(SessionRefusal) __);
+}
+
+/// Adds pattern-matching-related methods to [SessionRefusal].
+extension SessionRefusalPatterns on SessionRefusal {
+  /// A variant of `map` that fallback to returning `orElse`.
+  ///
+  /// It is equivalent to doing:
+  /// ```dart
+  /// switch (sealedClass) {
+  ///   case final Subclass value:
+  ///     return ...;
+  ///   case _:
+  ///     return orElse();
+  /// }
+  /// ```
+
+  @optionalTypeArgs
+  TResult maybeMap<TResult extends Object?>({
+    TResult Function(SessionRefusal_NotPostQuantum value)? notPostQuantum,
+    TResult Function(SessionRefusal_PeerRequiresPostQuantum value)?
+        peerRequiresPostQuantum,
+    required TResult orElse(),
+  }) {
+    final _that = this;
+    switch (_that) {
+      case SessionRefusal_NotPostQuantum() when notPostQuantum != null:
+        return notPostQuantum(_that);
+      case SessionRefusal_PeerRequiresPostQuantum()
+          when peerRequiresPostQuantum != null:
+        return peerRequiresPostQuantum(_that);
+      case _:
+        return orElse();
+    }
+  }
+
+  /// A `switch`-like method, using callbacks.
+  ///
+  /// Callbacks receives the raw object, upcasted.
+  /// It is equivalent to doing:
+  /// ```dart
+  /// switch (sealedClass) {
+  ///   case final Subclass value:
+  ///     return ...;
+  ///   case final Subclass2 value:
+  ///     return ...;
+  /// }
+  /// ```
+
+  @optionalTypeArgs
+  TResult map<TResult extends Object?>({
+    required TResult Function(SessionRefusal_NotPostQuantum value)
+        notPostQuantum,
+    required TResult Function(SessionRefusal_PeerRequiresPostQuantum value)
+        peerRequiresPostQuantum,
+  }) {
+    final _that = this;
+    switch (_that) {
+      case SessionRefusal_NotPostQuantum():
+        return notPostQuantum(_that);
+      case SessionRefusal_PeerRequiresPostQuantum():
+        return peerRequiresPostQuantum(_that);
+    }
+  }
+
+  /// A variant of `map` that fallback to returning `null`.
+  ///
+  /// It is equivalent to doing:
+  /// ```dart
+  /// switch (sealedClass) {
+  ///   case final Subclass value:
+  ///     return ...;
+  ///   case _:
+  ///     return null;
+  /// }
+  /// ```
+
+  @optionalTypeArgs
+  TResult? mapOrNull<TResult extends Object?>({
+    TResult? Function(SessionRefusal_NotPostQuantum value)? notPostQuantum,
+    TResult? Function(SessionRefusal_PeerRequiresPostQuantum value)?
+        peerRequiresPostQuantum,
+  }) {
+    final _that = this;
+    switch (_that) {
+      case SessionRefusal_NotPostQuantum() when notPostQuantum != null:
+        return notPostQuantum(_that);
+      case SessionRefusal_PeerRequiresPostQuantum()
+          when peerRequiresPostQuantum != null:
+        return peerRequiresPostQuantum(_that);
+      case _:
+        return null;
+    }
+  }
+
+  /// A variant of `when` that fallback to an `orElse` callback.
+  ///
+  /// It is equivalent to doing:
+  /// ```dart
+  /// switch (sealedClass) {
+  ///   case Subclass(:final field):
+  ///     return ...;
+  ///   case _:
+  ///     return orElse();
+  /// }
+  /// ```
+
+  @optionalTypeArgs
+  TResult maybeWhen<TResult extends Object?>({
+    TResult Function(String keyExchange)? notPostQuantum,
+    TResult Function()? peerRequiresPostQuantum,
+    required TResult orElse(),
+  }) {
+    final _that = this;
+    switch (_that) {
+      case SessionRefusal_NotPostQuantum() when notPostQuantum != null:
+        return notPostQuantum(_that.keyExchange);
+      case SessionRefusal_PeerRequiresPostQuantum()
+          when peerRequiresPostQuantum != null:
+        return peerRequiresPostQuantum();
+      case _:
+        return orElse();
+    }
+  }
+
+  /// A `switch`-like method, using callbacks.
+  ///
+  /// As opposed to `map`, this offers destructuring.
+  /// It is equivalent to doing:
+  /// ```dart
+  /// switch (sealedClass) {
+  ///   case Subclass(:final field):
+  ///     return ...;
+  ///   case Subclass2(:final field2):
+  ///     return ...;
+  /// }
+  /// ```
+
+  @optionalTypeArgs
+  TResult when<TResult extends Object?>({
+    required TResult Function(String keyExchange) notPostQuantum,
+    required TResult Function() peerRequiresPostQuantum,
+  }) {
+    final _that = this;
+    switch (_that) {
+      case SessionRefusal_NotPostQuantum():
+        return notPostQuantum(_that.keyExchange);
+      case SessionRefusal_PeerRequiresPostQuantum():
+        return peerRequiresPostQuantum();
+    }
+  }
+
+  /// A variant of `when` that fallback to returning `null`
+  ///
+  /// It is equivalent to doing:
+  /// ```dart
+  /// switch (sealedClass) {
+  ///   case Subclass(:final field):
+  ///     return ...;
+  ///   case _:
+  ///     return null;
+  /// }
+  /// ```
+
+  @optionalTypeArgs
+  TResult? whenOrNull<TResult extends Object?>({
+    TResult? Function(String keyExchange)? notPostQuantum,
+    TResult? Function()? peerRequiresPostQuantum,
+  }) {
+    final _that = this;
+    switch (_that) {
+      case SessionRefusal_NotPostQuantum() when notPostQuantum != null:
+        return notPostQuantum(_that.keyExchange);
+      case SessionRefusal_PeerRequiresPostQuantum()
+          when peerRequiresPostQuantum != null:
+        return peerRequiresPostQuantum();
+      case _:
+        return null;
+    }
+  }
+}
+
+/// @nodoc
+
+class SessionRefusal_NotPostQuantum extends SessionRefusal {
+  const SessionRefusal_NotPostQuantum({required this.keyExchange}) : super._();
+
+  final String keyExchange;
+
+  /// Create a copy of SessionRefusal
+  /// with the given fields replaced by the non-null parameter values.
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  @pragma('vm:prefer-inline')
+  $SessionRefusal_NotPostQuantumCopyWith<SessionRefusal_NotPostQuantum>
+      get copyWith => _$SessionRefusal_NotPostQuantumCopyWithImpl<
+          SessionRefusal_NotPostQuantum>(this, _$identity);
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        (other.runtimeType == runtimeType &&
+            other is SessionRefusal_NotPostQuantum &&
+            (identical(other.keyExchange, keyExchange) ||
+                other.keyExchange == keyExchange));
+  }
+
+  @override
+  int get hashCode => Object.hash(runtimeType, keyExchange);
+
+  @override
+  String toString() {
+    return 'SessionRefusal.notPostQuantum(keyExchange: $keyExchange)';
+  }
+}
+
+/// @nodoc
+abstract mixin class $SessionRefusal_NotPostQuantumCopyWith<$Res>
+    implements $SessionRefusalCopyWith<$Res> {
+  factory $SessionRefusal_NotPostQuantumCopyWith(
+          SessionRefusal_NotPostQuantum value,
+          $Res Function(SessionRefusal_NotPostQuantum) _then) =
+      _$SessionRefusal_NotPostQuantumCopyWithImpl;
+  @useResult
+  $Res call({String keyExchange});
+}
+
+/// @nodoc
+class _$SessionRefusal_NotPostQuantumCopyWithImpl<$Res>
+    implements $SessionRefusal_NotPostQuantumCopyWith<$Res> {
+  _$SessionRefusal_NotPostQuantumCopyWithImpl(this._self, this._then);
+
+  final SessionRefusal_NotPostQuantum _self;
+  final $Res Function(SessionRefusal_NotPostQuantum) _then;
+
+  /// Create a copy of SessionRefusal
+  /// with the given fields replaced by the non-null parameter values.
+  @pragma('vm:prefer-inline')
+  $Res call({
+    Object? keyExchange = null,
+  }) {
+    return _then(SessionRefusal_NotPostQuantum(
+      keyExchange: null == keyExchange
+          ? _self.keyExchange
+          : keyExchange // ignore: cast_nullable_to_non_nullable
+              as String,
+    ));
+  }
+}
+
+/// @nodoc
+
+class SessionRefusal_PeerRequiresPostQuantum extends SessionRefusal {
+  const SessionRefusal_PeerRequiresPostQuantum() : super._();
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        (other.runtimeType == runtimeType &&
+            other is SessionRefusal_PeerRequiresPostQuantum);
+  }
+
+  @override
+  int get hashCode => runtimeType.hashCode;
+
+  @override
+  String toString() {
+    return 'SessionRefusal.peerRequiresPostQuantum()';
+  }
+}
+
+/// @nodoc
 mixin _$SessionStatus {
   @override
   bool operator ==(Object other) {
@@ -538,6 +827,7 @@ extension SessionStatusPatterns on SessionStatus {
   TResult maybeMap<TResult extends Object?>({
     TResult Function(SessionStatus_Connecting value)? connecting,
     TResult Function(SessionStatus_Connected value)? connected,
+    TResult Function(SessionStatus_Refused value)? refused,
     TResult Function(SessionStatus_Inactive value)? inactive,
     TResult Function(SessionStatus_Unknown value)? unknown,
     required TResult orElse(),
@@ -548,6 +838,8 @@ extension SessionStatusPatterns on SessionStatus {
         return connecting(_that);
       case SessionStatus_Connected() when connected != null:
         return connected(_that);
+      case SessionStatus_Refused() when refused != null:
+        return refused(_that);
       case SessionStatus_Inactive() when inactive != null:
         return inactive(_that);
       case SessionStatus_Unknown() when unknown != null:
@@ -574,6 +866,7 @@ extension SessionStatusPatterns on SessionStatus {
   TResult map<TResult extends Object?>({
     required TResult Function(SessionStatus_Connecting value) connecting,
     required TResult Function(SessionStatus_Connected value) connected,
+    required TResult Function(SessionStatus_Refused value) refused,
     required TResult Function(SessionStatus_Inactive value) inactive,
     required TResult Function(SessionStatus_Unknown value) unknown,
   }) {
@@ -583,6 +876,8 @@ extension SessionStatusPatterns on SessionStatus {
         return connecting(_that);
       case SessionStatus_Connected():
         return connected(_that);
+      case SessionStatus_Refused():
+        return refused(_that);
       case SessionStatus_Inactive():
         return inactive(_that);
       case SessionStatus_Unknown():
@@ -606,6 +901,7 @@ extension SessionStatusPatterns on SessionStatus {
   TResult? mapOrNull<TResult extends Object?>({
     TResult? Function(SessionStatus_Connecting value)? connecting,
     TResult? Function(SessionStatus_Connected value)? connected,
+    TResult? Function(SessionStatus_Refused value)? refused,
     TResult? Function(SessionStatus_Inactive value)? inactive,
     TResult? Function(SessionStatus_Unknown value)? unknown,
   }) {
@@ -615,6 +911,8 @@ extension SessionStatusPatterns on SessionStatus {
         return connecting(_that);
       case SessionStatus_Connected() when connected != null:
         return connected(_that);
+      case SessionStatus_Refused() when refused != null:
+        return refused(_that);
       case SessionStatus_Inactive() when inactive != null:
         return inactive(_that);
       case SessionStatus_Unknown() when unknown != null:
@@ -639,7 +937,10 @@ extension SessionStatusPatterns on SessionStatus {
   @optionalTypeArgs
   TResult maybeWhen<TResult extends Object?>({
     TResult Function()? connecting,
-    TResult Function(bool relayed, String remoteAddress)? connected,
+    TResult Function(
+            bool relayed, String remoteAddress, SessionSecurity security)?
+        connected,
+    TResult Function(SessionRefusal refusal)? refused,
     TResult Function()? inactive,
     TResult Function()? unknown,
     required TResult orElse(),
@@ -649,7 +950,9 @@ extension SessionStatusPatterns on SessionStatus {
       case SessionStatus_Connecting() when connecting != null:
         return connecting();
       case SessionStatus_Connected() when connected != null:
-        return connected(_that.relayed, _that.remoteAddress);
+        return connected(_that.relayed, _that.remoteAddress, _that.security);
+      case SessionStatus_Refused() when refused != null:
+        return refused(_that.refusal);
       case SessionStatus_Inactive() when inactive != null:
         return inactive();
       case SessionStatus_Unknown() when unknown != null:
@@ -675,7 +978,10 @@ extension SessionStatusPatterns on SessionStatus {
   @optionalTypeArgs
   TResult when<TResult extends Object?>({
     required TResult Function() connecting,
-    required TResult Function(bool relayed, String remoteAddress) connected,
+    required TResult Function(
+            bool relayed, String remoteAddress, SessionSecurity security)
+        connected,
+    required TResult Function(SessionRefusal refusal) refused,
     required TResult Function() inactive,
     required TResult Function() unknown,
   }) {
@@ -684,7 +990,9 @@ extension SessionStatusPatterns on SessionStatus {
       case SessionStatus_Connecting():
         return connecting();
       case SessionStatus_Connected():
-        return connected(_that.relayed, _that.remoteAddress);
+        return connected(_that.relayed, _that.remoteAddress, _that.security);
+      case SessionStatus_Refused():
+        return refused(_that.refusal);
       case SessionStatus_Inactive():
         return inactive();
       case SessionStatus_Unknown():
@@ -707,7 +1015,10 @@ extension SessionStatusPatterns on SessionStatus {
   @optionalTypeArgs
   TResult? whenOrNull<TResult extends Object?>({
     TResult? Function()? connecting,
-    TResult? Function(bool relayed, String remoteAddress)? connected,
+    TResult? Function(
+            bool relayed, String remoteAddress, SessionSecurity security)?
+        connected,
+    TResult? Function(SessionRefusal refusal)? refused,
     TResult? Function()? inactive,
     TResult? Function()? unknown,
   }) {
@@ -716,7 +1027,9 @@ extension SessionStatusPatterns on SessionStatus {
       case SessionStatus_Connecting() when connecting != null:
         return connecting();
       case SessionStatus_Connected() when connected != null:
-        return connected(_that.relayed, _that.remoteAddress);
+        return connected(_that.relayed, _that.remoteAddress, _that.security);
+      case SessionStatus_Refused() when refused != null:
+        return refused(_that.refusal);
       case SessionStatus_Inactive() when inactive != null:
         return inactive();
       case SessionStatus_Unknown() when unknown != null:
@@ -751,11 +1064,14 @@ class SessionStatus_Connecting extends SessionStatus {
 
 class SessionStatus_Connected extends SessionStatus {
   const SessionStatus_Connected(
-      {required this.relayed, required this.remoteAddress})
+      {required this.relayed,
+      required this.remoteAddress,
+      required this.security})
       : super._();
 
   final bool relayed;
   final String remoteAddress;
+  final SessionSecurity security;
 
   /// Create a copy of SessionStatus
   /// with the given fields replaced by the non-null parameter values.
@@ -772,15 +1088,18 @@ class SessionStatus_Connected extends SessionStatus {
             other is SessionStatus_Connected &&
             (identical(other.relayed, relayed) || other.relayed == relayed) &&
             (identical(other.remoteAddress, remoteAddress) ||
-                other.remoteAddress == remoteAddress));
+                other.remoteAddress == remoteAddress) &&
+            (identical(other.security, security) ||
+                other.security == security));
   }
 
   @override
-  int get hashCode => Object.hash(runtimeType, relayed, remoteAddress);
+  int get hashCode =>
+      Object.hash(runtimeType, relayed, remoteAddress, security);
 
   @override
   String toString() {
-    return 'SessionStatus.connected(relayed: $relayed, remoteAddress: $remoteAddress)';
+    return 'SessionStatus.connected(relayed: $relayed, remoteAddress: $remoteAddress, security: $security)';
   }
 }
 
@@ -791,7 +1110,7 @@ abstract mixin class $SessionStatus_ConnectedCopyWith<$Res>
           $Res Function(SessionStatus_Connected) _then) =
       _$SessionStatus_ConnectedCopyWithImpl;
   @useResult
-  $Res call({bool relayed, String remoteAddress});
+  $Res call({bool relayed, String remoteAddress, SessionSecurity security});
 }
 
 /// @nodoc
@@ -808,6 +1127,7 @@ class _$SessionStatus_ConnectedCopyWithImpl<$Res>
   $Res call({
     Object? relayed = null,
     Object? remoteAddress = null,
+    Object? security = null,
   }) {
     return _then(SessionStatus_Connected(
       relayed: null == relayed
@@ -818,7 +1138,88 @@ class _$SessionStatus_ConnectedCopyWithImpl<$Res>
           ? _self.remoteAddress
           : remoteAddress // ignore: cast_nullable_to_non_nullable
               as String,
+      security: null == security
+          ? _self.security
+          : security // ignore: cast_nullable_to_non_nullable
+              as SessionSecurity,
     ));
+  }
+}
+
+/// @nodoc
+
+class SessionStatus_Refused extends SessionStatus {
+  const SessionStatus_Refused({required this.refusal}) : super._();
+
+  final SessionRefusal refusal;
+
+  /// Create a copy of SessionStatus
+  /// with the given fields replaced by the non-null parameter values.
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  @pragma('vm:prefer-inline')
+  $SessionStatus_RefusedCopyWith<SessionStatus_Refused> get copyWith =>
+      _$SessionStatus_RefusedCopyWithImpl<SessionStatus_Refused>(
+          this, _$identity);
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        (other.runtimeType == runtimeType &&
+            other is SessionStatus_Refused &&
+            (identical(other.refusal, refusal) || other.refusal == refusal));
+  }
+
+  @override
+  int get hashCode => Object.hash(runtimeType, refusal);
+
+  @override
+  String toString() {
+    return 'SessionStatus.refused(refusal: $refusal)';
+  }
+}
+
+/// @nodoc
+abstract mixin class $SessionStatus_RefusedCopyWith<$Res>
+    implements $SessionStatusCopyWith<$Res> {
+  factory $SessionStatus_RefusedCopyWith(SessionStatus_Refused value,
+          $Res Function(SessionStatus_Refused) _then) =
+      _$SessionStatus_RefusedCopyWithImpl;
+  @useResult
+  $Res call({SessionRefusal refusal});
+
+  $SessionRefusalCopyWith<$Res> get refusal;
+}
+
+/// @nodoc
+class _$SessionStatus_RefusedCopyWithImpl<$Res>
+    implements $SessionStatus_RefusedCopyWith<$Res> {
+  _$SessionStatus_RefusedCopyWithImpl(this._self, this._then);
+
+  final SessionStatus_Refused _self;
+  final $Res Function(SessionStatus_Refused) _then;
+
+  /// Create a copy of SessionStatus
+  /// with the given fields replaced by the non-null parameter values.
+  @pragma('vm:prefer-inline')
+  $Res call({
+    Object? refusal = null,
+  }) {
+    return _then(SessionStatus_Refused(
+      refusal: null == refusal
+          ? _self.refusal
+          : refusal // ignore: cast_nullable_to_non_nullable
+              as SessionRefusal,
+    ));
+  }
+
+  /// Create a copy of SessionStatus
+  /// with the given fields replaced by the non-null parameter values.
+  @override
+  @pragma('vm:prefer-inline')
+  $SessionRefusalCopyWith<$Res> get refusal {
+    return $SessionRefusalCopyWith<$Res>(_self.refusal, (value) {
+      return _then(_self.copyWith(refusal: value));
+    });
   }
 }
 

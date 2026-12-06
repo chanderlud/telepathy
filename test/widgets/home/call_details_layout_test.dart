@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/testing/mock_backend.dart' show MockSecurity;
 import 'package:telepathy/widgets/call/call_details_widget.dart';
 import 'package:telepathy/widgets/common/audio_level.dart';
 import 'package:telepathy/widgets/common/gradient_chart.dart';
@@ -24,7 +25,10 @@ void main() {
     harness.addContact(contact);
     harness.stateController.updateSession((
       contact.peerId(),
-      const SessionStatus.connected(relayed: true, remoteAddress: 'usw1-1'),
+      const SessionStatus.connected(
+          relayed: true,
+          remoteAddress: 'usw1-1',
+          security: MockSecurity.hybrid),
     ));
     harness.startCallWith(contact);
     return harness;

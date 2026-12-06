@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:telepathy/core/rust/types.dart';
 
 class PreferencesController with ChangeNotifier {
   final SharedPreferencesAsync options;
@@ -14,6 +15,9 @@ class PreferencesController with ChangeNotifier {
 
   late bool automaticUpdateChecks;
 
+  /// Which key exchanges sessions may use; the web build cannot do post-quantum.
+  late EncryptionPolicy encryptionPolicy;
+
   PreferencesController({required this.options});
 
   Future<void> init() async {
@@ -22,6 +26,11 @@ class PreferencesController with ChangeNotifier {
     efficiencyMode = await options.getBool('efficiencyMode') ?? false;
     automaticUpdateChecks =
         await options.getBool('automaticUpdateChecks') ?? true;
+    final String? policy = await options.getString('encryptionPolicy');
+    encryptionPolicy = kIsWeb
+        ? EncryptionPolicy.preferPostQuantum
+        : EncryptionPolicy.values.firstWhere((value) => value.name == policy,
+            orElse: () => EncryptionPolicy.preferPostQuantum);
     notifyListeners();
   }
 
@@ -52,6 +61,12 @@ class PreferencesController with ChangeNotifier {
   Future<void> updateAutomaticUpdateChecks(bool enabled) async {
     automaticUpdateChecks = enabled;
     await options.setBool('automaticUpdateChecks', enabled);
+    notifyListeners();
+  }
+
+  Future<void> updateEncryptionPolicy(EncryptionPolicy policy) async {
+    encryptionPolicy = policy;
+    await options.setString('encryptionPolicy', policy.name);
     notifyListeners();
   }
 }

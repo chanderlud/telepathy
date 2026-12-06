@@ -263,6 +263,8 @@ Future<void> main(List<String> args) async {
       codecConfig: networkSettingsController.codecConfig,
       callbacks: callbacks);
 
+  // Before the manager starts, so the first sessions already follow the policy.
+  telepathy.setEncryptionPolicy(policy: preferencesController.encryptionPolicy);
   await telepathy.setIdentity(key: profilesController.keypair);
   await telepathy.startManager();
 

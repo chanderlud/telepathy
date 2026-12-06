@@ -21,6 +21,9 @@ use crate::internal::helpers::{RoomTaskOutcome, join_room_task_bounded};
 use crate::internal::messages::{
     AudioHeader, GoodbyeReason, ProtocolMessage, RoomControl, RoomJoinAdmission, RoomMessage,
 };
+use crate::internal::security::{
+    POST_QUANTUM_REQUIRED, POST_QUANTUM_REQUIRED_REASON, ended_session_status, session_security,
+};
 use crate::internal::state::{
     CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState, CoreState, RuntimeSnapshot,
     StatisticsCollectorState, room_hash_for_peers,
@@ -37,7 +40,7 @@ use crate::overlay::CONNECTED;
 use crate::overlay::Overlay;
 use crate::types::{
     CallState, ChatMessage, CodecConfig, Contact, ManagerState, NetworkConfig, ScreenshareConfig,
-    SessionStatus, VideoTerminalReason,
+    SessionRefusal, SessionStatus, VideoTerminalReason,
 };
 use chrono::Local;
 use iroh::endpoint::{
@@ -944,6 +947,39 @@ where
             }
         });
 
+        let security = session_security(&connection);
+        if self.core_state.require_post_quantum.load(Relaxed) && !security.post_quantum {
+            warn!(
+                event = "session_refused_not_post_quantum",
+                peer.id = %peer,
+                key_exchange = %security.key_exchange
+            );
+            connection.close(
+                VarInt::from_u32(POST_QUANTUM_REQUIRED),
+                POST_QUANTUM_REQUIRED_REASON,
+            );
+            drop(incoming_candidate);
+            drop(dial_landing);
+            if !contact.is_room_only {
+                let refusal = SessionRefusal::NotPostQuantum {
+                    key_exchange: security.key_exchange,
+                };
+                self.emit_session_closed(
+                    peer,
+                    session_generation,
+                    SessionStatus::Refused { refusal },
+                )
+                .await;
+            }
+            return Ok(());
+        }
+        info!(
+            event = "session_security",
+            peer.id = %peer,
+            key_exchange = %security.key_exchange,
+            post_quantum = security.post_quantum
+        );
+
         self.core_state.set_peer_output_volume(&contact)?;
 
         // sends messages to the session from elsewhere in the program
@@ -1192,9 +1228,17 @@ where
         let state_clone = state.clone();
         let callbacks_clone = self.callbacks.clone();
         let connection_clone = connection.clone();
+        let monitor_security = security.clone();
+        let require_post_quantum = self.core_state.require_post_quantum.clone();
         spawn_task(async move {
             state_clone
-                .connection_monitor(connection_clone, callbacks_clone, peer)
+                .connection_monitor(
+                    connection_clone,
+                    callbacks_clone,
+                    peer,
+                    monitor_security,
+                    require_post_quantum,
+                )
                 .await;
         });
 
@@ -1208,6 +1252,12 @@ where
                 retained_transport,
             )
             .await;
+        // Read before any local close below: closing locally replaces the peer's close reason.
+        let ended_status = ended_session_status(
+            &connection,
+            &security,
+            self.core_state.require_post_quantum.load(Relaxed),
+        );
         state.mark_finished();
 
         let restored_room_predecessor =
@@ -1330,7 +1380,11 @@ where
 
         // avoid sending session statuses for dummy contacts
         if still_current && !contact.is_room_only {
-            self.emit_inactive(peer, session_generation).await;
+            if matches!(ended_status, SessionStatus::Refused { .. }) {
+                warn!(event = "session_ended_refused", peer.id = %peer, status = ?ended_status);
+            }
+            self.emit_session_closed(peer, session_generation, ended_status)
+                .await;
         }
         if still_current {
             self.request_room_reconcile();

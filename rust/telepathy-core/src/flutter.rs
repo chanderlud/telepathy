@@ -268,6 +268,18 @@ impl Telepathy {
         self.handle.set_efficiency_mode(enabled)
     }
 
+    /// New sessions follow the policy immediately; live sessions that it rejects are
+    /// closed within a second by their connection monitor.
+    #[frb(sync)]
+    pub fn set_encryption_policy(&self, policy: EncryptionPolicy) {
+        self.handle.set_encryption_policy(policy)
+    }
+
+    /// Latest connection snapshot of every live session, refreshed once per second.
+    pub async fn connection_details(&self) -> Vec<ConnectionDetails> {
+        self.handle.connection_details().await
+    }
+
     #[frb(sync)]
     pub fn pause_statistics(&self) {
         self.handle.pause_statistics()

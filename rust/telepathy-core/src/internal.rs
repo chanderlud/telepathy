@@ -8,6 +8,8 @@ pub mod error;
 /// helper methods used by telepathy core
 mod helpers;
 pub(crate) mod messages;
+/// negotiated session cryptography and the post-quantum policy
+pub(crate) mod security;
 pub mod state;
 mod utils;
 pub(crate) mod video;
@@ -24,8 +26,9 @@ use crate::internal::state::{
 pub(crate) use crate::internal::utils::{JoinHandle, spawn_task};
 use crate::overlay::Overlay;
 use crate::types::{
-    CallState, ChatMessage, CodecConfig, Contact, NetworkConfig, ScreenshareConfig,
-    VideoCapabilities, VideoSessionIdentity, VideoSource, VideoStartOutcome, VideoStopOutcome,
+    CallState, ChatMessage, CodecConfig, ConnectionDetails, Contact, EncryptionPolicy,
+    NetworkConfig, ScreenshareConfig, VideoCapabilities, VideoSessionIdentity, VideoSource,
+    VideoStartOutcome, VideoStopOutcome,
 };
 use chrono::Local;
 use iroh::{PublicKey, SecretKey};
@@ -1110,6 +1113,29 @@ where
             .core_state
             .efficiency_mode
             .store(enabled, Relaxed);
+    }
+
+    /// New sessions follow the policy immediately; live sessions that it rejects are
+    /// closed within a second by their connection monitor.
+    pub fn set_encryption_policy(&self, policy: EncryptionPolicy) {
+        self.inner
+            .core_state
+            .require_post_quantum
+            .store(policy == EncryptionPolicy::RequirePostQuantum, Relaxed);
+    }
+
+    /// Latest connection snapshot of every live session, ordered by peer id.
+    pub async fn connection_details(&self) -> Vec<ConnectionDetails> {
+        let mut details: Vec<_> = self
+            .inner
+            .session_states
+            .read()
+            .await
+            .values()
+            .filter_map(|state| state.connection_details())
+            .collect();
+        details.sort_by(|a, b| a.peer_id.cmp(&b.peer_id));
+        details
     }
 
     pub fn pause_statistics(&self) {

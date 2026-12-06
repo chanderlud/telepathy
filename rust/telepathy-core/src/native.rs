@@ -3,9 +3,10 @@ use crate::internal::TelepathyHandle;
 use crate::internal::callbacks::{CoreCallbacks, CoreStatisticsCallback};
 use crate::internal::{JoinHandle, spawn_task};
 use crate::types::{
-    CallState, ChatMessage, CodecConfig, Contact, IDENTITY_KEY_LENGTH_MESSAGE, ManagerState,
-    NetworkConfig, ScreenshareConfig, SessionStatus, Statistics, VideoCapabilities,
-    VideoLifecycleEvent, VideoSessionIdentity, VideoSource, VideoStartOutcome, VideoStopOutcome,
+    CallState, ChatMessage, CodecConfig, ConnectionDetails, Contact, EncryptionPolicy,
+    IDENTITY_KEY_LENGTH_MESSAGE, ManagerState, NetworkConfig, ScreenshareConfig, SessionStatus,
+    Statistics, VideoCapabilities, VideoLifecycleEvent, VideoSessionIdentity, VideoSource,
+    VideoStartOutcome, VideoStopOutcome,
 };
 use iroh::PublicKey;
 use std::future::Future;
@@ -220,6 +221,17 @@ where
 
     pub fn set_efficiency_mode(&self, enabled: bool) {
         self.handle.set_efficiency_mode(enabled);
+    }
+
+    /// New sessions follow the policy immediately; live sessions that it rejects are
+    /// closed within a second by their connection monitor.
+    pub fn set_encryption_policy(&self, policy: EncryptionPolicy) {
+        self.handle.set_encryption_policy(policy);
+    }
+
+    /// Latest connection snapshot of every live session.
+    pub async fn connection_details(&self) -> Vec<ConnectionDetails> {
+        self.handle.connection_details().await
     }
 
     pub fn pause_statistics(&self) {

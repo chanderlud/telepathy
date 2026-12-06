@@ -40,6 +40,7 @@ Integration modules:
 * `room_lifecycle`
 * `call_end_copy`
 * `video_sessions`
+* `session_security`
 
 ## Package Tests
 

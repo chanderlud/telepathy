@@ -1,6 +1,6 @@
 use super::common::{
     DEFAULT_SAMPLE_RATE, ManagerLifecycle, PendingAcceptProbe, TwoClientShutdownGuard,
-    assert_no_busy_end, assert_no_call_ended_before_connected, build_client,
+    any_connected, assert_no_busy_end, assert_no_call_ended_before_connected, build_client,
     build_client_with_accept_probe, build_client_with_lookup_contacts, build_client_with_options,
     call_state_snapshot, init_test_tracing, shared_address_lookup, shared_relay_map,
     wait_for_active_transport, wait_for_connected, wait_for_log_line, wait_for_sessions,
@@ -202,13 +202,7 @@ async fn stale_predecessor_promotes_same_identity_replacement_and_allows_call() 
         .await;
     replacement_client_b
         .session_status_probe
-        .wait_for(
-            peer_a.as_bytes(),
-            SessionStatus::Connected {
-                relayed: false,
-                remote_address: String::new(),
-            },
-        )
+        .wait_for(peer_a.as_bytes(), any_connected())
         .await;
 
     assert_eq!(
@@ -365,13 +359,7 @@ async fn buffered_candidate_hello_is_negotiated_after_predecessor_finishes() {
         .await;
     replacement_client_b
         .session_status_probe
-        .wait_for(
-            contact_a.get_peer_id().as_bytes(),
-            SessionStatus::Connected {
-                relayed: false,
-                remote_address: String::new(),
-            },
-        )
+        .wait_for(contact_a.get_peer_id().as_bytes(), any_connected())
         .await;
 
     assert_eq!(
@@ -1296,13 +1284,7 @@ async fn call_on_deferred_same_identity_candidate_starves_without_reader() {
         .await;
     replacement_client_a
         .session_status_probe
-        .wait_for(
-            peer_b.as_bytes(),
-            SessionStatus::Connected {
-                relayed: false,
-                remote_address: String::new(),
-            },
-        )
+        .wait_for(peer_b.as_bytes(), any_connected())
         .await;
     let replacement_predecessor_id = client_b
         .telepathy

@@ -17,7 +17,8 @@ use telepathy_core::internal::state::CallSlotState;
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{
-    CallState, CodecConfig, ManagerState, NetworkConfig, ScreenshareConfig, SessionStatus,
+    CallState, CodecConfig, ManagerState, NetworkConfig, ScreenshareConfig, SessionSecurity,
+    SessionStatus,
 };
 use tokio::select;
 use tokio::sync::{Notify, watch};
@@ -212,6 +213,11 @@ impl Default for SessionStatusProbe {
 }
 
 impl SessionStatusProbe {
+    /// The most recent status reported for `peer_id`.
+    pub(super) fn status(&self, peer_id: &[u8]) -> Option<SessionStatus> {
+        self.statuses.lock().unwrap().get(peer_id).cloned()
+    }
+
     pub(super) fn connected_count(&self, peer_id: &[u8]) -> usize {
         self.connected_counts
             .lock()
@@ -2423,5 +2429,19 @@ where
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(shutdown_both());
         });
+    }
+}
+
+/// A `Connected` status for `SessionStatusProbe::wait_for`, which compares only the
+/// variant, so the field values are irrelevant.
+pub(super) fn any_connected() -> SessionStatus {
+    SessionStatus::Connected {
+        relayed: false,
+        remote_address: String::new(),
+        security: SessionSecurity {
+            key_exchange: String::new(),
+            post_quantum: false,
+            cipher_suite: String::new(),
+        },
     }
 }

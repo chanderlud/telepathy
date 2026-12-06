@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/testing/mock_backend.dart' show MockSecurity;
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/widgets/contacts/contact_widget.dart';
 import 'package:telepathy/widgets/contacts/contacts_list.dart';
@@ -129,7 +130,10 @@ void main() {
         Room(id: 'room-1', peerIds: const ['p1'], nickname: 'test room'));
     harness.stateController.updateSession((
       contact.peerId(),
-      const SessionStatus.connected(relayed: true, remoteAddress: 'usw1-1'),
+      const SessionStatus.connected(
+          relayed: true,
+          remoteAddress: 'usw1-1',
+          security: MockSecurity.hybrid),
     ));
     harness.startCallWith(contact);
 
@@ -149,7 +153,9 @@ void main() {
     harness.stateController.updateSession((
       contact.peerId(),
       const SessionStatus.connected(
-          relayed: true, remoteAddress: 'a-quite-long-relay-address-1'),
+          relayed: true,
+          remoteAddress: 'a-quite-long-relay-address-1',
+          security: MockSecurity.hybrid),
     ));
     harness.startCallWith(contact);
     harness.stateController.setSessionManager(ManagerState.failed);
@@ -176,9 +182,9 @@ void main() {
     harness.stateController.updateSession((
       contact.peerId(),
       const SessionStatus.connected(
-        relayed: true,
-        remoteAddress: 'a-relay-address-that-must-also-ellipsize',
-      ),
+          relayed: true,
+          remoteAddress: 'a-relay-address-that-must-also-ellipsize',
+          security: MockSecurity.hybrid),
     ));
     harness.startCallWith(contact);
 

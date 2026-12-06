@@ -61,6 +61,9 @@ abstract class Telepathy implements RustOpaqueInterface {
       required String text,
       required List<(String, Uint8List)> attachments});
 
+  /// Latest connection snapshot of every live session, refreshed once per second.
+  Future<List<ConnectionDetails>> connectionDetails();
+
   /// Ends the current audio test, room, or call in that order
   Future<void> endCall();
 
@@ -113,6 +116,10 @@ abstract class Telepathy implements RustOpaqueInterface {
   void setDenoise({required bool denoise});
 
   void setEfficiencyMode({required bool enabled});
+
+  /// New sessions follow the policy immediately; live sessions that it rejects are
+  /// closed within a second by their connection monitor.
+  void setEncryptionPolicy({required EncryptionPolicy policy});
 
   /// Sets the signing key (called when the profile changes)
   Future<void> setIdentity({required List<int> key});

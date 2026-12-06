@@ -3,7 +3,7 @@ use super::common::{
     CallEndedPark, CallbackCapturingAudioHost, ClientHarness, ConnectedCallbackGate,
     DEFAULT_SAMPLE_RATE, DeviceSelectionOperation, DeviceSelectionProbe, InputSampleRateGate,
     MOCK_DEVICE_ID, ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, StreamErrorProbe,
-    TwoClientShutdownGuard, assert_call_slot_idle, assert_no_busy_end,
+    TwoClientShutdownGuard, any_connected, assert_call_slot_idle, assert_no_busy_end,
     assert_no_call_ended_before_connected, build_client, build_client_with_accept_probe,
     build_client_with_call_ended_park, build_client_with_connected_gate, build_client_with_options,
     build_client_with_options_and_initial_contacts, call_state_snapshot, init_test_tracing,
@@ -710,13 +710,7 @@ async fn stale_collision_loser_cleanup_preserves_replacement_pending_outgoing() 
         .await;
     replacement_client_b
         .session_status_probe
-        .wait_for(
-            peer_a.as_bytes(),
-            SessionStatus::Connected {
-                relayed: false,
-                remote_address: String::new(),
-            },
-        )
+        .wait_for(peer_a.as_bytes(), any_connected())
         .await;
 
     predecessor_client_b.telepathy.shutdown().await;
@@ -1072,13 +1066,7 @@ async fn deferred_collision_before_prompt_preserves_original_call() {
         .await;
     replacement_client_b
         .session_status_probe
-        .wait_for(
-            peer_a.as_bytes(),
-            SessionStatus::Connected {
-                relayed: false,
-                remote_address: String::new(),
-            },
-        )
+        .wait_for(peer_a.as_bytes(), any_connected())
         .await;
     client_a
         .contact_lookup_probe
@@ -1244,13 +1232,7 @@ async fn aborted_deferred_collision_terminalizes_original_call_once() {
         .await;
     replacement_client_b
         .session_status_probe
-        .wait_for(
-            peer_a.as_bytes(),
-            SessionStatus::Connected {
-                relayed: false,
-                remote_address: String::new(),
-            },
-        )
+        .wait_for(peer_a.as_bytes(), any_connected())
         .await;
     client_a
         .contact_lookup_probe

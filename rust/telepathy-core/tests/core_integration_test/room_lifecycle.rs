@@ -2,10 +2,11 @@ use super::common::{
     CallEndedPark, CallbackCapturingAudioHost, ConnectedCallbackGate, DEFAULT_SAMPLE_RATE,
     DeviceSelectionOperation, DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID,
     ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, RoomEventKind, StreamErrorProbe,
-    TwoClientShutdownGuard, WaitingCallbackGate, assert_call_slot_idle, assert_room_event_sequence,
-    assert_room_rejoin_sequence, assert_slot_remains_outside_direct_call_states, build_client,
-    build_client_with_accept_probe, build_client_with_call_ended_park,
-    build_client_with_connected_gate, build_client_with_lookup_contacts, build_client_with_options,
+    TwoClientShutdownGuard, WaitingCallbackGate, any_connected, assert_call_slot_idle,
+    assert_room_event_sequence, assert_room_rejoin_sequence,
+    assert_slot_remains_outside_direct_call_states, build_client, build_client_with_accept_probe,
+    build_client_with_call_ended_park, build_client_with_connected_gate,
+    build_client_with_lookup_contacts, build_client_with_options,
     build_client_with_options_and_initial_contacts, build_client_with_waiting_gate,
     call_state_snapshot, init_test_tracing, log_lines_containing, room_join_count,
     room_leave_count, shared_relay_map, sorted_room_members, wait_for_call_ended_contains,
@@ -3056,13 +3057,7 @@ async fn active_room_retains_same_identity_candidate_until_predecessor_finishes(
         .await;
     replacement_client_b
         .session_status_probe
-        .wait_for(
-            peer_a.as_bytes(),
-            SessionStatus::Connected {
-                relayed: false,
-                remote_address: String::new(),
-            },
-        )
+        .wait_for(peer_a.as_bytes(), any_connected())
         .await;
 
     assert_eq!(

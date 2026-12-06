@@ -5,6 +5,9 @@ import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/flutter.dart';
+import 'package:telepathy/widgets/call/session_security_badge.dart'
+    show securityIcon;
+import 'package:telepathy/widgets/contacts/session_security_dialog.dart';
 import 'package:telepathy/widgets/common/index.dart';
 import 'package:telepathy/core/rust/types.dart';
 
@@ -57,6 +60,8 @@ class ContactWidgetState extends State<ContactWidget> {
     bool online = status is SessionStatus_Connected;
     bool connecting = status is SessionStatus_Connecting;
     bool inactive = status is SessionStatus_Inactive;
+    final SessionRefusal? refusal =
+        status is SessionStatus_Refused ? status.refusal : null;
     final connectedStatus = online ? status : null;
 
     return InkWell(
@@ -231,7 +236,7 @@ class ContactWidgetState extends State<ContactWidget> {
                   overflow: TextOverflow.ellipsis,
                   maxLines: 1),
             ),
-            if (inactive) ...[
+            if (inactive || refusal != null) ...[
               IconButton(
                   onPressed: () {
                     telepathy.startSession(contact: widget.contact);
@@ -247,7 +252,19 @@ class ContactWidgetState extends State<ContactWidget> {
                   child: CircularProgressIndicator(strokeWidth: 3)),
               const SizedBox(width: 10)
             ],
-            if (!online && !connecting)
+            if (refusal != null)
+              Padding(
+                padding: const EdgeInsets.only(left: 4, right: 6),
+                child: StatusChip(
+                  label: 'Refused',
+                  tone: StatusTone.danger,
+                  icon: refusedIcon,
+                  semanticsLabel: 'Session refused. Show why',
+                  onTap: () => showSessionSecurityDialog(context,
+                      name: widget.contact.nickname(), status: status),
+                ),
+              )
+            else if (!online && !connecting)
               Padding(
                   padding: const EdgeInsets.only(left: 7, right: 10),
                   child: SvgPicture.asset(
@@ -265,6 +282,25 @@ class ContactWidgetState extends State<ContactWidget> {
                   mainAxisAlignment: MainAxisAlignment.end,
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    Semantics(
+                      container: true,
+                      button: true,
+                      label: 'Encryption details',
+                      excludeSemantics: true,
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => showSessionSecurityDialog(context,
+                              name: widget.contact.nickname(), status: status),
+                          child: Padding(
+                            padding: const EdgeInsets.all(6),
+                            child: securityIcon(connectedStatus.security),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 2),
                     Text(connectedStatus.relayed ? 'relayed' : 'direct'),
                     const SizedBox(width: 5),
                     Flexible(

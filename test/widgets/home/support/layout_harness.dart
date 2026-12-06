@@ -11,6 +11,8 @@ import 'package:shared_preferences_platform_interface/in_memory_shared_preferenc
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:telepathy/controllers/audio_settings_controller.dart';
 import 'package:telepathy/controllers/chat_controller.dart';
+import 'package:telepathy/controllers/interface_controller.dart';
+import 'package:telepathy/controllers/preferences_controller.dart';
 import 'package:telepathy/controllers/profiles_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/controllers/statistics_controller.dart';
@@ -117,11 +119,15 @@ class Harness {
   final StateController stateController;
   final ProfilesController profilesController;
   final AudioSettingsController audioSettingsController;
+  final PreferencesController preferencesController;
+  final InterfaceController interfaceController;
 
   Harness({
     required this.stateController,
     required this.profilesController,
     required this.audioSettingsController,
+    required this.preferencesController,
+    required this.interfaceController,
   });
 
   static Future<Harness> create() async {
@@ -157,11 +163,19 @@ class Harness {
     final audioSettingsController =
         AudioSettingsController(options: SharedPreferencesAsync());
     await audioSettingsController.init();
+    final preferencesController =
+        PreferencesController(options: SharedPreferencesAsync());
+    await preferencesController.init();
+    final interfaceController =
+        InterfaceController(options: SharedPreferencesAsync());
+    await interfaceController.init();
 
     return Harness(
       stateController: StateController(),
       profilesController: profilesController,
       audioSettingsController: audioSettingsController,
+      preferencesController: preferencesController,
+      interfaceController: interfaceController,
     );
   }
 
@@ -193,6 +207,10 @@ class Harness {
               value: profilesController),
           ChangeNotifierProvider<AudioSettingsController>.value(
               value: audioSettingsController),
+          ChangeNotifierProvider<PreferencesController>.value(
+              value: preferencesController),
+          ChangeNotifierProvider<InterfaceController>.value(
+              value: interfaceController),
           ChangeNotifierProvider<StatisticsController>(
               create: (_) => StatisticsController()),
           ChangeNotifierProvider<ChatStateController>(
