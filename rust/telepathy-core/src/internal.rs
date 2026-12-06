@@ -8,6 +8,7 @@ pub mod error;
 /// helper methods used by telepathy core
 mod helpers;
 pub(crate) mod messages;
+mod peer_crypto;
 pub mod state;
 mod utils;
 pub(crate) mod video;
