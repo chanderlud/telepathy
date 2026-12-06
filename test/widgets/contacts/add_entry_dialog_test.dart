@@ -144,6 +144,56 @@ void main() {
     expect(room.peerIds, isNot(contains('peer-zoë')));
   });
 
+  testWidgets('add room adds the contact picked in the Contact select',
+      (tester) async {
+    final harness = await Harness.create();
+    harness.addContact(
+        FakeContact(id: 'peer-ada', contactNickname: 'Ada Lovelace'));
+    harness.addContact(
+        FakeContact(id: 'peer-grace', contactNickname: 'Grace Hopper'));
+
+    await tester.pumpWidget(buildDialogApp(harness));
+    await tester.tap(find.text('Room'));
+    await tester.pumpAndSettle();
+
+    final Finder dialog = find.byType(AddEntryDialog);
+    final Finder addContact =
+        buttonOf(find.bySemanticsLabel('Add contact to room'));
+
+    // The select starts on the first contact; open it and pick the second.
+    expect(find.descendant(of: dialog, matching: find.text('Ada Lovelace')),
+        findsOneWidget);
+    expect(find.text('Grace Hopper'), findsNothing);
+    await tester.tap(find.bySemanticsLabel('Contact'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Grace Hopper'));
+    await tester.pumpAndSettle();
+    expect(find.text('Grace Hopper'), findsOneWidget,
+        reason: 'the menu closed and the trigger shows the choice');
+
+    await tester.tap(addContact);
+    await tester.pump();
+    expect(find.bySemanticsLabel('Remove Grace Hopper'), findsOneWidget,
+        reason: 'the picked contact became a member chip');
+    expect(find.bySemanticsLabel('Remove Ada Lovelace'), findsNothing);
+
+    // The added contact leaves the select, which falls back to the next
+    // remaining contact instead of adding Grace a second time.
+    await tester.tap(addContact);
+    await tester.pump();
+    expect(find.text('This peer ID is already in the room'), findsNothing);
+    expect(find.bySemanticsLabel('Remove Ada Lovelace'), findsOneWidget);
+    expect(find.bySemanticsLabel('Contact'), findsNothing,
+        reason: 'with every contact added the select is hidden');
+
+    await tester.enterText(textFieldLabelled('Room name'), 'Compilers 101');
+    await tester.pump();
+    await tester.tap(buttonOf(find.text('Create Room')));
+    await tester.pumpAndSettle();
+    expect(harness.profilesController.rooms.values.single.peerIds,
+        containsAll(['peer-ada', 'peer-grace', 'layout-peer-id']));
+  });
+
   testWidgets('add room reports invalid clipboard contents inline',
       (tester) async {
     final harness = await Harness.create();

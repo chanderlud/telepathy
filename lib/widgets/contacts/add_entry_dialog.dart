@@ -1,16 +1,10 @@
 import 'package:collection/collection.dart';
-// TextInput and DropDown are still built on Material's TextField and
-// DropdownMenu, which need a Material ancestor inside the dialog.
-// TODO(text-components): drop this import once TpTextField/TpSelect land.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart' show Material, MaterialType;
-import 'package:flutter/services.dart' hide TextInput;
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/room_format_utils.dart';
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/widgets/common/index.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/ui/ui.dart';
 
@@ -67,12 +61,7 @@ class _AddEntryDialogState extends State<AddEntryDialog> {
             ? null
             : () => setState(() => _view = _AddEntryView.chooser),
       ),
-      // TODO(text-components): remove once TpTextField/TpSelect land
-      content: Material(
-        type: MaterialType.transparency,
-        textStyle: DefaultTextStyle.of(context).style,
-        child: body,
-      ),
+      content: body,
     );
   }
 }
@@ -286,9 +275,9 @@ class _AddContactFormState extends State<_AddContactForm> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextInput(
+        TpTextField(
           controller: _nicknameInput,
-          labelText: 'Nickname',
+          label: 'Nickname',
           focusNode: _nicknameFocusNode,
           onChanged: (_) => setState(() => _error = null),
           onSubmitted: (_) {
@@ -300,10 +289,10 @@ class _AddContactFormState extends State<_AddContactForm> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
-              child: TextInput(
+              child: TpTextField(
                 controller: _peerIdInput,
-                labelText: 'Peer ID',
-                hintText: 'string encoded peer ID',
+                label: 'Peer ID',
+                hint: 'string encoded peer ID',
                 onChanged: (_) => setState(() => _error = null),
                 onSubmitted: (_) {
                   if (canSubmit) _submit(profilesController, telepathy);
@@ -455,15 +444,21 @@ class _AddRoomFormState extends State<_AddRoomForm> {
             c.peerId() != profilesController.peerId)
         .toList();
 
+    // The contact shown in the picker: the last choice while it is still
+    // available, otherwise the first remaining contact.
+    final String? shownPeer = contacts.any((c) => c.peerId() == selectedPeer)
+        ? selectedPeer
+        : contacts.firstOrNull?.peerId();
+
     final bool canSubmit =
         _nicknameInput.text.trim().isNotEmpty && _peerIds.isNotEmpty;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextInput(
+        TpTextField(
           controller: _nicknameInput,
-          labelText: 'Room name',
+          label: 'Room name',
           focusNode: _nicknameFocusNode,
           onChanged: (_) => setState(() {}),
         ),
@@ -472,10 +467,10 @@ class _AddRoomFormState extends State<_AddRoomForm> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
-              child: TextInput(
+              child: TpTextField(
                 controller: _peerIdInput,
-                labelText: 'Peer ID',
-                hintText: 'string encoded peer ID',
+                label: 'Peer ID',
+                hint: 'string encoded peer ID',
                 onChanged: (_) => setState(() => _error = null),
                 onSubmitted: (value) => _addPeerId(profilesController, value),
               ),
@@ -494,12 +489,19 @@ class _AddRoomFormState extends State<_AddRoomForm> {
           Row(
             children: [
               Expanded(
-                child: DropDown(
-                  items:
-                      contacts.map((c) => (c.peerId(), c.nickname())).toList(),
-                  initialSelection: contacts.firstOrNull?.peerId(),
-                  onSelected: (selected) => selectedPeer = selected,
-                  label: 'Contact',
+                // The picker keeps its own width, sized to the longest name.
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TpSelect<String>(
+                    items: [
+                      for (final Contact c in contacts)
+                        TpSelectItem(value: c.peerId(), label: c.nickname()),
+                    ],
+                    value: shownPeer,
+                    onSelected: (selected) =>
+                        setState(() => selectedPeer = selected),
+                    label: 'Contact',
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -508,10 +510,8 @@ class _AddRoomFormState extends State<_AddRoomForm> {
                     semanticLabel: 'Add contact to room'),
                 tooltip: 'Add contact to room',
                 onPressed: () {
-                  final String? peerId =
-                      selectedPeer ?? contacts.firstOrNull?.peerId();
-                  if (peerId != null) {
-                    _addPeerId(profilesController, peerId);
+                  if (shownPeer != null) {
+                    _addPeerId(profilesController, shownPeer);
                   }
                 },
               ),
@@ -541,9 +541,10 @@ class _AddRoomFormState extends State<_AddRoomForm> {
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            _LeadingIconButton(
+            TpButton(
+              variant: TpButtonVariant.ghost,
               onPressed: () => _pasteRoomDetails(profilesController),
-              icon: TpIcons.copy,
+              icon: const TpIcon(TpIcons.copy, size: 18),
               label: 'Paste room details',
             ),
             const SizedBox(width: 12),
@@ -593,54 +594,5 @@ class _MemberChip extends StatelessWidget {
         ],
       ),
     );
-  }
-}
-
-/// A ghost button with a leading icon, sized like [TpButton]'s ghost
-/// variant.
-// TODO(design-system): replace with a leading-icon option on TpButton.
-class _LeadingIconButton extends StatelessWidget {
-  final String icon;
-  final String label;
-  final VoidCallback onPressed;
-
-  const _LeadingIconButton({
-    required this.icon,
-    required this.label,
-    required this.onPressed,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = context.tp;
-    final double adjust = TpDensity.platformDefault.adjustment;
-    final double vertical = adjust < -8 ? 0 : 8 + adjust;
-
-    Widget button = TpPressable(
-      onPressed: onPressed,
-      borderRadius: BorderRadius.circular(theme.radii.lg),
-      child: ConstrainedBox(
-        constraints:
-            BoxConstraints(minWidth: 64 + adjust, minHeight: 40 + adjust),
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(12, vertical, 16, vertical),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TpIcon(icon, size: 18),
-              const SizedBox(width: 8),
-              Text(label,
-                  style:
-                      theme.type.strong.copyWith(color: theme.colors.accent)),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (TpDensity.usesTouchTargets) {
-      final double target = TpDensity.minTouchTarget + adjust;
-      button = TpTapTarget(minSize: Size(target, target), child: button);
-    }
-    return button;
   }
 }

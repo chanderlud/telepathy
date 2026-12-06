@@ -1,9 +1,4 @@
-// TextInput is still built on Material's TextField, which needs a Material
-// ancestor inside the dialog.
-// TODO(text-components): drop this import once TpTextField lands.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart' show Material, MaterialType;
-import 'package:flutter/services.dart' hide TextInput;
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
@@ -12,7 +7,6 @@ import 'package:telepathy/models/index.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/widgets/call/room_details_widget.dart';
-import 'package:telepathy/widgets/common/index.dart';
 
 import 'call_start_lifecycle.dart';
 import 'package:telepathy/ui/ui.dart';
@@ -246,44 +240,39 @@ class RoomWidgetState extends State<RoomWidget> {
               ),
             ],
           ),
-          // TODO(text-components): remove once TpTextField/TpSelect land
-          content: Material(
-            type: MaterialType.transparency,
-            textStyle: DefaultTextStyle.of(dialogContext).style,
-            // Sized in 56 px steps like the SimpleDialog this replaced. Wrap
-            // reports an intrinsic width without its spacing, so without the
-            // rounding the member chips wrap onto a second line early.
-            child: IntrinsicWidth(
-              stepWidth: 56,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextInput(
-                      enabled: !(stateController.isActiveRoom(widget.room) ||
-                          stateController.pendingRoom?.id == widget.room.id),
-                      controller: _nicknameInput,
-                      labelText: 'Nickname'),
-                  const SizedBox(height: 16),
-                  Text('${widget.room.peerIds.length} members',
-                      style: dialogContext.tp.type.caption
-                          .copyWith(color: dialogContext.tp.colors.textMuted)),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final String peerId in widget.room.peerIds)
-                        // No status dots here: online state from sessions is a
-                        // guess for anonymous members, so the edit dialog shows
-                        // names only. The active room panel owns status display.
-                        MemberStatusChip(
-                          name: _memberName(profilesController, peerId),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
+          // Sized in 56 px steps like the SimpleDialog this replaced. Wrap
+          // reports an intrinsic width without its spacing, so without the
+          // rounding the member chips wrap onto a second line early.
+          content: IntrinsicWidth(
+            stepWidth: 56,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TpTextField(
+                    enabled: !(stateController.isActiveRoom(widget.room) ||
+                        stateController.pendingRoom?.id == widget.room.id),
+                    controller: _nicknameInput,
+                    label: 'Nickname'),
+                const SizedBox(height: 16),
+                Text('${widget.room.peerIds.length} members',
+                    style: dialogContext.tp.type.caption
+                        .copyWith(color: dialogContext.tp.colors.textMuted)),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final String peerId in widget.room.peerIds)
+                      // No status dots here: online state from sessions is a
+                      // guess for anonymous members, so the edit dialog shows
+                      // names only. The active room panel owns status display.
+                      MemberStatusChip(
+                        name: _memberName(profilesController, peerId),
+                      ),
+                  ],
+                ),
+              ],
             ),
           ),
           actions: [
