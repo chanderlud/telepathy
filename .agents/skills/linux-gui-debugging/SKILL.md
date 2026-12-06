@@ -39,6 +39,9 @@ The script (`scripts/run-linux-debug.sh`) handles the environment pitfalls:
   dart-mcp-server `flutter_driver_command` tool works.
 - `--print-dtd` — prints the Dart Tooling Daemon URI for
   `dart-mcp-server_dtd connect`.
+- `--no-enable-impeller` — Flutter 3.50 renders Linux with Impeller by
+  default, which never presents a frame on Xvfb software GL (black window,
+  `Timed out waiting for OpenGL frame` in the log). Skia renders fine.
 
 ### Finding the display and authority
 
@@ -140,6 +143,7 @@ XDG_DATA_HOME=/tmp/inst2/data \
 XDG_RUNTIME_DIR=/tmp/runtime-t2 \
 KEYRING_DAEMON=/tmp/xvfb-local/root/usr/bin/gnome-keyring-daemon \
 LD_LIBRARY_PATH=/tmp/xvfb-local/root/usr/lib/x86_64-linux-gnu \
+FLUTTER_ENGINE_SWITCHES=1 FLUTTER_ENGINE_SWITCH_1=enable-impeller=false \
 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 \
 xvfb-run --auto-servernum \
   --server-args="-screen 0 1440x900x24 -ac +extension GLX +render -noreset" \
