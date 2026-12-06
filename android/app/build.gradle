@@ -24,7 +24,8 @@ if (flutterVersionName == null) {
 
 android {
     namespace "com.telepathy.frontend"
-    compileSdkVersion flutter.compileSdkVersion
+    // permission_handler_android compiles against SDK 37, above Flutter's default.
+    compileSdkVersion 37
     ndkVersion flutter.ndkVersion
 
     compileOptions {

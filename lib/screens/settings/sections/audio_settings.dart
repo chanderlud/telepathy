@@ -309,16 +309,16 @@ class _AudioSettingsState extends State<AudioSettings> {
                   final preferencesController =
                       context.read<PreferencesController>();
 
-                  FilePickerResult? result = await FilePicker.pickFiles(
+                  final file = await FilePicker.pickFile(
                     type: FileType.custom,
                     allowedExtensions: ['wav'],
                   );
+                  final path = file?.path;
 
-                  if (result != null) {
-                    String? path = result.files.single.path;
+                  if (path != null) {
                     preferencesController.updateCustomRingtoneFile(path);
                     telepathy.setSendCustomRingtone(send: true);
-                    loadRingtone(path: path!);
+                    loadRingtone(path: path);
                   } else {
                     preferencesController.updateCustomRingtoneFile(null);
                     telepathy.setSendCustomRingtone(send: false);

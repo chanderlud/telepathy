@@ -14,12 +14,12 @@ dependencies:
     path: rust_builder
 
   flutter_rust_bridge: 2.13.0
-  flutter_secure_storage: ^10.0.0
+  flutter_secure_storage: ^11.2.0
 
   shared_preferences: ^2.5.3
   shared_preferences_platform_interface: ^2.4.1
   mutex: ^3.1.0
-  file_picker: ^11.0.2
+  file_picker: ^13.4.1
   uuid: ^4.3.3
   permission_handler: ^13.0.2
   provider: ^6.1.2
@@ -34,7 +34,7 @@ dependencies:
   window_manager: ^0.5.1
   web: ^1.1.1
   http: ^1.6.0
-  package_info_plus: ^9.0.1
+  package_info_plus: ^10.2.2
   url_launcher: ^6.3.2
   flutter_driver:
     sdk: flutter
@@ -70,3 +70,11 @@ flutter:
           weight: 600
         - asset: assets/fonts/nunito/Nunito-Bold.ttf
           weight: 700
+
+dependency_overrides:
+  # super_clipboard 0.9.1 (via super_native_extensions) caps device_info_plus
+  # below 12, which holds win32 at 5 and blocks file_picker 13,
+  # package_info_plus 10 and flutter_secure_storage 11. super_native_extensions
+  # 0.10 widens the range to <14; drop this once a stable super_clipboard
+  # release does.
+  device_info_plus: ^13.3.0
