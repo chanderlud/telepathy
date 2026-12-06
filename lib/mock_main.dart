@@ -9,6 +9,8 @@ import 'package:telepathy/app.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
+import 'package:telepathy/core/rust_init.dart'
+    if (dart.library.js_interop) 'package:telepathy/core/rust_init_web.dart';
 import 'package:telepathy/core/testing/mock_backend.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -18,8 +20,10 @@ const String mockScenario =
     String.fromEnvironment('MOCK_SCENARIO', defaultValue: 'demo');
 
 /// Mock-mode entrypoint: boots the real app UI against the fake backend in
-/// `lib/core/testing/mock_backend.dart` — no Rust core, no network, seeded
-/// demo data. Used for visual iteration and headless QA (see
+/// `lib/core/testing/mock_backend.dart` — no network, seeded demo data, and
+/// mocked calls, sessions, and contacts. The bundled Rust library is still
+/// loaded because the settings screens hold Rust-backed configuration types
+/// (network, codec, screenshare). Used for visual iteration and headless QA (see
 /// `scripts/run-linux-debug.sh`, which selects this target via `TARGET`).
 Future<void> main(List<String> args) async {
   enableFlutterDriverExtension();
@@ -27,6 +31,7 @@ Future<void> main(List<String> args) async {
   if (!kIsWeb) {
     await windowManager.ensureInitialized();
   }
+  await initRust();
 
   SharedPreferencesAsyncPlatform.instance =
       InMemorySharedPreferencesAsync.empty();
@@ -40,6 +45,10 @@ Future<void> main(List<String> args) async {
   final AudioSettingsController audioSettingsController =
       AudioSettingsController(options: options);
   await audioSettingsController.init();
+
+  final NetworkSettingsController networkSettingsController =
+      NetworkSettingsController(options: options);
+  await networkSettingsController.init();
 
   final PreferencesController preferencesController =
       PreferencesController(options: options);
@@ -59,6 +68,7 @@ Future<void> main(List<String> args) async {
       providers: [
         ChangeNotifierProvider.value(value: mock.profilesController),
         ChangeNotifierProvider.value(value: audioSettingsController),
+        ChangeNotifierProvider.value(value: networkSettingsController),
         ChangeNotifierProvider.value(value: preferencesController),
         ChangeNotifierProvider.value(value: interfaceController),
         ChangeNotifierProvider.value(value: mock.stateController),

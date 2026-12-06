@@ -48,14 +48,16 @@ class ContactWidgetState extends State<ContactWidget> {
       stateController.isActiveContact(widget.contact) ||
       stateController.pendingContact?.id() == widget.contact.id();
 
-  Future<void> _showEditDialog(BuildContext context) {
+  Future<void> _showEditDialog(BuildContext context) async {
     final stateController = context.read<StateController>();
     final telepathy = context.read<Telepathy>();
     final profilesController = context.read<ProfilesController>();
     double contactOutputVolume = widget.contact.outputVolume();
 
-    return showTpDialog(
-      barrierDismissible: false,
+    // Nickname and volume edits apply as they are made, so Esc and a click
+    // outside close the dialog like Save does; the edits are saved below
+    // however the dialog closes.
+    await showTpDialog<void>(
       context: context,
       builder: (BuildContext dialogContext) {
         return StatefulBuilder(
@@ -81,10 +83,10 @@ class ContactWidgetState extends State<ContactWidget> {
                         profilesController.removeContact(widget.contact);
                         telepathy.stopSession(contact: widget.contact);
                         profilesController.saveContacts();
-                      }
-
-                      if (context.mounted) {
-                        Navigator.pop(context);
+                        // Cancelling the confirmation keeps editing.
+                        if (context.mounted) {
+                          Navigator.pop(context);
+                        }
                       }
                     } else {
                       showErrorDialog(
@@ -136,16 +138,14 @@ class ContactWidgetState extends State<ContactWidget> {
             actions: [
               TpButton(
                 label: 'Save',
-                onPressed: () {
-                  profilesController.saveContacts();
-                  Navigator.pop(context);
-                },
+                onPressed: () => Navigator.pop(context),
               ),
             ],
           );
         });
       },
     );
+    profilesController.saveContacts();
   }
 
   Future<bool> _confirmDelete(BuildContext context) async {

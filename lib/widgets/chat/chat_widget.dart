@@ -32,6 +32,22 @@ class ChatWidgetState extends State<ChatWidget> {
       focusNode: _focusNode,
     )..init();
 
+    // The chat panel can be built after the call started: the narrow layout
+    // builds its chat tab only when it is first opened. Adopt the current
+    // call state now instead of waiting for the next state change.
+    final ChatStateController chatStateController =
+        context.read<ChatStateController>();
+    final bool desiredActive = _stateController.activeContact != null;
+    if (desiredActive && !chatStateController.active) {
+      // A plain field update: nothing has been built from it yet.
+      chatStateController.active = true;
+    } else if (!desiredActive && chatStateController.active) {
+      // Clearing notifies listeners, which is not allowed mid-build.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _onStateControllerChange();
+      });
+    }
+
     // NOTE: keyboard focus + paste handling are managed by [_chatInputController].
   }
 

@@ -133,16 +133,21 @@ void main() {
           reason: 'each change is pushed to the live session');
       expect(tester.getSemantics(slider), isSemantics(value: '7.50 db'));
 
-      // The dialog only closes through its own actions.
+      // Esc closes the dialog like Save, and the change is saved.
+      int saves = 0;
+      harness.profilesController.addListener(() => saves++);
       await pressEscape(tester);
-      expect(find.text('Edit Contact'), findsOneWidget,
-          reason: 'the edit dialog is not barrier-dismissible');
+      expect(find.text('Edit Contact'), findsNothing);
+      expect(saves, greaterThan(0), reason: 'closing saves the contacts');
+      expect(grace.volumes.last, closeTo(7.5, 0.01));
+      expect(
+          harness.profilesController.contacts, contains('peer-grace-hopper'));
 
+      await tester.tap(find.text('Grace Hopper (ENIAC)'));
+      await tester.pumpAndSettle();
       await tester.tap(buttonOf(find.text('Save')));
       await tester.pumpAndSettle();
       expect(find.text('Edit Contact'), findsNothing);
-      expect(
-          harness.profilesController.contacts, contains('peer-grace-hopper'));
     });
 
     testWidgets('delete asks first: Esc keeps the contact, Delete removes it',
@@ -161,14 +166,12 @@ void main() {
       await pressEscape(tester);
       expect(find.text('Are you sure you want to delete this contact?'),
           findsNothing);
-      expect(find.text('Edit Contact'), findsNothing,
-          reason: 'leaving the confirmation also closes the edit dialog');
+      expect(find.text('Edit Contact'), findsOneWidget,
+          reason: 'cancelling the confirmation keeps editing');
       expect(
           harness.profilesController.contacts, contains('peer-grace-hopper'));
       expect(telepathy.stoppedSessions, isEmpty);
 
-      await tester.tap(find.text('Grace Hopper (ENIAC)'));
-      await tester.pumpAndSettle();
       await tester.tap(buttonOf(find.bySemanticsLabel('Delete contact icon')));
       await tester.pumpAndSettle();
       await tester.tap(buttonOf(find.text('Delete')));
@@ -201,6 +204,32 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Edit Contact'), findsNothing);
       expect(grace.nickname(), 'Amazing Grace 🐞');
+    });
+
+    testWidgets('Esc and a click outside close the dialog and keep the edit',
+        (WidgetTester tester) async {
+      await pumpRow(tester, ContactWidget(contact: grace));
+      int saves = 0;
+      harness.profilesController.addListener(() => saves++);
+
+      await tester.tap(find.text('Grace Hopper (ENIAC)'));
+      await tester.pumpAndSettle();
+      await tester.enterText(textFieldLabelled('Nickname'), 'Grace Brewster');
+      await tester.pump();
+      await pressEscape(tester);
+      expect(find.text('Edit Contact'), findsNothing);
+      expect(grace.nickname(), 'Grace Brewster');
+      expect(saves, greaterThan(0));
+
+      final int savesBefore = saves;
+      // The row may show either name, depending on when it rebuilt.
+      await tester.tap(find.textContaining('Grace').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Edit Contact'), findsOneWidget);
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit Contact'), findsNothing);
+      expect(saves, greaterThan(savesBefore));
     });
   });
 
@@ -264,10 +293,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Are you sure you want to delete this room?'),
           findsNothing);
+      expect(find.text('Edit Room'), findsOneWidget,
+          reason: 'cancelling the confirmation keeps editing');
       expect(harness.profilesController.rooms, contains('room-retro'));
 
-      await tester.tap(find.text('Friday Retro · Q4'));
-      await tester.pumpAndSettle();
       await tester.tap(buttonOf(find.bySemanticsLabel('Delete room icon')));
       await tester.pumpAndSettle();
       await tester.tap(buttonOf(find.text('Delete')));
@@ -298,6 +327,30 @@ void main() {
       expect(room.nickname, 'Retro (renamed)');
       expect(find.text('Retro (renamed)'), findsOneWidget,
           reason: 'the row shows the new name');
+    });
+
+    testWidgets('Esc closes the dialog and drops an unsaved rename',
+        (WidgetTester tester) async {
+      await pumpRow(tester, RoomWidget(room: room));
+
+      await tester.tap(find.text('Friday Retro · Q4'));
+      await tester.pumpAndSettle();
+      await tester.enterText(textFieldLabelled('Nickname'), 'Never saved');
+      await tester.pump();
+      await pressEscape(tester);
+
+      expect(find.text('Edit Room'), findsNothing);
+      expect(room.nickname, 'Friday Retro · Q4');
+
+      await tester.tap(find.text('Friday Retro · Q4'));
+      await tester.pumpAndSettle();
+      expect(
+          tester
+              .widget<EditableText>(textFieldLabelled('Nickname'))
+              .controller
+              .text,
+          'Friday Retro · Q4',
+          reason: 'the next edit starts from the saved name');
     });
   });
 

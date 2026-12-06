@@ -44,6 +44,10 @@ class TpDialog extends StatelessWidget {
   static const double minWidth = 280;
   static const double maxWidth = 560;
 
+  /// Windows narrower than this get 16 px side insets instead of 40, so
+  /// dialogs keep their width on phones and narrow desktop windows.
+  static const double narrowWindowWidth = 480;
+
   @override
   Widget build(BuildContext context) {
     final theme = context.tp;
@@ -100,13 +104,17 @@ class TpDialog extends StatelessWidget {
             child: IntrinsicWidth(stepWidth: 56, child: surface),
           );
 
+    final bool narrow =
+        (MediaQuery.maybeSizeOf(context)?.width ?? double.infinity) <
+            narrowWindowWidth;
     return Semantics(
       scopesRoute: true,
       namesRoute: true,
       explicitChildNodes: true,
       label: label,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 24),
+        padding:
+            EdgeInsets.symmetric(horizontal: narrow ? 16 : 40, vertical: 24),
         child: Center(child: surface),
       ),
     );

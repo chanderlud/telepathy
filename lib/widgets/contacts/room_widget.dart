@@ -196,9 +196,10 @@ class RoomWidgetState extends State<RoomWidget> {
     BuildContext context, {
     required StateController stateController,
     required ProfilesController profilesController,
-  }) {
-    return showTpDialog(
-      barrierDismissible: false,
+  }) async {
+    // Esc and a click outside close the dialog without renaming; only Save
+    // applies the new name.
+    await showTpDialog<void>(
       context: context,
       builder: (BuildContext dialogContext) {
         return TpDialog(
@@ -221,9 +222,10 @@ class RoomWidgetState extends State<RoomWidget> {
                     bool confirm = await _confirmDelete(dialogContext);
                     if (confirm) {
                       profilesController.removeRoom(widget.room);
-                    }
-                    if (dialogContext.mounted) {
-                      Navigator.pop(dialogContext);
+                      // Cancelling the confirmation keeps editing.
+                      if (dialogContext.mounted) {
+                        Navigator.pop(dialogContext);
+                      }
                     }
                   } else {
                     showErrorDialog(
@@ -304,6 +306,8 @@ class RoomWidgetState extends State<RoomWidget> {
         );
       },
     );
+    // Drop an unsaved rename so the next edit starts from the real name.
+    if (mounted) _nicknameInput.text = widget.room.nickname;
   }
 
   String _memberName(ProfilesController profilesController, String peerId) {

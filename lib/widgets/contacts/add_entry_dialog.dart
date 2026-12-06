@@ -538,8 +538,13 @@ class _AddRoomFormState extends State<_AddRoomForm> {
         ],
         if (_error != null) _ErrorLine(_error!),
         const SizedBox(height: 18),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+        // One centered line when the buttons fit; on very narrow windows
+        // Create Room moves to a second line instead of being clipped.
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 8,
           children: [
             TpButton(
               variant: TpButtonVariant.ghost,
@@ -547,7 +552,6 @@ class _AddRoomFormState extends State<_AddRoomForm> {
               icon: const TpIcon(TpIcons.copy, size: 18),
               label: 'Paste room details',
             ),
-            const SizedBox(width: 12),
             TpButton(
               label: 'Create Room',
               onPressed: canSubmit ? () => _submit(profilesController) : null,
