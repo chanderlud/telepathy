@@ -1,5 +1,4 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:telepathy/screens/settings/view.dart';
 import 'package:telepathy/ui/ui.dart';
 
@@ -51,7 +50,9 @@ class SettingsMenu extends StatelessWidget {
   }
 }
 
-class SettingsMenuItem extends StatefulWidget {
+/// A sidebar entry: an accent fill when selected, the hover accent while the
+/// pointer is over it, and the press tint while pressed.
+class SettingsMenuItem extends StatelessWidget {
   final String text;
   final bool selected;
   final VoidCallback onTap;
@@ -64,43 +65,38 @@ class SettingsMenuItem extends StatefulWidget {
   });
 
   @override
-  State<SettingsMenuItem> createState() => _SettingsMenuItemState();
-}
-
-class _SettingsMenuItemState extends State<SettingsMenuItem> {
-  bool _isHovered = false;
-
-  Color _getColor() {
-    if (_isHovered) {
-      return context.tp.colors.accentHover;
-    } else if (widget.selected) {
-      return context.tp.colors.accent;
-    } else {
-      return context.tp.colors.bgSunken;
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
+    final colors = context.tp.colors;
+    final BorderRadius radius = BorderRadius.circular(context.tp.radii.sm);
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 20),
-      child: InkWell(
-        mouseCursor: SystemMouseCursors.click,
-        onTap: widget.onTap,
-        onHover: (isHovered) {
-          setState(() {
-            _isHovered = isHovered;
-          });
+      child: TpPressable.builder(
+        onPressed: onTap,
+        selected: selected,
+        borderRadius: radius,
+        showStateOverlay: false,
+        child: Text(text, style: context.tp.type.label),
+        builder:
+            (BuildContext context, Set<WidgetState> states, Widget? child) {
+          final Color fill = states.contains(WidgetState.hovered)
+              ? colors.accentHover
+              : selected
+                  ? colors.accent
+                  : colors.bgSunken;
+          // The hover state already changes the fill; only the press tint
+          // is layered on top.
+          return TpStateOverlay(
+            states: states.difference(<WidgetState>{WidgetState.hovered}),
+            borderRadius: radius,
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 10),
+              width: 175,
+              decoration: BoxDecoration(color: fill, borderRadius: radius),
+              child: child,
+            ),
+          );
         },
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 10),
-          width: 175,
-          decoration: BoxDecoration(
-            color: _getColor(),
-            borderRadius: BorderRadius.circular(5),
-          ),
-          child: Text(widget.text, style: const TextStyle(fontSize: 18)),
-        ),
       ),
     );
   }
