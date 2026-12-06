@@ -1,15 +1,191 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/core/utils/dialog_utils.dart';
 import 'package:telepathy/core/utils/update_checker.dart';
+import 'package:telepathy/ui/ui.dart';
 
 import '../../support/app_shell_harness.dart';
 import '../../support/fake_contact.dart';
 import '../../support/test_page.dart';
 
+/// Pumps a plain home page and returns a context on the app's navigator.
+Future<BuildContext> _pumpHome(WidgetTester tester) async {
+  final navigatorKey = GlobalKey<NavigatorState>();
+  await pumpInShell(
+    tester,
+    const TestPage(child: Text('Telepathy home')),
+    navigatorKey: navigatorKey,
+  );
+  return navigatorKey.currentContext!;
+}
+
+/// The fill of the [TpButton] labelled [label].
+Color? _buttonFill(WidgetTester tester, String label) {
+  final decorations = tester
+      .widgetList<DecoratedBox>(find.descendant(
+        of: find.widgetWithText(TpButton, label),
+        matching: find.byType(DecoratedBox),
+      ))
+      // Foreground boxes are hover and press tints layered over the fill.
+      .where((box) => box.position == DecorationPosition.background)
+      .map((box) => box.decoration)
+      .whereType<BoxDecoration>()
+      .where((decoration) => decoration.color != null);
+  return decorations.single.color;
+}
+
 void main() {
+  testWidgets('error dialog shows its message and closes from Close or Esc',
+      (WidgetTester tester) async {
+    final context = await _pumpHome(tester);
+
+    showErrorDialog(context, 'Message Send Failed',
+        'Zoë is offline — the message to «Łukasz» could not be delivered.');
+    await tester.pumpAndSettle();
+    expect(find.byType(TpDialog), findsOneWidget);
+    expect(find.text('Message Send Failed'), findsOneWidget);
+    expect(
+        find.text(
+            'Zoë is offline — the message to «Łukasz» could not be delivered.'),
+        findsOneWidget);
+
+    await tester.tap(find.widgetWithText(TpButton, 'Close'));
+    await tester.pumpAndSettle();
+    expect(find.text('Message Send Failed'), findsNothing);
+
+    showErrorDialog(context, 'Screenshare Unavailable',
+        'Install FFmpeg to share your screen.');
+    await tester.pumpAndSettle();
+    expect(find.text('Screenshare Unavailable'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Screenshare Unavailable'), findsNothing);
+    expect(find.text('Telepathy home'), findsOneWidget);
+  });
+
+  testWidgets('unsaved-changes confirmation reports which action was chosen',
+      (WidgetTester tester) async {
+    final context = await _pumpHome(tester);
+
+    Future<bool> choose(Future<void> Function() action) async {
+      final answer = unsavedConfirmation(context);
+      await tester.pumpAndSettle();
+      expect(find.text('Unsaved Changes'), findsOneWidget);
+      await action();
+      await tester.pumpAndSettle();
+      expect(find.text('Unsaved Changes'), findsNothing);
+      return answer;
+    }
+
+    expect(
+        await choose(() => tester.tap(find.widgetWithText(TpButton, 'Leave'))),
+        isTrue);
+    expect(
+        await choose(() => tester.tap(find.widgetWithText(TpButton, 'Cancel'))),
+        isFalse);
+    // Dismissing without choosing must keep the unsaved changes.
+    expect(
+        await choose(
+            () => tester.sendKeyEvent(LogicalKeyboardKey.escape).then((_) {})),
+        isFalse);
+    expect(await choose(() => tester.tapAt(const Offset(4, 4))), isFalse);
+  });
+
+  testWidgets('update dialog closes with Later', (WidgetTester tester) async {
+    final context = await _pumpHome(tester);
+
+    final shown = showUpdateAvailableDialog(
+      context,
+      AvailableUpdate(
+        version: '0.9.4',
+        releaseUrl: Uri.parse(
+            'https://github.com/chanderlud/telepathy/releases/tag/v0.9.4'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+        find.text('Telepathy 0.9.4 is available. '
+            'Open the release page to download it.'),
+        findsOneWidget);
+    expect(find.widgetWithText(TpButton, 'View Release'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(TpButton, 'Later'));
+    await tester.pumpAndSettle();
+    await shown;
+    expect(find.text('Update Available'), findsNothing);
+  });
+
+  testWidgets(
+      'incoming-call prompt answers with its buttons and ignores Esc and the '
+      'barrier', (WidgetTester tester) async {
+    final context = await _pumpHome(tester);
+    final caller =
+        FakeContact(id: 'incoming-peer-ines', contactNickname: 'Inês Álvarez');
+
+    final accepted =
+        acceptCallPrompt(context, caller, Completer<void>().future);
+    await tester.pumpAndSettle();
+    expect(find.text('Accept call from Inês Álvarez?'), findsOneWidget);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    expect(find.text('Accept call from Inês Álvarez?'), findsOneWidget,
+        reason: 'only an explicit answer or the timeout may close the prompt');
+
+    await tester.tap(find.widgetWithText(TpButton, 'Accept'));
+    await tester.pumpAndSettle();
+    expect(await accepted, isTrue);
+    expect(find.text('Accept call from Inês Álvarez?'), findsNothing);
+
+    final denied = acceptCallPrompt(context, caller, Completer<void>().future);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TpButton, 'Deny'));
+    await tester.pumpAndSettle();
+    expect(await denied, isFalse);
+
+    final ignored = acceptCallPrompt(context, caller, Completer<void>().future);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(await ignored, isFalse, reason: 'an unanswered prompt times out');
+    expect(find.text('Accept call from Inês Álvarez?'), findsNothing);
+  });
+
+  testWidgets(
+      'incoming-call prompt keeps the theme of the context that opened it',
+      (WidgetTester tester) async {
+    const Color teal = Color(0xFF14B8A6);
+    final callerKey = GlobalKey();
+    await pumpInShell(
+      tester,
+      TestPage(
+        child: TelepathyTheme(
+          data: TpThemeData.dark(accent: teal),
+          child: SizedBox(key: callerKey),
+        ),
+      ),
+    );
+
+    final answer = acceptCallPrompt(
+      callerKey.currentContext!,
+      FakeContact(id: 'incoming-peer-theme', contactNickname: 'Mateo Silva'),
+      Completer<void>().future,
+    );
+    await tester.pumpAndSettle();
+
+    // The route lives on the root navigator, above the nested theme; only
+    // the captured theme can give the button the caller's accent.
+    expect(_buttonFill(tester, 'Accept'), teal);
+
+    await tester.tap(find.widgetWithText(TpButton, 'Deny'));
+    await tester.pumpAndSettle();
+    expect(await answer, isFalse);
+  });
+
   testWidgets(
       'backend cancellation cannot let an incoming-call timeout pop the original scaffold',
       (WidgetTester tester) async {
