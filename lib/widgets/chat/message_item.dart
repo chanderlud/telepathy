@@ -1,6 +1,8 @@
 import 'package:telepathy/core/utils/io_shim.dart';
+// TODO(text-components): remove once TpSelectableText lands.
 // ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' show SelectableText;
+import 'package:flutter/widgets.dart';
 import 'package:telepathy/widgets/chat/attachment_list.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/ui/ui.dart';
@@ -45,22 +47,23 @@ class MessageItem extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              Theme(
-                data: ThemeData(
-                  textSelectionTheme: TextSelectionThemeData(
-                    selectionColor: isSender ? TpLegacyColors.blue : null,
-                  ),
+              // Flexible lets long messages wrap inside the bubble instead
+              // of overflowing the row.
+              Flexible(
+                child: SelectableText(
+                  message.text,
+                  // The accent selection would vanish on the accent-filled
+                  // sent bubble, so sent text selects in translucent white.
+                  selectionColor: isSender
+                      ? context.tp.colors.onAccent.withValues(alpha: 0.35)
+                      : context.tp.colors.selection,
                 ),
-                child: SelectableText(message.text),
               ),
               const SizedBox(width: 5),
               Text(
                 message.time(),
-                style: TextStyle(
-                  fontSize: 10,
-                  color:
-                      isSender ? TpLegacyColors.white60 : TpLegacyColors.grey,
-                ),
+                style: context.tp.type.micro
+                    .copyWith(color: context.tp.colors.textMuted),
               ),
             ],
           ),

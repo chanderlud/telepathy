@@ -1,9 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
+// TODO(text-components): remove once TpTextField/TpSelect land. The
+// settings page pushed from here still uses Material text fields and
+// dropdowns, which need a Material ancestor.
 // ignore: deprecated_member_use
-import 'package:flutter/material.dart' hide Overlay;
-import 'package:flutter_svg/flutter_svg.dart';
+import 'package:flutter/material.dart' show Material, MaterialType;
+import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
@@ -79,15 +82,40 @@ class _CallControlsState extends State<CallControls> {
     final directCall = contact != null &&
         state.callLifecycle == CallLifecycle.active &&
         state.activeRoom == null;
-    return IconButton(
+    return TpIconButton(
+      semanticLabel: identity != null ? 'Stop screen share' : 'Share screen',
       onPressed: !directCall || _videoBusy
           ? null
           : () => _toggleScreenshare(telepathy, state, contact, identity),
-      icon: SvgPicture.asset(
-        identity != null
-            ? 'assets/icons/PhoneOff.svg'
-            : 'assets/icons/Screenshare.svg',
-        semanticsLabel: 'Screenshare icon',
+      icon: TpIcon(
+        identity != null ? TpIcons.phoneOff : TpIcons.screenshare,
+        semanticLabel: 'Screenshare icon',
+      ),
+    );
+  }
+
+  void _openSettings() {
+    Navigator.push(
+      context,
+      TpPageRoute<void>(
+        builder: (BuildContext context) => Padding(
+          // Keeps the page above the on-screen keyboard, as Scaffold did.
+          padding:
+              EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+          // TODO(text-components): remove once TpTextField/TpSelect land.
+          child: Material(
+            type: MaterialType.transparency,
+            child: LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints constraints) {
+                return Title(
+                  title: 'Telepathy - Settings',
+                  color: const Color(0xFF000000),
+                  child: SettingsPage(constraints: constraints),
+                );
+              },
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -237,9 +265,8 @@ class _CallControlsState extends State<CallControls> {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('Output Volume',
-                              style: TextStyle(fontSize: 15)),
-                          Slider(
+                          Text('Output Volume', style: context.tp.type.large),
+                          TpSlider(
                               value: outputVolume,
                               onChanged: (value) async {
                                 await audioSettingsController
@@ -248,6 +275,7 @@ class _CallControlsState extends State<CallControls> {
                               },
                               min: -15,
                               max: 15,
+                              semanticLabel: 'Output Volume',
                               label: '${outputVolume.toStringAsFixed(2)} db'),
                           SizedBox(height: isCompact ? 0 : 2),
                         ],
@@ -262,9 +290,8 @@ class _CallControlsState extends State<CallControls> {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('Input Volume',
-                              style: TextStyle(fontSize: 15)),
-                          Slider(
+                          Text('Input Volume', style: context.tp.type.large),
+                          TpSlider(
                               value: inputVolume,
                               onChanged: (value) async {
                                 await audioSettingsController
@@ -273,6 +300,7 @@ class _CallControlsState extends State<CallControls> {
                               },
                               min: -15,
                               max: 15,
+                              semanticLabel: 'Input Volume',
                               label: '${inputVolume.toStringAsFixed(2)} db'),
                           SizedBox(height: isCompact ? 0 : 2),
                         ],
@@ -287,9 +315,9 @@ class _CallControlsState extends State<CallControls> {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('Input Sensitivity',
-                              style: TextStyle(fontSize: 15)),
-                          Slider(
+                          Text('Input Sensitivity',
+                              style: context.tp.type.large),
+                          TpSlider(
                               value: inputSensitivity,
                               onChanged: (value) async {
                                 await audioSettingsController
@@ -298,6 +326,7 @@ class _CallControlsState extends State<CallControls> {
                               },
                               min: -16,
                               max: 50,
+                              semanticLabel: 'Input Sensitivity',
                               label:
                                   '${inputSensitivity.toStringAsFixed(2)} db'),
                         ],
@@ -325,7 +354,10 @@ class _CallControlsState extends State<CallControls> {
                           Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              IconButton(
+                              TpIconButton(
+                                  semanticLabel: stateController.isMuted
+                                      ? 'Unmute microphone'
+                                      : 'Mute microphone',
                                   onPressed: () async {
                                     if (stateController.isDeafened) {
                                       return;
@@ -346,13 +378,15 @@ class _CallControlsState extends State<CallControls> {
                                     telepathy.setMuted(
                                         muted: stateController.isMuted);
                                   },
-                                  icon: SvgPicture.asset(
-                                      stateController.isDeafened |
-                                              stateController.isMuted
-                                          ? 'assets/icons/MicrophoneOff.svg'
-                                          : 'assets/icons/Microphone.svg',
-                                      width: 24)),
-                              IconButton(
+                                  icon: TpIcon(stateController.isDeafened |
+                                          stateController.isMuted
+                                      ? TpIcons.microphoneOff
+                                      : TpIcons.microphone)),
+                              TpIconButton(
+                                  density: TpDensity.comfortable,
+                                  semanticLabel: stateController.isDeafened
+                                      ? 'Undeafen'
+                                      : 'Deafen',
                                   onPressed: () async {
                                     List<int> bytes = stateController.isDeafened
                                         ? await readSeaBytes('deafen')
@@ -376,34 +410,15 @@ class _CallControlsState extends State<CallControls> {
                                       telepathy.setMuted(muted: false);
                                     }
                                   },
-                                  visualDensity: VisualDensity.comfortable,
-                                  icon: SvgPicture.asset(
+                                  icon: TpIcon(
                                       stateController.isDeafened
-                                          ? 'assets/icons/SpeakerOff.svg'
-                                          : 'assets/icons/Speaker.svg',
-                                      width: 28)),
-                              IconButton(
-                                  onPressed: () {
-                                    Navigator.push(
-                                        context,
-                                        MaterialPageRoute(
-                                          builder: (context) => Scaffold(body:
-                                              LayoutBuilder(builder:
-                                                  (BuildContext context,
-                                                      BoxConstraints
-                                                          constraints) {
-                                            return Title(
-                                              title: 'Telepathy - Settings',
-                                              color: const Color(0xFF000000),
-                                              child: SettingsPage(
-                                                constraints: constraints,
-                                              ),
-                                            );
-                                          })),
-                                        ));
-                                  },
-                                  icon: SvgPicture.asset(
-                                      'assets/icons/Settings.svg')),
+                                          ? TpIcons.speakerOff
+                                          : TpIcons.speaker,
+                                      size: 28)),
+                              TpIconButton(
+                                  semanticLabel: 'Settings',
+                                  onPressed: _openSettings,
+                                  icon: const TpIcon(TpIcons.settings)),
                               const SizedBox(width: 1),
                               if (!kIsWeb &&
                                   !Platform.isAndroid &&

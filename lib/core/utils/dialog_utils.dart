@@ -1,32 +1,26 @@
 import 'dart:async';
 
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/core/utils/update_checker.dart';
-import 'package:telepathy/widgets/common/index.dart';
+import 'package:telepathy/ui/ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 /// Shows an error modal.
 void showErrorDialog(BuildContext context, String title, String errorMessage) {
-  showDialog(
+  showTpDialog<void>(
     context: context,
-    builder: (BuildContext context) {
-      return AlertDialog(
+    builder: (BuildContext dialogContext) {
+      return TpDialog(
         title: Text(title),
         content: Text(errorMessage),
         actions: <Widget>[
-          TextButton(
-            child: const Text('Close'),
-            onPressed: () {
-              Navigator.of(context).pop();
-            },
+          TpButton(
+            label: 'Close',
+            onPressed: () => Navigator.of(dialogContext).pop(),
           ),
         ],
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-        ),
       );
     },
   );
@@ -36,21 +30,23 @@ Future<void> showUpdateAvailableDialog(
   BuildContext context,
   AvailableUpdate update,
 ) {
-  return showDialog<void>(
+  return showTpDialog<void>(
     context: context,
     builder: (BuildContext dialogContext) {
-      return AlertDialog(
+      return TpDialog(
         title: const Text('Update Available'),
         content: Text(
           'Telepathy ${update.version} is available. '
           'Open the release page to download it.',
         ),
         actions: <Widget>[
-          TextButton(
+          TpButton(
+            label: 'Later',
+            variant: TpButtonVariant.ghost,
             onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Later'),
           ),
-          TextButton(
+          TpButton(
+            label: 'View Release',
             onPressed: () async {
               Navigator.of(dialogContext).pop();
               try {
@@ -70,12 +66,8 @@ Future<void> showUpdateAvailableDialog(
                 );
               }
             },
-            child: const Text('View Release'),
           ),
         ],
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-        ),
       );
     },
   );
@@ -97,7 +89,7 @@ Future<bool> acceptCallPrompt(
   bool dialogOpen = true;
   final navigator = Navigator.of(context, rootNavigator: true);
   final themes = InheritedTheme.capture(from: context, to: navigator.context);
-  late final DialogRoute<bool> promptRoute;
+  late final TpDialogRoute<bool> promptRoute;
 
   void closePrompt(bool result) {
     if (!dialogOpen) {
@@ -110,7 +102,7 @@ Future<bool> acceptCallPrompt(
   }
 
   try {
-    promptRoute = DialogRoute<bool>(
+    promptRoute = TpDialogRoute<bool>(
       context: context,
       barrierDismissible: false,
       builder: (BuildContext dialogContext) {
@@ -121,15 +113,16 @@ Future<bool> acceptCallPrompt(
           }
         });
 
-        return AlertDialog(
+        return TpDialog(
           title: Text('Accept call from ${contact.nickname()}?'),
           actions: <Widget>[
-            TextButton(
-              child: const Text('Deny'),
+            TpButton(
+              label: 'Deny',
+              variant: TpButtonVariant.ghost,
               onPressed: () => closePrompt(false),
             ),
-            TextButton(
-              child: const Text('Accept'),
+            TpButton(
+              label: 'Accept',
               onPressed: () => closePrompt(true),
             ),
           ],
@@ -148,26 +141,23 @@ Future<bool> acceptCallPrompt(
 
 /// Confirms leaving a page with unsaved changes.
 Future<bool> unsavedConfirmation(BuildContext context) async {
-  bool? result = await showDialog<bool>(
+  bool? result = await showTpDialog<bool>(
     context: context,
-    builder: (BuildContext context) {
-      return AlertDialog(
+    builder: (BuildContext dialogContext) {
+      return TpDialog(
         title: const Text('Unsaved Changes'),
         content: const Text(
             'You have unsaved changes. Are you sure you want to leave?'),
         actions: [
-          Button(
-            text: 'Cancel',
-            onPressed: () {
-              Navigator.of(context).pop(false);
-            },
+          TpButton(
+            label: 'Cancel',
+            variant: TpButtonVariant.ghost,
+            onPressed: () => Navigator.of(dialogContext).pop(false),
           ),
-          Button(
-            text: 'Leave',
-            onPressed: () {
-              Navigator.of(context).pop(true);
-            },
-          )
+          TpButton(
+            label: 'Leave',
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+          ),
         ],
       );
     },
