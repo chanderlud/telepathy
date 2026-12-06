@@ -63,25 +63,4 @@ impl EndpointHooks for RequireHybridPeerKx {
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
-mod tests {
-    use super::*;
-    use rustls::NamedGroup;
-
-    #[test]
-    fn browser_hybrid_only_group_agrees_with_browser_and_desktop_in_both_roles() {
-        let browser = browser_peer_crypto_provider();
-        let desktop = peer_crypto_provider();
-        let [web] = browser.kx_groups.as_slice() else {
-            panic!("the browser must offer exactly one key exchange group");
-        };
-        let native = desktop.kx_groups[0];
-        assert_eq!(web.name(), NamedGroup::X25519MLKEM768);
-        assert_eq!(native.name(), web.name());
-        for (client, server) in [(*web, *web), (*web, native), (native, *web)] {
-            let offer = client.start().unwrap();
-            let response = server.start_and_complete(offer.pub_key()).unwrap();
-            let secret = offer.complete(&response.pub_key).unwrap();
-            assert!(secret.secret_bytes() == response.secret.secret_bytes());
-        }
-    }
-}
+mod tests;
