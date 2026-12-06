@@ -362,7 +362,27 @@ class _PickerControl extends StatefulWidget {
 }
 
 class _PickerControlState extends State<_PickerControl> {
-  bool _focusHighlight = false;
+  bool _focused = false;
+
+  bool get _focusHighlight =>
+      _focused &&
+      FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addHighlightModeListener(_onHighlightModeChanged);
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeHighlightModeListener(_onHighlightModeChanged);
+    super.dispose();
+  }
+
+  void _onHighlightModeChanged(FocusHighlightMode mode) {
+    if (_focused && mounted) setState(() {});
+  }
 
   static const Map<ShortcutActivator, Intent> _shortcuts =
       <ShortcutActivator, Intent>{
@@ -409,8 +429,7 @@ class _PickerControlState extends State<_PickerControl> {
         shortcuts: _shortcuts,
         actions: _actions,
         mouseCursor: SystemMouseCursors.click,
-        onShowFocusHighlight: (bool value) =>
-            setState(() => _focusHighlight = value),
+        onFocusChange: (bool value) => setState(() => _focused = value),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           // Semantics come from the slider annotation above; the pan

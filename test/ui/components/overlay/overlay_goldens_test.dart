@@ -11,7 +11,7 @@ import 'package:telepathy/ui/components/tp_dialog.dart';
 import 'package:telepathy/ui/components/tp_toast.dart';
 import 'package:telepathy/ui/ui.dart';
 
-import 'support.dart';
+import '../../support.dart';
 
 Future<void> _loadNunito() async {
   final FontLoader loader = FontLoader('Nunito');

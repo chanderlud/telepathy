@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/ui/components/tp_dialog.dart';
 import 'package:telepathy/ui/ui.dart';
 
-import 'support.dart';
+import '../../support.dart';
 
 /// Opens a dialog from a button and records the popped result.
 class _Opener extends StatefulWidget {

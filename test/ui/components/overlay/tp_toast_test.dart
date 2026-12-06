@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/ui/components/tp_toast.dart';
 import 'package:telepathy/ui/ui.dart';
 
-import 'support.dart';
+import '../../support.dart';
 
 class _Trigger extends StatelessWidget {
   const _Trigger({required this.onShow});

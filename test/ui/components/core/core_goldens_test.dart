@@ -7,7 +7,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/ui/ui.dart';
 
-import 'support.dart';
+import '../../support.dart';
 
 class _Label extends StatelessWidget {
   const _Label(this.text);

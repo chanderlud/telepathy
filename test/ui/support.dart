@@ -2,16 +2,25 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:telepathy/ui/components/tp_toast.dart';
 import 'package:telepathy/ui/ui.dart';
 
 /// A Material-free app root for component tests: WidgetsApp with the
-/// Telepathy theme and default text style. Using WidgetsApp proves the
-/// components need no Material ancestor.
-Widget tpTestApp({required Widget home, TpThemeData? theme}) {
+/// Telepathy theme and default text style, plus an optional toast host.
+///
+/// Using WidgetsApp proves the components work without any Material
+/// ancestor, which is the state the app ends up in.
+Widget tpTestApp({
+  required Widget home,
+  GlobalKey<NavigatorState>? navigatorKey,
+  TpThemeData? theme,
+  bool toastHost = false,
+}) {
   final TpThemeData data = theme ?? TpThemeData.dark();
   return WidgetsApp(
     color: data.colors.accent,
     debugShowCheckedModeBanner: false,
+    navigatorKey: navigatorKey,
     textStyle: data.type.base,
     pageRouteBuilder: <T>(RouteSettings settings, WidgetBuilder builder) {
       return PageRouteBuilder<T>(
@@ -21,8 +30,11 @@ Widget tpTestApp({required Widget home, TpThemeData? theme}) {
             builder(context),
       );
     },
-    builder: (BuildContext context, Widget? child) =>
-        TelepathyTheme(data: data, child: child!),
+    builder: (BuildContext context, Widget? child) {
+      Widget app = child!;
+      if (toastHost) app = TpToastHost(child: app);
+      return TelepathyTheme(data: data, child: app);
+    },
     home: ColoredBox(color: data.colors.bgApp, child: home),
   );
 }

@@ -3,7 +3,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/ui/components/tp_color_picker.dart';
 
-import 'support.dart';
+import '../../support.dart';
 
 class _Harness extends StatefulWidget {
   const _Harness({required this.initial, this.enableAlpha = true});

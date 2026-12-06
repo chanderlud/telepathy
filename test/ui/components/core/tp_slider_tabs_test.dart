@@ -9,7 +9,7 @@ import 'package:telepathy/ui/components/tp_tabs.dart';
 import 'package:telepathy/ui/shell/tp_page_route.dart';
 import 'package:telepathy/ui/shell/tp_scroll_behavior.dart';
 
-import 'support.dart';
+import '../../support.dart';
 
 /// An output-volume slider like the call controls: -15..15 dB.
 class _VolumeHarness extends StatefulWidget {

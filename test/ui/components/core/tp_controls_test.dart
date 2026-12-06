@@ -6,7 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/ui/ui.dart';
 
-import 'support.dart';
+import '../../support.dart';
 
 Future<TestGesture> _hover(WidgetTester tester, Finder target) async {
   final TestGesture mouse =
