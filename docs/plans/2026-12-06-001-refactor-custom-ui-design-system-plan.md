@@ -1,7 +1,7 @@
 ---
 title: "refactor: Replace Material with a Telepathy design system"
 type: refactor
-status: proposed
+status: implemented
 date: 2026-12-06
 stacked-on: "#120 (codex/update-dependencies, Flutter 3.50.1)"
 ---
@@ -13,6 +13,39 @@ stacked-on: "#120 (codex/update-dependencies, Flutter 3.50.1)"
 Move the Flutter UI off `package:flutter/material.dart` onto a small in-house design system built on `package:flutter/widgets.dart`. The app keeps its current layout, dark four-surface palette, user-chosen accent, Nunito type, and 10 px corners. What goes away is the stock Material behavior layered on top of that look: ink ripples, raised pill buttons, 28 px dialogs, light snackbars, the default slider and switch, Material scrollbars, and the Material text-selection chrome. When the stack lands, no file in `lib/` or `test/` imports Material or Cupertino, the 59 `// ignore: deprecated_member_use` comments from #120 are gone, `uses-material-design` is off, and `flutter_colorpicker` is replaced.
 
 The work ships as eight stacked PRs. Each one keeps `flutter analyze --fatal-infos --fatal-warnings` and the test suite green, and each visual change shows up as a reviewed golden-image diff.
+
+---
+
+## Implementation Notes
+
+The plan shipped in one PR (#121). Its history follows the stack: each phase was built on its own branch, often by a parallel subagent, and merged with a merge commit. The final tree has no Material or Cupertino import in `lib/` or `test/`. The shell runs on `WidgetsApp`, `uses-material-design` and `flutter_colorpicker` are gone, and `test/architecture/design_system_test.dart` keeps it that way.
+
+What changed from the plan, and why:
+
+- **Layout parity was measured, not assumed.** Each component was sized against the Material widget it replaced on Linux, Windows, Android, and iOS. The parity tests were then deleted along with Material. Material is less uniform than the plan assumed:
+  - `IconButton` uses standard density everywhere, while buttons, switches, and fields follow the platform density (compact on desktop, 48 px touch targets on mobile).
+  - Comfortable density changes only vertical padding.
+  - `TpDensity` reproduces these rules.
+- **Visible sizes stayed close to today's.** The switch keeps its visible size (44 × 26 track, 20 px knob, 60 px wide box) instead of the 34 × 20 track in the table above. The slider thumb is an 18 px accent circle with a white ring.
+- **Slider keyboard steps:** arrows move one division or 5%, Page Up and Page Down move 20%, and Home and End jump to the ends.
+- **Buttons and fields stay readable on dark surfaces.**
+  - Disabled buttons use a neutral raised fill with a muted label, not 40% opacity.
+  - Ghost button labels and focused field labels use `accentText` (the accent lightened 30%), because the raw accent was hard to read on the dark panels.
+- **Dialogs size like Material dialogs:** content width in 56 px steps between 280 and 560 px.
+- **Hover and focus feedback don't use `FocusableActionDetector`'s highlight callbacks.** It reports hover only in keyboard highlight mode and never reports focus while a mouse is connected. `TpPressable` tracks hover with a `MouseRegion` and works out the focus ring from focus plus `FocusManager.highlightMode`.
+- **The color picker is self-contained.** It has its own hue and alpha strips and a compact portrait layout. Invalid hex input is flagged instead of filtered, so a typo can't become a different valid color.
+- **The allowlist that could only shrink was dropped.** Partitions migrated in parallel, so the architecture test arrived with an empty allowlist at the end.
+
+Bugs fixed along the way, each with a regression test:
+
+- The attachment right-click menu threw "No Material widget found". It is now a `TpContextMenu` that opens on press.
+- The switch thumb read Material's fallback theme and was drawn black.
+- Long chat messages overflowed their bubble.
+- The general settings hex error appeared only on a later rebuild.
+- In the add-room dialog, the member picker could re-add the contact just added.
+- Copying an in-memory attachment cleared the clipboard. Copy is now disabled for those attachments.
+
+Still to do: hands-on checks of text selection handles and the toolbar on Android and iOS devices (covered by widget tests only), and `flutter build web` in an environment with the web toolchain.
 
 ---
 
@@ -325,4 +358,5 @@ Each PR stacks on the previous one, starting from #120. Each PR also shrinks the
 - Button corners: this plan uses 10 px to match fields and panels. Keeping today's pill shape is a one-token change.
 - Dialog surface: this plan uses `bgPanel` (`0xFF191919`) with a subtle border, matching the add-entry dialog. The alternative is `bgRaised`.
 - Toast placement: bottom center as proposed, or the top-right corner on wide desktop layouts.
+
 

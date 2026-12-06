@@ -97,17 +97,3 @@ class TpColors {
   @override
   int get hashCode => Object.hash(accent, accentHover);
 }
-
-/// Exact Material palette values that call sites still use while the
-/// migration is in progress. Each entry must be folded into a [TpColors]
-/// token, and this class deleted, before the migration lands.
-abstract final class TpLegacyColors {
-  static const Color grey = Color(0xFF9E9E9E);
-  static const Color white60 = Color(0x99FFFFFF);
-  static const Color red = Color(0xFFF44336);
-  static const Color red700 = Color(0xFFD32F2F);
-  static const Color green = Color(0xFF4CAF50);
-  static const Color green700 = Color(0xFF388E3C);
-  static const Color blue = Color(0xFF2196F3);
-  static const Color black = Color(0xFF000000);
-}
