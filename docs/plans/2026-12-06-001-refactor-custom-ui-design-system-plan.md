@@ -45,6 +45,11 @@ Bugs fixed along the way, each with a regression test:
 - The general settings hex error appeared only on a later rebuild.
 - In the add-room dialog, the member picker could re-add the contact just added.
 - Copying an in-memory attachment cleared the clipboard. Copy is now disabled for those attachments.
+- Issues found by the real-renderer pass:
+  - The mock app crashed in Settings because it lacked a `NetworkSettingsController`.
+  - The Add Room dialog overflowed on 420 px windows. Dialogs now use 16 px side insets below 480 px, and the form fits down to 360 px.
+  - The Edit Contact and Edit Room dialogs ignored Esc and outside clicks, and cancelling a delete also closed them.
+  - In the narrow layout, chat stayed disabled when the chat tab was opened after a call started.
 
 Verification: a real-renderer pass captured 150 shots of the mock app before and after the migration (Linux, Xvfb, wide and narrow windows, all three mock scenarios) and reviewed every pair. It also exercised hover, tooltips, Tab focus, dropdown keyboard selection, typing, the right-click text menu, dialog Esc, slider drag, and scrolling on the live app.
 
@@ -361,6 +366,7 @@ Each PR stacks on the previous one, starting from #120. Each PR also shrinks the
 - Button corners: this plan uses 10 px to match fields and panels. Keeping today's pill shape is a one-token change.
 - Dialog surface: this plan uses `bgPanel` (`0xFF191919`) with a subtle border, matching the add-entry dialog. The alternative is `bgRaised`.
 - Toast placement: bottom center as proposed, or the top-right corner on wide desktop layouts.
+
 
 
 
