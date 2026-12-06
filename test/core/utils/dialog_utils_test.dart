@@ -1,11 +1,13 @@
 import 'dart:async';
 
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/core/utils/dialog_utils.dart';
+import 'package:telepathy/core/utils/update_checker.dart';
 
+import '../../support/app_shell_harness.dart';
 import '../../support/fake_contact.dart';
+import '../../support/test_page.dart';
 
 void main() {
   testWidgets(
@@ -15,14 +17,10 @@ void main() {
     const homeKey = ValueKey<String>('incoming-call-race-home');
     final cancellation = Completer<void>();
 
-    await tester.pumpWidget(
-      MaterialApp(
-        navigatorKey: navigatorKey,
-        home: const Scaffold(
-          key: homeKey,
-          body: Text('Telepathy home'),
-        ),
-      ),
+    await pumpInShell(
+      tester,
+      const TestPage(key: homeKey, child: Text('Telepathy home')),
+      navigatorKey: navigatorKey,
     );
 
     final prompt = acceptCallPrompt(
@@ -55,14 +53,10 @@ void main() {
     const homeKey = ValueKey<String>('stacked-dialog-race-home');
     final cancellation = Completer<void>();
 
-    await tester.pumpWidget(
-      MaterialApp(
-        navigatorKey: navigatorKey,
-        home: const Scaffold(
-          key: homeKey,
-          body: Text('Telepathy home'),
-        ),
-      ),
+    await pumpInShell(
+      tester,
+      const TestPage(key: homeKey, child: Text('Telepathy home')),
+      navigatorKey: navigatorKey,
     );
 
     final prompt = acceptCallPrompt(
@@ -75,33 +69,30 @@ void main() {
     );
     await tester.pump();
 
-    final newerDialog = showDialog<void>(
-      context: navigatorKey.currentContext!,
-      barrierDismissible: false,
-      builder: (BuildContext context) => AlertDialog(
-        title: const Text('Newer dialog'),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Close newer dialog'),
-          ),
-        ],
+    // An update check finishing while the call prompt is open stacks a
+    // newer dialog above it.
+    final newerDialog = showUpdateAvailableDialog(
+      navigatorKey.currentContext!,
+      AvailableUpdate(
+        version: '0.9.4',
+        releaseUrl: Uri.parse(
+            'https://github.com/chanderlud/telepathy/releases/tag/v0.9.4'),
       ),
     );
     await tester.pumpAndSettle();
     expect(find.text('Accept call from Mateo Silva?'), findsOneWidget);
-    expect(find.text('Newer dialog'), findsOneWidget);
+    expect(find.text('Update Available'), findsOneWidget);
 
     cancellation.complete();
     await tester.pumpAndSettle();
 
     expect(find.text('Accept call from Mateo Silva?'), findsNothing,
         reason: 'cancellation must remove the incoming prompt route itself');
-    expect(find.text('Newer dialog'), findsOneWidget,
+    expect(find.text('Update Available'), findsOneWidget,
         reason: 'cancellation must not dismiss a newer dialog route');
     expect(await prompt, isFalse);
 
-    await tester.tap(find.text('Close newer dialog'));
+    await tester.tap(find.text('Later'));
     await tester.pumpAndSettle();
     await newerDialog;
     expect(find.byKey(homeKey), findsOneWidget);

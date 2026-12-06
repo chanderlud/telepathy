@@ -1,11 +1,15 @@
+// The session spinner exposes no label or other stable handle yet, so it is
+// still found by its Material type; see the migration plan's TpSpinner.
 // ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' show CircularProgressIndicator;
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/widgets/contacts/contact_widget.dart';
 import 'package:telepathy/widgets/contacts/contacts_list.dart';
 
+import '../../support/control_finders.dart';
 import '../../support/fake_contact.dart';
 import 'support/layout_harness.dart';
 
@@ -200,12 +204,10 @@ void main() {
 /// padding 10 = 28).
 void expectRowButtonsFlushRight(WidgetTester tester) {
   final cardRight = tester.getRect(find.byType(ContactsList)).right;
-  final buttons = find.ancestor(
-      of: find.bySemanticsLabel('End call icon'),
-      matching: find.byType(IconButton));
+  final buttons = buttonOf(find.bySemanticsLabel('End call icon'));
   expect(buttons, findsWidgets);
-  for (final element in tester.elementList(buttons)) {
-    final buttonRect = tester.getRect(find.byWidget(element.widget));
+  for (var i = 0; i < buttons.evaluate().length; i++) {
+    final buttonRect = tester.getRect(buttons.at(i));
     expect(cardRight - 28 - buttonRect.right, lessThanOrEqualTo(1.5),
         reason: 'row buttons must not float mid-row');
   }

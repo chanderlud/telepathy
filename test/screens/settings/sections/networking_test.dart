@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -11,7 +10,9 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/screens/settings/sections/networking.dart';
-import 'package:telepathy/widgets/common/index.dart';
+
+import '../../../support/control_finders.dart';
+import '../../../support/test_page.dart';
 
 void main() {
   setUp(() {
@@ -53,30 +54,30 @@ void main() {
     // zeros / empty lists, this assertion catches it before the
     // save-path logic is exercised.
     expect(
-      find.widgetWithText(TextField, '40142'),
+      _fieldShowing('40142'),
       findsOneWidget,
       reason: 'listen port input must render the seeded value',
     );
     expect(
-      find.widgetWithText(TextField, '0.0.0.0, ::'),
+      _fieldShowing('0.0.0.0, ::'),
       findsOneWidget,
       reason: 'bind addresses input must render the seeded values',
     );
 
     // Modify the listen port and enter an invalid bind address.
     await tester.enterText(
-      find.widgetWithText(TextField, 'Listen Port'),
+      textFieldLabelled('Listen Port'),
       '40199',
     );
     await tester.enterText(
-      find.widgetWithText(TextField, 'Bind Addresses'),
+      textFieldLabelled('Bind Addresses'),
       'not-an-ip, ::1',
     );
     await tester.pump();
 
     // The dirty check should mark the form as having unsaved changes,
     // which surfaces the Save button.
-    final saveButton = find.widgetWithText(ElevatedButton, 'Save Changes');
+    final saveButton = buttonOf(find.text('Save Changes'));
     expect(saveButton, findsOneWidget);
 
     // No error visible yet -- we haven't tried to save.
@@ -108,16 +109,11 @@ void main() {
     // so the user can retry. The previous bug left `_isSaving = true`
     // on this branch, which disabled the button forever.
     expect(saveButton, findsOneWidget);
-    // The custom `Button` widget wraps an `ElevatedButton` and uses
-    // its own `disabled` flag to gate the click. Inspect that flag
-    // directly because the `ElevatedButton.onPressed` callback is
-    // always non-null -- it short-circuits internally when disabled.
-    final Button saveButtonWidget = tester.widget<Button>(
-      find.ancestor(of: saveButton, matching: find.byType(Button)),
-    );
+    // Check the enabled state the button reports to assistive
+    // technology, which follows whether a click would be handled.
     expect(
-      saveButtonWidget.disabled,
-      isFalse,
+      tester.getSemantics(saveButton),
+      isEnabledControl(true),
       reason:
           'Save button must be re-enabled after a failed save so the user can retry',
     );
@@ -160,18 +156,15 @@ void main() {
     // accepts the host:port shape (it only checks `contains(':')`),
     // but the recorder is staged to throw a typed
     // [NetworkConfigField.dnsEndpoint] error on the next update.
-    // The CustomSwitch for the DNS section is the one that shares a
+    // The switch for the DNS section is the one that shares a
     // parent Row with the "Use Custom DNS" label. We locate it that
     // way because the layout's right-aligned switches can land just
     // past the hit-test boundary of the parent scroll view, so a
-    // blind `find.byType(CustomSwitch).at(1)` tap misses.
-    final dnsSwitch = find.descendant(
-      of: find.ancestor(
-        of: find.text('Use Custom DNS'),
-        matching: find.byType(Row),
-      ),
-      matching: find.byType(CustomSwitch),
-    );
+    // blind positional switch tap misses.
+    final dnsSwitch = toggleIn(find.ancestor(
+      of: find.text('Use Custom DNS'),
+      matching: find.byType(Row),
+    ));
     expect(dnsSwitch, findsOneWidget);
     await tester.ensureVisible(dnsSwitch);
     await tester.pumpAndSettle();
@@ -181,22 +174,22 @@ void main() {
     // toggle is ON. If the tap missed, the fields will not be in
     // the tree and the subsequent `enterText` calls would target
     // nothing.
-    expect(find.widgetWithText(TextField, 'DNS Endpoint'), findsOneWidget);
+    expect(textFieldLabelled('DNS Endpoint'), findsOneWidget);
     // The form renders the bind addresses the recorder seeded
     // the live config with, so client-side validation passes and
     // the save path reaches the fake -- which is where the staged
     // DNS endpoint error fires.
     await tester.enterText(
-      find.widgetWithText(TextField, 'DNS Endpoint'),
+      textFieldLabelled('DNS Endpoint'),
       '127.0.0.1:5353',
     );
     await tester.enterText(
-      find.widgetWithText(TextField, 'DNS Origin Domain'),
+      textFieldLabelled('DNS Origin Domain'),
       '_iroh.example.com.',
     );
     await tester.pump();
 
-    final saveButton = find.widgetWithText(ElevatedButton, 'Save Changes');
+    final saveButton = buttonOf(find.text('Save Changes'));
     expect(saveButton, findsOneWidget);
     await tester.ensureVisible(saveButton);
     await tester.pumpAndSettle();
@@ -229,12 +222,9 @@ void main() {
 
     // The Save button must be re-enabled for retry, exactly as for
     // the bind-addresses failure above.
-    final Button saveButtonWidget = tester.widget<Button>(
-      find.ancestor(of: saveButton, matching: find.byType(Button)),
-    );
     expect(
-      saveButtonWidget.disabled,
-      isFalse,
+      tester.getSemantics(saveButton),
+      isEnabledControl(true),
       reason:
           'Save button must be re-enabled after a typed DNS endpoint error so the user can retry',
     );
@@ -279,12 +269,12 @@ void main() {
     // `throwOnNextUpdate` will fire on the first call to `update`,
     // regardless of which field changed.
     await tester.enterText(
-      find.widgetWithText(TextField, 'Listen Port'),
+      textFieldLabelled('Listen Port'),
       '40143',
     );
     await tester.pump();
 
-    final saveButton = find.widgetWithText(ElevatedButton, 'Save Changes');
+    final saveButton = buttonOf(find.text('Save Changes'));
     expect(saveButton, findsOneWidget);
     await tester.ensureVisible(saveButton);
     await tester.pumpAndSettle();
@@ -319,12 +309,9 @@ void main() {
     );
 
     // The Save button must be re-enabled so the user can retry.
-    final Button saveButtonWidget = tester.widget<Button>(
-      find.ancestor(of: saveButton, matching: find.byType(Button)),
-    );
     expect(
-      saveButtonWidget.disabled,
-      isFalse,
+      tester.getSemantics(saveButton),
+      isEnabledControl(true),
       reason:
           'Save button must be re-enabled after a backend error so the user can retry',
     );
@@ -367,28 +354,30 @@ extension on WidgetTester {
     required StateController stateController,
     required Telepathy telepathy,
   }) async {
-    return pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider<NetworkSettingsController>.value(
-            value: controller,
-          ),
-          ChangeNotifierProvider<StateController>.value(
-            value: stateController,
-          ),
-          Provider<Telepathy>.value(value: telepathy),
-        ],
-        child: const MaterialApp(
-          home: Scaffold(
-            body: SingleChildScrollView(
-              child: NetworkSettings(constraints: _testConstraints),
-            ),
-          ),
-        ),
+    return pumpPageInShell(
+      this,
+      const SingleChildScrollView(
+        child: NetworkSettings(constraints: _testConstraints),
       ),
+      providers: [
+        ChangeNotifierProvider<NetworkSettingsController>.value(
+          value: controller,
+        ),
+        ChangeNotifierProvider<StateController>.value(
+          value: stateController,
+        ),
+        Provider<Telepathy>.value(value: telepathy),
+      ],
     );
   }
 }
+
+/// The text field currently showing [text].
+Finder _fieldShowing(String text) => find.byWidgetPredicate(
+      (Widget widget) =>
+          widget is EditableText && widget.controller.text == text,
+      description: 'text field showing "$text"',
+    );
 
 /// Minimal fake for [NetworkSettingsController] that uses an in-test
 /// [NetworkConfig] recorder. We deliberately do not call the real
