@@ -398,6 +398,20 @@ class GoldenCodecConfig implements CodecConfig {
   @override
   void setResidualBits({required double residualBits}) {}
 
+  /// The recommended beam-search effort, so the VBR effort row shows a
+  /// realistic "2 (Recommended)" label.
+  @override
+  int vbrEffort() => 2;
+
+  @override
+  int maxVbrEffort() => 6;
+
+  @override
+  int recommendedVbrEffort() => 2;
+
+  @override
+  void setVbrEffort({required int effort}) {}
+
   @override
   void dispose() {}
 

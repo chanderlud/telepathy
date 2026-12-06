@@ -68,6 +68,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # device_info_plus 13 builds against the iOS 26 SDK; macos-15 defaults
+      # to Xcode 16.4.
+      - name: Select Xcode 26
+        run: sudo xcode-select -s /Applications/Xcode_26.3.app
+
       - name: Setup Flutter SDK
         uses: flutter-actions/setup-flutter@v4
         with:

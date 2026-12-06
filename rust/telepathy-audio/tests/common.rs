@@ -53,6 +53,7 @@ pub struct TestAudioInput {
     phase: f64,
 }
 
+#[derive(Clone)]
 pub struct PatternAudioInput {
     samples: Vec<f32>,
     position: usize,

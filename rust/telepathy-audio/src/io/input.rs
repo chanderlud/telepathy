@@ -73,7 +73,7 @@ use crate::io::StreamErrorCallback;
 use crate::io::traits::AudioDataSink;
 #[cfg(target_family = "wasm")]
 use crate::platform::web_audio::WebAudioWrapper;
-use crate::sea::encoder::{EncoderSettings, SeaEncoder};
+use crate::sea::encoder::{EncoderSettings, MAX_VBR_EFFORT, SeaEncoder};
 use atomic_float::AtomicF32;
 use nnnoiseless::{DenoiseState, RnnModel};
 use std::sync::Arc;
@@ -102,6 +102,11 @@ pub struct AudioInputConfig {
     pub codec_mode: CodecBitrateMode,
     /// Codec residual bits (typically 2.0–8.0). Higher = better, larger.
     pub codec_residual_bits: f32,
+    /// VBR encoder effort, 0..=[`MAX_VBR_EFFORT`]. 0 (the default) uses the
+    /// fast encoder; higher values spend more CPU per frame for better
+    /// quality at the same bitrate. Ignored in CBR mode. See
+    /// [`RECOMMENDED_VBR_EFFORT`](crate::sea::encoder::RECOMMENDED_VBR_EFFORT).
+    pub codec_vbr_effort: u8,
     /// Stream-error callback; `None` falls back to a default log path.
     pub error_callback: Option<StreamErrorCallback>,
     /// Output rate override (only when denoise is disabled). When denoise is
@@ -119,6 +124,7 @@ impl Default for AudioInputConfig {
             codec_enabled: false,
             codec_mode: CodecBitrateMode::Cbr,
             codec_residual_bits: 5.0,
+            codec_vbr_effort: 0,
             error_callback: None,
             output_sample_rate: None,
         }
@@ -287,6 +293,20 @@ where
         self.config.codec_enabled = true;
         self.config.codec_mode = mode;
         self.config.codec_residual_bits = residual_bits;
+        self
+    }
+
+    /// Sets the VBR encoder effort used when codec encoding runs in
+    /// [`CodecBitrateMode::Vbr`].
+    ///
+    /// 0 (the default) keeps the fast encoder. 1 through
+    /// [`MAX_VBR_EFFORT`] enable a beam search over residual choices that
+    /// improves quality at the same bitrate for more encode time per frame;
+    /// [`RECOMMENDED_VBR_EFFORT`](crate::sea::encoder::RECOMMENDED_VBR_EFFORT)
+    /// is a good balance for live calls. Larger values are clamped. Decoders
+    /// need no matching setting.
+    pub fn codec_vbr_effort(mut self, effort: u8) -> Self {
+        self.config.codec_vbr_effort = effort.min(MAX_VBR_EFFORT);
         self
     }
 
@@ -459,6 +479,7 @@ where
                 EncoderSettings {
                     residual_bits: self.config.codec_residual_bits,
                     vbr: matches!(self.config.codec_mode, CodecBitrateMode::Vbr),
+                    vbr_residual_beam_width: self.config.codec_vbr_effort,
                     ..Default::default()
                 },
             )?)

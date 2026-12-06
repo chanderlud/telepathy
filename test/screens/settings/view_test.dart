@@ -258,6 +258,18 @@ class _FakeCodecConfig implements CodecConfig {
 
   @override
   (bool, bool, double) toValues() => (true, true, 5);
+
+  @override
+  int maxVbrEffort() => 6;
+
+  @override
+  int recommendedVbrEffort() => 2;
+
+  @override
+  void setVbrEffort({required int effort}) {}
+
+  @override
+  int vbrEffort() => 0;
 }
 
 class _FakeScreenshareConfig implements ScreenshareConfig {

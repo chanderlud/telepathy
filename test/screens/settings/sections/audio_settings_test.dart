@@ -15,6 +15,7 @@ import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/screens/settings/sections/audio_settings.dart';
+import 'package:telepathy/ui/ui.dart';
 
 import '../../../support/control_finders.dart';
 import '../../../support/test_page.dart';
@@ -293,7 +294,95 @@ void main() {
     },
     skip: !kIsWeb,
   );
+
+  testWidgets('VBR effort starts off and saves the recommended level',
+      (WidgetTester tester) async {
+    final network = _FakeNetworkSettingsController();
+    await _pumpAudioSettings(
+      tester,
+      _FakeAudioDevices(telepathy: _FakeTelepathy()),
+      _FakeAudioSettingsController(),
+      networkSettingsController: network,
+    );
+
+    expect(find.text('VBR Effort'), findsOneWidget);
+    expect(_vbrEffortLabel(tester), 'Off');
+
+    final slider = tester.widget<TpSlider>(_vbrEffortSlider);
+    expect(slider.value, 0);
+    expect(slider.max, 6);
+    expect(slider.divisions, 6);
+
+    slider.onChanged!(2);
+    await tester.pumpAndSettle();
+
+    expect(network.codecConfig.vbrEffort(), 2);
+    expect(_vbrEffortLabel(tester), '2 (Recommended)');
+    expect(tester.widget<TpSlider>(_vbrEffortSlider).value, 2);
+    expect(await SharedPreferencesAsync().getInt('codecVbrEffort'), 2);
+
+    tester.widget<TpSlider>(_vbrEffortSlider).onChanged!(5);
+    await tester.pumpAndSettle();
+
+    expect(_vbrEffortLabel(tester), '5');
+    expect(await SharedPreferencesAsync().getInt('codecVbrEffort'), 5);
+  });
+
+  testWidgets('VBR effort is clamped to the supported range',
+      (WidgetTester tester) async {
+    final network = _FakeNetworkSettingsController();
+    await _pumpAudioSettings(
+      tester,
+      _FakeAudioDevices(telepathy: _FakeTelepathy()),
+      _FakeAudioSettingsController(),
+      networkSettingsController: network,
+    );
+
+    await network.updateCodecVbrEffort(40);
+    await tester.pumpAndSettle();
+    expect(network.codecConfig.vbrEffort(), 6);
+    expect(tester.widget<TpSlider>(_vbrEffortSlider).value, 6);
+    expect(await SharedPreferencesAsync().getInt('codecVbrEffort'), 6);
+
+    await network.updateCodecVbrEffort(-3);
+    await tester.pumpAndSettle();
+    expect(network.codecConfig.vbrEffort(), 0);
+    expect(_vbrEffortLabel(tester), 'Off');
+  });
+
+  testWidgets('VBR effort is hidden while VBR is off',
+      (WidgetTester tester) async {
+    final network = _FakeNetworkSettingsController();
+    await _pumpAudioSettings(
+      tester,
+      _FakeAudioDevices(telepathy: _FakeTelepathy()),
+      _FakeAudioSettingsController(),
+      networkSettingsController: network,
+    );
+    expect(find.text('VBR Effort'), findsOneWidget);
+
+    await network.updateCodecVbr(false);
+    await tester.pumpAndSettle();
+
+    expect(find.text('VBR Effort'), findsNothing);
+    expect(_vbrEffortSlider, findsNothing);
+    expect(find.text('Residual Bits'), findsOneWidget);
+  });
 }
+
+final Finder _vbrEffortSlider = find.byWidgetPredicate(
+  (widget) => widget is TpSlider && widget.semanticLabel == 'VBR Effort',
+  description: 'VBR effort slider',
+);
+
+/// The value shown at the end of the "VBR Effort" row.
+String? _vbrEffortLabel(WidgetTester tester) => tester
+    .widgetList<Text>(find.descendant(
+      of: find.widgetWithText(Row, 'VBR Effort').last,
+      matching: find.byType(Text),
+    ))
+    .last
+    .data;
 
 Future<void> _pumpAudioSettings(
   WidgetTester tester,
@@ -435,6 +524,7 @@ class _FakeCodecConfig implements CodecConfig {
   bool _enabled = true;
   bool _vbr = true;
   double _residualBits = 5.0;
+  int _vbrEffort = 0;
 
   @override
   void dispose() {}
@@ -459,6 +549,22 @@ class _FakeCodecConfig implements CodecConfig {
 
   @override
   (bool, bool, double) toValues() => (_enabled, _vbr, _residualBits);
+
+  // Mirrors MAX_VBR_EFFORT / RECOMMENDED_VBR_EFFORT in telepathy-audio; the
+  // real values come from Rust, which widget tests do not load.
+  @override
+  int maxVbrEffort() => 6;
+
+  @override
+  int recommendedVbrEffort() => 2;
+
+  @override
+  void setVbrEffort({required int effort}) {
+    _vbrEffort = effort;
+  }
+
+  @override
+  int vbrEffort() => _vbrEffort;
 }
 
 class _FakeSoundPlayer implements SoundPlayer {

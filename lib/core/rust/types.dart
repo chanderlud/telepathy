@@ -47,6 +47,9 @@ abstract class CodecConfig implements RustOpaqueInterface {
   static Future<CodecConfig> default_() =>
       RustLib.instance.api.crateTypesCodecConfigDefault();
 
+  /// Highest accepted VBR encoder effort.
+  int maxVbrEffort();
+
   factory CodecConfig(
           {required bool enabled,
           required bool vbr,
@@ -54,13 +57,22 @@ abstract class CodecConfig implements RustOpaqueInterface {
       RustLib.instance.api.crateTypesCodecConfigNew(
           enabled: enabled, vbr: vbr, residualBits: residualBits);
 
+  /// VBR encoder effort suggested for live calls.
+  int recommendedVbrEffort();
+
   void setEnabled({required bool enabled});
 
   void setResidualBits({required double residualBits});
 
   void setVbr({required bool vbr});
 
+  /// Sets the local VBR encoder effort; values above the maximum effort are
+  /// clamped. Takes effect when the next call or audio test starts.
+  void setVbrEffort({required int effort});
+
   (bool, bool, double) toValues();
+
+  int vbrEffort();
 }
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Contact>>

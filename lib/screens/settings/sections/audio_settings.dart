@@ -315,16 +315,16 @@ class _AudioSettingsState extends State<AudioSettings> {
                   final preferencesController =
                       context.read<PreferencesController>();
 
-                  FilePickerResult? result = await FilePicker.pickFiles(
+                  final file = await FilePicker.pickFile(
                     type: FileType.custom,
                     allowedExtensions: ['wav'],
                   );
+                  final path = file?.path;
 
-                  if (result != null) {
-                    String? path = result.files.single.path;
+                  if (path != null) {
                     preferencesController.updateCustomRingtoneFile(path);
                     telepathy.setSendCustomRingtone(send: true);
-                    loadRingtone(path: path!);
+                    loadRingtone(path: path);
                   } else {
                     preferencesController.updateCustomRingtoneFile(null);
                     telepathy.setSendCustomRingtone(send: false);
@@ -377,10 +377,20 @@ class _AudioSettingsState extends State<AudioSettings> {
         Consumer<NetworkSettingsController>(
           builder: (BuildContext context,
               NetworkSettingsController networkSettingsController, _) {
-            final values = networkSettingsController.codecConfig.toValues();
+            final codecConfig = networkSettingsController.codecConfig;
+            final values = codecConfig.toValues();
             final bool codecEnabled = values.$1;
             final bool codecVbr = values.$2;
             final double residualBits = values.$3.clamp(2.0, 8.0).toDouble();
+            final int maxVbrEffort = codecConfig.maxVbrEffort();
+            final int recommendedVbrEffort = codecConfig.recommendedVbrEffort();
+            final int vbrEffort =
+                codecConfig.vbrEffort().clamp(0, maxVbrEffort).toInt();
+            final String vbrEffortLabel = vbrEffort == 0
+                ? 'Off'
+                : vbrEffort == recommendedVbrEffort
+                    ? '$vbrEffort (Recommended)'
+                    : '$vbrEffort';
 
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -408,6 +418,30 @@ class _AudioSettingsState extends State<AudioSettings> {
                       },
                     ),
                   ),
+                  if (codecVbr) ...[
+                    const SizedBox(height: 12),
+                    _settingsSwitchRow(
+                      label: 'VBR Effort',
+                      trailing: Text(
+                        vbrEffortLabel,
+                        style: const TextStyle(fontSize: 16),
+                      ),
+                    ),
+                    // A slider needs at least one step to move between.
+                    if (maxVbrEffort > 0)
+                      TpSlider(
+                        min: 0,
+                        max: maxVbrEffort.toDouble(),
+                        divisions: maxVbrEffort,
+                        value: vbrEffort.toDouble(),
+                        label: vbrEffortLabel,
+                        semanticLabel: 'VBR Effort',
+                        onChanged: (value) {
+                          networkSettingsController
+                              .updateCodecVbrEffort(value.round());
+                        },
+                      ),
+                  ],
                   const SizedBox(height: 12),
                   const Text(
                     'Residual Bits',
