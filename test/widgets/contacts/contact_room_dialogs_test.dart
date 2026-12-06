@@ -1,0 +1,280 @@
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:provider/single_child_widget.dart';
+import 'package:telepathy/controllers/profiles_controller.dart';
+import 'package:telepathy/controllers/state_controller.dart';
+import 'package:telepathy/core/rust/flutter.dart';
+import 'package:telepathy/core/rust/player.dart';
+import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/models/index.dart';
+import 'package:telepathy/ui/ui.dart';
+import 'package:telepathy/widgets/contacts/contact_widget.dart';
+import 'package:telepathy/widgets/contacts/contacts_list.dart';
+import 'package:telepathy/widgets/contacts/room_widget.dart';
+
+import '../../support/control_finders.dart';
+import '../../support/fake_contact.dart';
+import '../../support/test_page.dart';
+import '../home/support/layout_harness.dart';
+
+/// Records the backend calls the contact and room dialogs make. Everything
+/// else falls through to the harness fake.
+class _RecordingTelepathy extends FakeTelepathy {
+  final List<String> stoppedSessions = <String>[];
+  int outputVolumeUpdates = 0;
+
+  @override
+  Future<void> stopSession({required Contact contact}) async {
+    stoppedSessions.add(contact.id());
+  }
+
+  @override
+  void setContactOutputVolume({required Contact contact}) {
+    outputVolumeUpdates += 1;
+  }
+}
+
+/// A contact that keeps the output volume the dialog writes to it.
+class _VolumeContact extends FakeContact {
+  _VolumeContact({required super.id, required super.contactNickname});
+
+  final List<double> volumes = <double>[];
+
+  @override
+  double outputVolume() => volumes.isEmpty ? 0.0 : volumes.last;
+
+  @override
+  void setOutputVolume({required double decibel}) => volumes.add(decibel);
+}
+
+/// Contact and room rows, their edit and delete dialogs, the room-details
+/// toast, and the add-entry dialog opened from the list header.
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(Harness.loadAppFont);
+
+  late Harness harness;
+  late _RecordingTelepathy telepathy;
+
+  setUp(() async {
+    harness = await Harness.create();
+    telepathy = _RecordingTelepathy();
+  });
+
+  List<SingleChildWidget> providers() => [
+        ChangeNotifierProvider<StateController>.value(
+            value: harness.stateController),
+        ChangeNotifierProvider<ProfilesController>.value(
+            value: harness.profilesController),
+        Provider<Telepathy>.value(value: telepathy),
+        Provider<SoundPlayer>.value(value: FakeSoundPlayer()),
+      ];
+
+  Future<void> pumpRow(WidgetTester tester, Widget row) {
+    return pumpPageInShell(
+      tester,
+      Align(
+          alignment: Alignment.topCenter,
+          child: SizedBox(height: 60, child: row)),
+      bundle: SvgAwareAssetBundle(),
+      providers: providers(),
+    );
+  }
+
+  Future<void> pressEscape(WidgetTester tester) async {
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+  }
+
+  group('contact edit dialog', () {
+    late _VolumeContact grace;
+
+    setUp(() {
+      grace = _VolumeContact(
+          id: 'peer-grace-hopper', contactNickname: 'Grace Hopper (ENIAC)');
+      harness.addContact(grace);
+    });
+
+    testWidgets('the volume slider drives the backend and Save closes it',
+        (WidgetTester tester) async {
+      await pumpRow(tester, ContactWidget(contact: grace));
+
+      await tester.tap(find.text('Grace Hopper (ENIAC)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit Contact'), findsOneWidget);
+
+      final Finder slider = find.byType(TpSlider);
+      expect(slider, findsOneWidget);
+      expect(
+          tester.getSemantics(slider),
+          isSemantics(
+              label: 'Output volume', value: '0.00 db', isSlider: true));
+
+      // Tap three quarters along the -15..15 dB track.
+      final Rect track = tester.getRect(slider);
+      await tester
+          .tapAt(Offset(track.left + track.width * 0.75, track.center.dy));
+      await tester.pumpAndSettle();
+
+      expect(grace.volumes.last, closeTo(7.5, 0.01));
+      expect(telepathy.outputVolumeUpdates, greaterThan(0),
+          reason: 'each change is pushed to the live session');
+      expect(tester.getSemantics(slider), isSemantics(value: '7.50 db'));
+
+      // The dialog only closes through its own actions.
+      await pressEscape(tester);
+      expect(find.text('Edit Contact'), findsOneWidget,
+          reason: 'the edit dialog is not barrier-dismissible');
+
+      await tester.tap(buttonOf(find.text('Save')));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit Contact'), findsNothing);
+      expect(
+          harness.profilesController.contacts, contains('peer-grace-hopper'));
+    });
+
+    testWidgets('delete asks first: Esc keeps the contact, Delete removes it',
+        (WidgetTester tester) async {
+      await pumpRow(tester, ContactWidget(contact: grace));
+
+      await tester.tap(find.text('Grace Hopper (ENIAC)'));
+      await tester.pumpAndSettle();
+      await tester.tap(buttonOf(find.bySemanticsLabel('Delete contact icon')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Are you sure you want to delete this contact?'),
+          findsOneWidget);
+      expect(buttonOf(find.text('Cancel')), findsOneWidget);
+
+      await pressEscape(tester);
+      expect(find.text('Are you sure you want to delete this contact?'),
+          findsNothing);
+      expect(find.text('Edit Contact'), findsNothing,
+          reason: 'leaving the confirmation also closes the edit dialog');
+      expect(
+          harness.profilesController.contacts, contains('peer-grace-hopper'));
+      expect(telepathy.stoppedSessions, isEmpty);
+
+      await tester.tap(find.text('Grace Hopper (ENIAC)'));
+      await tester.pumpAndSettle();
+      await tester.tap(buttonOf(find.bySemanticsLabel('Delete contact icon')));
+      await tester.pumpAndSettle();
+      await tester.tap(buttonOf(find.text('Delete')));
+      await tester.pumpAndSettle();
+
+      expect(harness.profilesController.contacts,
+          isNot(contains('peer-grace-hopper')));
+      expect(telepathy.stoppedSessions, ['peer-grace-hopper']);
+      expect(find.text('Edit Contact'), findsNothing);
+    });
+  });
+
+  group('room row', () {
+    late Room room;
+
+    setUp(() {
+      room = Room(
+        id: 'room-retro',
+        peerIds: const ['layout-peer-id', 'peer-ada', 'peer-ñandú'],
+        nickname: 'Friday Retro · Q4',
+      );
+      harness.addRoom(room);
+    });
+
+    testWidgets('copy puts the room on the clipboard and shows a 1 s toast',
+        (WidgetTester tester) async {
+      final List<String> copied = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform, (MethodCall call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add(
+              (call.arguments as Map<Object?, Object?>)['text']! as String);
+        }
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null));
+
+      await pumpRow(tester, RoomWidget(room: room));
+      await tester
+          .tap(buttonOf(find.bySemanticsLabel('Copy room details icon')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(copied, [room.toShareableFormat()]);
+      expect(find.text('Room details copied'), findsOneWidget);
+      expect(find.text('Edit Room'), findsNothing,
+          reason: 'the copy button does not open the row dialog');
+
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.text('Room details copied'), findsOneWidget,
+          reason: 'the toast stays up for its full second');
+
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(find.text('Room details copied'), findsNothing);
+    });
+
+    testWidgets('delete asks first: Cancel keeps the room, Delete removes it',
+        (WidgetTester tester) async {
+      await pumpRow(tester, RoomWidget(room: room));
+
+      await tester.tap(find.text('Friday Retro · Q4'));
+      await tester.pumpAndSettle();
+      expect(find.text('3 members'), findsOneWidget);
+      await tester.tap(buttonOf(find.bySemanticsLabel('Delete room icon')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(buttonOf(find.text('Cancel')));
+      await tester.pumpAndSettle();
+      expect(find.text('Are you sure you want to delete this room?'),
+          findsNothing);
+      expect(harness.profilesController.rooms, contains('room-retro'));
+
+      await tester.tap(find.text('Friday Retro · Q4'));
+      await tester.pumpAndSettle();
+      await tester.tap(buttonOf(find.bySemanticsLabel('Delete room icon')));
+      await tester.pumpAndSettle();
+      await tester.tap(buttonOf(find.text('Delete')));
+      await tester.pumpAndSettle();
+
+      expect(harness.profilesController.rooms, isNot(contains('room-retro')));
+      expect(find.text('Edit Room'), findsNothing);
+    });
+  });
+
+  testWidgets(
+      'the named add button opens the add dialog; Back returns to the '
+      'chooser and Esc closes it', (WidgetTester tester) async {
+    await pumpPageInShell(
+      tester,
+      const ContactsList(contacts: <Contact>[], rooms: <Room>[]),
+      bundle: SvgAwareAssetBundle(),
+      providers: providers(),
+    );
+
+    await tester.tap(buttonOf(find.bySemanticsLabel('Add contact or room')));
+    await tester.pumpAndSettle();
+    expect(find.text('Add New'), findsOneWidget);
+
+    await tester.tap(find.text('Room'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add Room'), findsOneWidget);
+
+    final Finder back = find.byWidgetPredicate(
+        (Widget widget) => widget is TpIconButton && widget.tooltip == 'Back');
+    expect(
+        tester.getSemantics(
+            find.descendant(of: back, matching: find.byType(TpPressable))),
+        isSemantics(tooltip: 'Back', isButton: true));
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(find.text('Add New'), findsOneWidget);
+
+    await pressEscape(tester);
+    expect(find.text('Add New'), findsNothing);
+  });
+}

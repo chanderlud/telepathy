@@ -1,11 +1,8 @@
-// The session spinner exposes no label or other stable handle yet, so it is
-// still found by its Material type; see the migration plan's TpSpinner.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart' show CircularProgressIndicator;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
+import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/contacts/contact_widget.dart';
 import 'package:telepathy/widgets/contacts/contacts_list.dart';
 
@@ -115,8 +112,10 @@ void main() {
     setCanvasSize(tester, const Size(620, 800));
     await pumpApp(tester, harness);
 
-    final spinner = find.byType(CircularProgressIndicator);
-    expect(spinner, findsWidgets);
+    final spinner = find.byType(TpSpinner);
+    expect(spinner, findsOneWidget);
+    // The spinner's label merges into the row, which announces it.
+    expect(tester.getSemantics(spinner).label, contains('Connecting'));
     for (final element in tester.elementList(spinner)) {
       expect(tester.getSize(find.byWidget(element.widget)), const Size(20, 20),
           reason: 'the session spinner must not be squished');

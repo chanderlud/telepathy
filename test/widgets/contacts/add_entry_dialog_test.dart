@@ -123,6 +123,16 @@ void main() {
     expect(tester.getSemantics(submit), isEnabledControl(true),
         reason: 'a name and one member make the room valid');
 
+    // a second member can be removed again through its named chip button
+    await tester.enterText(textFieldLabelled('Peer ID'), 'peer-zoë');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(find.text('peer-zoë'), findsOneWidget);
+    await tester.tap(buttonOf(find.bySemanticsLabel('Remove peer-zoë')));
+    await tester.pump();
+    expect(find.text('peer-zoë'), findsNothing);
+    expect(find.text('peer-bob'), findsOneWidget);
+
     await tester.tap(submit);
     await tester.pumpAndSettle();
 
@@ -131,6 +141,7 @@ void main() {
     expect(room.nickname, 'Study Group');
     // the local profile is always added as a member
     expect(room.peerIds, containsAll(['peer-bob', 'layout-peer-id']));
+    expect(room.peerIds, isNot(contains('peer-zoë')));
   });
 
   testWidgets('add room reports invalid clipboard contents inline',

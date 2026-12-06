@@ -1,6 +1,4 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
+import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
@@ -93,18 +91,16 @@ class ContactsList extends StatelessWidget {
                           const SizedBox(width: 10),
                           SizedBox.square(
                             dimension: addButtonSize,
-                            child: IconButton(
+                            child: TpIconButton(
                               onPressed: () => showAddEntryDialog(context),
+                              semanticLabel: 'Add contact or room',
                               constraints: const BoxConstraints.tightFor(
                                 width: addButtonSize,
                                 height: addButtonSize,
                               ),
                               padding: EdgeInsets.zero,
-                              icon: SvgPicture.asset(
-                                'assets/icons/Plus.svg',
-                                width: addIconSize,
-                                height: addIconSize,
-                              ),
+                              icon:
+                                  const TpIcon(TpIcons.plus, size: addIconSize),
                             ),
                           ),
                         ],
@@ -142,7 +138,7 @@ class ContactsList extends StatelessWidget {
                                 const SizedBox(width: 10),
                                 SizedBox.square(
                                   dimension: 28,
-                                  child: IconButton(
+                                  child: TpIconButton(
                                     onPressed: () {
                                       telepathy.restartManager();
                                     },
@@ -151,15 +147,10 @@ class ContactsList extends StatelessWidget {
                                       height: 28,
                                     ),
                                     padding: EdgeInsets.zero,
-                                    icon: SvgPicture.asset(
-                                      'assets/icons/Restart.svg',
-                                      colorFilter: ColorFilter.mode(
-                                        context.tp.colors.danger,
-                                        BlendMode.srcIn,
-                                      ),
-                                      semanticsLabel: 'Restart session manager',
-                                      width: 24,
-                                      height: 24,
+                                    icon: TpIcon(
+                                      TpIcons.restart,
+                                      color: context.tp.colors.danger,
+                                      semanticLabel: 'Restart session manager',
                                     ),
                                   ),
                                 ),
@@ -232,31 +223,22 @@ Widget managerStatusIcon(BuildContext context, ManagerState managerState) {
     dimension: managerStatusSize,
     child: Center(
       child: switch (managerState) {
-        ManagerState.active => SvgPicture.asset(
-            'assets/icons/ShieldYes.svg',
-            semanticsLabel: 'Manager active icon',
-            colorFilter: ColorFilter.mode(
-              colors.accent,
-              BlendMode.srcIn,
-            ),
-            width: managerStatusSize,
-            height: managerStatusSize,
+        ManagerState.active => TpIcon(
+            TpIcons.shieldYes,
+            semanticLabel: 'Manager active icon',
+            color: colors.accent,
+            size: managerStatusSize,
           ),
-        ManagerState.starting => const SizedBox.square(
-            dimension: 18,
-            child: CircularProgressIndicator(
-              strokeWidth: 3,
-            ),
+        ManagerState.starting => const TpSpinner(
+            size: 18,
+            strokeWidth: 3,
+            semanticLabel: 'Session manager starting',
           ),
-        ManagerState.failed || ManagerState.stopped => SvgPicture.asset(
-            'assets/icons/ShieldOff.svg',
-            semanticsLabel: 'Manager inactive icon',
-            colorFilter: ColorFilter.mode(
-              context.tp.colors.danger,
-              BlendMode.srcIn,
-            ),
-            width: managerStatusSize,
-            height: managerStatusSize,
+        ManagerState.failed || ManagerState.stopped => TpIcon(
+            TpIcons.shieldOff,
+            semanticLabel: 'Manager inactive icon',
+            color: colors.danger,
+            size: managerStatusSize,
           ),
       },
     ),
