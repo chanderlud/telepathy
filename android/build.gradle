@@ -1,3 +1,6 @@
+import javax.inject.Inject
+import org.gradle.process.ExecOperations
+
 allprojects {
     repositories {
         google()
@@ -12,6 +15,29 @@ subprojects {
 }
 subprojects {
     project.evaluationDependsOn(':app')
+}
+
+// super_native_extensions 0.9 and irondash_engine_context 0.5 (pulled in by
+// super_clipboard 0.9) bundle cargokit copies that call Project#exec, which
+// Gradle 9 removed. Give those projects an exec method backed by
+// ExecOperations. Remove this once a stable super_clipboard release drops
+// them (the 0.10 prereleases build Rust through Dart build hooks instead).
+abstract class CargokitExecShim {
+    @Inject
+    abstract ExecOperations getExecOperations()
+}
+
+subprojects { subproject ->
+    if (subproject.name in ['super_native_extensions', 'irondash_engine_context']) {
+        def execOperations = subproject.objects.newInstance(CargokitExecShim).execOperations
+        subproject.ext.exec = { Closure configure ->
+            execOperations.exec { spec ->
+                configure.delegate = spec
+                configure.resolveStrategy = Closure.DELEGATE_FIRST
+                configure.call(spec)
+            }
+        }
+    }
 }
 
 tasks.register("clean", Delete) {
