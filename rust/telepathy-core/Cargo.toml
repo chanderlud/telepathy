@@ -51,6 +51,7 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 iroh = { version = "1", default-features = false }
 ring = { version = "0.17", features = ["wasm32_unknown_unknown_js"] }
 rustls = { version = "0.23", features = ["ring"], default-features = false }
+rustls-pure = "0.15.6"
 tokio = { version = "1", features = ["time", "io-util", "macros", "rt"] }
 tracing-wasm = "0.2"
 uuid = { version = "1", features = ["v4", "js"] }
@@ -58,8 +59,15 @@ wasmtimer = "0.4"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 iroh = { version = "1", features = ["tls-aws-lc-rs"] }
+# Read the negotiated group from the same HandshakeData type as iroh.
+noq-proto = { version = "1", default-features = false, features = ["rustls"] }
 rustls = { version = "0.23", features = ["aws-lc-rs"] }
 tracing-appender = "0.2"
 tracing-panic = "0.1"
 tokio = { version = "1", features = ["time", "io-util", "macros", "process", "net", "rt-multi-thread", "fs"] }
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+# Exercise the browser's actual key exchange against the desktop provider in CI.
+rustls-pure = "0.15.6"
+rustls = { version = "0.23", features = ["ring"], default-features = false }

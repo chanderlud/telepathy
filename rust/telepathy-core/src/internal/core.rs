@@ -858,7 +858,8 @@ where
                     Err(error) => {
                         if let ConnectError::Connecting {
                             source:
-                                ConnectingError::ConnectionError {
+                                ConnectingError::LocallyRejected { .. }
+                                | ConnectingError::ConnectionError {
                                     source: ConnectionError::TimedOut,
                                     ..
                                 },
