@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:ui' show Tristate;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -79,6 +81,86 @@ void main() {
     expect(buttonOf(find.text('Sound Test')), findsOneWidget);
     expect(buttonOf(find.text('End Test')), findsNothing);
     expect(stateController.inAudioTest, isFalse);
+  });
+
+  testWidgets('labelled switches and sliders drive audio and codec settings',
+      (WidgetTester tester) async {
+    final telepathy = _FakeTelepathy();
+    final audioSettingsController = _FakeAudioSettingsController();
+    final preferencesController = _FakePreferencesController();
+    final networkSettingsController = _FakeNetworkSettingsController();
+    final player = _FakeSoundPlayer();
+    await _pumpAudioSettings(
+      tester,
+      _FakeAudioDevices(telepathy: telepathy),
+      audioSettingsController,
+      preferencesController: preferencesController,
+      networkSettingsController: networkSettingsController,
+      player: player,
+    );
+
+    // Efficiency mode: the switch is named after its row and reports its
+    // toggled state.
+    final efficiency = _toggleLabelled('Enable Efficiency Mode');
+    expect(
+      tester.getSemantics(efficiency),
+      isSemantics(
+        label: 'Enable Efficiency Mode',
+        hasToggledState: true,
+        isToggled: false,
+        hasEnabledState: true,
+        isEnabled: true,
+      ),
+    );
+    await tester.tap(efficiency);
+    await tester.pumpAndSettle();
+    expect(preferencesController.efficiencyMode, isTrue);
+    expect(telepathy.efficiencyModeCalls, <bool>[true]);
+    expect(
+      tester.getSemantics(efficiency),
+      isSemantics(
+        label: 'Enable Efficiency Mode',
+        hasToggledState: true,
+        isToggled: true,
+        hasEnabledState: true,
+        isEnabled: true,
+      ),
+    );
+
+    // Sound effect volume spans -20..20 dB; its current value is announced
+    // with the dB label, and tapping the middle of the track sets 0 dB.
+    final volume = _sliderLabelled('Sound Effect Volume');
+    await tester.ensureVisible(volume);
+    await tester.pumpAndSettle();
+    expect(tester.getSemantics(volume),
+        isSemantics(label: 'Sound Effect Volume', value: '-10.00 db'));
+    await tester.tap(volume);
+    await tester.pumpAndSettle();
+    expect(audioSettingsController.soundVolume, closeTo(0, 0.5));
+    expect(player.volumes.single, audioSettingsController.soundVolume);
+
+    // Residual bits spans 2..8 bits: three quarters along the track is 6.5.
+    final residualBits = _sliderLabelled('Residual Bits');
+    await tester.ensureVisible(residualBits);
+    await tester.pumpAndSettle();
+    final Rect track = tester.getRect(residualBits);
+    await tester
+        .tapAt(Offset(track.left + track.width * 0.75, track.center.dy));
+    await tester.pumpAndSettle();
+    expect(networkSettingsController.codecConfig.toValues().$3, 6.5);
+    expect(tester.getSemantics(residualBits),
+        isSemantics(label: 'Residual Bits', value: '6.5'));
+
+    await tester.tap(_toggleLabelled('Variable Bitrate (VBR)'));
+    await tester.pumpAndSettle();
+    expect(networkSettingsController.codecConfig.toValues().$2, isFalse);
+
+    // Turning the codec off hides its dependent controls.
+    await tester.tap(_toggleLabelled('Enable Codec'));
+    await tester.pumpAndSettle();
+    expect(networkSettingsController.codecConfig.toValues().$1, isFalse);
+    expect(_toggleLabelled('Variable Bitrate (VBR)'), findsNothing);
+    expect(_sliderLabelled('Residual Bits'), findsNothing);
   });
 
   testWidgets('does not warn before first refresh or for available selections',
@@ -197,8 +279,11 @@ void main() {
 Future<void> _pumpAudioSettings(
   WidgetTester tester,
   _FakeAudioDevices audioDevices,
-  _FakeAudioSettingsController audioSettingsController,
-) {
+  _FakeAudioSettingsController audioSettingsController, {
+  _FakePreferencesController? preferencesController,
+  _FakeNetworkSettingsController? networkSettingsController,
+  _FakeSoundPlayer? player,
+}) {
   final telepathy = audioDevices.telepathy as _FakeTelepathy;
   return pumpPageInShell(
     tester,
@@ -213,20 +298,35 @@ Future<void> _pumpAudioSettings(
         value: audioSettingsController,
       ),
       ChangeNotifierProvider<PreferencesController>.value(
-        value: _FakePreferencesController(),
+        value: preferencesController ?? _FakePreferencesController(),
       ),
       ChangeNotifierProvider<NetworkSettingsController>.value(
-        value: _FakeNetworkSettingsController(),
+        value: networkSettingsController ?? _FakeNetworkSettingsController(),
       ),
       ChangeNotifierProvider<AudioDevices>.value(value: audioDevices),
       ChangeNotifierProvider<StatisticsController>.value(
         value: StatisticsController(),
       ),
       Provider<Telepathy>.value(value: telepathy),
-      Provider<SoundPlayer>.value(value: _FakeSoundPlayer()),
+      Provider<SoundPlayer>.value(value: player ?? _FakeSoundPlayer()),
     ],
   );
 }
+
+/// The switch whose accessible name is [label].
+Finder _toggleLabelled(String label) => findSemanticsOwner(
+      (SemanticsData data) =>
+          data.flagsCollection.isToggled != Tristate.none &&
+          data.label == label,
+      description: 'switch "$label"',
+    );
+
+/// The slider whose accessible name is [label].
+Finder _sliderLabelled(String label) => findSemanticsOwner(
+      (SemanticsData data) =>
+          data.flagsCollection.isSlider && data.label == label,
+      description: 'slider "$label"',
+    );
 
 /// Opens the device selector labelled [label] and picks [option] from its
 /// menu, the way a user changes devices.
@@ -335,6 +435,8 @@ class _FakeCodecConfig implements CodecConfig {
 }
 
 class _FakeSoundPlayer implements SoundPlayer {
+  final List<double> volumes = <double>[];
+
   @override
   bool get isDisposed => false;
 
@@ -355,11 +457,12 @@ class _FakeSoundPlayer implements SoundPlayer {
   Future<void> updateOutputDevice({String? deviceId}) async {}
 
   @override
-  void updateOutputVolume({required double volume}) {}
+  void updateOutputVolume({required double volume}) => volumes.add(volume);
 }
 
 class _FakeTelepathy implements Telepathy {
   final Completer<void> _audioTestCompleter = Completer<void>();
+  final List<bool> efficiencyModeCalls = <bool>[];
 
   @override
   bool get isDisposed => false;
@@ -430,7 +533,8 @@ class _FakeTelepathy implements Telepathy {
   void setDenoise({required bool denoise}) {}
 
   @override
-  void setEfficiencyMode({required bool enabled}) {}
+  void setEfficiencyMode({required bool enabled}) =>
+      efficiencyModeCalls.add(enabled);
 
   @override
   Future<void> setIdentity({required List<int> key}) async {}

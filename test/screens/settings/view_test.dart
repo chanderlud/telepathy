@@ -1,5 +1,4 @@
-import 'dart:typed_data';
-
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -93,6 +92,49 @@ void main() {
     await tester.pump();
 
     expect(find.byType(SettingsMenu), findsOneWidget);
+  });
+
+  testWidgets('menu items report selection and switch sections by keyboard',
+      (WidgetTester tester) async {
+    await _pumpSettingsPage(tester, maxWidth: 700);
+
+    expect(
+        tester.getSemantics(buttonOf(find.text('General'))),
+        isSemantics(
+            label: 'General',
+            isButton: true,
+            isSelected: true,
+            hasSelectedState: true,
+            hasEnabledState: true,
+            isEnabled: true,
+            isFocusable: true,
+            hasTapAction: true,
+            hasFocusAction: true));
+    expect(
+        tester.getSemantics(buttonOf(find.text('Audio & Video'))),
+        isSemantics(
+            label: 'Audio & Video',
+            isButton: true,
+            isSelected: false,
+            hasSelectedState: true,
+            hasEnabledState: true,
+            isEnabled: true,
+            isFocusable: true,
+            hasTapAction: true,
+            hasFocusAction: true));
+    expect(find.text('Primary Color'), findsOneWidget);
+
+    Focus.of(tester.element(find.text('Audio & Video'))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Audio Options'), findsOneWidget);
+    expect(find.text('Primary Color'), findsNothing);
+    expect(tester.getSemantics(buttonOf(find.text('Audio & Video'))),
+        isSemantics(isSelected: true));
+    expect(tester.getSemantics(buttonOf(find.text('General'))),
+        isSemantics(isSelected: false));
   });
 }
 

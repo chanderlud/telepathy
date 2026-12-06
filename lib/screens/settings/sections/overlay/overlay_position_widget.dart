@@ -120,7 +120,7 @@ class OverlayPositionWidgetState extends State<OverlayPositionWidget> {
 
         return Container(
           decoration: BoxDecoration(
-            border: Border.all(color: TpLegacyColors.black, width: 2),
+            border: Border.all(color: context.tp.colors.bgSunken, width: 2),
             color: context.tp.colors.bgApp,
           ),
           height: _maxY,

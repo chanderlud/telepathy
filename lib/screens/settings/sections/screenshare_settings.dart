@@ -1,5 +1,4 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/core/constants/audio_constants.dart'
     as audio_constants;
@@ -8,6 +7,7 @@ import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/widgets/common/index.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class ScreenshareSettings extends StatefulWidget {
   final BoxConstraints constraints;
@@ -187,11 +187,12 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
               'Bitrate',
               style: TextStyle(fontSize: 16),
             ),
-            Slider(
+            TpSlider(
               min: audio_constants.minBitrate.toDouble(),
               max: audio_constants.maxBitrate.toDouble(),
               value: bitrateValue,
               label: '${(bitrateValue / 1000000).round()}mbps',
+              semanticLabel: 'Bitrate',
               onChanged: !canCapture
                   ? null
                   : (double value) {
@@ -209,46 +210,47 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
           ],
         ),
         const SizedBox(height: 20),
-        Button(
-            text: _loading ? 'Verifying' : 'Save',
-            disabled: !canCapture || _temporaryConfig == null || _loading,
-            onPressed: () async {
-              if (_loading) return;
+        TpButton(
+            label: _loading ? 'Verifying' : 'Save',
+            onPressed: !canCapture || _temporaryConfig == null || _loading
+                ? null
+                : () async {
+                    if (_loading) return;
 
-              setState(() {
-                _loading = true;
-              });
+                    setState(() {
+                      _loading = true;
+                    });
 
-              final networkSettingsController =
-                  context.read<NetworkSettingsController>();
+                    final networkSettingsController =
+                        context.read<NetworkSettingsController>();
 
-              try {
-                await networkSettingsController.screenshareConfig
-                    .updateRecordingConfig(
-                        encoder: _temporaryConfig!.encoder,
-                        device: _temporaryConfig!.device,
-                        bitrate: _temporaryConfig!.bitrate,
-                        framerate: _temporaryConfig!.framerate,
-                        height: _temporaryConfig!.height);
-              } on DartError catch (e) {
-                setState(() {
-                  _loading = false;
-                });
+                    try {
+                      await networkSettingsController.screenshareConfig
+                          .updateRecordingConfig(
+                              encoder: _temporaryConfig!.encoder,
+                              device: _temporaryConfig!.device,
+                              bitrate: _temporaryConfig!.bitrate,
+                              framerate: _temporaryConfig!.framerate,
+                              height: _temporaryConfig!.height);
+                    } on DartError catch (e) {
+                      setState(() {
+                        _loading = false;
+                      });
 
-                if (context.mounted) {
-                  showErrorDialog(
-                      context, 'Error in Encoder Selection', e.message);
-                }
+                      if (context.mounted) {
+                        showErrorDialog(
+                            context, 'Error in Encoder Selection', e.message);
+                      }
 
-                return;
-              }
+                      return;
+                    }
 
-              networkSettingsController.saveScreenshareConfig();
-              setState(() {
-                _temporaryConfig = null;
-                _loading = false;
-              });
-            }),
+                    networkSettingsController.saveScreenshareConfig();
+                    setState(() {
+                      _temporaryConfig = null;
+                      _loading = false;
+                    });
+                  }),
       ],
     );
   }

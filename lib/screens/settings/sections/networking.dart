@@ -1,7 +1,6 @@
 import 'dart:core';
 import 'package:flutter/foundation.dart' show kIsWeb;
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart' hide Overlay;
+import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
@@ -171,8 +170,7 @@ class NetworkSettingsState extends State<NetworkSettings> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.warning_amber_rounded,
-                        color: context.tp.colors.warning),
+                    TpIcon(TpIcons.warning, color: context.tp.colors.warning),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -200,13 +198,14 @@ class NetworkSettingsState extends State<NetworkSettings> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.error_outline, color: TpLegacyColors.red),
+                    TpIcon(TpIcons.errorCircle,
+                        color: context.tp.colors.danger),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'Backend error: $_backendError',
-                        style: const TextStyle(
-                          color: TpLegacyColors.red700,
+                        style: TextStyle(
+                          color: context.tp.colors.dangerText,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -251,22 +250,21 @@ class NetworkSettingsState extends State<NetworkSettings> {
             _buildPkarrSection(width, isRestartSafe),
             if (unsavedChanges || _saveSucceeded) const SizedBox(height: 20),
             if (unsavedChanges)
-              Button(
-                text: 'Save Changes',
-                onPressed: saveChanges,
+              TpButton(
+                label: 'Save Changes',
+                onPressed: _isSaving || isRestartSafe ? null : saveChanges,
                 width: 100,
-                disabled: _isSaving || isRestartSafe,
               )
             else if (_saveSucceeded)
-              const Row(
+              Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.check_circle_outline, color: TpLegacyColors.green),
-                  SizedBox(width: 8),
+                  TpIcon(TpIcons.checkCircle, color: context.tp.colors.success),
+                  const SizedBox(width: 8),
                   Text(
                     'Settings saved',
                     style: TextStyle(
-                      color: TpLegacyColors.green700,
+                      color: context.tp.colors.success,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -291,33 +289,35 @@ class NetworkSettingsState extends State<NetworkSettings> {
           children: [
             const Text('Use Custom Relays',
                 style: TextStyle(fontWeight: FontWeight.w600)),
-            CustomSwitch(
+            TpSwitch(
               value: _useCustomRelays,
-              disabled: isRestartSafe,
-              onChanged: (value) {
-                setState(() {
-                  _useCustomRelays = value;
-                  if (value) {
-                    // Toggling a previously-saved custom section back ON
-                    // restores the saved baseline into the visible
-                    // controller so the form matches what was last
-                    // persisted. If the section was never saved ON, the
-                    // baseline is empty and the user starts from a blank
-                    // form.
-                    _relays = List<String>.from(_savedRelays);
-                    _relaysInput.text = _savedRelays.join('\n');
-                    _relaysError = null;
-                  } else {
-                    // Toggling OFF must not clobber the saved baseline;
-                    // the dirty check and save path compare against
-                    // `_savedRelays`, not the in-memory `_relays`.
-                    _relays = [];
-                    _relaysInput.clear();
-                    _relaysError = null;
-                  }
-                });
-                _updateUnsavedChanges();
-              },
+              semanticLabel: 'Use Custom Relays',
+              onChanged: isRestartSafe
+                  ? null
+                  : (value) {
+                      setState(() {
+                        _useCustomRelays = value;
+                        if (value) {
+                          // Toggling a previously-saved custom section back ON
+                          // restores the saved baseline into the visible
+                          // controller so the form matches what was last
+                          // persisted. If the section was never saved ON, the
+                          // baseline is empty and the user starts from a blank
+                          // form.
+                          _relays = List<String>.from(_savedRelays);
+                          _relaysInput.text = _savedRelays.join('\n');
+                          _relaysError = null;
+                        } else {
+                          // Toggling OFF must not clobber the saved baseline;
+                          // the dirty check and save path compare against
+                          // `_savedRelays`, not the in-memory `_relays`.
+                          _relays = [];
+                          _relaysInput.clear();
+                          _relaysError = null;
+                        }
+                      });
+                      _updateUnsavedChanges();
+                    },
             ),
           ],
         ),
@@ -350,38 +350,40 @@ class NetworkSettingsState extends State<NetworkSettings> {
           children: [
             const Text('Use Custom DNS',
                 style: TextStyle(fontWeight: FontWeight.w600)),
-            CustomSwitch(
+            TpSwitch(
               value: _useCustomDns,
-              disabled: isRestartSafe,
-              onChanged: (value) {
-                setState(() {
-                  _useCustomDns = value;
-                  if (value) {
-                    // Toggling a previously-saved custom section back ON
-                    // restores the saved baseline into the visible
-                    // controllers so the form matches what was last
-                    // persisted.
-                    _dnsEndpoint = _savedDnsEndpoint;
-                    _dnsOriginDomain = _savedDnsOriginDomain;
-                    _dnsEndpointInput.text = _savedDnsEndpoint;
-                    _dnsOriginDomainInput.text = _savedDnsOriginDomain;
-                    _dnsEndpointError = null;
-                    _dnsOriginDomainError = null;
-                  } else {
-                    // Toggling OFF must not clobber the saved baselines;
-                    // the dirty check and save path compare against
-                    // `_savedDnsEndpoint` / `_savedDnsOriginDomain`, not
-                    // the in-memory fields.
-                    _dnsEndpoint = '';
-                    _dnsOriginDomain = '';
-                    _dnsEndpointInput.clear();
-                    _dnsOriginDomainInput.clear();
-                    _dnsEndpointError = null;
-                    _dnsOriginDomainError = null;
-                  }
-                });
-                _updateUnsavedChanges();
-              },
+              semanticLabel: 'Use Custom DNS',
+              onChanged: isRestartSafe
+                  ? null
+                  : (value) {
+                      setState(() {
+                        _useCustomDns = value;
+                        if (value) {
+                          // Toggling a previously-saved custom section back ON
+                          // restores the saved baseline into the visible
+                          // controllers so the form matches what was last
+                          // persisted.
+                          _dnsEndpoint = _savedDnsEndpoint;
+                          _dnsOriginDomain = _savedDnsOriginDomain;
+                          _dnsEndpointInput.text = _savedDnsEndpoint;
+                          _dnsOriginDomainInput.text = _savedDnsOriginDomain;
+                          _dnsEndpointError = null;
+                          _dnsOriginDomainError = null;
+                        } else {
+                          // Toggling OFF must not clobber the saved baselines;
+                          // the dirty check and save path compare against
+                          // `_savedDnsEndpoint` / `_savedDnsOriginDomain`, not
+                          // the in-memory fields.
+                          _dnsEndpoint = '';
+                          _dnsOriginDomain = '';
+                          _dnsEndpointInput.clear();
+                          _dnsOriginDomainInput.clear();
+                          _dnsEndpointError = null;
+                          _dnsOriginDomainError = null;
+                        }
+                      });
+                      _updateUnsavedChanges();
+                    },
             ),
           ],
         ),
@@ -430,31 +432,33 @@ class NetworkSettingsState extends State<NetworkSettings> {
           children: [
             const Text('Use Custom Pkarr Relay',
                 style: TextStyle(fontWeight: FontWeight.w600)),
-            CustomSwitch(
+            TpSwitch(
               value: _useCustomPkarr,
-              disabled: isRestartSafe,
-              onChanged: (value) {
-                setState(() {
-                  _useCustomPkarr = value;
-                  if (value) {
-                    // Toggling a previously-saved custom section back ON
-                    // restores the saved baseline into the visible
-                    // controller so the form matches what was last
-                    // persisted.
-                    _pkarrRelay = _savedPkarrRelay;
-                    _pkarrRelayInput.text = _savedPkarrRelay;
-                    _pkarrRelayError = null;
-                  } else {
-                    // Toggling OFF must not clobber the saved baseline;
-                    // the dirty check and save path compare against
-                    // `_savedPkarrRelay`, not the in-memory `_pkarrRelay`.
-                    _pkarrRelay = '';
-                    _pkarrRelayInput.clear();
-                    _pkarrRelayError = null;
-                  }
-                });
-                _updateUnsavedChanges();
-              },
+              semanticLabel: 'Use Custom Pkarr Relay',
+              onChanged: isRestartSafe
+                  ? null
+                  : (value) {
+                      setState(() {
+                        _useCustomPkarr = value;
+                        if (value) {
+                          // Toggling a previously-saved custom section back ON
+                          // restores the saved baseline into the visible
+                          // controller so the form matches what was last
+                          // persisted.
+                          _pkarrRelay = _savedPkarrRelay;
+                          _pkarrRelayInput.text = _savedPkarrRelay;
+                          _pkarrRelayError = null;
+                        } else {
+                          // Toggling OFF must not clobber the saved baseline;
+                          // the dirty check and save path compare against
+                          // `_savedPkarrRelay`, not the in-memory `_pkarrRelay`.
+                          _pkarrRelay = '';
+                          _pkarrRelayInput.clear();
+                          _pkarrRelayError = null;
+                        }
+                      });
+                      _updateUnsavedChanges();
+                    },
             ),
           ],
         ),
