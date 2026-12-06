@@ -1,6 +1,16 @@
+// TODO(text-components): remove once TpTextField and TpContextMenu land.
+// The message input is still a Material TextField, and the attachment menu
+// (CustomPositionedDialog) still uses InkWell.
 // ignore: deprecated_member_use
-import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
+import 'package:flutter/material.dart'
+    show
+        FloatingLabelBehavior,
+        InputDecoration,
+        Material,
+        MaterialType,
+        OutlineInputBorder,
+        TextField;
+import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
@@ -145,14 +155,14 @@ class ChatWidgetState extends State<ChatWidget> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (chatStateController.active)
-                      IconButton(
+                      TpIconButton(
+                        semanticLabel: 'Attach file',
                         onPressed: _chatInputController.chooseFile,
-                        icon: SvgPicture.asset(
-                          'assets/icons/Attachment.svg',
-                          semanticsLabel: 'Attachment button icon',
-                          width: 26,
+                        icon: const TpIcon(
+                          TpIcons.attachment,
+                          semanticLabel: 'Attachment button icon',
+                          size: 26,
                         ),
-                        hoverColor: context.tp.colors.transparent,
                       ),
                     Flexible(
                         fit: FlexFit.loose,
@@ -177,18 +187,18 @@ class ChatWidgetState extends State<ChatWidget> {
                           ),
                         )),
                     if (chatStateController.active)
-                      IconButton(
+                      TpIconButton(
+                        semanticLabel: 'Send message',
                         onPressed: () {
                           String message =
                               chatStateController.messageInput.text;
                           sendMessage(message);
                         },
-                        icon: SvgPicture.asset(
-                          'assets/icons/Send.svg',
-                          semanticsLabel: 'Send button icon',
-                          width: 32,
+                        icon: const TpIcon(
+                          TpIcons.send,
+                          semanticLabel: 'Send button icon',
+                          size: 32,
                         ),
-                        hoverColor: context.tp.colors.transparent,
                       )
                   ],
                 ),
@@ -201,30 +211,44 @@ class ChatWidgetState extends State<ChatWidget> {
   }
 
   void showAttachmentMenu(Offset position, File? file) {
-    showDialog(
+    final theme = context.tp;
+    final bool reduceMotion =
+        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    showGeneralDialog<void>(
       context: context,
-      barrierColor: context.tp.colors.transparent,
-      builder: (BuildContext context) {
-        return CustomPositionedDialog(position: position, file: file);
+      barrierDismissible: true,
+      barrierLabel: 'Dismiss',
+      barrierColor: theme.colors.transparent,
+      transitionDuration: theme.motion
+          .scaled(theme.motion.base, disableAnimations: reduceMotion),
+      pageBuilder: (BuildContext context, _, __) {
+        // TODO(text-components): remove once TpContextMenu replaces
+        // CustomPositionedDialog. Its InkWell rows need a Material
+        // ancestor, which the route does not provide.
+        return Material(
+          type: MaterialType.transparency,
+          child: CustomPositionedDialog(position: position, file: file),
+        );
       },
     );
   }
 
   void showImagePreview(Image image) {
-    showDialog(
-        context: context,
-        builder: (BuildContext context) {
-          return GestureDetector(
-            onTap: () {
-              Navigator.of(context).pop();
-            },
-            child: Center(
-              child: InkWell(
-                onTap: () {},
-                child: image,
-              ),
+    showTpDialog<void>(
+      context: context,
+      builder: (BuildContext context) {
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => Navigator.of(context).pop(),
+          child: Center(
+            child: Semantics(
+              image: true,
+              label: 'Attachment preview',
+              child: image,
             ),
-          );
-        });
+          ),
+        );
+      },
+    );
   }
 }
