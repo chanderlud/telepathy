@@ -26,6 +26,7 @@ class TpTabs extends StatefulWidget {
     this.onChanged,
     this.headerDecoration,
     this.headerPadding = EdgeInsets.zero,
+    this.headerHeight = defaultHeaderHeight,
   });
 
   final List<TpTab> tabs;
@@ -36,7 +37,11 @@ class TpTabs extends StatefulWidget {
   final Decoration? headerDecoration;
   final EdgeInsetsGeometry headerPadding;
 
-  static const double headerHeight = 48;
+  /// Height of the tab row, excluding [headerPadding]. The indicator sits
+  /// at its bottom edge.
+  final double headerHeight;
+
+  static const double defaultHeaderHeight = 48;
 
   @override
   State<TpTabs> createState() => _TpTabsState();
@@ -106,7 +111,7 @@ class _TpTabsState extends State<TpTabs> {
       decoration: widget.headerDecoration,
       padding: widget.headerPadding,
       child: SizedBox(
-        height: TpTabs.headerHeight,
+        height: widget.headerHeight,
         child: Semantics(
           role: SemanticsRole.tabBar,
           container: true,

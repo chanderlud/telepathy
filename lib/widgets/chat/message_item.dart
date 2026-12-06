@@ -55,7 +55,7 @@ class MessageItem extends StatelessWidget {
                   // The accent selection would vanish on the accent-filled
                   // sent bubble, so sent text selects in translucent white.
                   selectionColor: isSender
-                      ? context.tp.colors.onAccent.withValues(alpha: 0.35)
+                      ? context.tp.colors.selectionOnAccent
                       : context.tp.colors.selection,
                 ),
               ),

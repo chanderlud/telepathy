@@ -122,10 +122,11 @@ class TpDialogRoute<T> extends RawDialogRoute<T> {
     required WidgetBuilder builder,
     super.barrierDismissible = true,
     String? barrierLabel,
+    Color? barrierColor,
     CapturedThemes? themes,
     super.settings,
   }) : super(
-          barrierColor: TelepathyTheme.of(context).colors.scrim,
+          barrierColor: barrierColor ?? TelepathyTheme.of(context).colors.scrim,
           barrierLabel: barrierLabel ?? 'Dismiss',
           transitionDuration:
               (MediaQuery.maybeDisableAnimationsOf(context) ?? false)
@@ -178,6 +179,7 @@ Future<T?> showTpDialog<T>({
   required WidgetBuilder builder,
   bool barrierDismissible = true,
   String? barrierLabel,
+  Color? barrierColor,
   bool useRootNavigator = true,
   RouteSettings? routeSettings,
 }) {
@@ -188,6 +190,7 @@ Future<T?> showTpDialog<T>({
     builder: builder,
     barrierDismissible: barrierDismissible,
     barrierLabel: barrierLabel,
+    barrierColor: barrierColor,
     themes: InheritedTheme.capture(from: context, to: navigator.context),
     settings: routeSettings,
   ));

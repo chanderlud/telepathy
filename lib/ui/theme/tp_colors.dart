@@ -37,6 +37,10 @@ class TpColors {
   /// can be too dark to read (ghost button labels, links).
   Color get accentText => Color.lerp(accent, const Color(0xFFFFFFFF), 0.3)!;
   Color get selection => accent.withValues(alpha: 0.4);
+
+  /// Text selection on accent-filled surfaces such as sent chat bubbles,
+  /// where [selection] would be invisible.
+  Color get selectionOnAccent => const Color(0x59FFFFFF);
   Color get focusRing => Color.lerp(accent, const Color(0xFFFFFFFF), 0.35)!;
 
   // Surfaces, from darkest to lightest.

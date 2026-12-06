@@ -3,9 +3,6 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:telepathy/ui/components/tp_context_menu.dart';
-import 'package:telepathy/ui/components/tp_selectable_text.dart';
-import 'package:telepathy/ui/components/tp_text_selection.dart';
 import 'package:telepathy/ui/ui.dart';
 
 import '../../../support/app_shell_harness.dart';

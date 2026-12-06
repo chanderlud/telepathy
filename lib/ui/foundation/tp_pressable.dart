@@ -23,6 +23,7 @@ class TpPressable extends StatefulWidget {
     required Widget this.child,
     this.onPressed,
     this.onLongPress,
+    this.onSecondaryTapDown,
     this.onSecondaryTapUp,
     this.borderRadius,
     this.semanticLabel,
@@ -41,6 +42,7 @@ class TpPressable extends StatefulWidget {
     this.child,
     this.onPressed,
     this.onLongPress,
+    this.onSecondaryTapDown,
     this.onSecondaryTapUp,
     this.borderRadius,
     this.semanticLabel,
@@ -57,6 +59,9 @@ class TpPressable extends StatefulWidget {
   final TpStateWidgetBuilder? builder;
   final VoidCallback? onPressed;
   final VoidCallback? onLongPress;
+
+  /// Secondary (right) button press, for context menus that open on press.
+  final GestureTapDownCallback? onSecondaryTapDown;
   final GestureTapUpCallback? onSecondaryTapUp;
 
   /// Shape of the state overlay and focus ring. Defaults to the theme's
@@ -84,7 +89,10 @@ class TpPressable extends StatefulWidget {
   final MouseCursor? cursor;
 
   bool get enabled =>
-      onPressed != null || onLongPress != null || onSecondaryTapUp != null;
+      onPressed != null ||
+      onLongPress != null ||
+      onSecondaryTapDown != null ||
+      onSecondaryTapUp != null;
 
   @override
   State<TpPressable> createState() => _TpPressableState();
@@ -223,6 +231,7 @@ class _TpPressableState extends State<TpPressable> {
             onTapCancel: widget.enabled ? () => _setPressed(false) : null,
             onTap: widget.onPressed,
             onLongPress: widget.onLongPress,
+            onSecondaryTapDown: widget.onSecondaryTapDown,
             onSecondaryTapUp: widget.onSecondaryTapUp,
             child: content,
           ),

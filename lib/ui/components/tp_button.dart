@@ -33,6 +33,7 @@ class TpButton extends StatelessWidget {
     this.height,
     this.density,
     this.disabledColor,
+    this.icon,
     this.focusNode,
     this.autofocus = false,
   });
@@ -51,6 +52,10 @@ class TpButton extends StatelessWidget {
   /// Fill used while disabled. When null a disabled button gets a neutral
   /// raised fill (none for ghost buttons) and a muted label.
   final Color? disabledColor;
+
+  /// Optional leading icon, usually an 18 px TpIcon. It is tinted with the
+  /// label color unless it sets its own.
+  final Widget? icon;
   final FocusNode? focusNode;
   final bool autofocus;
 
@@ -60,12 +65,20 @@ class TpButton extends StatelessWidget {
     final double adjust = (density ?? TpDensity.platformDefault).adjustment;
     final bool ghost = variant == TpButtonVariant.ghost;
     final bool enabled = onPressed != null;
-    final EdgeInsets basePadding = ghost
-        ? const EdgeInsets.symmetric(horizontal: 12, vertical: 8)
-        : const EdgeInsets.symmetric(horizontal: 24);
-    final EdgeInsets padding = EdgeInsets.symmetric(
-      horizontal: basePadding.left + math.max(0, adjust),
-      vertical: math.max(0, basePadding.top + adjust),
+    // Same paddings as the Material buttons this replaces, including their
+    // narrower leading edge when an icon is present.
+    final EdgeInsets basePadding = switch ((ghost, icon != null)) {
+      (true, false) => const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      (true, true) => const EdgeInsets.fromLTRB(12, 8, 16, 8),
+      (false, false) => const EdgeInsets.symmetric(horizontal: 24),
+      (false, true) => const EdgeInsets.fromLTRB(16, 0, 24, 0),
+    };
+    final double dx = math.max(0, adjust);
+    final EdgeInsets padding = EdgeInsets.fromLTRB(
+      basePadding.left + dx,
+      math.max(0, basePadding.top + adjust),
+      basePadding.right + dx,
+      math.max(0, basePadding.bottom + adjust),
     );
     final BorderRadius radius = BorderRadius.circular(theme.radii.lg);
     final Color danger = theme.colors.danger;
@@ -80,6 +93,19 @@ class TpButton extends StatelessWidget {
       textAlign: TextAlign.center,
       style: theme.type.strong.copyWith(color: foreground),
     );
+    if (icon != null) {
+      label = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          IconTheme.merge(
+            data: IconThemeData(color: foreground, size: 18),
+            child: icon!,
+          ),
+          const SizedBox(width: 8),
+          Flexible(child: label),
+        ],
+      );
+    }
     if (width != null && height != null) {
       label =
           SizedBox(width: width, height: height, child: Center(child: label));
