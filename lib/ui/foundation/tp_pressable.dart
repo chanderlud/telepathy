@@ -26,6 +26,7 @@ class TpPressable extends StatefulWidget {
     this.onSecondaryTapUp,
     this.borderRadius,
     this.semanticLabel,
+    this.tooltip,
     this.selected,
     this.isButton = true,
     this.focusNode,
@@ -43,6 +44,7 @@ class TpPressable extends StatefulWidget {
     this.onSecondaryTapUp,
     this.borderRadius,
     this.semanticLabel,
+    this.tooltip,
     this.selected,
     this.isButton = true,
     this.focusNode,
@@ -63,6 +65,10 @@ class TpPressable extends StatefulWidget {
 
   /// Accessible label. Leave null when the child's own text is the label.
   final String? semanticLabel;
+
+  /// Accessible tooltip, for components that show a [TpTooltip] around
+  /// this pressable without their own semantics.
+  final String? tooltip;
 
   /// Selection state for toggles and list items; null when the component is
   /// not selectable.
@@ -87,7 +93,29 @@ class TpPressable extends StatefulWidget {
 class _TpPressableState extends State<TpPressable> {
   bool _hovered = false;
   bool _pressed = false;
-  bool _focusHighlight = false;
+  bool _focused = false;
+
+  // Computed here instead of through FocusableActionDetector's highlight
+  // callback, which does not report focus while a mouse is connected.
+  bool get _focusHighlight =>
+      _focused &&
+      FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addHighlightModeListener(_onHighlightModeChanged);
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeHighlightModeListener(_onHighlightModeChanged);
+    super.dispose();
+  }
+
+  void _onHighlightModeChanged(FocusHighlightMode mode) {
+    if (_focused && mounted) setState(() {});
+  }
 
   late final Map<Type, Action<Intent>> _actions = <Type, Action<Intent>>{
     ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: _activate),
@@ -167,31 +195,37 @@ class _TpPressableState extends State<TpPressable> {
       enabled: widget.enabled,
       selected: widget.selected,
       label: widget.semanticLabel,
+      tooltip: widget.tooltip,
       child: FocusableActionDetector(
         enabled: widget.enabled,
         focusNode: widget.focusNode,
         autofocus: widget.autofocus,
         actions: _actions,
-        mouseCursor: widget.enabled
-            ? (widget.cursor ?? SystemMouseCursors.click)
-            : SystemMouseCursors.basic,
-        onShowHoverHighlight: (bool value) {
-          if (_hovered != value) setState(() => _hovered = value);
+        onFocusChange: (bool focused) {
+          if (_focused != focused) setState(() => _focused = focused);
         },
-        onShowFocusHighlight: (bool value) {
-          if (_focusHighlight != value) {
-            setState(() => _focusHighlight = value);
-          }
-        },
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapDown: widget.enabled ? (_) => _setPressed(true) : null,
-          onTapUp: widget.enabled ? (_) => _setPressed(false) : null,
-          onTapCancel: widget.enabled ? () => _setPressed(false) : null,
-          onTap: widget.onPressed,
-          onLongPress: widget.onLongPress,
-          onSecondaryTapUp: widget.onSecondaryTapUp,
-          child: content,
+        // Hover is tracked directly, like InkWell did, so it keeps working
+        // after touch input switches focus highlights to touch mode.
+        child: MouseRegion(
+          cursor: widget.enabled
+              ? (widget.cursor ?? SystemMouseCursors.click)
+              : SystemMouseCursors.basic,
+          onEnter: (_) {
+            if (!_hovered) setState(() => _hovered = true);
+          },
+          onExit: (_) {
+            if (_hovered) setState(() => _hovered = false);
+          },
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapDown: widget.enabled ? (_) => _setPressed(true) : null,
+            onTapUp: widget.enabled ? (_) => _setPressed(false) : null,
+            onTapCancel: widget.enabled ? () => _setPressed(false) : null,
+            onTap: widget.onPressed,
+            onLongPress: widget.onLongPress,
+            onSecondaryTapUp: widget.onSecondaryTapUp,
+            child: content,
+          ),
         ),
       ),
     );
