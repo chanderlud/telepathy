@@ -907,11 +907,16 @@ pub(crate) async fn join_room_task_bounded(
 }
 
 /// cpal delivers some conditions through the stream error callback while the
-/// stream keeps running. `RealtimeDenied` means the audio thread could not get
-/// real-time scheduling and continues at normal priority, so it is logged
-/// instead of ending the call or audio test.
+/// stream keeps running, so they are logged instead of ending the call or audio
+/// test. `RealtimeDenied` means the audio thread could not get real-time
+/// scheduling and continues at normal priority. `Xrun` means the stream missed
+/// a buffer deadline (for example a WASAPI capture packet flagged as a data
+/// discontinuity) and dropped or repeated some samples before carrying on.
 fn is_stream_diagnostic(error: &CpalError) -> bool {
-    error.kind() == CpalErrorKind::RealtimeDenied
+    matches!(
+        error.kind(),
+        CpalErrorKind::RealtimeDenied | CpalErrorKind::Xrun
+    )
 }
 
 fn report_stream_error(
