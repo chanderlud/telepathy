@@ -82,8 +82,12 @@ void main() {
     await tester.tap(addButtons.last);
     await settle(tester, steps: 3);
     expect(find.text('k51qzi5u…xjonzl'), findsOneWidget);
+    // Ada is now a member chip, and the picker moves on to the next contact
+    // that can still be added.
     expect(find.descendant(of: dialog, matching: find.text('Ada Lovelace')),
-        findsNWidgets(2));
+        findsOneWidget);
+    expect(find.descendant(of: dialog, matching: find.text('Grace Hopper')),
+        findsOneWidget);
     await expectGolden(tester, 'dialog_add_room_members');
   });
 

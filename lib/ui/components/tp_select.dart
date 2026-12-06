@@ -246,7 +246,8 @@ class _TpSelectState<T> extends State<TpSelect<T>> {
     final Color labelColor = !enabled
         ? theme.colors.textDisabled
         : open
-            ? theme.colors.accent
+            // The lightened accent stays readable on the dark field fill.
+            ? theme.colors.accentText
             : theme.colors.textMuted;
     final TextStyle labelStyle = theme.type.base
         .merge(theme.type.input)

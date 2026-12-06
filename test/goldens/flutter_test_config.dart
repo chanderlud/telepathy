@@ -9,8 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 /// Widget tests render unknown font families with the square-glyph test
 /// font, which would make the goldens useless for judging typography. The
 /// fonts come from the test asset bundle's FontManifest.json, so the set
-/// follows pubspec.yaml: Nunito today plus MaterialIcons while
-/// `uses-material-design` is on. Loading happens here because font loading
+/// follows pubspec.yaml. Loading happens here because font loading
 /// is real I/O, which never completes inside a test body's fake-async zone.
 Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   TestWidgetsFlutterBinding.ensureInitialized();

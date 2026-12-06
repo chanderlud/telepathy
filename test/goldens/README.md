@@ -1,12 +1,10 @@
 # Golden tests
 
-These screenshot tests are the visual contract for the move from Material to
-the Telepathy design system
-(docs/plans/2026-12-06-001-refactor-custom-ui-design-system-plan.md). The
-committed images in `goldens/` are the BEFORE baseline, captured on the
-pre-migration UI. Every PR in the migration stack either leaves them
-untouched or updates them on purpose, and reviewers judge each change from the
-image diff.
+These screenshot tests are the visual contract for the app's screens, built
+on the Telepathy design system in `lib/ui`
+(docs/plans/2026-12-06-001-refactor-custom-ui-design-system-plan.md). Every
+PR either leaves the committed images in `goldens/` untouched or updates
+them on purpose, and reviewers judge each change from the image diff.
 
 ## Running
 
@@ -64,9 +62,9 @@ PR that is meant to change pixels:
 ## Keeping the images deterministic
 
 - `flutter_test_config.dart` loads every font in the test bundle's
-  `FontManifest.json` before any test runs: Nunito, plus MaterialIcons while
-  `uses-material-design` is on. Unloaded families would render as test-font
-  boxes. Only glyphs that Nunito covers render, so fixtures use Latin,
+  `FontManifest.json` before any test runs (Nunito). Unloaded families would
+  render as test-font boxes. Only glyphs that Nunito covers render, so
+  fixtures use Latin,
   extended Latin, and Cyrillic text without emoji or CJK.
 - SVGs come from the real `assets/icons/` files.
 - `settle()` advances fake time in fixed 100 ms steps and never calls
@@ -83,7 +81,7 @@ PR that is meant to change pixels:
 
 Use `goldenTest` and `expectGolden` from `support/golden_app.dart`. Find
 widgets by visible text, semantics, existing keys, or icon asset
-(`svgAsset('Phone.svg')`). Never use Material widget types such as
-`IconButton`, `TextField`, or `AlertDialog`, because the migration
-removes them. Assert the state you expect before capturing, so a broken flow
+(`svgAsset('Phone.svg')`) rather than component types, so restyling a
+component does not break navigation. Assert the state you expect before
+capturing, so a broken flow
 fails with a clear message instead of an unexplained image diff.

@@ -33,8 +33,7 @@ const Size narrowCanvas = Size(400, 800);
 final Finder appSurface = find.byType(TelepathyShell);
 
 /// Finds an `SvgPicture.asset` by its asset name. Most icon buttons carry
-/// no text, and their Material types disappear during the migration, so the
-/// icon asset is the stable handle.
+/// no text, so the icon asset is a stable handle.
 Finder svgAsset(String name) {
   final String assetName = 'assets/icons/$name';
   return find.byWidgetPredicate((Widget widget) =>

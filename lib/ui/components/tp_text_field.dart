@@ -502,7 +502,8 @@ class _TpTextFieldState extends State<TpTextField>
         : _hasError
             ? errorColor
             : focused
-                ? theme.colors.accent
+                // The lightened accent stays readable on the dark field fill.
+                ? theme.colors.accentText
                 : theme.colors.textMuted;
     final TextStyle labelStyle = theme.type.base
         .merge(theme.type.input)
