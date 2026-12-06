@@ -21,7 +21,7 @@ dependencies:
   mutex: ^3.1.0
   file_picker: ^13.4.1
   uuid: ^4.3.3
-  permission_handler: ^13.0.2
+  permission_handler: ^12.0.0+1
   provider: ^6.1.2
   flutter_colorpicker: ^1.1.0
   flutter_svg: ^2.1.0
