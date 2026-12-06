@@ -1,8 +1,3 @@
-// TODO(text-components): remove once TpTextField/TpSelect land. The page
-// still hosts Material text fields (chat input) that need a Material
-// ancestor.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart' show Material, MaterialType;
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
@@ -32,9 +27,10 @@ class HomePage extends StatelessWidget {
     final double keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     return ColoredBox(
       color: context.tp.colors.bgApp,
-      // TODO(text-components): remove once TpTextField/TpSelect land.
-      child: Material(
-        type: MaterialType.transparency,
+      // The shell has no page text style yet (plan PR 8), so the page sets
+      // the app-wide default itself.
+      child: DefaultTextStyle(
+        style: context.tp.type.base,
         child: Padding(
           padding: EdgeInsets.only(bottom: keyboardInset),
           child: _buildBody(context),

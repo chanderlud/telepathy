@@ -6,6 +6,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/chat_controller.dart';
+import 'package:telepathy/core/utils/console.dart';
+import 'package:telepathy/core/utils/io_shim.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/chat/chat_widget.dart';
 
@@ -21,9 +23,11 @@ const String _photo = 'harbour-sunset-2026-12-04.png';
 const String _notes = 'design-review-notes-ü.pdf';
 
 /// Pumps the wide home page in a direct call with Ada, whose chat holds a
-/// photo and a document.
-Future<ChatStateController> _pumpChat(WidgetTester tester) async {
-  final harness = await Harness.create();
+/// photo and a document. The document exists only in memory unless
+/// [savedNotes] gives the file it was saved to.
+Future<ChatStateController> _pumpChat(WidgetTester tester,
+    {Harness? harness, File? savedNotes}) async {
+  harness ??= await Harness.create();
   final ada = FakeContact(id: 'ada-lovelace', contactNickname: 'Ada Lovelace');
   harness.addContact(ada);
   setCanvasSize(tester, const Size(1280, 800));
@@ -32,7 +36,7 @@ Future<ChatStateController> _pumpChat(WidgetTester tester) async {
   final chat =
       tester.element(find.byType(ChatWidget)).read<ChatStateController>();
   chat.files[_photo] = (null, Image.memory(_png, width: 320, height: 180));
-  chat.files[_notes] = (null, null);
+  chat.files[_notes] = (savedNotes, null);
   chat.messages.addAll([
     FakeChatMessage(
       text: 'Here is the view from the pier, and the notes.',
@@ -46,6 +50,14 @@ Future<ChatStateController> _pumpChat(WidgetTester tester) async {
   await tester.pumpAndSettle();
   return chat;
 }
+
+/// The chat composer's text field.
+Finder _messageField() => find.descendant(
+    of: find.byType(ChatWidget), matching: find.byType(EditableText));
+
+/// The row of the open menu labelled [label].
+Finder _menuRow(String label) =>
+    find.ancestor(of: find.text(label), matching: find.byType(TpMenuItem));
 
 void main() {
   setUpAll(Harness.loadAppFont);
@@ -75,15 +87,20 @@ void main() {
     expect(preview, findsNothing);
   });
 
-  testWidgets('right-clicking an attachment opens its menu without errors',
-      (WidgetTester tester) async {
+  testWidgets(
+      'right-clicking an attachment opens its menu, which a click '
+      'elsewhere closes', (WidgetTester tester) async {
     await _pumpChat(tester);
 
-    await tester.tap(find.text('Attachment: $_notes'),
+    // The menu opens on press, before the button is released.
+    final TestGesture gesture = await tester.startGesture(
+        tester.getCenter(find.text('Attachment: $_notes')),
+        kind: PointerDeviceKind.mouse,
         buttons: kSecondaryMouseButton);
     await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull,
-        reason: 'the menu rows must find their Material ancestor');
+    expect(find.text('Copy'), findsOneWidget);
+    await gesture.up();
+    await tester.pumpAndSettle();
     expect(find.text('Copy'), findsOneWidget);
 
     // A click anywhere else closes the menu.
@@ -94,10 +111,84 @@ void main() {
     await tester.tap(find.bySemanticsLabel('Preview $_photo'),
         buttons: kSecondaryMouseButton);
     await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
     expect(find.text('Copy'), findsOneWidget);
     expect(find.bySemanticsLabel('Attachment preview'), findsNothing,
         reason: 'a right-click opens the menu, not the preview');
+  });
+
+  testWidgets(
+      'an attachment held only in memory offers no copy or folder action',
+      (WidgetTester tester) async {
+    await _pumpChat(tester);
+
+    await tester.tap(find.text('Attachment: $_notes'),
+        buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<TpMenuItem>(_menuRow('Copy')).onPressed, isNull);
+    expect(find.text('View in Folder'), findsNothing);
+  });
+
+  testWidgets(
+      'a saved attachment can be copied or shown in its folder, and Copy '
+      'hands the file to the clipboard', (WidgetTester tester) async {
+    await _pumpChat(tester,
+        savedNotes: File('/home/ada/Downloads/Telepathy/$_notes'));
+
+    await tester.tap(find.text('Attachment: $_notes'),
+        buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TpMenuItem>(_menuRow('Copy')).onPressed, isNotNull);
+    expect(tester.widget<TpMenuItem>(_menuRow('View in Folder')).onPressed,
+        isNotNull,
+        reason: 'the tests run on a Linux host, where xdg-open reveals it');
+
+    // flutter test has no native clipboard, so the write itself fails; the
+    // failure must be reported rather than escape as an unhandled error.
+    final int logsBefore = console.logs.length;
+    await tester.tap(find.text('Copy'));
+    await tester.pumpAndSettle();
+    expect(find.text('Copy'), findsNothing, reason: 'Copy closes the menu');
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    expect(
+        console.logs
+            .skip(logsBefore)
+            .map((Log log) => log.message)
+            .where((String m) => m.startsWith('Copying attachment')),
+        hasLength(1));
+  });
+
+  testWidgets('typing a message and pressing Enter sends it to the contact',
+      (WidgetTester tester) async {
+    final harness = await Harness.create();
+    final ChatStateController chat = await _pumpChat(tester, harness: harness);
+    const String text = 'On my way — 5 min 🚲';
+
+    expect(find.text('Message'), findsOneWidget,
+        reason: 'the empty composer shows its hint');
+    await tester.enterText(_messageField(), text);
+    await tester.pump();
+    expect(chat.messageInput.text, text);
+
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+
+    expect(harness.telepathy.sentChats.map((m) => m.text), [text]);
+    expect(chat.messageInput.text, isEmpty, reason: 'sending clears input');
+    expect(
+        find.descendant(of: find.byType(ListView), matching: find.text(text)),
+        findsOneWidget);
+  });
+
+  testWidgets('Enter on an empty composer sends nothing',
+      (WidgetTester tester) async {
+    final harness = await Harness.create();
+    await _pumpChat(tester, harness: harness);
+
+    await tester.showKeyboard(_messageField());
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(harness.telepathy.sentChats, isEmpty);
   });
 
   testWidgets('chat input buttons are named for their actions',

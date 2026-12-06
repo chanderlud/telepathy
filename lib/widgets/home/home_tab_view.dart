@@ -45,9 +45,9 @@ class HomeTabViewState extends State<HomeTabView> {
             borderRadius:
                 BorderRadius.vertical(top: Radius.circular(theme.radii.lg)),
           ),
-          // The header was 50 px tall before (a 26 px icon tab bar with
-          // 12 px padding); 48 + 2 keeps the pages where they were.
-          headerPadding: const EdgeInsets.symmetric(vertical: 1),
+          // The Material tab bar this replaced was 50 px tall (a 26 px icon
+          // with 12 px padding), with its indicator on the bottom edge.
+          headerHeight: 50,
           onChanged: (int index) => setState(() => _index = index),
           tabs: <TpTab>[for (final HomeTab tab in widget.tabs) tab.tab],
           children: <Widget>[for (final HomeTab tab in widget.tabs) tab.child],

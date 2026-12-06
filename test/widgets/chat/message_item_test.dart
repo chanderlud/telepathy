@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/core/utils/io_shim.dart';
+import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/chat/message_item.dart';
 
 import '../../support/test_page.dart';
@@ -80,5 +81,34 @@ void main() {
     expect(received.width, lessThan(300));
     expect(sent.right, 400);
     expect(sent.width, lessThan(150));
+  });
+
+  testWidgets(
+      'message text is selectable, with a highlight that stays visible on '
+      'the accent-filled sent bubble', (WidgetTester tester) async {
+    await pumpPageInShell(
+      tester,
+      ListView(children: [
+        _message('Can you resend the HDR notes?', isSender: false),
+        _message('Sure — sending now.', isSender: true),
+      ]),
+      size: const Size(400, 600),
+    );
+    final TpColors colors = TpThemeData.dark().colors;
+
+    Color? highlightOf(String text) =>
+        DefaultSelectionStyle.of(tester.element(find.text(text)))
+            .selectionColor;
+    bool selectable(String text) => find
+        .ancestor(of: find.text(text), matching: find.byType(SelectableRegion))
+        .evaluate()
+        .isNotEmpty;
+
+    expect(selectable('Can you resend the HDR notes?'), isTrue);
+    expect(selectable('Sure — sending now.'), isTrue);
+    expect(highlightOf('Can you resend the HDR notes?'), colors.selection);
+    expect(highlightOf('Sure — sending now.'), colors.selectionOnAccent);
+    expect(selectable('14:06'), isFalse,
+        reason: 'the timestamp is not part of the selectable text');
   });
 }
