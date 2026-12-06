@@ -1,4 +1,5 @@
 import 'package:file_picker/file_picker.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:super_clipboard/super_clipboard.dart';
@@ -40,19 +41,17 @@ class ChatInputController {
 
   Future<void> chooseFile() async {
     try {
-      final result = await FilePicker.pickFiles(
-        withData: Platform.isAndroid || Platform.isIOS,
-      );
-      if (result == null) return;
+      final filePickerFile = await FilePicker.pickFile();
+      if (filePickerFile == null) return;
 
-      final filePickerFile = result.files.single;
       final name = filePickerFile.name;
 
       // Handle mobile platforms where path may be null
       if (Platform.isAndroid || Platform.isIOS) {
-        // On mobile, use bytes directly if path is null
+        // On mobile, read the bytes directly if path is null
         if (filePickerFile.path == null) {
-          if (filePickerFile.bytes == null) {
+          final length = await filePickerFile.length();
+          if (length == null) {
             final navigatorState = navigatorKey.currentState;
             if (navigatorState != null && navigatorState.mounted) {
               final context = navigatorState.context;
@@ -68,12 +67,9 @@ class ChatInputController {
             return;
           }
 
-          // Use bytes directly on mobile
-          final bytes = filePickerFile.bytes!;
-
           // File size validation (50MB limit for mobile)
           const maxFileSize = 50 * 1024 * 1024; // 50MB
-          if (bytes.length > maxFileSize) {
+          if (length > maxFileSize) {
             final navigatorState = navigatorKey.currentState;
             if (navigatorState != null && navigatorState.mounted) {
               final context = navigatorState.context;
@@ -87,6 +83,7 @@ class ChatInputController {
             return;
           }
 
+          final bytes = await filePickerFile.readAsBytes();
           chatStateController.addAttachmentMemory(name, bytes);
           return;
         }

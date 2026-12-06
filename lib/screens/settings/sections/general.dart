@@ -1,5 +1,6 @@
 import 'dart:core';
 
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart' hide Overlay;
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';

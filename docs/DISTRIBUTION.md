@@ -2,7 +2,7 @@
 
 Build installers from repository root with scripts for native operating system only. Do not run macOS script on Linux or Windows, Windows script on macOS or Linux, or Linux script on macOS or Windows. Cross-compilation does not replace platform packaging tools.
 
-All builds need Flutter `3.35.7`, Rust stable through `rustup`, and project dependencies:
+All builds need Flutter `3.50.1`, Rust stable through `rustup`, and project dependencies:
 
 ```sh
 flutter pub get

@@ -31,11 +31,11 @@ The most commonly relevant directories are:
 For general development, install:
 
 - Git
-- Flutter `3.35.x` and its bundled Dart SDK
+- Flutter `3.50.x` and its bundled Dart SDK
 - Rust stable through `rustup`
 - The `rustfmt` and `clippy` Rust components
 
-Use Flutter `3.35.x` for all Telepathy development at this time. The CI currently uses Flutter `3.35.7`, so that exact patch version is preferred when possible. Do not upgrade the project to a newer Flutter release as part of an unrelated pull request.
+Use Flutter `3.50.x` for all Telepathy development at this time. The CI currently uses Flutter `3.50.1`, so that exact patch version is preferred when possible. Do not upgrade the project to a newer Flutter release as part of an unrelated pull request.
 
 Install the Rust components with:
 
