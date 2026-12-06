@@ -125,14 +125,22 @@ async fn assert_no_common_group(client: CryptoProvider, server: CryptoProvider) 
     outbound.expect_err("the dialer must not establish a session");
 }
 
+/// A browser build from before the hybrid requirement: ring's classical groups only.
+fn classical_browser() -> CryptoProvider {
+    CryptoProvider {
+        kx_groups: ring::ALL_KX_GROUPS.to_vec(),
+        ..browser_peer_crypto_provider()
+    }
+}
+
 #[tokio::test]
 async fn browser_listener_rejects_a_classical_client() {
-    assert_no_common_group(ring::default_provider(), browser_peer_crypto_provider()).await;
+    assert_no_common_group(classical_browser(), browser_peer_crypto_provider()).await;
 }
 
 #[tokio::test]
 async fn browser_dialer_rejects_a_classical_server() {
-    assert_no_common_group(browser_peer_crypto_provider(), ring::default_provider()).await;
+    assert_no_common_group(browser_peer_crypto_provider(), classical_browser()).await;
 }
 
 #[tokio::test]

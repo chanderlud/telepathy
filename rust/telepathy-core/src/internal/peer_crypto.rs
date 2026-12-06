@@ -7,13 +7,15 @@ pub(super) use browser_peer_crypto_provider as peer_crypto_provider;
 
 #[cfg(any(target_family = "wasm", test))]
 pub(super) fn browser_peer_crypto_provider() -> CryptoProvider {
-    // ring supplies the QUIC packet protection and browser RNG. Borrow just the
-    // hybrid key exchange from rustls-pure, which also runs on browser WASM.
-    let mut groups = rustls_pure::provider().kx_groups;
-    groups.retain(|group| group.name() == rustls::NamedGroup::X25519MLKEM768);
+    // rustls-pure runs on browser WASM and has the hybrid key exchange, but its
+    // cipher suites lack QUIC packet protection, so take those from ring.
+    let pure = rustls_pure::provider();
+    let mut kx_groups = pure.kx_groups.clone();
+    kx_groups.retain(|group| group.name() == rustls::NamedGroup::X25519MLKEM768);
     CryptoProvider {
-        kx_groups: groups,
-        ..rustls::crypto::ring::default_provider()
+        cipher_suites: rustls::crypto::ring::DEFAULT_CIPHER_SUITES.to_vec(),
+        kx_groups,
+        ..pure
     }
 }
 
