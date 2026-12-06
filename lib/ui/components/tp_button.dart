@@ -48,8 +48,8 @@ class TpButton extends StatelessWidget {
   /// Defaults to [TpDensity.platformDefault].
   final TpDensity? density;
 
-  /// Fill used while disabled. When null a disabled button is drawn at 40%
-  /// opacity.
+  /// Fill used while disabled. When null a disabled button gets a neutral
+  /// raised fill (none for ghost buttons) and a muted label.
   final Color? disabledColor;
   final FocusNode? focusNode;
   final bool autofocus;
@@ -69,8 +69,11 @@ class TpButton extends StatelessWidget {
     );
     final BorderRadius radius = BorderRadius.circular(theme.radii.lg);
     final Color danger = theme.colors.danger;
-    final Color foreground =
-        ghost ? theme.colors.accent : theme.colors.onAccent;
+    final Color foreground = !enabled && disabledColor == null
+        ? theme.colors.textMuted
+        : ghost
+            ? theme.colors.accentText
+            : theme.colors.onAccent;
 
     Widget label = Text(
       this.label,
@@ -92,13 +95,16 @@ class TpButton extends StatelessWidget {
       builder: (BuildContext context, Set<WidgetState> states, Widget? child) {
         final bool active = states.contains(WidgetState.hovered) ||
             states.contains(WidgetState.pressed);
-        final Color? fill = switch (variant) {
-          TpButtonVariant.ghost => null,
-          TpButtonVariant.primary =>
-            active ? theme.colors.accentHover : theme.colors.accent,
-          TpButtonVariant.danger =>
-            active ? Color.lerp(danger, const Color(0xFF000000), 0.1) : danger,
-        };
+        final Color? fill = !enabled
+            ? (disabledColor ?? (ghost ? null : theme.colors.bgRaised))
+            : switch (variant) {
+                TpButtonVariant.ghost => null,
+                TpButtonVariant.primary =>
+                  active ? theme.colors.accentHover : theme.colors.accent,
+                TpButtonVariant.danger => active
+                    ? Color.lerp(danger, const Color(0xFF000000), 0.1)
+                    : danger,
+              };
         Widget visual = TpStateOverlay(
           // The primary and danger fills already change on hover; only the
           // press tint is layered on top of them.
@@ -108,7 +114,7 @@ class TpButton extends StatelessWidget {
           borderRadius: radius,
           child: DecoratedBox(
             decoration: BoxDecoration(
-              color: !enabled && disabledColor != null ? disabledColor : fill,
+              color: fill,
               borderRadius: radius,
             ),
             child: ConstrainedBox(
@@ -123,9 +129,6 @@ class TpButton extends StatelessWidget {
             ),
           ),
         );
-        if (!enabled && disabledColor == null) {
-          visual = Opacity(opacity: 0.4, child: visual);
-        }
         if (TpDensity.usesTouchTargets) {
           final double target = TpDensity.minTouchTarget + adjust;
           visual = TpTapTarget(minSize: Size(target, target), child: visual);

@@ -32,6 +32,10 @@ class TpColors {
   final Color accentHover;
 
   Color get onAccent => const Color(0xFFFFFFFF);
+
+  /// The accent lightened for text on dark surfaces, where the raw accent
+  /// can be too dark to read (ghost button labels, links).
+  Color get accentText => Color.lerp(accent, const Color(0xFFFFFFFF), 0.3)!;
   Color get selection => accent.withValues(alpha: 0.4);
   Color get focusRing => Color.lerp(accent, const Color(0xFFFFFFFF), 0.35)!;
 

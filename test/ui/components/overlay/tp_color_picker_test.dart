@@ -141,11 +141,15 @@ void main() {
     expect((box.decoration as BoxDecoration).border,
         Border.all(color: const Color(0xFFCF6679)));
 
-    // Non-hex characters, including emoji and full-width digits, are
-    // filtered out as they are typed.
+    // Non-hex characters, including emoji and full-width letters, are kept
+    // and flagged instead of being dropped into a different valid color.
+    await tester.enterText(find.byType(EditableText), '#80zz38E5');
+    await tester.pump();
+    expect(_hexText(tester), '#80zz38E5');
+    expect(state.emitted, isEmpty);
     await tester.enterText(find.byType(EditableText), '#ab😀ｃ');
     await tester.pump();
-    expect(_hexText(tester), '#ab');
+    expect(state.emitted, isEmpty);
 
     FocusManager.instance.primaryFocus?.unfocus();
     await tester.pump();

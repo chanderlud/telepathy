@@ -57,12 +57,20 @@ void main() {
         matchesSemantics(
             label: 'Leave room', isButton: true, hasEnabledState: true),
       );
+      // Disabled buttons stay readable: neutral fill and a muted label.
+      final TpThemeData theme = TpThemeData.dark();
+      expect(tester.widget<Text>(find.text('Leave room')).style!.color,
+          theme.colors.textMuted);
       expect(
-        tester
-            .widget<Opacity>(find.ancestor(
-                of: find.text('Leave room'), matching: find.byType(Opacity)))
-            .opacity,
-        0.4,
+        (tester
+                .widget<DecoratedBox>(find
+                    .ancestor(
+                        of: find.text('Leave room'),
+                        matching: find.byType(DecoratedBox))
+                    .first)
+                .decoration as BoxDecoration)
+            .color,
+        theme.colors.bgRaised,
       );
       handle.dispose();
     });
@@ -102,7 +110,7 @@ void main() {
         ]),
       ));
       expect(tester.widget<Text>(find.text('Later')).style!.color,
-          theme.colors.accent);
+          theme.colors.accentText);
       final BoxDecoration danger = tester
           .widget<DecoratedBox>(find
               .ancestor(

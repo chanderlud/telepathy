@@ -311,7 +311,9 @@ class _TpColorPickerState extends State<TpColorPicker> {
             autocorrect: false,
             enableSuggestions: false,
             inputFormatters: <TextInputFormatter>[
-              FilteringTextInputFormatter.allow(RegExp(r'[#0-9a-fA-F]')),
+              // Invalid characters are kept and flagged rather than
+              // silently dropped, which could turn a typo into a different
+              // valid color.
               LengthLimitingTextInputFormatter(9),
             ],
             onChanged: _onHexChanged,
