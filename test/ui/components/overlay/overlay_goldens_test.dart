@@ -6,9 +6,6 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:telepathy/ui/components/tp_color_picker.dart';
-import 'package:telepathy/ui/components/tp_dialog.dart';
-import 'package:telepathy/ui/components/tp_toast.dart';
 import 'package:telepathy/ui/ui.dart';
 
 import '../../support.dart';

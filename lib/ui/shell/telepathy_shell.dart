@@ -3,7 +3,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' hide Overlay;
 import 'package:telepathy/core/theme/app_theme.dart';
-import 'package:telepathy/ui/components/tp_toast.dart';
 import 'package:telepathy/ui/ui.dart';
 
 /// The app root without window or backend lifecycle: navigator, theme, and
