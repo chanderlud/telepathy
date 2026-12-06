@@ -79,7 +79,7 @@ jobs:
         uses: flutter-actions/setup-flutter@v4
         with:
           channel: stable
-          version: 3.35.7
+          version: 3.50.1
 
       - name: Set up Java 17
         if: matrix.info.target == 'apk'
