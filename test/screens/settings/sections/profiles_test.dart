@@ -1,6 +1,5 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -12,7 +11,9 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/screens/settings/sections/profiles.dart';
-import 'package:telepathy/widgets/common/index.dart';
+
+import '../../../support/control_finders.dart';
+import '../../../support/test_page.dart';
 
 void main() {
   setUp(() {
@@ -31,7 +32,7 @@ void main() {
 
     await tester.pumpProfileSettings(profilesController: profilesController);
     await tester.openCreateProfileDialog();
-    await tester.enterText(find.byType(TextField), 'Keyboard Profile');
+    await tester.enterText(find.byType(EditableText), 'Keyboard Profile');
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
 
@@ -46,11 +47,19 @@ void main() {
 
     await tester.pumpProfileSettings(profilesController: profilesController);
     await tester.openCreateProfileDialog();
-    await tester.tap(find.widgetWithText(Button, 'Create'));
+    await tester.tap(buttonOf(find.text('Create')));
     await tester.pumpAndSettle();
 
     expect(find.text('Profile name is required.'), findsOneWidget);
     expect(profilesController.createdNames, isEmpty);
+
+    await tester.enterText(find.byType(EditableText), 'Zoë’s Laptop');
+    await tester.pump();
+    expect(find.text('Profile name is required.'), findsNothing,
+        reason: 'typing a name clears the error');
+    await tester.tap(buttonOf(find.text('Create')));
+    await tester.pumpAndSettle();
+    expect(profilesController.createdNames, <String>['Zoë’s Laptop']);
   });
 
   testWidgets('create dialog rejects duplicate profile names',
@@ -59,7 +68,7 @@ void main() {
 
     await tester.pumpProfileSettings(profilesController: profilesController);
     await tester.openCreateProfileDialog();
-    await tester.enterText(find.byType(TextField), 'existing');
+    await tester.enterText(find.byType(EditableText), 'existing');
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
 
@@ -84,8 +93,8 @@ void main() {
     stateController.setPendingRoom(_roomFixture('connecting'));
     await tester.pump();
 
-    final setActive = find.widgetWithText(Button, 'Set Active');
-    expect(tester.widget<Button>(setActive).disabled, isTrue);
+    final setActive = buttonOf(find.text('Set Active'));
+    expect(tester.getSemantics(setActive), isEnabledControl(false));
 
     await tester.tap(setActive);
     await tester.pump();
@@ -106,11 +115,11 @@ void main() {
       stateController: stateController,
     );
 
-    final deleteButtons = find.byWidgetPredicate(
-      (widget) => widget is IconButton && widget.tooltip == 'Delete Profile',
-    );
-    expect(tester.widget<IconButton>(deleteButtons.first).onPressed, isNull);
-    expect(tester.widget<IconButton>(deleteButtons.at(1)).onPressed, isNotNull);
+    expect(
+        tester.getSemantics(_deleteButtonFor('Alpha')), isEnabledControl(false),
+        reason: 'the active profile cannot be deleted during an audio test');
+    expect(
+        tester.getSemantics(_deleteButtonFor('Beta')), isEnabledControl(true));
   });
 
   testWidgets('pending operation disables profile mutation controls',
@@ -123,24 +132,20 @@ void main() {
     profilesController.setPending(true);
     await tester.pump();
 
+    expect(tester.getSemantics(buttonOf(find.text('Set Active'))),
+        isEnabledControl(false));
+    expect(tester.getSemantics(_deleteButtonFor('Alpha')),
+        isEnabledControl(false));
     expect(
-      tester.widget<Button>(find.widgetWithText(Button, 'Set Active')).disabled,
-      isTrue,
-    );
-    final deleteButtons = find.byWidgetPredicate(
-      (widget) => widget is IconButton && widget.tooltip == 'Delete Profile',
-    );
-    expect(tester.widget<IconButton>(deleteButtons.first).onPressed, isNull);
-    expect(tester.widget<IconButton>(deleteButtons.at(1)).onPressed, isNull);
-    expect(
-      tester
-          .widget<IconButton>(find.byWidgetPredicate(
-            (widget) =>
-                widget is IconButton && widget.tooltip == 'Create Profile',
-          ))
-          .onPressed,
-      isNull,
-    );
+        tester.getSemantics(_deleteButtonFor('Beta')), isEnabledControl(false));
+    expect(tester.getSemantics(_createProfileButton), isEnabledControl(false));
+
+    await tester.tap(_createProfileButton, warnIfMissed: false);
+    await tester.tap(_deleteButtonFor('Beta'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(find.text('Create Profile'), findsNothing,
+        reason: 'a disabled control must not open its dialog');
+    expect(find.text('Delete Profile'), findsNothing);
   });
 
   testWidgets('Set Active calls only switchActiveProfile',
@@ -150,7 +155,7 @@ void main() {
 
     await tester.pumpProfileSettings(profilesController: profilesController);
 
-    await tester.tap(find.widgetWithText(Button, 'Set Active'));
+    await tester.tap(buttonOf(find.text('Set Active')));
     await tester.pumpAndSettle();
 
     expect(profilesController.switchActiveCalls, <String>['profile-1']);
@@ -165,9 +170,9 @@ void main() {
 
     await tester.pumpProfileSettings(profilesController: profilesController);
 
-    await tester.tap(find.byTooltip('Delete Profile'));
+    await tester.tap(_deleteButtonFor('Alpha'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(Button, 'Delete'));
+    await tester.tap(buttonOf(find.text('Delete')));
     await tester.pumpAndSettle();
 
     expect(profilesController.removeCalls, <String>['profile-0']);
@@ -190,9 +195,9 @@ void main() {
 
     await tester.pumpProfileSettings(profilesController: profilesController);
 
-    await tester.tap(find.byTooltip('Delete Profile'));
+    await tester.tap(_deleteButtonFor('Alpha'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(Button, 'Delete'));
+    await tester.tap(buttonOf(find.text('Delete')));
     await tester.pumpAndSettle();
 
     expect(profilesController.removeCalls, <String>['profile-0']);
@@ -202,8 +207,100 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Retry Cleanup'), findsNothing);
+
+    // The notice keeps the 4 s the snackbar it replaced stayed up for.
+    await tester.pump(const Duration(milliseconds: 3500));
+    expect(
+      find.text('Profile deleted. Cleanup will retry at next startup.'),
+      findsOneWidget,
+    );
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Profile deleted. Cleanup will retry at next startup.'),
+      findsNothing,
+    );
+  });
+
+  testWidgets('Cancel closes the delete dialog without deleting',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController()
+      ..addProfile('Ada Lovelace')
+      ..addProfile('Grace Hopper');
+
+    await tester.pumpProfileSettings(profilesController: profilesController);
+
+    await tester.tap(_deleteButtonFor('Grace Hopper'));
+    await tester.pumpAndSettle();
+    expect(find.text('Are you sure you want to delete this profile?'),
+        findsOneWidget);
+
+    await tester.tap(buttonOf(find.text('Cancel')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Are you sure you want to delete this profile?'),
+        findsNothing);
+    expect(profilesController.removeCalls, isEmpty);
+    expect(find.text('Grace Hopper'), findsOneWidget);
+  });
+
+  testWidgets('Escape dismisses the create dialog without creating a profile',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController();
+
+    await tester.pumpProfileSettings(profilesController: profilesController);
+    await tester.openCreateProfileDialog();
+    await tester.enterText(find.byType(EditableText), 'Zoë’s Laptop');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Create Profile'), findsNothing);
+    expect(profilesController.createdNames, isEmpty);
+  });
+
+  testWidgets('Copy Peer ID copies the row profile peer ID',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController()
+      ..addProfile('Ada Lovelace')
+      ..addProfile('Grace Hopper');
+    final List<Object?> clipboard = <Object?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (MethodCall call) async {
+        if (call.method == 'Clipboard.setData') {
+          clipboard.add((call.arguments as Map<Object?, Object?>)['text']);
+        }
+        return null;
+      },
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+
+    await tester.pumpProfileSettings(profilesController: profilesController);
+
+    final Finder copyGrace = buttonOf(find.descendant(
+      of: find
+          .ancestor(of: find.text('Grace Hopper'), matching: find.byType(Row))
+          .first,
+      matching: find.bySemanticsLabel('Copy Peer ID'),
+    ));
+    expect(tester.getSemantics(copyGrace),
+        isSemantics(tooltip: 'Copy Peer ID', isButton: true));
+    await tester.tap(copyGrace);
+    await tester.pump();
+
+    expect(clipboard, <Object?>['peer-profile-1']);
   });
 }
+
+/// The delete button in the list row of the profile named [name].
+Finder _deleteButtonFor(String name) => buttonOf(find.descendant(
+      of: find.ancestor(of: find.text(name), matching: find.byType(Row)).first,
+      matching: find.bySemanticsLabel('Delete Profile'),
+    ));
+
+final Finder _createProfileButton =
+    buttonOf(find.bySemanticsLabel('Create Profile'));
 
 Room _roomFixture(String id) => Room(
       id: id,
@@ -216,24 +313,23 @@ extension on WidgetTester {
     required FakeProfilesController profilesController,
     StateController? stateController,
   }) {
-    return pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider<ProfilesController>.value(
-            value: profilesController,
-          ),
-          ChangeNotifierProvider<StateController>.value(
-            value: stateController ?? StateController(),
-          ),
-          Provider<Telepathy>.value(value: _FakeTelepathy()),
-        ],
-        child: const MaterialApp(home: Scaffold(body: ProfileSettings())),
-      ),
+    return pumpPageInShell(
+      this,
+      const ProfileSettings(),
+      providers: [
+        ChangeNotifierProvider<ProfilesController>.value(
+          value: profilesController,
+        ),
+        ChangeNotifierProvider<StateController>.value(
+          value: stateController ?? StateController(),
+        ),
+        Provider<Telepathy>.value(value: _FakeTelepathy()),
+      ],
     );
   }
 
   Future<void> openCreateProfileDialog() async {
-    await tap(find.byTooltip('Create Profile'));
+    await tap(_createProfileButton);
     await pumpAndSettle();
     expect(find.text('Create Profile'), findsOneWidget);
   }

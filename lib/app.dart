@@ -1,12 +1,11 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart' hide Overlay;
+import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:provider/provider.dart';
-import 'package:telepathy/core/theme/app_theme.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/screens/home/home_page.dart';
 
 import 'package:telepathy/core/rust/flutter.dart';
+import 'package:telepathy/ui/shell/telepathy_shell.dart';
 import 'package:window_manager/window_manager.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -89,14 +88,9 @@ class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
   Widget build(BuildContext context) {
     final interfaceController = context.watch<InterfaceController>();
 
-    return MaterialApp(
-      title: 'Telepathy',
+    return TelepathyShell(
       navigatorKey: navigatorKey,
-      theme: AppTheme.dark(
-        context,
-        primaryColor: interfaceController.primaryColor,
-        secondaryColor: interfaceController.secondaryColor,
-      ),
+      accent: Color(interfaceController.primaryColor),
       home: const HomePage(),
     );
   }

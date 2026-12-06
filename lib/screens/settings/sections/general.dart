@@ -1,11 +1,10 @@
 import 'dart:core';
 
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart' hide Overlay;
+import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
-import 'package:telepathy/widgets/common/index.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class GeneralSettings extends StatefulWidget {
   final BoxConstraints constraints;
@@ -55,14 +54,13 @@ class GeneralSettingsState extends State<GeneralSettings> {
       return;
     }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          result.failed
-              ? 'Could not check for updates. Please try again.'
-              : 'Telepathy is up to date.',
-        ),
-      ),
+    TpToast.show(
+      context,
+      result.failed
+          ? 'Could not check for updates. Please try again.'
+          : 'Telepathy is up to date.',
+      // The SnackBar this replaced used Material's default 4 s duration.
+      duration: const Duration(seconds: 4),
     );
   }
 
@@ -81,29 +79,25 @@ class GeneralSettingsState extends State<GeneralSettings> {
         children: [
           SizedBox(
               width: width,
-              child: TextInput(
-                labelText: 'Primary Color',
+              child: TpTextField(
+                label: 'Primary Color',
                 controller: _primaryColorInput,
                 onChanged: (String value) {
                   int? color =
                       int.tryParse(value.replaceAll('#', ''), radix: 16);
 
-                  if (color == null) {
-                    _primaryColorError = 'Invalid hex color';
-                  } else {
-                    _primaryColorError = null;
-                    _controller.setPrimaryColor(color);
-                  }
+                  setState(() {
+                    _primaryColorError =
+                        color == null ? 'Invalid hex color' : null;
+                  });
+                  if (color != null) _controller.setPrimaryColor(color);
                 },
-                error: _primaryColorError == null
-                    ? null
-                    : Text(_primaryColorError!,
-                        style: const TextStyle(color: Colors.red)),
+                errorText: _primaryColorError,
               )),
-          Button(
-            text: 'Revert primary color to default',
+          TpButton(
+            label: 'Revert primary color to default',
             onPressed: () {
-              _controller.setPrimaryColor(0xff5538e5);
+              _controller.setPrimaryColor(TpColors.defaultAccent.toARGB32());
               _primaryColorInput.text = '#ff5538e5';
             },
             width: 200,
@@ -114,25 +108,25 @@ class GeneralSettingsState extends State<GeneralSettings> {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Expanded(
+                Expanded(
                   child: Text(
                     'Check for updates on launch',
-                    style: TextStyle(fontSize: 18),
+                    style: context.tp.type.label,
                   ),
                 ),
-                CustomSwitch(
+                TpSwitch(
                   value: preferencesController.automaticUpdateChecks,
                   onChanged: preferencesController.updateAutomaticUpdateChecks,
+                  semanticLabel: 'Check for updates on launch',
                 ),
               ],
             ),
           ),
-          Button(
-            text: _checkingForUpdates
+          TpButton(
+            label: _checkingForUpdates
                 ? 'Checking for updates...'
                 : 'Check for updates',
-            disabled: _checkingForUpdates,
-            onPressed: _checkForUpdates,
+            onPressed: _checkingForUpdates ? null : _checkForUpdates,
             width: 200,
             height: 25,
           ),

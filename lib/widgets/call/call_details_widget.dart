@@ -1,9 +1,9 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/widgets/common/index.dart';
+import 'package:telepathy/ui/ui.dart';
 
 /// A widget which displays details about the call.
 class CallDetailsWidget extends StatelessWidget {
@@ -26,7 +26,7 @@ class CallDetailsWidget extends StatelessWidget {
           horizontal: 20.0,
         ),
         decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.secondaryContainer,
+          color: context.tp.colors.bgPanel,
           borderRadius: BorderRadius.circular(10.0),
         ),
         child: Column(
@@ -36,7 +36,7 @@ class CallDetailsWidget extends StatelessWidget {
                 (BuildContext context, StateController stateController, _) {
               return Text(
                   '${stateController.activeRoom != null ? "Room" : "Call"} ${stateController.status.toLowerCase()}',
-                  style: Theme.of(context).textTheme.titleLarge);
+                  style: context.tp.type.heading);
             }),
             const SizedBox(height: 8),
             Expanded(
@@ -64,8 +64,7 @@ class CallDetailsWidget extends StatelessWidget {
                     ),
                     const SizedBox(height: 6),
                   ],
-                  Text('Input level',
-                      style: Theme.of(context).textTheme.labelLarge),
+                  Text('Input level', style: context.tp.type.strong),
                   const SizedBox(height: 7),
                   RepaintBoundary(
                     child: Selector<StatisticsController, double>(
@@ -76,8 +75,7 @@ class CallDetailsWidget extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 9),
-                  Text('Output level',
-                      style: Theme.of(context).textTheme.labelLarge),
+                  Text('Output level', style: context.tp.type.strong),
                   const SizedBox(height: 7),
                   RepaintBoundary(
                     child: Selector<StatisticsController, double>(
@@ -95,7 +93,8 @@ class CallDetailsWidget extends StatelessWidget {
                       Selector<StatisticsController, int>(
                         selector: (context, c) => c.latency,
                         builder: (context, latency, child) {
-                          Color color = getColor(latency / 200);
+                          Color color =
+                              getColor(context.tp.colors, latency / 200);
                           return Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -104,8 +103,7 @@ class CallDetailsWidget extends StatelessWidget {
                                       ColorFilter.mode(color, BlendMode.srcIn),
                                   semanticsLabel: 'Latency icon'),
                               const SizedBox(width: 7),
-                              Text('$latency ms',
-                                  style: Theme.of(context).textTheme.bodySmall),
+                              Text('$latency ms', style: context.tp.type.small),
                             ],
                           );
                         },
@@ -117,8 +115,7 @@ class CallDetailsWidget extends StatelessWidget {
                       Selector<StatisticsController, String>(
                         selector: (context, c) => c.upload,
                         builder: (context, upload, child) {
-                          return Text(upload,
-                              style: Theme.of(context).textTheme.bodySmall);
+                          return Text(upload, style: context.tp.type.small);
                         },
                       ),
                       const Spacer(),
@@ -128,8 +125,7 @@ class CallDetailsWidget extends StatelessWidget {
                       Selector<StatisticsController, String>(
                         selector: (context, c) => c.download,
                         builder: (context, download, child) {
-                          return Text(download,
-                              style: Theme.of(context).textTheme.bodySmall);
+                          return Text(download, style: context.tp.type.small);
                         },
                       ),
                     ],

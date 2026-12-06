@@ -1,6 +1,5 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
-import 'package:flutter_svg/svg.dart';
+import 'package:flutter/widgets.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class SettingsHeader extends StatelessWidget {
   final bool isNarrow;
@@ -23,8 +22,7 @@ class SettingsHeader extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.only(left: 5, top: 5, bottom: 5),
         decoration: BoxDecoration(
-          color:
-              showMenu ? null : Theme.of(context).colorScheme.tertiaryContainer,
+          color: showMenu ? null : context.tp.colors.bgRaised,
           borderRadius: const BorderRadius.only(
             bottomLeft: Radius.circular(8),
             bottomRight: Radius.circular(8),
@@ -32,25 +30,23 @@ class SettingsHeader extends StatelessWidget {
         ),
         child: Row(
           children: [
-            IconButton(
-              visualDensity: VisualDensity.comfortable,
-              icon: SvgPicture.asset(
-                'assets/icons/Back.svg',
-                semanticsLabel: 'Close Settings',
-                width: 30,
+            TpIconButton(
+              density: TpDensity.comfortable,
+              icon: const TpIcon(
+                TpIcons.back,
+                semanticLabel: 'Close Settings',
+                size: 30,
               ),
               onPressed: onBack,
             ),
             const SizedBox(width: 3),
             if (isNarrow)
-              IconButton(
-                visualDensity: VisualDensity.comfortable,
-                icon: SvgPicture.asset(
-                  showMenu
-                      ? 'assets/icons/HamburgerOpened.svg'
-                      : 'assets/icons/HamburgerClosed.svg',
-                  semanticsLabel: 'Menu',
-                  width: 30,
+              TpIconButton(
+                density: TpDensity.comfortable,
+                icon: TpIcon(
+                  showMenu ? TpIcons.hamburgerOpened : TpIcons.hamburgerClosed,
+                  semanticLabel: 'Menu',
+                  size: 30,
                 ),
                 onPressed: onToggleMenu,
               ),

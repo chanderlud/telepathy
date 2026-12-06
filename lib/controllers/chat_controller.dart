@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:telepathy/app.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';

@@ -1,91 +1,56 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
+import 'package:telepathy/ui/ui.dart';
 
-/// A two-widget tab view used to display the call controls and chat widget in a single column.
+/// One page of a [HomeTabView]: its tab header, its content, and the
+/// background shown behind the whole view while it is selected.
+class HomeTab {
+  const HomeTab({
+    required this.tab,
+    required this.child,
+    required this.background,
+  });
+
+  final TpTab tab;
+  final Widget child;
+  final Color background;
+}
+
+/// Tabbed pages used to show the call controls and the chat in a single
+/// column on narrow layouts.
 class HomeTabView extends StatefulWidget {
-  final Widget widgetOne;
-  final Widget widgetTwo;
-  final Color colorOne;
-  final Color colorTwo;
-  final Icon iconOne;
-  final Icon iconTwo;
+  const HomeTabView({super.key, required this.tabs});
 
-  const HomeTabView(
-      {super.key,
-      required this.widgetOne,
-      required this.widgetTwo,
-      required this.colorOne,
-      required this.colorTwo,
-      required this.iconOne,
-      required this.iconTwo});
+  final List<HomeTab> tabs;
 
   @override
   State<HomeTabView> createState() => HomeTabViewState();
 }
 
-class HomeTabViewState extends State<HomeTabView>
-    with SingleTickerProviderStateMixin {
-  late TabController _tabController;
-  late Color _backgroundColor = widget.colorOne;
-
-  @override
-  void initState() {
-    super.initState();
-    _tabController = TabController(length: 2, vsync: this);
-    _tabController.addListener(() {
-      setState(() {
-        _backgroundColor =
-            _tabController.index == 0 ? widget.colorOne : widget.colorTwo;
-      });
-    });
-  }
-
-  @override
-  void dispose() {
-    _tabController.dispose();
-    super.dispose();
-  }
+class HomeTabViewState extends State<HomeTabView> {
+  int _index = 0;
 
   @override
   Widget build(BuildContext context) {
+    final theme = context.tp;
     return Flexible(
       fit: FlexFit.loose,
       child: Container(
         decoration: BoxDecoration(
-          color: _backgroundColor,
-          borderRadius: BorderRadius.circular(10.0),
+          color: widget.tabs[_index].background,
+          borderRadius: BorderRadius.circular(theme.radii.lg),
         ),
-        child: Column(
-          children: [
-            Container(
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.secondaryContainer,
-                borderRadius:
-                    const BorderRadius.vertical(top: Radius.circular(10.0)),
-              ),
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: TabBar(
-                controller: _tabController,
-                splashFactory: NoSplash.splashFactory,
-                overlayColor: WidgetStateProperty.all(Colors.transparent),
-                dividerHeight: 0,
-                padding: const EdgeInsets.all(0),
-                tabs: [
-                  widget.iconOne,
-                  widget.iconTwo,
-                ],
-              ),
-            ),
-            Flexible(
-              child: TabBarView(
-                controller: _tabController,
-                children: [
-                  widget.widgetOne,
-                  widget.widgetTwo,
-                ],
-              ),
-            )
-          ],
+        child: TpTabs(
+          headerDecoration: BoxDecoration(
+            color: theme.colors.bgPanel,
+            borderRadius:
+                BorderRadius.vertical(top: Radius.circular(theme.radii.lg)),
+          ),
+          // The Material tab bar this replaced was 50 px tall (a 26 px icon
+          // with 12 px padding), with its indicator on the bottom edge.
+          headerHeight: 50,
+          onChanged: (int index) => setState(() => _index = index),
+          tabs: <TpTab>[for (final HomeTab tab in widget.tabs) tab.tab],
+          children: <Widget>[for (final HomeTab tab in widget.tabs) tab.child],
         ),
       ),
     );

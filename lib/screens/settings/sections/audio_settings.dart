@@ -1,8 +1,7 @@
 import 'package:collection/collection.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
@@ -11,6 +10,7 @@ import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/widgets/common/index.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class AudioSettings extends StatefulWidget {
   final BoxConstraints constraints;
@@ -116,11 +116,12 @@ class _AudioSettingsState extends State<AudioSettings> {
                           children: [
                             if (inputUnavailable) ...[
                               _unavailableDeviceWarning(
+                                context,
                                 'Selected input device is unavailable',
                               ),
                               const SizedBox(height: 6),
                             ],
-                            DropDown(
+                            TpSelect<String>(
                               key: ValueKey(Object.hashAll([
                                 inputInitialSelection,
                                 ...state.inputDevices
@@ -128,12 +129,13 @@ class _AudioSettingsState extends State<AudioSettings> {
                               ])),
                               label: 'Input Device',
                               items: state.inputDevices
-                                  .map((d) => (d.id, d.name))
+                                  .map((d) =>
+                                      TpSelectItem(value: d.id, label: d.name))
                                   .toList(),
-                              initialSelection: inputInitialSelection,
+                              value: inputInitialSelection,
                               enabled: !blockAudioChanges,
-                              onSelected: (String? id) {
-                                if (id == '') id = null;
+                              onSelected: (String value) {
+                                final String? id = value.isEmpty ? null : value;
                                 audioSettingsController.updateInputDevice(id);
                                 telepathy.setInputDevice(deviceId: id);
                               },
@@ -149,11 +151,12 @@ class _AudioSettingsState extends State<AudioSettings> {
                           children: [
                             if (outputUnavailable) ...[
                               _unavailableDeviceWarning(
+                                context,
                                 'Selected output device is unavailable',
                               ),
                               const SizedBox(height: 6),
                             ],
-                            DropDown(
+                            TpSelect<String>(
                               key: ValueKey(Object.hashAll([
                                 outputInitialSelection,
                                 ...state.outputDevices
@@ -161,12 +164,13 @@ class _AudioSettingsState extends State<AudioSettings> {
                               ])),
                               label: 'Output Device',
                               items: state.outputDevices
-                                  .map((d) => (d.id, d.name))
+                                  .map((d) =>
+                                      TpSelectItem(value: d.id, label: d.name))
                                   .toList(),
-                              initialSelection: outputInitialSelection,
+                              value: outputInitialSelection,
                               enabled: !blockAudioChanges,
-                              onSelected: (String? id) {
-                                if (id == '') id = null;
+                              onSelected: (String value) {
+                                final String? id = value.isEmpty ? null : value;
                                 audioSettingsController.updateOutputDevice(id);
                                 telepathy.setOutputDevice(deviceId: id);
                                 player.updateOutputDevice(deviceId: id);
@@ -193,40 +197,42 @@ class _AudioSettingsState extends State<AudioSettings> {
             builder: (BuildContext context, state, _) {
               final (inAudioTest, hasLiveCall) = state;
               final stateController = context.read<StateController>();
-              return Button(
-                text: inAudioTest ? 'End Test' : 'Sound Test',
+              return TpButton(
+                label: inAudioTest ? 'End Test' : 'Sound Test',
                 width: 80,
                 height: 25,
-                disabled: hasLiveCall,
-                onPressed: () async {
-                  // 100ms debounce for safety
-                  if (testCooldown) {
-                    return;
-                  } else {
-                    setState(() {
-                      testCooldown = true;
-                    });
-                    Future.delayed(const Duration(milliseconds: 100), () {
-                      if (!mounted) return;
-                      setState(() {
-                        testCooldown = false;
-                      });
-                    });
-                  }
+                onPressed: hasLiveCall
+                    ? null
+                    : () async {
+                        // 100ms debounce for safety
+                        if (testCooldown) {
+                          return;
+                        } else {
+                          setState(() {
+                            testCooldown = true;
+                          });
+                          Future.delayed(const Duration(milliseconds: 100), () {
+                            if (!mounted) return;
+                            setState(() {
+                              testCooldown = false;
+                            });
+                          });
+                        }
 
-                  if (inAudioTest) {
-                    await telepathy.endCall();
-                    stateController.setInAudioTest(false);
-                  } else {
-                    try {
-                      await stateController.runAudioTest(telepathy.audioTest);
-                    } on DartError catch (e) {
-                      if (!context.mounted) return;
-                      showErrorDialog(
-                          context, 'Error in Audio Test', e.message);
-                    }
-                  }
-                },
+                        if (inAudioTest) {
+                          await telepathy.endCall();
+                          stateController.setInAudioTest(false);
+                        } else {
+                          try {
+                            await stateController
+                                .runAudioTest(telepathy.audioTest);
+                          } on DartError catch (e) {
+                            if (!context.mounted) return;
+                            showErrorDialog(
+                                context, 'Error in Audio Test', e.message);
+                          }
+                        }
+                      },
               );
             },
           ),
@@ -251,15 +257,14 @@ class _AudioSettingsState extends State<AudioSettings> {
                   (controller.useDenoise, controller.denoiseModel),
               builder: (BuildContext context, state, _) {
                 final (useDenoise, denoiseModel) = state;
-                return DropDown(
+                return TpSelect<String>(
                     items: const [
-                      ('Off', 'Off'),
-                      ('Vanilla', 'Vanilla'),
-                      ('Hogwash', 'Hogwash')
+                      TpSelectItem(value: 'Off', label: 'Off'),
+                      TpSelectItem(value: 'Vanilla', label: 'Vanilla'),
+                      TpSelectItem(value: 'Hogwash', label: 'Hogwash'),
                     ],
-                    initialSelection:
-                        useDenoise ? (denoiseModel ?? 'Vanilla') : 'Off',
-                    onSelected: (String? value) {
+                    value: useDenoise ? (denoiseModel ?? 'Vanilla') : 'Off',
+                    onSelected: (String value) {
                       if (value == 'Off') {
                         // save denoise option
                         audioSettingsController.updateUseDenoise(false);
@@ -287,8 +292,9 @@ class _AudioSettingsState extends State<AudioSettings> {
           trailing: Selector<PreferencesController, bool>(
             selector: (context, controller) => controller.playCustomRingtones,
             builder: (BuildContext context, bool playCustomRingtones, _) {
-              return CustomSwitch(
+              return TpSwitch(
                   value: playCustomRingtones,
+                  semanticLabel: 'Play Custom Ringtones',
                   onChanged: (play) {
                     context
                         .read<PreferencesController>()
@@ -303,8 +309,8 @@ class _AudioSettingsState extends State<AudioSettings> {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           mainAxisSize: MainAxisSize.max,
           children: [
-            Button(
-                text: 'Select custom ringtone file',
+            TpButton(
+                label: 'Select custom ringtone file',
                 onPressed: () async {
                   final preferencesController =
                       context.read<PreferencesController>();
@@ -338,8 +344,9 @@ class _AudioSettingsState extends State<AudioSettings> {
         Selector<AudioSettingsController, double>(
           selector: (context, controller) => controller.soundVolume,
           builder: (BuildContext context, double soundVolume, _) {
-            return Slider(
+            return TpSlider(
                 value: soundVolume,
+                semanticLabel: 'Sound Effect Volume',
                 onChanged: (value) {
                   audioSettingsController.updateSoundVolume(value);
                   player.updateOutputVolume(volume: value);
@@ -355,8 +362,9 @@ class _AudioSettingsState extends State<AudioSettings> {
           trailing: Selector<PreferencesController, bool>(
             selector: (context, controller) => controller.efficiencyMode,
             builder: (BuildContext context, bool efficiencyMode, _) {
-              return CustomSwitch(
+              return TpSwitch(
                   value: efficiencyMode,
+                  semanticLabel: 'Enable Efficiency Mode',
                   onChanged: (enabled) {
                     context
                         .read<PreferencesController>()
@@ -390,8 +398,9 @@ class _AudioSettingsState extends State<AudioSettings> {
                 const SizedBox(height: 12),
                 _settingsSwitchRow(
                   label: 'Enable Codec',
-                  trailing: CustomSwitch(
+                  trailing: TpSwitch(
                     value: codecEnabled,
+                    semanticLabel: 'Enable Codec',
                     onChanged: (enabled) {
                       networkSettingsController.updateCodecEnabled(enabled);
                     },
@@ -401,8 +410,9 @@ class _AudioSettingsState extends State<AudioSettings> {
                   const SizedBox(height: 12),
                   _settingsSwitchRow(
                     label: 'Variable Bitrate (VBR)',
-                    trailing: CustomSwitch(
+                    trailing: TpSwitch(
                       value: codecVbr,
+                      semanticLabel: 'Variable Bitrate (VBR)',
                       onChanged: (vbr) {
                         networkSettingsController.updateCodecVbr(vbr);
                       },
@@ -417,28 +427,32 @@ class _AudioSettingsState extends State<AudioSettings> {
                         style: const TextStyle(fontSize: 16),
                       ),
                     ),
-                    Slider(
-                      min: 0,
-                      max: maxVbrEffort.toDouble(),
-                      divisions: maxVbrEffort,
-                      value: vbrEffort.toDouble(),
-                      label: vbrEffortLabel,
-                      onChanged: (value) {
-                        networkSettingsController
-                            .updateCodecVbrEffort(value.round());
-                      },
-                    ),
+                    // A slider needs at least one step to move between.
+                    if (maxVbrEffort > 0)
+                      TpSlider(
+                        min: 0,
+                        max: maxVbrEffort.toDouble(),
+                        divisions: maxVbrEffort,
+                        value: vbrEffort.toDouble(),
+                        label: vbrEffortLabel,
+                        semanticLabel: 'VBR Effort',
+                        onChanged: (value) {
+                          networkSettingsController
+                              .updateCodecVbrEffort(value.round());
+                        },
+                      ),
                   ],
                   const SizedBox(height: 12),
                   const Text(
                     'Residual Bits',
                     style: TextStyle(fontSize: 18),
                   ),
-                  Slider(
+                  TpSlider(
                     min: 2.0,
                     max: 8.0,
                     value: residualBits,
                     label: residualBits.toStringAsFixed(1),
+                    semanticLabel: 'Residual Bits',
                     onChanged: (value) {
                       networkSettingsController.updateCodecResidualBits(value);
                     },
@@ -453,23 +467,24 @@ class _AudioSettingsState extends State<AudioSettings> {
   }
 }
 
-Widget _unavailableDeviceWarning(String message) {
+Widget _unavailableDeviceWarning(BuildContext context, String message) {
   return Container(
     width: double.infinity,
     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
     decoration: BoxDecoration(
-      color: Colors.amber.withValues(alpha: 0.16),
+      color: context.tp.colors.warning.withValues(alpha: 0.16),
       borderRadius: BorderRadius.circular(12),
     ),
     child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 18),
+        TpIcon(TpIcons.warning, color: context.tp.colors.warning, size: 18),
         const SizedBox(width: 5),
         Flexible(
           child: Text(
             message,
-            style: TextStyle(color: Colors.amber[800], fontSize: 13),
+            style:
+                TextStyle(color: context.tp.colors.warningText, fontSize: 13),
           ),
         ),
       ],

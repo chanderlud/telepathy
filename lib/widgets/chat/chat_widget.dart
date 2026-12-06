@@ -1,14 +1,13 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
+import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/types.dart';
-import 'package:telepathy/widgets/common/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
+import 'package:telepathy/widgets/chat/attachment_menu.dart';
 import 'package:telepathy/widgets/chat/message_item.dart';
 import 'package:telepathy/widgets/chat/selected_attachments.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class ChatWidget extends StatefulWidget {
   const ChatWidget({super.key});
@@ -18,10 +17,6 @@ class ChatWidget extends StatefulWidget {
 }
 
 class ChatWidgetState extends State<ChatWidget> {
-  static const OutlineInputBorder _noBorder = OutlineInputBorder(
-    borderSide: BorderSide(color: Colors.transparent),
-  );
-
   final FocusNode _focusNode = FocusNode();
   late final ChatInputController _chatInputController;
   late final StateController _stateController;
@@ -36,6 +31,22 @@ class ChatWidgetState extends State<ChatWidget> {
       chatStateController: context.read<ChatStateController>(),
       focusNode: _focusNode,
     )..init();
+
+    // The chat panel can be built after the call started: the narrow layout
+    // builds its chat tab only when it is first opened. Adopt the current
+    // call state now instead of waiting for the next state change.
+    final ChatStateController chatStateController =
+        context.read<ChatStateController>();
+    final bool desiredActive = _stateController.activeContact != null;
+    if (desiredActive && !chatStateController.active) {
+      // A plain field update: nothing has been built from it yet.
+      chatStateController.active = true;
+    } else if (!desiredActive && chatStateController.active) {
+      // Clearing notifies listeners, which is not allowed mid-build.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _onStateControllerChange();
+      });
+    }
 
     // NOTE: keyboard focus + paste handling are managed by [_chatInputController].
   }
@@ -130,12 +141,12 @@ class ChatWidgetState extends State<ChatWidget> {
               Container(
                 height: 50,
                 decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.tertiaryContainer,
+                  color: context.tp.colors.bgRaised,
                   borderRadius: BorderRadius.circular(10.0),
                   border: Border.all(
                       color: chatStateController.active
-                          ? Colors.grey.shade400
-                          : Colors.grey.shade600),
+                          ? context.tp.colors.borderStrong
+                          : context.tp.colors.borderMuted),
                 ),
                 padding: EdgeInsets.symmetric(
                     horizontal: chatStateController.active ? 4 : 12),
@@ -144,50 +155,42 @@ class ChatWidgetState extends State<ChatWidget> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (chatStateController.active)
-                      IconButton(
+                      TpIconButton(
+                        semanticLabel: 'Attach file',
                         onPressed: _chatInputController.chooseFile,
-                        icon: SvgPicture.asset(
-                          'assets/icons/Attachment.svg',
-                          semanticsLabel: 'Attachment button icon',
-                          width: 26,
+                        icon: const TpIcon(
+                          TpIcons.attachment,
+                          semanticLabel: 'Attachment button icon',
+                          size: 26,
                         ),
-                        hoverColor: Colors.transparent,
                       ),
                     Flexible(
                         fit: FlexFit.loose,
-                        child: TextField(
+                        child: TpTextField.bare(
                           focusNode: _focusNode,
                           controller: chatStateController.messageInput,
                           enabled: chatStateController.active,
                           onSubmitted: (message) {
                             sendMessage(message);
                           },
-                          decoration: InputDecoration(
-                            labelText: chatStateController.active
-                                ? 'Message'
-                                : 'Chat disabled',
-                            floatingLabelBehavior: FloatingLabelBehavior.never,
-                            disabledBorder: _noBorder,
-                            border: _noBorder,
-                            focusedBorder: _noBorder,
-                            enabledBorder: _noBorder,
-                            contentPadding:
-                                const EdgeInsets.symmetric(horizontal: 2),
-                          ),
+                          hint: chatStateController.active
+                              ? 'Message'
+                              : 'Chat disabled',
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
                         )),
                     if (chatStateController.active)
-                      IconButton(
+                      TpIconButton(
+                        semanticLabel: 'Send message',
                         onPressed: () {
                           String message =
                               chatStateController.messageInput.text;
                           sendMessage(message);
                         },
-                        icon: SvgPicture.asset(
-                          'assets/icons/Send.svg',
-                          semanticsLabel: 'Send button icon',
-                          width: 32,
+                        icon: const TpIcon(
+                          TpIcons.send,
+                          semanticLabel: 'Send button icon',
+                          size: 32,
                         ),
-                        hoverColor: Colors.transparent,
                       )
                   ],
                 ),
@@ -200,30 +203,25 @@ class ChatWidgetState extends State<ChatWidget> {
   }
 
   void showAttachmentMenu(Offset position, File? file) {
-    showDialog(
-      context: context,
-      barrierColor: Colors.transparent,
-      builder: (BuildContext context) {
-        return CustomPositionedDialog(position: position, file: file);
-      },
-    );
+    showChatAttachmentMenu(context, globalPosition: position, file: file);
   }
 
   void showImagePreview(Image image) {
-    showDialog(
-        context: context,
-        builder: (BuildContext context) {
-          return GestureDetector(
-            onTap: () {
-              Navigator.of(context).pop();
-            },
-            child: Center(
-              child: InkWell(
-                onTap: () {},
-                child: image,
-              ),
+    showTpDialog<void>(
+      context: context,
+      builder: (BuildContext context) {
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => Navigator.of(context).pop(),
+          child: Center(
+            child: Semantics(
+              image: true,
+              label: 'Attachment preview',
+              child: image,
             ),
-          );
-        });
+          ),
+        );
+      },
+    );
   }
 }

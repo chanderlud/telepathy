@@ -1,5 +1,4 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/screens/home/home_page.dart';
 import 'package:telepathy/widgets/contacts/contacts_list.dart';
@@ -74,9 +73,11 @@ void main() {
     await pumpApp(tester, harness);
 
     final homeContext = tester.element(find.byType(HomePage));
+    // Stands in for the settings route that CallControls pushes; the route
+    // type does not matter for title restoration.
     final settingsRoute = Navigator.of(homeContext).push<void>(
-      MaterialPageRoute<void>(
-        builder: (BuildContext context) => Title(
+      PageRouteBuilder<void>(
+        pageBuilder: (BuildContext context, _, __) => Title(
           title: 'Telepathy - Settings',
           color: const Color(0xFF000000),
           child: const SizedBox.expand(),
@@ -97,9 +98,14 @@ void main() {
     await tester.pumpAndSettle();
     await settingsRoute;
 
+    // The shell sets an app-wide title too; check the one HomePage sets.
     expect(
-      find.byWidgetPredicate(
-        (Widget widget) => widget is Title && widget.title == 'Telepathy',
+      find.descendant(
+        of: find.byType(HomePage),
+        matching: find.byWidgetPredicate(
+          (Widget widget) => widget is Title && widget.title == 'Telepathy',
+        ),
+        matchRoot: true,
       ),
       findsOneWidget,
     );

@@ -1,8 +1,9 @@
 import 'dart:async';
+import 'dart:ui' show Tristate;
 
 import 'package:flutter/foundation.dart';
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,7 +15,10 @@ import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/screens/settings/sections/audio_settings.dart';
-import 'package:telepathy/widgets/common/index.dart';
+import 'package:telepathy/ui/ui.dart';
+
+import '../../../support/control_finders.dart';
+import '../../../support/test_page.dart';
 
 void main() {
   setUp(() {
@@ -37,42 +41,37 @@ void main() {
     final preferencesController = _FakePreferencesController();
     final networkSettingsController = _FakeNetworkSettingsController();
 
-    await tester.pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider<StateController>.value(value: stateController),
-          ChangeNotifierProvider<AudioSettingsController>.value(
-            value: audioSettingsController,
-          ),
-          ChangeNotifierProvider<PreferencesController>.value(
-            value: preferencesController,
-          ),
-          ChangeNotifierProvider<NetworkSettingsController>.value(
-            value: networkSettingsController,
-          ),
-          ChangeNotifierProvider<AudioDevices>.value(value: audioDevices),
-          ChangeNotifierProvider<StatisticsController>.value(
-            value: StatisticsController(),
-          ),
-          Provider<Telepathy>.value(value: telepathy),
-          Provider<SoundPlayer>.value(value: _FakeSoundPlayer()),
-        ],
-        child: const MaterialApp(
-          home: Scaffold(
-            body: SingleChildScrollView(
-              child: AudioSettings(
-                constraints: BoxConstraints(maxWidth: 800, maxHeight: 2000),
-              ),
-            ),
-          ),
+    await pumpPageInShell(
+      tester,
+      const SingleChildScrollView(
+        child: AudioSettings(
+          constraints: BoxConstraints(maxWidth: 800, maxHeight: 2000),
         ),
       ),
+      providers: [
+        ChangeNotifierProvider<StateController>.value(value: stateController),
+        ChangeNotifierProvider<AudioSettingsController>.value(
+          value: audioSettingsController,
+        ),
+        ChangeNotifierProvider<PreferencesController>.value(
+          value: preferencesController,
+        ),
+        ChangeNotifierProvider<NetworkSettingsController>.value(
+          value: networkSettingsController,
+        ),
+        ChangeNotifierProvider<AudioDevices>.value(value: audioDevices),
+        ChangeNotifierProvider<StatisticsController>.value(
+          value: StatisticsController(),
+        ),
+        Provider<Telepathy>.value(value: telepathy),
+        Provider<SoundPlayer>.value(value: _FakeSoundPlayer()),
+      ],
     );
 
-    await tester.tap(find.widgetWithText(Button, 'Sound Test'));
+    await tester.tap(buttonOf(find.text('Sound Test')));
     await tester.pump();
 
-    expect(find.widgetWithText(Button, 'End Test'), findsOneWidget);
+    expect(buttonOf(find.text('End Test')), findsOneWidget);
     expect(stateController.inAudioTest, isTrue);
 
     telepathy.completeAudioTestError();
@@ -80,9 +79,89 @@ void main() {
 
     expect(find.text('Error in Audio Test'), findsOneWidget);
     expect(find.text('microphone unavailable'), findsOneWidget);
-    expect(find.widgetWithText(Button, 'Sound Test'), findsOneWidget);
-    expect(find.widgetWithText(Button, 'End Test'), findsNothing);
+    expect(buttonOf(find.text('Sound Test')), findsOneWidget);
+    expect(buttonOf(find.text('End Test')), findsNothing);
     expect(stateController.inAudioTest, isFalse);
+  });
+
+  testWidgets('labelled switches and sliders drive audio and codec settings',
+      (WidgetTester tester) async {
+    final telepathy = _FakeTelepathy();
+    final audioSettingsController = _FakeAudioSettingsController();
+    final preferencesController = _FakePreferencesController();
+    final networkSettingsController = _FakeNetworkSettingsController();
+    final player = _FakeSoundPlayer();
+    await _pumpAudioSettings(
+      tester,
+      _FakeAudioDevices(telepathy: telepathy),
+      audioSettingsController,
+      preferencesController: preferencesController,
+      networkSettingsController: networkSettingsController,
+      player: player,
+    );
+
+    // Efficiency mode: the switch is named after its row and reports its
+    // toggled state.
+    final efficiency = _toggleLabelled('Enable Efficiency Mode');
+    expect(
+      tester.getSemantics(efficiency),
+      isSemantics(
+        label: 'Enable Efficiency Mode',
+        hasToggledState: true,
+        isToggled: false,
+        hasEnabledState: true,
+        isEnabled: true,
+      ),
+    );
+    await tester.tap(efficiency);
+    await tester.pumpAndSettle();
+    expect(preferencesController.efficiencyMode, isTrue);
+    expect(telepathy.efficiencyModeCalls, <bool>[true]);
+    expect(
+      tester.getSemantics(efficiency),
+      isSemantics(
+        label: 'Enable Efficiency Mode',
+        hasToggledState: true,
+        isToggled: true,
+        hasEnabledState: true,
+        isEnabled: true,
+      ),
+    );
+
+    // Sound effect volume spans -20..20 dB; its current value is announced
+    // with the dB label, and tapping the middle of the track sets 0 dB.
+    final volume = _sliderLabelled('Sound Effect Volume');
+    await tester.ensureVisible(volume);
+    await tester.pumpAndSettle();
+    expect(tester.getSemantics(volume),
+        isSemantics(label: 'Sound Effect Volume', value: '-10.00 db'));
+    await tester.tap(volume);
+    await tester.pumpAndSettle();
+    expect(audioSettingsController.soundVolume, closeTo(0, 0.5));
+    expect(player.volumes.single, audioSettingsController.soundVolume);
+
+    // Residual bits spans 2..8 bits: three quarters along the track is 6.5.
+    final residualBits = _sliderLabelled('Residual Bits');
+    await tester.ensureVisible(residualBits);
+    await tester.pumpAndSettle();
+    final Rect track = tester.getRect(residualBits);
+    await tester
+        .tapAt(Offset(track.left + track.width * 0.75, track.center.dy));
+    await tester.pumpAndSettle();
+    expect(networkSettingsController.codecConfig.toValues().$3, 6.5);
+    expect(tester.getSemantics(residualBits),
+        isSemantics(label: 'Residual Bits', value: '6.5'));
+
+    await tester.tap(_toggleLabelled('Variable Bitrate (VBR)'));
+    await tester.pumpAndSettle();
+    expect(networkSettingsController.codecConfig.toValues().$2, isFalse);
+
+    // Turning the codec off hides its dependent controls.
+    await tester.tap(_toggleLabelled('Enable Codec'));
+    await tester.pumpAndSettle();
+    expect(networkSettingsController.codecConfig.toValues().$1, isFalse);
+    expect(_toggleLabelled('Variable Bitrate (VBR)'), findsNothing);
+    expect(_sliderLabelled('Residual Bits'), findsNothing);
   });
 
   testWidgets('does not warn before first refresh or for available selections',
@@ -136,12 +215,11 @@ void main() {
     );
     await tester.pump();
 
-    final dropdowns = tester.widgetList<DropDown<dynamic>>(
-      find.byType(DropDown<dynamic>),
-    );
-    dropdowns.first.onSelected('input-1');
-    dropdowns.elementAt(1).onSelected('');
-    await tester.pump();
+    await _selectDevice(tester, 'Input Device', 'Desk Mic');
+    await _selectDevice(tester, 'Output Device', 'Default');
+    expect(settings.inputDeviceId, 'input-1');
+    expect(settings.outputDeviceId, isNull,
+        reason: 'Default is stored as no explicit device');
 
     expect(find.text('Selected input device is unavailable'), findsNothing);
     expect(find.text('Selected output device is unavailable'), findsNothing);
@@ -163,13 +241,32 @@ void main() {
     await tester.pump();
 
     expect(find.text('Selected input device is unavailable'), findsNothing);
-    expect(
-      tester
-          .widgetList<EditableText>(find.byType(EditableText))
-          .any((field) => field.controller.text == 'Desk Mic'),
-      isTrue,
-    );
+    expect(semanticsLabelled('Input Device'), isSemantics(value: 'Desk Mic'));
     expect(settings.inputDeviceId, 'input-1');
+  });
+
+  testWidgets('noise suppression select turns denoise off and back on',
+      (WidgetTester tester) async {
+    final telepathy = _FakeTelepathy();
+    final audioDevices = _FakeAudioDevices(telepathy: telepathy);
+    final settings = _FakeAudioSettingsController();
+
+    await _pumpAudioSettings(tester, audioDevices, settings);
+    audioDevices.publish(hasLoadedDevices: true);
+    await tester.pump();
+
+    await _selectOption(tester, find.text('Vanilla'), 'Off');
+    expect(settings.useDenoise, isFalse);
+    expect(telepathy.denoiseCalls, <bool>[false]);
+    expect(await SharedPreferencesAsync().getBool('useDenoise'), isFalse);
+    expect(find.text('Vanilla'), findsNothing,
+        reason: 'the closed select shows only the new choice');
+
+    await _selectOption(tester, find.text('Off'), 'Vanilla');
+    expect(settings.useDenoise, isTrue);
+    expect(settings.denoiseModel, 'Vanilla');
+    expect(telepathy.denoiseCalls, <bool>[false, true]);
+    expect(await SharedPreferencesAsync().getString('denoiseModel'), 'Vanilla');
   });
 
   testWidgets(
@@ -188,7 +285,7 @@ void main() {
       final audioOptionsBottom =
           tester.getBottomLeft(find.text('Audio Options')).dy;
       final soundTestTop =
-          tester.getTopLeft(find.widgetWithText(Button, 'Sound Test')).dy;
+          tester.getTopLeft(buttonOf(find.text('Sound Test'))).dy;
       expect(
         soundTestTop - audioOptionsBottom,
         lessThan(30),
@@ -211,7 +308,7 @@ void main() {
     expect(find.text('VBR Effort'), findsOneWidget);
     expect(_vbrEffortLabel(tester), 'Off');
 
-    final slider = tester.widget<Slider>(_vbrEffortSlider);
+    final slider = tester.widget<TpSlider>(_vbrEffortSlider);
     expect(slider.value, 0);
     expect(slider.max, 6);
     expect(slider.divisions, 6);
@@ -221,10 +318,10 @@ void main() {
 
     expect(network.codecConfig.vbrEffort(), 2);
     expect(_vbrEffortLabel(tester), '2 (Recommended)');
-    expect(tester.widget<Slider>(_vbrEffortSlider).value, 2);
+    expect(tester.widget<TpSlider>(_vbrEffortSlider).value, 2);
     expect(await SharedPreferencesAsync().getInt('codecVbrEffort'), 2);
 
-    tester.widget<Slider>(_vbrEffortSlider).onChanged!(5);
+    tester.widget<TpSlider>(_vbrEffortSlider).onChanged!(5);
     await tester.pumpAndSettle();
 
     expect(_vbrEffortLabel(tester), '5');
@@ -244,7 +341,7 @@ void main() {
     await network.updateCodecVbrEffort(40);
     await tester.pumpAndSettle();
     expect(network.codecConfig.vbrEffort(), 6);
-    expect(tester.widget<Slider>(_vbrEffortSlider).value, 6);
+    expect(tester.widget<TpSlider>(_vbrEffortSlider).value, 6);
     expect(await SharedPreferencesAsync().getInt('codecVbrEffort'), 6);
 
     await network.updateCodecVbrEffort(-3);
@@ -274,7 +371,7 @@ void main() {
 }
 
 final Finder _vbrEffortSlider = find.byWidgetPredicate(
-  (widget) => widget is Slider && widget.divisions == 6,
+  (widget) => widget is TpSlider && widget.semanticLabel == 'VBR Effort',
   description: 'VBR effort slider',
 );
 
@@ -291,40 +388,73 @@ Future<void> _pumpAudioSettings(
   WidgetTester tester,
   _FakeAudioDevices audioDevices,
   _FakeAudioSettingsController audioSettingsController, {
-  NetworkSettingsController? networkSettingsController,
+  _FakePreferencesController? preferencesController,
+  _FakeNetworkSettingsController? networkSettingsController,
+  _FakeSoundPlayer? player,
 }) {
   final telepathy = audioDevices.telepathy as _FakeTelepathy;
-  return tester.pumpWidget(
-    MultiProvider(
-      providers: [
-        ChangeNotifierProvider<StateController>.value(value: StateController()),
-        ChangeNotifierProvider<AudioSettingsController>.value(
-          value: audioSettingsController,
-        ),
-        ChangeNotifierProvider<PreferencesController>.value(
-          value: _FakePreferencesController(),
-        ),
-        ChangeNotifierProvider<NetworkSettingsController>.value(
-          value: networkSettingsController ?? _FakeNetworkSettingsController(),
-        ),
-        ChangeNotifierProvider<AudioDevices>.value(value: audioDevices),
-        ChangeNotifierProvider<StatisticsController>.value(
-          value: StatisticsController(),
-        ),
-        Provider<Telepathy>.value(value: telepathy),
-        Provider<SoundPlayer>.value(value: _FakeSoundPlayer()),
-      ],
-      child: const MaterialApp(
-        home: Scaffold(
-          body: SingleChildScrollView(
-            child: AudioSettings(
-              constraints: BoxConstraints(maxWidth: 800, maxHeight: 2000),
-            ),
-          ),
-        ),
+  return pumpPageInShell(
+    tester,
+    const SingleChildScrollView(
+      child: AudioSettings(
+        constraints: BoxConstraints(maxWidth: 800, maxHeight: 2000),
       ),
     ),
+    providers: [
+      ChangeNotifierProvider<StateController>.value(value: StateController()),
+      ChangeNotifierProvider<AudioSettingsController>.value(
+        value: audioSettingsController,
+      ),
+      ChangeNotifierProvider<PreferencesController>.value(
+        value: preferencesController ?? _FakePreferencesController(),
+      ),
+      ChangeNotifierProvider<NetworkSettingsController>.value(
+        value: networkSettingsController ?? _FakeNetworkSettingsController(),
+      ),
+      ChangeNotifierProvider<AudioDevices>.value(value: audioDevices),
+      ChangeNotifierProvider<StatisticsController>.value(
+        value: StatisticsController(),
+      ),
+      Provider<Telepathy>.value(value: telepathy),
+      Provider<SoundPlayer>.value(value: player ?? _FakeSoundPlayer()),
+    ],
   );
+}
+
+/// The switch whose accessible name is [label].
+Finder _toggleLabelled(String label) => findSemanticsOwner(
+      (SemanticsData data) =>
+          data.flagsCollection.isToggled != Tristate.none &&
+          data.label == label,
+      description: 'switch "$label"',
+    );
+
+/// The slider whose accessible name is [label].
+Finder _sliderLabelled(String label) => findSemanticsOwner(
+      (SemanticsData data) =>
+          data.flagsCollection.isSlider && data.label == label,
+      description: 'slider "$label"',
+    );
+
+/// Opens the device selector labelled [label] and picks [option] from its
+/// menu, the way a user changes devices.
+Future<void> _selectDevice(
+  WidgetTester tester,
+  String label,
+  String option,
+) =>
+    _selectOption(tester, find.text(label), option);
+
+/// Opens the select containing [trigger] and picks [option] from its menu.
+Future<void> _selectOption(
+  WidgetTester tester,
+  Finder trigger,
+  String option,
+) async {
+  await tester.tap(buttonOf(trigger));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(option).hitTestable());
+  await tester.pumpAndSettle();
 }
 
 class _FakeAudioDevices extends AudioDevices {
@@ -438,6 +568,8 @@ class _FakeCodecConfig implements CodecConfig {
 }
 
 class _FakeSoundPlayer implements SoundPlayer {
+  final List<double> volumes = <double>[];
+
   @override
   bool get isDisposed => false;
 
@@ -458,11 +590,13 @@ class _FakeSoundPlayer implements SoundPlayer {
   Future<void> updateOutputDevice({String? deviceId}) async {}
 
   @override
-  void updateOutputVolume({required double volume}) {}
+  void updateOutputVolume({required double volume}) => volumes.add(volume);
 }
 
 class _FakeTelepathy implements Telepathy {
   final Completer<void> _audioTestCompleter = Completer<void>();
+  final List<bool> efficiencyModeCalls = <bool>[];
+  final List<bool> denoiseCalls = <bool>[];
 
   @override
   bool get isDisposed => false;
@@ -530,10 +664,11 @@ class _FakeTelepathy implements Telepathy {
   void setDeafened({required bool deafened}) {}
 
   @override
-  void setDenoise({required bool denoise}) {}
+  void setDenoise({required bool denoise}) => denoiseCalls.add(denoise);
 
   @override
-  void setEfficiencyMode({required bool enabled}) {}
+  void setEfficiencyMode({required bool enabled}) =>
+      efficiencyModeCalls.add(enabled);
 
   @override
   Future<void> setIdentity({required List<int> key}) async {}

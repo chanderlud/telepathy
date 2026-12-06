@@ -1,8 +1,8 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:provider/single_child_widget.dart';
 import 'package:telepathy/controllers/profiles_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
@@ -13,7 +13,9 @@ import 'package:telepathy/models/index.dart';
 import 'package:telepathy/widgets/call/room_details_widget.dart';
 import 'package:telepathy/widgets/contacts/add_entry_dialog.dart';
 
+import '../../support/control_finders.dart';
 import '../../support/fake_contact.dart';
+import '../../support/test_page.dart';
 import '../home/support/layout_harness.dart';
 
 /// The harness fake plus a working `startSession` (the add-contact submit
@@ -32,23 +34,20 @@ void main() {
 
   setUpAll(Harness.loadAppFont);
 
+  List<SingleChildWidget> providersFor(Harness harness) => [
+        ChangeNotifierProvider<ProfilesController>.value(
+            value: harness.profilesController),
+        ChangeNotifierProvider<StateController>.value(
+            value: harness.stateController),
+        Provider<Telepathy>.value(value: _TestTelepathy()),
+        Provider<SoundPlayer>.value(value: FakeSoundPlayer()),
+      ];
+
   Widget buildDialogApp(Harness harness) {
-    return DefaultAssetBundle(
+    return buildPageInShell(
+      const Center(child: AddEntryDialog()),
       bundle: SvgAwareAssetBundle(),
-      child: MultiProvider(
-        providers: [
-          ChangeNotifierProvider<ProfilesController>.value(
-              value: harness.profilesController),
-          ChangeNotifierProvider<StateController>.value(
-              value: harness.stateController),
-          Provider<Telepathy>.value(value: _TestTelepathy()),
-          Provider<SoundPlayer>.value(value: FakeSoundPlayer()),
-        ],
-        child: MaterialApp(
-          theme: ThemeData(fontFamily: 'Nunito'),
-          home: const Scaffold(body: Center(child: AddEntryDialog())),
-        ),
-      ),
+      providers: providersFor(harness),
     );
   }
 
@@ -74,16 +73,16 @@ void main() {
     await tester.pumpAndSettle();
 
     // submit stays disabled until both fields have text
-    final ElevatedButton submit = tester.widget(find.byType(ElevatedButton));
-    expect(submit.enabled, isFalse);
+    final submit = buttonOf(find.text('Add Contact'));
+    expect(tester.getSemantics(submit), isEnabledControl(false));
 
-    await tester.enterText(
-        find.widgetWithText(TextField, 'Nickname'), 'New Friend');
-    await tester.enterText(
-        find.widgetWithText(TextField, 'Peer ID'), 'peer-existing');
+    await tester.enterText(textFieldLabelled('Nickname'), 'New Friend');
+    await tester.enterText(textFieldLabelled('Peer ID'), 'peer-existing');
     await tester.pump();
+    expect(tester.getSemantics(submit), isEnabledControl(true),
+        reason: 'both fields have text');
 
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Add Contact'));
+    await tester.tap(submit);
     await tester.pumpAndSettle();
 
     expect(
@@ -91,9 +90,8 @@ void main() {
     expect(harness.profilesController.contacts, hasLength(1));
 
     // fixing the peer id clears the error and submits successfully
-    await tester.enterText(
-        find.widgetWithText(TextField, 'Peer ID'), 'peer-new');
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Add Contact'));
+    await tester.enterText(textFieldLabelled('Peer ID'), 'peer-new');
+    await tester.tap(submit);
     await tester.pumpAndSettle();
 
     expect(harness.profilesController.contacts, hasLength(2));
@@ -111,22 +109,31 @@ void main() {
     await tester.pumpAndSettle();
 
     // nickname-only keeps submit disabled: members are required
-    await tester.enterText(
-        find.widgetWithText(TextField, 'Room name'), 'Study Group');
+    await tester.enterText(textFieldLabelled('Room name'), 'Study Group');
     await tester.pump();
-    final ElevatedButton disabledSubmit =
-        tester.widget(find.byType(ElevatedButton));
-    expect(disabledSubmit.enabled, isFalse);
+    final submit = buttonOf(find.text('Create Room'));
+    expect(tester.getSemantics(submit), isEnabledControl(false));
 
     // add a member by peer id; it shows up as a removable chip
-    await tester.enterText(
-        find.widgetWithText(TextField, 'Peer ID'), 'peer-bob');
+    await tester.enterText(textFieldLabelled('Peer ID'), 'peer-bob');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
 
     expect(find.text('peer-bob'), findsOneWidget);
+    expect(tester.getSemantics(submit), isEnabledControl(true),
+        reason: 'a name and one member make the room valid');
 
-    await tester.tap(find.text('Create Room'));
+    // a second member can be removed again through its named chip button
+    await tester.enterText(textFieldLabelled('Peer ID'), 'peer-zoë');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(find.text('peer-zoë'), findsOneWidget);
+    await tester.tap(buttonOf(find.bySemanticsLabel('Remove peer-zoë')));
+    await tester.pump();
+    expect(find.text('peer-zoë'), findsNothing);
+    expect(find.text('peer-bob'), findsOneWidget);
+
+    await tester.tap(submit);
     await tester.pumpAndSettle();
 
     expect(harness.profilesController.rooms, hasLength(1));
@@ -134,6 +141,57 @@ void main() {
     expect(room.nickname, 'Study Group');
     // the local profile is always added as a member
     expect(room.peerIds, containsAll(['peer-bob', 'layout-peer-id']));
+    expect(room.peerIds, isNot(contains('peer-zoë')));
+  });
+
+  testWidgets('add room adds the contact picked in the Contact select',
+      (tester) async {
+    final harness = await Harness.create();
+    harness.addContact(
+        FakeContact(id: 'peer-ada', contactNickname: 'Ada Lovelace'));
+    harness.addContact(
+        FakeContact(id: 'peer-grace', contactNickname: 'Grace Hopper'));
+
+    await tester.pumpWidget(buildDialogApp(harness));
+    await tester.tap(find.text('Room'));
+    await tester.pumpAndSettle();
+
+    final Finder dialog = find.byType(AddEntryDialog);
+    final Finder addContact =
+        buttonOf(find.bySemanticsLabel('Add contact to room'));
+
+    // The select starts on the first contact; open it and pick the second.
+    expect(find.descendant(of: dialog, matching: find.text('Ada Lovelace')),
+        findsOneWidget);
+    expect(find.text('Grace Hopper'), findsNothing);
+    await tester.tap(find.bySemanticsLabel('Contact'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Grace Hopper'));
+    await tester.pumpAndSettle();
+    expect(find.text('Grace Hopper'), findsOneWidget,
+        reason: 'the menu closed and the trigger shows the choice');
+
+    await tester.tap(addContact);
+    await tester.pump();
+    expect(find.bySemanticsLabel('Remove Grace Hopper'), findsOneWidget,
+        reason: 'the picked contact became a member chip');
+    expect(find.bySemanticsLabel('Remove Ada Lovelace'), findsNothing);
+
+    // The added contact leaves the select, which falls back to the next
+    // remaining contact instead of adding Grace a second time.
+    await tester.tap(addContact);
+    await tester.pump();
+    expect(find.text('This peer ID is already in the room'), findsNothing);
+    expect(find.bySemanticsLabel('Remove Ada Lovelace'), findsOneWidget);
+    expect(find.bySemanticsLabel('Contact'), findsNothing,
+        reason: 'with every contact added the select is hidden');
+
+    await tester.enterText(textFieldLabelled('Room name'), 'Compilers 101');
+    await tester.pump();
+    await tester.tap(buttonOf(find.text('Create Room')));
+    await tester.pumpAndSettle();
+    expect(harness.profilesController.rooms.values.single.peerIds,
+        containsAll(['peer-ada', 'peer-grace', 'layout-peer-id']));
   });
 
   testWidgets('add room reports invalid clipboard contents inline',
@@ -180,23 +238,12 @@ void main() {
     harness.stateController.roomJoin('peer-ada');
     harness.stateController.roomJoin('peer-grace');
 
-    await tester.pumpWidget(DefaultAssetBundle(
+    await pumpPageInShell(
+      tester,
+      const RoomDetailsWidget(),
       bundle: SvgAwareAssetBundle(),
-      child: MultiProvider(
-        providers: [
-          ChangeNotifierProvider<ProfilesController>.value(
-              value: harness.profilesController),
-          ChangeNotifierProvider<StateController>.value(
-              value: harness.stateController),
-          Provider<Telepathy>.value(value: _TestTelepathy()),
-          Provider<SoundPlayer>.value(value: FakeSoundPlayer()),
-        ],
-        child: MaterialApp(
-          theme: ThemeData(fontFamily: 'Nunito'),
-          home: const Scaffold(body: RoomDetailsWidget()),
-        ),
-      ),
-    ));
+      providers: providersFor(harness),
+    );
     await tester.pumpAndSettle();
 
     expect(find.text('Weekend Gaming'), findsOneWidget);

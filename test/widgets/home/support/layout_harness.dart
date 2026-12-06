@@ -1,9 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -17,11 +16,13 @@ import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/controllers/statistics_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
-import 'package:telepathy/core/theme/app_theme.dart';
+import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/screens/home/home_page.dart';
 
+import '../../../support/app_shell_harness.dart';
 import '../../../support/fake_contact.dart';
+import '../../chat/support/fake_chat_message.dart';
 
 /// Shared harness for the home-layout regression suites
 /// (https://github.com/chanderlud/telepathy/issues/58).
@@ -71,6 +72,28 @@ class FakeSoundPlayer implements SoundPlayer {
 }
 
 class FakeTelepathy implements Telepathy {
+  /// Messages handed to [sendChat], oldest first.
+  final List<ChatMessage> sentChats = <ChatMessage>[];
+
+  /// Builds the message locally, stamped as sent by the harness profile.
+  @override
+  ChatMessage buildChat({
+    required Contact contact,
+    required String text,
+    required List<(String, Uint8List)> attachments,
+  }) =>
+      FakeChatMessage(
+        text: text,
+        senderPeerId: 'layout-peer-id',
+        time: '09:41',
+        attachments: attachments,
+      );
+
+  @override
+  Future<void> sendChat({required ChatMessage message}) async {
+    sentChats.add(message);
+  }
+
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -118,6 +141,7 @@ class Harness {
   final StateController stateController;
   final ProfilesController profilesController;
   final AudioSettingsController audioSettingsController;
+  final FakeTelepathy telepathy = FakeTelepathy();
 
   Harness({
     required this.stateController,
@@ -184,29 +208,25 @@ class Harness {
     stateController.setStatus('Active');
   }
 
+  /// The real [HomePage] inside the production app shell (dark theme,
+  /// Nunito text metrics) with this harness's controllers and fakes.
   Widget buildApp() {
-    return DefaultAssetBundle(
+    return buildInShell(
+      const HomePage(),
       bundle: SvgAwareAssetBundle(),
-      child: MultiProvider(
-        providers: [
-          ChangeNotifierProvider<StateController>.value(value: stateController),
-          ChangeNotifierProvider<ProfilesController>.value(
-              value: profilesController),
-          ChangeNotifierProvider<AudioSettingsController>.value(
-              value: audioSettingsController),
-          ChangeNotifierProvider<StatisticsController>(
-              create: (_) => StatisticsController()),
-          ChangeNotifierProvider<ChatStateController>(
-              create: (_) => ChatStateController(FakeSoundPlayer())),
-          Provider<Telepathy>.value(value: FakeTelepathy()),
-          Provider<SoundPlayer>.value(value: FakeSoundPlayer()),
-        ],
-        child: MaterialApp(
-          // Match production text metrics (bundled app font).
-          theme: ThemeData(fontFamily: 'Nunito', textTheme: AppTheme.textTheme),
-          home: const HomePage(),
-        ),
-      ),
+      providers: [
+        ChangeNotifierProvider<StateController>.value(value: stateController),
+        ChangeNotifierProvider<ProfilesController>.value(
+            value: profilesController),
+        ChangeNotifierProvider<AudioSettingsController>.value(
+            value: audioSettingsController),
+        ChangeNotifierProvider<StatisticsController>(
+            create: (_) => StatisticsController()),
+        ChangeNotifierProvider<ChatStateController>(
+            create: (_) => ChatStateController(FakeSoundPlayer())),
+        Provider<Telepathy>.value(value: telepathy),
+        Provider<SoundPlayer>.value(value: FakeSoundPlayer()),
+      ],
     );
   }
 }

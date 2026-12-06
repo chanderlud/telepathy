@@ -1,7 +1,5 @@
 import 'package:collection/collection.dart';
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
+import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
@@ -9,9 +7,7 @@ import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
-
-const Color onlineDotColor = Color(0xFF22c55e);
-const Color offlineDotColor = Color(0xFF6b7280);
+import 'package:telepathy/ui/ui.dart';
 
 /// The panel shown while a room call is active: the room's name, a hangup
 /// control, and its members split into online and offline groups.
@@ -47,7 +43,7 @@ class RoomDetailsWidget extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.only(bottom: 12, left: 12, right: 12, top: 8),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.secondaryContainer,
+        color: context.tp.colors.bgPanel,
         borderRadius: BorderRadius.circular(10.0),
       ),
       child: Column(
@@ -69,16 +65,17 @@ class RoomDetailsWidget extends StatelessWidget {
                 const SizedBox(width: 8),
                 Text(
                   '${online.length}/${room.peerIds.length} online',
-                  style: TextStyle(fontSize: 13, color: Colors.grey.shade400),
+                  style: TextStyle(
+                      fontSize: 13, color: context.tp.colors.textMuted),
                 ),
                 const SizedBox(width: 4),
-                IconButton(
-                  visualDensity: VisualDensity.comfortable,
+                TpIconButton(
+                  density: TpDensity.comfortable,
                   tooltip: 'Leave room',
-                  icon: SvgPicture.asset(
-                    'assets/icons/PhoneOff.svg',
-                    semanticsLabel: 'End call icon',
-                    width: 32,
+                  icon: const TpIcon(
+                    TpIcons.phoneOff,
+                    semanticLabel: 'End call icon',
+                    size: 32,
                   ),
                   onPressed: () async {
                     outgoingSoundHandle?.cancel();
@@ -107,13 +104,13 @@ class RoomDetailsWidget extends StatelessWidget {
                 children: [
                   _MemberSection(
                     label: 'Online',
-                    color: onlineDotColor,
+                    color: context.tp.colors.success,
                     names: online.map(nicknameOf).toList(),
                   ),
                   if (offline.isNotEmpty)
                     _MemberSection(
                       label: 'Offline',
-                      color: offlineDotColor,
+                      color: context.tp.colors.offline,
                       names: offline.map(nicknameOf).toList(),
                     ),
                 ],
@@ -150,7 +147,7 @@ class _MemberSection extends StatelessWidget {
           Text(
             // Count-first phrasing matches the header's "N/M online" counter.
             '${names.length} ${label.toLowerCase()}',
-            style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
+            style: TextStyle(fontSize: 12, color: context.tp.colors.textMuted),
           ),
           const SizedBox(height: 6),
           Wrap(
@@ -178,18 +175,10 @@ class MemberStatusChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.tertiaryContainer,
-        borderRadius: BorderRadius.circular(14),
-        // The dialog surface tint matches tertiaryContainer, so the fill
-        // alone is invisible in dialogs; the outline keeps the chip legible
-        // in every context.
-        border: Border.all(
-          color: Theme.of(context).colorScheme.outline.withValues(alpha: 0.35),
-        ),
-      ),
+    return TpChip(
+      // The chip fill matches some dialog surfaces, so the outline keeps it
+      // legible in every context.
+      outlined: true,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [

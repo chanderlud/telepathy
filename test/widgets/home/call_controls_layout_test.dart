@@ -1,9 +1,9 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/screens/home/home_page.dart';
 import 'package:telepathy/widgets/call/call_controls.dart';
 
+import '../../support/control_finders.dart';
 import '../../support/fake_contact.dart';
 import 'support/layout_harness.dart';
 
@@ -18,15 +18,18 @@ void main() {
   setUpAll(Harness.loadAppFont);
 
   void expectBottomBarVisible(WidgetTester tester, Size canvas) {
-    // Every IconButton in the CallControls bottom row must be inside the
+    // Every button in the CallControls bottom row must be inside the
     // canvas. The bottom bar is the last row of buttons in CallControls.
-    final buttons = tester
-        .elementList(find.descendant(
-            of: find.byType(CallControls), matching: find.byType(IconButton)))
-        .toList();
-    expect(buttons, isNotEmpty);
-    for (final element in buttons) {
-      final rect = tester.getRect(find.byWidget(element.widget));
+    final buttons = find.descendant(
+      of: find.byType(CallControls),
+      matching: findSemanticsOwner(
+        (data) => data.flagsCollection.isButton,
+        description: 'button',
+      ),
+    );
+    expect(buttons, findsWidgets);
+    for (var i = 0; i < buttons.evaluate().length; i++) {
+      final rect = tester.getRect(buttons.at(i));
       expect(rect.bottom, lessThanOrEqualTo(canvas.height),
           reason: 'control bar clipped by the window bottom');
       expect(rect.top, greaterThanOrEqualTo(0));
@@ -79,6 +82,37 @@ void main() {
 
     expectBottomBarVisible(tester, const Size(620, 400));
   });
+
+  // Regular window sizes in both branches, including heights just above
+  // and below the compact breakpoint where the panel is tightest.
+  for (final Size canvas in const <Size>[
+    Size(400, 800),
+    Size(600, 690),
+    Size(605, 600),
+    Size(605, 560),
+    Size(1280, 720),
+    Size(1280, 690),
+    Size(1280, 600),
+  ]) {
+    testWidgets(
+        'sliders fit without scrolling at '
+        '${canvas.width.toInt()}x${canvas.height.toInt()}',
+        (WidgetTester tester) async {
+      final harness = await Harness.create();
+      final contact = FakeContact(id: 'c1', contactNickname: 'Profile 3');
+      harness.addContact(contact);
+      harness.startCallWith(contact);
+
+      setCanvasSize(tester, canvas);
+      await pumpApp(tester, harness);
+
+      final ScrollableState scrollable = tester.state(find.descendant(
+          of: find.byType(CallControls), matching: find.byType(Scrollable)));
+      expect(scrollable.position.maxScrollExtent, 0,
+          reason: 'the slider section scrolls at a regular window size');
+      expectBottomBarVisible(tester, canvas);
+    });
+  }
 
   testWidgets(
       'very short heights make the sliders scroll instead of '

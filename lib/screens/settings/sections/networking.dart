@@ -1,12 +1,11 @@
 import 'dart:core';
 import 'package:flutter/foundation.dart' show kIsWeb;
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart' hide Overlay;
+import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
-import 'package:telepathy/widgets/common/index.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class NetworkSettings extends StatefulWidget {
   final BoxConstraints constraints;
@@ -170,14 +169,13 @@ class NetworkSettingsState extends State<NetworkSettings> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.warning_amber_rounded,
-                        color: Colors.amber),
+                    TpIcon(TpIcons.warning, color: context.tp.colors.warning),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'Network settings cannot be changed during an active call or audio test.',
                         style: TextStyle(
-                          color: Colors.amber[800],
+                          color: context.tp.colors.warningText,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -199,13 +197,14 @@ class NetworkSettingsState extends State<NetworkSettings> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.error_outline, color: Colors.red),
+                    TpIcon(TpIcons.errorCircle,
+                        color: context.tp.colors.danger),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'Backend error: $_backendError',
                         style: TextStyle(
-                          color: Colors.red[700],
+                          color: context.tp.colors.dangerText,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -221,9 +220,9 @@ class NetworkSettingsState extends State<NetworkSettings> {
                   children: [
                     SizedBox(
                         width: width,
-                        child: TextInput(
-                          labelText: 'Bind Addresses',
-                          hintText: '0.0.0.0, ::, 127.0.0.1',
+                        child: TpTextField(
+                          label: 'Bind Addresses',
+                          hint: '0.0.0.0, ::, 127.0.0.1',
                           controller: _bindAddressesInput,
                           enabled: !isRestartSafe,
                           onChanged: (_) => _updateUnsavedChanges(),
@@ -231,8 +230,8 @@ class NetworkSettingsState extends State<NetworkSettings> {
                         )),
                     SizedBox(
                         width: width,
-                        child: TextInput(
-                          labelText: 'Listen Port',
+                        child: TpTextField(
+                          label: 'Listen Port',
                           controller: _listenPortInput,
                           enabled: !isRestartSafe,
                           onChanged: (_) => _updateUnsavedChanges(),
@@ -250,22 +249,21 @@ class NetworkSettingsState extends State<NetworkSettings> {
             _buildPkarrSection(width, isRestartSafe),
             if (unsavedChanges || _saveSucceeded) const SizedBox(height: 20),
             if (unsavedChanges)
-              Button(
-                text: 'Save Changes',
-                onPressed: saveChanges,
+              TpButton(
+                label: 'Save Changes',
+                onPressed: _isSaving || isRestartSafe ? null : saveChanges,
                 width: 100,
-                disabled: _isSaving || isRestartSafe,
               )
             else if (_saveSucceeded)
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.check_circle_outline, color: Colors.green),
+                  TpIcon(TpIcons.checkCircle, color: context.tp.colors.success),
                   const SizedBox(width: 8),
                   Text(
                     'Settings saved',
                     style: TextStyle(
-                      color: Colors.green[700],
+                      color: context.tp.colors.success,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -290,33 +288,35 @@ class NetworkSettingsState extends State<NetworkSettings> {
           children: [
             const Text('Use Custom Relays',
                 style: TextStyle(fontWeight: FontWeight.w600)),
-            CustomSwitch(
+            TpSwitch(
               value: _useCustomRelays,
-              disabled: isRestartSafe,
-              onChanged: (value) {
-                setState(() {
-                  _useCustomRelays = value;
-                  if (value) {
-                    // Toggling a previously-saved custom section back ON
-                    // restores the saved baseline into the visible
-                    // controller so the form matches what was last
-                    // persisted. If the section was never saved ON, the
-                    // baseline is empty and the user starts from a blank
-                    // form.
-                    _relays = List<String>.from(_savedRelays);
-                    _relaysInput.text = _savedRelays.join('\n');
-                    _relaysError = null;
-                  } else {
-                    // Toggling OFF must not clobber the saved baseline;
-                    // the dirty check and save path compare against
-                    // `_savedRelays`, not the in-memory `_relays`.
-                    _relays = [];
-                    _relaysInput.clear();
-                    _relaysError = null;
-                  }
-                });
-                _updateUnsavedChanges();
-              },
+              semanticLabel: 'Use Custom Relays',
+              onChanged: isRestartSafe
+                  ? null
+                  : (value) {
+                      setState(() {
+                        _useCustomRelays = value;
+                        if (value) {
+                          // Toggling a previously-saved custom section back ON
+                          // restores the saved baseline into the visible
+                          // controller so the form matches what was last
+                          // persisted. If the section was never saved ON, the
+                          // baseline is empty and the user starts from a blank
+                          // form.
+                          _relays = List<String>.from(_savedRelays);
+                          _relaysInput.text = _savedRelays.join('\n');
+                          _relaysError = null;
+                        } else {
+                          // Toggling OFF must not clobber the saved baseline;
+                          // the dirty check and save path compare against
+                          // `_savedRelays`, not the in-memory `_relays`.
+                          _relays = [];
+                          _relaysInput.clear();
+                          _relaysError = null;
+                        }
+                      });
+                      _updateUnsavedChanges();
+                    },
             ),
           ],
         ),
@@ -324,9 +324,9 @@ class NetworkSettingsState extends State<NetworkSettings> {
           const SizedBox(height: 10),
           SizedBox(
             width: widget.constraints.maxWidth,
-            child: TextInput(
-              labelText: 'Relay URLs',
-              hintText: 'https://relay.example.com\nhttps://relay2.example.com',
+            child: TpTextField(
+              label: 'Relay URLs',
+              hint: 'https://relay.example.com\nhttps://relay2.example.com',
               controller: _relaysInput,
               maxLines: 4,
               enabled: !isRestartSafe,
@@ -349,38 +349,40 @@ class NetworkSettingsState extends State<NetworkSettings> {
           children: [
             const Text('Use Custom DNS',
                 style: TextStyle(fontWeight: FontWeight.w600)),
-            CustomSwitch(
+            TpSwitch(
               value: _useCustomDns,
-              disabled: isRestartSafe,
-              onChanged: (value) {
-                setState(() {
-                  _useCustomDns = value;
-                  if (value) {
-                    // Toggling a previously-saved custom section back ON
-                    // restores the saved baseline into the visible
-                    // controllers so the form matches what was last
-                    // persisted.
-                    _dnsEndpoint = _savedDnsEndpoint;
-                    _dnsOriginDomain = _savedDnsOriginDomain;
-                    _dnsEndpointInput.text = _savedDnsEndpoint;
-                    _dnsOriginDomainInput.text = _savedDnsOriginDomain;
-                    _dnsEndpointError = null;
-                    _dnsOriginDomainError = null;
-                  } else {
-                    // Toggling OFF must not clobber the saved baselines;
-                    // the dirty check and save path compare against
-                    // `_savedDnsEndpoint` / `_savedDnsOriginDomain`, not
-                    // the in-memory fields.
-                    _dnsEndpoint = '';
-                    _dnsOriginDomain = '';
-                    _dnsEndpointInput.clear();
-                    _dnsOriginDomainInput.clear();
-                    _dnsEndpointError = null;
-                    _dnsOriginDomainError = null;
-                  }
-                });
-                _updateUnsavedChanges();
-              },
+              semanticLabel: 'Use Custom DNS',
+              onChanged: isRestartSafe
+                  ? null
+                  : (value) {
+                      setState(() {
+                        _useCustomDns = value;
+                        if (value) {
+                          // Toggling a previously-saved custom section back ON
+                          // restores the saved baseline into the visible
+                          // controllers so the form matches what was last
+                          // persisted.
+                          _dnsEndpoint = _savedDnsEndpoint;
+                          _dnsOriginDomain = _savedDnsOriginDomain;
+                          _dnsEndpointInput.text = _savedDnsEndpoint;
+                          _dnsOriginDomainInput.text = _savedDnsOriginDomain;
+                          _dnsEndpointError = null;
+                          _dnsOriginDomainError = null;
+                        } else {
+                          // Toggling OFF must not clobber the saved baselines;
+                          // the dirty check and save path compare against
+                          // `_savedDnsEndpoint` / `_savedDnsOriginDomain`, not
+                          // the in-memory fields.
+                          _dnsEndpoint = '';
+                          _dnsOriginDomain = '';
+                          _dnsEndpointInput.clear();
+                          _dnsOriginDomainInput.clear();
+                          _dnsEndpointError = null;
+                          _dnsOriginDomainError = null;
+                        }
+                      });
+                      _updateUnsavedChanges();
+                    },
             ),
           ],
         ),
@@ -392,9 +394,9 @@ class NetworkSettingsState extends State<NetworkSettings> {
             children: [
               SizedBox(
                 width: width,
-                child: TextInput(
-                  labelText: 'DNS Endpoint',
-                  hintText: '127.0.0.1:5353',
+                child: TpTextField(
+                  label: 'DNS Endpoint',
+                  hint: '127.0.0.1:5353',
                   controller: _dnsEndpointInput,
                   enabled: !isRestartSafe,
                   onChanged: (_) => _updateUnsavedChanges(),
@@ -403,9 +405,9 @@ class NetworkSettingsState extends State<NetworkSettings> {
               ),
               SizedBox(
                 width: width,
-                child: TextInput(
-                  labelText: 'DNS Origin Domain',
-                  hintText: '_iroh.example.com.',
+                child: TpTextField(
+                  label: 'DNS Origin Domain',
+                  hint: '_iroh.example.com.',
                   controller: _dnsOriginDomainInput,
                   enabled: !isRestartSafe,
                   onChanged: (_) => _updateUnsavedChanges(),
@@ -429,31 +431,33 @@ class NetworkSettingsState extends State<NetworkSettings> {
           children: [
             const Text('Use Custom Pkarr Relay',
                 style: TextStyle(fontWeight: FontWeight.w600)),
-            CustomSwitch(
+            TpSwitch(
               value: _useCustomPkarr,
-              disabled: isRestartSafe,
-              onChanged: (value) {
-                setState(() {
-                  _useCustomPkarr = value;
-                  if (value) {
-                    // Toggling a previously-saved custom section back ON
-                    // restores the saved baseline into the visible
-                    // controller so the form matches what was last
-                    // persisted.
-                    _pkarrRelay = _savedPkarrRelay;
-                    _pkarrRelayInput.text = _savedPkarrRelay;
-                    _pkarrRelayError = null;
-                  } else {
-                    // Toggling OFF must not clobber the saved baseline;
-                    // the dirty check and save path compare against
-                    // `_savedPkarrRelay`, not the in-memory `_pkarrRelay`.
-                    _pkarrRelay = '';
-                    _pkarrRelayInput.clear();
-                    _pkarrRelayError = null;
-                  }
-                });
-                _updateUnsavedChanges();
-              },
+              semanticLabel: 'Use Custom Pkarr Relay',
+              onChanged: isRestartSafe
+                  ? null
+                  : (value) {
+                      setState(() {
+                        _useCustomPkarr = value;
+                        if (value) {
+                          // Toggling a previously-saved custom section back ON
+                          // restores the saved baseline into the visible
+                          // controller so the form matches what was last
+                          // persisted.
+                          _pkarrRelay = _savedPkarrRelay;
+                          _pkarrRelayInput.text = _savedPkarrRelay;
+                          _pkarrRelayError = null;
+                        } else {
+                          // Toggling OFF must not clobber the saved baseline;
+                          // the dirty check and save path compare against
+                          // `_savedPkarrRelay`, not the in-memory `_pkarrRelay`.
+                          _pkarrRelay = '';
+                          _pkarrRelayInput.clear();
+                          _pkarrRelayError = null;
+                        }
+                      });
+                      _updateUnsavedChanges();
+                    },
             ),
           ],
         ),
@@ -461,9 +465,9 @@ class NetworkSettingsState extends State<NetworkSettings> {
           const SizedBox(height: 10),
           SizedBox(
             width: width,
-            child: TextInput(
-              labelText: 'Pkarr Relay',
-              hintText: 'https://pkarr.example.com',
+            child: TpTextField(
+              label: 'Pkarr Relay',
+              hint: 'https://pkarr.example.com',
               controller: _pkarrRelayInput,
               enabled: !isRestartSafe,
               onChanged: (_) => _updateUnsavedChanges(),

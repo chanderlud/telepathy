@@ -1,8 +1,7 @@
 import 'dart:core';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart' hide Overlay;
+import 'package:flutter/widgets.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/screens/settings/header.dart';
 import 'package:telepathy/screens/settings/logs.dart';
@@ -12,6 +11,7 @@ import 'package:telepathy/screens/settings/sections/general.dart';
 import 'package:telepathy/screens/settings/sections/networking.dart';
 import 'package:telepathy/screens/settings/sections/overlay.dart';
 import 'package:telepathy/screens/settings/sections/profiles.dart';
+import 'package:telepathy/ui/ui.dart';
 
 enum SettingsSection {
   general,
@@ -192,7 +192,7 @@ class SettingsPageState extends State<SettingsPage>
                           child: Container(
                             width: 200,
                             decoration: BoxDecoration(
-                              color: Theme.of(context).colorScheme.surfaceDim,
+                              color: context.tp.colors.bgSunken,
                               borderRadius: const BorderRadius.only(
                                 topRight: Radius.circular(8),
                                 bottomRight: Radius.circular(8),

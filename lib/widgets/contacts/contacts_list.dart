@@ -1,6 +1,4 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
+import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
@@ -11,6 +9,7 @@ import 'package:telepathy/widgets/contacts/add_entry_dialog.dart';
 import 'package:telepathy/widgets/contacts/contact_widget.dart';
 import 'package:telepathy/widgets/contacts/room_widget.dart';
 import 'package:telepathy/widgets/contacts/snap_scroll_physics.dart';
+import 'package:telepathy/ui/ui.dart';
 
 const double managerStatusSize = 28;
 const double contactsHeaderHeight = 36;
@@ -50,7 +49,7 @@ class ContactsList extends StatelessWidget {
         top: isCompact ? 2 : 8,
       ),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.secondaryContainer,
+        color: context.tp.colors.bgPanel,
         borderRadius: BorderRadius.circular(10.0),
       ),
       child: Column(
@@ -87,23 +86,21 @@ class ContactsList extends StatelessWidget {
                         children: [
                           Text(
                             'Contacts',
-                            style: Theme.of(context).textTheme.titleLarge,
+                            style: context.tp.type.heading,
                           ),
                           const SizedBox(width: 10),
                           SizedBox.square(
                             dimension: addButtonSize,
-                            child: IconButton(
+                            child: TpIconButton(
                               onPressed: () => showAddEntryDialog(context),
+                              semanticLabel: 'Add contact or room',
                               constraints: const BoxConstraints.tightFor(
                                 width: addButtonSize,
                                 height: addButtonSize,
                               ),
                               padding: EdgeInsets.zero,
-                              icon: SvgPicture.asset(
-                                'assets/icons/Plus.svg',
-                                width: addIconSize,
-                                height: addIconSize,
-                              ),
+                              icon:
+                                  const TpIcon(TpIcons.plus, size: addIconSize),
                             ),
                           ),
                         ],
@@ -116,8 +113,7 @@ class ContactsList extends StatelessWidget {
                         child: Container(
                           height: 34,
                           decoration: BoxDecoration(
-                            color:
-                                Theme.of(context).colorScheme.tertiaryContainer,
+                            color: context.tp.colors.bgRaised,
                             borderRadius: BorderRadius.circular(10),
                           ),
                           padding: EdgeInsets.only(
@@ -131,8 +127,7 @@ class ContactsList extends StatelessWidget {
                                   fit: FlexFit.loose,
                                   child: Text(
                                     'Session Manager',
-                                    style:
-                                        Theme.of(context).textTheme.labelLarge,
+                                    style: context.tp.type.strong,
                                     overflow: TextOverflow.ellipsis,
                                     maxLines: 1,
                                   ),
@@ -143,7 +138,7 @@ class ContactsList extends StatelessWidget {
                                 const SizedBox(width: 10),
                                 SizedBox.square(
                                   dimension: 28,
-                                  child: IconButton(
+                                  child: TpIconButton(
                                     onPressed: () {
                                       telepathy.restartManager();
                                     },
@@ -152,15 +147,10 @@ class ContactsList extends StatelessWidget {
                                       height: 28,
                                     ),
                                     padding: EdgeInsets.zero,
-                                    icon: SvgPicture.asset(
-                                      'assets/icons/Restart.svg',
-                                      colorFilter: const ColorFilter.mode(
-                                        Color(0xFFdc2626),
-                                        BlendMode.srcIn,
-                                      ),
-                                      semanticsLabel: 'Restart session manager',
-                                      width: 24,
-                                      height: 24,
+                                    icon: TpIcon(
+                                      TpIcons.restart,
+                                      color: context.tp.colors.danger,
+                                      semanticLabel: 'Restart session manager',
                                     ),
                                   ),
                                 ),
@@ -178,7 +168,7 @@ class ContactsList extends StatelessWidget {
             fit: FlexFit.loose,
             child: Container(
               decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.tertiaryContainer,
+                color: context.tp.colors.bgRaised,
                 borderRadius: BorderRadius.circular(10),
               ),
               padding: const EdgeInsets.symmetric(vertical: 3),
@@ -227,37 +217,28 @@ class ContactsList extends StatelessWidget {
 }
 
 Widget managerStatusIcon(BuildContext context, ManagerState managerState) {
-  final colorScheme = Theme.of(context).colorScheme;
+  final colors = context.tp.colors;
 
   return SizedBox.square(
     dimension: managerStatusSize,
     child: Center(
       child: switch (managerState) {
-        ManagerState.active => SvgPicture.asset(
-            'assets/icons/ShieldYes.svg',
-            semanticsLabel: 'Manager active icon',
-            colorFilter: ColorFilter.mode(
-              colorScheme.primary,
-              BlendMode.srcIn,
-            ),
-            width: managerStatusSize,
-            height: managerStatusSize,
+        ManagerState.active => TpIcon(
+            TpIcons.shieldYes,
+            semanticLabel: 'Manager active icon',
+            color: colors.accent,
+            size: managerStatusSize,
           ),
-        ManagerState.starting => const SizedBox.square(
-            dimension: 18,
-            child: CircularProgressIndicator(
-              strokeWidth: 3,
-            ),
+        ManagerState.starting => const TpSpinner(
+            size: 18,
+            strokeWidth: 3,
+            semanticLabel: 'Session manager starting',
           ),
-        ManagerState.failed || ManagerState.stopped => SvgPicture.asset(
-            'assets/icons/ShieldOff.svg',
-            semanticsLabel: 'Manager inactive icon',
-            colorFilter: const ColorFilter.mode(
-              Color(0xFFdc2626),
-              BlendMode.srcIn,
-            ),
-            width: managerStatusSize,
-            height: managerStatusSize,
+        ManagerState.failed || ManagerState.stopped => TpIcon(
+            TpIcons.shieldOff,
+            semanticLabel: 'Manager inactive icon',
+            color: colors.danger,
+            size: managerStatusSize,
           ),
       },
     ),

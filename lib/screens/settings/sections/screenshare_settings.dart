@@ -1,5 +1,4 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/core/constants/audio_constants.dart'
     as audio_constants;
@@ -7,7 +6,7 @@ import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/core/rust/types.dart';
-import 'package:telepathy/widgets/common/index.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class ScreenshareSettings extends StatefulWidget {
   final BoxConstraints constraints;
@@ -113,16 +112,15 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
           spacing: 20,
           runSpacing: 20,
           children: [
-            DropDown(
+            TpSelect<String>(
               label: 'Encoder',
               enabled: canCapture,
-              items: encoders.map((d) => (d, d)).toList(),
-              initialSelection:
-                  _recordingConfig?.encoder() ?? encoders.firstOrNull,
-              onSelected: (String? value) {
-                if (value == null) {
-                  return;
-                } else if (_temporaryConfig == null) {
+              items: encoders
+                  .map((d) => TpSelectItem(value: d, label: d))
+                  .toList(),
+              value: _recordingConfig?.encoder() ?? encoders.firstOrNull,
+              onSelected: (String value) {
+                if (_temporaryConfig == null) {
                   initTemporaryConfig(value, null, null, null);
                 } else {
                   setState(() {
@@ -132,16 +130,14 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
               },
               width: width,
             ),
-            DropDown(
+            TpSelect<String>(
               label: 'Capture Device',
               enabled: canCapture,
-              items: devices.map((d) => (d, d)).toList(),
-              initialSelection:
-                  _recordingConfig?.device() ?? devices.firstOrNull,
-              onSelected: (String? value) {
-                if (value == null) {
-                  return;
-                } else if (_temporaryConfig == null) {
+              items:
+                  devices.map((d) => TpSelectItem(value: d, label: d)).toList(),
+              value: _recordingConfig?.device() ?? devices.firstOrNull,
+              onSelected: (String value) {
+                if (_temporaryConfig == null) {
                   initTemporaryConfig(null, value, null, null);
                 } else {
                   setState(() {
@@ -154,19 +150,17 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
           ],
         ),
         const SizedBox(height: 20),
-        DropDown(
+        TpSelect<String>(
           label: 'Framerate (FPS)',
           enabled: canCapture,
           items: const [
-            ('15', '15 FPS'),
-            ('30', '30 FPS'),
-            ('60', '60 FPS'),
-            ('120', '120 FPS'),
+            TpSelectItem(value: '15', label: '15 FPS'),
+            TpSelectItem(value: '30', label: '30 FPS'),
+            TpSelectItem(value: '60', label: '60 FPS'),
+            TpSelectItem(value: '120', label: '120 FPS'),
           ],
-          initialSelection: currentFramerate.toString(),
-          onSelected: (String? value) {
-            if (value == null) return;
-
+          value: currentFramerate.toString(),
+          onSelected: (String value) {
             final int fps = int.tryParse(value) ?? defaultFramerate();
 
             if (_temporaryConfig == null) {
@@ -187,11 +181,12 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
               'Bitrate',
               style: TextStyle(fontSize: 16),
             ),
-            Slider(
+            TpSlider(
               min: audio_constants.minBitrate.toDouble(),
               max: audio_constants.maxBitrate.toDouble(),
               value: bitrateValue,
               label: '${(bitrateValue / 1000000).round()}mbps',
+              semanticLabel: 'Bitrate',
               onChanged: !canCapture
                   ? null
                   : (double value) {
@@ -209,46 +204,47 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
           ],
         ),
         const SizedBox(height: 20),
-        Button(
-            text: _loading ? 'Verifying' : 'Save',
-            disabled: !canCapture || _temporaryConfig == null || _loading,
-            onPressed: () async {
-              if (_loading) return;
+        TpButton(
+            label: _loading ? 'Verifying' : 'Save',
+            onPressed: !canCapture || _temporaryConfig == null || _loading
+                ? null
+                : () async {
+                    if (_loading) return;
 
-              setState(() {
-                _loading = true;
-              });
+                    setState(() {
+                      _loading = true;
+                    });
 
-              final networkSettingsController =
-                  context.read<NetworkSettingsController>();
+                    final networkSettingsController =
+                        context.read<NetworkSettingsController>();
 
-              try {
-                await networkSettingsController.screenshareConfig
-                    .updateRecordingConfig(
-                        encoder: _temporaryConfig!.encoder,
-                        device: _temporaryConfig!.device,
-                        bitrate: _temporaryConfig!.bitrate,
-                        framerate: _temporaryConfig!.framerate,
-                        height: _temporaryConfig!.height);
-              } on DartError catch (e) {
-                setState(() {
-                  _loading = false;
-                });
+                    try {
+                      await networkSettingsController.screenshareConfig
+                          .updateRecordingConfig(
+                              encoder: _temporaryConfig!.encoder,
+                              device: _temporaryConfig!.device,
+                              bitrate: _temporaryConfig!.bitrate,
+                              framerate: _temporaryConfig!.framerate,
+                              height: _temporaryConfig!.height);
+                    } on DartError catch (e) {
+                      setState(() {
+                        _loading = false;
+                      });
 
-                if (context.mounted) {
-                  showErrorDialog(
-                      context, 'Error in Encoder Selection', e.message);
-                }
+                      if (context.mounted) {
+                        showErrorDialog(
+                            context, 'Error in Encoder Selection', e.message);
+                      }
 
-                return;
-              }
+                      return;
+                    }
 
-              networkSettingsController.saveScreenshareConfig();
-              setState(() {
-                _temporaryConfig = null;
-                _loading = false;
-              });
-            }),
+                    networkSettingsController.saveScreenshareConfig();
+                    setState(() {
+                      _temporaryConfig = null;
+                      _loading = false;
+                    });
+                  }),
       ],
     );
   }

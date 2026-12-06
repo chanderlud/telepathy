@@ -1,8 +1,7 @@
 import 'dart:async';
-import 'dart:typed_data';
 
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,11 +13,42 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/call/call_controls.dart';
 
+import '../../support/control_finders.dart';
 import '../../support/fake_contact.dart';
+import '../../support/test_page.dart';
+import '../home/support/layout_harness.dart' show FakeSoundPlayer;
 
 class _OpaqueTelepathy implements Telepathy {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Records the audio settings the controls push to the backend.
+class _RecordingTelepathy implements Telepathy {
+  final List<bool> muted = [];
+  final List<bool> deafened = [];
+  final List<double> outputVolumes = [];
+  final List<double> inputVolumes = [];
+  final List<double> rmsThresholds = [];
+
+  @override
+  void setMuted({required bool muted}) => this.muted.add(muted);
+
+  @override
+  void setDeafened({required bool deafened}) => this.deafened.add(deafened);
+
+  @override
+  void setOutputVolume({required double decibel}) => outputVolumes.add(decibel);
+
+  @override
+  void setInputVolume({required double decibel}) => inputVolumes.add(decibel);
+
+  @override
+  void setRmsThreshold({required double decimal}) => rmsThresholds.add(decimal);
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -50,26 +80,43 @@ VideoCapabilities _capabilities({required bool available}) => VideoCapabilities(
       receiveFormats: const [],
     );
 
-Future<void> _pumpControls(
+Future<AudioSettingsController> _pumpControls(
   WidgetTester tester, {
   required StateController state,
-  required VideoControlActions actions,
+  VideoControlActions? actions,
+  Telepathy? telepathy,
+  SoundPlayer? player,
 }) async {
   final audio = AudioSettingsController(options: SharedPreferencesAsync());
   await audio.init();
   addTearDown(audio.dispose);
-  await tester.pumpWidget(
-    MultiProvider(
-      providers: [
-        ChangeNotifierProvider.value(value: state),
-        ChangeNotifierProvider.value(value: audio),
-        Provider<Telepathy>.value(value: _OpaqueTelepathy()),
-        Provider<SoundPlayer>.value(value: _OpaquePlayer()),
-      ],
-      child: MaterialApp(
-          home: Scaffold(body: CallControls(videoActions: actions))),
-    ),
+  await pumpPageInShell(
+    tester,
+    CallControls(videoActions: actions),
+    providers: [
+      ChangeNotifierProvider.value(value: state),
+      ChangeNotifierProvider.value(value: audio),
+      Provider<Telepathy>.value(value: telepathy ?? _OpaqueTelepathy()),
+      Provider<SoundPlayer>.value(value: player ?? _OpaquePlayer()),
+    ],
   );
+  return audio;
+}
+
+/// The slider whose accessible name is [label].
+Finder _slider(String label) => find.byWidgetPredicate(
+    (widget) => widget is TpSlider && widget.semanticLabel == label,
+    description: 'TpSlider "$label"');
+
+/// Every screenshare error is shown through one dialog titled
+/// 'Screenshare Unavailable'. Checks both its visible title and the route
+/// stack, so the assertion keeps failing if any dialog route is pushed,
+/// whatever widget renders it.
+void _expectNoDialog(WidgetTester tester) {
+  expect(find.text('Screenshare Unavailable'), findsNothing,
+      reason: 'no screenshare error may be shown');
+  expect(tester.state<NavigatorState>(find.byType(Navigator)).canPop(), isFalse,
+      reason: 'no dialog route may be pushed over the controls');
 }
 
 void _publish(
@@ -83,10 +130,7 @@ void _publish(
       terminalReason: reason,
     ));
 
-final _shareButton = find.ancestor(
-  of: find.bySemanticsLabel('Screenshare icon'),
-  matching: find.byType(IconButton),
-);
+final _shareButton = buttonOf(find.bySemanticsLabel('Screenshare icon'));
 
 void _callDesktop(StateController state) {
   state.promotePendingCallAttempt(state.setPendingContact(
@@ -102,6 +146,127 @@ void main() {
 
   tearDown(() {
     SharedPreferencesAsyncPlatform.instance = null;
+  });
+
+  testWidgets('mute button toggles the microphone and names its next action',
+      (tester) async {
+    final state = StateController();
+    final telepathy = _RecordingTelepathy();
+    await _pumpControls(tester,
+        state: state, telepathy: telepathy, player: FakeSoundPlayer());
+
+    expect(find.bySemanticsLabel('Mute microphone'), findsOneWidget);
+    expect(svgIcon('Microphone'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel('Mute microphone'));
+    await tester.pumpAndSettle();
+    expect(state.isMuted, isTrue);
+    expect(telepathy.muted, [true]);
+    expect(find.bySemanticsLabel('Unmute microphone'), findsOneWidget);
+    expect(svgIcon('MicrophoneOff'), findsOneWidget);
+
+    // Keyboard activation reaches the same action.
+    Focus.of(tester.element(svgIcon('MicrophoneOff'))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(state.isMuted, isFalse);
+    expect(telepathy.muted, [true, false]);
+    expect(find.bySemanticsLabel('Mute microphone'), findsOneWidget);
+  });
+
+  testWidgets('mute button does nothing while deafened', (tester) async {
+    final state = StateController()..deafen();
+    final telepathy = _RecordingTelepathy();
+    await _pumpControls(tester,
+        state: state, telepathy: telepathy, player: FakeSoundPlayer());
+
+    expect(find.bySemanticsLabel('Unmute microphone'), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel('Unmute microphone'));
+    await tester.pumpAndSettle();
+    expect(state.isMuted, isTrue, reason: 'deafening keeps the mic muted');
+    expect(telepathy.muted, isEmpty);
+  });
+
+  testWidgets('deafen button toggles output and names its next action',
+      (tester) async {
+    final state = StateController();
+    final telepathy = _RecordingTelepathy();
+    await _pumpControls(tester,
+        state: state, telepathy: telepathy, player: FakeSoundPlayer());
+
+    await tester.tap(find.bySemanticsLabel('Deafen'));
+    await tester.pumpAndSettle();
+    expect(state.isDeafened, isTrue);
+    expect(telepathy.deafened, [true]);
+    expect(telepathy.muted, [true]);
+    expect(find.bySemanticsLabel('Undeafen'), findsOneWidget);
+    expect(svgIcon('SpeakerOff'), findsOneWidget);
+
+    await tester.tap(find.bySemanticsLabel('Undeafen'));
+    await tester.pumpAndSettle();
+    expect(state.isDeafened, isFalse);
+    expect(telepathy.deafened, [true, false]);
+    expect(telepathy.muted, [true, false]);
+    expect(find.bySemanticsLabel('Deafen'), findsOneWidget);
+  });
+
+  testWidgets('settings and screenshare buttons have accessible names',
+      (tester) async {
+    final state = StateController();
+    await _pumpControls(tester, state: state);
+
+    expect(
+        tester.getSemantics(buttonOf(svgIcon('Settings'))),
+        isSemantics(
+            label: 'Settings',
+            isButton: true,
+            hasEnabledState: true,
+            isEnabled: true));
+    // No direct call yet, so screen sharing is unavailable.
+    expect(
+        tester.getSemantics(_shareButton),
+        isSemantics(
+            label: 'Share screen',
+            isButton: true,
+            hasEnabledState: true,
+            isEnabled: false));
+  });
+
+  testWidgets('sliders set the volumes and sensitivity they are named for',
+      (tester) async {
+    final state = StateController();
+    final telepathy = _RecordingTelepathy();
+    final audio = await _pumpControls(tester,
+        state: state, telepathy: telepathy, player: FakeSoundPlayer());
+
+    expect(find.byType(TpSlider), findsNWidgets(3));
+    expect(findSlider(), findsNWidgets(3));
+
+    Future<void> tapAt(String label, double fraction) async {
+      final Rect rect = tester.getRect(_slider(label));
+      await tester
+          .tapAt(Offset(rect.left + rect.width * fraction, rect.center.dy));
+      await tester.pumpAndSettle();
+    }
+
+    await tapAt('Output Volume', 0.75);
+    expect(audio.outputVolume, closeTo(7.5, 0.001));
+    expect(telepathy.outputVolumes.single, closeTo(7.5, 0.001));
+
+    await tapAt('Input Volume', 0.25);
+    expect(audio.inputVolume, closeTo(-7.5, 0.001));
+    expect(telepathy.inputVolumes.single, closeTo(-7.5, 0.001));
+
+    // Sensitivity runs from -16 to 50 dB.
+    await tapAt('Input Sensitivity', 0.5);
+    expect(audio.inputSensitivity, closeTo(17, 0.001));
+    expect(telepathy.rmsThresholds.single, closeTo(17, 0.001));
+
+    // The values stay inside the slider bounds at the very ends.
+    await tapAt('Output Volume', 0);
+    expect(audio.outputVolume, -15);
+    expect(telepathy.outputVolumes.last, -15);
   });
 
   testWidgets('desktop control requests display and stops the local share',
@@ -141,7 +306,7 @@ void main() {
         reason: VideoTerminalReason.stopped);
     await tester.pump();
     expect(state.isSendingScreenshare, isFalse);
-    expect(find.byType(AlertDialog), findsNothing);
+    _expectNoDialog(tester);
   });
 
   testWidgets('explains a share the peer rejects after the request',
@@ -183,11 +348,7 @@ void main() {
     );
 
     await _pumpControls(tester, state: state, actions: actions);
-    final screenshareButton = find.ancestor(
-      of: find.bySemanticsLabel('Screenshare icon'),
-      matching: find.byType(IconButton),
-    );
-    tester.widget<IconButton>(screenshareButton).onPressed!();
+    await tester.tap(_shareButton);
     await tester.pumpAndSettle();
 
     expect(find.text('Screenshare Unavailable'), findsOneWidget);
@@ -222,16 +383,16 @@ void main() {
             return stopping.future;
           },
         ));
-    final press = tester.widget<IconButton>(_shareButton).onPressed!;
-    press();
-    press();
+    // Two clicks land before the controls rebuild.
+    await tester.tap(_shareButton);
+    await tester.tap(_shareButton);
     await tester.pump();
     expect(probes, 0);
     expect(stopped, [identity]);
     expect(starts, 0);
     stopping.complete(VideoStopOutcome.notFound);
-    await tester.pump();
-    expect(find.byType(Dialog), findsNothing);
+    await tester.pumpAndSettle();
+    _expectNoDialog(tester);
   });
 
   testWidgets(
@@ -288,9 +449,9 @@ void main() {
             },
             stop: (_) async => VideoStopOutcome.stopped,
           ));
-      final press = tester.widget<IconButton>(_shareButton).onPressed!;
-      press();
-      press();
+      // Two clicks land before the controls rebuild.
+      await tester.tap(_shareButton);
+      await tester.tap(_shareButton);
       await tester.pump();
       state.endOfCall();
       if (redial) _callDesktop(state);
@@ -328,7 +489,7 @@ void main() {
     response.complete(const VideoStartOutcome.unavailable(
         VideoUnavailable.runtimeUnavailable()));
     await tester.pumpAndSettle();
-    expect(find.byType(AlertDialog), findsNothing);
+    _expectNoDialog(tester);
     await tester.pump(const Duration(seconds: 1));
   });
 
@@ -350,9 +511,9 @@ void main() {
     state.endOfCall();
     _callDesktop(state);
     response.complete(VideoStartOutcome.requested(_identity()));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(state.isSendingScreenshare, isFalse);
-    expect(find.byType(AlertDialog), findsNothing);
+    _expectNoDialog(tester);
     await tester.pump(const Duration(seconds: 1));
   });
 
