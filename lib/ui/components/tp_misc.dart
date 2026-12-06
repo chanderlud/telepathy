@@ -37,6 +37,7 @@ class _TpSpinnerState extends State<TpSpinner>
   Widget build(BuildContext context) {
     final theme = context.tp;
     return Semantics(
+      container: widget.semanticLabel != null,
       label: widget.semanticLabel,
       liveRegion: widget.semanticLabel != null,
       child: SizedBox.square(

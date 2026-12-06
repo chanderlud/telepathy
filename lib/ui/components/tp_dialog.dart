@@ -94,7 +94,10 @@ class TpDialog extends StatelessWidget {
         : ConstrainedBox(
             constraints:
                 const BoxConstraints(minWidth: minWidth, maxWidth: maxWidth),
-            child: IntrinsicWidth(child: surface),
+            // Like Material dialogs, size to content in 56 px steps, so
+            // content measured by intrinsic width (a Wrap, for example) gets
+            // a little slack instead of wrapping early.
+            child: IntrinsicWidth(stepWidth: 56, child: surface),
           );
 
     return Semantics(
