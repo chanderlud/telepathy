@@ -9,6 +9,7 @@ import 'package:telepathy/widgets/common/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/widgets/chat/message_item.dart';
 import 'package:telepathy/widgets/chat/selected_attachments.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class ChatWidget extends StatefulWidget {
   const ChatWidget({super.key});
@@ -18,9 +19,9 @@ class ChatWidget extends StatefulWidget {
 }
 
 class ChatWidgetState extends State<ChatWidget> {
-  static const OutlineInputBorder _noBorder = OutlineInputBorder(
-    borderSide: BorderSide(color: Colors.transparent),
-  );
+  static OutlineInputBorder _noBorder(TpColors colors) => OutlineInputBorder(
+        borderSide: BorderSide(color: colors.transparent),
+      );
 
   final FocusNode _focusNode = FocusNode();
   late final ChatInputController _chatInputController;
@@ -130,12 +131,12 @@ class ChatWidgetState extends State<ChatWidget> {
               Container(
                 height: 50,
                 decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.tertiaryContainer,
+                  color: context.tp.colors.bgRaised,
                   borderRadius: BorderRadius.circular(10.0),
                   border: Border.all(
                       color: chatStateController.active
-                          ? Colors.grey.shade400
-                          : Colors.grey.shade600),
+                          ? context.tp.colors.borderStrong
+                          : context.tp.colors.borderMuted),
                 ),
                 padding: EdgeInsets.symmetric(
                     horizontal: chatStateController.active ? 4 : 12),
@@ -151,7 +152,7 @@ class ChatWidgetState extends State<ChatWidget> {
                           semanticsLabel: 'Attachment button icon',
                           width: 26,
                         ),
-                        hoverColor: Colors.transparent,
+                        hoverColor: context.tp.colors.transparent,
                       ),
                     Flexible(
                         fit: FlexFit.loose,
@@ -167,10 +168,10 @@ class ChatWidgetState extends State<ChatWidget> {
                                 ? 'Message'
                                 : 'Chat disabled',
                             floatingLabelBehavior: FloatingLabelBehavior.never,
-                            disabledBorder: _noBorder,
-                            border: _noBorder,
-                            focusedBorder: _noBorder,
-                            enabledBorder: _noBorder,
+                            disabledBorder: _noBorder(context.tp.colors),
+                            border: _noBorder(context.tp.colors),
+                            focusedBorder: _noBorder(context.tp.colors),
+                            enabledBorder: _noBorder(context.tp.colors),
                             contentPadding:
                                 const EdgeInsets.symmetric(horizontal: 2),
                           ),
@@ -187,7 +188,7 @@ class ChatWidgetState extends State<ChatWidget> {
                           semanticsLabel: 'Send button icon',
                           width: 32,
                         ),
-                        hoverColor: Colors.transparent,
+                        hoverColor: context.tp.colors.transparent,
                       )
                   ],
                 ),
@@ -202,7 +203,7 @@ class ChatWidgetState extends State<ChatWidget> {
   void showAttachmentMenu(Offset position, File? file) {
     showDialog(
       context: context,
-      barrierColor: Colors.transparent,
+      barrierColor: context.tp.colors.transparent,
       builder: (BuildContext context) {
         return CustomPositionedDialog(position: position, file: file);
       },

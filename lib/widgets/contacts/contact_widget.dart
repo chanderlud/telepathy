@@ -10,6 +10,7 @@ import 'package:telepathy/widgets/common/index.dart';
 import 'package:telepathy/core/rust/types.dart';
 
 import 'call_start_lifecycle.dart';
+import 'package:telepathy/ui/ui.dart';
 
 /// A widget which displays a single contact.
 class ContactWidget extends StatefulWidget {
@@ -204,11 +205,11 @@ class ContactWidgetState extends State<ContactWidget> {
               });
             });
       },
-      hoverColor: Colors.transparent,
+      hoverColor: context.tp.colors.transparent,
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
         decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.secondaryContainer,
+          color: context.tp.colors.bgPanel,
           borderRadius: BorderRadius.circular(10.0),
         ),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),

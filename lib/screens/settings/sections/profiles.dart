@@ -8,6 +8,7 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/widgets/common/index.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class ProfileSettings extends StatefulWidget {
   const ProfileSettings({super.key});
@@ -27,8 +28,8 @@ class ProfileSettingsState extends State<ProfileSettings> {
       return const InputDecoration(labelText: 'Name');
     }
 
-    final errorColor = Theme.of(context).colorScheme.error;
-    final errorHoverColor = Color.lerp(errorColor, Colors.black, 0.16)!;
+    final errorColor = context.tp.colors.dangerText;
+    final errorHoverColor = Color.lerp(errorColor, TpLegacyColors.black, 0.16)!;
 
     return InputDecoration(
       labelText: 'Name',
@@ -102,7 +103,7 @@ class ProfileSettingsState extends State<ProfileSettings> {
 
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
+        color: context.tp.colors.bgApp,
         borderRadius: BorderRadius.circular(5),
       ),
       child: Column(
@@ -114,9 +115,9 @@ class ProfileSettingsState extends State<ProfileSettings> {
 
             Color colorPicker(int index) {
               if (even ? index % 2 == 0 : index % 2 != 0) {
-                return Colors.transparent;
+                return builderContext.tp.colors.transparent;
               } else {
-                return Theme.of(builderContext).colorScheme.secondaryContainer;
+                return builderContext.tp.colors.bgPanel;
               }
             }
 
@@ -178,9 +179,7 @@ class ProfileSettingsState extends State<ProfileSettings> {
                                       (stateController.blockAudioChanges ||
                                           profilesController
                                               .isIdentitySwitchPending)
-                                  ? Theme.of(listContext)
-                                      .colorScheme
-                                      .tertiaryContainer
+                                  ? listContext.tp.colors.bgRaised
                                   : null,
                         ),
                         const SizedBox(width: 10),
@@ -229,10 +228,8 @@ class ProfileSettingsState extends State<ProfileSettings> {
                                                     child: Text(
                                                       _deleteProfileError!,
                                                       style: TextStyle(
-                                                        color: Theme.of(
-                                                                dialogContext)
-                                                            .colorScheme
-                                                            .error,
+                                                        color: dialogContext.tp
+                                                            .colors.dangerText,
                                                       ),
                                                     ),
                                                   ),

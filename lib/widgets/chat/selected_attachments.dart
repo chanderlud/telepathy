@@ -2,6 +2,7 @@ import 'dart:typed_data';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class SelectedAttachments extends StatefulWidget {
   final List<(String, Uint8List)> attachments;
@@ -33,9 +34,9 @@ class _SelectedAttachmentsState extends State<SelectedAttachments> {
           children: [
             Container(
               decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.tertiaryContainer,
+                color: context.tp.colors.bgRaised,
                 borderRadius: BorderRadius.circular(10.0),
-                border: Border.all(color: Colors.grey.shade400),
+                border: Border.all(color: context.tp.colors.borderStrong),
               ),
               margin: const EdgeInsets.only(top: 5, right: 5),
               child: Padding(
@@ -52,14 +53,14 @@ class _SelectedAttachmentsState extends State<SelectedAttachments> {
                   onTap: () => widget.onRemove(name),
                   child: Container(
                     decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.tertiaryContainer,
+                      color: context.tp.colors.bgRaised,
                       borderRadius: BorderRadius.circular(10.0),
                     ),
                     child: SvgPicture.asset(
                       'assets/icons/Trash.svg',
                       semanticsLabel: 'Close attachment icon',
-                      colorFilter: const ColorFilter.mode(
-                        Color(0xFFdc2626),
+                      colorFilter: ColorFilter.mode(
+                        context.tp.colors.danger,
                         BlendMode.srcIn,
                       ),
                       width: 20,

@@ -12,6 +12,7 @@ import 'package:telepathy/widgets/call/room_details_widget.dart';
 import 'package:telepathy/widgets/common/index.dart';
 
 import 'call_start_lifecycle.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class RoomWidget extends StatefulWidget {
   final Room room;
@@ -70,11 +71,11 @@ class RoomWidgetState extends State<RoomWidget> {
         stateController: stateController,
         profilesController: profilesController,
       ),
-      hoverColor: Colors.transparent,
+      hoverColor: context.tp.colors.transparent,
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
         decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.secondaryContainer,
+          color: context.tp.colors.bgPanel,
           borderRadius: BorderRadius.circular(10.0),
         ),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
@@ -255,7 +256,8 @@ class RoomWidgetState extends State<RoomWidget> {
                 labelText: 'Nickname'),
             const SizedBox(height: 16),
             Text('${widget.room.peerIds.length} members',
-                style: TextStyle(fontSize: 13, color: Colors.grey.shade400)),
+                style: TextStyle(
+                    fontSize: 13, color: context.tp.colors.textMuted)),
             const SizedBox(height: 8),
             Wrap(
               spacing: 8,

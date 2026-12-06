@@ -11,6 +11,7 @@ import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/widgets/common/index.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class AudioSettings extends StatefulWidget {
   final BoxConstraints constraints;
@@ -116,6 +117,7 @@ class _AudioSettingsState extends State<AudioSettings> {
                           children: [
                             if (inputUnavailable) ...[
                               _unavailableDeviceWarning(
+                                context,
                                 'Selected input device is unavailable',
                               ),
                               const SizedBox(height: 6),
@@ -149,6 +151,7 @@ class _AudioSettingsState extends State<AudioSettings> {
                           children: [
                             if (outputUnavailable) ...[
                               _unavailableDeviceWarning(
+                                context,
                                 'Selected output device is unavailable',
                               ),
                               const SizedBox(height: 6),
@@ -422,23 +425,25 @@ class _AudioSettingsState extends State<AudioSettings> {
   }
 }
 
-Widget _unavailableDeviceWarning(String message) {
+Widget _unavailableDeviceWarning(BuildContext context, String message) {
   return Container(
     width: double.infinity,
     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
     decoration: BoxDecoration(
-      color: Colors.amber.withValues(alpha: 0.16),
+      color: context.tp.colors.warning.withValues(alpha: 0.16),
       borderRadius: BorderRadius.circular(12),
     ),
     child: Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Icon(Icons.warning_amber_rounded, color: Colors.amber, size: 18),
+        Icon(Icons.warning_amber_rounded,
+            color: context.tp.colors.warning, size: 18),
         const SizedBox(width: 5),
         Flexible(
           child: Text(
             message,
-            style: TextStyle(color: Colors.amber[800], fontSize: 13),
+            style:
+                TextStyle(color: context.tp.colors.warningText, fontSize: 13),
           ),
         ),
       ],

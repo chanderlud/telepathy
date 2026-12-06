@@ -3,6 +3,7 @@ import 'package:telepathy/core/utils/io_shim.dart';
 import 'package:flutter/material.dart';
 import 'package:telepathy/widgets/chat/attachment_list.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class MessageItem extends StatelessWidget {
   final ChatMessage message;
@@ -31,8 +32,8 @@ class MessageItem extends StatelessWidget {
           margin: const EdgeInsets.symmetric(vertical: 5),
           decoration: BoxDecoration(
             color: isSender
-                ? Theme.of(context).colorScheme.secondary
-                : Theme.of(context).colorScheme.tertiaryContainer,
+                ? context.tp.colors.accentHover
+                : context.tp.colors.bgRaised,
             borderRadius: BorderRadius.only(
               topLeft: const Radius.circular(10.0),
               topRight: const Radius.circular(10.0),
@@ -47,7 +48,7 @@ class MessageItem extends StatelessWidget {
               Theme(
                 data: ThemeData(
                   textSelectionTheme: TextSelectionThemeData(
-                    selectionColor: isSender ? Colors.blue : null,
+                    selectionColor: isSender ? TpLegacyColors.blue : null,
                   ),
                 ),
                 child: SelectableText(message.text),
@@ -57,7 +58,8 @@ class MessageItem extends StatelessWidget {
                 message.time(),
                 style: TextStyle(
                   fontSize: 10,
-                  color: isSender ? Colors.white60 : Colors.grey,
+                  color:
+                      isSender ? TpLegacyColors.white60 : TpLegacyColors.grey,
                 ),
               ),
             ],

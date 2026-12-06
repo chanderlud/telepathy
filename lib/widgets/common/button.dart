@@ -1,5 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:telepathy/ui/ui.dart';
 
 /// Custom Button Widget.
 class Button extends StatelessWidget {
@@ -40,13 +41,14 @@ class Button extends StatelessWidget {
       style: ButtonStyle(
         splashFactory: noSplash ? NoSplash.splashFactory : null,
         backgroundColor: disabled
-            ? WidgetStateProperty.all(disabledColor ?? Colors.grey)
-            : WidgetStateProperty.all(Theme.of(context).colorScheme.primary),
-        foregroundColor: WidgetStateProperty.all(Colors.white),
+            ? WidgetStateProperty.all(disabledColor ?? TpLegacyColors.grey)
+            : WidgetStateProperty.all(context.tp.colors.accent),
+        foregroundColor: WidgetStateProperty.all(context.tp.colors.onAccent),
         overlayColor: disabled
-            ? WidgetStateProperty.all(disabledColor ?? Colors.grey)
-            : WidgetStateProperty.all(Theme.of(context).colorScheme.secondary),
-        surfaceTintColor: WidgetStateProperty.all(Colors.transparent),
+            ? WidgetStateProperty.all(disabledColor ?? TpLegacyColors.grey)
+            : WidgetStateProperty.all(context.tp.colors.accentHover),
+        surfaceTintColor:
+            WidgetStateProperty.all(context.tp.colors.transparent),
         mouseCursor: disabled
             ? WidgetStateProperty.all(SystemMouseCursors.basic)
             : WidgetStateProperty.all(SystemMouseCursors.click),

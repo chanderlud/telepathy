@@ -1,6 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:telepathy/screens/settings/view.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class SettingsMenu extends StatelessWidget {
   final SettingsSection selected;
@@ -71,11 +72,11 @@ class _SettingsMenuItemState extends State<SettingsMenuItem> {
 
   Color _getColor() {
     if (_isHovered) {
-      return Theme.of(context).colorScheme.secondary;
+      return context.tp.colors.accentHover;
     } else if (widget.selected) {
-      return Theme.of(context).colorScheme.primary;
+      return context.tp.colors.accent;
     } else {
-      return Theme.of(context).colorScheme.surfaceDim;
+      return context.tp.colors.bgSunken;
     }
   }
 

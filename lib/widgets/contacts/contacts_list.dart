@@ -11,6 +11,7 @@ import 'package:telepathy/widgets/contacts/add_entry_dialog.dart';
 import 'package:telepathy/widgets/contacts/contact_widget.dart';
 import 'package:telepathy/widgets/contacts/room_widget.dart';
 import 'package:telepathy/widgets/contacts/snap_scroll_physics.dart';
+import 'package:telepathy/ui/ui.dart';
 
 const double managerStatusSize = 28;
 const double contactsHeaderHeight = 36;
@@ -50,7 +51,7 @@ class ContactsList extends StatelessWidget {
         top: isCompact ? 2 : 8,
       ),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.secondaryContainer,
+        color: context.tp.colors.bgPanel,
         borderRadius: BorderRadius.circular(10.0),
       ),
       child: Column(
@@ -87,7 +88,7 @@ class ContactsList extends StatelessWidget {
                         children: [
                           Text(
                             'Contacts',
-                            style: Theme.of(context).textTheme.titleLarge,
+                            style: context.tp.type.heading,
                           ),
                           const SizedBox(width: 10),
                           SizedBox.square(
@@ -116,8 +117,7 @@ class ContactsList extends StatelessWidget {
                         child: Container(
                           height: 34,
                           decoration: BoxDecoration(
-                            color:
-                                Theme.of(context).colorScheme.tertiaryContainer,
+                            color: context.tp.colors.bgRaised,
                             borderRadius: BorderRadius.circular(10),
                           ),
                           padding: EdgeInsets.only(
@@ -131,8 +131,7 @@ class ContactsList extends StatelessWidget {
                                   fit: FlexFit.loose,
                                   child: Text(
                                     'Session Manager',
-                                    style:
-                                        Theme.of(context).textTheme.labelLarge,
+                                    style: context.tp.type.strong,
                                     overflow: TextOverflow.ellipsis,
                                     maxLines: 1,
                                   ),
@@ -154,8 +153,8 @@ class ContactsList extends StatelessWidget {
                                     padding: EdgeInsets.zero,
                                     icon: SvgPicture.asset(
                                       'assets/icons/Restart.svg',
-                                      colorFilter: const ColorFilter.mode(
-                                        Color(0xFFdc2626),
+                                      colorFilter: ColorFilter.mode(
+                                        context.tp.colors.danger,
                                         BlendMode.srcIn,
                                       ),
                                       semanticsLabel: 'Restart session manager',
@@ -178,7 +177,7 @@ class ContactsList extends StatelessWidget {
             fit: FlexFit.loose,
             child: Container(
               decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.tertiaryContainer,
+                color: context.tp.colors.bgRaised,
                 borderRadius: BorderRadius.circular(10),
               ),
               padding: const EdgeInsets.symmetric(vertical: 3),
@@ -227,7 +226,7 @@ class ContactsList extends StatelessWidget {
 }
 
 Widget managerStatusIcon(BuildContext context, ManagerState managerState) {
-  final colorScheme = Theme.of(context).colorScheme;
+  final colors = context.tp.colors;
 
   return SizedBox.square(
     dimension: managerStatusSize,
@@ -237,7 +236,7 @@ Widget managerStatusIcon(BuildContext context, ManagerState managerState) {
             'assets/icons/ShieldYes.svg',
             semanticsLabel: 'Manager active icon',
             colorFilter: ColorFilter.mode(
-              colorScheme.primary,
+              colors.accent,
               BlendMode.srcIn,
             ),
             width: managerStatusSize,
@@ -252,8 +251,8 @@ Widget managerStatusIcon(BuildContext context, ManagerState managerState) {
         ManagerState.failed || ManagerState.stopped => SvgPicture.asset(
             'assets/icons/ShieldOff.svg',
             semanticsLabel: 'Manager inactive icon',
-            colorFilter: const ColorFilter.mode(
-              Color(0xFFdc2626),
+            colorFilter: ColorFilter.mode(
+              context.tp.colors.danger,
               BlendMode.srcIn,
             ),
             width: managerStatusSize,

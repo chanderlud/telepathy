@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/widgets/common/index.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class GeneralSettings extends StatefulWidget {
   final BoxConstraints constraints;
@@ -98,12 +99,12 @@ class GeneralSettingsState extends State<GeneralSettings> {
                 error: _primaryColorError == null
                     ? null
                     : Text(_primaryColorError!,
-                        style: const TextStyle(color: Colors.red)),
+                        style: const TextStyle(color: TpLegacyColors.red)),
               )),
           Button(
             text: 'Revert primary color to default',
             onPressed: () {
-              _controller.setPrimaryColor(0xff5538e5);
+              _controller.setPrimaryColor(TpColors.defaultAccent.toARGB32());
               _primaryColorInput.text = '#ff5538e5';
             },
             width: 200,

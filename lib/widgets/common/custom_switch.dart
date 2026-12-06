@@ -1,5 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:telepathy/ui/ui.dart';
 
 /// Custom Switch widget.
 class CustomSwitch extends StatelessWidget {
@@ -17,10 +18,10 @@ class CustomSwitch extends StatelessWidget {
       child: Switch(
         value: value,
         onChanged: disabled == true ? null : onChanged,
-        inactiveTrackColor: const Color(0xFF80848e),
+        inactiveTrackColor: context.tp.colors.track,
         activeTrackColor: disabled == true
-            ? const Color(0xFF80848e)
-            : Theme.of(context).colorScheme.secondary,
+            ? context.tp.colors.track
+            : context.tp.colors.accentHover,
       ),
     );
   }
