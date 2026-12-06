@@ -4,7 +4,6 @@ import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
-import 'package:telepathy/widgets/common/index.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class GeneralSettings extends StatefulWidget {
@@ -80,8 +79,8 @@ class GeneralSettingsState extends State<GeneralSettings> {
         children: [
           SizedBox(
               width: width,
-              child: TextInput(
-                labelText: 'Primary Color',
+              child: TpTextField(
+                label: 'Primary Color',
                 controller: _primaryColorInput,
                 onChanged: (String value) {
                   int? color =
@@ -93,10 +92,7 @@ class GeneralSettingsState extends State<GeneralSettings> {
                   });
                   if (color != null) _controller.setPrimaryColor(color);
                 },
-                error: _primaryColorError == null
-                    ? null
-                    : Text(_primaryColorError!,
-                        style: TextStyle(color: context.tp.colors.dangerText)),
+                errorText: _primaryColorError,
               )),
           TpButton(
             label: 'Revert primary color to default',

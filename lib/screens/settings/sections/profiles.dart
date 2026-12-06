@@ -1,14 +1,3 @@
-// TODO(text-components): drop this import once TpTextField lands; the
-// create-profile name field is the only Material widget left here.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart'
-    show
-        InputDecoration,
-        Material,
-        MaterialType,
-        TextField,
-        UnderlineInputBorder,
-        WidgetStateInputBorder;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
@@ -30,46 +19,6 @@ class ProfileSettingsState extends State<ProfileSettings> {
   String? _profileNameError;
 
   String? _deleteProfileError;
-
-  InputDecoration _profileNameInputDecoration(BuildContext context) {
-    if (_profileNameError == null) {
-      return const InputDecoration(labelText: 'Name');
-    }
-
-    final errorColor = context.tp.colors.dangerText;
-    final errorHoverColor = Color(darkenColor(errorColor.toARGB32(), 0.16));
-
-    return InputDecoration(
-      labelText: 'Name',
-      errorText: _profileNameError,
-      labelStyle: WidgetStateTextStyle.resolveWith((Set<WidgetState> states) {
-        return TextStyle(
-          color: states.contains(WidgetState.hovered)
-              ? errorHoverColor
-              : errorColor,
-        );
-      }),
-      floatingLabelStyle:
-          WidgetStateTextStyle.resolveWith((Set<WidgetState> states) {
-        return TextStyle(
-          color: states.contains(WidgetState.hovered)
-              ? errorHoverColor
-              : errorColor,
-        );
-      }),
-      border: WidgetStateInputBorder.resolveWith((Set<WidgetState> states) {
-        final hovered = states.contains(WidgetState.hovered);
-        final focused = states.contains(WidgetState.focused);
-
-        return UnderlineInputBorder(
-          borderSide: BorderSide(
-            color: hovered ? errorHoverColor : errorColor,
-            width: focused ? 2 : 1,
-          ),
-        );
-      }),
-    );
-  }
 
   void _createProfile(
     BuildContext dialogContext,
@@ -206,22 +155,23 @@ class ProfileSettingsState extends State<ProfileSettings> {
               },
               child: TpDialog(
                 title: const Text('Create Profile'),
-                // TODO(text-components): remove once TpTextField/TpSelect land
-                content: Material(
-                  type: MaterialType.transparency,
-                  child: TextField(
-                    decoration: _profileNameInputDecoration(context),
-                    controller: _profileNameInput,
-                    onChanged: (_) {
-                      if (_profileNameError == null) return;
+                // TpTextField cannot report an intrinsic width, so the
+                // dialog cannot size itself to its content; 336 px is the
+                // width it measured to before.
+                width: 336,
+                content: TpTextField(
+                  label: 'Name',
+                  errorText: _profileNameError,
+                  controller: _profileNameInput,
+                  onChanged: (_) {
+                    if (_profileNameError == null) return;
 
-                      setDialogState(() {
-                        _profileNameError = null;
-                      });
-                    },
-                    onSubmitted: (_) => _createProfile(
-                        context, profilesController, setDialogState),
-                  ),
+                    setDialogState(() {
+                      _profileNameError = null;
+                    });
+                  },
+                  onSubmitted: (_) => _createProfile(
+                      context, profilesController, setDialogState),
                 ),
                 actions: [
                   TpButton(
