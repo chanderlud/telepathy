@@ -1,8 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -16,7 +15,9 @@ import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/widgets/call/call_controls.dart';
 
+import '../../support/control_finders.dart';
 import '../../support/fake_contact.dart';
+import '../../support/test_page.dart';
 
 class _OpaqueTelepathy implements Telepathy {
   @override
@@ -58,18 +59,27 @@ Future<void> _pumpControls(
   final audio = AudioSettingsController(options: SharedPreferencesAsync());
   await audio.init();
   addTearDown(audio.dispose);
-  await tester.pumpWidget(
-    MultiProvider(
-      providers: [
-        ChangeNotifierProvider.value(value: state),
-        ChangeNotifierProvider.value(value: audio),
-        Provider<Telepathy>.value(value: _OpaqueTelepathy()),
-        Provider<SoundPlayer>.value(value: _OpaquePlayer()),
-      ],
-      child: MaterialApp(
-          home: Scaffold(body: CallControls(videoActions: actions))),
-    ),
+  await pumpPageInShell(
+    tester,
+    CallControls(videoActions: actions),
+    providers: [
+      ChangeNotifierProvider.value(value: state),
+      ChangeNotifierProvider.value(value: audio),
+      Provider<Telepathy>.value(value: _OpaqueTelepathy()),
+      Provider<SoundPlayer>.value(value: _OpaquePlayer()),
+    ],
   );
+}
+
+/// Every screenshare error is shown through one dialog titled
+/// 'Screenshare Unavailable'. Checks both its visible title and the route
+/// stack, so the assertion keeps failing if any dialog route is pushed,
+/// whatever widget renders it.
+void _expectNoDialog(WidgetTester tester) {
+  expect(find.text('Screenshare Unavailable'), findsNothing,
+      reason: 'no screenshare error may be shown');
+  expect(tester.state<NavigatorState>(find.byType(Navigator)).canPop(), isFalse,
+      reason: 'no dialog route may be pushed over the controls');
 }
 
 void _publish(
@@ -83,10 +93,7 @@ void _publish(
       terminalReason: reason,
     ));
 
-final _shareButton = find.ancestor(
-  of: find.bySemanticsLabel('Screenshare icon'),
-  matching: find.byType(IconButton),
-);
+final _shareButton = buttonOf(find.bySemanticsLabel('Screenshare icon'));
 
 void _callDesktop(StateController state) {
   state.promotePendingCallAttempt(state.setPendingContact(
@@ -141,7 +148,7 @@ void main() {
         reason: VideoTerminalReason.stopped);
     await tester.pump();
     expect(state.isSendingScreenshare, isFalse);
-    expect(find.byType(AlertDialog), findsNothing);
+    _expectNoDialog(tester);
   });
 
   testWidgets('explains a share the peer rejects after the request',
@@ -183,11 +190,7 @@ void main() {
     );
 
     await _pumpControls(tester, state: state, actions: actions);
-    final screenshareButton = find.ancestor(
-      of: find.bySemanticsLabel('Screenshare icon'),
-      matching: find.byType(IconButton),
-    );
-    tester.widget<IconButton>(screenshareButton).onPressed!();
+    await tester.tap(_shareButton);
     await tester.pumpAndSettle();
 
     expect(find.text('Screenshare Unavailable'), findsOneWidget);
@@ -222,16 +225,16 @@ void main() {
             return stopping.future;
           },
         ));
-    final press = tester.widget<IconButton>(_shareButton).onPressed!;
-    press();
-    press();
+    // Two clicks land before the controls rebuild.
+    await tester.tap(_shareButton);
+    await tester.tap(_shareButton);
     await tester.pump();
     expect(probes, 0);
     expect(stopped, [identity]);
     expect(starts, 0);
     stopping.complete(VideoStopOutcome.notFound);
-    await tester.pump();
-    expect(find.byType(Dialog), findsNothing);
+    await tester.pumpAndSettle();
+    _expectNoDialog(tester);
   });
 
   testWidgets(
@@ -288,9 +291,9 @@ void main() {
             },
             stop: (_) async => VideoStopOutcome.stopped,
           ));
-      final press = tester.widget<IconButton>(_shareButton).onPressed!;
-      press();
-      press();
+      // Two clicks land before the controls rebuild.
+      await tester.tap(_shareButton);
+      await tester.tap(_shareButton);
       await tester.pump();
       state.endOfCall();
       if (redial) _callDesktop(state);
@@ -328,7 +331,7 @@ void main() {
     response.complete(const VideoStartOutcome.unavailable(
         VideoUnavailable.runtimeUnavailable()));
     await tester.pumpAndSettle();
-    expect(find.byType(AlertDialog), findsNothing);
+    _expectNoDialog(tester);
     await tester.pump(const Duration(seconds: 1));
   });
 
@@ -350,9 +353,9 @@ void main() {
     state.endOfCall();
     _callDesktop(state);
     response.complete(VideoStartOutcome.requested(_identity()));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(state.isSendingScreenshare, isFalse);
-    expect(find.byType(AlertDialog), findsNothing);
+    _expectNoDialog(tester);
     await tester.pump(const Duration(seconds: 1));
   });
 

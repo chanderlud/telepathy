@@ -1,7 +1,6 @@
 import 'dart:typed_data';
 
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -21,6 +20,10 @@ import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/screens/settings/header.dart';
 import 'package:telepathy/screens/settings/menu.dart';
 import 'package:telepathy/screens/settings/view.dart';
+
+import '../../support/app_shell_harness.dart';
+import '../../support/control_finders.dart';
+import '../../support/test_page.dart';
 
 void main() {
   setUp(() {
@@ -93,12 +96,10 @@ void main() {
   });
 }
 
-final Finder _menuButton = find
-    .descendant(
-      of: find.byType(SettingsHeader),
-      matching: find.byType(IconButton),
-    )
-    .last;
+final Finder _menuButton = buttonOf(find.descendant(
+  of: find.byType(SettingsHeader),
+  matching: find.bySemanticsLabel('Menu'),
+));
 
 Future<void> _openMenu(WidgetTester tester) async {
   await tester.tap(_menuButton);
@@ -110,10 +111,6 @@ Future<void> _pumpSettingsPage(
   required double maxWidth,
   FocusNode? outsideFocusNode,
 }) async {
-  tester.view.devicePixelRatio = 1;
-  tester.view.physicalSize = const Size(900, 900);
-  addTearDown(tester.view.reset);
-
   final options = SharedPreferencesAsync();
   final audioSettingsController = AudioSettingsController(options: options);
   await audioSettingsController.init();
@@ -123,8 +120,8 @@ Future<void> _pumpSettingsPage(
   await interfaceController.init();
   final telepathy = _FakeTelepathy();
 
-  final page = Scaffold(
-    body: SettingsPage(
+  final page = TestPage(
+    child: SettingsPage(
       constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: 900),
     ),
   );
@@ -140,33 +137,33 @@ Future<void> _pumpSettingsPage(
           ],
         );
 
-  await tester.pumpWidget(
-    MultiProvider(
-      providers: [
-        ChangeNotifierProvider<StateController>.value(value: StateController()),
-        ChangeNotifierProvider<AudioSettingsController>.value(
-          value: audioSettingsController,
-        ),
-        ChangeNotifierProvider<PreferencesController>.value(
-          value: preferencesController,
-        ),
-        ChangeNotifierProvider<InterfaceController>.value(
-          value: interfaceController,
-        ),
-        ChangeNotifierProvider<NetworkSettingsController>.value(
-          value: _FakeNetworkSettingsController(options: options),
-        ),
-        ChangeNotifierProvider<AudioDevices>.value(
-          value: _FakeAudioDevices(telepathy: telepathy),
-        ),
-        ChangeNotifierProvider<StatisticsController>.value(
-          value: StatisticsController(),
-        ),
-        Provider<Telepathy>.value(value: telepathy),
-        Provider<SoundPlayer>.value(value: _FakeSoundPlayer()),
-      ],
-      child: MaterialApp(home: home),
-    ),
+  await pumpInShell(
+    tester,
+    home,
+    size: const Size(900, 900),
+    providers: [
+      ChangeNotifierProvider<StateController>.value(value: StateController()),
+      ChangeNotifierProvider<AudioSettingsController>.value(
+        value: audioSettingsController,
+      ),
+      ChangeNotifierProvider<PreferencesController>.value(
+        value: preferencesController,
+      ),
+      ChangeNotifierProvider<InterfaceController>.value(
+        value: interfaceController,
+      ),
+      ChangeNotifierProvider<NetworkSettingsController>.value(
+        value: _FakeNetworkSettingsController(options: options),
+      ),
+      ChangeNotifierProvider<AudioDevices>.value(
+        value: _FakeAudioDevices(telepathy: telepathy),
+      ),
+      ChangeNotifierProvider<StatisticsController>.value(
+        value: StatisticsController(),
+      ),
+      Provider<Telepathy>.value(value: telepathy),
+      Provider<SoundPlayer>.value(value: _FakeSoundPlayer()),
+    ],
   );
   await tester.pump();
 }

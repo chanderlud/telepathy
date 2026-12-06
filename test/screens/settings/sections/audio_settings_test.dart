@@ -1,8 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,7 +13,9 @@ import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/screens/settings/sections/audio_settings.dart';
-import 'package:telepathy/widgets/common/index.dart';
+
+import '../../../support/control_finders.dart';
+import '../../../support/test_page.dart';
 
 void main() {
   setUp(() {
@@ -37,42 +38,37 @@ void main() {
     final preferencesController = _FakePreferencesController();
     final networkSettingsController = _FakeNetworkSettingsController();
 
-    await tester.pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider<StateController>.value(value: stateController),
-          ChangeNotifierProvider<AudioSettingsController>.value(
-            value: audioSettingsController,
-          ),
-          ChangeNotifierProvider<PreferencesController>.value(
-            value: preferencesController,
-          ),
-          ChangeNotifierProvider<NetworkSettingsController>.value(
-            value: networkSettingsController,
-          ),
-          ChangeNotifierProvider<AudioDevices>.value(value: audioDevices),
-          ChangeNotifierProvider<StatisticsController>.value(
-            value: StatisticsController(),
-          ),
-          Provider<Telepathy>.value(value: telepathy),
-          Provider<SoundPlayer>.value(value: _FakeSoundPlayer()),
-        ],
-        child: const MaterialApp(
-          home: Scaffold(
-            body: SingleChildScrollView(
-              child: AudioSettings(
-                constraints: BoxConstraints(maxWidth: 800, maxHeight: 2000),
-              ),
-            ),
-          ),
+    await pumpPageInShell(
+      tester,
+      const SingleChildScrollView(
+        child: AudioSettings(
+          constraints: BoxConstraints(maxWidth: 800, maxHeight: 2000),
         ),
       ),
+      providers: [
+        ChangeNotifierProvider<StateController>.value(value: stateController),
+        ChangeNotifierProvider<AudioSettingsController>.value(
+          value: audioSettingsController,
+        ),
+        ChangeNotifierProvider<PreferencesController>.value(
+          value: preferencesController,
+        ),
+        ChangeNotifierProvider<NetworkSettingsController>.value(
+          value: networkSettingsController,
+        ),
+        ChangeNotifierProvider<AudioDevices>.value(value: audioDevices),
+        ChangeNotifierProvider<StatisticsController>.value(
+          value: StatisticsController(),
+        ),
+        Provider<Telepathy>.value(value: telepathy),
+        Provider<SoundPlayer>.value(value: _FakeSoundPlayer()),
+      ],
     );
 
-    await tester.tap(find.widgetWithText(Button, 'Sound Test'));
+    await tester.tap(buttonOf(find.text('Sound Test')));
     await tester.pump();
 
-    expect(find.widgetWithText(Button, 'End Test'), findsOneWidget);
+    expect(buttonOf(find.text('End Test')), findsOneWidget);
     expect(stateController.inAudioTest, isTrue);
 
     telepathy.completeAudioTestError();
@@ -80,8 +76,8 @@ void main() {
 
     expect(find.text('Error in Audio Test'), findsOneWidget);
     expect(find.text('microphone unavailable'), findsOneWidget);
-    expect(find.widgetWithText(Button, 'Sound Test'), findsOneWidget);
-    expect(find.widgetWithText(Button, 'End Test'), findsNothing);
+    expect(buttonOf(find.text('Sound Test')), findsOneWidget);
+    expect(buttonOf(find.text('End Test')), findsNothing);
     expect(stateController.inAudioTest, isFalse);
   });
 
@@ -136,12 +132,11 @@ void main() {
     );
     await tester.pump();
 
-    final dropdowns = tester.widgetList<DropDown<dynamic>>(
-      find.byType(DropDown<dynamic>),
-    );
-    dropdowns.first.onSelected('input-1');
-    dropdowns.elementAt(1).onSelected('');
-    await tester.pump();
+    await _selectDevice(tester, 'Input Device', 'Desk Mic');
+    await _selectDevice(tester, 'Output Device', 'Default');
+    expect(settings.inputDeviceId, 'input-1');
+    expect(settings.outputDeviceId, isNull,
+        reason: 'Default is stored as no explicit device');
 
     expect(find.text('Selected input device is unavailable'), findsNothing);
     expect(find.text('Selected output device is unavailable'), findsNothing);
@@ -188,7 +183,7 @@ void main() {
       final audioOptionsBottom =
           tester.getBottomLeft(find.text('Audio Options')).dy;
       final soundTestTop =
-          tester.getTopLeft(find.widgetWithText(Button, 'Sound Test')).dy;
+          tester.getTopLeft(buttonOf(find.text('Sound Test'))).dy;
       expect(
         soundTestTop - audioOptionsBottom,
         lessThan(30),
@@ -205,37 +200,45 @@ Future<void> _pumpAudioSettings(
   _FakeAudioSettingsController audioSettingsController,
 ) {
   final telepathy = audioDevices.telepathy as _FakeTelepathy;
-  return tester.pumpWidget(
-    MultiProvider(
-      providers: [
-        ChangeNotifierProvider<StateController>.value(value: StateController()),
-        ChangeNotifierProvider<AudioSettingsController>.value(
-          value: audioSettingsController,
-        ),
-        ChangeNotifierProvider<PreferencesController>.value(
-          value: _FakePreferencesController(),
-        ),
-        ChangeNotifierProvider<NetworkSettingsController>.value(
-          value: _FakeNetworkSettingsController(),
-        ),
-        ChangeNotifierProvider<AudioDevices>.value(value: audioDevices),
-        ChangeNotifierProvider<StatisticsController>.value(
-          value: StatisticsController(),
-        ),
-        Provider<Telepathy>.value(value: telepathy),
-        Provider<SoundPlayer>.value(value: _FakeSoundPlayer()),
-      ],
-      child: const MaterialApp(
-        home: Scaffold(
-          body: SingleChildScrollView(
-            child: AudioSettings(
-              constraints: BoxConstraints(maxWidth: 800, maxHeight: 2000),
-            ),
-          ),
-        ),
+  return pumpPageInShell(
+    tester,
+    const SingleChildScrollView(
+      child: AudioSettings(
+        constraints: BoxConstraints(maxWidth: 800, maxHeight: 2000),
       ),
     ),
+    providers: [
+      ChangeNotifierProvider<StateController>.value(value: StateController()),
+      ChangeNotifierProvider<AudioSettingsController>.value(
+        value: audioSettingsController,
+      ),
+      ChangeNotifierProvider<PreferencesController>.value(
+        value: _FakePreferencesController(),
+      ),
+      ChangeNotifierProvider<NetworkSettingsController>.value(
+        value: _FakeNetworkSettingsController(),
+      ),
+      ChangeNotifierProvider<AudioDevices>.value(value: audioDevices),
+      ChangeNotifierProvider<StatisticsController>.value(
+        value: StatisticsController(),
+      ),
+      Provider<Telepathy>.value(value: telepathy),
+      Provider<SoundPlayer>.value(value: _FakeSoundPlayer()),
+    ],
   );
+}
+
+/// Opens the device selector labelled [label] and picks [option] from its
+/// menu, the way a user changes devices.
+Future<void> _selectDevice(
+  WidgetTester tester,
+  String label,
+  String option,
+) async {
+  await tester.tap(buttonOf(find.text(label)));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(option).hitTestable());
+  await tester.pumpAndSettle();
 }
 
 class _FakeAudioDevices extends AudioDevices {

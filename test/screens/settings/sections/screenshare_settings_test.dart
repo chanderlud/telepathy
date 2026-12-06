@@ -1,5 +1,4 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -8,7 +7,9 @@ import 'package:shared_preferences_platform_interface/shared_preferences_async_p
 import 'package:telepathy/controllers/network_settings_controller.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/screens/settings/sections/screenshare_settings.dart';
-import 'package:telepathy/widgets/common/index.dart';
+
+import '../../../support/control_finders.dart';
+import '../../../support/test_page.dart';
 
 class _Capabilities extends Fake implements Capabilities {
   _Capabilities(this.captureDevices);
@@ -46,26 +47,27 @@ void main() {
       final settings =
           NetworkSettingsController(options: SharedPreferencesAsync())
             ..screenshareConfig = _Config(devices);
-      await tester.pumpWidget(ChangeNotifierProvider.value(
-        value: settings,
-        child: const MaterialApp(
-            home: Scaffold(
-                body: ScreenshareSettings(
-          constraints: BoxConstraints(maxWidth: 650),
-        ))),
-      ));
+      await pumpPageInShell(
+        tester,
+        const ScreenshareSettings(constraints: BoxConstraints(maxWidth: 650)),
+        providers: [ChangeNotifierProvider.value(value: settings)],
+      );
       await tester.pumpAndSettle();
-      final menus = tester
-          .widgetList<DropdownMenu<String>>(find.byType(DropdownMenu<String>));
-      expect(menus.length, 3);
-      expect(menus.every((menu) => menu.enabled == devices.isNotEmpty), isTrue);
-      final slider = tester.widget<Slider>(find.byType(Slider));
-      expect(slider.onChanged != null, devices.isNotEmpty);
-      await tester.tap(find.byType(Slider));
+      for (final label in ['Encoder', 'Capture Device', 'Framerate (FPS)']) {
+        expect(semanticsLabelled(label), isEnabledControl(devices.isNotEmpty),
+            reason: '$label selector');
+      }
+      final slider = findSlider();
+      expect(tester.getSemantics(slider), isEnabledControl(devices.isNotEmpty));
+      final save = buttonOf(find.text('Save'));
+      expect(tester.getSemantics(save), isEnabledControl(false),
+          reason: 'nothing to save before an edit');
+
+      await tester.tap(slider);
       await tester.pump();
       expect(tester.takeException(), isNull);
-      expect(
-          tester.widget<Button>(find.byType(Button)).disabled, devices.isEmpty);
+      expect(tester.getSemantics(save), isEnabledControl(devices.isNotEmpty),
+          reason: 'moving the bitrate slider makes the config savable');
     });
   }
 }
