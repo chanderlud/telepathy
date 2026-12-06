@@ -368,7 +368,8 @@ class _TpTextFieldState extends State<TpTextField>
                     child: Text(
                       widget.hint!,
                       style: hintStyle,
-                      maxLines: 1,
+                      // Multi-line fields can show multi-line hints.
+                      maxLines: _maxLines,
                       overflow: TextOverflow.ellipsis,
                       textScaler: textScaler,
                     ),

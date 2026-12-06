@@ -81,80 +81,81 @@ class TpFieldFrame extends StatelessWidget {
         borderWidth / 2 - labelHeight * kTpFloatingLabelScale / 2;
     final double scale = ui.lerpDouble(1, kTpFloatingLabelScale, t)!;
 
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        // Room for the label, as it appears on screen: up to the end inset
-        // while resting, up to the far inset while floating.
-        final double frameWidth = constraints.maxWidth;
-        final double restRoom = frameWidth - inset - (labelEndInset ?? inset);
-        final double floatRoom = frameWidth - 2 * inset;
-        final double room = frameWidth.isFinite
-            ? ui.lerpDouble(restRoom, floatRoom, t)!.clamp(0, double.infinity)
-            : double.infinity;
-        final double floatingWidth = frameWidth.isFinite
-            ? (labelWidth * kTpFloatingLabelScale)
-                .clamp(0, floatRoom.clamp(0, double.infinity))
-            : labelWidth * kTpFloatingLabelScale;
-        final double notchWidth =
-            label == null ? 0 : (floatingWidth + 2 * _kNotchGap) * t;
+    final double endInset = ui.lerpDouble(labelEndInset ?? inset, inset, t)!;
 
-        final Widget content = Stack(
-          clipBehavior: Clip.none,
-          children: <Widget>[
-            child,
-            if (label != null)
-              PositionedDirectional(
-                start: inset,
-                top: ui.lerpDouble(restTop, floatTop, t),
-                child: IgnorePointer(
-                  child: ExcludeSemantics(
-                    child: Transform.scale(
-                      scale: scale,
+    // The label's room is measured inside its own positioned box. Positioned
+    // children don't take part in the Stack's intrinsic sizing, so the frame
+    // can sit inside IntrinsicWidth (for example an auto-sized dialog).
+    final Widget content = Stack(
+      clipBehavior: Clip.none,
+      children: <Widget>[
+        child,
+        if (label != null)
+          PositionedDirectional(
+            start: inset,
+            end: endInset,
+            top: ui.lerpDouble(restTop, floatTop, t),
+            child: IgnorePointer(
+              child: ExcludeSemantics(
+                child: LayoutBuilder(
+                  builder: (BuildContext context, BoxConstraints room) {
+                    return Align(
                       alignment: AlignmentDirectional.topStart,
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(maxWidth: room / scale),
-                        child: Text(
-                          label!,
-                          style: labelStyle,
-                          maxLines: 1,
-                          softWrap: false,
-                          overflow: TextOverflow.ellipsis,
-                          textScaler: textScaler,
+                      child: Transform.scale(
+                        scale: scale,
+                        alignment: AlignmentDirectional.topStart,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: room.maxWidth.isFinite
+                                ? (room.maxWidth / scale)
+                                    .clamp(0, double.infinity)
+                                : double.infinity,
+                          ),
+                          child: Text(
+                            label!,
+                            style: labelStyle,
+                            maxLines: 1,
+                            softWrap: false,
+                            overflow: TextOverflow.ellipsis,
+                            textScaler: textScaler,
+                          ),
                         ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
               ),
-          ],
-        );
+            ),
+          ),
+      ],
+    );
 
+    return TweenAnimationBuilder<Color?>(
+      tween: ColorTween(end: borderColor),
+      duration: colorDuration,
+      builder: (BuildContext context, Color? border, Widget? child) {
         return TweenAnimationBuilder<Color?>(
-          tween: ColorTween(end: borderColor),
+          tween: ColorTween(end: fill),
           duration: colorDuration,
-          builder: (BuildContext context, Color? border, Widget? child) {
-            return TweenAnimationBuilder<Color?>(
-              tween: ColorTween(end: fill),
-              duration: colorDuration,
-              builder: (BuildContext context, Color? fillColor, Widget? child) {
-                return CustomPaint(
-                  painter: _OutlinePainter(
-                    fill: fillColor ?? fill,
-                    borderColor: border ?? borderColor,
-                    borderWidth: borderWidth,
-                    radius: theme.radii.lg,
-                    notchStart: inset - _kNotchGap,
-                    notchWidth: notchWidth,
-                  ),
-                  child: child,
-                );
-              },
+          builder: (BuildContext context, Color? fillColor, Widget? child) {
+            return CustomPaint(
+              painter: _OutlinePainter(
+                fill: fillColor ?? fill,
+                borderColor: border ?? borderColor,
+                borderWidth: borderWidth,
+                radius: theme.radii.lg,
+                inset: inset,
+                floatingLabelWidth:
+                    label == null ? 0 : labelWidth * kTpFloatingLabelScale,
+                notchProgress: label == null ? 0 : t,
+              ),
               child: child,
             );
           },
-          child: content,
+          child: child,
         );
       },
+      child: content,
     );
   }
 }
@@ -167,21 +168,33 @@ class _OutlinePainter extends CustomPainter {
     required this.borderColor,
     required this.borderWidth,
     required this.radius,
-    required this.notchStart,
-    required this.notchWidth,
+    required this.inset,
+    required this.floatingLabelWidth,
+    required this.notchProgress,
   });
 
   final Color fill;
   final Color borderColor;
   final double borderWidth;
   final double radius;
-  final double notchStart;
-  final double notchWidth;
+  final double inset;
+
+  /// Width of the floating label before it is clamped to the frame.
+  final double floatingLabelWidth;
+
+  /// How far the label has floated: the notch opens from 0 to 1.
+  final double notchProgress;
 
   @override
   void paint(Canvas canvas, Size size) {
     final RRect outer =
         RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius));
+    final double notchStart = inset - _kNotchGap;
+    final double labelWidth = floatingLabelWidth
+        .clamp(0, (size.width - 2 * inset).clamp(0, double.infinity))
+        .toDouble();
+    final double notchWidth =
+        notchProgress <= 0 ? 0 : (labelWidth + 2 * _kNotchGap) * notchProgress;
     canvas.drawRRect(outer, Paint()..color = fill);
 
     // Stroke along the centre of the border so it stays inside the box.
@@ -223,6 +236,7 @@ class _OutlinePainter extends CustomPainter {
       oldDelegate.borderColor != borderColor ||
       oldDelegate.borderWidth != borderWidth ||
       oldDelegate.radius != radius ||
-      oldDelegate.notchStart != notchStart ||
-      oldDelegate.notchWidth != notchWidth;
+      oldDelegate.inset != inset ||
+      oldDelegate.floatingLabelWidth != floatingLabelWidth ||
+      oldDelegate.notchProgress != notchProgress;
 }
