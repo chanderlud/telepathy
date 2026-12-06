@@ -209,7 +209,6 @@ void main() {
 
     expect(find.text('VBR Effort'), findsOneWidget);
     expect(_vbrEffortLabel(tester), 'Off');
-    expect(find.textContaining('2 is recommended'), findsOneWidget);
 
     final slider = tester.widget<Slider>(_vbrEffortSlider);
     expect(slider.value, 0);

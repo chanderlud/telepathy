@@ -427,15 +427,6 @@ class _AudioSettingsState extends State<AudioSettings> {
                             .updateCodecVbrEffort(value.round());
                       },
                     ),
-                    Text(
-                      'Higher effort improves call audio at the same bitrate '
-                      'but uses more CPU. $recommendedVbrEffort is recommended; '
-                      'changes apply to the next call.',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: Theme.of(context).hintColor,
-                      ),
-                    ),
                   ],
                   const SizedBox(height: 12),
                   const Text(
