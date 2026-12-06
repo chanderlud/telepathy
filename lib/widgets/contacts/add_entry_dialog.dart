@@ -9,6 +9,7 @@ import 'package:telepathy/core/utils/room_format_utils.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/widgets/common/index.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/ui/ui.dart';
 
 /// Opens the add contact / add room flow.
 Future<void> showAddEntryDialog(BuildContext context) {
@@ -49,7 +50,7 @@ class _AddEntryDialogState extends State<AddEntryDialog> {
     };
 
     return Dialog(
-      backgroundColor: Theme.of(context).colorScheme.secondaryContainer,
+      backgroundColor: context.tp.colors.bgPanel,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: _dialogWidth),
@@ -164,23 +165,23 @@ class _OptionCardState extends State<_OptionCard> {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
+    final colors = context.tp.colors;
 
     return InkWell(
       mouseCursor: SystemMouseCursors.click,
       onTap: widget.onTap,
       onHover: (hovered) => setState(() => _hovered = hovered),
       borderRadius: BorderRadius.circular(10),
-      hoverColor: Colors.transparent,
+      hoverColor: colors.transparent,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 120),
         height: 164,
         padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 12),
         decoration: BoxDecoration(
-          color: colorScheme.tertiaryContainer,
+          color: colors.bgRaised,
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
-            color: _hovered ? colorScheme.primary : Colors.transparent,
+            color: _hovered ? colors.accent : colors.transparent,
             width: 1.5,
           ),
         ),
@@ -197,7 +198,8 @@ class _OptionCardState extends State<_OptionCard> {
             Text(
               widget.description,
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
+              style:
+                  TextStyle(fontSize: 12, color: context.tp.colors.textMuted),
             ),
           ],
         ),
@@ -220,7 +222,7 @@ class _ErrorLine extends StatelessWidget {
         message,
         style: TextStyle(
           fontSize: 13,
-          color: Theme.of(context).colorScheme.error,
+          color: context.tp.colors.dangerText,
         ),
       ),
     );
@@ -589,7 +591,7 @@ class _MemberChip extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.only(left: 12, right: 4, top: 4, bottom: 4),
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.tertiaryContainer,
+        color: context.tp.colors.bgRaised,
         borderRadius: BorderRadius.circular(16),
       ),
       child: Row(

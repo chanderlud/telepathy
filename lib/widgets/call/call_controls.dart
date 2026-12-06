@@ -11,6 +11,7 @@ import 'package:telepathy/screens/settings/view.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class VideoControlActions {
   const VideoControlActions({
@@ -310,7 +311,7 @@ class _CallControlsState extends State<CallControls> {
         ),
         Container(
             decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.secondaryContainer,
+              color: context.tp.colors.bgPanel,
               borderRadius: const BorderRadius.only(
                   bottomLeft: Radius.circular(10.0),
                   bottomRight: Radius.circular(10.0)),

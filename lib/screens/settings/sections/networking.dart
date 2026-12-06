@@ -7,6 +7,7 @@ import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/widgets/common/index.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class NetworkSettings extends StatefulWidget {
   final BoxConstraints constraints;
@@ -170,14 +171,14 @@ class NetworkSettingsState extends State<NetworkSettings> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.warning_amber_rounded,
-                        color: Colors.amber),
+                    Icon(Icons.warning_amber_rounded,
+                        color: context.tp.colors.warning),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'Network settings cannot be changed during an active call or audio test.',
                         style: TextStyle(
-                          color: Colors.amber[800],
+                          color: context.tp.colors.warningText,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -199,13 +200,13 @@ class NetworkSettingsState extends State<NetworkSettings> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(Icons.error_outline, color: Colors.red),
+                    const Icon(Icons.error_outline, color: TpLegacyColors.red),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'Backend error: $_backendError',
-                        style: TextStyle(
-                          color: Colors.red[700],
+                        style: const TextStyle(
+                          color: TpLegacyColors.red700,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -257,15 +258,15 @@ class NetworkSettingsState extends State<NetworkSettings> {
                 disabled: _isSaving || isRestartSafe,
               )
             else if (_saveSucceeded)
-              Row(
+              const Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.check_circle_outline, color: Colors.green),
-                  const SizedBox(width: 8),
+                  Icon(Icons.check_circle_outline, color: TpLegacyColors.green),
+                  SizedBox(width: 8),
                   Text(
                     'Settings saved',
                     style: TextStyle(
-                      color: Colors.green[700],
+                      color: TpLegacyColors.green700,
                       fontWeight: FontWeight.w600,
                     ),
                   ),

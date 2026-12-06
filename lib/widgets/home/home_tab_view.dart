@@ -1,5 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:telepathy/ui/ui.dart';
 
 /// A two-widget tab view used to display the call controls and chat widget in a single column.
 class HomeTabView extends StatefulWidget {
@@ -59,7 +60,7 @@ class HomeTabViewState extends State<HomeTabView>
           children: [
             Container(
               decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.secondaryContainer,
+                color: context.tp.colors.bgPanel,
                 borderRadius:
                     const BorderRadius.vertical(top: Radius.circular(10.0)),
               ),
@@ -67,7 +68,8 @@ class HomeTabViewState extends State<HomeTabView>
               child: TabBar(
                 controller: _tabController,
                 splashFactory: NoSplash.splashFactory,
-                overlayColor: WidgetStateProperty.all(Colors.transparent),
+                overlayColor:
+                    WidgetStateProperty.all(context.tp.colors.transparent),
                 dividerHeight: 0,
                 padding: const EdgeInsets.all(0),
                 tabs: [

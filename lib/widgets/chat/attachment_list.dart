@@ -2,6 +2,7 @@ import 'dart:typed_data';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/ui/ui.dart';
 
 /// Renders attachments for a [ChatMessage].
 class AttachmentList extends StatelessWidget {
@@ -35,7 +36,7 @@ class AttachmentList extends StatelessWidget {
           margin: const EdgeInsets.symmetric(vertical: 5),
           child: InkWell(
             mouseCursor: SystemMouseCursors.click,
-            hoverColor: Colors.transparent,
+            hoverColor: context.tp.colors.transparent,
             onTap: () => onShowImagePreview(file.$2!),
             onSecondaryTapDown: (details) =>
                 onShowAttachmentMenu(details.globalPosition, file.$1),

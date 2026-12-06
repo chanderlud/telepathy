@@ -1,5 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:telepathy/ui/ui.dart';
 
 /// Themed single-line text field with optional error-state styling.
 class TextInput extends StatelessWidget {
@@ -43,8 +44,8 @@ class TextInput extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final errorColor = Theme.of(context).colorScheme.error;
-    final errorHoverColor = Color.lerp(errorColor, Colors.black, 0.16)!;
+    final errorColor = context.tp.colors.dangerText;
+    final errorHoverColor = Color.lerp(errorColor, TpLegacyColors.black, 0.16)!;
 
     final errorTextStyle = errorText == null
         ? null
@@ -84,12 +85,12 @@ class TextInput extends StatelessWidget {
       decoration: InputDecoration(
         labelText: labelText,
         hintText: hintText,
-        hintStyle: const TextStyle(
+        hintStyle: TextStyle(
             fontSize: 13,
             fontStyle: FontStyle.normal,
-            color: Color(0xFFa9a9aa),
+            color: context.tp.colors.textHint,
             fontWeight: FontWeight.w600),
-        fillColor: Theme.of(context).colorScheme.tertiaryContainer,
+        fillColor: context.tp.colors.bgRaised,
         filled: true,
         errorText: errorText,
         error: error,

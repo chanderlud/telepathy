@@ -5,6 +5,7 @@ import 'package:super_clipboard/super_clipboard.dart';
 import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/core/utils/io_shim.dart';
 import 'package:telepathy/core/utils/shell_runner.dart';
+import 'package:telepathy/ui/ui.dart';
 
 /// A custom right click dialog.
 class CustomPositionedDialog extends StatelessWidget {
@@ -30,7 +31,7 @@ class CustomPositionedDialog extends StatelessWidget {
             top: position.dy,
             child: Container(
               decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.tertiaryContainer,
+                color: context.tp.colors.bgRaised,
                 borderRadius: BorderRadius.circular(5.0),
               ),
               padding: const EdgeInsets.all(10),

@@ -8,6 +8,7 @@ import 'package:telepathy/widgets/call/call.dart';
 import 'package:telepathy/widgets/chat/chat.dart';
 import 'package:telepathy/widgets/contacts/contacts.dart';
 import 'package:telepathy/widgets/home/home_tab_view.dart';
+import 'package:telepathy/ui/ui.dart';
 
 /// The main body of the app.
 class HomePage extends StatelessWidget {
@@ -99,9 +100,7 @@ class HomePage extends StatelessWidget {
                                 constraints:
                                     const BoxConstraints(maxWidth: 260),
                                 decoration: BoxDecoration(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .tertiaryContainer,
+                                  color: context.tp.colors.bgRaised,
                                   borderRadius: BorderRadius.circular(10.0),
                                 ),
                                 child: const CallControls()),
@@ -110,9 +109,7 @@ class HomePage extends StatelessWidget {
                                 fit: FlexFit.loose,
                                 child: Container(
                                     decoration: BoxDecoration(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .secondaryContainer,
+                                      color: context.tp.colors.bgPanel,
                                       borderRadius: BorderRadius.circular(10.0),
                                     ),
                                     padding: const EdgeInsets.only(
@@ -157,10 +154,8 @@ class HomePage extends StatelessWidget {
                             padding: EdgeInsets.only(
                                 left: 10, right: 10, top: 5, bottom: 10),
                             child: ChatWidget()),
-                        colorOne:
-                            Theme.of(context).colorScheme.tertiaryContainer,
-                        colorTwo:
-                            Theme.of(context).colorScheme.secondaryContainer,
+                        colorOne: context.tp.colors.bgRaised,
+                        colorTwo: context.tp.colors.bgPanel,
                         iconOne: const Icon(Icons.call),
                         iconTwo: const Icon(Icons.chat))
                   ]);

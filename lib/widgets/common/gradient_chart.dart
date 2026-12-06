@@ -1,8 +1,7 @@
 import 'dart:math';
 
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
-import 'package:telepathy/widgets/common/audio_level.dart';
+import 'package:flutter/widgets.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class GradientMiniLineChart extends StatelessWidget {
   final List<int> values;
@@ -29,6 +28,7 @@ class GradientMiniLineChart extends StatelessWidget {
           version: version,
           maxValue: maxValue,
           strokeWidth: strokeWidth,
+          colors: context.tp.colors,
         ),
       ),
     );
@@ -40,17 +40,20 @@ class _GradientMiniLineChartPainter extends CustomPainter {
   final int version;
   final int maxValue;
   final double strokeWidth;
+  final TpColors colors;
 
-  static const _gradient = LinearGradient(
-    begin: Alignment.bottomCenter,
-    end: Alignment.topCenter,
-    colors: [
-      quietColor,
-      mediumColor,
-      loudColor,
-    ],
-    stops: [0.0, 0.5, 1.0],
-  );
+  /// The meter colors are theme constants, so the shader cache only needs
+  /// to track the size.
+  LinearGradient get _gradient => LinearGradient(
+        begin: Alignment.bottomCenter,
+        end: Alignment.topCenter,
+        colors: [
+          colors.meterLow,
+          colors.meterMid,
+          colors.meterHigh,
+        ],
+        stops: const [0.0, 0.5, 1.0],
+      );
 
   static Size _cachedSize = Size.zero;
   static Shader? _cachedShader;
@@ -60,6 +63,7 @@ class _GradientMiniLineChartPainter extends CustomPainter {
     required this.version,
     required this.maxValue,
     required this.strokeWidth,
+    required this.colors,
   });
 
   @override
@@ -90,7 +94,8 @@ class _GradientMiniLineChartPainter extends CustomPainter {
     canvas.saveLayer(bounds, Paint());
 
     final linePaint = Paint()
-      ..color = Colors.white
+      // Only the alpha matters: the gradient below is masked onto the line.
+      ..color = colors.textPrimary
       ..style = PaintingStyle.stroke
       ..strokeWidth = strokeWidth
       ..strokeCap = StrokeCap.round
