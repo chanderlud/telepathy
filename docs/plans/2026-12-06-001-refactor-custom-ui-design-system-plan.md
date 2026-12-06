@@ -27,7 +27,8 @@ What changed from the plan, and why:
   - Comfortable density changes only vertical padding.
   - `TpDensity` reproduces these rules.
 - **Visible sizes stayed close to today's.** The switch keeps its visible size (44 × 26 track, 20 px knob, 60 px wide box) instead of the 34 × 20 track in the table above. The slider thumb is an 18 px accent circle with a white ring.
-- **Slider keyboard steps:** arrows move one division or 5%, Page Up and Page Down move 20%, and Home and End jump to the ends.
+- **Slider keyboard steps:** arrows move one division or 5%, Page Up and Page Down move 20%, and Home and End jump to the ends. The value bubble is a solid accent chip, so it stays readable over the row label it can overlap.
+- **Call-control slider labels stay at 15 px.** Unifying them to 16 px pushed each slider row down by a couple of pixels in the real renderer, and layout parity took priority. The slider tracks sit at exactly the old pixel rows.
 - **Buttons and fields stay readable on dark surfaces.**
   - Disabled buttons use a neutral raised fill with a muted label, not 40% opacity.
   - Ghost button labels and focused field labels use `accentText` (the accent lightened 30%), because the raw accent was hard to read on the dark panels.
@@ -44,6 +45,8 @@ Bugs fixed along the way, each with a regression test:
 - The general settings hex error appeared only on a later rebuild.
 - In the add-room dialog, the member picker could re-add the contact just added.
 - Copying an in-memory attachment cleared the clipboard. Copy is now disabled for those attachments.
+
+Verification: a real-renderer pass captured 150 shots of the mock app before and after the migration (Linux, Xvfb, wide and narrow windows, all three mock scenarios) and reviewed every pair. It also exercised hover, tooltips, Tab focus, dropdown keyboard selection, typing, the right-click text menu, dialog Esc, slider drag, and scrolling on the live app.
 
 Still to do: hands-on checks of text selection handles and the toolbar on Android and iOS devices (covered by widget tests only), and `flutter build web` in an environment with the web toolchain.
 
@@ -358,5 +361,6 @@ Each PR stacks on the previous one, starting from #120. Each PR also shrinks the
 - Button corners: this plan uses 10 px to match fields and panels. Keeping today's pill shape is a one-token change.
 - Dialog surface: this plan uses `bgPanel` (`0xFF191919`) with a subtle border, matching the add-entry dialog. The alternative is `bgRaised`.
 - Toast placement: bottom center as proposed, or the top-right corner on wide desktop layouts.
+
 
 

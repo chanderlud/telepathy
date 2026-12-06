@@ -112,7 +112,7 @@ class ContactWidgetState extends State<ContactWidget> {
                       widget.contact.setNickname(nickname: value);
                     }),
                 const SizedBox(height: 20),
-                Text('Output Volume', style: context.tp.type.large),
+                const Text('Output Volume', style: TextStyle(fontSize: 15)),
                 TpSlider(
                     value: contactOutputVolume,
                     semanticLabel: 'Output volume',

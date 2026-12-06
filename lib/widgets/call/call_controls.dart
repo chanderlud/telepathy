@@ -256,7 +256,8 @@ class _CallControlsState extends State<CallControls> {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('Output Volume', style: context.tp.type.large),
+                          const Text('Output Volume',
+                              style: TextStyle(fontSize: 15)),
                           TpSlider(
                               value: outputVolume,
                               onChanged: (value) async {
@@ -281,7 +282,8 @@ class _CallControlsState extends State<CallControls> {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('Input Volume', style: context.tp.type.large),
+                          const Text('Input Volume',
+                              style: TextStyle(fontSize: 15)),
                           TpSlider(
                               value: inputVolume,
                               onChanged: (value) async {
@@ -306,8 +308,8 @@ class _CallControlsState extends State<CallControls> {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('Input Sensitivity',
-                              style: context.tp.type.large),
+                          const Text('Input Sensitivity',
+                              style: TextStyle(fontSize: 15)),
                           TpSlider(
                               value: inputSensitivity,
                               onChanged: (value) async {

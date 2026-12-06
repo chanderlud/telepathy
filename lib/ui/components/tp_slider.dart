@@ -359,15 +359,21 @@ class _ValueBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = context.tp;
+    // A solid accent chip, so it reads cleanly over the row label it can
+    // overlap while dragging.
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: theme.colors.bgRaised,
+        color: theme.colors.accent,
         borderRadius: BorderRadius.circular(theme.radii.sm),
-        border: Border.all(color: theme.colors.borderSubtle),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        child: Text(text, style: theme.type.base.merge(theme.type.small)),
+        child: Text(
+          text,
+          style: theme.type.base
+              .merge(theme.type.small)
+              .copyWith(color: theme.colors.onAccent),
+        ),
       ),
     );
   }
