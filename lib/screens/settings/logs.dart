@@ -1,6 +1,6 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class LogsSettings extends StatefulWidget {
   final TextEditingController searchController;
@@ -21,9 +21,9 @@ class _LogsSettingsState extends State<LogsSettings> {
 
     return Column(
       children: [
-        TextField(
+        TpTextField(
           controller: widget.searchController,
-          decoration: const InputDecoration(labelText: 'Search'),
+          label: 'Search',
           onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 20),
@@ -32,7 +32,7 @@ class _LogsSettingsState extends State<LogsSettings> {
           shrinkWrap: true,
           itemBuilder: (context, index) {
             final log = logs[index];
-            return SelectableText(
+            return TpSelectableText(
               '${log.time} - ${log.type}: ${log.message}',
             );
           },

@@ -240,13 +240,32 @@ void main() {
     await tester.pump();
 
     expect(find.text('Selected input device is unavailable'), findsNothing);
-    expect(
-      tester
-          .widgetList<EditableText>(find.byType(EditableText))
-          .any((field) => field.controller.text == 'Desk Mic'),
-      isTrue,
-    );
+    expect(semanticsLabelled('Input Device'), isSemantics(value: 'Desk Mic'));
     expect(settings.inputDeviceId, 'input-1');
+  });
+
+  testWidgets('noise suppression select turns denoise off and back on',
+      (WidgetTester tester) async {
+    final telepathy = _FakeTelepathy();
+    final audioDevices = _FakeAudioDevices(telepathy: telepathy);
+    final settings = _FakeAudioSettingsController();
+
+    await _pumpAudioSettings(tester, audioDevices, settings);
+    audioDevices.publish(hasLoadedDevices: true);
+    await tester.pump();
+
+    await _selectOption(tester, find.text('Vanilla'), 'Off');
+    expect(settings.useDenoise, isFalse);
+    expect(telepathy.denoiseCalls, <bool>[false]);
+    expect(await SharedPreferencesAsync().getBool('useDenoise'), isFalse);
+    expect(find.text('Vanilla'), findsNothing,
+        reason: 'the closed select shows only the new choice');
+
+    await _selectOption(tester, find.text('Off'), 'Vanilla');
+    expect(settings.useDenoise, isTrue);
+    expect(settings.denoiseModel, 'Vanilla');
+    expect(telepathy.denoiseCalls, <bool>[false, true]);
+    expect(await SharedPreferencesAsync().getString('denoiseModel'), 'Vanilla');
   });
 
   testWidgets(
@@ -334,8 +353,16 @@ Future<void> _selectDevice(
   WidgetTester tester,
   String label,
   String option,
+) =>
+    _selectOption(tester, find.text(label), option);
+
+/// Opens the select containing [trigger] and picks [option] from its menu.
+Future<void> _selectOption(
+  WidgetTester tester,
+  Finder trigger,
+  String option,
 ) async {
-  await tester.tap(buttonOf(find.text(label)));
+  await tester.tap(buttonOf(trigger));
   await tester.pumpAndSettle();
   await tester.tap(find.text(option).hitTestable());
   await tester.pumpAndSettle();
@@ -463,6 +490,7 @@ class _FakeSoundPlayer implements SoundPlayer {
 class _FakeTelepathy implements Telepathy {
   final Completer<void> _audioTestCompleter = Completer<void>();
   final List<bool> efficiencyModeCalls = <bool>[];
+  final List<bool> denoiseCalls = <bool>[];
 
   @override
   bool get isDisposed => false;
@@ -530,7 +558,7 @@ class _FakeTelepathy implements Telepathy {
   void setDeafened({required bool deafened}) {}
 
   @override
-  void setDenoise({required bool denoise}) {}
+  void setDenoise({required bool denoise}) => denoiseCalls.add(denoise);
 
   @override
   void setEfficiencyMode({required bool enabled}) =>

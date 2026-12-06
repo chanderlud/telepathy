@@ -5,7 +5,6 @@ import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
-import 'package:telepathy/widgets/common/index.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class NetworkSettings extends StatefulWidget {
@@ -221,9 +220,9 @@ class NetworkSettingsState extends State<NetworkSettings> {
                   children: [
                     SizedBox(
                         width: width,
-                        child: TextInput(
-                          labelText: 'Bind Addresses',
-                          hintText: '0.0.0.0, ::, 127.0.0.1',
+                        child: TpTextField(
+                          label: 'Bind Addresses',
+                          hint: '0.0.0.0, ::, 127.0.0.1',
                           controller: _bindAddressesInput,
                           enabled: !isRestartSafe,
                           onChanged: (_) => _updateUnsavedChanges(),
@@ -231,8 +230,8 @@ class NetworkSettingsState extends State<NetworkSettings> {
                         )),
                     SizedBox(
                         width: width,
-                        child: TextInput(
-                          labelText: 'Listen Port',
+                        child: TpTextField(
+                          label: 'Listen Port',
                           controller: _listenPortInput,
                           enabled: !isRestartSafe,
                           onChanged: (_) => _updateUnsavedChanges(),
@@ -325,9 +324,9 @@ class NetworkSettingsState extends State<NetworkSettings> {
           const SizedBox(height: 10),
           SizedBox(
             width: widget.constraints.maxWidth,
-            child: TextInput(
-              labelText: 'Relay URLs',
-              hintText: 'https://relay.example.com\nhttps://relay2.example.com',
+            child: TpTextField(
+              label: 'Relay URLs',
+              hint: 'https://relay.example.com\nhttps://relay2.example.com',
               controller: _relaysInput,
               maxLines: 4,
               enabled: !isRestartSafe,
@@ -395,9 +394,9 @@ class NetworkSettingsState extends State<NetworkSettings> {
             children: [
               SizedBox(
                 width: width,
-                child: TextInput(
-                  labelText: 'DNS Endpoint',
-                  hintText: '127.0.0.1:5353',
+                child: TpTextField(
+                  label: 'DNS Endpoint',
+                  hint: '127.0.0.1:5353',
                   controller: _dnsEndpointInput,
                   enabled: !isRestartSafe,
                   onChanged: (_) => _updateUnsavedChanges(),
@@ -406,9 +405,9 @@ class NetworkSettingsState extends State<NetworkSettings> {
               ),
               SizedBox(
                 width: width,
-                child: TextInput(
-                  labelText: 'DNS Origin Domain',
-                  hintText: '_iroh.example.com.',
+                child: TpTextField(
+                  label: 'DNS Origin Domain',
+                  hint: '_iroh.example.com.',
                   controller: _dnsOriginDomainInput,
                   enabled: !isRestartSafe,
                   onChanged: (_) => _updateUnsavedChanges(),
@@ -466,9 +465,9 @@ class NetworkSettingsState extends State<NetworkSettings> {
           const SizedBox(height: 10),
           SizedBox(
             width: width,
-            child: TextInput(
-              labelText: 'Pkarr Relay',
-              hintText: 'https://pkarr.example.com',
+            child: TpTextField(
+              label: 'Pkarr Relay',
+              hint: 'https://pkarr.example.com',
               controller: _pkarrRelayInput,
               enabled: !isRestartSafe,
               onChanged: (_) => _updateUnsavedChanges(),

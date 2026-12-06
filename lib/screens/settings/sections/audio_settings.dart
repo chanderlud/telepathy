@@ -121,7 +121,7 @@ class _AudioSettingsState extends State<AudioSettings> {
                               ),
                               const SizedBox(height: 6),
                             ],
-                            DropDown(
+                            TpSelect<String>(
                               key: ValueKey(Object.hashAll([
                                 inputInitialSelection,
                                 ...state.inputDevices
@@ -129,12 +129,13 @@ class _AudioSettingsState extends State<AudioSettings> {
                               ])),
                               label: 'Input Device',
                               items: state.inputDevices
-                                  .map((d) => (d.id, d.name))
+                                  .map((d) =>
+                                      TpSelectItem(value: d.id, label: d.name))
                                   .toList(),
-                              initialSelection: inputInitialSelection,
+                              value: inputInitialSelection,
                               enabled: !blockAudioChanges,
-                              onSelected: (String? id) {
-                                if (id == '') id = null;
+                              onSelected: (String value) {
+                                final String? id = value.isEmpty ? null : value;
                                 audioSettingsController.updateInputDevice(id);
                                 telepathy.setInputDevice(deviceId: id);
                               },
@@ -155,7 +156,7 @@ class _AudioSettingsState extends State<AudioSettings> {
                               ),
                               const SizedBox(height: 6),
                             ],
-                            DropDown(
+                            TpSelect<String>(
                               key: ValueKey(Object.hashAll([
                                 outputInitialSelection,
                                 ...state.outputDevices
@@ -163,12 +164,13 @@ class _AudioSettingsState extends State<AudioSettings> {
                               ])),
                               label: 'Output Device',
                               items: state.outputDevices
-                                  .map((d) => (d.id, d.name))
+                                  .map((d) =>
+                                      TpSelectItem(value: d.id, label: d.name))
                                   .toList(),
-                              initialSelection: outputInitialSelection,
+                              value: outputInitialSelection,
                               enabled: !blockAudioChanges,
-                              onSelected: (String? id) {
-                                if (id == '') id = null;
+                              onSelected: (String value) {
+                                final String? id = value.isEmpty ? null : value;
                                 audioSettingsController.updateOutputDevice(id);
                                 telepathy.setOutputDevice(deviceId: id);
                                 player.updateOutputDevice(deviceId: id);
@@ -255,15 +257,14 @@ class _AudioSettingsState extends State<AudioSettings> {
                   (controller.useDenoise, controller.denoiseModel),
               builder: (BuildContext context, state, _) {
                 final (useDenoise, denoiseModel) = state;
-                return DropDown(
+                return TpSelect<String>(
                     items: const [
-                      ('Off', 'Off'),
-                      ('Vanilla', 'Vanilla'),
-                      ('Hogwash', 'Hogwash')
+                      TpSelectItem(value: 'Off', label: 'Off'),
+                      TpSelectItem(value: 'Vanilla', label: 'Vanilla'),
+                      TpSelectItem(value: 'Hogwash', label: 'Hogwash'),
                     ],
-                    initialSelection:
-                        useDenoise ? (denoiseModel ?? 'Vanilla') : 'Off',
-                    onSelected: (String? value) {
+                    value: useDenoise ? (denoiseModel ?? 'Vanilla') : 'Off',
+                    onSelected: (String value) {
                       if (value == 'Off') {
                         // save denoise option
                         audioSettingsController.updateUseDenoise(false);

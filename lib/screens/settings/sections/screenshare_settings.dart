@@ -6,7 +6,6 @@ import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/core/rust/types.dart';
-import 'package:telepathy/widgets/common/index.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class ScreenshareSettings extends StatefulWidget {
@@ -113,16 +112,15 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
           spacing: 20,
           runSpacing: 20,
           children: [
-            DropDown(
+            TpSelect<String>(
               label: 'Encoder',
               enabled: canCapture,
-              items: encoders.map((d) => (d, d)).toList(),
-              initialSelection:
-                  _recordingConfig?.encoder() ?? encoders.firstOrNull,
-              onSelected: (String? value) {
-                if (value == null) {
-                  return;
-                } else if (_temporaryConfig == null) {
+              items: encoders
+                  .map((d) => TpSelectItem(value: d, label: d))
+                  .toList(),
+              value: _recordingConfig?.encoder() ?? encoders.firstOrNull,
+              onSelected: (String value) {
+                if (_temporaryConfig == null) {
                   initTemporaryConfig(value, null, null, null);
                 } else {
                   setState(() {
@@ -132,16 +130,14 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
               },
               width: width,
             ),
-            DropDown(
+            TpSelect<String>(
               label: 'Capture Device',
               enabled: canCapture,
-              items: devices.map((d) => (d, d)).toList(),
-              initialSelection:
-                  _recordingConfig?.device() ?? devices.firstOrNull,
-              onSelected: (String? value) {
-                if (value == null) {
-                  return;
-                } else if (_temporaryConfig == null) {
+              items:
+                  devices.map((d) => TpSelectItem(value: d, label: d)).toList(),
+              value: _recordingConfig?.device() ?? devices.firstOrNull,
+              onSelected: (String value) {
+                if (_temporaryConfig == null) {
                   initTemporaryConfig(null, value, null, null);
                 } else {
                   setState(() {
@@ -154,19 +150,17 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
           ],
         ),
         const SizedBox(height: 20),
-        DropDown(
+        TpSelect<String>(
           label: 'Framerate (FPS)',
           enabled: canCapture,
           items: const [
-            ('15', '15 FPS'),
-            ('30', '30 FPS'),
-            ('60', '60 FPS'),
-            ('120', '120 FPS'),
+            TpSelectItem(value: '15', label: '15 FPS'),
+            TpSelectItem(value: '30', label: '30 FPS'),
+            TpSelectItem(value: '60', label: '60 FPS'),
+            TpSelectItem(value: '120', label: '120 FPS'),
           ],
-          initialSelection: currentFramerate.toString(),
-          onSelected: (String? value) {
-            if (value == null) return;
-
+          value: currentFramerate.toString(),
+          onSelected: (String value) {
             final int fps = int.tryParse(value) ?? defaultFramerate();
 
             if (_temporaryConfig == null) {

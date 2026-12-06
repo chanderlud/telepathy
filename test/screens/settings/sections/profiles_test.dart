@@ -52,6 +52,14 @@ void main() {
 
     expect(find.text('Profile name is required.'), findsOneWidget);
     expect(profilesController.createdNames, isEmpty);
+
+    await tester.enterText(find.byType(EditableText), 'Zoë’s Laptop');
+    await tester.pump();
+    expect(find.text('Profile name is required.'), findsNothing,
+        reason: 'typing a name clears the error');
+    await tester.tap(buttonOf(find.text('Create')));
+    await tester.pumpAndSettle();
+    expect(profilesController.createdNames, <String>['Zoë’s Laptop']);
   });
 
   testWidgets('create dialog rejects duplicate profile names',
