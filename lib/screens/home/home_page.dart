@@ -27,14 +27,9 @@ class HomePage extends StatelessWidget {
     final double keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     return ColoredBox(
       color: context.tp.colors.bgApp,
-      // The shell has no page text style yet (plan PR 8), so the page sets
-      // the app-wide default itself.
-      child: DefaultTextStyle(
-        style: context.tp.type.base,
-        child: Padding(
-          padding: EdgeInsets.only(bottom: keyboardInset),
-          child: _buildBody(context),
-        ),
+      child: Padding(
+        padding: EdgeInsets.only(bottom: keyboardInset),
+        child: _buildBody(context),
       ),
     );
   }

@@ -23,7 +23,6 @@ dependencies:
   uuid: ^4.3.3
   permission_handler: ^13.0.2
   provider: ^6.1.2
-  flutter_colorpicker: ^1.1.0
   flutter_svg: ^2.1.0
   collection: any
   super_clipboard: ^0.9.1
@@ -51,8 +50,6 @@ dev_dependencies:
     sdk: flutter
 
 flutter:
-  uses-material-design: true
-
   assets:
    - assets/sounds/
    - assets/models/

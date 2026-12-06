@@ -97,19 +97,14 @@ class _CallControlsState extends State<CallControls> {
           // Keeps the page above the on-screen keyboard, as Scaffold did.
           padding:
               EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-          // The shell has no page text style yet (plan PR 8), so the route
-          // sets the app-wide default itself.
-          child: DefaultTextStyle(
-            style: context.tp.type.base,
-            child: LayoutBuilder(
-              builder: (BuildContext context, BoxConstraints constraints) {
-                return Title(
-                  title: 'Telepathy - Settings',
-                  color: const Color(0xFF000000),
-                  child: SettingsPage(constraints: constraints),
-                );
-              },
-            ),
+          child: LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              return Title(
+                title: 'Telepathy - Settings',
+                color: const Color(0xFF000000),
+                child: SettingsPage(constraints: constraints),
+              );
+            },
           ),
         ),
       ),

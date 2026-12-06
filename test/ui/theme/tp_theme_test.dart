@@ -4,7 +4,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:telepathy/controllers/interface_controller.dart';
-import 'package:telepathy/core/theme/app_theme.dart';
 import 'package:telepathy/ui/ui.dart';
 
 import '../../support/app_shell_harness.dart';
@@ -221,109 +220,6 @@ void main() {
 
       await tester.pump(const Duration(milliseconds: 100));
       expect(seen, TpThemeData.dark(accent: to).colors);
-    });
-  });
-
-  group('AppTheme', () {
-    testWidgets('derives the Material theme from the tokens',
-        (WidgetTester tester) async {
-      final TpThemeData tokens =
-          TpThemeData.dark(accent: const Color(0xFF14B8A6));
-      final TpColors colors = tokens.colors;
-      late final BuildContext context;
-      await tester.pumpWidget(Builder(builder: (BuildContext c) {
-        context = c;
-        return const SizedBox();
-      }));
-
-      final theme = AppTheme.dark(
-        context,
-        primaryColor: colors.accent.toARGB32(),
-        secondaryColor: colors.accentHover.toARGB32(),
-      );
-      final scheme = theme.colorScheme;
-
-      expect(scheme.primary, colors.accent);
-      expect(scheme.secondary, colors.accentHover);
-      expect(scheme.surface, colors.bgApp);
-      expect(scheme.secondaryContainer, colors.bgPanel);
-      expect(scheme.tertiaryContainer, colors.bgRaised);
-      expect(scheme.surfaceDim, colors.bgSunken);
-      expect(scheme.error, colors.dangerText);
-      expect(scheme.outline, colors.outline);
-      expect(theme.sliderTheme.activeTrackColor, colors.accent);
-      expect(theme.sliderTheme.inactiveTrackColor, colors.bgSunken);
-      expect(theme.dialogTheme.surfaceTintColor, colors.bgRaised);
-      expect(
-        theme.dropdownMenuTheme.menuStyle!.backgroundColor!.resolve({}),
-        colors.bgPanel,
-      );
-
-      final text = theme.textTheme;
-      final roles = <String, (TextStyle?, TextStyle)>{
-        'titleLarge': (text.titleLarge, tokens.type.heading),
-        'titleMedium': (text.titleMedium, tokens.type.subheading),
-        'labelLarge': (text.labelLarge, tokens.type.strong),
-        'bodyMedium': (text.bodyMedium, tokens.type.body),
-        'bodySmall': (text.bodySmall, tokens.type.small),
-      };
-      for (final MapEntry(key: name, value: (material, token))
-          in roles.entries) {
-        expect(material?.fontFamily, TpTypography.fontFamily, reason: name);
-        expect(material?.fontSize, token.fontSize, reason: name);
-        expect(material?.fontWeight, token.fontWeight, reason: name);
-        expect(material?.color, colors.textPrimary, reason: name);
-      }
-    });
-
-    testWidgets('fromTokens and dark agree for the same accent',
-        (WidgetTester tester) async {
-      late final BuildContext context;
-      await tester.pumpWidget(Builder(builder: (BuildContext c) {
-        context = c;
-        return const SizedBox();
-      }));
-      final TpThemeData tokens = TpThemeData.dark();
-
-      final viaTokens = AppTheme.fromTokens(context, tokens);
-      final viaInts = AppTheme.dark(
-        context,
-        primaryColor: tokens.colors.accent.toARGB32(),
-        secondaryColor: darkenColor(tokens.colors.accent.toARGB32(), 0.1),
-      );
-
-      expect(viaInts.colorScheme, viaTokens.colorScheme);
-      expect(viaInts.textTheme, viaTokens.textTheme);
-    });
-
-    testWidgets(
-        'switch thumb is the sunken surface only when selected and '
-        'hovered', (WidgetTester tester) async {
-      late final BuildContext context;
-      await tester.pumpWidget(Builder(builder: (BuildContext c) {
-        context = c;
-        return const SizedBox();
-      }));
-      final TpThemeData tokens = TpThemeData.dark();
-      final thumb =
-          AppTheme.fromTokens(context, tokens).switchTheme.thumbColor!;
-
-      expect(
-        thumb.resolve({WidgetState.selected, WidgetState.hovered}),
-        tokens.colors.bgSunken,
-      );
-      for (final states in <Set<WidgetState>>[
-        {},
-        {WidgetState.hovered},
-        {WidgetState.selected},
-        {WidgetState.disabled, WidgetState.selected, WidgetState.hovered},
-      ]) {
-        expect(
-          thumb.resolve(states),
-          isNot(tokens.colors.bgSunken),
-          reason: '$states',
-        );
-      }
     });
   });
 }
