@@ -18,10 +18,14 @@ subprojects {
 }
 
 // super_native_extensions 0.9 and irondash_engine_context 0.5 (pulled in by
-// super_clipboard 0.9) bundle cargokit copies that call Project#exec, which
-// Gradle 9 removed. Give those projects an exec method backed by
-// ExecOperations. Remove this once a stable super_clipboard release drops
-// them (the 0.10 prereleases build Rust through Dart build hooks instead).
+// super_clipboard 0.9) don't build on Gradle 9 / AGP 9 as published:
+// - their bundled cargokit copies call Project#exec, which Gradle 9 removed, so
+//   give those projects an exec method backed by ExecOperations;
+// - they compile against SDK 31 while their AndroidX dependencies need 34+,
+//   which AGP 9's AAR metadata check rejects, so compile them against the
+//   app's compileSdk.
+// Remove this once a stable super_clipboard release drops them (the 0.10
+// prereleases build Rust through Dart build hooks instead).
 abstract class CargokitExecShim {
     @Inject
     abstract ExecOperations getExecOperations()
@@ -35,6 +39,11 @@ subprojects { subproject ->
                 configure.delegate = spec
                 configure.resolveStrategy = Closure.DELEGATE_FIRST
                 configure.call(spec)
+            }
+        }
+        subproject.plugins.withId('com.android.library') {
+            subproject.androidComponents.finalizeDsl { android ->
+                android.compileSdk = rootProject.project(':app').android.compileSdk
             }
         }
     }
