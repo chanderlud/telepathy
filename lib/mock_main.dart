@@ -62,6 +62,10 @@ Future<void> main(List<String> args) async {
   final ChatStateController chatStateController =
       ChatStateController(mock.soundPlayer);
   final AudioDevices audioDevices = AudioDevices(telepathy: mock.telepathy);
+  audioDevices.addListener(() => audioSettingsController.rememberDeviceNames(
+        inputDevices: audioDevices.inputDevices,
+        outputDevices: audioDevices.outputDevices,
+      ));
 
   runApp(
     MultiProvider(

@@ -49,6 +49,10 @@ class TpSelectItem<T> {
 
   final T value;
   final String label;
+
+  /// Whether the item can be picked. A disabled item can still be the
+  /// current [TpSelect.value]: the trigger shows its label, and the menu
+  /// shows it greyed out without the selected highlight.
   final bool enabled;
 }
 
@@ -186,7 +190,7 @@ class _TpSelectState<T> extends State<TpSelect<T>> {
         for (final TpSelectItem<T> item in widget.items)
           TpMenuItem(
             label: item.label,
-            selected: item.value == _selected,
+            selected: item.enabled && item.value == _selected,
             onPressed: item.enabled ? () => _select(item.value) : null,
           ),
       ],

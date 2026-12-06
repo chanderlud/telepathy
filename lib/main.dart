@@ -272,6 +272,10 @@ Future<void> main(List<String> args) async {
   }
 
   final audioDevices = AudioDevices(telepathy: telepathy);
+  audioDevices.addListener(() => audioSettingsController.rememberDeviceNames(
+        inputDevices: audioDevices.inputDevices,
+        outputDevices: audioDevices.outputDevices,
+      ));
 
   // apply options to the instance
   telepathy.setRmsThreshold(decimal: audioSettingsController.inputSensitivity);

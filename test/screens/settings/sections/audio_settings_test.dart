@@ -245,6 +245,78 @@ void main() {
     expect(settings.inputDeviceId, 'input-1');
   });
 
+  testWidgets('names the selected device after it disconnects',
+      (WidgetTester tester) async {
+    const speakers = AudioDevice(
+      name: 'Realtek HD Audio Speakers',
+      id: 'wasapi:{0.0.0.00000000}.{3d1f6e2a-6b7c-4f1e-9a43-2c8e5b1d7f90}',
+    );
+    const headphones = AudioDevice(
+      name: 'WH-1000XM5 Stereo — Sony',
+      id: 'wasapi:{0.0.0.00000000}.{a7c2e9b4-1f38-4d6a-b05e-93e1f4c82d17}',
+    );
+    final audioDevices = _FakeAudioDevices(telepathy: _FakeTelepathy());
+    final settings = _FakeAudioSettingsController();
+
+    await _pumpAudioSettings(tester, audioDevices, settings);
+    audioDevices.publish(
+      outputDevices: const [speakers, headphones],
+      hasLoadedDevices: true,
+    );
+    await tester.pump();
+    await _selectDevice(tester, 'Output Device', headphones.name);
+
+    audioDevices.publish(outputDevices: const [speakers]);
+    await tester.pump();
+
+    expect(find.text('Selected output device is unavailable'), findsOneWidget);
+    expect(semanticsLabelled('Output Device'),
+        isSemantics(value: headphones.name));
+
+    // The name survives a restart while the device is still unplugged.
+    final reloaded = AudioSettingsController(options: SharedPreferencesAsync());
+    await reloaded.init();
+    expect(reloaded.outputDeviceId, headphones.id);
+    expect(reloaded.outputDeviceName, headphones.name);
+
+    // The missing device is listed but cannot be picked again.
+    await tester.tap(buttonOf(find.text('Output Device')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(headphones.name).hitTestable().last,
+        warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(settings.outputDeviceId, headphones.id);
+    expect(find.text(speakers.name).hitTestable(), findsOneWidget,
+        reason: 'tapping the disabled row leaves the menu open');
+
+    await tester.tap(find.text(speakers.name).hitTestable());
+    await tester.pumpAndSettle();
+    expect(settings.outputDeviceId, speakers.id);
+    expect(settings.outputDeviceName, speakers.name);
+    expect(find.text('Selected output device is unavailable'), findsNothing);
+    expect(find.text(headphones.name), findsNothing,
+        reason: 'a disconnected device is only listed while selected');
+  });
+
+  testWidgets('a missing selection saved without a name reads Unknown device',
+      (WidgetTester tester) async {
+    final audioDevices = _FakeAudioDevices(telepathy: _FakeTelepathy());
+    final settings = _FakeAudioSettingsController()
+      ..inputDeviceId = 'alsa:hw:CARD=Microphones,DEV=0';
+
+    await _pumpAudioSettings(tester, audioDevices, settings);
+    audioDevices.publish(
+      inputDevices: const [AudioDevice(name: 'Desk Mic', id: 'input-1')],
+      hasLoadedDevices: true,
+    );
+    await tester.pump();
+
+    expect(find.text('Selected input device is unavailable'), findsOneWidget);
+    expect(semanticsLabelled('Input Device'),
+        isSemantics(value: 'Unknown device'));
+    expect(semanticsLabelled('Output Device'), isSemantics(value: 'Default'));
+  });
+
   testWidgets('noise suppression select turns denoise off and back on',
       (WidgetTester tester) async {
     final telepathy = _FakeTelepathy();

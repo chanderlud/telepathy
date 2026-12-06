@@ -86,6 +86,8 @@ class _AudioSettingsState extends State<AudioSettings> {
                       audioDevices.outputDevices),
                   selectedInputDevice: audioSettingsController.inputDeviceId,
                   selectedOutputDevice: audioSettingsController.outputDeviceId,
+                  selectedInputName: audioSettingsController.inputDeviceName,
+                  selectedOutputName: audioSettingsController.outputDeviceName,
                   hasLoadedDevices: audioDevices.hasLoadedDevices,
                 ),
                 builder: (BuildContext context, _DeviceDropdownState state, _) {
@@ -128,15 +130,19 @@ class _AudioSettingsState extends State<AudioSettings> {
                                     .map((device) => device.id),
                               ])),
                               label: 'Input Device',
-                              items: state.inputDevices
-                                  .map((d) =>
-                                      TpSelectItem(value: d.id, label: d.name))
-                                  .toList(),
+                              items: _deviceItems(
+                                state.inputDevices,
+                                missingId: inputUnavailable
+                                    ? inputInitialSelection
+                                    : null,
+                                missingName: state.selectedInputName,
+                              ),
                               value: inputInitialSelection,
                               enabled: !blockAudioChanges,
                               onSelected: (String value) {
                                 final String? id = value.isEmpty ? null : value;
-                                audioSettingsController.updateInputDevice(id);
+                                audioSettingsController.updateInputDevice(id,
+                                    name: _deviceName(state.inputDevices, id));
                                 telepathy.setInputDevice(deviceId: id);
                               },
                               width: width,
@@ -163,15 +169,19 @@ class _AudioSettingsState extends State<AudioSettings> {
                                     .map((device) => device.id),
                               ])),
                               label: 'Output Device',
-                              items: state.outputDevices
-                                  .map((d) =>
-                                      TpSelectItem(value: d.id, label: d.name))
-                                  .toList(),
+                              items: _deviceItems(
+                                state.outputDevices,
+                                missingId: outputUnavailable
+                                    ? outputInitialSelection
+                                    : null,
+                                missingName: state.selectedOutputName,
+                              ),
                               value: outputInitialSelection,
                               enabled: !blockAudioChanges,
                               onSelected: (String value) {
                                 final String? id = value.isEmpty ? null : value;
-                                audioSettingsController.updateOutputDevice(id);
+                                audioSettingsController.updateOutputDevice(id,
+                                    name: _deviceName(state.outputDevices, id));
                                 telepathy.setOutputDevice(deviceId: id);
                                 player.updateOutputDevice(deviceId: id);
                               },
@@ -467,6 +477,31 @@ class _AudioSettingsState extends State<AudioSettings> {
   }
 }
 
+/// The select items for [devices]. When the saved selection [missingId] is
+/// not connected, it is listed first as a disabled row so the field still
+/// names it; [missingName] is its last known name.
+List<TpSelectItem<String>> _deviceItems(
+  List<AudioDevice> devices, {
+  required String? missingId,
+  required String? missingName,
+}) {
+  return [
+    if (missingId != null)
+      TpSelectItem(
+        value: missingId,
+        label: missingName ?? 'Unknown device',
+        enabled: false,
+      ),
+    for (final AudioDevice device in devices)
+      TpSelectItem(value: device.id, label: device.name),
+  ];
+}
+
+String? _deviceName(List<AudioDevice> devices, String? id) {
+  if (id == null) return null;
+  return devices.firstWhereOrNull((device) => device.id == id)?.name;
+}
+
 Widget _unavailableDeviceWarning(BuildContext context, String message) {
   return Container(
     width: double.infinity,
@@ -497,6 +532,8 @@ class _DeviceDropdownState {
   final List<AudioDevice> outputDevices;
   final String? selectedInputDevice;
   final String? selectedOutputDevice;
+  final String? selectedInputName;
+  final String? selectedOutputName;
   final bool hasLoadedDevices;
 
   _DeviceDropdownState({
@@ -504,6 +541,8 @@ class _DeviceDropdownState {
     required this.outputDevices,
     required this.selectedInputDevice,
     required this.selectedOutputDevice,
+    required this.selectedInputName,
+    required this.selectedOutputName,
     required this.hasLoadedDevices,
   });
 
@@ -516,6 +555,8 @@ class _DeviceDropdownState {
           const ListEquality().equals(outputDevices, other.outputDevices) &&
           selectedInputDevice == other.selectedInputDevice &&
           selectedOutputDevice == other.selectedOutputDevice &&
+          selectedInputName == other.selectedInputName &&
+          selectedOutputName == other.selectedOutputName &&
           hasLoadedDevices == other.hasLoadedDevices;
 
   @override
@@ -524,6 +565,8 @@ class _DeviceDropdownState {
         const ListEquality().hash(outputDevices),
         selectedInputDevice,
         selectedOutputDevice,
+        selectedInputName,
+        selectedOutputName,
         hasLoadedDevices,
       );
 }

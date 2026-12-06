@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:telepathy/core/rust/lib.dart';
 
 class AudioSettingsController with ChangeNotifier {
   final SharedPreferencesAsync options;
@@ -28,6 +29,16 @@ class AudioSettingsController with ChangeNotifier {
   /// the input device for calls
   late String? inputDeviceId;
 
+  String? _outputDeviceName;
+  String? _inputDeviceName;
+
+  /// The last known name of [outputDeviceId], kept so the settings can name
+  /// the device while it is disconnected.
+  String? get outputDeviceName => _outputDeviceName;
+
+  /// The last known name of [inputDeviceId].
+  String? get inputDeviceName => _inputDeviceName;
+
   AudioSettingsController({required this.options});
 
   Future<void> init() async {
@@ -39,6 +50,8 @@ class AudioSettingsController with ChangeNotifier {
     denoiseModel = await options.getString('denoiseModel') ?? 'Vanilla';
     outputDeviceId = await options.getString('outputDeviceId');
     inputDeviceId = await options.getString('inputDeviceId');
+    _outputDeviceName = await options.getString('outputDeviceName');
+    _inputDeviceName = await options.getString('inputDeviceName');
 
     notifyListeners();
   }
@@ -85,18 +98,54 @@ class AudioSettingsController with ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> updateOutputDevice(String? deviceId) async {
+  /// Selects the output device; null [deviceId] means the system default.
+  Future<void> updateOutputDevice(String? deviceId, {String? name}) async {
     outputDeviceId = deviceId;
+    _outputDeviceName = deviceId == null ? null : name;
     await _setOptionalString('outputDeviceId', deviceId);
+    await _setOptionalString('outputDeviceName', _outputDeviceName);
 
     notifyListeners();
   }
 
-  Future<void> updateInputDevice(String? deviceId) async {
+  /// Selects the input device; null [deviceId] means the system default.
+  Future<void> updateInputDevice(String? deviceId, {String? name}) async {
     inputDeviceId = deviceId;
+    _inputDeviceName = deviceId == null ? null : name;
     await _setOptionalString('inputDeviceId', deviceId);
+    await _setOptionalString('inputDeviceName', _inputDeviceName);
 
     notifyListeners();
+  }
+
+  /// Records the current names of the selected devices from a device list,
+  /// so a selection saved before names were stored, or a renamed device,
+  /// still shows the right name after the device disconnects.
+  Future<void> rememberDeviceNames({
+    required List<AudioDevice> inputDevices,
+    required List<AudioDevice> outputDevices,
+  }) async {
+    final String? inputName = _nameOf(inputDeviceId, inputDevices);
+    final String? outputName = _nameOf(outputDeviceId, outputDevices);
+    final bool inputChanged =
+        inputName != null && inputName != _inputDeviceName;
+    final bool outputChanged =
+        outputName != null && outputName != _outputDeviceName;
+    if (!inputChanged && !outputChanged) return;
+
+    if (inputChanged) _inputDeviceName = inputName;
+    if (outputChanged) _outputDeviceName = outputName;
+    notifyListeners();
+    if (inputChanged) await options.setString('inputDeviceName', inputName);
+    if (outputChanged) await options.setString('outputDeviceName', outputName);
+  }
+
+  static String? _nameOf(String? deviceId, List<AudioDevice> devices) {
+    if (deviceId == null || deviceId.isEmpty) return null;
+    for (final AudioDevice device in devices) {
+      if (device.id == deviceId) return device.name;
+    }
+    return null;
   }
 
   Future<void> _setOptionalString(String key, String? value) {

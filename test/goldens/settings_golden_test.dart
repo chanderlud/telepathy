@@ -41,6 +41,24 @@ void main() {
     await expectGolden(tester, 'settings_audio_video_dropdown_open');
   });
 
+  goldenTest('settings, audio and video, disconnected output device',
+      (WidgetTester tester) async {
+    final GoldenApp app = await GoldenApp.create('demo');
+    // Headphones chosen in an earlier session and since unplugged.
+    await app.audioSettings.updateOutputDevice('bluez_output.sony-wh1000xm5',
+        name: 'Sony WH-1000XM5');
+    await app.pump(tester);
+    await openSettings(tester);
+    await tester.tap(find.text('Audio & Video'));
+    await settle(tester);
+    await tester.tap(svgAsset('DropdownDown.svg').at(1));
+    await settle(tester, steps: 4);
+    expect(find.text('Selected output device is unavailable'), findsOneWidget);
+    expect(find.text('Sony WH-1000XM5'), findsNWidgets(2));
+    await expectGolden(
+        tester, 'settings_audio_video_disconnected_output_device');
+  });
+
   goldenTest('settings, profiles', (WidgetTester tester) async {
     final GoldenApp app = await GoldenApp.create('demo');
     // Two more saved identities, stored the way the controller persists
