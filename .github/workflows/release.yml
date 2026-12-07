@@ -162,19 +162,6 @@ jobs:
           cd ../../
 
           #
-          # LINUX aarch64 (built on ubuntu-20.04 -> focal)
-          #
-          mv "artifacts/telepathy_ubuntu20.04_aarch64/telepathy.deb" \
-             "dist/telepathy-${VER}-focal-aarch64.deb"
-
-          mv "artifacts/telepathy_ubuntu20.04_aarch64/telepathy.rpm" \
-             "dist/telepathy-${VER}-focal-aarch64.rpm"
-
-          cd artifacts/telepathy_ubuntu20.04_aarch64
-          zip -r "../../dist/telepathy-${VER}-focal-aarch64.zip" telepathy
-          cd ../../
-
-          #
           # LINUX aarch64 (built on ubuntu-22.04 -> jammy)
           #
           mv "artifacts/telepathy_ubuntu22.04_aarch64/telepathy.deb" \

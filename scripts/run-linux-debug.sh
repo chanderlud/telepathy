@@ -37,8 +37,11 @@ exec xvfb-run \
       echo "" | "$KEYRING_DAEMON" --unlock --components=secrets >/dev/null 2>&1 || true
       "$KEYRING_DAEMON" --start --components=secrets >/dev/null 2>&1 || true
     fi
+    # Flutter 3.50 renders Linux with Impeller, which never presents a frame
+    # on Xvfb software GL, leaving a black window; render with Skia instead.
     exec flutter run \
       -d linux \
+      --no-enable-impeller \
       --target="${TARGET:-lib/driver_main.dart}" \
       --print-dtd \
       "$@"

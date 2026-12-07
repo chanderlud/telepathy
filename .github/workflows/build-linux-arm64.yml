@@ -28,11 +28,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - ubuntu: '20.04'
-            lld: lld-10
-            libstdcpp: libstdc++-10-dev
-            # Newer ARM64 Dart SDKs require glibc 2.34. Focal ships 2.31.
-            flutter_ref: '3.44.8'
           - ubuntu: '22.04'
             lld: lld-14
             libstdcpp: libstdc++-12-dev
@@ -61,7 +56,7 @@ jobs:
           UBUNTU_VERSION: ${{ matrix.ubuntu }}
           LLD_PACKAGE: ${{ matrix.lld }}
           LIBSTDCPP_PACKAGE: ${{ matrix.libstdcpp }}
-          FLUTTER_REF: ${{ matrix.flutter_ref || 'stable' }}
+          FLUTTER_REF: stable
         run: |
           set -euo pipefail
           test "$(uname -m)" = aarch64
@@ -92,10 +87,6 @@ jobs:
           flutter --version
           dart pub global activate flutter_distributor
 
-          if [[ "$UBUNTU_VERSION" == '20.04' ]]; then
-            export CC=clang CXX=clang++
-            export CC_aarch64_unknown_linux_gnu=clang CXX_aarch64_unknown_linux_gnu=clang++
-          fi
           "${CC:-cc}" --version
 
           flutter_distributor release --name=distribution --jobs=release-distribution-linux-deb,release-distribution-linux-rpm

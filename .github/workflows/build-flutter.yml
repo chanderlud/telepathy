@@ -43,6 +43,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # device_info_plus 13 builds against the iOS/macOS 26 SDKs; macos-15
+      # defaults to Xcode 16.4.
+      - name: Select Xcode 26
+        if: runner.os == 'macOS'
+        run: sudo xcode-select -s /Applications/Xcode_26.3.app
+
       - name: Cache Cargo registry
         if: ${{ !inputs.skip-cache }}
         uses: actions/cache@v5
@@ -79,7 +85,7 @@ jobs:
         uses: flutter-actions/setup-flutter@v4
         with:
           channel: stable
-          version: 3.35.7
+          version: 3.50.1
 
       - name: Set up Java 17
         if: matrix.info.target == 'apk'

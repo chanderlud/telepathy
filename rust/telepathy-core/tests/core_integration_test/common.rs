@@ -1829,6 +1829,14 @@ pub(super) fn simulated_realtime_denied() -> CpalError {
     )
 }
 
+/// Mirrors what cpal's WASAPI host sends when a capture packet is flagged
+/// `AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY`: a bare `Xrun` with no message,
+/// rendered as "A buffer underrun or overrun occurred.", while the stream keeps
+/// running.
+pub(super) fn simulated_xrun() -> CpalError {
+    CpalError::from(CpalErrorKind::Xrun)
+}
+
 pub(super) fn stream_error_scenario<'a>(
     trigger_input: bool,
     input_error_probe: &'a StreamErrorProbe,

@@ -1,4 +1,5 @@
 import 'package:telepathy/core/utils/io_shim.dart';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:telepathy/widgets/chat/attachment_list.dart';
 import 'package:telepathy/core/rust/types.dart';

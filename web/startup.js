@@ -21,7 +21,10 @@ window.initializeTelepathyWasm = async () => {
     });
 };
 
-const workerVersion = JSON.parse(document.currentScript.dataset.workerVersion);
+// Flutter substitutes a quoted version or null; since 3.50 it also appends a
+// deprecation comment, so read only the leading quoted value.
+const workerVersion =
+    document.currentScript.dataset.workerVersion.match(/^\s*"([^"]*)"/)?.[1] ?? null;
 const controller = navigator.serviceWorker?.controller;
 const bootstrapUrl = new URL('flutter_bootstrap.js', document.baseURI);
 // An older Flutter worker may serve its cached bootstrap on the first reload.

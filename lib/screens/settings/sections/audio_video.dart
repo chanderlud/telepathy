@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/screens/settings/sections/audio_settings.dart';
