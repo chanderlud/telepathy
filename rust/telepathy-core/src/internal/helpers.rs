@@ -74,6 +74,7 @@ where
 
         let mut endpoint_builder = Endpoint::builder(presets::Empty)
             .secret_key(identity.clone())
+            .crypto_provider(Arc::new(super::peer_crypto::peer_crypto_provider()))
             .alpns(vec![ALPN.to_vec()])
             .relay_mode(default_relay_mode());
 
@@ -94,11 +95,7 @@ where
 
         cfg_if::cfg_if! {
             if #[cfg(target_family = "wasm")] {
-                use rustls::crypto::ring;
                 use iroh::address_lookup::PkarrResolver;
-
-                let provider = ring::default_provider();
-                endpoint_builder = endpoint_builder.crypto_provider(Arc::new(provider));
 
                 if let Some(relay) = pkarr_relay_value {
                     endpoint_builder = endpoint_builder.address_lookup(PkarrResolver::builder(relay.clone()));
@@ -106,21 +103,12 @@ where
                     endpoint_builder = endpoint_builder.address_lookup(PkarrResolver::n0_dns());
                 }
             } else {
-                use rustls::crypto::aws_lc_rs::{self, kx_group};
                 use iroh::address_lookup::DnsAddressLookup;
                 use iroh::dns::DnsResolver;
 
-                let mut provider = aws_lc_rs::default_provider();
-                provider.kx_groups = vec![
-                    kx_group::X25519MLKEM768,
-                    kx_group::X25519,
-                    kx_group::SECP256R1,
-                    kx_group::SECP384R1,
-                ];
-
                 endpoint_builder = endpoint_builder
-                    .clear_ip_transports()
-                    .crypto_provider(Arc::new(provider));
+                    .hooks(super::peer_crypto::RequireHybridPeerKx)
+                    .clear_ip_transports();
 
                 let listen_port = self.core_state.network_config.listen_port.load(Relaxed);
                 let bind_addresses = self

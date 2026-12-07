@@ -3,8 +3,6 @@ use super::*;
 use crate::internal::video::platform::{Decoder, Device, Encoder};
 use crate::internal::video::{VIDEO_PROTOCOL_REVISION, VideoCodec};
 use crate::types::{VideoLifecycleEvent, VideoPhase};
-use bytes::Bytes;
-use futures_util::SinkExt;
 use speedy::{Readable, Writable};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, channel};
@@ -465,6 +463,8 @@ mod direct_call {
     use crate::native::NativeCallbacks;
     use crate::overlay::Overlay;
     use crate::types::{CallState, CodecConfig, Contact, NetworkConfig};
+    use bytes::Bytes;
+    use futures_util::SinkExt;
     use iroh::endpoint::VarInt;
     use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
     use tokio::sync::Notify;
