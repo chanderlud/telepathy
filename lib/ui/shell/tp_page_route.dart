@@ -58,7 +58,9 @@ class TpPageRoute<T> extends PageRouteBuilder<T> {
   void _trackSwipe(PointerDownEvent event, double signedWidth) {
     if (_trackedPointer != null ||
         event.buttons != kPrimaryButton ||
-        !_canStartSwipe) return;
+        !_canStartSwipe) {
+      return;
+    }
     _trackedPointer = event.pointer;
     final HorizontalDragGestureRecognizer drag =
         _backDrag ??= HorizontalDragGestureRecognizer(debugOwner: this)
