@@ -28,12 +28,6 @@ class ChatWidgetState extends State<ChatWidget> {
     final ChatStateController chatStateController =
         context.read<ChatStateController>();
 
-    // The chat follows calls even while this panel is not built: the narrow
-    // layout builds its chat tab only while the tab is open. Binding adopts
-    // the current call without notifying listeners, so a panel first built
-    // after the call started opens enabled.
-    chatStateController.bindToCalls(_stateController);
-
     _chatInputController = ChatInputController(
       chatStateController: chatStateController,
       focusNode: _focusNode,

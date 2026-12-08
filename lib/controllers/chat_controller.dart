@@ -22,8 +22,9 @@ class ChatStateController extends ChangeNotifier {
   List<(String, Uint8List)> attachments = [];
 
   /// a flag indicating if the chat is active and should be enabled; once
-  /// bound with [bindToCalls] it is true while a direct call is active
-  bool active = false;
+  /// it is true while a direct call is active
+  bool get active => _active;
+  bool _active = false;
 
   /// the input field for the chat
   TextEditingController messageInput = TextEditingController();
@@ -35,34 +36,26 @@ class ChatStateController extends ChangeNotifier {
 
   final SoundPlayer soundPlayer;
 
-  /// The calls this chat follows, once [bindToCalls] has run.
-  StateController? _calls;
+  /// The calls this chat follows.
+  final StateController _calls;
 
   /// The id of the contact in the direct call that the conversation and
   /// draft belong to, or null outside a direct call.
   String? _callContactId;
-
-  ChatStateController(this.soundPlayer);
 
   /// Keeps the chat in step with the calls [calls] tracks, for as long as
   /// this controller lives: the chat is [active] during a direct call, and
   /// the conversation, draft and attachments of a call are dropped when it
   /// ends or gives way to a call with someone else. This holds while no chat
   /// panel is built, so nothing written for one contact can reach another.
-  ///
-  /// Binding adopts the current call without notifying listeners, so a chat
-  /// panel can bind while it is being built. Binding again to the same
-  /// [calls] does nothing.
-  void bindToCalls(StateController calls) {
-    if (identical(calls, _calls)) return;
-    _calls?.removeListener(_followCalls);
-    _calls = calls;
+  ChatStateController(this.soundPlayer, StateController calls)
+      : _calls = calls {
     calls.addListener(_followCalls);
     _adoptCall(calls.activeContact?.id());
   }
 
   void _followCalls() {
-    if (_adoptCall(_calls!.activeContact?.id())) notifyListeners();
+    if (_adoptCall(_calls.activeContact?.id())) notifyListeners();
   }
 
   /// Makes the chat belong to the direct call with [contactId], or to no
@@ -75,7 +68,7 @@ class ChatStateController extends ChangeNotifier {
       _clear();
     }
     _callContactId = contactId;
-    active = callActive;
+    _active = callActive;
     return true;
   }
 
@@ -253,7 +246,7 @@ class ChatStateController extends ChangeNotifier {
 
   @override
   void dispose() {
-    _calls?.removeListener(_followCalls);
+    _calls.removeListener(_followCalls);
     super.dispose();
   }
 }

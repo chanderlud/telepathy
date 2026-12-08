@@ -182,7 +182,7 @@ class GoldenApp {
       interface: interface,
       network: network,
       statistics: StatisticsController(),
-      chat: ChatStateController(mock.soundPlayer),
+      chat: ChatStateController(mock.soundPlayer, mock.stateController),
       audioDevices: AudioDevices(telepathy: telepathy),
       overlay: GoldenOverlay(),
     );
@@ -224,9 +224,6 @@ class GoldenApp {
     state.status = 'Active';
     state.setPendingContact(contact);
     state.setActiveContact(contact);
-    // ChatWidget enables chat when it observes a direct call starting; this
-    // call starts before the widget mounts, so mirror that here.
-    chat.active = true;
   }
 
   /// Feeds one statistics sample, as the backend does during a call.

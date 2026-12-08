@@ -223,7 +223,8 @@ class Harness {
         ChangeNotifierProvider<StatisticsController>(
             create: (_) => StatisticsController()),
         ChangeNotifierProvider<ChatStateController>(
-            create: (_) => ChatStateController(FakeSoundPlayer())),
+            create: (_) =>
+                ChatStateController(FakeSoundPlayer(), stateController)),
         Provider<Telepathy>.value(value: telepathy),
         Provider<SoundPlayer>.value(value: FakeSoundPlayer()),
       ],

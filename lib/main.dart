@@ -106,7 +106,7 @@ Future<void> main(List<String> args) async {
 
   ArcHost host = soundPlayer.host();
 
-  final chatStateController = ChatStateController(soundPlayer);
+  final chatStateController = ChatStateController(soundPlayer, stateController);
 
   /// called when there is an incoming call
   FutureOr<bool> acceptCall(
