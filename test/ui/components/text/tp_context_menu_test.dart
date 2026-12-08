@@ -26,8 +26,12 @@ List<Widget> _attachmentRows(List<String> log, {VoidCallback? onCopy}) =>
     ];
 
 /// A surface that opens the attachment menu where it is right-clicked.
-Widget _rightClickSurface(List<String> log,
-    {List<Future<void>>? opened, VoidCallback? onCopy}) {
+Widget _rightClickSurface(
+  List<String> log, {
+  List<Future<void>>? opened,
+  VoidCallback? onCopy,
+  Widget child = const SizedBox.expand(),
+}) {
   return Builder(builder: (BuildContext context) {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -39,7 +43,7 @@ Widget _rightClickSurface(List<String> log,
         );
         opened?.add(closed);
       },
-      child: const SizedBox.expand(),
+      child: child,
     );
   });
 }
@@ -110,6 +114,86 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(TpMenuPanel), findsNothing);
       expect(log, isEmpty);
+    });
+
+    testWidgets('an outside pointer-down closes the menu and absorbs the click',
+        (tester) async {
+      final List<String> events = <String>[];
+      await pumpInShell(
+        tester,
+        Center(
+          child: _rightClickSurface(
+            events,
+            child: Listener(
+              onPointerDown: (PointerDownEvent event) {
+                if (event.buttons == kPrimaryButton) events.add('down');
+              },
+              child: SizedBox(
+                width: 400,
+                child: TpButton(
+                  label: 'Open attachment',
+                  onPressed: () => events.add('open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+        size: _screen,
+      );
+      final Rect button = tester.getRect(find.byType(TpButton));
+      await _rightClick(tester, button.centerLeft + const Offset(8, 0));
+      final Offset outside = button.centerRight - const Offset(8, 0);
+      expect(_menuRect(tester).contains(outside), isFalse);
+
+      final TestGesture click =
+          await tester.startGesture(outside, kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      expect(find.byType(TpMenuPanel), findsNothing,
+          reason: 'the menu closes before the pointer is released');
+      await click.up();
+      await tester.pumpAndSettle();
+      expect(events, isEmpty);
+
+      await tester.tapAt(outside, kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      expect(events, <String>['down', 'open']);
+    });
+
+    testWidgets('system back dismisses only the menu over a pushed chat',
+        (tester) async {
+      final FocusNode chatFocus = FocusNode();
+      addTearDown(chatFocus.dispose);
+      final List<Future<void>> opened = <Future<void>>[];
+      await pumpInShell(tester, const Text('Chats'), size: _screen);
+      Navigator.of(tester.element(find.text('Chats'))).push(TpPageRoute<void>(
+        builder: (_) => _rightClickSurface(
+          <String>[],
+          opened: opened,
+          child: Focus(
+            focusNode: chatFocus,
+            autofocus: true,
+            child: const Center(child: Text('Team Standup')),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(chatFocus.hasPrimaryFocus, isTrue);
+      await _rightClick(tester, const Offset(100, 100));
+      bool closed = false;
+      opened.single.then((_) => closed = true);
+      await _key(tester, LogicalKeyboardKey.end);
+      expect(_hasFocus(tester, 'Delete'), isTrue);
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Team Standup'), findsOneWidget);
+      expect(find.byType(TpMenuPanel), findsNothing);
+      expect(closed, isTrue);
+      expect(chatFocus.hasPrimaryFocus, isTrue);
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Chats'), findsOneWidget);
     });
 
     testWidgets('disabled rows ignore taps and keep the menu open',

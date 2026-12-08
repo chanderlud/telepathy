@@ -121,6 +121,36 @@ void main() {
     expect(_shown(tester), 'HD Pro Webcam C920');
   });
 
+  testWidgets('an outside click closes the select and activates its target',
+      (tester) async {
+    final List<String> events = <String>[];
+    await pumpInShell(
+      tester,
+      Row(
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        children: <Widget>[
+          TpSelect<String>(
+            items: _devices,
+            value: 'yeti',
+            width: 250,
+            onSelected: events.add,
+          ),
+          TpButton(
+              label: 'Check microphone', onPressed: () => events.add('check')),
+        ],
+      ),
+      size: const Size(600, 500),
+    );
+    await tester.tap(find.byType(TpSelect<String>));
+    await tester.pumpAndSettle();
+    expect(_menu, findsOneWidget);
+
+    await tester.tap(find.text('Check microphone'));
+    await tester.pumpAndSettle();
+    expect(_menu, findsNothing);
+    expect(events, <String>['check']);
+  });
+
   testWidgets('Down opens with the current choice focused; Enter picks',
       (tester) async {
     final List<String> picked = <String>[];

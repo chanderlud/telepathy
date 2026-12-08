@@ -61,7 +61,7 @@ class TpMenuPanel extends StatelessWidget {
   /// Minimum width of a vertical panel, including its padding.
   final double minWidth;
 
-  /// Surface color. Defaults to the raised surface.
+  /// Surface color. Defaults to the theme's overlay background.
   final Color? background;
 
   @override
@@ -353,7 +353,7 @@ class TpContextMenu extends StatefulWidget {
   /// Makes the menu exactly as wide as its anchor, as a select does.
   final bool matchAnchorWidth;
 
-  /// Menu surface. Defaults to the raised surface.
+  /// Menu surface. Defaults to the theme's overlay background.
   final Color? background;
   final bool useRootOverlay;
 
@@ -423,49 +423,40 @@ class _TpContextMenuState extends State<TpContextMenu> {
   }
 }
 
-/// Opens a [TpContextMenu] with [menuChildren] at [globalPosition] (for
-/// example a right-click position). The returned future completes when the
-/// menu closes.
+/// Opens a modal [TpContextMenu] at [globalPosition], such as a right-click
+/// position. An outside pointer-down or system back dismisses the menu.
+/// The returned future completes when the menu closes.
 Future<void> showTpContextMenu({
   required BuildContext context,
   required Offset globalPosition,
   required List<Widget> menuChildren,
   double minWidth = 140,
 }) {
-  final OverlayState overlay = Overlay.of(context, rootOverlay: true);
-  final RenderBox overlayBox = overlay.context.findRenderObject()! as RenderBox;
-  final Offset localPosition = overlayBox.globalToLocal(globalPosition);
-  final Completer<void> closed = Completer<void>();
-  late final OverlayEntry entry;
-  entry = OverlayEntry(
-    builder: (BuildContext context) => _PointerMenu(
-      position: localPosition,
+  return showGeneralDialog<void>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: 'Dismiss menu',
+    barrierColor: context.tp.colors.transparent,
+    transitionDuration: Duration.zero,
+    anchorPoint: globalPosition,
+    pageBuilder: (context, animation, secondaryAnimation) => _PointerMenu(
+      globalPosition: globalPosition,
       menuChildren: menuChildren,
       minWidth: minWidth,
-      onClose: () {
-        if (entry.mounted) entry.remove();
-        entry.dispose();
-        if (!closed.isCompleted) closed.complete();
-      },
     ),
   );
-  overlay.insert(entry);
-  return closed.future;
 }
 
 class _PointerMenu extends StatefulWidget {
   const _PointerMenu({
-    required this.position,
+    required this.globalPosition,
     required this.menuChildren,
     required this.minWidth,
-    required this.onClose,
   });
 
-  /// Where the menu opens, in the overlay's coordinates.
-  final Offset position;
+  final Offset globalPosition;
   final List<Widget> menuChildren;
   final double minWidth;
-  final VoidCallback onClose;
 
   @override
   State<_PointerMenu> createState() => _PointerMenuState();
@@ -473,41 +464,33 @@ class _PointerMenu extends StatefulWidget {
 
 class _PointerMenuState extends State<_PointerMenu> {
   final MenuController _controller = MenuController();
-  bool _closing = false;
 
   @override
   void initState() {
     super.initState();
     SchedulerBinding.instance.addPostFrameCallback((_) {
-      // A position (rather than the anchor's edge) places the menu's corner
-      // exactly at the pointer and flips it around that point.
-      if (mounted) _controller.open(position: Offset.zero);
+      if (!mounted) return;
+      final RenderBox anchor = context.findRenderObject()! as RenderBox;
+      _controller.open(position: anchor.globalToLocal(widget.globalPosition));
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
-      children: <Widget>[
-        Positioned(
-          left: widget.position.dx,
-          top: widget.position.dy,
-          child: TpContextMenu(
-            controller: _controller,
-            minWidth: widget.minWidth,
-            menuChildren: widget.menuChildren,
-            onClose: () {
-              if (_closing) return;
-              _closing = true;
-              // Remove the entry after the close finishes its frame.
-              SchedulerBinding.instance
-                  .addPostFrameCallback((_) => widget.onClose());
-              SchedulerBinding.instance.ensureVisualUpdate();
-            },
-            child: const SizedBox.shrink(),
-          ),
-        ),
-      ],
+    final ModalRoute<void> route = ModalRoute.of<void>(context)!;
+    return TpContextMenu(
+      controller: _controller,
+      minWidth: widget.minWidth,
+      menuChildren: widget.menuChildren,
+      onClose: () {
+        if (route.isActive) route.navigator!.removeRoute(route);
+      },
+      // Outside the panel, the route itself receives the entire pointer gesture.
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (_) => _controller.close(),
+        child: const SizedBox.expand(),
+      ),
     );
   }
 }
