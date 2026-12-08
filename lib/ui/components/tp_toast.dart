@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:math' as math;
 
 import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart';
@@ -194,8 +195,10 @@ class _TpToastPresenterState extends State<_TpToastPresenter>
   @override
   Widget build(BuildContext context) {
     final theme = context.tp;
-    final double bottomInset =
-        MediaQuery.maybeViewPaddingOf(context)?.bottom ?? 0;
+    final double bottomInset = math.max(
+      MediaQuery.maybeViewPaddingOf(context)?.bottom ?? 0,
+      MediaQuery.maybeViewInsetsOf(context)?.bottom ?? 0,
+    );
     final Color? dot = switch (widget.request.tone) {
       TpToastTone.neutral => null,
       TpToastTone.success => theme.colors.success,

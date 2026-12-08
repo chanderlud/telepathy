@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/ui/ui.dart';
 
+import '../../../support/app_shell_harness.dart';
 import '../../support.dart';
 
 class _Trigger extends StatelessWidget {
@@ -42,6 +43,8 @@ List<String> _recordAnnouncements(WidgetTester tester) {
 }
 
 void main() {
+  setUpAll(loadNunito);
+
   testWidgets('shows, announces, and hides after its duration',
       (WidgetTester tester) async {
     final List<String> announced = _recordAnnouncements(tester);
@@ -91,6 +94,36 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     await tester.pumpAndSettle();
     expect(find.text('Room link copied'), findsNothing);
+  });
+
+  testWidgets('keeps the toast above the keyboard and bottom safe area',
+      (WidgetTester tester) async {
+    const Size screen = Size(400, 800);
+    const String message = 'Peer ID copied';
+    await pumpInShell(
+      tester,
+      _Trigger(onShow: (BuildContext c) => TpToast.show(c, message)),
+      size: screen,
+    );
+    tester.view.viewPadding = const FakeViewPadding(bottom: 34);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pump();
+    await tester.tap(find.text('Copy peer ID'));
+    await tester.pumpAndSettle();
+
+    final Finder toast = find.widgetWithText(TpPressable, message);
+    expect(tester.getRect(toast).bottom, screen.height - 300 - 24);
+
+    tester.view.viewInsets = const FakeViewPadding(bottom: 12);
+    await tester.pump();
+    expect(tester.getRect(toast).bottom, screen.height - 34 - 24);
+
+    tester.view.resetViewInsets();
+    tester.view.resetViewPadding();
+    await tester.pump();
+    expect(tester.getRect(toast).bottom, screen.height - 24);
+    await tester.tap(toast);
+    await tester.pumpAndSettle();
   });
 
   testWidgets('tapping a toast dismisses it early',
