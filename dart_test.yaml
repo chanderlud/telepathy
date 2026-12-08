@@ -1,10 +1,9 @@
 # Test configuration for `flutter test`.
 tags:
-  # Screen-level screenshot tests that act as the visual contract for the
-  # design-system migration (test/goldens/README.md). Run them alone with
+  # Screen and component screenshot tests (test/goldens/README.md).
+  # Run them alone with
   # `flutter test --tags golden` and re-capture with `--update-goldens`.
-  # Text and vector rasterization differs between operating systems, so the
-  # committed images are only comparable on Linux (the CI test runner).
+  # Compare and capture on Linux with the Flutter version pinned in CI.
   golden:
     on_platform:
       "!linux":
