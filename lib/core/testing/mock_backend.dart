@@ -6,9 +6,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/lib.dart';
+import 'package:telepathy/core/rust/overlay.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
+import 'package:telepathy/core/testing/mock_overlay.dart';
 
 /// Mock backend for live UI development and QA without the Rust core.
 ///
@@ -335,12 +337,17 @@ class MockAppContext {
     required this.stateController,
     required this.telepathy,
     required this.soundPlayer,
+    required this.overlay,
   });
 
   final ProfilesController profilesController;
   final StateController stateController;
   final MockTelepathy telepathy;
   final MockSoundPlayer soundPlayer;
+
+  /// The overlay bridge, so the Windows-only Overlay settings section can
+  /// open in mock mode.
+  final Overlay overlay;
 }
 
 /// Boots the mock backend: creates a demo profile in secure storage, seeds
@@ -403,6 +410,7 @@ Future<MockAppContext> createMockAppContext({
     stateController: stateController,
     telepathy: telepathy,
     soundPlayer: MockSoundPlayer(),
+    overlay: const MockOverlay(),
   );
 }
 

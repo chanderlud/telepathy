@@ -8,6 +8,7 @@ import 'package:shared_preferences_platform_interface/shared_preferences_async_p
 import 'package:telepathy/app.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
+import 'package:telepathy/core/rust/overlay.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust_init.dart'
     if (dart.library.js_interop) 'package:telepathy/core/rust_init_web.dart';
@@ -70,17 +71,26 @@ Future<void> main(List<String> args) async {
   runApp(
     MultiProvider(
       providers: [
-        ChangeNotifierProvider.value(value: mock.profilesController),
-        ChangeNotifierProvider.value(value: audioSettingsController),
-        ChangeNotifierProvider.value(value: networkSettingsController),
-        ChangeNotifierProvider.value(value: preferencesController),
-        ChangeNotifierProvider.value(value: interfaceController),
-        ChangeNotifierProvider.value(value: mock.stateController),
-        ChangeNotifierProvider.value(value: statisticsController),
-        ChangeNotifierProvider.value(value: chatStateController),
-        ChangeNotifierProvider.value(value: audioDevices),
+        ChangeNotifierProvider<ProfilesController>.value(
+            value: mock.profilesController),
+        ChangeNotifierProvider<AudioSettingsController>.value(
+            value: audioSettingsController),
+        ChangeNotifierProvider<NetworkSettingsController>.value(
+            value: networkSettingsController),
+        ChangeNotifierProvider<PreferencesController>.value(
+            value: preferencesController),
+        ChangeNotifierProvider<InterfaceController>.value(
+            value: interfaceController),
+        ChangeNotifierProvider<StateController>.value(
+            value: mock.stateController),
+        ChangeNotifierProvider<StatisticsController>.value(
+            value: statisticsController),
+        ChangeNotifierProvider<ChatStateController>.value(
+            value: chatStateController),
+        ChangeNotifierProvider<AudioDevices>.value(value: audioDevices),
         Provider<Telepathy>.value(value: mock.telepathy),
         Provider<SoundPlayer>.value(value: mock.soundPlayer),
+        Provider<Overlay>.value(value: mock.overlay),
       ],
       child: const TelepathyApp(),
     ),
