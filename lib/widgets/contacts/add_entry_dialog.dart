@@ -104,26 +104,31 @@ class _Chooser extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: _OptionCard(
-            icon: TpIcons.profile,
-            title: 'Contact',
-            description: 'Call one person directly',
-            onTap: onContact,
+    // Both cards take the height of the taller one, so enlarged text grows
+    // them alike.
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: _OptionCard(
+              icon: TpIcons.profile,
+              title: 'Contact',
+              description: 'Call one person directly',
+              onTap: onContact,
+            ),
           ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: _OptionCard(
-            icon: TpIcons.group,
-            title: 'Room',
-            description: 'Group call with several peers',
-            onTap: onRoom,
+          const SizedBox(width: 12),
+          Expanded(
+            child: _OptionCard(
+              icon: TpIcons.group,
+              title: 'Room',
+              description: 'Group call with several peers',
+              onTap: onRoom,
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -156,7 +161,8 @@ class _OptionCard extends StatelessWidget {
       builder: (BuildContext context, Set<WidgetState> states, _) =>
           AnimatedContainer(
         duration: duration,
-        height: 164,
+        // 164 px at the default text size; taller when the text needs it.
+        constraints: const BoxConstraints(minHeight: 164),
         padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 12),
         decoration: BoxDecoration(
           color: colors.bgRaised,
