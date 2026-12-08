@@ -49,8 +49,10 @@ Future<void> _copyToClipboard(File file) async {
     DebugConsole.warn('Clipboard not supported on this platform');
     return;
   }
+  // A file URL: file managers and the clipboard library's own reader take
+  // nothing else for a copied file.
   final DataWriterItem item = DataWriterItem()
-    ..add(Formats.fileUri(Uri(path: file.path)));
+    ..add(Formats.fileUri(Uri.file(file.path)));
   try {
     await clipboard.write(<DataWriterItem>[item]);
   } catch (error) {
