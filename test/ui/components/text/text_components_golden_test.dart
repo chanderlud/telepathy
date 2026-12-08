@@ -59,7 +59,7 @@ Widget _column(List<Widget> children) => Padding(
 void main() {
   setUpAll(() async {
     await Harness.loadAppFont();
-    // The shell is still a MaterialApp; keep its debug ribbon out of the
+    // The app shows its debug banner in debug builds; keep it out of the
     // images.
     WidgetsApp.debugAllowBannerOverride = false;
   });

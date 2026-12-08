@@ -64,7 +64,7 @@ void main() {
     await expectGolden(tester, 'home_demo_keyboard_focus');
   });
 
-  goldenTest('home, room details copied snackbar', (WidgetTester tester) async {
+  goldenTest('home, room details copied toast', (WidgetTester tester) async {
     final GoldenApp app = await GoldenApp.create('demo');
     // The OS clipboard is the one external service here; record what the
     // app writes to it.
@@ -88,7 +88,7 @@ void main() {
     expect(copied, <String>[weekendGaming]);
     expect(find.text('Room details copied'), findsOneWidget);
     await expectGolden(tester, 'home_demo_snackbar');
-    // Let the one-second snackbar time out so no timer outlives the test.
+    // Let the one-second toast time out so no timer outlives the test.
     await settle(tester, steps: 20);
     expect(find.text('Room details copied'), findsNothing);
   });
