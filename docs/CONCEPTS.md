@@ -62,13 +62,31 @@ A per-client counter incremented on each room join; orders local room replacemen
 ### Goodbye Grace
 An outgoing room negotiation that receives a goodbye mid-negotiation waits briefly (500ms) for an affirmative response before ending, because a teardown goodbye from the previous room generation can cross with a fresh join.
 
+## Flutter UI
+
+### Design system
+
+The widget library in `lib/ui/` that every Telepathy screen is built from. It includes the theme, interaction foundations and shared components.
+
+### Token
+
+A named design value read through `context.tp`, such as the panel color, heading style or dialog radius.
+
+### Pressable
+
+`TpPressable`, the shared interaction base for button-like controls. It handles hover and press feedback, the keyboard focus ring, activation and button semantics.
+
+### Shell
+
+`TelepathyShell`, the app root that supplies the navigator, theme, text defaults, scrolling and toast host. Tests pump the shell without starting the window manager or backend lifecycle.
+
 ## Home Screen Layout
 
 ### Wide layout
 The home-screen arrangement used when the window is wider than the project's shared width breakpoint: the contacts area and the call area sit side by side. At or below the breakpoint the same content stacks in a single-column narrow arrangement.
 
 ### Compact layout
-A height-driven density mode entered when the window is shorter than the project's height breakpoint, independent of width. Compact trims vertical chrome across the home screen — paddings, section caps, and dispensable visuals shrink or drop — and combines with Wide layout, so a short-but-wide window runs a "compact wide" arrangement.
+A height-driven layout mode entered when the window is shorter than the project's height breakpoint, independent of width. Compact trims vertical chrome across the home screen — paddings, section caps, and dispensable visuals shrink or drop — and combines with Wide layout, so a short-but-wide window runs a "compact wide" arrangement. The component setting `TpDensity.compact` adjusts individual controls.
 
 Compact is decided from height alone; width-gated variants exist for subtrees that only apply in the narrow arrangement. A subtree that reads a different variant than the one that chose its branch is a recurring overflow source.
 
