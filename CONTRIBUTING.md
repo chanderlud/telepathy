@@ -150,6 +150,8 @@ flutter test test
 
 Add or update tests for Dart state management, UI behavior, serialization, and regressions whenever practical.
 
+After a UI change, run `flutter test --tags golden` on Linux with Flutter 3.50.1, the version pinned in CI. Screen and component goldens compare pixel-for-pixel. Investigate every failure before using `--update-goldens`. Re-capture only intentional pixel changes, open each changed image, and list the images in the pull request. [Golden test guide](test/goldens/README.md)
+
 ### Rust tests
 
 CI uses `cargo-nextest`. Install it with:
@@ -217,6 +219,8 @@ Both paths preserve nested client namespaces and per-run artifacts. See
 
 ### Dart and Flutter
 
+- Build screens from `package:flutter/widgets.dart` and `package:telepathy/ui/ui.dart`. The architecture test rejects Material and Cupertino imports and `deprecated_member_use` suppressions in app and test code.
+- Read colors, text styles, radii, spacing and durations from `context.tp`. Add missing design tokens in `lib/ui/theme/` before introducing a raw value.
 - Keep `flutter analyze --fatal-infos --fatal-warnings` clean.
 - Use `dart format` rather than manually aligning code.
 - Keep business and session logic out of widgets when it can live in testable controllers or services.

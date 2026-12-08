@@ -7,6 +7,8 @@
 * Audio: `rust/telepathy-audio`
 * System-test CLI: `rust/telepathy-cli`
 * Flutter: `lib/`
+* Flutter design system: `lib/ui/` (import `package:telepathy/ui/ui.dart`, tokens in `lib/ui/theme/`)
+* Golden images: `test/goldens/goldens/` and `test/ui/components/*/goldens/`
 * Docs: `docs/`
 * System tests: `system-tests/`
 * Generated, never read/edit: `lib/core/rust/*`, `frb_generated.rs`
@@ -29,11 +31,19 @@ Use package names such as `telepathy_core`.
 After Dart edits:
 
 ```sh
-flutter analyze
+flutter analyze --fatal-infos --fatal-warnings
 dart format .
+flutter test test
 ```
 
 Format only after cleanup is complete.
+
+## Flutter UI
+
+* Build UI from `package:flutter/widgets.dart` and `package:telepathy/ui/ui.dart`. Never import Material or Cupertino or add an `ignore: deprecated_member_use` comment. `test/architecture/design_system_test.dart` checks both imports and suppressions.
+* Read colors, text styles, radii, spacing and durations from `context.tp`. Add a token in `lib/ui/theme/` before introducing a raw design value.
+* After a UI change, run `flutter test --tags golden` on Linux with the CI Flutter version (3.50.1). Goldens compare pixel-for-pixel. Re-capture with `--update-goldens` only for intended pixel changes, open every changed image, and list them in the pull request. Never re-capture to clear an unexplained failure.
+* Use the flutter-ui skill when adding or restyling components or screens.
 
 ## Rust Tests
 
