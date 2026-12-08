@@ -6,16 +6,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/foundation/tp_pressable.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
+import 'package:telepathy/ui/foundation/tp_platform.dart';
 
 /// Whether [platform] lays components out with compact (desktop) density.
-bool _isDesktop(TargetPlatform platform) => switch (platform) {
-      TargetPlatform.linux ||
-      TargetPlatform.macOS ||
-      TargetPlatform.windows =>
-        true,
-      _ => false,
-    };
-
 /// How long typed characters accumulate into one type-ahead query.
 const Duration _kTypeAheadReset = Duration(milliseconds: 1000);
 
@@ -217,7 +210,7 @@ class _TpMenuItemState extends State<TpMenuItem> {
   Widget build(BuildContext context) {
     final TpThemeData theme = context.tp;
     final bool enabled = widget.onPressed != null;
-    final bool desktop = _isDesktop(defaultTargetPlatform);
+    final bool desktop = tpIsDesktop(defaultTargetPlatform);
     final Color labelColor = !enabled
         ? theme.colors.textDisabled
         : widget.destructive

@@ -6,14 +6,7 @@ import 'package:telepathy/ui/components/tp_context_menu.dart';
 import 'package:telepathy/ui/components/tp_field_frame.dart';
 import 'package:telepathy/ui/foundation/tp_pressable.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
-
-bool _isDesktop(TargetPlatform platform) => switch (platform) {
-      TargetPlatform.linux ||
-      TargetPlatform.macOS ||
-      TargetPlatform.windows =>
-        true,
-      _ => false,
-    };
+import 'package:telepathy/ui/foundation/tp_platform.dart';
 
 /// Horizontal inset of the selected value, as in the old DropdownMenu.
 const double _kSelectInset = 16;
@@ -170,7 +163,7 @@ class _TpSelectState<T> extends State<TpSelect<T>> {
   Widget build(BuildContext context) {
     final TpThemeData theme = context.tp;
     final TextScaler textScaler = MediaQuery.textScalerOf(context);
-    final bool desktop = _isDesktop(defaultTargetPlatform);
+    final bool desktop = tpIsDesktop(defaultTargetPlatform);
     final double height = desktop ? 48 : 56;
     final double width =
         widget.width ?? _intrinsicWidth(theme, textScaler, desktop);

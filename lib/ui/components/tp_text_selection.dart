@@ -4,14 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/components/tp_context_menu.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
-
-bool _isDesktop(TargetPlatform platform) => switch (platform) {
-      TargetPlatform.linux ||
-      TargetPlatform.macOS ||
-      TargetPlatform.windows =>
-        true,
-      _ => false,
-    };
+import 'package:telepathy/ui/foundation/tp_platform.dart';
 
 /// Diameter of a touch selection handle.
 const double _kHandleSize = 22;
@@ -40,9 +33,10 @@ class TpTextSelectionControls extends TextSelectionControls
   TpTextSelectionControls();
 
   @override
-  Size getHandleSize(double textLineHeight) => _isDesktop(defaultTargetPlatform)
-      ? Size.zero
-      : const Size(_kHandleSize, _kHandleSize);
+  Size getHandleSize(double textLineHeight) =>
+      tpIsDesktop(defaultTargetPlatform)
+          ? Size.zero
+          : const Size(_kHandleSize, _kHandleSize);
 
   @override
   Widget buildHandle(
@@ -51,7 +45,7 @@ class TpTextSelectionControls extends TextSelectionControls
     double textLineHeight, [
     VoidCallback? onTap,
   ]) {
-    if (_isDesktop(defaultTargetPlatform)) return const SizedBox.shrink();
+    if (tpIsDesktop(defaultTargetPlatform)) return const SizedBox.shrink();
     final Widget handle = SizedBox.square(
       dimension: _kHandleSize,
       child: CustomPaint(
@@ -76,7 +70,7 @@ class TpTextSelectionControls extends TextSelectionControls
 
   @override
   Offset getHandleAnchor(TextSelectionHandleType type, double textLineHeight) {
-    if (_isDesktop(defaultTargetPlatform)) return Offset.zero;
+    if (tpIsDesktop(defaultTargetPlatform)) return Offset.zero;
     return switch (type) {
       TextSelectionHandleType.left => const Offset(_kHandleSize, 0),
       TextSelectionHandleType.right => Offset.zero,
@@ -122,7 +116,7 @@ Widget tpEditableTextContextMenu(
       editableTextState.contextMenuButtonItems;
   return TpTextSelectionToolbar(
     anchors: editableTextState.contextMenuAnchors,
-    buttonItems: _isDesktop(defaultTargetPlatform)
+    buttonItems: tpIsDesktop(defaultTargetPlatform)
         ? _withStandardItems(available, _kStandardEditActions)
         : available,
   );
@@ -168,7 +162,7 @@ Widget tpSelectableRegionContextMenu(
       selectableRegionState.contextMenuButtonItems;
   return TpTextSelectionToolbar(
     anchors: selectableRegionState.contextMenuAnchors,
-    buttonItems: _isDesktop(defaultTargetPlatform)
+    buttonItems: tpIsDesktop(defaultTargetPlatform)
         ? _withStandardItems(available, _kStandardReadOnlyActions)
         : available,
   );
@@ -223,7 +217,7 @@ class TpTextSelectionToolbar extends StatelessWidget {
       _kToolbarScreenPadding,
     );
 
-    if (_isDesktop(defaultTargetPlatform)) {
+    if (tpIsDesktop(defaultTargetPlatform)) {
       return Padding(
         padding: screenPadding,
         child: CustomSingleChildLayout(

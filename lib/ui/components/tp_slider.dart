@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:telepathy/ui/foundation/tp_focus_ring.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
 /// A horizontal slider: a 4 px track that fills with the accent color up to
@@ -69,30 +70,10 @@ class _JumpIntent extends Intent {
   final bool toMax;
 }
 
-class _TpSliderState extends State<TpSlider> {
+class _TpSliderState extends State<TpSlider>
+    with TpFocusHighlightMixin<TpSlider> {
   bool _dragging = false;
   bool _hovered = false;
-  bool _focused = false;
-
-  bool get _focusHighlight =>
-      _focused &&
-      FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
-
-  @override
-  void initState() {
-    super.initState();
-    FocusManager.instance.addHighlightModeListener(_onHighlightModeChanged);
-  }
-
-  @override
-  void dispose() {
-    FocusManager.instance.removeHighlightModeListener(_onHighlightModeChanged);
-    super.dispose();
-  }
-
-  void _onHighlightModeChanged(FocusHighlightMode mode) {
-    if (_focused && mounted) setState(() {});
-  }
 
   bool get _enabled => widget.onChanged != null;
 
@@ -191,7 +172,7 @@ class _TpSliderState extends State<TpSlider> {
         inactiveColor: theme.colors.bgSunken,
         thumbColor: theme.colors.accent,
         thumbSize: active ? TpSlider.thumbSize + 2 : TpSlider.thumbSize,
-        focusColor: _focusHighlight ? theme.colors.focusRing : null,
+        focusColor: showFocusRing ? theme.colors.focusRing : null,
         focusGap: theme.focus.gap,
         focusWidth: theme.focus.width,
       ),
@@ -258,7 +239,7 @@ class _TpSliderState extends State<TpSlider> {
         actions: _actions,
         mouseCursor:
             _enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
-        onFocusChange: (bool v) => setState(() => _focused = v),
+        onFocusChange: setFocusHighlighted,
         child: MouseRegion(
           onEnter: (_) => setState(() => _hovered = true),
           onExit: (_) => setState(() => _hovered = false),

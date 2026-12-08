@@ -98,32 +98,10 @@ class TpPressable extends StatefulWidget {
   State<TpPressable> createState() => _TpPressableState();
 }
 
-class _TpPressableState extends State<TpPressable> {
+class _TpPressableState extends State<TpPressable>
+    with TpFocusHighlightMixin<TpPressable> {
   bool _hovered = false;
   bool _pressed = false;
-  bool _focused = false;
-
-  // Computed here instead of through FocusableActionDetector's highlight
-  // callback, which does not report focus while a mouse is connected.
-  bool get _focusHighlight =>
-      _focused &&
-      FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
-
-  @override
-  void initState() {
-    super.initState();
-    FocusManager.instance.addHighlightModeListener(_onHighlightModeChanged);
-  }
-
-  @override
-  void dispose() {
-    FocusManager.instance.removeHighlightModeListener(_onHighlightModeChanged);
-    super.dispose();
-  }
-
-  void _onHighlightModeChanged(FocusHighlightMode mode) {
-    if (_focused && mounted) setState(() {});
-  }
 
   late final Map<Type, Action<Intent>> _actions = <Type, Action<Intent>>{
     ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: _activate),
@@ -149,7 +127,7 @@ class _TpPressableState extends State<TpPressable> {
         if (!widget.enabled) WidgetState.disabled,
         if (widget.enabled && _hovered) WidgetState.hovered,
         if (widget.enabled && _pressed) WidgetState.pressed,
-        if (_focusHighlight) WidgetState.focused,
+        if (showFocusRing) WidgetState.focused,
         if (widget.selected == true) WidgetState.selected,
       };
 
@@ -192,7 +170,7 @@ class _TpPressableState extends State<TpPressable> {
     }
 
     content = TpFocusRing(
-      visible: _focusHighlight,
+      visible: showFocusRing,
       borderRadius: radius,
       child: content,
     );
@@ -209,9 +187,7 @@ class _TpPressableState extends State<TpPressable> {
         focusNode: widget.focusNode,
         autofocus: widget.autofocus,
         actions: _actions,
-        onFocusChange: (bool focused) {
-          if (_focused != focused) setState(() => _focused = focused);
-        },
+        onFocusChange: setFocusHighlighted,
         // Hover is tracked directly, like InkWell did, so it keeps working
         // after touch input switches focus highlights to touch mode.
         child: MouseRegion(

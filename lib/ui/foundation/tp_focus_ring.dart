@@ -66,3 +66,43 @@ class _FocusRingPainter extends CustomPainter {
       oldDelegate.width != width ||
       oldDelegate.gap != gap;
 }
+
+/// Tracks focus for a control that draws a [TpFocusRing].
+///
+/// The ring shows only while the control has focus and the keyboard is the
+/// active input (the framework's traditional highlight mode), and is
+/// re-evaluated when the input mode changes. The focus state is tracked here
+/// rather than through [FocusableActionDetector]'s highlight callbacks,
+/// which do not report focus while a mouse is connected.
+mixin TpFocusHighlightMixin<T extends StatefulWidget> on State<T> {
+  bool _hasFocus = false;
+
+  /// Whether the control should draw its focus ring now.
+  bool get showFocusRing =>
+      _hasFocus &&
+      FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+
+  /// Records a change of the control's focus.
+  void setFocusHighlighted(bool focused) {
+    if (_hasFocus != focused) {
+      setState(() => _hasFocus = focused);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addHighlightModeListener(_handleHighlightModeChange);
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance
+        .removeHighlightModeListener(_handleHighlightModeChange);
+    super.dispose();
+  }
+
+  void _handleHighlightModeChange(FocusHighlightMode mode) {
+    if (_hasFocus && mounted) setState(() {});
+  }
+}

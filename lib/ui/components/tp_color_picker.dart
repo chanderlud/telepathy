@@ -363,29 +363,8 @@ class _PickerControl extends StatefulWidget {
   State<_PickerControl> createState() => _PickerControlState();
 }
 
-class _PickerControlState extends State<_PickerControl> {
-  bool _focused = false;
-
-  bool get _focusHighlight =>
-      _focused &&
-      FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
-
-  @override
-  void initState() {
-    super.initState();
-    FocusManager.instance.addHighlightModeListener(_onHighlightModeChanged);
-  }
-
-  @override
-  void dispose() {
-    FocusManager.instance.removeHighlightModeListener(_onHighlightModeChanged);
-    super.dispose();
-  }
-
-  void _onHighlightModeChanged(FocusHighlightMode mode) {
-    if (_focused && mounted) setState(() {});
-  }
-
+class _PickerControlState extends State<_PickerControl>
+    with TpFocusHighlightMixin<_PickerControl> {
   static const Map<ShortcutActivator, Intent> _shortcuts =
       <ShortcutActivator, Intent>{
     SingleActivator(LogicalKeyboardKey.arrowLeft): _NudgeIntent(-1, 0),
@@ -431,7 +410,7 @@ class _PickerControlState extends State<_PickerControl> {
         shortcuts: _shortcuts,
         actions: _actions,
         mouseCursor: SystemMouseCursors.click,
-        onFocusChange: (bool value) => setState(() => _focused = value),
+        onFocusChange: setFocusHighlighted,
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           // Semantics come from the slider annotation above; the pan
@@ -440,7 +419,7 @@ class _PickerControlState extends State<_PickerControl> {
           onPanDown: (DragDownDetails d) => _handle(d.localPosition),
           onPanUpdate: (DragUpdateDetails d) => _handle(d.localPosition),
           child: TpFocusRing(
-            visible: _focusHighlight,
+            visible: showFocusRing,
             borderRadius: radius,
             child: CustomPaint(painter: widget.painter, size: Size.infinite),
           ),

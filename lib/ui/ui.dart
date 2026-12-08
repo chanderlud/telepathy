@@ -22,6 +22,7 @@ export 'foundation/tp_density.dart';
 export 'foundation/tp_focus_ring.dart';
 export 'foundation/tp_pressable.dart';
 export 'foundation/tp_state_overlay.dart';
+export 'shell/telepathy_shell.dart';
 export 'shell/tp_page_route.dart';
 export 'shell/tp_scroll_behavior.dart';
 export 'theme/tp_colors.dart';

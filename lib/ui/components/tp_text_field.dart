@@ -5,17 +5,7 @@ import 'package:telepathy/ui/components/tp_field_frame.dart';
 import 'package:telepathy/ui/components/tp_text_magnifier.dart';
 import 'package:telepathy/ui/components/tp_text_selection.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
-
-bool _isDesktop(TargetPlatform platform) => switch (platform) {
-      TargetPlatform.linux ||
-      TargetPlatform.macOS ||
-      TargetPlatform.windows =>
-        true,
-      _ => false,
-    };
-
-bool _isApple(TargetPlatform platform) =>
-    platform == TargetPlatform.iOS || platform == TargetPlatform.macOS;
+import 'package:telepathy/ui/foundation/tp_platform.dart';
 
 /// Smallest height of a field, matching the 48 px Material reserved for
 /// every text field on all platforms.
@@ -246,7 +236,7 @@ class _TpTextFieldState extends State<TpTextField>
     if (cause == SelectionChangedCause.longPress) {
       _editableText?.bringIntoView(selection.extent);
     }
-    if (_isDesktop(defaultTargetPlatform) &&
+    if (tpIsDesktop(defaultTargetPlatform) &&
         cause == SelectionChangedCause.drag) {
       _editableText?.hideToolbar();
     }
@@ -307,11 +297,11 @@ class _TpTextFieldState extends State<TpTextField>
       cursorColor: _hasError ? theme.colors.dangerText : theme.colors.accent,
       backgroundCursorColor: theme.colors.textDisabled,
       cursorWidth: 2,
-      cursorRadius: _isApple(platform) ? const Radius.circular(2) : null,
-      cursorOffset: _isApple(platform)
+      cursorRadius: tpIsApple(platform) ? const Radius.circular(2) : null,
+      cursorOffset: tpIsApple(platform)
           ? Offset(-2 / MediaQuery.devicePixelRatioOf(context), 0)
           : null,
-      paintCursorAboveText: _isApple(platform),
+      paintCursorAboveText: tpIsApple(platform),
       cursorOpacityAnimates: platform == TargetPlatform.iOS,
       selectionColor: focused ? theme.colors.selection : null,
       selectionControls: enabled ? tpTextSelectionControls : null,
@@ -385,7 +375,7 @@ class _TpTextFieldState extends State<TpTextField>
     );
 
     final double verticalPadding = outlined
-        ? (_isDesktop(platform) ? 6 : 10)
+        ? (tpIsDesktop(platform) ? 6 : 10)
         : widget.padding!.vertical / 2;
     final EdgeInsets padding = outlined
         ? EdgeInsets.symmetric(
