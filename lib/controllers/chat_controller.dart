@@ -108,7 +108,8 @@ class ChatStateController extends ChangeNotifier {
     // otherSoundHandle = await soundPlayer.play(bytes: await readSeaBytes(''));
   }
 
-  /// adds a file to the list of attachments
+  /// adds a file to the list of attachments; a file is dropped when the
+  /// chat is not active or its call ends while the file is read
   void addAttachmentFile(String name, File file) async {
     if (kIsWeb) {
       final context = navigatorKey.currentState?.context;
@@ -121,6 +122,9 @@ class ChatStateController extends ChangeNotifier {
       }
       return;
     }
+
+    if (!active) return;
+    final String? call = _callContactId;
 
     final lastDot = name.lastIndexOf('.');
     final nowMs = DateTime.now().millisecondsSinceEpoch;
@@ -149,13 +153,20 @@ class ChatStateController extends ChangeNotifier {
       }
       return;
     }
+    // Reading can outlast the call the file was picked for.
+    if (!active || _callContactId != call) return;
+
     attachments.add((newName, bytes));
     _addFile(newName, file, bytes);
     notifyListeners();
   }
 
-  /// adds an attachment from memory to the list of attachments
+  /// adds an attachment from memory to the list of attachments; it is
+  /// dropped when the chat is not active, since picked or pasted data can
+  /// arrive after the call it was meant for has ended
   void addAttachmentMemory(String name, Uint8List data) {
+    if (!active) return;
+
     final lastDot = name.lastIndexOf('.');
     final nowMs = DateTime.now().millisecondsSinceEpoch;
 

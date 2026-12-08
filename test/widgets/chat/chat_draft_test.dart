@@ -153,6 +153,40 @@ void main() {
     expect(find.text(_fromAda), findsNothing);
   });
 
+  testWidgets(
+      'a file that finishes loading after its call ended is not sent to the '
+      'next contact', (WidgetTester tester) async {
+    final Harness harness = await Harness.create();
+    final FakeContact ada =
+        FakeContact(id: 'peer-ada', contactNickname: 'Ada Lovelace');
+    final FakeContact grace =
+        FakeContact(id: 'peer-grace', contactNickname: 'Grace Hopper');
+    harness
+      ..addContact(ada)
+      ..addContact(grace);
+    setCanvasSize(tester, const Size(1280, 800));
+    await pumpApp(tester, harness);
+    final ChatStateController chat =
+        tester.element(find.byType(ChatWidget)).read<ChatStateController>();
+    harness.startCallWith(ada);
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // A file picked for Ada is still being read when she hangs up; the
+    // picker hands it over once the call is over.
+    harness.stateController.endOfCall();
+    await tester.pump(const Duration(seconds: 1));
+    chat.addAttachmentMemory('q3-budget-draft-ü.pdf', _pdf);
+    await tester.pump();
+
+    harness.startCallWith(grace);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.bySemanticsLabel('Send message'));
+    await tester.pumpAndSettle();
+    expect(harness.telepathy.sentChats, isEmpty,
+        reason: 'the file was picked for Ada');
+    expect(find.textContaining('q3-budget-draft-ü'), findsNothing);
+  });
+
   testWidgets('a disposed chat no longer follows calls',
       (WidgetTester tester) async {
     final Harness harness = await Harness.create();
