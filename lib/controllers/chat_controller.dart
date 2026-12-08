@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/app.dart';
+import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/types.dart';
@@ -20,7 +21,8 @@ class ChatStateController extends ChangeNotifier {
   /// a list of attachments to be sent with the next message
   List<(String, Uint8List)> attachments = [];
 
-  /// a flag indicating if the chat is active and should be enabled
+  /// a flag indicating if the chat is active and should be enabled; once
+  /// bound with [bindToCalls] it is true while a direct call is active
   bool active = false;
 
   /// the input field for the chat
@@ -33,7 +35,49 @@ class ChatStateController extends ChangeNotifier {
 
   final SoundPlayer soundPlayer;
 
+  /// The calls this chat follows, once [bindToCalls] has run.
+  StateController? _calls;
+
+  /// The id of the contact in the direct call that the conversation and
+  /// draft belong to, or null outside a direct call.
+  String? _callContactId;
+
   ChatStateController(this.soundPlayer);
+
+  /// Keeps the chat in step with the calls [calls] tracks, for as long as
+  /// this controller lives: the chat is [active] during a direct call, and
+  /// the conversation, draft and attachments of a call are dropped when it
+  /// ends or gives way to a call with someone else. This holds while no chat
+  /// panel is built, so nothing written for one contact can reach another.
+  ///
+  /// Binding adopts the current call without notifying listeners, so a chat
+  /// panel can bind while it is being built. Binding again to the same
+  /// [calls] does nothing.
+  void bindToCalls(StateController calls) {
+    if (identical(calls, _calls)) return;
+    _calls?.removeListener(_followCalls);
+    _calls = calls;
+    calls.addListener(_followCalls);
+    _adoptCall(calls.activeContact?.id());
+  }
+
+  void _followCalls() {
+    if (_adoptCall(_calls!.activeContact?.id())) notifyListeners();
+  }
+
+  /// Makes the chat belong to the direct call with [contactId], or to no
+  /// call when it is null. Returns whether anything changed.
+  bool _adoptCall(String? contactId) {
+    final bool callActive = contactId != null;
+    if (contactId == _callContactId && active == callActive) return false;
+    if (_callContactId != null && contactId != _callContactId) {
+      // The call the conversation and draft belong to is over.
+      _clear();
+    }
+    _callContactId = contactId;
+    active = callActive;
+    return true;
+  }
 
   /// called when a new chat message is received by the backend
   void messageReceived(ChatMessage message) async {
@@ -155,12 +199,16 @@ class ChatStateController extends ChangeNotifier {
 
   /// clears the state of the chat
   void clearState() {
+    _clear();
+    notifyListeners();
+  }
+
+  void _clear() {
     messages.clear();
     attachments.clear();
     messageInput.clear();
     files.clear();
     _imageKeys.clear();
-    notifyListeners();
   }
 
   /// clears the input field and attachments
@@ -190,5 +238,11 @@ class ChatStateController extends ChangeNotifier {
     files.remove(name);
     _imageKeys.remove(name);
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _calls?.removeListener(_followCalls);
+    super.dispose();
   }
 }

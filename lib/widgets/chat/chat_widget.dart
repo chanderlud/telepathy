@@ -25,35 +25,25 @@ class ChatWidgetState extends State<ChatWidget> {
   void initState() {
     super.initState();
     _stateController = context.read<StateController>();
-    _stateController.addListener(_onStateControllerChange);
-
-    _chatInputController = ChatInputController(
-      chatStateController: context.read<ChatStateController>(),
-      focusNode: _focusNode,
-    )..init();
-
-    // The chat panel can be built after the call started: the narrow layout
-    // builds its chat tab only when it is first opened. Adopt the current
-    // call state now instead of waiting for the next state change.
     final ChatStateController chatStateController =
         context.read<ChatStateController>();
-    final bool desiredActive = _stateController.activeContact != null;
-    if (desiredActive && !chatStateController.active) {
-      // A plain field update: nothing has been built from it yet.
-      chatStateController.active = true;
-    } else if (!desiredActive && chatStateController.active) {
-      // Clearing notifies listeners, which is not allowed mid-build.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _onStateControllerChange();
-      });
-    }
+
+    // The chat follows calls even while this panel is not built: the narrow
+    // layout builds its chat tab only while the tab is open. Binding adopts
+    // the current call without notifying listeners, so a panel first built
+    // after the call started opens enabled.
+    chatStateController.bindToCalls(_stateController);
+
+    _chatInputController = ChatInputController(
+      chatStateController: chatStateController,
+      focusNode: _focusNode,
+    )..init();
 
     // NOTE: keyboard focus + paste handling are managed by [_chatInputController].
   }
 
   @override
   void dispose() {
-    _stateController.removeListener(_onStateControllerChange);
     _chatInputController.dispose();
     _focusNode.dispose();
     super.dispose();
@@ -84,23 +74,6 @@ class ChatWidgetState extends State<ChatWidget> {
       if (!mounted) return;
       showErrorDialog(context, 'Message Send Failed', error.message);
     }
-  }
-
-  void _onStateControllerChange() {
-    final chatStateController = context.read<ChatStateController>();
-
-    // Only enable chat when a direct contact is active.
-    final bool desiredActive = _stateController.activeContact != null;
-
-    if (desiredActive == chatStateController.active) {
-      return;
-    } else if (!desiredActive && chatStateController.active) {
-      chatStateController.clearState();
-    }
-
-    setState(() {
-      chatStateController.active = desiredActive;
-    });
   }
 
   @override
