@@ -1,6 +1,5 @@
 import 'package:flutter/widgets.dart';
-import 'package:telepathy/controllers/interface_controller.dart'
-    show darkenColor;
+import 'package:telepathy/ui/theme/tp_color_utils.dart';
 
 /// Color tokens for Telepathy's dark theme.
 ///
@@ -13,7 +12,7 @@ class TpColors {
   const TpColors._({required this.accent, required this.accentHover});
 
   /// Builds the palette for [accent]. [accentHover] defaults to the accent
-  /// darkened by 10%, matching [InterfaceController.secondaryColor].
+  /// darkened by 10%.
   factory TpColors.dark({required Color accent, Color? accentHover}) {
     return TpColors._(
       accent: accent,

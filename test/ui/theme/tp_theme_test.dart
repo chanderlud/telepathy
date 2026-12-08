@@ -1,9 +1,5 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
-import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
-import 'package:telepathy/controllers/interface_controller.dart';
 import 'package:telepathy/ui/ui.dart';
 
 import '../../support/app_shell_harness.dart';
@@ -55,24 +51,20 @@ void main() {
       expect(TpColors.defaultAccent, const Color(0xFF5538E5));
     });
 
-    test('accentHover matches InterfaceController.secondaryColor', () async {
-      SharedPreferencesAsyncPlatform.instance =
-          InMemorySharedPreferencesAsync.empty();
-      addTearDown(() => SharedPreferencesAsyncPlatform.instance = null);
-      final controller = InterfaceController(options: SharedPreferencesAsync());
-      await controller.init();
+    testWidgets('the shell derives its hover color from the current accent',
+        (WidgetTester tester) async {
+      late TpColors colors;
+      final Widget probe = Builder(builder: (BuildContext context) {
+        colors = context.tp.colors;
+        return const SizedBox();
+      });
 
-      for (final accentCase in _accents) {
-        await controller.setPrimaryColor(accentCase.accent.toARGB32());
+      await pumpInShell(tester, probe);
+      expect(colors.accentHover.toARGB32(), 0xFF4C32CE);
 
-        final TpColors colors =
-            TpThemeData.dark(accent: Color(controller.primaryColor)).colors;
-        expect(
-          colors.accentHover,
-          Color(controller.secondaryColor),
-          reason: accentCase.name,
-        );
-      }
+      await pumpInShell(tester, probe, accent: const Color(0x8014B8A6));
+      await tester.pumpAndSettle();
+      expect(colors.accentHover.toARGB32(), 0x8012A595);
     });
   });
 
