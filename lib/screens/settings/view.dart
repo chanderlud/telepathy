@@ -108,6 +108,20 @@ class SettingsPageState extends State<SettingsPage>
     _setMenuVisibility(false);
   }
 
+  /// Leaves the Settings page, asking first when the Networking form has
+  /// unsaved changes.
+  Future<void> _leave() async {
+    if (_section == SettingsSection.networking &&
+        (_key.currentState?.unsavedChanges ?? false)) {
+      bool leave = await unsavedConfirmation(context);
+      if (!leave) return;
+    }
+
+    if (mounted) {
+      Navigator.of(context).pop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     BoxConstraints constraints = widget.constraints;
@@ -131,7 +145,7 @@ class SettingsPageState extends State<SettingsPage>
       showMenu = false;
     }
 
-    return SafeArea(
+    final Widget page = SafeArea(
         bottom: false,
         child: Stack(
           children: [
@@ -213,17 +227,7 @@ class SettingsPageState extends State<SettingsPage>
                       child: SettingsHeader(
                         isNarrow: constraints.maxWidth < 600,
                         showMenu: showMenu ?? true,
-                        onBack: () async {
-                          if (_section == SettingsSection.networking &&
-                              (_key.currentState?.unsavedChanges ?? false)) {
-                            bool leave = await unsavedConfirmation(context);
-                            if (!leave) return;
-                          }
-
-                          if (context.mounted) {
-                            Navigator.of(context).pop();
-                          }
-                        },
+                        onBack: _leave,
                         onToggleMenu: () =>
                             _setMenuVisibility(!(showMenu ?? true)),
                       ),
@@ -234,6 +238,17 @@ class SettingsPageState extends State<SettingsPage>
             ),
           ],
         ));
+
+    // The Networking form can hold unsaved changes, so while it is showing,
+    // the system back button does not pop the page on its own: it goes
+    // through [_leave], like the header's back button.
+    return PopScope<Object?>(
+      canPop: _section != SettingsSection.networking,
+      onPopInvokedWithResult: (bool didPop, Object? result) {
+        if (!didPop) _leave();
+      },
+      child: page,
+    );
   }
 
   Future<void> tapHandler(SettingsSection target) async {
