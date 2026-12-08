@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/foundation/tp_density.dart';
 import 'package:telepathy/ui/foundation/tp_pressable.dart';
@@ -6,7 +7,7 @@ import 'package:telepathy/ui/theme/tp_theme.dart';
 /// An on/off switch: a 44 x 26 pill track with a 20 px knob that slides
 /// over 150 ms. It occupies the same 60 px wide layout box as the switch
 /// it replaces (40 px tall on desktop, 48 px on touch platforms).
-class TpSwitch extends StatelessWidget {
+class TpSwitch extends StatefulWidget {
   const TpSwitch({
     super.key,
     required this.value,
@@ -29,66 +30,112 @@ class TpSwitch extends StatelessWidget {
   static const double knobSize = 20;
 
   @override
+  State<TpSwitch> createState() => _TpSwitchState();
+}
+
+class _TpSwitchState extends State<TpSwitch> {
+  static const double _thumbTravel = TpSwitch.trackWidth - TpSwitch.trackHeight;
+
+  double? _dragPosition;
+
+  void _handleDragStart(DragStartDetails details) {
+    setState(() => _dragPosition = widget.value ? 1 : 0);
+  }
+
+  void _handleDragUpdate(DragUpdateDetails details) {
+    final double position = _dragPosition ?? (widget.value ? 1 : 0);
+    setState(() {
+      _dragPosition =
+          (position + details.primaryDelta! / _thumbTravel).clamp(0.0, 1.0);
+    });
+  }
+
+  void _handleDragEnd(DragEndDetails details) {
+    final double? position = _dragPosition;
+    if (position == null) return;
+    final bool value = position >= 0.5;
+    setState(() => _dragPosition = null);
+    if (value != widget.value) widget.onChanged!(value);
+  }
+
+  void _handleDragCancel() {
+    if (_dragPosition != null) setState(() => _dragPosition = null);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = context.tp;
-    final bool enabled = onChanged != null;
-    final double adjust = (density ?? TpDensity.platformDefault).adjustment;
+    final bool enabled = widget.onChanged != null;
+    final double adjust =
+        (widget.density ?? TpDensity.platformDefault).adjustment;
     final bool reduceMotion =
         MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final Duration duration =
         theme.motion.scaled(theme.motion.base, disableAnimations: reduceMotion);
-    final BorderRadius pill = BorderRadius.circular(trackHeight / 2);
+    final BorderRadius pill = BorderRadius.circular(TpSwitch.trackHeight / 2);
 
     // One node carries the label, the toggled state, and the tap action.
     return MergeSemantics(
       child: Semantics(
-        toggled: value,
-        child: TpPressable.builder(
-          onPressed: enabled ? () => onChanged!(!value) : null,
-          focusNode: focusNode,
-          isButton: false,
-          semanticLabel: semanticLabel,
-          borderRadius: pill,
-          showStateOverlay: false,
-          builder: (BuildContext context, Set<WidgetState> states, Widget? _) {
-            final bool hovered = states.contains(WidgetState.hovered);
-            final Color track = value && enabled
-                ? theme.colors.accentHover
-                : theme.colors.track;
-            Widget visual = AnimatedContainer(
-              duration: duration,
-              width: trackWidth,
-              height: trackHeight,
-              padding: const EdgeInsets.all((trackHeight - knobSize) / 2),
-              decoration: BoxDecoration(
-                color: track,
-                borderRadius: pill,
-              ),
-              foregroundDecoration: BoxDecoration(
-                color: hovered ? theme.colors.hoverOverlay : null,
-                borderRadius: pill,
-              ),
-              child: AnimatedAlign(
+        toggled: widget.value,
+        child: GestureDetector(
+          excludeFromSemantics: true,
+          dragStartBehavior: DragStartBehavior.down,
+          onHorizontalDragStart: enabled ? _handleDragStart : null,
+          onHorizontalDragUpdate: enabled ? _handleDragUpdate : null,
+          onHorizontalDragEnd: enabled ? _handleDragEnd : null,
+          onHorizontalDragCancel: enabled ? _handleDragCancel : null,
+          child: TpPressable.builder(
+            onPressed: enabled ? () => widget.onChanged!(!widget.value) : null,
+            focusNode: widget.focusNode,
+            isButton: false,
+            semanticLabel: widget.semanticLabel,
+            borderRadius: pill,
+            showStateOverlay: false,
+            builder:
+                (BuildContext context, Set<WidgetState> states, Widget? _) {
+              final bool hovered = states.contains(WidgetState.hovered);
+              final Color track = widget.value && enabled
+                  ? theme.colors.accentHover
+                  : theme.colors.track;
+              final double position = _dragPosition ?? (widget.value ? 1 : 0);
+              Widget visual = AnimatedContainer(
                 duration: duration,
-                curve: theme.motion.standard,
-                alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-                child: Container(
-                  width: knobSize,
-                  height: knobSize,
-                  decoration: const BoxDecoration(
-                    color: Color(0xFFFFFFFF),
-                    shape: BoxShape.circle,
+                width: TpSwitch.trackWidth,
+                height: TpSwitch.trackHeight,
+                padding: const EdgeInsets.all(
+                  (TpSwitch.trackHeight - TpSwitch.knobSize) / 2,
+                ),
+                decoration: BoxDecoration(
+                  color: track,
+                  borderRadius: pill,
+                ),
+                foregroundDecoration: BoxDecoration(
+                  color: hovered ? theme.colors.hoverOverlay : null,
+                  borderRadius: pill,
+                ),
+                child: AnimatedAlign(
+                  duration: _dragPosition == null ? duration : Duration.zero,
+                  curve: theme.motion.standard,
+                  alignment: Alignment(-1 + 2 * position, 0),
+                  child: Container(
+                    width: TpSwitch.knobSize,
+                    height: TpSwitch.knobSize,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFFFFFFF),
+                      shape: BoxShape.circle,
+                    ),
                   ),
                 ),
-              ),
-            );
-            if (!enabled) visual = Opacity(opacity: 0.4, child: visual);
-            return SizedBox(
-              width: 60,
-              height: TpDensity.minTouchTarget + adjust,
-              child: Center(child: visual),
-            );
-          },
+              );
+              if (!enabled) visual = Opacity(opacity: 0.4, child: visual);
+              return SizedBox(
+                width: 60,
+                height: TpDensity.minTouchTarget + adjust,
+                child: Center(child: visual),
+              );
+            },
+          ),
         ),
       ),
     );

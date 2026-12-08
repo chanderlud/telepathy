@@ -125,21 +125,23 @@ void main() {
     await tester.pump();
     expect(find.text('50%'), findsNothing);
     expect(
-      _state(tester)._events
+      _state(tester)
+          ._events
           .where((String event) => event.startsWith('start'))
           .toList(),
       <String>['start 0.20'],
     );
     expect(
-      _state(tester)._events
+      _state(tester)
+          ._events
           .where((String event) => event.startsWith('end'))
           .toList(),
       <String>['end 0.50'],
     );
     expect(
       _state(tester)._events.where(
-        (String event) => event.startsWith('changed'),
-      ),
+            (String event) => event.startsWith('changed'),
+          ),
       isNotEmpty,
     );
   });
@@ -160,13 +162,15 @@ void main() {
     await tester.pump();
     expect(_state(tester)._value, draggedValue);
     expect(
-      _state(tester)._events
+      _state(tester)
+          ._events
           .where((String event) => event.startsWith('start'))
           .toList(),
       <String>['start 0.20'],
     );
     expect(
-      _state(tester)._events
+      _state(tester)
+          ._events
           .where((String event) => event.startsWith('end'))
           .toList(),
       <String>['end ${draggedValue.toStringAsFixed(2)}'],

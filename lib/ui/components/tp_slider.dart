@@ -225,9 +225,8 @@ class _TpSliderState extends State<TpSlider> {
       onHorizontalDragUpdate: _enabled
           ? (DragUpdateDetails d) => _emit(_fractionAt(d.localPosition))
           : null,
-      onHorizontalDragEnd: _enabled
-          ? (DragEndDetails d) => _finishDrag()
-          : null,
+      onHorizontalDragEnd:
+          _enabled ? (DragEndDetails d) => _finishDrag() : null,
       onHorizontalDragCancel: _enabled ? _finishDrag : null,
       onTapUp: _enabled
           ? (TapUpDetails d) {
