@@ -20,6 +20,8 @@ The work ships as eight stacked PRs. Each one keeps `flutter analyze --fatal-inf
 
 The plan shipped in one PR (#121). Its history follows the stack: each phase was built on its own branch, often by a parallel subagent, and merged with a merge commit. The final tree has no Material or Cupertino import in `lib/` or `test/`. The shell runs on `WidgetsApp`, `uses-material-design` and `flutter_colorpicker` are gone, and `test/architecture/design_system_test.dart` keeps it that way.
 
+Material removal is source-level. The locked `window_manager` 0.5.2 and the SDK's `flutter_driver` both import `package:flutter/material.dart` internally. The driver and mock entry points load the driver extension.
+
 What changed from the plan, and why:
 
 - **Layout parity was measured, not assumed.** Each component was sized against the Material widget it replaced on Linux, Windows, Android, and iOS. The parity tests were then deleted along with Material. Material is less uniform than the plan assumed:
@@ -32,9 +34,11 @@ What changed from the plan, and why:
 - **Buttons and fields stay readable on dark surfaces.**
   - Disabled buttons use a neutral raised fill with a muted label, not 40% opacity.
   - Ghost button labels and focused field labels use `accentText` (the accent lightened 30%), because the raw accent was hard to read on the dark panels.
+  - A press changes the button tint at full size. The proposed 0.98 press scale was dropped.
 - **Dialogs size like Material dialogs:** content width in 56 px steps between 280 and 560 px.
-- **Hover and focus feedback don't use `FocusableActionDetector`'s highlight callbacks.** It reports hover only in keyboard highlight mode and never reports focus while a mouse is connected. `TpPressable` tracks hover with a `MouseRegion` and works out the focus ring from focus plus `FocusManager.highlightMode`.
-- **The color picker is self-contained.** It has its own hue and alpha strips and a compact portrait layout. Invalid hex input is flagged instead of filtered, so a typo can't become a different valid color.
+- **Hover and focus feedback.** The framework gates its highlight callbacks on highlight mode. `TpPressable` tracks hover with a `MouseRegion` and shows its ring when focused in `FocusHighlightMode.traditional`, including with a mouse connected.
+- **Continuous controls.** The slider and the color picker's saturation/value area, hue strip and alpha strip build on `GestureDetector` and `FocusableActionDetector` directly and supply their own semantics. `TpPressable` supplies discrete button activation. The picker flags invalid hex input and has a compact portrait layout.
+- **Toast placement.** The proposal called for an `OverlayPortal`. `TpToastHost` draws the current toast in a `Stack` above the shell's navigator.
 - **The allowlist that could only shrink was dropped.** Partitions migrated in parallel, so the architecture test arrived with an empty allowlist at the end.
 
 Bugs fixed along the way, each with a regression test:
@@ -47,15 +51,50 @@ Bugs fixed along the way, each with a regression test:
 - Copying an in-memory attachment cleared the clipboard. Copy is now disabled for those attachments.
 - Issues found by the real-renderer pass:
   - The mock app crashed in Settings because it lacked a `NetworkSettingsController`.
+    Mock startup now calls `await initRust()` to load the bundled library for the Rust-backed Settings configuration.
   - The Add Room dialog overflowed on 420 px windows. Dialogs now use 16 px side insets below 480 px, and the form fits down to 360 px.
   - The Edit Contact and Edit Room dialogs ignored Esc and outside clicks, and cancelling a delete also closed them.
   - In the narrow layout, chat stayed disabled when the chat tab was opened after a call started.
+  - A disconnected audio device left its dropdown blank. Settings saves the last known device name and displays the missing selection as a disabled row (`Unknown device` if the name is unavailable). Commit `a12a453` added a screen golden for this case.
 
 Verification: a real-renderer pass captured 150 shots of the mock app before and after the migration (Linux, Xvfb, wide and narrow windows, all three mock scenarios) and reviewed every pair. It also exercised hover, tooltips, Tab focus, dropdown keyboard selection, typing, the right-click text menu, dialog Esc, slider drag, and scrolling on the live app.
 
-Still to do: hands-on checks of text selection handles and the toolbar on Android and iOS devices (covered by widget tests only), and `flutter build web` in an environment with the web toolchain.
+The 36 screen goldens are accompanied by 17 component images in `test/ui/components/` (3 core, 5 overlay, 9 text).
+
+### Token adoption at `a12a453`
+
+The screen and feature-widget palette uses theme colors. Across `lib/screens/` and `lib/widgets/` there are 71 reads of named `colors` members and two literal black `Title.color` values in the Home and Settings page metadata. Adoption of other token groups is partial.
+
+| Design value | Calls with a numeric literal | Named token reads |
+|---|---|---|
+| Typography | 24 `TextStyle` calls with a literal `fontSize` | 17 `type` reads |
+| Radius | 12 `BorderRadius.circular` calls | 9 `radii` reads |
+| Spacing and size | 95 `SizedBox` and 37 `EdgeInsets` calls | 1 `space` read |
+
+Counts cover Dart source in those two directories. Each constructor counts once if it takes a direct numeric font size, radius, dimension or inset, including named constructors. Token counts include local aliases of `context.tp`. The chooser card reads `motion.fast`, while the home layout still sets its 250 ms animation duration directly. Further conversion of inline styles and dimensions is deferred to preserve the measured layout, including the 15 px call-control labels.
+
+### Review follow-ups (needs verification after merge)
+
+- Dialogs and toasts follow the on-screen keyboard.
+- Pointer context menus are modal and menu type-ahead matches word starts.
+- Pressing a slider alone does not commit a value, and switch thumbs support dragging.
+- Selectable text skips Tab traversal and offers a touch magnifier.
+- Settings supports the iOS edge-swipe back gesture.
+- Ending a call clears chat drafts even when the chat tab is unmounted.
+- A pending profile deletion can close only its own confirmation dialog.
+- A contact or room that becomes a pending or active call target while its delete confirmation is open is protected from deletion.
+- System Back asks before discarding unsaved network settings.
+- Copying a saved attachment places a file URI on the clipboard.
+
+### Still to do
+
+- Check text selection handles, the toolbar and the magnifier hands-on on Android and iOS.
+- Exercise browser-only Settings behavior in an automated browser run. The audio and networking widget tests have web-only cases, which the Linux VM suite skips. The original verification also left the web build pending.
+- Check large-font layouts beyond the add-entry chooser cards. Large-font support across screens is incomplete.
 
 ---
+
+The following sections record the original migration proposal. The implementation notes above describe the shipped design.
 
 ## Problem Frame
 
@@ -75,7 +114,7 @@ Two bugs in the current setup come directly from relying on Material:
 - R1. No file under `lib/` or `test/` imports `package:flutter/material.dart`, `package:flutter/cupertino.dart`, `package:material_ui`, or `package:cupertino_ui`, and no `deprecated_member_use` suppressions remain.
 - R2. Layout stays intact. Screen structure, panel sizes, gutters, and the compact call-details height budget (`AppConstants`, `call_details_widget.dart`) do not change. The existing layout tests in `test/widgets/home/` keep passing without tolerance changes.
 - R3. Styling stays recognizably the same. Palette values, the user-selectable primary and secondary colors, Nunito, and the SVG icons carry over. Every intended pixel change appears in a golden diff that is reviewed in the PR that introduces it.
-- R4. One theme source. Every color, text style, radius, spacing value, duration, and focus treatment comes from `TelepathyTheme` tokens. Raw `Color(...)` values and `Colors.*` do not appear outside the token file, except for data colors such as the user's overlay colors.
+- R4. Centralize the app palette in `TelepathyTheme`, apart from data colors such as the user's overlay colors. Use theme tokens for new text styles, radii, spacing, durations and focus treatments. The implementation notes record the remaining inline values.
 - R5. Interaction parity or better. Every interactive component supports mouse hover and click cursors, keyboard focus with a visible focus ring, Enter and Space activation, and an accessible role and label. Keyboard navigation, Esc-to-close, Android back, and screen-reader semantics must not regress.
 - R6. Text editing works on every shipped target. Desktop gets selection, a context menu, and standard shortcuts. Android and iOS get selection handles and a toolbar. Web gets the browser-appropriate behavior.
 - R7. `flutter_colorpicker` is replaced by an in-house picker, and `uses-material-design: true` is removed from `pubspec.yaml`.
@@ -202,10 +241,10 @@ class TpThemeData {
 | Status | `danger` `0xFFDC2626`, `dangerText` `0xFFCF6679`, `success` `0xFF22C55E`, `warning` `0xFFFFC107`, `warningText` `0xFFFF8F00`, `offline` `0xFF6B7280` |
 | Meter | `meterLow`, `meterMid`, `meterHigh` (today's green, yellow, red) |
 | State | `hoverOverlay` (white at 5%), `pressedOverlay` (white at 9%), disabled shown at 40% opacity |
-| Type (Nunito) | `titleStrong` 20/700, `title` 20/400, `label` 18/400, `bodyLarge` 16/400, `body` 14/400, `bodyStrong` 14/600, `caption` 13/400, `hint` 13/600, `small` 12/400, `micro` 10/400 |
-| Radii | `xs` 2, `sm` 5, `md` 8, `lg` 10 (default), `chip` 14, `circle` |
+| Type (Nunito) | `heading` 20/700, `title` 20/400, `label` 18/400, `subheading` 16/600, `large` and `input` 16/400, `base` and `body` 14/400, `strong` 14/600, `caption` 13/400, `hint` 13/600, `small` 12/400, `micro` 10/400 |
+| Radii | `xs` 2, `sm` 5, `md` 8, `lg` 10 (default), `chip` 14, `pill` 999 |
 | Spacing | 2, 4, 6, 8, 10, 12, 16, 20, 24; `gutter` = 20 |
-| Motion | `fast` 100 ms, `base` 150 ms, `slow` 250 ms; curves `standard` (`easeInOut`) and `enter` (`easeOutCubic`). All durations drop to zero when `MediaQuery.disableAnimationsOf` is true. |
+| Motion | `fast` 100 ms, `base` 150 ms, `medium` 200 ms, `slow` 250 ms. Curves `standard` (`easeInOut`) and `enter` (`easeOutCubic`). `motion.scaled` returns zero when passed `disableAnimations: true`. |
 | Focus | 2 px ring in `accent` lightened 35%, offset 2 px, with radius equal to the component's radius plus 2. It shows only when `FocusManager.highlightMode` is `traditional`. |
 
 The duplicate status colors collapse as follows:
@@ -213,7 +252,7 @@ The duplicate status colors collapse as follows:
 - The five reds (`0xFFDC2626`, `Colors.red`, `red[700]`, and the Material error colors) become `danger` and `dangerText`.
 - The three greens become `success`.
 - The chip radii of 12, 14, and 16 become `chip`.
-- The 15 px and 16 px slider labels both become `bodyLarge`.
+- The proposed common slider label was `large` (16 px). The shipped call-control labels keep their measured 15 px size.
 
 Spacing inside the height-capped call-details stack is not rounded to the scale, because that layout depends on its exact pixel sum.
 
