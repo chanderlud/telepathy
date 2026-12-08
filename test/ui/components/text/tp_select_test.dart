@@ -213,12 +213,60 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
 
     await _key(tester, LogicalKeyboardKey.keyU);
+    expect(_rowFocused(tester, 'Blue Yeti USB Microphone'), isTrue);
+    await _key(tester, LogicalKeyboardKey.keyL);
+    expect(_rowFocused(tester, 'HDMI Audio (LG UltraFine)'), isTrue);
+    await tester.pump(const Duration(seconds: 1));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyU, character: 'ü');
+    await tester.pumpAndSettle();
     expect(_rowFocused(tester, 'HDMI Audio (LG UltraFine)'), isTrue,
-        reason: 'the only "u…" item is disabled');
+        reason: 'Ünïcødé Bluetooth is disabled');
     await tester.pump(const Duration(seconds: 1));
 
     await _key(tester, LogicalKeyboardKey.enter);
     expect(picked, <String>['hdmi']);
+  }, variant: _desktop);
+
+  testWidgets('typing a surname focuses and selects the matching contact',
+      (tester) async {
+    final List<String> picked = <String>[];
+    await pumpInShell(
+      tester,
+      Center(
+        child: TpSelect<String>(
+          label: 'Contact',
+          value: 'ada',
+          onSelected: picked.add,
+          items: const <TpSelectItem<String>>[
+            TpSelectItem(value: 'ada', label: 'Ada Lovelace'),
+            TpSelectItem(value: 'hope', label: 'Hope Chen'),
+            TpSelectItem(value: 'grace', label: 'Grace Hopper'),
+            TpSelectItem(value: 'alan', label: 'Alan Turing'),
+          ],
+        ),
+      ),
+    );
+    await tester.tap(find.byType(TpSelect<String>));
+    await tester.pumpAndSettle();
+    await _key(tester, LogicalKeyboardKey.home);
+    await _key(tester, LogicalKeyboardKey.keyO);
+    expect(_rowFocused(tester, 'Ada Lovelace'), isTrue,
+        reason: '"o" occurs inside names but starts no word');
+    await tester.pump(const Duration(seconds: 1));
+
+    await _key(tester, LogicalKeyboardKey.keyH);
+    await _key(tester, LogicalKeyboardKey.keyO);
+    await _key(tester, LogicalKeyboardKey.keyP);
+    expect(_rowFocused(tester, 'Hope Chen'), isTrue);
+
+    await _key(tester, LogicalKeyboardKey.keyP);
+    await _key(tester, LogicalKeyboardKey.keyE);
+    await _key(tester, LogicalKeyboardKey.keyR);
+    expect(_rowFocused(tester, 'Grace Hopper'), isTrue,
+        reason: '"hopper" should focus Grace Hopper');
+    await _key(tester, LogicalKeyboardKey.enter);
+    expect(picked, <String>['grace']);
   }, variant: _desktop);
 
   testWidgets('a disabled select neither opens nor takes focus',

@@ -321,9 +321,9 @@ class TpMenuDivider extends StatelessWidget {
 /// focus when the menu was opened from the keyboard; a menu opened with the
 /// pointer focuses the menu itself, so no row shows a focus ring until the
 /// keyboard is used. Up/Down and Home/End move between enabled rows and
-/// wrap, typing jumps to the next row whose label starts with the typed
-/// text, Esc closes, and a tap outside closes. Closing returns focus to
-/// whatever had it before the menu opened.
+/// wrap, typing jumps to a row with a word starting with the typed text,
+/// and Esc or an outside tap closes the menu. If focus is still in the menu
+/// when it closes, focus returns to the control that had it before opening.
 class TpContextMenu extends StatefulWidget {
   const TpContextMenu({
     super.key,
@@ -577,14 +577,18 @@ class _TpMenuOverlayState extends State<_TpMenuOverlay> {
         _registry.ordered().where((e) => e.enabled).toList();
     if (enabled.isEmpty) return;
     final int current = enabled.indexWhere((e) => e.node.hasPrimaryFocus);
-    // A fresh single character (or the same letter pressed repeatedly) cycles
-    // through rows starting with it; a longer query refines the current row.
+    // A fresh or repeated character cycles through matching rows. A longer
+    // query refines the match starting at the current row.
     final String needle = repeat ? query[0] : query;
+    final RegExp wordPrefix = RegExp(
+      '(?:^|[^\\p{L}\\p{M}\\p{N}_])${RegExp.escape(needle)}',
+      unicode: true,
+    );
     final int start =
         (needle.length == 1) ? current + 1 : current.clamp(0, enabled.length);
     for (int i = 0; i < enabled.length; i++) {
       final _TpMenuEntry entry = enabled[(start + i) % enabled.length];
-      if (entry.label.toLowerCase().startsWith(needle)) {
+      if (wordPrefix.hasMatch(entry.label.toLowerCase())) {
         entry.node.requestFocus();
         return;
       }
