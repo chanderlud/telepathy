@@ -18,6 +18,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   STARTUP_SECONDS: 30
+  STARTUP_ERRORS: 'EXCEPTION CAUGHT BY|Unhandled Exception|PanicException|MissingPluginException|Segmentation fault'
 
 jobs:
   android:
@@ -53,14 +54,14 @@ jobs:
           profile: pixel_6
           emulator-options: -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim
           script: |
-            set -eux
             adb install -r build/app/outputs/flutter-apk/telepathy.apk
             adb logcat -c
             adb shell monkey -p com.cflmstudios.telepathy -c android.intent.category.LAUNCHER 1
-            sleep $STARTUP_SECONDS
+            sleep "$STARTUP_SECONDS"
             adb shell pidof com.cflmstudios.telepathy
             adb logcat -d > logcat.txt
-            ! grep -E 'FATAL EXCEPTION|UnsatisfiedLinkError|PanicException|MissingPluginException' logcat.txt
+            # The emulator runner executes each line in a separate shell.
+            if grep -E "$STARTUP_ERRORS|FATAL EXCEPTION|UnsatisfiedLinkError" logcat.txt; then exit 1; else test "$?" -eq 1; fi
 
   ios:
     runs-on: macos-15
@@ -107,14 +108,23 @@ jobs:
 
       - name: Launch app and assert clean startup
         run: |
-          set -eux
+          set -euxo pipefail
           RUNTIME=$(xcrun simctl list runtimes -j | python3 -c "import json,sys; rs=[r for r in json.load(sys.stdin)['runtimes'] if r['platform']=='iOS' and r['isAvailable']]; print(rs[-1]['identifier'])")
           DEVICE=$(xcrun simctl create ci-smoke com.apple.CoreSimulator.SimDeviceType.iPhone-16 "$RUNTIME" || xcrun simctl create ci-smoke com.apple.CoreSimulator.SimDeviceType.iPhone-15 "$RUNTIME")
           xcrun simctl boot "$DEVICE"
           xcrun simctl install "$DEVICE" build/ios/iphonesimulator/Runner.app
-          xcrun simctl launch "$DEVICE" com.cflm-studios.telepathy
-          sleep $STARTUP_SECONDS
-          xcrun simctl spawn "$DEVICE" launchctl list | grep telepathy
+          LAUNCH=$(xcrun simctl launch "$DEVICE" com.cflm-studios.telepathy)
+          APP_PID=${LAUNCH##* }
+          test "$APP_PID" -gt 0
+          sleep "$STARTUP_SECONDS"
+          xcrun simctl spawn "$DEVICE" launchctl list | grep -E "^$APP_PID[[:space:]]"
+          # Flutter sends Dart output to the simulator's system log.
+          xcrun simctl spawn "$DEVICE" log show --last boot --style compact --process "$APP_PID" > app.log
+          if grep -E "$STARTUP_ERRORS" app.log; then
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
 
   macos:
     runs-on: macos-15
@@ -134,10 +144,14 @@ jobs:
           chmod +x "$BINARY"
           "$BINARY" > app.log 2>&1 &
           APP_PID=$!
-          sleep $STARTUP_SECONDS
-          kill -0 $APP_PID
-          ! grep -E 'Unhandled Exception|PanicException|MissingPluginException|Segmentation fault' app.log
-          kill $APP_PID || true
+          trap 'kill "$APP_PID" 2>/dev/null || true' EXIT
+          sleep "$STARTUP_SECONDS"
+          kill -0 "$APP_PID"
+          if grep -E "$STARTUP_ERRORS" app.log; then
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
 
   linux:
     runs-on: ubuntu-24.04
@@ -157,21 +171,23 @@ jobs:
           set -eux
           cat > /tmp/smoke.sh <<'EOF'
           #!/bin/bash
-          set -ux
+          set -eux
           echo "" | gnome-keyring-daemon --unlock > /dev/null 2>&1 || true
           chmod +x ./build/linux/x64/debug/bundle/telepathy/telepathy
           xvfb-run -a -s "-screen 0 1280x800x24" ./build/linux/x64/debug/bundle/telepathy/telepathy > app.log 2>&1 &
           APP_PID=$!
-          sleep $STARTUP_SECONDS
-          if ! kill -0 $APP_PID 2>/dev/null; then
+          trap 'pkill -P "$APP_PID" -f "bundle/telepathy/telepathy" || true' EXIT
+          sleep "$STARTUP_SECONDS"
+          if ! kill -0 "$APP_PID" 2>/dev/null; then
             echo "app exited before $STARTUP_SECONDS seconds"
             cat app.log
             exit 1
           fi
-          if grep -E 'Unhandled Exception|PanicException|MissingPluginException|Segmentation fault' app.log; then
+          if grep -E "$STARTUP_ERRORS" app.log; then
             exit 1
+          else
+            test "$?" -eq 1
           fi
-          pkill -f 'bundle/telepathy/telepathy' || true
           EOF
           chmod +x /tmp/smoke.sh
           dbus-run-session -- /tmp/smoke.sh
@@ -193,13 +209,19 @@ jobs:
           $exe = "build\windows\x64\runner\Debug\telepathy\telepathy.exe"
           if (!(Test-Path $exe)) { throw "binary not found: $exe" }
           $p = Start-Process -FilePath $exe -RedirectStandardOutput app.log -RedirectStandardError app-err.log -PassThru
-          Start-Sleep -Seconds $env:STARTUP_SECONDS
-          $p.Refresh()
-          if ($p.HasExited) {
-            Write-Host "app exited early with code $($p.ExitCode)"
-            Get-Content app.log, app-err.log -ErrorAction SilentlyContinue
-            exit 1
+          try {
+            Start-Sleep -Seconds $env:STARTUP_SECONDS
+            $p.Refresh()
+            if ($p.HasExited) {
+              Write-Host "app exited early with code $($p.ExitCode)"
+              Get-Content app.log, app-err.log -ErrorAction SilentlyContinue
+              exit 1
+            }
+            $bad = Select-String -Path app.log, app-err.log -Pattern $env:STARTUP_ERRORS
+            if ($bad) {
+              $bad
+              exit 1
+            }
+          } finally {
+            if (!$p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
           }
-          $bad = Select-String -Path app.log, app-err.log -Pattern 'Unhandled Exception|PanicException|MissingPluginException' -ErrorAction SilentlyContinue
-          if ($bad) { $bad; exit 1 }
-          Stop-Process -Id $p.Id -Force
