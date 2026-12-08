@@ -58,6 +58,31 @@ class OverlaySettingsState extends State<OverlaySettings> {
     super.dispose();
   }
 
+  /// Whether the overlay can be shown or hidden as a preview: it is enabled
+  /// and no call is showing it.
+  bool get _canPreview =>
+      !_stateController.isCallActive &&
+      _networkSettingsController.overlayConfig.enabled;
+
+  void _togglePreview() {
+    // This section does not rebuild when a call starts, so the button can
+    // still look enabled while the overlay belongs to a live call.
+    if (!_canPreview) {
+      setState(() {});
+      return;
+    }
+
+    if (overlayVisible) {
+      _overlay.hide_();
+    } else {
+      _overlay.show_();
+    }
+
+    setState(() {
+      overlayVisible = !overlayVisible;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     (int, int) size = _overlay.screenResolution();
@@ -69,20 +94,7 @@ class OverlaySettingsState extends State<OverlaySettings> {
           children: [
             TpButton(
               label: overlayVisible ? 'Hide overlay' : 'Show overlay',
-              onPressed: _stateController.isCallActive ||
-                      !_networkSettingsController.overlayConfig.enabled
-                  ? null
-                  : () {
-                      if (overlayVisible) {
-                        _overlay.hide_();
-                      } else {
-                        _overlay.show_();
-                      }
-
-                      setState(() {
-                        overlayVisible = !overlayVisible;
-                      });
-                    },
+              onPressed: _canPreview ? _togglePreview : null,
               width: 90,
               height: 25,
             ),
