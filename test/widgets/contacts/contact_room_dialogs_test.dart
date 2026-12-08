@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +10,7 @@ import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/utils/dialog_utils.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/contacts/contact_widget.dart';
@@ -98,6 +101,25 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// What the app does when [caller] rings and the user accepts (the
+  /// acceptCall callback in lib/main.dart): the prompt opens on the root
+  /// navigator, above whatever is showing, and the accepted call starts
+  /// connecting.
+  Future<void> acceptIncomingCallFrom(
+      WidgetTester tester, Contact caller) async {
+    final NavigatorState navigator =
+        tester.state<NavigatorState>(find.byType(Navigator));
+    final Future<bool> answer =
+        acceptCallPrompt(navigator.context, caller, Completer<void>().future);
+    await tester.pumpAndSettle();
+    await tester.tap(buttonOf(find.text('Accept')));
+    await tester.pumpAndSettle();
+    expect(await answer, isTrue);
+    harness.stateController.setStatus('Connecting');
+    harness.stateController.setPendingContact(caller);
+    await tester.pump();
+  }
+
   group('contact edit dialog', () {
     late _VolumeContact grace;
 
@@ -181,6 +203,112 @@ void main() {
           isNot(contains('peer-grace-hopper')));
       expect(telepathy.stoppedSessions, ['peer-grace-hopper']);
       expect(find.text('Edit Contact'), findsNothing);
+    });
+
+    testWidgets(
+        'Delete is refused when a call from the contact was accepted over '
+        'the open confirmation', (WidgetTester tester) async {
+      await pumpRow(tester, ContactWidget(contact: grace));
+
+      await tester.tap(find.text('Grace Hopper (ENIAC)'));
+      await tester.pumpAndSettle();
+      await tester.tap(buttonOf(find.bySemanticsLabel('Delete contact icon')));
+      await tester.pumpAndSettle();
+      expect(find.text('Are you sure you want to delete this contact?'),
+          findsOneWidget);
+
+      await acceptIncomingCallFrom(tester, grace);
+      expect(find.text('Are you sure you want to delete this contact?'),
+          findsOneWidget,
+          reason: 'the confirmation is still open under the answered prompt');
+
+      await tester.tap(buttonOf(find.text('Delete')));
+      await tester.pumpAndSettle();
+
+      expect(harness.profilesController.contacts, contains('peer-grace-hopper'),
+          reason: 'the contact on the call is kept');
+      expect(telepathy.stoppedSessions, isEmpty,
+          reason: 'the session carrying the call must not be stopped');
+      expect(harness.stateController.pendingContact, same(grace));
+      expect(find.text('Cannot delete a contact while a call is being placed'),
+          findsOneWidget);
+      expect(find.text('Are you sure you want to delete this contact?'),
+          findsNothing);
+
+      await tester.tap(buttonOf(find.text('Close')));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit Contact'), findsOneWidget,
+          reason: 'the refused delete keeps editing');
+
+      // Run out the prompt's 10 s answer timeout.
+      await tester.pump(const Duration(seconds: 10));
+    });
+
+    testWidgets(
+        'Delete is refused once the call accepted over the open '
+        'confirmation has connected', (WidgetTester tester) async {
+      await pumpRow(tester, ContactWidget(contact: grace));
+
+      await tester.tap(find.text('Grace Hopper (ENIAC)'));
+      await tester.pumpAndSettle();
+      await tester.tap(buttonOf(find.bySemanticsLabel('Delete contact icon')));
+      await tester.pumpAndSettle();
+
+      await acceptIncomingCallFrom(tester, grace);
+      // The backend reports the call as connected.
+      expect(
+          harness.stateController
+              .handleConnectedEvent(harness.stateController.currentCallAttempt),
+          isTrue);
+      await tester.pump();
+      expect(harness.stateController.isActiveContact(grace), isTrue);
+
+      await tester.tap(buttonOf(find.text('Delete')));
+      await tester.pumpAndSettle();
+
+      expect(harness.profilesController.contacts, contains('peer-grace-hopper'),
+          reason: 'the contact on the call is kept');
+      expect(telepathy.stoppedSessions, isEmpty,
+          reason: 'the session carrying the call must not be stopped');
+      expect(harness.stateController.isActiveContact(grace), isTrue);
+      expect(find.text('Cannot delete a contact while in an active call'),
+          findsOneWidget);
+
+      await tester.tap(buttonOf(find.text('Close')));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit Contact'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 10));
+    });
+
+    testWidgets(
+        'a call from someone else accepted over the open confirmation does '
+        'not stop the delete', (WidgetTester tester) async {
+      final FakeContact ada =
+          FakeContact(id: 'peer-ada-lovelace', contactNickname: 'Ada Lovelace');
+      harness.addContact(ada);
+      await pumpRow(tester, ContactWidget(contact: grace));
+
+      await tester.tap(find.text('Grace Hopper (ENIAC)'));
+      await tester.pumpAndSettle();
+      await tester.tap(buttonOf(find.bySemanticsLabel('Delete contact icon')));
+      await tester.pumpAndSettle();
+
+      await acceptIncomingCallFrom(tester, ada);
+
+      await tester.tap(buttonOf(find.text('Delete')));
+      await tester.pumpAndSettle();
+
+      expect(harness.profilesController.contacts,
+          isNot(contains('peer-grace-hopper')));
+      expect(
+          harness.profilesController.contacts, contains('peer-ada-lovelace'));
+      expect(telepathy.stoppedSessions, ['peer-grace-hopper']);
+      expect(harness.stateController.pendingContact, same(ada),
+          reason: 'the call with Ada goes on');
+      expect(find.text('Edit Contact'), findsNothing);
+
+      await tester.pump(const Duration(seconds: 10));
     });
 
     testWidgets('typing in the nickname field renames the contact as it goes',

@@ -48,6 +48,17 @@ class ContactWidgetState extends State<ContactWidget> {
       stateController.isActiveContact(widget.contact) ||
       stateController.pendingContact?.id() == widget.contact.id();
 
+  /// Explains why the contact cannot be deleted while it is a call target.
+  void _showDeleteLockedError(
+      BuildContext context, StateController stateController) {
+    showErrorDialog(
+        context,
+        'Warning',
+        stateController.isActiveContact(widget.contact)
+            ? 'Cannot delete a contact while in an active call'
+            : 'Cannot delete a contact while a call is being placed');
+  }
+
   Future<void> _showEditDialog(BuildContext context) async {
     final stateController = context.read<StateController>();
     final telepathy = context.read<Telepathy>();
@@ -80,6 +91,18 @@ class ContactWidgetState extends State<ContactWidget> {
                       final bool confirm = await _confirmDelete(context);
 
                       if (confirm) {
+                        // The lock is checked again because the confirmation
+                        // stays open for as long as the user likes: a call
+                        // from this contact can be accepted above it in the
+                        // meantime, and deleting then would stop the session
+                        // carrying that call.
+                        if (_isCallTarget(stateController)) {
+                          if (context.mounted) {
+                            _showDeleteLockedError(context, stateController);
+                          }
+                          return;
+                        }
+
                         profilesController.removeContact(widget.contact);
                         telepathy.stopSession(contact: widget.contact);
                         profilesController.saveContacts();
@@ -89,12 +112,7 @@ class ContactWidgetState extends State<ContactWidget> {
                         }
                       }
                     } else {
-                      showErrorDialog(
-                          context,
-                          'Warning',
-                          stateController.isActiveContact(widget.contact)
-                              ? 'Cannot delete a contact while in an active call'
-                              : 'Cannot delete a contact while a call is being placed');
+                      _showDeleteLockedError(context, stateController);
                     }
                   },
                   icon: const TpIcon(TpIcons.trash,
