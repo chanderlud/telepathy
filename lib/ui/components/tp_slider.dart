@@ -121,6 +121,12 @@ class _TpSliderState extends State<TpSlider> {
     return box.size.width == 0 ? 0 : local.dx / box.size.width;
   }
 
+  void _finishDrag() {
+    if (!_dragging) return;
+    setState(() => _dragging = false);
+    widget.onChangeEnd?.call(widget.value);
+  }
+
   void _keyboardAdjust(double fractionDelta) {
     if (!_enabled) return;
     final double start = widget.value;
@@ -220,22 +226,17 @@ class _TpSliderState extends State<TpSlider> {
           ? (DragUpdateDetails d) => _emit(_fractionAt(d.localPosition))
           : null,
       onHorizontalDragEnd: _enabled
-          ? (DragEndDetails d) {
-              setState(() => _dragging = false);
-              widget.onChangeEnd?.call(widget.value);
-            }
+          ? (DragEndDetails d) => _finishDrag()
           : null,
-      onHorizontalDragCancel:
-          _enabled ? () => setState(() => _dragging = false) : null,
-      onTapDown: _enabled
-          ? (TapDownDetails d) {
-              widget.onChangeStart?.call(widget.value);
-              _emit(_fractionAt(d.localPosition));
-            }
-          : null,
+      onHorizontalDragCancel: _enabled ? _finishDrag : null,
       onTapUp: _enabled
-          ? (TapUpDetails d) =>
-              widget.onChangeEnd?.call(_valueFor(_fractionAt(d.localPosition)))
+          ? (TapUpDetails d) {
+              final double start = widget.value;
+              final double next = _valueFor(_fractionAt(d.localPosition));
+              widget.onChangeStart?.call(start);
+              if (next != start) widget.onChanged!(next);
+              widget.onChangeEnd?.call(next);
+            }
           : null,
       child: slider,
     );
