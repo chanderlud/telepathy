@@ -98,7 +98,12 @@ class GeneralSettingsState extends State<GeneralSettings> {
             label: 'Revert primary color to default',
             onPressed: () {
               _controller.setPrimaryColor(TpColors.defaultAccent.toARGB32());
-              _primaryColorInput.text = '#ff5538e5';
+              setState(() {
+                // Setting the text does not call onChanged, which owns the
+                // error, so the error of an invalid entry is cleared here.
+                _primaryColorError = null;
+                _primaryColorInput.text = '#ff5538e5';
+              });
             },
             width: 200,
             height: 25,

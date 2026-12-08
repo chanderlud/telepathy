@@ -83,6 +83,24 @@ void main() {
     expect(find.text('#ff5538e5'), findsOneWidget);
   });
 
+  testWidgets('reverting an invalid primary color clears its error',
+      (WidgetTester tester) async {
+    final interfaceController = await _pumpGeneralSettings(tester);
+    final Finder field = textFieldLabelled('Primary Color');
+
+    // A CSS color name is not a hex value.
+    await tester.enterText(field, 'rebeccapurple');
+    await tester.pump();
+    expect(find.text('Invalid hex color'), findsOneWidget);
+
+    await tester.tap(buttonOf(find.text('Revert primary color to default')));
+    await tester.pump();
+    expect(find.text('Invalid hex color'), findsNothing,
+        reason: 'the field holds the valid default again');
+    expect(tester.widget<EditableText>(field).controller.text, '#ff5538e5');
+    expect(interfaceController.primaryColor, TpColors.defaultAccent.toARGB32());
+  });
+
   testWidgets('update-on-launch switch is named and persists its value',
       (WidgetTester tester) async {
     await _pumpGeneralSettings(tester);
