@@ -9,7 +9,7 @@ import 'package:telepathy/ui/theme/tp_theme.dart';
 /// on desktop, a right click opens the Copy/Select all menu, and touch
 /// platforms get accent handles and the touch toolbar. The text style comes
 /// from the ambient DefaultTextStyle merged with [style], as with Text.
-class TpSelectableText extends StatelessWidget {
+class TpSelectableText extends StatefulWidget {
   const TpSelectableText(
     this.data, {
     super.key,
@@ -30,25 +30,55 @@ class TpSelectableText extends StatelessWidget {
   final Color? selectionColor;
   final TextAlign? textAlign;
   final int? maxLines;
+
+  /// The focus node for selection and copy. The default skips Tab traversal.
   final FocusNode? focusNode;
   final ValueChanged<SelectedContent?>? onSelectionChanged;
 
   @override
+  State<TpSelectableText> createState() => _TpSelectableTextState();
+}
+
+class _TpSelectableTextState extends State<TpSelectableText> {
+  FocusNode? _ownedFocusNode;
+
+  @override
+  void dispose() {
+    _ownedFocusNode?.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final TpThemeData theme = context.tp;
+    final FocusNode focusNode = widget.focusNode ??
+        (_ownedFocusNode ??= FocusNode(skipTraversal: true));
     return DefaultSelectionStyle(
-      selectionColor: selectionColor ?? theme.colors.selection,
+      selectionColor: widget.selectionColor ?? theme.colors.selection,
       cursorColor: theme.colors.accent,
       child: SelectableRegion(
+        key: ObjectKey(focusNode),
         focusNode: focusNode,
         selectionControls: tpTextSelectionControls,
         contextMenuBuilder: tpSelectableRegionContextMenu,
-        onSelectionChanged: onSelectionChanged,
-        child: Text(
-          data,
-          style: style,
-          textAlign: textAlign,
-          maxLines: maxLines,
+        onSelectionChanged: widget.onSelectionChanged,
+        child: Builder(
+          builder: (BuildContext context) => Semantics(
+            container: true,
+            onLongPress: () {
+              focusNode.requestFocus();
+              // A semantic long press identifies a row without a touch position.
+              context
+                  .findAncestorStateOfType<SelectableRegionState>()!
+                  .selectAll(SelectionChangedCause.toolbar);
+            },
+            child: Text(
+              widget.data,
+              style: widget.style,
+              textAlign: widget.textAlign,
+              maxLines: widget.maxLines,
+            ),
+          ),
         ),
       ),
     );

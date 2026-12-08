@@ -42,6 +42,76 @@ Future<void> _shortcut(WidgetTester tester, LogicalKeyboardKey key) async {
 void main() {
   setUpAll(Harness.loadAppFont);
 
+  testWidgets('Tab skips message rows between buttons', (tester) async {
+    final FocusNode before = FocusNode(debugLabel: 'Previous conversation');
+    final FocusNode after = FocusNode(debugLabel: 'Reply');
+    addTearDown(before.dispose);
+    addTearDown(after.dispose);
+    await _pump(
+      tester,
+      Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
+        TpButton(
+            label: 'Previous conversation',
+            focusNode: before,
+            autofocus: true,
+            onPressed: () {}),
+        const TpSelectableText('Ada sent the room invitation.'),
+        const TpSelectableText(_message),
+        TpButton(label: 'Reply', focusNode: after, onPressed: () {}),
+      ]),
+    );
+    expect(before.hasPrimaryFocus, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus, same(after));
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.pumpAndSettle();
+    expect(FocusManager.instance.primaryFocus, same(before));
+  }, variant: _desktop);
+
+  testWidgets('a semantics long press focuses the chosen message',
+      (tester) async {
+    final SemanticsHandle semantics = tester.ensureSemantics();
+    final MockClipboard clipboard = MockClipboard(tester);
+    addTearDown(clipboard.dispose);
+    await _pump(
+        tester,
+        const Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            TpSelectableText('Ada sent the room invitation.'),
+            TpSelectableText(_message),
+          ],
+        ));
+    final Finder message = find.text(_message);
+    final SemanticsNode node = tester.getSemantics(message);
+    expect(
+        node.getSemanticsData().hasAction(SemanticsAction.longPress), isTrue);
+    expect(node.label, _message);
+    final FocusNode focus = Focus.of(tester.element(message));
+    expect(focus.hasFocus, isFalse);
+
+    node.owner!.performAction(node.id, SemanticsAction.longPress);
+    await tester.pumpAndSettle();
+    expect(focus.hasPrimaryFocus, isTrue);
+    final Finder copy = find.text('Copy');
+    expect(copy, findsOneWidget);
+    final SemanticsNode action = tester.getSemantics(copy);
+    expect(action.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+    action.owner!.performAction(action.id, SemanticsAction.tap);
+    await tester.pumpAndSettle();
+    expect(clipboard.text, _message);
+    semantics.dispose();
+  },
+      variant: const TargetPlatformVariant(<TargetPlatform>{
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }));
+
   testWidgets('click, select all, and copy through the keyboard',
       (tester) async {
     final MockClipboard clipboard = MockClipboard(tester);
