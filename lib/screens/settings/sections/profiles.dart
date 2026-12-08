@@ -18,8 +18,6 @@ class ProfileSettingsState extends State<ProfileSettings> {
   final TextEditingController _profileNameInput = TextEditingController();
   String? _profileNameError;
 
-  String? _deleteProfileError;
-
   void _createProfile(
     BuildContext dialogContext,
     ProfilesController profilesController,
@@ -58,14 +56,61 @@ class ProfileSettingsState extends State<ProfileSettings> {
     ProfilesController profilesController,
     Telepathy telepathy,
   ) {
-    setState(() {
-      _deleteProfileError = null;
-    });
+    // Kept per confirmation, so one opened while an earlier delete is still
+    // in flight starts clean.
+    bool deleting = false;
+    String? deleteError;
+
     showTpDialog<void>(
       context: context,
       builder: (BuildContext dialogContext) {
         return StatefulBuilder(
             builder: (BuildContext dialogContext, StateSetter setDialogState) {
+          // The route this confirmation is on. Storage can answer after the
+          // confirmation was dismissed or covered by another route, so a
+          // finished delete closes exactly this route.
+          final ModalRoute<Object?>? route = ModalRoute.of(dialogContext);
+
+          Future<void> delete() async {
+            if (deleting) {
+              return;
+            }
+            setDialogState(() {
+              deleting = true;
+            });
+            try {
+              await profilesController.removeProfile(
+                profile.id,
+                telepathy: telepathy,
+              );
+            } catch (error) {
+              DebugConsole.warn(
+                'delete of profile ${profile.id} failed: $error',
+              );
+              if (profilesController.profiles.containsKey(profile.id)) {
+                // Nothing was deleted. The confirmation stays open for
+                // another try, unless it was dismissed in the meantime.
+                if (dialogContext.mounted) {
+                  setDialogState(() {
+                    deleting = false;
+                    deleteError = 'Could not delete profile. Please try again.';
+                  });
+                }
+                return;
+              }
+              if (mounted) {
+                TpToast.show(
+                  this.context,
+                  'Profile deleted. Cleanup will retry at next startup.',
+                  // The SnackBar this replaced used Material's
+                  // default 4 s duration.
+                  duration: const Duration(seconds: 4),
+                );
+              }
+            }
+            _closeRoute(route);
+          }
+
           return TpDialog(
             title: const Text('Delete Profile'),
             content: Column(
@@ -73,11 +118,11 @@ class ProfileSettingsState extends State<ProfileSettings> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text('Are you sure you want to delete this profile?'),
-                if (_deleteProfileError != null)
+                if (deleteError != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 12),
                     child: Text(
-                      _deleteProfileError!,
+                      deleteError!,
                       style: TextStyle(
                         color: dialogContext.tp.colors.dangerText,
                       ),
@@ -96,43 +141,10 @@ class ProfileSettingsState extends State<ProfileSettings> {
               TpButton(
                 label: 'Delete',
                 variant: TpButtonVariant.danger,
-                onPressed: profilesController.isIdentitySwitchPending
-                    ? null
-                    : () async {
-                        final navigator = Navigator.of(dialogContext);
-                        try {
-                          await profilesController.removeProfile(
-                            profile.id,
-                            telepathy: telepathy,
-                          );
-                          if (mounted) {
-                            navigator.pop();
-                          }
-                        } catch (error) {
-                          DebugConsole.warn(
-                            'delete of profile ${profile.id} failed: $error',
-                          );
-                          if (!mounted) {
-                            return;
-                          }
-                          if (!profilesController.profiles
-                              .containsKey(profile.id)) {
-                            navigator.pop();
-                            TpToast.show(
-                              this.context,
-                              'Profile deleted. Cleanup will retry at next startup.',
-                              // The SnackBar this replaced used Material's
-                              // default 4 s duration.
-                              duration: const Duration(seconds: 4),
-                            );
-                            return;
-                          }
-                          setDialogState(() {
-                            _deleteProfileError =
-                                'Could not delete profile. Please try again.';
-                          });
-                        }
-                      },
+                onPressed:
+                    deleting || profilesController.isIdentitySwitchPending
+                        ? null
+                        : delete,
               ),
             ],
           );
@@ -320,5 +332,20 @@ class ProfileSettingsState extends State<ProfileSettings> {
         ],
       ),
     );
+  }
+}
+
+/// Closes [route] and no other route: a route on top is popped with its
+/// transition, a covered one is removed from underneath, and one that was
+/// already dismissed is left alone.
+void _closeRoute(ModalRoute<Object?>? route) {
+  if (route == null || !route.isActive) {
+    return;
+  }
+  final NavigatorState navigator = route.navigator!;
+  if (route.isCurrent) {
+    navigator.pop();
+  } else {
+    navigator.removeRoute(route);
   }
 }
