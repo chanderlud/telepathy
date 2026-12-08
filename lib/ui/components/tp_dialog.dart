@@ -37,7 +37,8 @@ class TpDialog extends StatelessWidget {
   /// Padding around the whole surface. Defaults to 24 px.
   final EdgeInsetsGeometry? contentPadding;
 
-  /// Whether [content] scrolls when the dialog is taller than the screen.
+  /// Whether [content] scrolls when it exceeds the space available, including
+  /// when the keyboard is open.
   /// Set to false when the content manages its own scrolling.
   final bool scrollable;
 
@@ -112,10 +113,20 @@ class TpDialog extends StatelessWidget {
       namesRoute: true,
       explicitChildNodes: true,
       label: label,
-      child: Padding(
-        padding:
+      child: AnimatedPadding(
+        padding: MediaQuery.viewInsetsOf(context) +
             EdgeInsets.symmetric(horizontal: narrow ? 16 : 40, vertical: 24),
-        child: Center(child: surface),
+        duration: theme.motion.scaled(theme.motion.fast,
+            disableAnimations: MediaQuery.disableAnimationsOf(context)),
+        curve: Curves.decelerate,
+        child: MediaQuery.removeViewInsets(
+          context: context,
+          removeLeft: true,
+          removeTop: true,
+          removeRight: true,
+          removeBottom: true,
+          child: Center(child: surface),
+        ),
       ),
     );
   }

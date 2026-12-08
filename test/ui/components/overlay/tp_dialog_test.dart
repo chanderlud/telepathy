@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/ui/ui.dart';
 
+import '../../../support/app_shell_harness.dart';
 import '../../support.dart';
 
 /// Opens a dialog from a button and records the popped result.
@@ -68,6 +69,8 @@ _OpenerState _opener(WidgetTester tester) =>
     tester.state<_OpenerState>(find.byType(_Opener));
 
 void main() {
+  setUpAll(loadNunito);
+
   testWidgets('returns the value the dialog is popped with',
       (WidgetTester tester) async {
     await tester
@@ -326,5 +329,51 @@ void main() {
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
     expect(_opener(tester).result, 'ok');
+  });
+
+  testWidgets('the keyboard leaves the actions visible and the form scrollable',
+      (WidgetTester tester) async {
+    await pumpInShell(tester, const Text('Rooms'), size: const Size(400, 800));
+    showTpDialog<void>(
+      context: tester.element(find.text('Rooms')),
+      builder: (BuildContext context) => TpDialog(
+        title: const Text('Add Room'),
+        width: 340,
+        content: const Column(
+          children: <Widget>[
+            TpTextField(label: 'Room name'),
+            TpTextField(label: 'Room description', minLines: 14, maxLines: 14),
+            Text('Only invited contacts can join.'),
+          ],
+        ),
+        actions: <Widget>[
+          TpButton(label: 'Create Room', onPressed: Navigator.of(context).pop),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final Finder action = find.widgetWithText(TpButton, 'Create Room');
+    final Finder note = find.text('Only invited contacts can join.');
+    final Finder roomName = find.byType(EditableText).first;
+    final Rect originalAction = tester.getRect(action);
+    expect(note.hitTestable(), findsOneWidget);
+
+    await tester.tap(roomName);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(action).bottom, lessThanOrEqualTo(500));
+    expect(
+        tester.getTopLeft(find.text('Add Room')).dy, greaterThanOrEqualTo(0));
+    expect(MediaQuery.viewInsetsOf(tester.element(roomName)), EdgeInsets.zero);
+    expect(note.hitTestable(), findsNothing);
+    await tester.ensureVisible(note);
+    await tester.pumpAndSettle();
+    expect(note.hitTestable(), findsOneWidget);
+    expect(action.hitTestable(), findsOneWidget);
+
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(tester.getRect(action), originalAction);
   });
 }
