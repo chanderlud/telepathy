@@ -39,13 +39,13 @@ The incoming-call prompt and backend cancellation raced to dismiss UI routes. Th
 
 ## Solution
 
-`acceptCallPrompt` now receives the backend cancellation future and owns every terminal path. It creates and pushes a `DialogRoute<bool>`, retains that route, and uses `navigator.removeRoute(promptRoute, result)` for accept, deny, timeout, and cancellation.
+`acceptCallPrompt` now receives the backend cancellation future and owns every terminal path. It creates and pushes a `TpDialogRoute<bool>`, retains that route, and uses `navigator.removeRoute(promptRoute, result)` for accept, deny, timeout, and cancellation.
 
 `closePrompt` is idempotent through `dialogOpen`, cancels the timer before removing the route, and the `finally` block cancels any remaining timer. `main.dart` awaits this single prompt future, then cancels the ringtone and promotes the pending call only after an accepted result.
 
 ## Why This Works
 
-Removing the retained `DialogRoute` targets the incoming-call prompt even when it is no longer the navigator's top route. A single prompt-owned close path prevents both cancellation and a delayed timeout from popping an unrelated route.
+Removing the retained `TpDialogRoute<bool>` targets the incoming-call prompt even when it is no longer the navigator's top route. A single prompt-owned close path prevents both cancellation and a delayed timeout from popping an unrelated route.
 
 ## Prevention
 

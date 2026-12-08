@@ -1,7 +1,7 @@
 ---
 title: Room UI Flows Overhaul — Card Chooser, Inline Validation, Always-Available Active Room Panel
 date: 2026-08-03
-last_updated: 2026-08-04
+last_updated: 2026-12-08
 category: docs/solutions/design-patterns/
 module: Flutter contacts/room UI
 problem_type: design_pattern
@@ -30,17 +30,17 @@ The add contact / add room flow and the active room panel were reworked in PR #1
 
 ## Guidance
 
-Five patterns, each grounded in the current tree:
+Source locations below refer to commit `a12a453`.
 
-**1. Chooser cards with a view-swapping dialog state machine.** `AddEntryDialog` holds a `_AddEntryView { chooser, contact, room }` enum and swaps the dialog body via `setState` (`lib/widgets/contacts/add_entry_dialog.dart:41-48`). The chooser is two `_OptionCard`s — icon, title, one-line description ("Call one person directly" / "Group call with several peers") — with an animated hover border. The header shows a back button on every non-chooser view (`add_entry_dialog.dart:67-69`), so the dialog is one route that never stacks.
+**1. Chooser cards with a view-swapping dialog state machine.** `AddEntryDialog` holds a `_AddEntryView { chooser, contact, room }` enum and swaps the dialog body via `setState` (`lib/widgets/contacts/add_entry_dialog.dart:41-48`). The chooser is two `_OptionCard`s — icon, title, short description ("Call one person directly" / "Group call with several peers") — with an animated hover border. The header shows a back button on every non-chooser view (`add_entry_dialog.dart:58-63`), so the dialog is one route that never stacks.
 
-**2. Inline validation instead of modal error popups.** Both forms keep a `String? _error` rendered as a `_ErrorLine` under the fields, clear it on any input change, and gate the submit button with a `canSubmit` check (disabled until nickname and peer input are non-empty). All rejection paths — duplicate contact, adding yourself, duplicate/invalid peer id, existing room — set `_error` and return instead of opening a dialog (`add_entry_dialog.dart:270-285`, `378-399`, `444-448`). `DartError` from the bridge is caught at the submit boundary and converted to the same inline line.
+**2. Inline validation instead of modal error popups.** Both forms keep a `String? _error` rendered as an `_ErrorLine` under the fields. The contact form requires a nickname and peer ID. The room form requires a name and at least one added member. Both disable their submit button by passing a null `onPressed`. All rejection paths — duplicate contact, adding yourself, duplicate/invalid peer id, existing room — set `_error` and return instead of opening a dialog (`add_entry_dialog.dart:250-264`, `362-370`, `423-434`). `DartError` from the bridge is caught at the submit boundary and converted to the same inline line.
 
-**3. Members as removable chips with nickname resolution.** The add-room form accumulates peer ids in a `List<String>` and renders them as `_MemberChip` pills whose label resolves through the contacts map, falling back to a truncated peer id (`add_entry_dialog.dart:538-548`, `_truncatePeerId` at `574-577`). Enter or the plus button adds; a paste-room-details button parses clipboard text through `parseRoomDetails` (`lib/core/utils/room_format_utils.dart:20`), validates every parsed id, prefills the room name, and dedupes/self-filters members. The same chip visual language (`MemberStatusChip`) is reused for the active room panel and the edit-room dialog, so "person pill" looks identical everywhere.
+**3. Members as removable chips with nickname resolution.** The add-room form accumulates peer ids in a `List<String>` and renders them as `_MemberChip` pills whose label resolves through the contacts map, falling back to a truncated peer id (`add_entry_dialog.dart:527-535`, `_truncatePeerId` at `566-569`). Enter or the plus button adds; a paste-room-details button parses clipboard text through `parseRoomDetails` (`lib/core/utils/room_format_utils.dart:20`), validates every parsed id, prefills the room name, and dedupes/self-filters members. The same chip visual language (`MemberStatusChip`) is reused for the active room panel and the edit-room dialog, so "person pill" looks identical everywhere.
 
-**4. The active room panel replaces the contacts list in every breakpoint.** `RoomDetailsWidget` now shows the room name, an `N/M online` counter, a Leave-room button, and members as status-dot chips grouped into Online/Offline sections (`lib/widgets/call/room_details_widget.dart:52-125`). The widget returns `SizedBox.shrink()` when no room is active (`room_details_widget.dart:27-28`) and carries no height constraint of its own — the parent `SizedBox` in `home_page.dart` owns the breakpoint-specific height (`lib/screens/home/home_page.dart:65-79` for wide, `129-143` for narrow). The narrow layout mirrors the wide one: while `stateController.activeRoom != null`, the panel mounts in place of the contacts list, so narrow windows finally expose room state and a hangup control.
+**4. The active room panel replaces the contacts list in every breakpoint.** `RoomDetailsWidget` now shows the room name, an `N/M online` counter, a Leave-room button, and members as status-dot chips grouped into Online/Offline sections (`lib/widgets/call/room_details_widget.dart:53-116`). The widget returns `SizedBox.shrink()` when no room is active (`room_details_widget.dart:24-25`) and carries no height constraint of its own — the parent `SizedBox` in `home_page.dart` owns the breakpoint-specific height (`lib/screens/home/home_page.dart:85-97` for wide, `145-151` for narrow). The narrow layout mirrors the wide one: while `stateController.activeRoom != null`, the panel mounts in place of the contacts list, so narrow windows finally expose room state and a hangup control.
 
-**5. Rooms lead the list; inject bridge touches at the controller.** Rooms render ahead of contacts in the list so a long contact list never pushes them out of view (`lib/widgets/contacts/contacts_list.dart:41-45`). To keep widgets off the Rust bridge, `ProfilesController` accepts an injectable `ContactFactory` and `PeerIdValidator` (`lib/controllers/profiles_controller.dart:16-22`, `44-55`); that seam is what lets `lib/mock_main.dart` boot the real UI against `lib/core/testing/mock_backend.dart` (scenario selected with `--dart-define=MOCK_SCENARIO=demo|room-active|empty`, target selected via `TARGET` in `scripts/run-linux-debug.sh`) for headless visual QA.
+**5. Rooms lead the list; inject bridge touches at the controller.** Rooms render ahead of contacts in the list so a long contact list never pushes them out of view (`lib/widgets/contacts/contacts_list.dart:38-41`). To keep widgets off the Rust bridge, `ProfilesController` accepts an injectable `ContactFactory` and `PeerIdValidator` (`lib/controllers/profiles_controller.dart:16-23`, `47-54`); that seam is what lets `lib/mock_main.dart` boot the real UI against `lib/core/testing/mock_backend.dart` (scenario selected with `--dart-define=MOCK_SCENARIO=demo|room-active|empty`, target selected via `TARGET` in `scripts/run-linux-debug.sh`) for headless visual QA.
 
 **Dropped after review: contacts-list status indicators.** The first iteration added a green/amber direct/relayed dot on contact rows and an `online/total` session-count badge on room rows. Both were removed: a room's online count is unreliable because anonymous members have no session to count, and the direct/relayed dot added noise next to the existing `direct`/`relayed` text. The `N/M online` counter in the active room panel survives because it reads the room's authoritative `online` list from the call itself, not session guesses. Section labels in that panel are count-first (`3 online`, `1 offline`) to match the header counter's phrasing rather than introducing a new `Label — N` separator style.
 
@@ -68,7 +68,10 @@ and the dialog owns chooser → form navigation internally. Validation is a stat
 final bool canSubmit = _nicknameInput.text.trim().isNotEmpty &&
     _peerIdInput.text.trim().isNotEmpty;
 // ...
-Button(text: 'Add Contact', disabled: !canSubmit, onPressed: () => _submit(...));
+TpButton(
+  label: 'Add Contact',
+  onPressed: canSubmit ? () => _submit(profilesController, telepathy) : null,
+)
 ```
 
 Before (narrow layout): the narrow branch of `HomePage` always mounted `contactsList` in the top section. After:
