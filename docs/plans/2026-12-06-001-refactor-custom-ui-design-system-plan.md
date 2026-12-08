@@ -73,18 +73,25 @@ The screen and feature-widget palette uses theme colors. Across `lib/screens/` a
 
 Counts cover Dart source in those two directories. Each constructor counts once if it takes a direct numeric font size, radius, dimension or inset, including named constructors. Token counts include local aliases of `context.tp`. The chooser card reads `motion.fast`, while the home layout still sets its 250 ms animation duration directly. Further conversion of inline styles and dimensions is deferred to preserve the measured layout, including the 15 px call-control labels.
 
-### Review follow-ups (needs verification after merge)
+### Review follow-ups
 
-- Dialogs and toasts follow the on-screen keyboard.
-- Pointer context menus are modal and menu type-ahead matches word starts.
-- Pressing a slider alone does not commit a value, and switch thumbs support dragging.
-- Selectable text skips Tab traversal and offers a touch magnifier.
-- Settings supports the iOS edge-swipe back gesture.
-- Ending a call clears chat drafts even when the chat tab is unmounted.
-- A pending profile deletion can close only its own confirmation dialog.
-- A contact or room that becomes a pending or active call target while its delete confirmation is open is protected from deletion.
+A final review of the migration found regressions against the Material widgets and
+older bugs in the rewritten code. They were fixed test-first on top of the migration:
+
+- Dialogs pad by the on-screen keyboard inset and toasts rise above it.
+- A pointer context menu is a transparent modal route again: a click outside closes it without reaching the control underneath, and system Back closes only the menu. Menu type-ahead also matches word starts.
+- A slider commits a tap on release instead of on press, so a press that becomes a scroll changes nothing. The switch thumb follows drags.
+- Selectable text no longer adds a Tab stop per row, exposes a long-press copy action, and text selections show a magnifier on Android and iOS.
+- Settings regains the iOS edge-swipe back gesture.
+- The chat follows calls from construction, so a draft, its attachments and the conversation end with their call even while the chat tab is not built. Attachments that finish loading after the call are dropped.
+- The Add New cards grow with enlarged text.
+- The Windows overlay preview stays off a live call's overlay even when the call starts while Settings is open, and reverting the primary color clears a stale error.
+- A finished or failed profile deletion closes only its own confirmation, and a contact whose call is accepted over an open delete confirmation is kept.
 - System Back asks before discarding unsaved network settings.
-- Copying a saved attachment places a file URI on the clipboard.
+- Copying a saved attachment places a `file://` URI on the clipboard.
+- Mock mode provides every provider the real app does, overlay included; a parity test keeps the two lists equal.
+- A missing theme is reported in debug builds instead of silently falling back to the default palette.
+- The architecture test also rejects SDK implementation imports, conditional imports, analyzer suppressions and app imports inside `lib/ui`.
 
 ### Still to do
 

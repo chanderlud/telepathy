@@ -48,7 +48,7 @@ images in the suite's own `goldens/` directory.
 
 ## Reviewing a diff
 
-On a golden mismatch, CI uploads the failure images in the `golden-failures`
+On a golden mismatch, CI uploads the failure images in the `flutter-golden-failures`
 artifact. Locally, look in the git-ignored `failures/` directory beside the
 failing test file. For a pixel difference between equal-sized images, Flutter
 writes four files.
