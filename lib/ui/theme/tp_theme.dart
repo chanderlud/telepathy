@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/theme/tp_colors.dart';
 import 'package:telepathy/ui/theme/tp_metrics.dart';
@@ -46,11 +47,38 @@ class TelepathyTheme extends InheritedTheme {
 
   static final TpThemeData _fallback = TpThemeData.dark();
 
-  /// The closest theme, or the default dark theme when none is installed
-  /// (for example in a widget test that pumps a component on its own).
+  /// The closest theme.
+  ///
+  /// When no [TelepathyTheme] is installed the default dark theme is
+  /// returned, so a component still renders. A missing theme is a wiring
+  /// mistake that silently shows default colors (the black switch thumb),
+  /// so debug builds report the fallback as an error. Tests install the
+  /// theme through `tpTestApp` or the shell.
   static TpThemeData of(BuildContext context) {
-    return context.dependOnInheritedWidgetOfExactType<TelepathyTheme>()?.data ??
-        _fallback;
+    final TelepathyTheme? theme =
+        context.dependOnInheritedWidgetOfExactType<TelepathyTheme>();
+    if (theme != null) {
+      return theme.data;
+    }
+    assert(_debugReportMissingTheme(context));
+    return _fallback;
+  }
+
+  static bool _debugReportMissingTheme(BuildContext context) {
+    FlutterError.reportError(FlutterErrorDetails(
+      library: 'Telepathy design system',
+      context: ErrorDescription('while reading design tokens below'),
+      informationCollector: () => <DiagnosticsNode>[
+        DiagnosticsProperty<Widget>('widget', context.widget),
+      ],
+      exception: FlutterError(
+        'TelepathyTheme.of() found no TelepathyTheme above this context and '
+        'fell back to the default dark theme. Install TelepathyShell (the app '
+        'root) or a TelepathyTheme above the widget; tests can use tpTestApp '
+        'or pumpInShell.',
+      ),
+    ));
+    return true;
   }
 
   @override

@@ -103,7 +103,8 @@ void main() {
   });
 
   group('TelepathyTheme', () {
-    testWidgets('falls back to the default theme when none is installed',
+    testWidgets(
+        'reports a missing theme in debug builds and still returns the default',
         (WidgetTester tester) async {
       late TpThemeData seen;
       await tester.pumpWidget(Builder(builder: (BuildContext context) {
@@ -111,7 +112,12 @@ void main() {
         return const SizedBox();
       }));
 
+      // Release builds keep rendering with the default palette. Debug builds
+      // also report the missing theme: a silent fallback once hid a switch
+      // thumb drawn in the wrong color.
       expect(seen, TpThemeData.dark());
+      expect(tester.takeException().toString(),
+          contains('found no TelepathyTheme'));
     });
 
     testWidgets('rebuilds dependents only when the theme changes',
