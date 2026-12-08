@@ -1,5 +1,6 @@
 import 'package:flutter/rendering.dart' show SelectedContent;
 import 'package:flutter/widgets.dart';
+import 'package:telepathy/ui/components/tp_text_magnifier.dart';
 import 'package:telepathy/ui/components/tp_text_selection.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
@@ -60,6 +61,7 @@ class _TpSelectableTextState extends State<TpSelectableText> {
         key: ObjectKey(focusNode),
         focusNode: focusNode,
         selectionControls: tpTextSelectionControls,
+        magnifierConfiguration: tpTextMagnifierConfiguration,
         contextMenuBuilder: tpSelectableRegionContextMenu,
         onSelectionChanged: widget.onSelectionChanged,
         child: Builder(

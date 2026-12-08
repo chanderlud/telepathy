@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/components/tp_field_frame.dart';
+import 'package:telepathy/ui/components/tp_text_magnifier.dart';
 import 'package:telepathy/ui/components/tp_text_selection.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
@@ -314,6 +315,7 @@ class _TpTextFieldState extends State<TpTextField>
       cursorOpacityAnimates: platform == TargetPlatform.iOS,
       selectionColor: focused ? theme.colors.selection : null,
       selectionControls: enabled ? tpTextSelectionControls : null,
+      magnifierConfiguration: tpTextMagnifierConfiguration,
       contextMenuBuilder: tpEditableTextContextMenu,
       showSelectionHandles: _showSelectionHandles,
       onSelectionChanged: _handleSelectionChanged,
