@@ -3,8 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/components/tp_context_menu.dart';
-import 'package:telepathy/ui/theme/tp_theme.dart';
 import 'package:telepathy/ui/foundation/tp_platform.dart';
+import 'package:telepathy/ui/theme/tp_theme.dart';
 
 /// Diameter of a touch selection handle.
 const double _kHandleSize = 22;

@@ -4,8 +4,8 @@ import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/components/tp_field_frame.dart';
 import 'package:telepathy/ui/components/tp_text_magnifier.dart';
 import 'package:telepathy/ui/components/tp_text_selection.dart';
-import 'package:telepathy/ui/theme/tp_theme.dart';
 import 'package:telepathy/ui/foundation/tp_platform.dart';
+import 'package:telepathy/ui/theme/tp_theme.dart';
 
 /// Smallest height of a field, matching the 48 px Material reserved for
 /// every text field on all platforms.

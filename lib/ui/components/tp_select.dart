@@ -4,9 +4,9 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:telepathy/ui/components/tp_context_menu.dart';
 import 'package:telepathy/ui/components/tp_field_frame.dart';
+import 'package:telepathy/ui/foundation/tp_platform.dart';
 import 'package:telepathy/ui/foundation/tp_pressable.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
-import 'package:telepathy/ui/foundation/tp_platform.dart';
 
 /// Horizontal inset of the selected value, as in the old DropdownMenu.
 const double _kSelectInset = 16;

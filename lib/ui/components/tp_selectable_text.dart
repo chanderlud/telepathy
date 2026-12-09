@@ -11,9 +11,9 @@ import 'package:telepathy/ui/components/tp_text_magnifier.dart';
 import 'package:telepathy/ui/components/tp_text_selection.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
-/// Copies the whole text. Assistive technology lists this action on every
-/// platform, including iOS, Windows and macOS, where a semantic long press
-/// is never delivered.
+/// Copies the whole text. iOS and Android list it among a row's actions.
+/// Every platform delivers activate, which copies as well, so desktop
+/// screen readers have a route too.
 const CustomSemanticsAction tpSelectableTextCopyAction =
     CustomSemanticsAction(label: 'Copy');
 
@@ -60,9 +60,17 @@ class _TpSelectableTextState extends State<TpSelectableText> {
     final FlutterView? view = View.maybeOf(context);
     final TextDirection direction =
         Directionality.maybeOf(context) ?? TextDirection.ltr;
-    await Clipboard.setData(ClipboardData(text: widget.data));
+    String outcome;
+    try {
+      await Clipboard.setData(ClipboardData(text: widget.data));
+      outcome = 'Copied';
+    } catch (_) {
+      // Another app can hold the clipboard; the user is told instead of the
+      // failure escaping.
+      outcome = 'Copy failed';
+    }
     if (view != null) {
-      await SemanticsService.sendAnnouncement(view, 'Copied', direction);
+      await SemanticsService.sendAnnouncement(view, outcome, direction);
     }
   }
 
@@ -90,7 +98,11 @@ class _TpSelectableTextState extends State<TpSelectableText> {
         child: Builder(
           builder: (BuildContext context) => Semantics(
             container: true,
-            onLongPressHint: 'Selects the text and shows Copy',
+            // Read as the end of "Double-tap and hold to ...".
+            onLongPressHint: 'select the text and show Copy',
+            onTap: () {
+              unawaited(_copy());
+            },
             customSemanticsActions: <CustomSemanticsAction, VoidCallback>{
               tpSelectableTextCopyAction: () {
                 unawaited(_copy());
