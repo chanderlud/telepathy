@@ -1,4 +1,5 @@
-import 'package:flutter/gestures.dart' show DragStartBehavior;
+import 'package:flutter/gestures.dart'
+    show DragStartBehavior, PointerDeviceKind, kTouchSlop;
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/foundation/tp_density.dart';
 import 'package:telepathy/ui/foundation/tp_pressable.dart';
@@ -36,30 +37,62 @@ class TpSwitch extends StatefulWidget {
 class _TpSwitchState extends State<TpSwitch> {
   static const double _thumbTravel = TpSwitch.trackWidth - TpSwitch.trackHeight;
 
+  /// The devices that drag the thumb. A trackpad pan is a scroll.
+  static const Set<PointerDeviceKind> _dragDevices = <PointerDeviceKind>{
+    PointerDeviceKind.touch,
+    PointerDeviceKind.mouse,
+    PointerDeviceKind.stylus,
+    PointerDeviceKind.invertedStylus,
+    PointerDeviceKind.unknown,
+  };
+
+  /// Where the knob is during a drag, or null at rest.
   double? _dragPosition;
 
+  /// How far the pointer has travelled along the track in this drag.
+  double _dragTravel = 0;
+
   void _handleDragStart(DragStartDetails details) {
-    setState(() => _dragPosition = widget.value ? 1 : 0);
+    setState(() {
+      _dragPosition = widget.value ? 1 : 0;
+      _dragTravel = 0;
+    });
   }
 
   void _handleDragUpdate(DragUpdateDetails details) {
     final double position = _dragPosition ?? (widget.value ? 1 : 0);
+    final double delta = details.primaryDelta! / _thumbTravel;
     setState(() {
-      _dragPosition =
-          (position + details.primaryDelta! / _thumbTravel).clamp(0.0, 1.0);
+      _dragTravel += delta.abs();
+      _dragPosition = (position + delta).clamp(0.0, 1.0);
     });
   }
 
   void _handleDragEnd(DragEndDetails details) {
     final double? position = _dragPosition;
     if (position == null) return;
-    final bool value = position >= 0.5;
     setState(() => _dragPosition = null);
+    // A press that barely moved is a click. The mouse drag recognizer
+    // starts after about a pixel, while a touch drag starts only after the
+    // touch slop, so a click with a little drift still toggles.
+    final bool value = _dragTravel * _thumbTravel < kTouchSlop
+        ? !widget.value
+        : position >= 0.5;
     if (value != widget.value) widget.onChanged!(value);
   }
 
   void _handleDragCancel() {
     if (_dragPosition != null) setState(() => _dragPosition = null);
+  }
+
+  @override
+  void didUpdateWidget(TpSwitch oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Disabling mid-drag detaches the drag callbacks, so the knob would
+    // stay wherever it was left.
+    if (widget.onChanged == null && _dragPosition != null) {
+      _dragPosition = null;
+    }
   }
 
   @override
@@ -81,6 +114,7 @@ class _TpSwitchState extends State<TpSwitch> {
         child: GestureDetector(
           excludeFromSemantics: true,
           dragStartBehavior: DragStartBehavior.down,
+          supportedDevices: _dragDevices,
           onHorizontalDragStart: enabled ? _handleDragStart : null,
           onHorizontalDragUpdate: enabled ? _handleDragUpdate : null,
           onHorizontalDragEnd: enabled ? _handleDragEnd : null,

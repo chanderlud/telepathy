@@ -75,7 +75,8 @@ void main() {
     expect(_knobOffset(tester), greaterThan(0));
   });
 
-  testWidgets('short drag follows then snaps back without toggling',
+  testWidgets(
+      'a drag that returns to where it started snaps back without toggling',
       (WidgetTester tester) async {
     await tester.pumpWidget(tpTestApp(home: const _SwitchHarness()));
     await tester.pumpAndSettle();
@@ -84,10 +85,12 @@ void main() {
       tester.getCenter(_knob()),
       kind: PointerDeviceKind.mouse,
     );
-    await drag.moveBy(const Offset(5, 0));
+    await drag.moveBy(const Offset(12, 0));
     await tester.pump();
     expect(_knobOffset(tester), greaterThan(initialOffset));
 
+    await drag.moveBy(const Offset(-12, 0));
+    await tester.pump();
     await drag.up();
     await tester.pumpAndSettle();
     expect(_state(tester)._value, isFalse);
