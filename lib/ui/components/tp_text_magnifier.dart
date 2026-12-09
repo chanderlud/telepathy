@@ -26,10 +26,10 @@ Widget? _buildMagnifier(BuildContext context, MagnifierController controller,
       if (bounds.isEmpty) return const SizedBox.shrink();
       final Rect caret = info.caretRect;
       // The lens magnifies a little more than one line, so a line shows in
-      // full at any text size.
+      // full at any text size. The screen bounds limit it.
       const double scale = 1.5;
       final Size size = BoxConstraints.loose(bounds.size).constrain(
-          Size(108, (caret.height * 1.2 * scale).clamp(44.0, 160.0)));
+          Size(108, (caret.height * scale + 4).clamp(44.0, double.infinity)));
       final double gap = theme.space.md;
       final double above = caret.top - gap - size.height;
       final Rect lens = MagnifierController.shiftWithinBounds(

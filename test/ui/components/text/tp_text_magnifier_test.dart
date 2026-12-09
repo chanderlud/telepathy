@@ -145,21 +145,53 @@ void main() {
     expect(find.byType(RawMagnifier), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
-  testWidgets('the lens shows the whole line at an enlarged text size',
+  for (final double scale in <double>[2.0, 5.0]) {
+    testWidgets('the lens shows the whole line at ${scale}x text size',
+        (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final TextEditingController controller =
+          TextEditingController(text: _message);
+      addTearDown(controller.dispose);
+      await _pump(tester, TpTextField(label: 'Message', controller: controller),
+          top: 40);
+      final RenderEditable render = tester
+          .state<EditableTextState>(find.byType(EditableText))
+          .renderEditable;
+      final Rect caret =
+          render.getLocalRectForCaret(const TextPosition(offset: 5));
+      expect(caret.height, greaterThan(40),
+          reason: 'the line is twice as tall');
+      await tester.tapAt(render.localToGlobal(caret.center));
+      await tester.pumpAndSettle();
+      final Offset handle = render.localToGlobal(render
+              .getEndpointsForSelection(controller.selection)
+              .single
+              .point) +
+          const Offset(0, 10);
+      final TestGesture drag = await _dragHandle(tester, handle);
+
+      final RawMagnifier magnifier = tester.widget(find.byType(RawMagnifier));
+      expect(magnifier.size.height,
+          greaterThanOrEqualTo(caret.height * magnifier.magnificationScale),
+          reason: 'the magnified line fits inside the lens');
+
+      await drag.up();
+    }, variant: _mobile);
+  }
+
+  testWidgets('the lens keeps its resting height at the default text size',
       (tester) async {
-    tester.platformDispatcher.textScaleFactorTestValue = 2.0;
-    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     final TextEditingController controller =
         TextEditingController(text: _message);
     addTearDown(controller.dispose);
     await _pump(tester, TpTextField(label: 'Message', controller: controller),
-        top: 40);
+        top: 160);
     final RenderEditable render = tester
         .state<EditableTextState>(find.byType(EditableText))
         .renderEditable;
     final Rect caret =
         render.getLocalRectForCaret(const TextPosition(offset: 5));
-    expect(caret.height, greaterThan(40), reason: 'the line is twice as tall');
     await tester.tapAt(render.localToGlobal(caret.center));
     await tester.pumpAndSettle();
     final Offset handle = render.localToGlobal(render
@@ -169,10 +201,8 @@ void main() {
         const Offset(0, 10);
     final TestGesture drag = await _dragHandle(tester, handle);
 
-    final RawMagnifier magnifier = tester.widget(find.byType(RawMagnifier));
-    expect(magnifier.size.height,
-        greaterThanOrEqualTo(caret.height * magnifier.magnificationScale),
-        reason: 'the magnified line fits inside the lens');
+    expect(tester.widget<RawMagnifier>(find.byType(RawMagnifier)).size,
+        const Size(108, 44));
 
     await drag.up();
   }, variant: _mobile);
