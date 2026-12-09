@@ -240,6 +240,35 @@ class ChatStateController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Shows [message] in the conversation and clears what it was sent from,
+  /// [sentText] and [sentAttachments]. Text typed and files attached since
+  /// the send started stay in the composer: the sent text is removed from
+  /// the start of the input, leaving what was typed after it.
+  void messageSent(
+    ChatMessage message, {
+    required String sentText,
+    required List<(String, Uint8List)> sentAttachments,
+  }) {
+    messages.add(message);
+    // Attachment names are unique, and the bytes are re-created when the
+    // chat panel is rebuilt, so match on the name.
+    attachments.removeWhere(
+      ((String, Uint8List) attachment) => sentAttachments
+          .any(((String, Uint8List) sent) => sent.$1 == attachment.$1),
+    );
+    final String current = messageInput.text;
+    if (sentText.isNotEmpty && current.startsWith(sentText)) {
+      final String rest = current.substring(sentText.length);
+      messageInput.value = TextEditingValue(
+        text: rest,
+        selection: TextSelection.collapsed(offset: rest.length),
+      );
+    } else if (current == sentText) {
+      messageInput.clear();
+    }
+    notifyListeners();
+  }
+
   bool isValidImageFormat(String fileName) {
     const validExtensions = [
       'jpg',

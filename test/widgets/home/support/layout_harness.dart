@@ -141,15 +141,18 @@ class Harness {
   final StateController stateController;
   final ProfilesController profilesController;
   final AudioSettingsController audioSettingsController;
-  final FakeTelepathy telepathy = FakeTelepathy();
+  /// The backend fake. A test can pass a subclass to hold or shape a call,
+  /// such as a send that is still in flight.
+  final FakeTelepathy telepathy;
 
   Harness({
     required this.stateController,
     required this.profilesController,
     required this.audioSettingsController,
-  });
+    FakeTelepathy? telepathy,
+  }) : telepathy = telepathy ?? FakeTelepathy();
 
-  static Future<Harness> create() async {
+  static Future<Harness> create({FakeTelepathy? telepathy}) async {
     FlutterSecureStorage.setMockInitialValues(<String, String>{});
     SharedPreferencesAsyncPlatform.instance =
         InMemorySharedPreferencesAsync.empty();
@@ -187,6 +190,7 @@ class Harness {
       stateController: StateController(),
       profilesController: profilesController,
       audioSettingsController: audioSettingsController,
+      telepathy: telepathy,
     );
   }
 

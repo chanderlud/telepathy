@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
@@ -54,18 +56,26 @@ class ChatWidgetState extends State<ChatWidget> {
     // Chat is only supported for direct contact calls right now (not rooms).
     if (contact == null) return;
 
+    final int generation = chatStateController.callGeneration;
+    // What the send takes out of the composer; the user can keep typing.
+    final List<(String, Uint8List)> sentAttachments =
+        List<(String, Uint8List)>.of(chatStateController.attachments);
+
     try {
       ChatMessage message = telepathy.buildChat(
-          contact: contact,
-          text: text,
-          attachments: chatStateController.attachments);
+          contact: contact, text: text, attachments: sentAttachments);
       await telepathy.sendChat(message: message);
 
       message.clearAttachments();
-      chatStateController.messages.add(message);
-      chatStateController.clearInput();
+      // The call can end or change while the message is in flight. Its
+      // conversation and draft belong to the call that sent it.
+      if (generation != chatStateController.callGeneration) return;
+      chatStateController.messageSent(message,
+          sentText: text, sentAttachments: sentAttachments);
     } on DartError catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != chatStateController.callGeneration) {
+        return;
+      }
       showErrorDialog(context, 'Message Send Failed', error.message);
     }
   }

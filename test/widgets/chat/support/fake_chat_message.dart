@@ -13,7 +13,9 @@ class FakeChatMessage implements ChatMessage {
   })  : _text = text,
         _senderPeerId = senderPeerId,
         _time = time,
-        _attachments = attachments;
+        // The Rust message copies its attachments, so later changes to the
+        // caller's list do not reach the message.
+        _attachments = List<(String, Uint8List)>.of(attachments);
 
   final String _text;
   final String _senderPeerId;
@@ -30,10 +32,16 @@ class FakeChatMessage implements ChatMessage {
   bool isSender({required String identity}) => identity == _senderPeerId;
 
   @override
-  List<(String, Uint8List)> attachments() => _attachments;
+  List<(String, Uint8List)> attachments() =>
+      List<(String, Uint8List)>.of(_attachments);
 
   @override
-  void clearAttachments() {}
+  void clearAttachments() {
+    // As in Rust: the names stay, the bytes are dropped.
+    for (int i = 0; i < _attachments.length; i++) {
+      _attachments[i] = (_attachments[i].$1, Uint8List(0));
+    }
+  }
 
   @override
   void dispose() {}

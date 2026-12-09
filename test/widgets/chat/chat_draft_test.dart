@@ -110,7 +110,8 @@ void main() {
     final FakeContact ada =
         FakeContact(id: 'peer-ada', contactNickname: 'Ada Lovelace');
     harness.addContact(ada);
-    await _leaveDraftForAda(tester, harness, ada);
+    final ChatStateController chat =
+        await _leaveDraftForAda(tester, harness, ada);
 
     await _openTab(tester, 'Chat');
     expect(find.text(_fromAda), findsOneWidget);
@@ -120,8 +121,10 @@ void main() {
     await tester.tap(find.bySemanticsLabel('Send message'));
     await tester.pumpAndSettle();
     expect(harness.telepathy.sentChats.map((m) => m.text), <String>[_draft]);
-    expect(find.textContaining('q3-budget-draft-ü'), findsNothing,
-        reason: 'sending empties the composer');
+    expect(harness.telepathy.sentChats.single.attachments(), hasLength(1),
+        reason: 'the file went with the message');
+    expect(chat.attachments, isEmpty, reason: 'sending empties the composer');
+    expect(tester.widget<EditableText>(_composer()).controller.text, isEmpty);
   });
 
   testWidgets(
