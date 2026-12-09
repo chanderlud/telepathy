@@ -52,18 +52,29 @@ class _TpSwitchState extends State<TpSwitch> {
   /// How far the pointer has travelled along the track in this drag.
   double _dragTravel = 0;
 
+  /// Where the press started, and whether the pointer has left it since.
+  Offset? _pressOrigin;
+  bool _leftPress = false;
+
   void _handleDragStart(DragStartDetails details) {
     setState(() {
       _dragPosition = widget.value ? 1 : 0;
       _dragTravel = 0;
+      _pressOrigin = details.globalPosition;
+      _leftPress = false;
     });
   }
+
+  /// Whether [position] is further than the touch slop from the press.
+  bool _hasLeftPress(Offset position) =>
+      _pressOrigin != null && (position - _pressOrigin!).distance > kTouchSlop;
 
   void _handleDragUpdate(DragUpdateDetails details) {
     final double position = _dragPosition ?? (widget.value ? 1 : 0);
     final double delta = details.primaryDelta! / _thumbTravel;
     setState(() {
       _dragTravel += delta.abs();
+      _leftPress = _leftPress || _hasLeftPress(details.globalPosition);
       _dragPosition = (position + delta).clamp(0.0, 1.0);
     });
   }
@@ -72,12 +83,16 @@ class _TpSwitchState extends State<TpSwitch> {
     final double? position = _dragPosition;
     if (position == null) return;
     setState(() => _dragPosition = null);
-    // A press that barely moved is a click. The mouse drag recognizer
-    // starts after about a pixel, while a touch drag starts only after the
-    // touch slop, so a click with a little drift still toggles.
-    final bool value = _dragTravel * _thumbTravel < kTouchSlop
+    // A press that barely moved, and stayed over the switch, is a click.
+    // The mouse drag recognizer starts after about a pixel, while a touch
+    // drag starts only after the touch slop, so a click with a little drift
+    // still toggles. A press that slid off the switch changes nothing.
+    final bool leftPress = _leftPress || _hasLeftPress(details.globalPosition);
+    final bool value = (!leftPress && _dragTravel * _thumbTravel < kTouchSlop)
         ? !widget.value
-        : position >= 0.5;
+        : (leftPress && _dragTravel * _thumbTravel < kTouchSlop)
+            ? widget.value
+            : position >= 0.5;
     if (value != widget.value) widget.onChanged!(value);
   }
 

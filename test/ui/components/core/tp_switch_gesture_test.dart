@@ -154,4 +154,35 @@ void main() {
         reason: 'the knob returns to the value it shows');
     expect(_rig(tester).changes, isEmpty);
   });
+
+  // A press that leaves the switch is a cancelled click: neither a drag of
+  // the thumb nor a click.
+  const List<(PointerDeviceKind, double)> slides =
+      <(PointerDeviceKind, double)>[
+    (PointerDeviceKind.mouse, 120.0),
+    (PointerDeviceKind.touch, 60.0),
+  ];
+  for (final (PointerDeviceKind kind, double away) in slides) {
+    final String label =
+        'a ${kind.name} press that slides off the switch changes nothing';
+    testWidgets(label, (WidgetTester tester) async {
+      await tester.pumpWidget(const _Rig());
+      final TestGesture pointer = await tester.createGesture(kind: kind);
+      if (kind == PointerDeviceKind.mouse) {
+        await pointer.addPointer(location: Offset.zero);
+        await tester.pump();
+      }
+      await pointer.down(tester.getCenter(find.byType(TpSwitch)));
+      await tester.pump();
+
+      await pointer.moveBy(Offset(0, away));
+      await tester.pump();
+      await pointer.up();
+      await tester.pumpAndSettle();
+
+      expect(_rig(tester).changes, isEmpty,
+          reason: 'leaving the switch cancels the press');
+      expect(_knob(tester), const Alignment(-1, 0));
+    });
+  }
 }
