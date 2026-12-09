@@ -10,11 +10,19 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:telepathy/app.dart' show navigatorKey;
 import 'package:telepathy/controllers/chat_controller.dart';
+import 'package:telepathy/controllers/chat_input_controller.dart';
+import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/screens/home/home_page.dart';
 
 import '../../support/fake_contact.dart';
 import '../home/support/layout_harness.dart';
+
+final FakeContact _ada =
+    FakeContact(id: 'peer-ada', contactNickname: 'Ada Lovelace');
+final FakeContact _grace =
+    FakeContact(id: 'peer-grace', contactNickname: 'Grace Hopper');
 
 /// A picker that stays open until the test chooses a file. It stands in for
 /// the platform picker behind FilePicker, which has no implementation in
@@ -42,7 +50,7 @@ class _HeldPicker extends FilePickerPlatform {
       _picked.future;
 }
 
-/// A chosen file on local disk, the way the desktop pickers report one.
+/// A picked file, the way the desktop pickers report one.
 final class _DiskFile extends PlatformFile {
   _DiskFile(this.name, this._path);
 
@@ -71,110 +79,184 @@ final class _DiskFile extends PlatformFile {
       File(_path).openRead().map(Uint8List.fromList);
 }
 
-/// The attach button opens the file picker and the file is read in the
-/// background. A pick that was started in one call must not land in the
-/// composer of another.
+/// A file the picker could not place on disk, which has no path.
+final class _PathlessFile extends PlatformFile {
+  @override
+  String get name => 'photo.png';
+
+  @override
+  Uri get uri => Uri.parse('content://media/photo/7');
+
+  @override
+  XFile get xFile => throw UnsupportedError('The file is not on disk');
+
+  @override
+  int? lengthSync() => null;
+
+  @override
+  Future<int?> length() async => null;
+
+  @override
+  Future<Uint8List> readAsBytes() async => Uint8List(0);
+
+  @override
+  Stream<Uint8List> readAsByteStream() => const Stream<Uint8List>.empty();
+}
+
+/// Picking a file is asynchronous, and so is reading it. What was picked in
+/// one call must not reach another, and a failure reported for an earlier
+/// call must not interrupt the current one.
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(Harness.loadAppFont);
 
   late File file;
-  late _HeldPicker picker;
+  late FilePickerPlatform realPicker;
 
   setUp(() {
     final Directory dir = Directory.systemTemp.createTempSync('tp-pick');
     file = File('${dir.path}/budget.pdf')
       ..writeAsBytesSync('%PDF-1.7\n'.codeUnits);
     addTearDown(() => dir.deleteSync(recursive: true));
-    picker = _HeldPicker();
-    final FilePickerPlatform real = FilePickerPlatform.instance;
-    FilePickerPlatform.instance = picker;
-    addTearDown(() => FilePickerPlatform.instance = real);
+    realPicker = FilePickerPlatform.instance;
+    addTearDown(() => FilePickerPlatform.instance = realPicker);
   });
 
-  /// Narrow layout, in a call with [contact], the chat tab open, and the
-  /// file picker held open after the attach button was pressed.
-  Future<ChatStateController> openPicker(
-      WidgetTester tester, Harness harness, FakeContact contact) async {
-    setCanvasSize(tester, const Size(400, 800));
-    await pumpApp(tester, harness);
-    harness.startCallWith(contact);
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.bySemanticsLabel('Chat'));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.bySemanticsLabel('Attach file'));
-    await tester.pump();
-    return tester.element(find.byType(HomePage)).read<ChatStateController>();
+  /// Holds the platform picker open for the rest of the test. It is made
+  /// inside the test: a completer created in setUp belongs to the real
+  /// zone, and its completion waits for the real event loop.
+  _HeldPicker holdPicker() {
+    final _HeldPicker held = _HeldPicker();
+    FilePickerPlatform.instance = held;
+    return held;
   }
 
-  /// The picker resolves with the file and the background read finishes.
-  Future<void> choose(WidgetTester tester) async {
-    await tester.runAsync(() async {
-      picker.choose(_DiskFile('budget.pdf', file.path));
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+  /// Ada hangs up and [next] calls.
+  void switchCall(StateController calls, FakeContact next) {
+    calls.endOfCall();
+    calls.setPendingContact(next);
+    calls.setActiveContact(next);
+  }
+
+  group('through the attach button', () {
+    /// Narrow layout, in a call with [contact], the chat tab open, and the
+    /// file picker held open after the attach button was pressed.
+    Future<ChatStateController> openPicker(
+        WidgetTester tester, Harness harness, FakeContact contact,
+        {GlobalKey<NavigatorState>? navigatorKey}) async {
+      setCanvasSize(tester, const Size(400, 800));
+      await tester.pumpWidget(harness.buildApp(navigatorKey: navigatorKey));
+      await tester.pump(const Duration(milliseconds: 300));
+      harness.startCallWith(contact);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.bySemanticsLabel('Chat'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.bySemanticsLabel('Attach file'));
+      await tester.pump();
+      return tester.element(find.byType(HomePage)).read<ChatStateController>();
+    }
+
+    testWidgets('a chosen file joins the composer of the call it was picked in',
+        (WidgetTester tester) async {
+      final _HeldPicker picker = holdPicker();
+      final Harness harness = await Harness.create();
+      harness.addContact(_ada);
+      final ChatStateController chat = await openPicker(tester, harness, _ada);
+
+      // The file is read in a background isolate, which only runs under
+      // real time; wait for the attachment rather than for a fixed delay.
+      await tester.runAsync(() async {
+        picker.choose(_DiskFile('budget.pdf', file.path));
+        for (int i = 0; i < 250 && chat.attachments.isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      });
+      await tester.pumpAndSettle();
+
+      expect(chat.attachments.single.$1, startsWith('budget'));
+      expect(find.textContaining('budget'), findsOneWidget);
     });
-    await tester.pumpAndSettle();
-  }
 
-  /// Ada hangs up; the pump outlasts the one-second redial cooldown.
-  Future<void> hangUp(WidgetTester tester, Harness harness) async {
-    harness.stateController.endOfCall();
-    await tester.pump(const Duration(seconds: 1));
-  }
+    testWidgets(
+        'a picker that fails after the call changed shows no error over the '
+        'new call', (WidgetTester tester) async {
+      final _HeldPicker picker = holdPicker();
+      final Harness harness = await Harness.create();
+      harness
+        ..addContact(_ada)
+        ..addContact(_grace);
+      await openPicker(tester, harness, _ada, navigatorKey: navigatorKey);
 
-  testWidgets('a file chosen during the call it was picked in is attached',
-      (WidgetTester tester) async {
-    final Harness harness = await Harness.create();
-    final FakeContact ada =
-        FakeContact(id: 'peer-ada', contactNickname: 'Ada Lovelace');
-    harness.addContact(ada);
-    final ChatStateController chat = await openPicker(tester, harness, ada);
+      harness.stateController.endOfCall();
+      // Outlasts the one-second pause before calls are allowed again.
+      await tester.pump(const Duration(seconds: 1));
+      harness.startCallWith(_grace);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Grace Hopper'), findsOneWidget);
 
-    await choose(tester);
+      picker.choose(_PathlessFile());
+      await tester.pumpAndSettle();
 
-    expect(chat.attachments, hasLength(1));
-    expect(find.textContaining('budget'), findsOneWidget);
+      expect(find.text('Failed to load file'), findsNothing,
+          reason: 'the failure belongs to the earlier call');
+    });
   });
 
-  testWidgets(
-      'a file picked in one call is dropped when another contact is calling '
-      'by the time it is chosen', (WidgetTester tester) async {
-    final Harness harness = await Harness.create();
-    final FakeContact ada =
-        FakeContact(id: 'peer-ada', contactNickname: 'Ada Lovelace');
-    final FakeContact grace =
-        FakeContact(id: 'peer-grace', contactNickname: 'Grace Hopper');
-    harness
-      ..addContact(ada)
-      ..addContact(grace);
-    final ChatStateController chat = await openPicker(tester, harness, ada);
+  group('through the pick itself', () {
+    late StateController calls;
+    late ChatStateController chat;
+    late ChatInputController input;
+    late _HeldPicker picker;
 
-    await hangUp(tester, harness);
-    harness.startCallWith(grace);
-    await tester.pump(const Duration(milliseconds: 300));
-    await choose(tester);
+    setUp(() {
+      picker = holdPicker();
+      calls = StateController();
+      chat = ChatStateController(FakeSoundPlayer(), calls);
+      input = ChatInputController(
+          chatStateController: chat, focusNode: FocusNode());
+    });
 
-    expect(chat.attachments, isEmpty,
-        reason: 'the file was picked for the call with Ada');
-    expect(find.textContaining('budget'), findsNothing);
-  });
+    test('a file chosen during the call it was picked in is attached',
+        () async {
+      switchCall(calls, _ada);
+      expect(chat.active, isTrue);
+      final Future<void> picking = input.chooseFile();
 
-  testWidgets(
-      'a file picked in a call is dropped when the same contact has hung up '
-      'and called again', (WidgetTester tester) async {
-    final Harness harness = await Harness.create();
-    final FakeContact ada =
-        FakeContact(id: 'peer-ada', contactNickname: 'Ada Lovelace');
-    harness.addContact(ada);
-    final ChatStateController chat = await openPicker(tester, harness, ada);
+      picker.choose(_DiskFile('budget.pdf', file.path));
+      await picking;
 
-    await hangUp(tester, harness);
-    harness.startCallWith(ada);
-    await tester.pump(const Duration(milliseconds: 300));
-    await choose(tester);
+      expect(chat.attachments.single.$1, startsWith('budget'));
+    });
 
-    expect(chat.attachments, isEmpty,
-        reason: 'the file was picked for the earlier call with Ada');
-    expect(find.textContaining('budget'), findsNothing);
+    test(
+        'a file picked in one call is dropped when another contact is '
+        'calling by the time it is chosen', () async {
+      switchCall(calls, _ada);
+      final Future<void> picking = input.chooseFile();
+
+      switchCall(calls, _grace);
+      expect(chat.active, isTrue);
+      picker.choose(_DiskFile('budget.pdf', file.path));
+      await picking;
+
+      expect(chat.attachments, isEmpty,
+          reason: 'the file was picked for the call with Ada');
+    });
+
+    test(
+        'a file picked in a call is dropped when the same contact has hung '
+        'up and called again', () async {
+      switchCall(calls, _ada);
+      final Future<void> picking = input.chooseFile();
+
+      switchCall(calls, _ada);
+      expect(chat.active, isTrue);
+      picker.choose(_DiskFile('budget.pdf', file.path));
+      await picking;
+
+      expect(chat.attachments, isEmpty,
+          reason: 'the file was picked for the earlier call with Ada');
+    });
   });
 }

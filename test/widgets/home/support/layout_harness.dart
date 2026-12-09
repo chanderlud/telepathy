@@ -213,12 +213,15 @@ class Harness {
     stateController.setStatus('Active');
   }
 
-  /// The real [HomePage] inside the production app shell (dark theme,
-  /// Nunito text metrics) with this harness's controllers and fakes.
-  Widget buildApp() {
+  /// The real [HomePage] inside the production shell (dark theme, Nunito
+  /// text metrics) with this harness's controllers and fakes. Pass the
+  /// app's navigator key (from 'package:telepathy/app.dart') when the test
+  /// needs the dialogs that code opens through it.
+  Widget buildApp({GlobalKey<NavigatorState>? navigatorKey}) {
     return buildInShell(
       const HomePage(),
       bundle: SvgAwareAssetBundle(),
+      navigatorKey: navigatorKey,
       providers: [
         ChangeNotifierProvider<StateController>.value(value: stateController),
         ChangeNotifierProvider<ProfilesController>.value(

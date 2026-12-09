@@ -8,9 +8,20 @@ import 'package:telepathy/core/utils/index.dart';
 
 /// Handles chat input side-effects (paste + file pick) so the UI can stay focused
 /// on composition.
+/// Reads the clipboard for a paste, or null where no clipboard is available.
+typedef ClipboardReaderSource = Future<ClipboardReader>? Function();
+
+Future<ClipboardReader>? _systemClipboard() => SystemClipboard.instance?.read();
+
 class ChatInputController {
   final ChatStateController chatStateController;
   final FocusNode focusNode;
+
+  /// Reads the clipboard when the user pastes. The default is the system
+  /// clipboard. A test supplies a source it can hold open, because a paste
+  /// must stay with the call it started in and the system reader cannot be
+  /// delayed.
+  final ClipboardReaderSource readClipboard;
 
   bool _keyboardHandlerAttached = false;
   bool _pasteListenerAttached = false;
@@ -18,7 +29,8 @@ class ChatInputController {
   ChatInputController({
     required this.chatStateController,
     required this.focusNode,
-  });
+    ClipboardReaderSource? readClipboard,
+  }) : readClipboard = readClipboard ?? _systemClipboard;
 
   void init() {
     focusNode.addListener(_onFocusChanged);
@@ -38,6 +50,12 @@ class ChatInputController {
     }
   }
 
+  /// Whether a pick or a read for call [generation] has outlasted that
+  /// call, so nothing more should be attached or reported for it.
+  bool _callEnded(int generation) =>
+      !chatStateController.active ||
+      generation != chatStateController.callGeneration;
+
   Future<void> chooseFile() async {
     // The pick belongs to the call it started in, even if that call ends
     // while the picker is open.
@@ -45,6 +63,9 @@ class ChatInputController {
     try {
       final filePickerFile = await FilePicker.pickFile();
       if (filePickerFile == null) return;
+      // The pick belongs to the call it started in. A file that cannot be
+      // loaded must not interrupt whichever call is on screen now.
+      if (_callEnded(generation)) return;
 
       final name = filePickerFile.name;
 
@@ -72,6 +93,7 @@ class ChatInputController {
           // File size validation (50MB limit for mobile)
           const maxFileSize = 50 * 1024 * 1024; // 50MB
           if (length > maxFileSize) {
+            if (_callEnded(generation)) return;
             final navigatorState = navigatorKey.currentState;
             if (navigatorState != null && navigatorState.mounted) {
               final context = navigatorState.context;
@@ -109,9 +131,11 @@ class ChatInputController {
       }
 
       final file = File(path);
-      chatStateController.addAttachmentFile(name, file, generation: generation);
+      await chatStateController.addAttachmentFile(name, file,
+          generation: generation);
     } catch (e) {
       DebugConsole.error('File picker error: $e');
+      if (_callEnded(generation)) return;
       final navigatorState = navigatorKey.currentState;
       if (navigatorState != null && navigatorState.mounted) {
         final context = navigatorState.context;
@@ -126,8 +150,10 @@ class ChatInputController {
   }
 
   Future<void> _onPasteEvent(ClipboardReadEvent event) async {
-    final reader = await event.getClipboardReader();
-    await handlePaste(reader);
+    // Reading the clipboard can outlast the call the paste started in.
+    final int generation = chatStateController.callGeneration;
+    final ClipboardReader reader = await event.getClipboardReader();
+    await handlePaste(reader, generation: generation);
   }
 
   void _onFocusChanged() {
@@ -157,22 +183,32 @@ class ChatInputController {
 
     if (HardwareKeyboard.instance.isControlPressed &&
         event.logicalKey == LogicalKeyboardKey.keyV) {
-      final clipboard = SystemClipboard.instance;
-      if (clipboard == null) {
+      final Future<ClipboardReader>? reading = readClipboard();
+      if (reading == null) {
         DebugConsole.debug('Clipboard is null');
         return false;
       }
 
-      clipboard.read().then(handlePaste);
+      // Reading the clipboard can outlast the call the paste started in.
+      final int generation = chatStateController.callGeneration;
+      reading.then(
+        (ClipboardReader reader) => handlePaste(reader, generation: generation),
+        onError: (Object error) {
+          DebugConsole.error('Failed to read the clipboard: $error');
+        },
+      );
       return true;
     }
 
     return false;
   }
 
-  Future<void> handlePaste(ClipboardReader reader) async {
-    // Reading the clipboard can outlast the call the paste started in.
-    final int generation = chatStateController.callGeneration;
+  /// Adds the files on [reader] to the composer of call [generation], the
+  /// call in which the paste was made.
+  Future<void> handlePaste(
+    ClipboardReader reader, {
+    required int generation,
+  }) async {
     for (final item in reader.items) {
       try {
         final formats = item.getFormats(Formats.standardFormats);
@@ -196,6 +232,10 @@ class ChatInputController {
               // File size validation (50MB limit)
               const maxFileSize = 50 * 1024 * 1024; // 50MB
               if (bytes.length > maxFileSize) {
+                if (!chatStateController.active ||
+                    generation != chatStateController.callGeneration) {
+                  continue;
+                }
                 final navigatorState = navigatorKey.currentState;
                 if (navigatorState != null && navigatorState.mounted) {
                   final context = navigatorState.context;
