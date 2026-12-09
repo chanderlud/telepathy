@@ -64,10 +64,6 @@ class ChatStateController extends ChangeNotifier {
     return claim;
   }
 
-  /// Ends the send that [beginSend] started in call [generation], delivered
-  /// or not. A send that outlasted its call releases nothing: its claim
-  /// ended with that call and may since belong to a send in the call on
-  /// screen.
   /// Ends the send that took [claim], delivered or not. Nothing else
   /// releases a send: a claim that has ended one is spent, and a send that
   /// outlasted its call lost its claim when that call ended.

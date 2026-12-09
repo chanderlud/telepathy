@@ -198,6 +198,8 @@ void main() {
     // The message to Ada completes while the reply to Grace is in flight.
     await _deliver(tester, rig);
 
+    expect(rig.chat.sending, isTrue,
+        reason: "Grace's send is still in flight after Ada's ended");
     expect(
         tester
             .getSemantics(find.bySemanticsLabel('Send message'))
