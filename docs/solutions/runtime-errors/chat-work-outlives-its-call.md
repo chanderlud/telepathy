@@ -38,7 +38,7 @@ Two shapes of the same mistake appeared more than once:
 
 - **One identity per call.** `ChatStateController.callGeneration` changes whenever the chat moves to another call or to no call, including the same contact calling again. Work reads it when it starts and carries it along.
 - **Check after every wait and in every catch.** `chooseFile`, `addAttachmentFile`, `addAttachmentMemory` and both paste paths compare the generation after each `await` and before reporting anything. A result or a failure from an earlier call ends quietly.
-- **A send holds a claim that only it can release.** `beginSend()` returns the call's generation, or null when a message is already in flight. `endSend(generation)` releases the claim only when that send's call is still the one on screen. A call change resets the claim, so a send held across a call change cannot reopen Send while the next call's message is in flight. The caller keeps the token and hands it back in `finally`.
+- **A send holds a claim that only it can release.** `beginSend()` returns a `SendClaim`, or null when a message is already in flight. `endSend` takes a claim back only from the send that holds it: the type cannot be made anywhere else, a claim that has ended a send is spent, and a call change clears the claim. A send held across a call change therefore cannot reopen Send while the next call's message is in flight. The caller keeps the claim and hands it back in `finally`.
 - **A completion edits only its own call.** The widget returns before `messageSent` when the generation changed, and shows no failure dialog for a call that is over.
 
 New work in the chat should follow the same three steps: read `callGeneration` before the first `await`, pass it to everything that runs later, and compare it after every wait.
@@ -49,7 +49,7 @@ Each race has a test that holds the slow step open, changes the call, then lets 
 
 - Picks: a chosen file joins the composer of its own call, is dropped after another contact calls or the same contact calls again, and a read that fails is reported over its own call and silently dropped after a call change. [Pick tests](../../../test/widgets/chat/chat_pick_race_test.dart)
 - Pastes: a paste that finishes during its own call is attached, and one begun in an earlier call is dropped. [Paste tests](../../../test/widgets/chat/chat_paste_race_test.dart)
-- Sends: one message in flight at a time, a late completion leaves the next call alone, and a send held across a call change does not release the next call's send. [Send tests](../../../test/widgets/chat/chat_send_race_test.dart)
+- Sends: one message in flight at a time, a late completion leaves the next call alone, a send held across a call change does not release the next call's send, and a spent claim cannot end a later send. [Send tests](../../../test/widgets/chat/chat_send_race_test.dart)
 - Drafts and files that outlive the call are never sent with the next one. [Draft tests](../../../test/widgets/chat/chat_draft_test.dart)
 
 Three things make these tests wrong or slow in ways that are easy to miss:

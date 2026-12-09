@@ -76,7 +76,8 @@ Counts cover Dart source in those two directories. Each constructor counts once 
 ### Review follow-ups
 
 A final review of the migration found regressions against the Material widgets and
-older bugs in the rewritten code. They were fixed test-first on top of the migration:
+older bugs in the rewritten code. They were fixed on top of the migration, test-first
+except for the mobile picker path listed under Still to do:
 
 - Dialogs pad by the on-screen keyboard inset and toasts rise above it.
 - A pointer context menu is a transparent modal route again: a click outside closes it without reaching the control underneath, and system Back closes only the menu. Menu type-ahead also matches word starts, after label starts.

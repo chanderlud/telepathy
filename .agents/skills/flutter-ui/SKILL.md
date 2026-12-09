@@ -23,6 +23,7 @@ description: Add or restyle Telepathy Flutter screens and design-system componen
 - Drive controls by visible text or semantics. `test/support/control_finders.dart` supplies `buttonOf`, `textFieldLabelled`, `toggleIn` and `findSlider`, so tests can keep finding the action when its widget type changes. Check the resulting value, focus, navigation or semantics.
 - CI's launch checks fail when the app logs a framework exception during startup, including the missing-theme report, so run the app once after changing how it is wired.
 - Nunito loads automatically under `test/goldens/`. Elsewhere, use `setUpAll(Harness.loadAppFont)` for production text metrics. After a UI change, compare the screen and component images on Linux with the CI Flutter version. [Golden test guide](../../../test/goldens/README.md)
+- Work that waits on the platform, a background isolate or the network can outlive the call or screen it started in. Read the call generation before the first `await`, pass it along, and compare it after every wait and in every catch. In a widget test, make a held `Completer` in the test body rather than in `setUp`, and wait for a background read by alternating `tester.runAsync` with `tester.pump()` until a predicate holds. [Chat work that outlives its call](../../../docs/solutions/runtime-errors/chat-work-outlives-its-call.md)
 
 ## Read-only text that can be copied
 
