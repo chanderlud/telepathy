@@ -44,6 +44,7 @@ Format only after cleanup is complete.
 * Read colors, text styles, radii, spacing and durations from `context.tp`. Add a token in `lib/ui/theme/` before introducing a raw design value.
 * After a UI change, run `flutter test --tags golden` on Linux with the CI Flutter version (3.50.1). Goldens compare pixel-for-pixel. Re-capture with `--update-goldens` only for intended pixel changes, open every changed image, and list them in the pull request. Never re-capture to clear an unexplained failure.
 * Use the flutter-ui skill when adding or restyling components or screens.
+* CI's launch checks fail when the app logs a framework exception in its first 30 seconds, including the design system's report of a missing theme, so a debug build must start cleanly.
 
 ## Rust Tests
 

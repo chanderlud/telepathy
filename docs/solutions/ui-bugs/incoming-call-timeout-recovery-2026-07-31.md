@@ -60,6 +60,6 @@ Removing the retained `TpDialogRoute<bool>` targets the incoming-call prompt eve
 
 ## Related Issues
 
-- [PR #60](https://github.com/chanderlud/telepathy/pull/60) contains this unmerged fix for [issue #57](https://github.com/chanderlud/telepathy/issues/57).
+- [PR #60](https://github.com/chanderlud/telepathy/pull/60) fixed [issue #57](https://github.com/chanderlud/telepathy/issues/57).
 - [Direct Session Availability Tracking Closes the `start_call` Wait Window](../runtime-errors/direct-session-availability-tracking-2026-07-28.md) documents adjacent backend cancellation handling; it does not own Flutter dialog routes.
 - [Room Dial Reconciliation Closes the `start_call` and Redial Race Classes](../runtime-errors/room-dial-reconciliation-2026-07-28.md) covers separate Rust stale-notification races.

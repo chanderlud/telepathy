@@ -150,7 +150,7 @@ flutter test test
 
 Add or update tests for Dart state management, UI behavior, serialization, and regressions whenever practical.
 
-After a UI change, run `flutter test --tags golden` on Linux with Flutter 3.50.1, the version pinned in CI. Screen and component goldens compare pixel-for-pixel. Investigate every failure before using `--update-goldens`. Re-capture only intentional pixel changes, open each changed image, and list the images in the pull request. [Golden test guide](test/goldens/README.md)
+After a UI change, run `flutter test --tags golden` on Linux with Flutter 3.50.1, the version pinned in CI. Screen and component goldens compare pixel-for-pixel. Investigate every failure before using `--update-goldens`. Re-capture only intentional pixel changes, open each changed image, and list the images in the pull request. [Golden test guide](test/goldens/README.md) CI's launch checks also fail when the app logs a framework exception during startup, including the design system's report of a missing theme.
 
 ### Rust tests
 

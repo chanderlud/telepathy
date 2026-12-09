@@ -86,7 +86,7 @@ A named design value read through `context.tp`, such as the panel color, heading
 The home-screen arrangement used when the window is wider than the project's shared width breakpoint: the contacts area and the call area sit side by side. At or below the breakpoint the same content stacks in a single-column narrow arrangement.
 
 ### Compact layout
-A height-driven layout mode entered when the window is shorter than the project's height breakpoint, independent of width. Compact trims vertical chrome across the home screen — paddings, section caps, and dispensable visuals shrink or drop — and combines with Wide layout, so a short-but-wide window runs a "compact wide" arrangement. The component setting `TpDensity.compact` adjusts individual controls.
+A height-driven layout mode entered when the window is shorter than the project's height breakpoint, independent of width. Compact trims vertical chrome across the home screen — paddings, section caps, and dispensable visuals shrink or drop — and combines with Wide layout, so a short-but-wide window runs a "compact wide" arrangement. It is unrelated to `TpDensity.compact`, the per-control size adjustment that is the desktop default at every window height.
 
 Compact is decided from height alone; width-gated variants exist for subtrees that only apply in the narrow arrangement. A subtree that reads a different variant than the one that chose its branch is a recurring overflow source.
 

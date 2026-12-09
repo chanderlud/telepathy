@@ -135,7 +135,8 @@ TARGET=lib/mock_main.dart ./scripts/run-linux-debug.sh \
 Calls and room joins succeed after a short delay; room members trickle in.
 Use this for visual iteration on contacts/rooms/call UI without two real
 instances. Text entry does not work through `xdotool` (GTK input method);
-drive text-dependent flows with widget tests or the clipboard paste paths.
+drive text-dependent flows with the driver's `enter_text` (see the finder
+notes above), widget tests, or the clipboard paste paths.
 
 ## Two Instances (P2P flows)
 

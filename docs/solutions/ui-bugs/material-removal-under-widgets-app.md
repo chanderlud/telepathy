@@ -39,5 +39,5 @@ During the design-system migration, the home screen could render correctly while
 ## Test coverage
 
 The chat widget test opens the attachment menu with a secondary mouse press and checks for the Copy action before releasing the button. The core controls test attaches a mouse, presses Tab and checks that the focus ring is visible. Both exercise an input sequence a resting screenshot cannot show. [Chat tests](../../../test/widgets/chat/chat_widget_test.dart) · [Core control tests](../../../test/ui/components/core/tp_controls_test.dart)
-+
-+The dialog and toast tests set a keyboard inset and check that the action row and the message stay above it. The provider parity test reads both entry points and fails when their provider lists drift. [Dialog tests](../../../test/ui/components/overlay/tp_dialog_test.dart) · [Toast tests](../../../test/ui/components/overlay/tp_toast_test.dart) · [Provider parity test](../../../test/architecture/entry_point_providers_test.dart)
+
+The dialog and toast tests set a keyboard inset and check that the action row and the message stay above it. The provider parity test reads both entry points and fails when their provider lists drift. [Dialog tests](../../../test/ui/components/overlay/tp_dialog_test.dart) · [Toast tests](../../../test/ui/components/overlay/tp_toast_test.dart) · [Provider parity test](../../../test/architecture/entry_point_providers_test.dart)

@@ -12,7 +12,9 @@ import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/core/testing/mock_overlay.dart';
 
-/// Mock backend for live UI development and QA without the Rust core.
+/// Mock backend for live UI development and QA: no network, and mocked
+/// calls and sessions. The bundled Rust library is still loaded (see
+/// `lib/mock_main.dart`).
 ///
 /// `lib/mock_main.dart` boots the real app UI against these fakes, so every
 /// widget, controller, and lifecycle path is exercised exactly as in

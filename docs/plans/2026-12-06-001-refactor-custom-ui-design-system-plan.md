@@ -20,7 +20,7 @@ The work ships as eight stacked PRs. Each one keeps `flutter analyze --fatal-inf
 
 The plan shipped in one PR (#121). Its history follows the stack: each phase was built on its own branch, often by a parallel subagent, and merged with a merge commit. The final tree has no Material or Cupertino import in `lib/` or `test/`. The shell runs on `WidgetsApp`, `uses-material-design` and `flutter_colorpicker` are gone, and `test/architecture/design_system_test.dart` keeps it that way.
 
-Material removal is source-level. The locked `window_manager` 0.5.2 and the SDK's `flutter_driver` both import `package:flutter/material.dart` internally. The driver and mock entry points load the driver extension.
+Material removal is source-level. The locked `window_manager` 0.5.2 and the SDK's `flutter_driver` import `package:flutter/material.dart` internally, and so do four resolved transitive packages: `nested` 1.0.0 (through `provider`), `super_native_extensions` 0.9.1, `pixel_snap` 0.1.5 and `url_launcher_web` 2.4.3. The driver and mock entry points load the driver extension.
 
 What changed from the plan, and why:
 
@@ -28,7 +28,7 @@ What changed from the plan, and why:
   - `IconButton` uses standard density everywhere, while buttons, switches, and fields follow the platform density (compact on desktop, 48 px touch targets on mobile).
   - Comfortable density changes only vertical padding.
   - `TpDensity` reproduces these rules.
-- **Visible sizes stayed close to today's.** The switch keeps its visible size (44 × 26 track, 20 px knob, 60 px wide box) instead of the 34 × 20 track in the table above. The slider thumb is a solid 18 px accent circle with no ring. The call-control sliders use a 36 px layout height so the panel fits without scrolling.
+- **Visible sizes stayed close to today's.** The switch keeps its visible size (44 × 26 track, 20 px knob, 60 px wide box) instead of the 34 × 20 track in the proposal's token table below. The slider thumb is a solid 18 px accent circle with no ring. The call-control sliders use a 36 px layout height so the panel fits without scrolling.
 - **Slider keyboard steps:** arrows move one division or 5%, Page Up and Page Down move 20%, and Home and End jump to the ends. The value bubble is a solid accent chip, so it stays readable over the row label it can overlap.
 - **Call-control slider labels stay at 15 px.** Unifying them to 16 px pushed each slider row down by a couple of pixels in the real renderer, and layout parity took priority. The slider tracks sit at exactly the old pixel rows.
 - **Buttons and fields stay readable on dark surfaces.**
@@ -79,15 +79,15 @@ A final review of the migration found regressions against the Material widgets a
 older bugs in the rewritten code. They were fixed test-first on top of the migration:
 
 - Dialogs pad by the on-screen keyboard inset and toasts rise above it.
-- A pointer context menu is a transparent modal route again: a click outside closes it without reaching the control underneath, and system Back closes only the menu. Menu type-ahead also matches word starts.
-- A slider commits a tap on release instead of on press, so a press that becomes a scroll changes nothing. The switch thumb follows drags.
-- Selectable text no longer adds a Tab stop per row, exposes a long-press copy action, and text selections show a magnifier on Android and iOS.
-- Settings regains the iOS edge-swipe back gesture.
-- The chat follows calls from construction, so a draft, its attachments and the conversation end with their call even while the chat tab is not built. Attachments that finish loading after the call are dropped.
-- The Add New cards grow with enlarged text.
+- A pointer context menu is a transparent modal route again: a click outside closes it without reaching the control underneath, and system Back closes only the menu. Menu type-ahead also matches word starts, after label starts.
+- A slider commits a tap on release instead of on press, so a press that becomes a scroll changes nothing. The switch thumb follows drags, a click that drifts a little still toggles, a trackpad pan scrolls the page, and a switch or slider disabled mid-drag returns to rest.
+- Selectable text no longer adds a Tab stop per row. Like Material's `SelectableText`, it cannot be reached from the keyboard (see Still to do). It offers a named Copy action for assistive technology on every platform, and a long press that selects the row and opens the Copy toolbar on Android accessibility services and Linux AT-SPI. Text selections show a magnifier on Android and iOS, sized to the line.
+- Settings regains the iOS edge-swipe back gesture, except on the Networking section, where the unsaved-changes guard disables it.
+- The chat follows calls from construction, so a draft, its attachments and the conversation end with their call even while the chat tab is not built. A picked or pasted file, and a message whose send completes late, stay with the call and draft they started in.
+- The Add New cards and the Contacts heading keep their height with enlarged text.
 - The Windows overlay preview stays off a live call's overlay even when the call starts while Settings is open, and reverting the primary color clears a stale error.
-- A finished or failed profile deletion closes only its own confirmation, and a contact whose call is accepted over an open delete confirmation is kept.
-- System Back asks before discarding unsaved network settings.
+- A finished or failed profile deletion closes only its own confirmation. A contact whose call is accepted over an open editor can be neither deleted nor renamed.
+- System Back asks before discarding unsaved network settings, and a Settings page with nothing below it keeps the platform back behavior.
 - Copying a saved attachment places a `file://` URI on the clipboard.
 - Mock mode provides every provider the real app does, overlay included; a parity test keeps the two lists equal.
 - A missing theme is reported in debug builds instead of silently falling back to the default palette.
@@ -97,11 +97,12 @@ older bugs in the rewritten code. They were fixed test-first on top of the migra
 
 - Check text selection handles, the toolbar and the magnifier hands-on on Android and iOS.
 - Exercise browser-only Settings behavior in an automated browser run. The audio and networking widget tests have web-only cases, which the Linux VM suite skips. The original verification also left the web build pending.
-- Check large-font layouts beyond the add-entry chooser cards. Large-font support across screens is incomplete.
+- Keyboard-only users cannot select or copy chat messages or log lines. As with Material's `SelectableText` before the migration, Tab skips the rows. A selection area around each list would give them one Tab stop where select-all and copy work.
+- Check large-font layouts beyond the add-entry chooser cards and the Contacts heading. Large-font support across screens is incomplete.
 
 ---
 
-The following sections record the original migration proposal. The implementation notes above describe the shipped design.
+The following sections record the original migration proposal, with the token table updated to the names that shipped. The implementation notes above and `lib/ui/theme/` describe the shipped design.
 
 ## Problem Frame
 
@@ -228,7 +229,7 @@ class TelepathyTheme extends InheritedTheme {
 
 @immutable
 class TpThemeData {
-  factory TpThemeData.dark({required Color accent, required Color accentHover});
+  factory TpThemeData.dark({Color accent, Color? accentHover});
   TpColors get colors;
   TpTypography get type;
   TpRadii get radii;
@@ -241,13 +242,13 @@ class TpThemeData {
 
 | Group | Tokens, mapped from today's values |
 |---|---|
-| Accent | `accent` (the user's primary, default `0xFF5538E5`), `accentHover` (the user's secondary), `onAccent` white, `selection` (accent at 40%) |
-| Surfaces | `bgApp` `0xFF222425`, `bgPanel` `0xFF191919`, `bgRaised` `0xFF27292A`, `bgSunken` `0xFF121212`, `scrim` (black at 54%) |
+| Accent | `accent` (the user's primary, default `0xFF5538E5`), `accentHover` (the accent darkened 10%), `onAccent` white, `accentText` (accent lightened 30%), `selection` (accent at 40%), `selectionOnAccent` (white at 35%), `focusRing` (accent lightened 35%) |
+| Surfaces | `bgApp` `0xFF222425`, `bgPanel` `0xFF191919`, `bgRaised` `0xFF27292A`, `bgOverlay` `0xFF323437` (menus and dropdowns), `bgSunken` `0xFF121212`, `scrim` (black at 54%) |
 | Text | `textPrimary` white, `textMuted` `0xFFBDBDBD`, `textHint` `0xFFA9A9AA`, `textDisabled` `0xFF757575` |
-| Lines | `borderStrong` `0xFFBDBDBD`, `borderSubtle` (white at 12%), `track` `0xFF80848E` |
+| Lines | `outline` white, `borderStrong` `0xFFBDBDBD`, `borderMuted` `0xFF757575`, `borderSubtle` (white at 12%), `track` `0xFF80848E` |
 | Status | `danger` `0xFFDC2626`, `dangerText` `0xFFCF6679`, `success` `0xFF22C55E`, `warning` `0xFFFFC107`, `warningText` `0xFFFF8F00`, `offline` `0xFF6B7280` |
 | Meter | `meterLow`, `meterMid`, `meterHigh` (today's green, yellow, red) |
-| State | `hoverOverlay` (white at 5%), `pressedOverlay` (white at 9%), disabled shown at 40% opacity |
+| State | `hoverOverlay` (white at 5%), `pressedOverlay` (white at 9%), `menuHighlight` (white at 10%), `menuSelected` (the accent). Disabled buttons use a neutral raised fill and a muted label; disabled switches and sliders paint at 40% opacity |
 | Type (Nunito) | `heading` 20/700, `title` 20/400, `label` 18/400, `subheading` 16/600, `large` and `input` 16/400, `base` and `body` 14/400, `strong` 14/600, `caption` 13/400, `hint` 13/600, `small` 12/400, `micro` 10/400 |
 | Radii | `xs` 2, `sm` 5, `md` 8, `lg` 10 (default), `chip` 14, `pill` 999 |
 | Spacing | 2, 4, 6, 8, 10, 12, 16, 20, 24; `gutter` = 20 |
