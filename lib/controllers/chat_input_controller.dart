@@ -74,6 +74,8 @@ class ChatInputController {
         // On mobile, read the bytes directly if path is null
         if (filePickerFile.path == null) {
           final length = await filePickerFile.length();
+          // Both reports below belong to the call the file was picked in.
+          if (_callEnded(generation)) return;
           if (length == null) {
             final navigatorState = navigatorKey.currentState;
             if (navigatorState != null && navigatorState.mounted) {
@@ -93,7 +95,6 @@ class ChatInputController {
           // File size validation (50MB limit for mobile)
           const maxFileSize = 50 * 1024 * 1024; // 50MB
           if (length > maxFileSize) {
-            if (_callEnded(generation)) return;
             final navigatorState = navigatorKey.currentState;
             if (navigatorState != null && navigatorState.mounted) {
               final context = navigatorState.context;
