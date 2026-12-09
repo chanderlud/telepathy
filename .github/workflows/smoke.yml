@@ -136,7 +136,38 @@ jobs:
           name: telepathy_macos-15_macos
           path: telepathy-macos.app
 
+      - name: Sign the app for the keychain
+        # The CI build is unsigned, because the runner has no certificate,
+        # and the data protection keychain refuses an unsigned app with
+        # errSecMissingEntitlement (-34018). The app then fails to create its
+        # first profile and never draws a window. An ad hoc signature with the
+        # app's own keychain group is what a local "Sign to Run Locally"
+        # build carries.
+        run: |
+          set -eu
+          APP=telepathy-macos.app
+          ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/Info.plist")
+          cat > smoke.entitlements <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>com.apple.application-identifier</key>
+            <string>$ID</string>
+            <key>keychain-access-groups</key>
+            <array>
+              <string>$ID</string>
+            </array>
+          </dict>
+          </plist>
+          EOF
+          codesign --force --deep --sign - --entitlements smoke.entitlements "$APP"
+          codesign --display --entitlements - "$APP"
+
       - name: Launch app and assert clean startup
+        # Logs are checked after the launch, and a match fails the step. A
+        # negated grep under `set -e` would not: bash exempts a negated
+        # command from errexit.
         run: |
           set -eux
           APP=telepathy-macos.app
