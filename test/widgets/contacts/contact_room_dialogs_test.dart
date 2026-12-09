@@ -245,6 +245,28 @@ void main() {
     });
 
     testWidgets(
+        'renaming is refused once a call from the contact was accepted '
+        'over the open editor', (WidgetTester tester) async {
+      await pumpRow(tester, ContactWidget(contact: grace));
+
+      await tester.tap(find.text('Grace Hopper (ENIAC)'));
+      await tester.pumpAndSettle();
+
+      await acceptIncomingCallFrom(tester, grace);
+
+      final Finder nickname = textFieldLabelled('Nickname');
+      expect(tester.widget<EditableText>(nickname).readOnly, isTrue,
+          reason: 'the editor was built before the call and must still lock');
+
+      // Even a text change that reaches the field is not applied.
+      await tester.enterText(nickname, 'Amazing Grace');
+      await tester.pumpAndSettle();
+
+      expect(grace.nickname(), 'Grace Hopper (ENIAC)',
+          reason: 'the contact on the call keeps its name');
+    });
+
+    testWidgets(
         'Delete is refused once the call accepted over the open '
         'confirmation has connected', (WidgetTester tester) async {
       await pumpRow(tester, ContactWidget(contact: grace));

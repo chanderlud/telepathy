@@ -124,13 +124,21 @@ class ContactWidgetState extends State<ContactWidget> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                TpTextField(
-                    enabled: !_isCallTarget(stateController),
+                // The lock follows the call state: a call from this contact
+                // can be accepted above the open editor, and a contact on
+                // a call keeps its name.
+                Consumer<StateController>(
+                  builder: (BuildContext context, StateController state, _) =>
+                      TpTextField(
+                    enabled: !_isCallTarget(state),
                     controller: _nicknameInput,
                     label: 'Nickname',
-                    onChanged: (value) {
+                    onChanged: (String value) {
+                      if (_isCallTarget(state)) return;
                       widget.contact.setNickname(nickname: value);
-                    }),
+                    },
+                  ),
+                ),
                 const SizedBox(height: 20),
                 const Text('Output Volume', style: TextStyle(fontSize: 15)),
                 TpSlider(
