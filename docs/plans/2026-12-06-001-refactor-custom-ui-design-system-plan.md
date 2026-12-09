@@ -20,7 +20,7 @@ The work ships as eight stacked PRs. Each one keeps `flutter analyze --fatal-inf
 
 The plan shipped in one PR (#121). Its history follows the stack: each phase was built on its own branch, often by a parallel subagent, and merged with a merge commit. The final tree has no Material or Cupertino import in `lib/` or `test/`. The shell runs on `WidgetsApp`, `uses-material-design` and `flutter_colorpicker` are gone, and `test/architecture/design_system_test.dart` keeps it that way.
 
-Material removal is source-level. The locked `window_manager` 0.5.2 and the SDK's `flutter_driver` import `package:flutter/material.dart` internally, and so do four resolved transitive packages: `nested` 1.0.0 (through `provider`), `super_native_extensions` 0.9.1, `pixel_snap` 0.1.5 and `url_launcher_web` 2.4.3. The driver and mock entry points load the driver extension.
+Material removal is source-level. The locked `window_manager` 0.5.2 and the SDK's `flutter_driver` import `package:flutter/material.dart` internally, and so do five resolved transitive packages: `nested` 1.0.0 (through `provider`), `super_native_extensions` 0.9.1, `pixel_snap` 0.1.5, `url_launcher_web` 2.4.3 and the test-only `leak_tracker_flutter_testing` 3.0.10. The driver and mock entry points load the driver extension.
 
 What changed from the plan, and why:
 
@@ -81,9 +81,9 @@ older bugs in the rewritten code. They were fixed test-first on top of the migra
 - Dialogs pad by the on-screen keyboard inset and toasts rise above it.
 - A pointer context menu is a transparent modal route again: a click outside closes it without reaching the control underneath, and system Back closes only the menu. Menu type-ahead also matches word starts, after label starts.
 - A slider commits a tap on release instead of on press, so a press that becomes a scroll changes nothing. The switch thumb follows drags, a click that drifts a little still toggles, a trackpad pan scrolls the page, and a switch or slider disabled mid-drag returns to rest.
-- Selectable text no longer adds a Tab stop per row. Like Material's `SelectableText`, it cannot be reached from the keyboard (see Still to do). It offers a named Copy action for assistive technology on every platform, and a long press that selects the row and opens the Copy toolbar on Android accessibility services and Linux AT-SPI. Text selections show a magnifier on Android and iOS, sized to the line.
+- Selectable text no longer adds a Tab stop per row. Like Material's `SelectableText`, it cannot be reached from the keyboard (see Still to do). It offers a named Copy action, which iOS and Android list, and an activate action, which every platform delivers; both copy the whole text. A long press selects the row and opens the Copy toolbar on Android accessibility services and Linux AT-SPI. Text selections show a magnifier on Android and iOS, sized to the line.
 - Settings regains the iOS edge-swipe back gesture, except on the Networking section, where the unsaved-changes guard disables it.
-- The chat follows calls from construction, so a draft, its attachments and the conversation end with their call even while the chat tab is not built. A picked or pasted file, and a message whose send completes late, stay with the call and draft they started in.
+- The chat follows calls from construction, so a draft, its attachments and the conversation end with their call even while the chat tab is not built. A picked or pasted file, and a message whose send completes late, stay with the call and draft they started in. One message is in flight at a time, so a second Send cannot hand the backend the same draft. A file picker that fails after its call ended reports nothing over the next call.
 - The Add New cards and the Contacts heading keep their height with enlarged text.
 - The Windows overlay preview stays off a live call's overlay even when the call starts while Settings is open, and reverting the primary color clears a stale error.
 - A finished or failed profile deletion closes only its own confirmation. A contact whose call is accepted over an open editor can be neither deleted nor renamed.

@@ -26,7 +26,7 @@ description: Add or restyle Telepathy Flutter screens and design-system componen
 
 ## Read-only text that can be copied
 
-`TpSelectableText` is skipped by Tab traversal, like Material's `SelectableText`; passing `focusNode` puts the row back in Tab order. A pointer selects with a drag, a double-click or a long press, and the menu copies. Assistive technology gets a named Copy action on every platform; the semantic long press itself is delivered only on Android and by Linux AT-SPI. Keyboard-only users cannot select these rows yet.
+`TpSelectableText` is skipped by Tab traversal, like Material's `SelectableText`; passing `focusNode` puts the row back in Tab order. A pointer selects with a drag, a double-click or a long press, and the menu copies. Assistive technology gets an activate action that copies on every platform, and iOS and Android also list a named Copy action; the semantic long press itself is delivered only on Android and by Linux AT-SPI. Keyboard-only users cannot select these rows yet.
 
 ## Vet a new UI dependency
 

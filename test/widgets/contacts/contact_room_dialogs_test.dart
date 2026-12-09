@@ -258,8 +258,12 @@ void main() {
       expect(tester.widget<EditableText>(nickname).readOnly, isTrue,
           reason: 'the editor was built before the call and must still lock');
 
-      // Even a text change that reaches the field is not applied.
-      await tester.enterText(nickname, 'Amazing Grace');
+      // A read-only field takes no typing, so call the change callback the
+      // field would call, as a platform text change could.
+      tester
+          .widget<TpTextField>(
+              find.ancestor(of: nickname, matching: find.byType(TpTextField)))
+          .onChanged!('Amazing Grace');
       await tester.pumpAndSettle();
 
       expect(grace.nickname(), 'Grace Hopper (ENIAC)',
