@@ -57,18 +57,17 @@ class ChatWidgetState extends State<ChatWidget> {
     if (contact == null) return;
 
     // One send at a time: a second would hand the backend the same draft.
-    final int? generation = chatStateController.beginSend();
-    if (generation == null) return;
+    final SendClaim? claim = chatStateController.beginSend();
+    if (claim == null) return;
     try {
       await _deliver(
         chatStateController,
         telepathy,
         contact,
         text,
-        generation,
       );
     } finally {
-      chatStateController.endSend(generation);
+      chatStateController.endSend(claim);
     }
   }
 
@@ -77,8 +76,8 @@ class ChatWidgetState extends State<ChatWidget> {
     Telepathy telepathy,
     Contact contact,
     String text,
-    int generation,
   ) async {
+    final int generation = chatStateController.callGeneration;
     // What the send takes out of the composer; the user can keep typing.
     final List<(String, Uint8List)> sentAttachments =
         List<(String, Uint8List)>.of(chatStateController.attachments);

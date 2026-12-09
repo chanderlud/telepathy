@@ -11,6 +11,13 @@ Future<Uint8List> _readFileBytes(String path) async {
   return await file.readAsBytes();
 }
 
+/// A send's claim on the composer. [ChatStateController.beginSend] hands one
+/// to the send that takes it, and only that send can end it with
+/// [ChatStateController.endSend]. No other code can make one.
+final class SendClaim {
+  SendClaim._();
+}
+
 /// Manages the state of chat messages and attachments.
 class ChatStateController extends ChangeNotifier {
   static const int _maxCachedImages = 50;
@@ -45,25 +52,28 @@ class ChatStateController extends ChangeNotifier {
 
   /// Whether a message is with the backend. A second send would hand it
   /// the same draft again, so it waits for the first to finish.
-  bool get sending => _sending;
-  bool _sending = false;
+  bool get sending => _claim != null;
+  SendClaim? _claim;
 
   /// Starts a send; null when one is already in flight or the chat is
-  /// closed. What comes back is the call it started in, for [endSend].
-  int? beginSend() {
-    if (_sending || !active) return null;
-    _sending = true;
+  /// closed. What comes back ends it with [endSend].
+  SendClaim? beginSend() {
+    if (_claim != null || !active) return null;
+    final SendClaim claim = _claim = SendClaim._();
     notifyListeners();
-    return _callGeneration;
+    return claim;
   }
 
   /// Ends the send that [beginSend] started in call [generation], delivered
   /// or not. A send that outlasted its call releases nothing: its claim
   /// ended with that call and may since belong to a send in the call on
   /// screen.
-  void endSend(int generation) {
-    if (!_sending || generation != _callGeneration) return;
-    _sending = false;
+  /// Ends the send that took [claim], delivered or not. Nothing else
+  /// releases a send: a claim that has ended one is spent, and a send that
+  /// outlasted its call lost its claim when that call ended.
+  void endSend(SendClaim claim) {
+    if (_claim != claim) return;
+    _claim = null;
     notifyListeners();
   }
 
@@ -96,7 +106,7 @@ class ChatStateController extends ChangeNotifier {
     final bool callActive = contactId != null;
     if (contactId == _callContactId && active == callActive) return false;
     _callGeneration++;
-    _sending = false;
+    _claim = null;
     if (_callContactId != null && contactId != _callContactId) {
       // The call the conversation and draft belong to is over.
       _clear();

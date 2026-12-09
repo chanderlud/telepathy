@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/chat_controller.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/screens/home/home_page.dart';
 import 'package:telepathy/widgets/chat/chat_widget.dart';
 
@@ -216,6 +217,30 @@ void main() {
         <String>[_toAda, reply]);
     expect(rig.chat.messages.single.text, reply);
     expect(_draft(tester), isEmpty);
+  });
+
+  test('a claim that ended a send cannot end the next send', () {
+    final StateController calls = StateController();
+    final ChatStateController chat =
+        ChatStateController(FakeSoundPlayer(), calls);
+    addTearDown(() {
+      chat.dispose();
+      calls.dispose();
+    });
+    calls.setPendingContact(_ada);
+    calls.setActiveContact(_ada);
+
+    final first = chat.beginSend();
+    expect(first, isNotNull, reason: 'the first send starts');
+    chat.endSend(first!);
+    expect(chat.sending, isFalse, reason: 'the first send ended');
+
+    final second = chat.beginSend();
+    expect(second, isNotNull, reason: 'the next send starts');
+    chat.endSend(first);
+    expect(chat.sending, isTrue, reason: "the first send's claim is spent");
+    chat.endSend(second!);
+    expect(chat.sending, isFalse);
   });
 
   testWidgets(
