@@ -310,8 +310,8 @@ void main() {
       bool settled = false;
       unawaited(input.chooseFile().then((_) => settled = true));
       picker.choose(_DiskFile('gone.pdf', '${file.path}.missing'));
-      // Without this frame the pick has not resumed, and a call change
-      // would end it before anything is read.
+      // This frame resumes the pick up to its read, so a call change that
+      // follows cannot cut it off before anything is read.
       await tester.pump();
       return () => settled;
     }

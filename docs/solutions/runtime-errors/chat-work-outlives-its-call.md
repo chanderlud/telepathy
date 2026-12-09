@@ -37,11 +37,11 @@ Two shapes of the same mistake appeared more than once:
 ## Solution
 
 - **One identity per call.** `ChatStateController.callGeneration` changes whenever the chat moves to another call or to no call, including the same contact calling again. Work reads it when it starts and carries it along.
-- **Check after every wait and in every catch.** `chooseFile`, `addAttachmentFile`, `addAttachmentMemory` and both paste paths compare the generation after each `await` and before reporting anything. A result or a failure from an earlier call ends quietly.
+- **Check before anything reaches the chat, and in every catch.** `chooseFile`, `addAttachmentFile`, `addAttachmentMemory` and both paste paths compare the generation before a file is attached or a failure is reported. A result or a failure from an earlier call ends quietly.
 - **A send holds a claim that only it can release.** `beginSend()` returns a `SendClaim`, or null when a message is already in flight. `endSend` takes a claim back only from the send that holds it: the type cannot be made anywhere else, a claim that has ended a send is spent, and a call change clears the claim. A send held across a call change therefore cannot reopen Send while the next call's message is in flight. The caller keeps the claim and hands it back in `finally`.
 - **A completion edits only its own call.** The widget returns before `messageSent` when the generation changed, and shows no failure dialog for a call that is over.
 
-New work in the chat should follow the same three steps: read `callGeneration` before the first `await`, pass it to everything that runs later, and compare it after every wait.
+New work in the chat should follow the same three steps: read `callGeneration` before the first `await`, pass it to everything that runs later, and compare it before attaching, editing or reporting anything.
 
 ## Test coverage
 
