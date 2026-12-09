@@ -1,8 +1,21 @@
+import 'dart:async';
+
+import 'dart:ui' show FlutterView;
+
 import 'package:flutter/rendering.dart' show SelectedContent;
+import 'package:flutter/semantics.dart'
+    show CustomSemanticsAction, SemanticsService;
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/components/tp_text_magnifier.dart';
 import 'package:telepathy/ui/components/tp_text_selection.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
+
+/// Copies the whole text. Assistive technology lists this action on every
+/// platform, including iOS, Windows and macOS, where a semantic long press
+/// is never delivered.
+const CustomSemanticsAction tpSelectableTextCopyAction =
+    CustomSemanticsAction(label: 'Copy');
 
 /// Read-only text the user can select and copy, built on [SelectableRegion].
 ///
@@ -43,6 +56,16 @@ class TpSelectableText extends StatefulWidget {
 class _TpSelectableTextState extends State<TpSelectableText> {
   FocusNode? _ownedFocusNode;
 
+  Future<void> _copy() async {
+    final FlutterView? view = View.maybeOf(context);
+    final TextDirection direction =
+        Directionality.maybeOf(context) ?? TextDirection.ltr;
+    await Clipboard.setData(ClipboardData(text: widget.data));
+    if (view != null) {
+      await SemanticsService.sendAnnouncement(view, 'Copied', direction);
+    }
+  }
+
   @override
   void dispose() {
     _ownedFocusNode?.dispose();
@@ -67,6 +90,12 @@ class _TpSelectableTextState extends State<TpSelectableText> {
         child: Builder(
           builder: (BuildContext context) => Semantics(
             container: true,
+            onLongPressHint: 'Selects the text and shows Copy',
+            customSemanticsActions: <CustomSemanticsAction, VoidCallback>{
+              tpSelectableTextCopyAction: () {
+                unawaited(_copy());
+              },
+            },
             onLongPress: () {
               focusNode.requestFocus();
               // A semantic long press identifies a row without a touch position.

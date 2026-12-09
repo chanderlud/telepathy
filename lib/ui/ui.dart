@@ -20,6 +20,7 @@ export 'components/tp_toast.dart';
 export 'components/tp_tooltip.dart';
 export 'foundation/tp_density.dart';
 export 'foundation/tp_focus_ring.dart';
+export 'foundation/tp_platform.dart';
 export 'foundation/tp_pressable.dart';
 export 'foundation/tp_state_overlay.dart';
 export 'shell/telepathy_shell.dart';
