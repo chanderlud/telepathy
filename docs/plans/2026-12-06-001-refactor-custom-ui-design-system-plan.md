@@ -93,6 +93,7 @@ except for the mobile picker path listed under Still to do:
 - Mock mode provides every provider the real app does, overlay included; a parity test keeps the two lists equal.
 - A missing theme is reported in debug builds instead of silently falling back to the default palette.
 - The architecture test also rejects SDK implementation imports, conditional imports, analyzer suppressions and app imports inside `lib/ui`.
+- The smoke jobs fail on a logged start-up error, where a negated `grep` under `set -e` never did. That showed the iOS app panicking over its trace file and the unsigned macOS CI build being refused by the keychain. The trace file no longer fails start-up and the macOS smoke app is signed for the keychain. [What the smoke jobs could not see](../solutions/runtime-errors/startup-failures-the-smoke-jobs-could-not-see.md)
 
 ### Still to do
 
