@@ -83,7 +83,7 @@ older bugs in the rewritten code. They were fixed test-first on top of the migra
 - A slider commits a tap on release instead of on press, so a press that becomes a scroll changes nothing. The switch thumb follows drags, a click that drifts a little still toggles, a trackpad pan scrolls the page, and a switch or slider disabled mid-drag returns to rest.
 - Selectable text no longer adds a Tab stop per row. Like Material's `SelectableText`, it cannot be reached from the keyboard (see Still to do). It offers a named Copy action, which iOS and Android list, and an activate action, which every platform delivers; both copy the whole text. A long press selects the row and opens the Copy toolbar on Android accessibility services and Linux AT-SPI. Text selections show a magnifier on Android and iOS, sized to the line.
 - Settings regains the iOS edge-swipe back gesture, except on the Networking section, where the unsaved-changes guard disables it.
-- The chat follows calls from construction, so a draft, its attachments and the conversation end with their call even while the chat tab is not built. A picked or pasted file, and a message whose send completes late, stay with the call and draft they started in. One message is in flight at a time, so a second Send cannot hand the backend the same draft. A file picker that fails after its call ended reports nothing over the next call.
+- The chat follows calls from construction, so a draft, its attachments and the conversation end with their call even while the chat tab is not built. A picked or pasted file, and a message whose send completes late, stay with the call and draft they started in. One message is in flight at a time, so a second Send cannot hand the backend the same draft, and a send held across a call change does not reopen Send for the next call while its message is in flight. A file picker that fails after its call ended, or whose file cannot be read, reports nothing over the next call.
 - The Add New cards and the Contacts heading keep their height with enlarged text.
 - The Windows overlay preview stays off a live call's overlay even when the call starts while Settings is open, and reverting the primary color clears a stale error.
 - A finished or failed profile deletion closes only its own confirmation. A contact whose call is accepted over an open editor can be neither deleted nor renamed.
@@ -99,6 +99,7 @@ older bugs in the rewritten code. They were fixed test-first on top of the migra
 - Exercise browser-only Settings behavior in an automated browser run. The audio and networking widget tests have web-only cases, which the Linux VM suite skips. The original verification also left the web build pending.
 - Keyboard-only users cannot select or copy chat messages or log lines. As with Material's `SelectableText` before the migration, Tab skips the rows. A selection area around each list would give them one Tab stop where select-all and copy work.
 - Check large-font layouts beyond the add-entry chooser cards and the Contacts heading. Large-font support across screens is incomplete.
+- The mobile picker path, where a chosen file has no path of its own, has no automated test. It runs only on Android and iOS, so its check that the call is still the one the file was picked in was reviewed by reading.
 
 ---
 
