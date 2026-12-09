@@ -4,11 +4,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:telepathy/ui/foundation/tp_platform.dart';
 import 'package:telepathy/ui/foundation/tp_pressable.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
-import 'package:telepathy/ui/foundation/tp_platform.dart';
 
-/// Whether [platform] lays components out with compact (desktop) density.
 /// How long typed characters accumulate into one type-ahead query.
 const Duration _kTypeAheadReset = Duration(milliseconds: 1000);
 
@@ -573,17 +572,21 @@ class _TpMenuOverlayState extends State<_TpMenuOverlay> {
     // A fresh or repeated character cycles through matching rows. A longer
     // query refines the match starting at the current row.
     final String needle = repeat ? query[0] : query;
+    final RegExp labelPrefix = RegExp('^${RegExp.escape(needle)}');
     final RegExp wordPrefix = RegExp(
       '(?:^|[^\\p{L}\\p{M}\\p{N}_])${RegExp.escape(needle)}',
       unicode: true,
     );
     final int start =
         (needle.length == 1) ? current + 1 : current.clamp(0, enabled.length);
-    for (int i = 0; i < enabled.length; i++) {
-      final _TpMenuEntry entry = enabled[(start + i) % enabled.length];
-      if (wordPrefix.hasMatch(entry.label.toLowerCase())) {
-        entry.node.requestFocus();
-        return;
+    // A label prefix wins over a word prefix, whatever the row order.
+    for (final RegExp pattern in <RegExp>[labelPrefix, wordPrefix]) {
+      for (int i = 0; i < enabled.length; i++) {
+        final _TpMenuEntry entry = enabled[(start + i) % enabled.length];
+        if (pattern.hasMatch(entry.label.toLowerCase())) {
+          entry.node.requestFocus();
+          return;
+        }
       }
     }
   }
