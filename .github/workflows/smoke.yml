@@ -147,6 +147,7 @@ jobs:
           set -eu
           APP=telepathy-macos.app
           ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/Info.plist")
+          BINARY="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Contents/Info.plist")"
           cat > smoke.entitlements <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -161,8 +162,10 @@ jobs:
           </dict>
           </plist>
           EOF
-          codesign --force --deep --sign - --entitlements smoke.entitlements "$APP"
-          codesign --display --entitlements - "$APP"
+          # The main executable alone carries what the keychain reads, and
+          # signing the whole bundle fails on a plugin framework's layout.
+          codesign --force --sign - --entitlements smoke.entitlements "$BINARY"
+          codesign --display --entitlements - "$BINARY"
 
       - name: Launch app and assert clean startup
         # Logs are checked after the launch, and a match fails the step. A
