@@ -129,43 +129,18 @@ jobs:
   macos:
     runs-on: macos-15
     name: Launch on macOS
+    # This job fails until the macOS build is signed. CI builds it without a
+    # certificate, and the data protection keychain that stores the profiles
+    # refuses an unsigned app (errSecMissingEntitlement), so the app stops
+    # before its first window. An ad hoc signature with the app's keychain
+    # group does not help: macOS kills such a process at launch. See
+    # docs/solutions/runtime-errors/startup-failures-the-smoke-jobs-could-not-see.md
     steps:
       - name: Download macOS artifact
         uses: actions/download-artifact@v8
         with:
           name: telepathy_macos-15_macos
           path: telepathy-macos.app
-
-      - name: Sign the app for the keychain
-        # The CI build is unsigned, because the runner has no certificate,
-        # and the data protection keychain refuses an unsigned app with
-        # errSecMissingEntitlement (-34018). The app then fails to create its
-        # first profile and never draws a window. An ad hoc signature with the
-        # app's own keychain group is what a local "Sign to Run Locally"
-        # build carries.
-        run: |
-          set -eu
-          APP=telepathy-macos.app
-          ID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/Info.plist")
-          BINARY="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Contents/Info.plist")"
-          cat > smoke.entitlements <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>com.apple.application-identifier</key>
-            <string>$ID</string>
-            <key>keychain-access-groups</key>
-            <array>
-              <string>$ID</string>
-            </array>
-          </dict>
-          </plist>
-          EOF
-          # The main executable alone carries what the keychain reads, and
-          # signing the whole bundle fails on a plugin framework's layout.
-          codesign --force --sign - --entitlements smoke.entitlements "$BINARY"
-          codesign --display --entitlements - "$BINARY"
 
       - name: Launch app and assert clean startup
         # Logs are checked after the launch, and a match fails the step. A

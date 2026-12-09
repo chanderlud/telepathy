@@ -34,7 +34,7 @@ Once a match failed the step, two start-up failures showed at once, both older t
 
 - **Logging never fails the start-up.** The trace file is created through `RollingFileAppender::builder().build(dir)`, which returns a result instead of panicking. When no file can be created the reason goes to stderr and the logs go to the Dart stream alone, as Android's already do.
 - **The smoke jobs fail on a logged start-up error.** Each step runs `if grep -E "$STARTUP_ERRORS" app.log; then exit 1; else test "$?" -eq 1; fi`, so a match fails and an unreadable log cannot pass as a clean one. The iOS step reads the simulator's system log for the app's own process.
-- **The macOS smoke app is signed for the keychain.** The job signs the artifact ad hoc with the app's own keychain group before launching it, which is what a local "Sign to Run Locally" build carries.
+- **The macOS smoke job cannot pass yet.** It stays red until CI signs the macOS build with a development certificate, or the app starts without a keychain and says so. Signing the artifact ad hoc with the app's own keychain group was tried: macOS killed the process at launch, because those entitlements count only with a provisioning profile.
 
 A negated command under `set -e` is not an assertion. Write the failure out.
 

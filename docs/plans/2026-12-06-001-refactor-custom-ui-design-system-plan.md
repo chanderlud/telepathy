@@ -93,7 +93,7 @@ except for the mobile picker path listed under Still to do:
 - Mock mode provides every provider the real app does, overlay included; a parity test keeps the two lists equal.
 - A missing theme is reported in debug builds instead of silently falling back to the default palette.
 - The architecture test also rejects SDK implementation imports, conditional imports, analyzer suppressions and app imports inside `lib/ui`.
-- The smoke jobs fail on a logged start-up error, where a negated `grep` under `set -e` never did. That showed the iOS app panicking over its trace file and the unsigned macOS CI build being refused by the keychain. The trace file no longer fails start-up and the macOS smoke app is signed for the keychain. [What the smoke jobs could not see](../solutions/runtime-errors/startup-failures-the-smoke-jobs-could-not-see.md)
+- The smoke jobs fail on a logged start-up error, where a negated `grep` under `set -e` never did. That showed the iOS app panicking over its trace file, which no longer fails start-up. The macOS smoke job stays red: CI builds the app without a certificate and the keychain refuses it. [What the smoke jobs could not see](../solutions/runtime-errors/startup-failures-the-smoke-jobs-could-not-see.md)
 
 ### Still to do
 
@@ -101,6 +101,7 @@ except for the mobile picker path listed under Still to do:
 - Exercise browser-only Settings behavior in an automated browser run. The audio and networking widget tests have web-only cases, which the Linux VM suite skips. The original verification also left the web build pending.
 - Keyboard-only users cannot select or copy chat messages or log lines. As with Material's `SelectableText` before the migration, Tab skips the rows. A selection area around each list would give them one Tab stop where select-all and copy work.
 - Check large-font layouts beyond the add-entry chooser cards and the Contacts heading. Large-font support across screens is incomplete.
+- The macOS smoke job fails because CI's macOS build is unsigned and the keychain refuses it, and the app stops before its first window when secure storage is unavailable on any platform. Sign that build with a development certificate, or have the app start and report the failure instead.
 - The mobile picker path, where a chosen file has no path of its own, has no automated test. It runs only on Android and iOS, so its check that the call is still the one the file was picked in was reviewed by reading.
 
 ---
