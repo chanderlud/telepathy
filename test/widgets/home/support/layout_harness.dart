@@ -141,6 +141,7 @@ class Harness {
   final StateController stateController;
   final ProfilesController profilesController;
   final AudioSettingsController audioSettingsController;
+
   /// The backend fake. A test can pass a subclass to hold or shape a call,
   /// such as a send that is still in flight.
   final FakeTelepathy telepathy;
