@@ -57,4 +57,38 @@ void main() {
 
     expect(picked, <String>['zoom']);
   }, variant: _desktop);
+
+  testWidgets(
+      'a repeated character reaches every matching row, label starts '
+      'first', (WidgetTester tester) async {
+    final List<String> picked = <String>[];
+    await pumpInShell(
+      tester,
+      Center(
+        child: TpSelect<String>(
+          label: 'Zoom',
+          value: 'zoom',
+          onSelected: picked.add,
+          items: const <TpSelectItem<String>>[
+            TpSelectItem(value: 'zoom', label: 'Zoom settings'),
+            TpSelectItem(value: 'preview', label: 'Preview Zoom'),
+            TpSelectItem(value: 'zoom-out', label: 'Zoom out'),
+          ],
+        ),
+      ),
+    );
+    await tester.tap(find.byType(TpSelect<String>));
+    await tester.pumpAndSettle();
+    await _key(tester, LogicalKeyboardKey.home);
+
+    // From the first row the next label start comes first.
+    await _key(tester, LogicalKeyboardKey.keyZ);
+    expect(_focused(tester, 'Zoom out'), isTrue);
+    // Then the row that only has a word starting with the character.
+    await _key(tester, LogicalKeyboardKey.keyZ);
+    expect(_focused(tester, 'Preview Zoom'), isTrue,
+        reason: 'a word-only row must be reachable by repeating');
+    await _key(tester, LogicalKeyboardKey.keyZ);
+    expect(_focused(tester, 'Zoom settings'), isTrue);
+  }, variant: _desktop);
 }

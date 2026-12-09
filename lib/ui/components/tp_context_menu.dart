@@ -569,9 +569,13 @@ class _TpMenuOverlayState extends State<_TpMenuOverlay> {
         _registry.ordered().where((e) => e.enabled).toList();
     if (enabled.isEmpty) return;
     final int current = enabled.indexWhere((e) => e.node.hasPrimaryFocus);
-    // A fresh or repeated character cycles through matching rows. A longer
-    // query refines the match starting at the current row.
-    final String needle = repeat ? query[0] : query;
+    // A repeated character cycles through every matching row. A fresh
+    // character or a longer query searches from the current row.
+    if (repeat) {
+      _cycleToMatch(query[0], enabled, current);
+      return;
+    }
+    final String needle = query;
     final RegExp labelPrefix = RegExp('^${RegExp.escape(needle)}');
     final RegExp wordPrefix = RegExp(
       '(?:^|[^\\p{L}\\p{M}\\p{N}_])${RegExp.escape(needle)}',
@@ -589,6 +593,31 @@ class _TpMenuOverlayState extends State<_TpMenuOverlay> {
         }
       }
     }
+  }
+
+  /// Moves from the focused row to the next row matching a repeated
+  /// [needle]: label starts first, then rows that only match at a later
+  /// word, each in list order, and around again.
+  void _cycleToMatch(String needle, List<_TpMenuEntry> enabled, int current) {
+    final RegExp labelPrefix = RegExp('^${RegExp.escape(needle)}');
+    final RegExp wordPrefix = RegExp(
+      '(?:^|[^\\p{L}\\p{M}\\p{N}_])${RegExp.escape(needle)}',
+      unicode: true,
+    );
+    final List<int> labels = <int>[];
+    final List<int> words = <int>[];
+    for (int i = 0; i < enabled.length; i++) {
+      final String label = enabled[i].label.toLowerCase();
+      if (labelPrefix.hasMatch(label)) {
+        labels.add(i);
+      } else if (wordPrefix.hasMatch(label)) {
+        words.add(i);
+      }
+    }
+    final List<int> ranked = <int>[...labels, ...words];
+    if (ranked.isEmpty) return;
+    final int at = ranked.indexOf(current);
+    enabled[ranked[(at + 1) % ranked.length]].node.requestFocus();
   }
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
