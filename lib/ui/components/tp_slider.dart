@@ -108,6 +108,17 @@ class _TpSliderState extends State<TpSlider>
     widget.onChangeEnd?.call(widget.value);
   }
 
+  @override
+  void didUpdateWidget(TpSlider oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Disabling mid-drag detaches the drag callbacks, so the interaction
+    // would never end and the value bubble would stay up.
+    if (!_enabled && _dragging) {
+      _dragging = false;
+      widget.onChangeEnd?.call(widget.value);
+    }
+  }
+
   void _keyboardAdjust(double fractionDelta) {
     if (!_enabled) return;
     final double start = widget.value;
