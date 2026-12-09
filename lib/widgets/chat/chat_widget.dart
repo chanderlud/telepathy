@@ -56,6 +56,26 @@ class ChatWidgetState extends State<ChatWidget> {
     // Chat is only supported for direct contact calls right now (not rooms).
     if (contact == null) return;
 
+    // One send at a time: a second would hand the backend the same draft.
+    if (!chatStateController.beginSend()) return;
+    try {
+      await _deliver(
+        chatStateController,
+        telepathy,
+        contact,
+        text,
+      );
+    } finally {
+      chatStateController.endSend();
+    }
+  }
+
+  Future<void> _deliver(
+    ChatStateController chatStateController,
+    Telepathy telepathy,
+    Contact contact,
+    String text,
+  ) async {
     final int generation = chatStateController.callGeneration;
     // What the send takes out of the composer; the user can keep typing.
     final List<(String, Uint8List)> sentAttachments =
@@ -158,11 +178,13 @@ class ChatWidgetState extends State<ChatWidget> {
                     if (chatStateController.active)
                       TpIconButton(
                         semanticLabel: 'Send message',
-                        onPressed: () {
-                          String message =
-                              chatStateController.messageInput.text;
-                          sendMessage(message);
-                        },
+                        onPressed: chatStateController.sending
+                            ? null
+                            : () {
+                                String message =
+                                    chatStateController.messageInput.text;
+                                sendMessage(message);
+                              },
                         icon: const TpIcon(
                           TpIcons.send,
                           semanticLabel: 'Send button icon',

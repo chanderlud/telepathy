@@ -1,3 +1,4 @@
+import 'package:flutter/semantics.dart';
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -20,12 +21,15 @@ final FakeContact _ada =
 final FakeContact _grace =
     FakeContact(id: 'peer-grace', contactNickname: 'Grace Hopper');
 
-/// Holds the first send until the test releases it, like a slow network.
+/// Holds each send until the test releases it, like a slow network.
 class _GatedTelepathy extends FakeTelepathy {
-  final Completer<void> gate = Completer<void>();
+  /// One gate per send, in the order the backend received them.
+  final List<Completer<void>> gates = <Completer<void>>[];
 
   @override
   Future<void> sendChat({required ChatMessage message}) async {
+    final Completer<void> gate = Completer<void>();
+    gates.add(gate);
     await gate.future;
     await super.sendChat(message: message);
   }
@@ -75,16 +79,45 @@ Future<void> _send(WidgetTester tester, String text) async {
   await tester.pump();
 }
 
-/// The held send reaches the backend.
-Future<void> _deliver(WidgetTester tester, _Rig rig) async {
-  rig.backend.gate.complete();
+/// Held send [index] reaches the backend.
+Future<void> _deliver(WidgetTester tester, _Rig rig, [int index = 0]) async {
+  rig.backend.gates[index].complete();
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
 }
 
 /// A message's delivery completes after an await. What it may touch
-/// belongs to the call and the draft that sent it.
+/// belongs to the call and the draft that sent it, and one send is in
+/// flight at a time.
 void main() {
+  testWidgets('a second Send while the first is in flight is ignored',
+      (WidgetTester tester) async {
+    final _Rig rig = await _boot(tester);
+    await _openChat(tester, rig);
+    await _send(tester, _toAda);
+    const String rest = ' Sending the slides next.';
+    await tester.enterText(_composer(), _toAda + rest);
+
+    await tester.tap(find.bySemanticsLabel('Send message'));
+    await tester.pump();
+
+    expect(rig.backend.gates, hasLength(1),
+        reason: 'the draft is not handed to the backend twice');
+    await _deliver(tester, rig);
+    expect(
+        rig.backend.sentChats.map((ChatMessage m) => m.text), <String>[_toAda]);
+    expect(_draft(tester), rest);
+
+    // The rest of the draft goes out with the next Send.
+    await tester.tap(find.bySemanticsLabel('Send message'));
+    await tester.pump();
+    expect(rig.backend.gates, hasLength(2));
+    await _deliver(tester, rig, 1);
+    expect(rig.backend.sentChats.map((ChatMessage m) => m.text),
+        <String>[_toAda, rest]);
+    expect(_draft(tester), isEmpty);
+  });
+
   setUpAll(Harness.loadAppFont);
 
   testWidgets(
@@ -123,6 +156,25 @@ void main() {
 
     expect(rig.chat.messages.single.text, _toAda);
     expect(_draft(tester), ' Sending the slides next.');
+  });
+
+  testWidgets('the Send button is unavailable while a message is in flight',
+      (WidgetTester tester) async {
+    final _Rig rig = await _boot(tester);
+    await _openChat(tester, rig);
+    await _send(tester, _toAda);
+
+    final SemanticsNode send =
+        tester.getSemantics(find.bySemanticsLabel('Send message'));
+    expect(send.getSemanticsData().hasAction(SemanticsAction.tap), isFalse);
+
+    await _deliver(tester, rig);
+    expect(
+        tester
+            .getSemantics(find.bySemanticsLabel('Send message'))
+            .getSemanticsData()
+            .hasAction(SemanticsAction.tap),
+        isTrue);
   });
 
   testWidgets(

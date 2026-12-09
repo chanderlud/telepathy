@@ -43,6 +43,26 @@ class ChatStateController extends ChangeNotifier {
   /// draft belong to, or null outside a direct call.
   String? _callContactId;
 
+  /// Whether a message is with the backend. A second send would hand it
+  /// the same draft again, so it waits for the first to finish.
+  bool get sending => _sending;
+  bool _sending = false;
+
+  /// Starts a send; false when one is already in flight.
+  bool beginSend() {
+    if (_sending || !active) return false;
+    _sending = true;
+    notifyListeners();
+    return true;
+  }
+
+  /// Ends the send that [beginSend] started, delivered or not.
+  void endSend() {
+    if (!_sending) return;
+    _sending = false;
+    notifyListeners();
+  }
+
   /// Identifies the current call. It changes whenever the chat moves to
   /// another call or to no call, so work that started in one call, such as
   /// a file being picked or a message being sent, can tell whether that
@@ -72,6 +92,7 @@ class ChatStateController extends ChangeNotifier {
     final bool callActive = contactId != null;
     if (contactId == _callContactId && active == callActive) return false;
     _callGeneration++;
+    _sending = false;
     if (_callContactId != null && contactId != _callContactId) {
       // The call the conversation and draft belong to is over.
       _clear();
