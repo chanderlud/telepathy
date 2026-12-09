@@ -178,6 +178,47 @@ void main() {
   });
 
   testWidgets(
+      "a send held across a call change does not release the next call's "
+      'send', (WidgetTester tester) async {
+    final _Rig rig = await _boot(tester);
+    await _openChat(tester, rig);
+    await _send(tester, _toAda);
+
+    // Grace's call replaces Ada's while the message to Ada is in flight,
+    // and a reply to Grace is sent.
+    rig.harness.stateController.endOfCall();
+    await tester.pump(const Duration(seconds: 1));
+    rig.harness.startCallWith(_grace);
+    await tester.pump(const Duration(milliseconds: 300));
+    const String reply = 'Are you back on the line?';
+    await _send(tester, reply);
+    expect(rig.backend.gates, hasLength(2));
+
+    // The message to Ada completes while the reply to Grace is in flight.
+    await _deliver(tester, rig);
+
+    expect(
+        tester
+            .getSemantics(find.bySemanticsLabel('Send message'))
+            .getSemanticsData()
+            .hasAction(SemanticsAction.tap),
+        isFalse,
+        reason: "Ada's send ending must not reopen Send while Grace's is in "
+            'flight');
+
+    await tester.tap(find.bySemanticsLabel('Send message'));
+    await tester.pump();
+    expect(rig.backend.gates, hasLength(2),
+        reason: 'the reply is not handed to the backend twice');
+
+    await _deliver(tester, rig, 1);
+    expect(rig.backend.sentChats.map((ChatMessage m) => m.text),
+        <String>[_toAda, reply]);
+    expect(rig.chat.messages.single.text, reply);
+    expect(_draft(tester), isEmpty);
+  });
+
+  testWidgets(
       'a file attached while a message is in flight stays in the composer',
       (WidgetTester tester) async {
     final _Rig rig = await _boot(tester);

@@ -48,17 +48,21 @@ class ChatStateController extends ChangeNotifier {
   bool get sending => _sending;
   bool _sending = false;
 
-  /// Starts a send; false when one is already in flight.
-  bool beginSend() {
-    if (_sending || !active) return false;
+  /// Starts a send; null when one is already in flight or the chat is
+  /// closed. What comes back is the call it started in, for [endSend].
+  int? beginSend() {
+    if (_sending || !active) return null;
     _sending = true;
     notifyListeners();
-    return true;
+    return _callGeneration;
   }
 
-  /// Ends the send that [beginSend] started, delivered or not.
-  void endSend() {
-    if (!_sending) return;
+  /// Ends the send that [beginSend] started in call [generation], delivered
+  /// or not. A send that outlasted its call releases nothing: its claim
+  /// ended with that call and may since belong to a send in the call on
+  /// screen.
+  void endSend(int generation) {
+    if (!_sending || generation != _callGeneration) return;
     _sending = false;
     notifyListeners();
   }
