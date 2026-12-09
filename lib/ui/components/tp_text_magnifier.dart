@@ -24,9 +24,12 @@ Widget? _buildMagnifier(BuildContext context, MagnifierController controller,
       final Rect bounds = (media.padding + media.viewInsets)
           .deflateRect(Offset.zero & media.size);
       if (bounds.isEmpty) return const SizedBox.shrink();
-      final Size size =
-          BoxConstraints.loose(bounds.size).constrain(const Size(108, 44));
       final Rect caret = info.caretRect;
+      // The lens magnifies a little more than one line, so a line shows in
+      // full at any text size.
+      const double scale = 1.5;
+      final Size size = BoxConstraints.loose(bounds.size).constrain(
+          Size(108, (caret.height * 1.2 * scale).clamp(44.0, 160.0)));
       final double gap = theme.space.md;
       final double above = caret.top - gap - size.height;
       final Rect lens = MagnifierController.shiftWithinBounds(
@@ -42,7 +45,7 @@ Widget? _buildMagnifier(BuildContext context, MagnifierController controller,
         child: IgnorePointer(
           child: RawMagnifier(
             size: size,
-            magnificationScale: 1.5,
+            magnificationScale: scale,
             focalPointOffset: caret.center - lens.center,
             decoration: MagnifierDecoration(
               shape: RoundedRectangleBorder(
