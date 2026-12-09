@@ -39,6 +39,9 @@ class ChatInputController {
   }
 
   Future<void> chooseFile() async {
+    // The pick belongs to the call it started in, even if that call ends
+    // while the picker is open.
+    final int generation = chatStateController.callGeneration;
     try {
       final filePickerFile = await FilePicker.pickFile();
       if (filePickerFile == null) return;
@@ -83,7 +86,8 @@ class ChatInputController {
           }
 
           final bytes = await filePickerFile.readAsBytes();
-          chatStateController.addAttachmentMemory(name, bytes);
+          chatStateController.addAttachmentMemory(name, bytes,
+              generation: generation);
           return;
         }
       }
@@ -105,7 +109,7 @@ class ChatInputController {
       }
 
       final file = File(path);
-      chatStateController.addAttachmentFile(name, file);
+      chatStateController.addAttachmentFile(name, file, generation: generation);
     } catch (e) {
       DebugConsole.error('File picker error: $e');
       final navigatorState = navigatorKey.currentState;
@@ -167,6 +171,8 @@ class ChatInputController {
   }
 
   Future<void> handlePaste(ClipboardReader reader) async {
+    // Reading the clipboard can outlast the call the paste started in.
+    final int generation = chatStateController.callGeneration;
     for (final item in reader.items) {
       try {
         final formats = item.getFormats(Formats.standardFormats);
@@ -213,7 +219,8 @@ class ChatInputController {
                 fileName = 'pasted-image.$extension';
               }
 
-              chatStateController.addAttachmentMemory(fileName, bytes);
+              chatStateController.addAttachmentMemory(fileName, bytes,
+                  generation: generation);
             } catch (e) {
               DebugConsole.error(
                   'Failed to read clipboard file format $format: $e');

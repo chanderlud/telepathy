@@ -50,7 +50,8 @@ void main() {
     final Uint8List screenshot = (await tester.runAsync(_renderScreenshot))!;
     // Registers the image the way a received attachment is, so the chat
     // renders it with the production decode settings.
-    app.chat.addAttachmentMemory('overlay-hdr.png', screenshot);
+    app.chat.addAttachmentMemory('overlay-hdr.png', screenshot,
+        generation: app.chat.callGeneration);
     final String imageKey = app.chat.attachments.single.$1;
     app.chat.attachments.clear();
     app.chat.files['meeting-notes-2026-12-04.pdf'] = (null, null);

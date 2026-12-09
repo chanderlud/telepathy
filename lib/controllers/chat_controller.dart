@@ -43,6 +43,14 @@ class ChatStateController extends ChangeNotifier {
   /// draft belong to, or null outside a direct call.
   String? _callContactId;
 
+  /// Identifies the current call. It changes whenever the chat moves to
+  /// another call or to no call, so work that started in one call, such as
+  /// a file being picked or a message being sent, can tell whether that
+  /// call is still the one on screen. The same contact calling again is a
+  /// new call.
+  int get callGeneration => _callGeneration;
+  int _callGeneration = 0;
+
   /// Keeps the chat in step with the calls [calls] tracks, for as long as
   /// this controller lives: the chat is [active] during a direct call, and
   /// the conversation, draft and attachments of a call are dropped when it
@@ -63,6 +71,7 @@ class ChatStateController extends ChangeNotifier {
   bool _adoptCall(String? contactId) {
     final bool callActive = contactId != null;
     if (contactId == _callContactId && active == callActive) return false;
+    _callGeneration++;
     if (_callContactId != null && contactId != _callContactId) {
       // The call the conversation and draft belong to is over.
       _clear();
@@ -102,8 +111,13 @@ class ChatStateController extends ChangeNotifier {
   }
 
   /// adds a file to the list of attachments; a file is dropped when the
-  /// chat is not active or its call ends while the file is read
-  void addAttachmentFile(String name, File file) async {
+  /// chat is not active, or when [generation] is not the call on screen by
+  /// the time the file has been read
+  Future<void> addAttachmentFile(
+    String name,
+    File file, {
+    required int generation,
+  }) async {
     if (kIsWeb) {
       final context = navigatorKey.currentState?.context;
       if (context != null && navigatorKey.currentState!.mounted) {
@@ -116,8 +130,7 @@ class ChatStateController extends ChangeNotifier {
       return;
     }
 
-    if (!active) return;
-    final String? call = _callContactId;
+    if (!active || generation != _callGeneration) return;
 
     final lastDot = name.lastIndexOf('.');
     final nowMs = DateTime.now().millisecondsSinceEpoch;
@@ -147,7 +160,7 @@ class ChatStateController extends ChangeNotifier {
       return;
     }
     // Reading can outlast the call the file was picked for.
-    if (!active || _callContactId != call) return;
+    if (!active || generation != _callGeneration) return;
 
     attachments.add((newName, bytes));
     _addFile(newName, file, bytes);
@@ -155,10 +168,15 @@ class ChatStateController extends ChangeNotifier {
   }
 
   /// adds an attachment from memory to the list of attachments; it is
-  /// dropped when the chat is not active, since picked or pasted data can
-  /// arrive after the call it was meant for has ended
-  void addAttachmentMemory(String name, Uint8List data) {
-    if (!active) return;
+  /// dropped when the chat is not active or [generation] is not the call on
+  /// screen, since picked or pasted data can arrive after the call it was
+  /// meant for has ended
+  void addAttachmentMemory(
+    String name,
+    Uint8List data, {
+    required int generation,
+  }) {
+    if (!active || generation != _callGeneration) return;
 
     final lastDot = name.lastIndexOf('.');
     final nowMs = DateTime.now().millisecondsSinceEpoch;
