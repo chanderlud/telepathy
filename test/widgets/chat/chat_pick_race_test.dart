@@ -138,6 +138,18 @@ void main() {
     calls.setActiveContact(next);
   }
 
+  /// Lets the read of a picked file finish. It runs in a background
+  /// isolate, which only runs under real time, and what follows it waits
+  /// for a frame. Fails when [done] is still false after five seconds.
+  Future<void> settleRead(WidgetTester tester, bool Function() done) async {
+    for (int i = 0; i < 250 && !done(); i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+    expect(done(), isTrue, reason: "the picked file's read did not finish");
+  }
+
   group('through the attach button', () {
     /// Narrow layout, in a call with [contact], the chat tab open, and the
     /// file picker held open after the attach button was pressed.
@@ -166,12 +178,8 @@ void main() {
 
       // The file is read in a background isolate, which only runs under
       // real time; wait for the attachment rather than for a fixed delay.
-      await tester.runAsync(() async {
-        picker.choose(_DiskFile('budget.pdf', file.path));
-        for (int i = 0; i < 250 && chat.attachments.isEmpty; i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-        }
-      });
+      picker.choose(_DiskFile('budget.pdf', file.path));
+      await settleRead(tester, () => chat.attachments.isNotEmpty);
       await tester.pumpAndSettle();
 
       expect(chat.attachments.single.$1, startsWith('budget'));
