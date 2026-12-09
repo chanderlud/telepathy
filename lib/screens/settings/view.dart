@@ -1,6 +1,7 @@
 import 'dart:core';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/screens/settings/header.dart';
@@ -109,8 +110,10 @@ class SettingsPageState extends State<SettingsPage>
   }
 
   /// Leaves the Settings page, asking first when the Networking form has
-  /// unsaved changes.
-  Future<void> _leave() async {
+  /// unsaved changes. When the page is the app's only route there is
+  /// nothing to return to: the system back button keeps the platform's
+  /// behavior for the last route instead of emptying the navigator.
+  Future<void> _leave({bool fromSystemBack = false}) async {
     if (_section == SettingsSection.networking &&
         (_key.currentState?.unsavedChanges ?? false)) {
       bool leave = await unsavedConfirmation(context);
@@ -118,7 +121,12 @@ class SettingsPageState extends State<SettingsPage>
     }
 
     if (mounted) {
-      Navigator.of(context).pop();
+      final NavigatorState navigator = Navigator.of(context);
+      if (navigator.canPop()) {
+        navigator.pop();
+      } else if (fromSystemBack) {
+        await SystemNavigator.pop();
+      }
     }
   }
 
@@ -245,7 +253,7 @@ class SettingsPageState extends State<SettingsPage>
     return PopScope<Object?>(
       canPop: _section != SettingsSection.networking,
       onPopInvokedWithResult: (bool didPop, Object? result) {
-        if (!didPop) _leave();
+        if (!didPop) _leave(fromSystemBack: true);
       },
       child: page,
     );

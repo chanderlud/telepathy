@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/screens/settings/header.dart';
@@ -245,4 +246,65 @@ void main() {
     await settle(tester);
     expectBackOnHome();
   }, variant: android);
+
+  // A reused or deep-linked Settings page can be the app's only route.
+  // Popping it would leave an empty navigator.
+  group('a Settings page with nothing below it', () {
+    /// What the app has asked the platform to do.
+    late List<String> platformCalls;
+
+    setUp(() {
+      platformCalls = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform,
+              (MethodCall call) async {
+        platformCalls.add(call.method);
+        return null;
+      });
+    });
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    Future<void> openAlone(WidgetTester tester) async {
+      final GoldenApp app = await GoldenApp.create('demo');
+      await app.pump(tester,
+          home: const SettingsPage(
+              constraints: BoxConstraints.tightFor(width: 1000, height: 700)));
+      expect(find.byType(SettingsPage), findsOneWidget);
+    }
+
+    testWidgets(
+        'system back leaves the page in place and hands the back to the '
+        'platform', (WidgetTester tester) async {
+      await openAlone(tester);
+      await showNetworking(tester);
+
+      await pressSystemBack(tester);
+
+      expect(find.byType(SettingsPage), findsOneWidget);
+      expect(platformCalls, contains('SystemNavigator.pop'),
+          reason: 'the app keeps the platform back behavior of a first route');
+    }, variant: android);
+
+    testWidgets(
+        'with an unsaved change it asks first, and Leave hands the back to '
+        'the platform', (WidgetTester tester) async {
+      await openAlone(tester);
+      await showNetworking(tester);
+      await typeListenPort(tester, '40199');
+
+      await pressSystemBack(tester);
+
+      expect(find.text('Unsaved Changes'), findsOneWidget);
+      expect(platformCalls, isNot(contains('SystemNavigator.pop')),
+          reason: 'nothing leaves while the question is open');
+      await tester.tap(buttonOf(find.text('Leave')));
+      await settle(tester);
+      expect(find.byType(SettingsPage), findsOneWidget);
+      expect(platformCalls, contains('SystemNavigator.pop'));
+    }, variant: android);
+  });
 }
