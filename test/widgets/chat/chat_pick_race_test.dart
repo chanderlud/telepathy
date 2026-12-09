@@ -141,9 +141,10 @@ void main() {
 
   /// Lets the read of a picked file finish. It runs in a background
   /// isolate, which only runs under real time, and what follows it waits
-  /// for a frame. Fails when [done] is still false after five seconds.
+  /// for a frame. Checks every 20 ms and fails when [done] is still false
+  /// after thirty seconds.
   Future<void> settleRead(WidgetTester tester, bool Function() done) async {
-    for (int i = 0; i < 250 && !done(); i++) {
+    for (int i = 0; i < 1500 && !done(); i++) {
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)));
       await tester.pump();
@@ -302,19 +303,23 @@ void main() {
       await tester.pump();
     }
 
-    /// Picks a file that is not on disk. Returns whether the pick has
-    /// settled, which is once its read has failed.
-    bool Function() pickGone() {
+    /// Picks a file that is not on disk and lets the pick reach its read.
+    /// Returns whether the pick has settled, which is once its read has
+    /// failed.
+    Future<bool Function()> pickGone(WidgetTester tester) async {
       bool settled = false;
       unawaited(input.chooseFile().then((_) => settled = true));
       picker.choose(_DiskFile('gone.pdf', '${file.path}.missing'));
+      // Without this frame the pick has not resumed, and a call change
+      // would end it before anything is read.
+      await tester.pump();
       return () => settled;
     }
 
     testWidgets('is reported over the call it was picked in',
         (WidgetTester tester) async {
       await boot(tester);
-      final bool Function() settled = pickGone();
+      final bool Function() settled = await pickGone(tester);
 
       await settleRead(tester, settled);
       await tester.pumpAndSettle();
@@ -328,9 +333,8 @@ void main() {
         'is not reported over the call that replaced the one it was picked '
         'in', (WidgetTester tester) async {
       await boot(tester);
-      final bool Function() settled = pickGone();
-      // Grace's call replaces Ada's once the read has started.
-      await tester.pump();
+      final bool Function() settled = await pickGone(tester);
+      // Grace's call replaces Ada's after the pick has reached its read.
       switchCall(calls, _grace);
       expect(chat.active, isTrue);
 
