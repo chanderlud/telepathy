@@ -174,6 +174,9 @@ class ChatStateController extends ChangeNotifier {
     try {
       bytes = await compute(_readFileBytes, file.path);
     } catch (e) {
+      // Reading can outlast the call the file was picked for, and a file
+      // that cannot be read must not interrupt whichever call is on screen.
+      if (!active || generation != _callGeneration) return;
       if (navigatorKey.currentState != null &&
           navigatorKey.currentState!.mounted) {
         showErrorDialog(

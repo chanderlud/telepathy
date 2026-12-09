@@ -17,6 +17,7 @@ import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/screens/home/home_page.dart';
 
 import '../../support/fake_contact.dart';
+import '../../ui/support.dart';
 import '../home/support/layout_harness.dart';
 
 final FakeContact _ada =
@@ -265,6 +266,81 @@ void main() {
 
       expect(chat.attachments, isEmpty,
           reason: 'the file was picked for the earlier call with Ada');
+    });
+  });
+
+  group('a picked file that is gone from disk by the time it is read', () {
+    late StateController calls;
+    late ChatStateController chat;
+    late ChatInputController input;
+    late FocusNode focus;
+    late _HeldPicker picker;
+
+    setUp(() {
+      calls = StateController();
+      chat = ChatStateController(FakeSoundPlayer(), calls);
+      focus = FocusNode();
+      input = ChatInputController(chatStateController: chat, focusNode: focus);
+    });
+
+    tearDown(() {
+      input.dispose();
+      focus.dispose();
+      chat.dispose();
+      calls.dispose();
+    });
+
+    /// The screen a failure is reported on, in a call with Ada and the
+    /// platform picker held open.
+    Future<void> boot(WidgetTester tester) async {
+      // Made inside the test: a completer created in setUp belongs to the
+      // real zone, and its completion waits for the real event loop.
+      picker = holdPicker();
+      await tester.pumpWidget(
+          tpTestApp(navigatorKey: navigatorKey, home: const SizedBox()));
+      switchCall(calls, _ada);
+      await tester.pump();
+    }
+
+    /// Picks a file that is not on disk. Returns whether the pick has
+    /// settled, which is once its read has failed.
+    bool Function() pickGone() {
+      bool settled = false;
+      unawaited(input.chooseFile().then((_) => settled = true));
+      picker.choose(_DiskFile('gone.pdf', '${file.path}.missing'));
+      return () => settled;
+    }
+
+    testWidgets('is reported over the call it was picked in',
+        (WidgetTester tester) async {
+      await boot(tester);
+      final bool Function() settled = pickGone();
+
+      await settleRead(tester, settled);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Failed to load attachment'), findsOneWidget);
+      // Outlasts the one-second pause before calls are allowed again.
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets(
+        'is not reported over the call that replaced the one it was picked '
+        'in', (WidgetTester tester) async {
+      await boot(tester);
+      final bool Function() settled = pickGone();
+      // Grace's call replaces Ada's once the read has started.
+      await tester.pump();
+      switchCall(calls, _grace);
+      expect(chat.active, isTrue);
+
+      await settleRead(tester, settled);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Failed to load attachment'), findsNothing,
+          reason: 'the failure belongs to the earlier call');
+      // Outlasts the one-second pause before calls are allowed again.
+      await tester.pump(const Duration(seconds: 1));
     });
   });
 }
