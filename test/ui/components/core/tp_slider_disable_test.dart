@@ -103,4 +103,70 @@ void main() {
     expect(find.text('40'), findsOneWidget);
     expect(_rig(tester).ends, isEmpty);
   });
+
+  testWidgets(
+      'a page that rebuilds from the end callback is not rebuilt during '
+      'build', (WidgetTester tester) async {
+    await tester.pumpWidget(const _RebuildingPage());
+    await tester.pumpAndSettle();
+    final _RebuildingPageState page =
+        tester.state<_RebuildingPageState>(find.byType(_RebuildingPage));
+    final TestGesture mouse =
+        await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    await tester.pump();
+    await mouse.down(tester.getCenter(find.byType(TpSlider)));
+    await mouse.moveBy(const Offset(30, 0));
+    await tester.pump();
+
+    page.enabled.value = false;
+    await tester.pump();
+
+    expect(tester.takeException(), isNull,
+        reason: 'the end callback runs after the frame, not during it');
+    expect(page.ends, 1);
+    await mouse.up();
+  });
+}
+
+/// A page whose end callback rebuilds the page, with the enabled flag
+/// supplied by a narrower builder, as the settings pages do.
+class _RebuildingPage extends StatefulWidget {
+  const _RebuildingPage();
+
+  @override
+  State<_RebuildingPage> createState() => _RebuildingPageState();
+}
+
+class _RebuildingPageState extends State<_RebuildingPage> {
+  final ValueNotifier<bool> enabled = ValueNotifier<bool>(true);
+  int ends = 0;
+
+  @override
+  void dispose() {
+    enabled.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return tpTestApp(
+      home: Center(
+        child: SizedBox(
+          width: 240,
+          child: ValueListenableBuilder<bool>(
+            valueListenable: enabled,
+            builder: (BuildContext context, bool on, Widget? _) => TpSlider(
+              value: 40,
+              min: 0,
+              max: 100,
+              label: '40',
+              onChanged: !on ? null : (double _) {},
+              onChangeEnd: (double _) => setState(() => ends++),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

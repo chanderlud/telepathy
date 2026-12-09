@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:telepathy/ui/foundation/tp_focus_ring.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
@@ -115,7 +116,13 @@ class _TpSliderState extends State<TpSlider>
     // would never end and the value bubble would stay up.
     if (!_enabled && _dragging) {
       _dragging = false;
-      widget.onChangeEnd?.call(widget.value);
+      // The tree is being rebuilt; a callback that rebuilds its own page
+      // must not run now.
+      final ValueChanged<double>? onChangeEnd = widget.onChangeEnd;
+      final double value = widget.value;
+      SchedulerBinding.instance.addPostFrameCallback((Duration _) {
+        onChangeEnd?.call(value);
+      });
     }
   }
 
