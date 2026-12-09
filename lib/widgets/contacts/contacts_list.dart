@@ -78,8 +78,12 @@ class ContactsList extends StatelessWidget {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    SizedBox(
-                      height: contactsHeaderHeight,
+                    ConstrainedBox(
+                      // A minimum, so the heading keeps its height with
+                      // enlarged text.
+                      constraints: const BoxConstraints(
+                        minHeight: contactsHeaderHeight,
+                      ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.center,
