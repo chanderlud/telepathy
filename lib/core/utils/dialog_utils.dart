@@ -26,6 +26,30 @@ void showErrorDialog(BuildContext context, String title, String errorMessage) {
   );
 }
 
+/// Tells the user that secure storage was unavailable at startup, so the
+/// profiles, contacts, and rooms of this session will not be saved.
+Future<void> showSessionOnlyProfilesDialog(BuildContext context) {
+  return showTpDialog<void>(
+    context: context,
+    builder: (BuildContext dialogContext) {
+      return TpDialog(
+        title: const Text("Profiles Won't Be Saved"),
+        content: const Text(
+          "Telepathy couldn't open the system's secure storage, so it "
+          'started with a temporary profile. Profiles, contacts, and rooms '
+          'you add will be lost when you quit.',
+        ),
+        actions: <Widget>[
+          TpButton(
+            label: 'OK',
+            onPressed: () => Navigator.of(dialogContext).pop(),
+          ),
+        ],
+      );
+    },
+  );
+}
+
 Future<void> showUpdateAvailableDialog(
   BuildContext context,
   AvailableUpdate update,

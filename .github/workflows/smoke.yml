@@ -129,11 +129,10 @@ jobs:
   macos:
     runs-on: macos-15
     name: Launch on macOS
-    # This job fails until the macOS build is signed. CI builds it without a
-    # certificate, and the data protection keychain that stores the profiles
-    # refuses an unsigned app (errSecMissingEntitlement), so the app stops
-    # before its first window. An ad hoc signature with the app's keychain
-    # group does not help: macOS kills such a process at launch. See
+    # CI builds the app without a certificate, and the data protection
+    # keychain that stores the profiles refuses an unsigned app
+    # (errSecMissingEntitlement). The app then starts with a session-only
+    # profile and says so, so this job launches the unsigned artifact. See
     # docs/solutions/runtime-errors/startup-failures-the-smoke-jobs-could-not-see.md
     steps:
       - name: Download macOS artifact

@@ -81,6 +81,35 @@ jobs:
             ~/.cargo/bin/wasm-pack
           key: cargo-tools-${{ runner.os }}-${{ hashFiles('pubspec.lock', '.github/workflows/build-flutter.yml', 'web/build_web.sh') }}
 
+      # setup-flutter unpacks the Windows SDK with `unzip`, which the
+      # windows-2022 image dropped from Git Bash in release 20261207. The
+      # bsdtar that ships with Windows reads zip archives, so it stands in
+      # for the one form the action uses: `unzip ARCHIVE -d DIR`.
+      - name: Provide unzip for setup-flutter
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if command -v unzip >/dev/null; then exit 0; fi
+          shim_dir="$(cygpath -u "$RUNNER_TEMP")/unzip-shim"
+          mkdir -p "$shim_dir"
+          cat > "$shim_dir/unzip" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          archive="$1"
+          shift
+          dest=.
+          while [ $# -gt 0 ]; do
+            case "$1" in
+              -d) dest="$2"; shift 2 ;;
+              *) shift ;;
+            esac
+          done
+          mkdir -p "$dest"
+          /c/Windows/System32/tar.exe -xf "$archive" -C "$dest"
+          EOF
+          chmod +x "$shim_dir/unzip"
+          cygpath -w "$shim_dir" >> "$GITHUB_PATH"
+
       - name: Setup Flutter SDK
         uses: flutter-actions/setup-flutter@v4
         with:

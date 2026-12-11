@@ -86,7 +86,22 @@ class ProfilesController with ChangeNotifier {
   bool _disposed = false;
   Future<void> _operationQueue = Future<void>.value();
 
+  /// True when secure storage failed while profiles loaded at startup. The
+  /// profiles then live in memory, and the profile index in preferences is
+  /// left alone so the saved profiles are still there on the next start.
+  bool _sessionOnly = false;
+  final Map<String, String> _sessionSecrets = <String, String>{};
+  final Map<String, Object> _sessionOptions = <String, Object>{};
+
+  /// Errors thrown by secure storage since [init] began. Startup falls back
+  /// to session-only profiles only when one of these escapes it.
+  final Set<Object> _storageFailures = Set<Object>.identity();
+
   bool get isInitialized => _initialized;
+
+  /// True when secure storage was unavailable at startup, so profiles,
+  /// contacts, and rooms last only until the app quits.
+  bool get isSessionOnly => _sessionOnly;
 
   bool get hasActiveProfile => profiles.containsKey(activeProfile);
 
@@ -112,6 +127,31 @@ class ProfilesController with ChangeNotifier {
 
   Future<void> _init(List<String> args) async {
     _initialized = false;
+    _storageFailures.clear();
+
+    try {
+      await _loadProfiles(args);
+    } catch (error) {
+      if (_sessionOnly || !_storageFailures.contains(error)) {
+        rethrow;
+      }
+      // The macOS keychain refuses an app without a keychain entitlement,
+      // such as an unsigned build, and a Linux session may have no keyring.
+      // Start with a temporary profile instead of stopping before the first
+      // window, and let the UI say that nothing will be saved.
+      const String message = 'Secure storage is unavailable, so profiles '
+          'will not be saved this session';
+      debugPrint('$message: $error');
+      DebugConsole.error('$message: $error');
+      _sessionOnly = true;
+      await _loadProfiles(args);
+    }
+
+    _initialized = true;
+    _safeNotifyListeners();
+  }
+
+  Future<void> _loadProfiles(List<String> args) async {
     _activeProfile = '';
     profiles = <String, Profile>{};
 
@@ -181,9 +221,6 @@ class ProfilesController with ChangeNotifier {
 
       await _setActiveProfile(selectedId, notify: false);
     }
-
-    _initialized = true;
-    _safeNotifyListeners();
   }
 
   /// This can still throw when the peer id is invalid because the historical API
@@ -831,9 +868,13 @@ class ProfilesController with ChangeNotifier {
   }
 
   Future<String?> _readStorage(String key) async {
+    if (_sessionOnly) {
+      return _sessionSecrets[key];
+    }
     try {
       return await storage.read(key: key);
     } catch (error, stackTrace) {
+      _storageFailures.add(error);
       DebugConsole.warn(
         'secure storage read failed for $key: $error\n$stackTrace',
       );
@@ -843,9 +884,14 @@ class ProfilesController with ChangeNotifier {
 
   Future<void> _writeStorage(
       {required String key, required String value}) async {
+    if (_sessionOnly) {
+      _sessionSecrets[key] = value;
+      return;
+    }
     try {
       await storage.write(key: key, value: value);
     } catch (error, stackTrace) {
+      _storageFailures.add(error);
       DebugConsole.warn(
         'secure storage write failed for $key: $error\n$stackTrace',
       );
@@ -854,9 +900,14 @@ class ProfilesController with ChangeNotifier {
   }
 
   Future<void> _deleteStorage(String key) async {
+    if (_sessionOnly) {
+      _sessionSecrets.remove(key);
+      return;
+    }
     try {
       await storage.delete(key: key);
     } catch (error, stackTrace) {
+      _storageFailures.add(error);
       DebugConsole.warn(
         'secure storage delete failed for $key: $error\n$stackTrace',
       );
@@ -865,6 +916,9 @@ class ProfilesController with ChangeNotifier {
   }
 
   Future<String?> _getStringOption(String key) async {
+    if (_sessionOnly) {
+      return _sessionOptions[key] as String?;
+    }
     try {
       return await options.getString(key);
     } catch (error, stackTrace) {
@@ -874,6 +928,10 @@ class ProfilesController with ChangeNotifier {
   }
 
   Future<List<String>?> _getStringListOption(String key) async {
+    if (_sessionOnly) {
+      final List<String>? value = _sessionOptions[key] as List<String>?;
+      return value == null ? null : List<String>.of(value);
+    }
     try {
       return await options.getStringList(key);
     } catch (error, stackTrace) {
@@ -885,6 +943,10 @@ class ProfilesController with ChangeNotifier {
   }
 
   Future<void> _setStringOption(String key, String value) async {
+    if (_sessionOnly) {
+      _sessionOptions[key] = value;
+      return;
+    }
     try {
       await options.setString(key, value);
     } catch (error, stackTrace) {
@@ -894,6 +956,10 @@ class ProfilesController with ChangeNotifier {
   }
 
   Future<void> _setStringListOption(String key, List<String> value) async {
+    if (_sessionOnly) {
+      _sessionOptions[key] = List<String>.of(value);
+      return;
+    }
     try {
       await options.setStringList(key, value);
     } catch (error, stackTrace) {
