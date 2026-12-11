@@ -233,8 +233,58 @@ class ProfilesController with ChangeNotifier {
     }
 
     if (profile.contacts.remove(contactId) != null) {
+      final bool hadPicture = profile.contactPictures.remove(contactId) != null;
       _safeNotifyListeners();
       unawaited(_enqueue(() => _saveContactsFor(profile.id, notify: false)));
+      if (hadPicture) {
+        unawaited(
+            _enqueue(() => _saveContactPictureFor(profile.id, contactId)));
+      }
+    }
+  }
+
+  /// The picture chosen for the active profile's contact [contactId], or
+  /// null when it has none.
+  Uint8List? contactPicture(String contactId) =>
+      profiles[activeProfile]?.contactPictures[contactId];
+
+  /// Sets the picture for [contact] in the active profile, or clears it when
+  /// [picture] is null, and saves the change. [picture] is a PNG made by
+  /// prepareContactPicture. A contact that is no longer in the profile is
+  /// left alone, so a picture prepared after the contact was deleted is
+  /// dropped. When the save fails, the previous picture comes back and the
+  /// error is rethrown.
+  Future<void> setContactPicture(Contact contact, Uint8List? picture) async {
+    final Profile profile = _currentProfile();
+    final String contactId = contact.id();
+    if (!profile.contacts.containsKey(contactId)) {
+      DebugConsole.warn('not setting a picture for missing contact $contactId');
+      return;
+    }
+
+    final Uint8List? previous = profile.contactPictures[contactId];
+    if (picture == null) {
+      if (previous == null) return;
+      profile.contactPictures.remove(contactId);
+    } else {
+      profile.contactPictures[contactId] = picture;
+    }
+    _safeNotifyListeners();
+    try {
+      await _enqueue(() => _saveContactPictureFor(profile.id, contactId));
+    } catch (_) {
+      // Restore only if nothing changed the picture since, and the contact
+      // is still there to show it.
+      if (identical(profile.contactPictures[contactId], picture) &&
+          profile.contacts.containsKey(contactId)) {
+        if (previous == null) {
+          profile.contactPictures.remove(contactId);
+        } else {
+          profile.contactPictures[contactId] = previous;
+        }
+        _safeNotifyListeners();
+      }
+      rethrow;
     }
   }
 
@@ -529,6 +579,44 @@ class ProfilesController with ChangeNotifier {
     return contacts;
   }
 
+  /// Each picture lives under its own key, so saving contact names and
+  /// volumes never rewrites picture data.
+  static String _contactPictureKey(String profileId, String contactId) =>
+      '$profileId-contact-picture-$contactId';
+
+  /// Loads the saved pictures for [contactIds]. A picture that cannot be
+  /// read or decoded is skipped, and its contact shows the default avatar.
+  Future<Map<String, Uint8List>> _loadContactPictures(
+      String profileId, Iterable<String> contactIds) async {
+    final Map<String, Uint8List> pictures = <String, Uint8List>{};
+    for (final String contactId in contactIds) {
+      try {
+        final String? encoded =
+            await _readStorage(_contactPictureKey(profileId, contactId));
+        if (encoded != null && encoded.isNotEmpty) {
+          pictures[contactId] = base64Decode(encoded);
+        }
+      } catch (error) {
+        DebugConsole.warn('skipping picture for contact $contactId: $error');
+      }
+    }
+    return pictures;
+  }
+
+  /// Writes the current picture for [contactId], or deletes its record when
+  /// the contact has none. It reads the picture when the queued save runs,
+  /// so overlapping changes settle on the latest one.
+  Future<void> _saveContactPictureFor(
+      String profileId, String contactId) async {
+    final String key = _contactPictureKey(profileId, contactId);
+    final Uint8List? picture = profiles[profileId]?.contactPictures[contactId];
+    if (picture == null) {
+      await _deleteStorage(key);
+    } else {
+      await _writeStorage(key: key, value: base64Encode(picture));
+    }
+  }
+
   Future<Map<String, Room>> loadRooms(String id) async {
     final Map<String, Room> rooms = <String, Room>{};
     final String? roomStr = await _readStorage('$id-rooms');
@@ -594,13 +682,15 @@ class ProfilesController with ChangeNotifier {
 
     final String nickname =
         await _readStorage('$id-nickname') ?? _unnamedProfileNickname;
+    final Map<String, Contact> contacts = await loadContacts(id);
 
     return Profile(
       id: id,
       nickname: nickname.trim().isEmpty ? _unnamedProfileNickname : nickname,
       peerId: peerId,
       keypair: keyBytes,
-      contacts: await loadContacts(id),
+      contacts: contacts,
+      contactPictures: await _loadContactPictures(id, contacts.keys),
       rooms: await loadRooms(id),
     );
   }
@@ -710,15 +800,32 @@ class ProfilesController with ChangeNotifier {
   }
 
   Future<void> _deleteProfileStorage(String id) async {
-    final List<String> keys = <String>[
+    Object? firstError;
+    StackTrace? firstStackTrace;
+
+    // Picture keys are found by prefix, which also catches a picture whose
+    // contact record is already gone.
+    final List<String> keys = <String>[];
+    try {
+      final String picturePrefix = _contactPictureKey(id, '');
+      keys.addAll((await storage.readAll()).keys.where(
+            (String key) => key.startsWith(picturePrefix),
+          ));
+    } catch (error, stackTrace) {
+      DebugConsole.warn(
+        'could not list contact pictures for profile $id: $error\n$stackTrace',
+      );
+      firstError = error;
+      firstStackTrace = stackTrace;
+    }
+
+    keys.addAll(<String>[
       '$id-keypair',
       '$id-peerId',
       '$id-contacts',
       '$id-rooms',
       '$id-nickname',
-    ];
-    Object? firstError;
-    StackTrace? firstStackTrace;
+    ]);
 
     for (final String key in keys) {
       try {

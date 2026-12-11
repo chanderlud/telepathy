@@ -1,7 +1,17 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
+// The file type the picker's platform interface hands out; the app reaches
+// it only through file_picker.
+// ignore: depend_on_referenced_packages
+import 'package:cross_file/cross_file.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart'
+    show FlutterSecureStorage;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
@@ -11,6 +21,7 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/utils/dialog_utils.dart';
+import 'package:telepathy/core/utils/contact_picture.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/contacts/contact_widget.dart';
@@ -20,6 +31,7 @@ import 'package:telepathy/widgets/contacts/room_widget.dart';
 import '../../support/control_finders.dart';
 import '../../support/fake_contact.dart';
 import '../../support/test_page.dart';
+import '../../support/test_pictures.dart';
 import '../home/support/layout_harness.dart';
 
 /// Records the backend calls the contact and room dialogs make. Everything
@@ -59,6 +71,69 @@ class _VolumeContact extends FakeContact {
 
   @override
   void setNickname({required String nickname}) => _nickname = nickname;
+}
+
+/// Stands in for the platform picker, which has no implementation in widget
+/// tests. It records what was asked for and answers with [answer].
+class _Picker extends FilePickerPlatform {
+  _Picker(this.answer);
+
+  final Future<PlatformFile?> answer;
+  FileType? requestedType;
+  String? dialogTitle;
+
+  @override
+  Future<PlatformFile?> pickFile({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    int compressionQuality = 0,
+    AndroidOptions androidOptions = const AndroidOptions(),
+    DarwinOptions darwinOptions = const DarwinOptions(),
+    WindowsOptions windowsOptions = const WindowsOptions(),
+    LinuxOptions linuxOptions = const LinuxOptions(),
+    WebOptions webOptions = const WebOptions(),
+  }) {
+    requestedType = type;
+    this.dialogTitle = dialogTitle;
+    return answer;
+  }
+}
+
+/// A picked file, the way the web and mobile pickers report one: bytes
+/// with a name and no path. A null [bytes] fails the read, like a file
+/// that was moved or locked after it was picked.
+final class _PickedFile extends PlatformFile {
+  _PickedFile(this.name, this.bytes);
+
+  @override
+  final String name;
+
+  final Uint8List? bytes;
+
+  @override
+  Uri get uri => Uri.parse('content://media/external/images/media/2041');
+
+  @override
+  XFile get xFile => throw UnsupportedError('The file is not on disk');
+
+  @override
+  int? lengthSync() => bytes?.length;
+
+  @override
+  Future<int?> length() async => bytes?.length;
+
+  @override
+  Future<Uint8List> readAsBytes() async =>
+      bytes ??
+      (throw const FileSystemException(
+          'Permission denied', '/home/grace/Pictures/portrait.jpg'));
+
+  @override
+  Stream<Uint8List> readAsByteStream() =>
+      Stream<Uint8List>.fromFuture(readAsBytes());
 }
 
 /// Contact and room rows, their edit and delete dialogs, the room-details
@@ -384,6 +459,182 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Edit Contact'), findsNothing);
       expect(saves, greaterThan(savesBefore));
+    });
+  });
+
+  group('contact picture', () {
+    const String pictureKey =
+        'layout-test-profile-contact-picture-peer-grace-hopper';
+    late _VolumeContact grace;
+    late FilePickerPlatform realPicker;
+
+    setUp(() {
+      grace = _VolumeContact(
+          id: 'peer-grace-hopper', contactNickname: 'Grace Hopper (ENIAC)');
+      harness.addContact(grace);
+      realPicker = FilePickerPlatform.instance;
+      addTearDown(() => FilePickerPlatform.instance = realPicker);
+    });
+
+    /// Opens the edit dialog from Grace's row with [picker] answering.
+    Future<void> openEditor(WidgetTester tester, _Picker picker) async {
+      FilePickerPlatform.instance = picker;
+      await pumpRow(tester, ContactWidget(contact: grace));
+      await tester.tap(find.text('Grace Hopper (ENIAC)'));
+      await tester.pumpAndSettle();
+    }
+
+    /// Lets the picked file's decode, which runs on the engine, finish.
+    Future<void> waitFor(WidgetTester tester, bool Function() done) async {
+      for (int i = 0; i < 200 && !done(); i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tester.pump();
+      }
+      expect(done(), isTrue);
+      await tester.pumpAndSettle();
+    }
+
+    Uint8List? pictureOf(TpAvatar avatar) =>
+        (avatar.image as MemoryImage?)?.bytes;
+
+    VoidCallback? onPressedOf(WidgetTester tester, String label) => tester
+        .widget<TpButton>(find.ancestor(
+            of: find.text(label), matching: find.byType(TpButton)))
+        .onPressed;
+
+    Future<String?> savedPicture(WidgetTester tester) =>
+        tester.runAsync<String?>(
+            () => const FlutterSecureStorage().read(key: pictureKey));
+
+    testWidgets(
+        'a chosen photo is cropped, saved and shown in the dialog and the row, '
+        'and Remove Picture takes it away', (WidgetTester tester) async {
+      final Uint8List photo =
+          (await tester.runAsync(() => centredSubjectPng(1200, 800)))!;
+      final _Picker picker = _Picker(Future<PlatformFile?>.value(
+          _PickedFile('IMG_2041 Grace at the console.png', photo)));
+      await openEditor(tester, picker);
+
+      expect(find.bySemanticsLabel('No contact picture'), findsOneWidget);
+      expect(find.text('Remove Picture'), findsNothing);
+
+      await tester.tap(buttonOf(find.text('Choose Picture')));
+      await waitFor(tester,
+          () => harness.profilesController.contactPicture(grace.id()) != null);
+
+      expect(picker.requestedType, FileType.image);
+      expect(picker.dialogTitle, 'Choose a picture for Grace Hopper (ENIAC)');
+      final Uint8List stored =
+          harness.profilesController.contactPicture(grace.id())!;
+      final DecodedPicture decoded =
+          (await tester.runAsync(() => DecodedPicture.decode(stored)))!;
+      expect((decoded.width, decoded.height), (128, 128));
+      expect(await savedPicture(tester), base64Encode(stored));
+
+      expect(find.bySemanticsLabel('Contact picture'), findsOneWidget);
+      expect(find.text('Change Picture'), findsOneWidget);
+      final List<TpAvatar> avatars =
+          tester.widgetList<TpAvatar>(find.byType(TpAvatar)).toList();
+      expect(avatars.map((TpAvatar a) => a.radius), <double>[17, 32],
+          reason: 'the row and the dialog');
+      for (final TpAvatar avatar in avatars) {
+        expect(pictureOf(avatar), same(stored));
+      }
+
+      await tester.tap(buttonOf(find.text('Remove Picture')));
+      await tester.pumpAndSettle();
+
+      expect(harness.profilesController.contactPicture(grace.id()), isNull);
+      expect(await savedPicture(tester), isNull);
+      expect(find.bySemanticsLabel('No contact picture'), findsOneWidget);
+      expect(find.text('Choose Picture'), findsOneWidget);
+      for (final TpAvatar avatar
+          in tester.widgetList<TpAvatar>(find.byType(TpAvatar))) {
+        expect(pictureOf(avatar), isNull);
+      }
+    });
+
+    testWidgets('hovering a row with a picture shows the edit icon over it',
+        (WidgetTester tester) async {
+      final Uint8List picture = (await tester.runAsync(() async =>
+          prepareContactPicture(await centredSubjectPng(300, 300))))!;
+      await tester.runAsync(
+          () => harness.profilesController.setContactPicture(grace, picture));
+      await pumpRow(tester, ContactWidget(contact: grace));
+
+      TpAvatar rowAvatar() => tester.widget<TpAvatar>(find.byType(TpAvatar));
+      expect(pictureOf(rowAvatar()), same(picture));
+      expect(rowAvatar().child, isNull, reason: 'the picture stands alone');
+
+      final TestGesture mouse =
+          await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(tester.getCenter(find.text('Grace Hopper (ENIAC)')));
+      await tester.pumpAndSettle();
+
+      expect(pictureOf(rowAvatar()), same(picture));
+      expect((rowAvatar().child! as TpIcon).asset, TpIcons.edit);
+    });
+
+    testWidgets('a file that is not a picture is refused with an explanation',
+        (WidgetTester tester) async {
+      await openEditor(
+          tester,
+          _Picker(Future<PlatformFile?>.value(_PickedFile('Rechnung März.pdf',
+              Uint8List.fromList(utf8.encode('%PDF-1.7\n'))))));
+
+      await tester.tap(buttonOf(find.text('Choose Picture')));
+      await waitFor(
+          tester, () => find.text('Picture not changed').evaluate().isNotEmpty);
+
+      expect(find.text('Telepathy could not read that file as a picture.'),
+          findsOneWidget);
+      expect(harness.profilesController.contactPicture(grace.id()), isNull);
+      expect(await savedPicture(tester), isNull);
+
+      await tester.tap(buttonOf(find.text('Close')));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit Contact'), findsOneWidget);
+      expect(onPressedOf(tester, 'Choose Picture'), isNotNull,
+          reason: 'another file can be chosen');
+    });
+
+    testWidgets('a picked file that cannot be read is reported',
+        (WidgetTester tester) async {
+      await openEditor(
+          tester,
+          _Picker(
+              Future<PlatformFile?>.value(_PickedFile('portrait.jpg', null))));
+
+      await tester.tap(buttonOf(find.text('Choose Picture')));
+      await waitFor(
+          tester, () => find.text('Picture not changed').evaluate().isNotEmpty);
+
+      expect(find.text('Telepathy could not open or save that picture.'),
+          findsOneWidget);
+      expect(harness.profilesController.contactPicture(grace.id()), isNull);
+    });
+
+    testWidgets(
+        'the picture buttons wait while the picker is open, and closing it '
+        'without a file changes nothing', (WidgetTester tester) async {
+      // Made in the test body so it completes in the test's zone.
+      final Completer<PlatformFile?> open = Completer<PlatformFile?>();
+      await openEditor(tester, _Picker(open.future));
+
+      await tester.tap(buttonOf(find.text('Choose Picture')));
+      await tester.pump();
+      expect(onPressedOf(tester, 'Choose Picture'), isNull);
+
+      open.complete(null);
+      await tester.pumpAndSettle();
+
+      expect(onPressedOf(tester, 'Choose Picture'), isNotNull);
+      expect(find.text('Picture not changed'), findsNothing);
+      expect(harness.profilesController.contactPicture(grace.id()), isNull);
+      expect(find.bySemanticsLabel('No contact picture'), findsOneWidget);
     });
   });
 
