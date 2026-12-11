@@ -1,7 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/home/home_tab_view.dart';
 
 import '../../support/fake_contact.dart';
@@ -21,17 +20,9 @@ void main() {
     await pumpApp(tester, harness);
   }
 
-  Color? background(WidgetTester tester) {
-    final Container view = tester.widget<Container>(find
-        .ancestor(of: find.byType(TpTabs), matching: find.byType(Container))
-        .first);
-    return (view.decoration! as BoxDecoration).color;
-  }
-
   testWidgets('Call and Chat tabs switch pages by tap and arrow keys',
       (WidgetTester tester) async {
     await pumpNarrow(tester);
-    final TpColors colors = TpThemeData.dark().colors;
 
     expect(tester.getSemantics(find.bySemanticsLabel('Call')),
         isSemantics(label: 'Call', isSelected: true));
@@ -39,7 +30,6 @@ void main() {
         isSemantics(label: 'Chat', isSelected: false));
     expect(find.text('Output Volume'), findsOneWidget);
     expect(find.text('Chat disabled'), findsNothing);
-    expect(background(tester), colors.bgRaised);
 
     await tester.tap(find.bySemanticsLabel('Chat'));
     await tester.pumpAndSettle();
@@ -47,7 +37,6 @@ void main() {
         isSemantics(label: 'Chat', isSelected: true));
     expect(find.text('Chat disabled'), findsOneWidget);
     expect(find.text('Output Volume'), findsNothing);
-    expect(background(tester), colors.bgPanel);
 
     // With the Chat tab focused, Left moves back to the call controls.
     Focus.of(tester.element(svgIcon('Chat'))).requestFocus();
@@ -57,7 +46,6 @@ void main() {
     expect(tester.getSemantics(find.bySemanticsLabel('Call')),
         isSemantics(label: 'Call', isSelected: true));
     expect(find.text('Output Volume'), findsOneWidget);
-    expect(background(tester), colors.bgRaised);
   });
 
   testWidgets('the tab header keeps its 50 px height',

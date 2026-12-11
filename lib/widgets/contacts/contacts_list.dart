@@ -41,16 +41,13 @@ class ContactsList extends StatelessWidget {
       ...contacts,
     ];
 
-    return Container(
+    return TpSurface(
+      accentEdge: true,
       padding: EdgeInsets.only(
         bottom: isCompact ? 8 : 15,
         left: 12,
         right: 12,
         top: isCompact ? 2 : 8,
-      ),
-      decoration: BoxDecoration(
-        color: context.tp.colors.bgPanel,
-        borderRadius: BorderRadius.circular(10.0),
       ),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -119,6 +116,8 @@ class ContactsList extends StatelessWidget {
                           decoration: BoxDecoration(
                             color: context.tp.colors.bgRaised,
                             borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                                color: context.tp.colors.borderDefault),
                           ),
                           padding: EdgeInsets.only(
                               left: showManagerLabel ? 8 : 3, right: 3),
@@ -170,11 +169,8 @@ class ContactsList extends StatelessWidget {
           SizedBox(height: isCompact ? 2.5 : 10),
           Flexible(
             fit: FlexFit.loose,
-            child: Container(
-              decoration: BoxDecoration(
-                color: context.tp.colors.bgRaised,
-                borderRadius: BorderRadius.circular(10),
-              ),
+            child: TpSurface(
+              tone: TpSurfaceTone.sunken,
               padding: const EdgeInsets.symmetric(vertical: 3),
               child: LayoutBuilder(builder: (context, constraints) {
                 // The viewport always fits a whole number of items: 3 when

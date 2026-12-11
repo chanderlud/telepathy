@@ -5,9 +5,11 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/ui/components/tp_icon.dart';
 import 'package:telepathy/ui/components/tp_slider.dart';
+import 'package:telepathy/ui/components/tp_surface.dart';
 import 'package:telepathy/ui/components/tp_tabs.dart';
 import 'package:telepathy/ui/shell/tp_page_route.dart';
 import 'package:telepathy/ui/shell/tp_scroll_behavior.dart';
+import 'package:telepathy/ui/theme/tp_theme.dart';
 
 import '../../support.dart';
 
@@ -264,7 +266,7 @@ void main() {
     }
   });
 
-  testWidgets('page route fades and rises in on the app background',
+  testWidgets('page route fades and rises in on the app backdrop',
       (WidgetTester tester) async {
     final GlobalKey<NavigatorState> nav = GlobalKey<NavigatorState>();
     await tester.pumpWidget(tpTestApp(
@@ -293,6 +295,10 @@ void main() {
     final ColoredBox page = tester.widget<ColoredBox>(find
         .ancestor(of: find.text('Settings'), matching: find.byType(ColoredBox))
         .first);
-    expect(page.color, const Color(0xFF222425));
+    expect(page.color, TpThemeData.dark().colors.bgApp);
+    expect(
+        find.ancestor(
+            of: find.text('Settings'), matching: find.byType(TpBackdrop)),
+        findsOneWidget);
   });
 }

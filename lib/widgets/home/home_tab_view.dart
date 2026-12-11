@@ -1,56 +1,33 @@
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/ui.dart';
 
-/// One page of a [HomeTabView]: its tab header, its content, and the
-/// background shown behind the whole view while it is selected.
+/// One page of a [HomeTabView]: its tab header and its content.
 class HomeTab {
-  const HomeTab({
-    required this.tab,
-    required this.child,
-    required this.background,
-  });
+  const HomeTab({required this.tab, required this.child});
 
   final TpTab tab;
   final Widget child;
-  final Color background;
 }
 
 /// Tabbed pages used to show the call controls and the chat in a single
-/// column on narrow layouts.
-class HomeTabView extends StatefulWidget {
+/// column on narrow layouts, on one panel like the wide layout's.
+class HomeTabView extends StatelessWidget {
   const HomeTabView({super.key, required this.tabs});
 
   final List<HomeTab> tabs;
 
   @override
-  State<HomeTabView> createState() => HomeTabViewState();
-}
-
-class HomeTabViewState extends State<HomeTabView> {
-  int _index = 0;
-
-  @override
   Widget build(BuildContext context) {
-    final theme = context.tp;
     return Flexible(
       fit: FlexFit.loose,
-      child: Container(
-        decoration: BoxDecoration(
-          color: widget.tabs[_index].background,
-          borderRadius: BorderRadius.circular(theme.radii.lg),
-        ),
+      child: TpSurface(
+        accentEdge: true,
         child: TpTabs(
-          headerDecoration: BoxDecoration(
-            color: theme.colors.bgPanel,
-            borderRadius:
-                BorderRadius.vertical(top: Radius.circular(theme.radii.lg)),
-          ),
           // The Material tab bar this replaced was 50 px tall (a 26 px icon
           // with 12 px padding), with its indicator on the bottom edge.
           headerHeight: 50,
-          onChanged: (int index) => setState(() => _index = index),
-          tabs: <TpTab>[for (final HomeTab tab in widget.tabs) tab.tab],
-          children: <Widget>[for (final HomeTab tab in widget.tabs) tab.child],
+          tabs: <TpTab>[for (final HomeTab tab in tabs) tab.tab],
+          children: <Widget>[for (final HomeTab tab in tabs) tab.child],
         ),
       ),
     );

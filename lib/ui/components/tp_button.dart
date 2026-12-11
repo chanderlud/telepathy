@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/foundation/tp_density.dart';
 import 'package:telepathy/ui/foundation/tp_pressable.dart';
 import 'package:telepathy/ui/foundation/tp_state_overlay.dart';
+import 'package:telepathy/ui/theme/tp_colors.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
 enum TpButtonVariant {
@@ -82,6 +83,9 @@ class TpButton extends StatelessWidget {
     );
     final BorderRadius radius = BorderRadius.circular(theme.radii.lg);
     final Color danger = theme.colors.danger;
+    final Duration duration = theme.motion.scaled(theme.motion.fast,
+        disableAnimations:
+            MediaQuery.maybeDisableAnimationsOf(context) ?? false);
     final Color foreground = !enabled && disabledColor == null
         ? theme.colors.textMuted
         : ghost
@@ -119,30 +123,25 @@ class TpButton extends StatelessWidget {
       showStateOverlay: false,
       child: label,
       builder: (BuildContext context, Set<WidgetState> states, Widget? child) {
-        final bool active = states.contains(WidgetState.hovered) ||
-            states.contains(WidgetState.pressed);
-        final Color? fill = !enabled
-            ? (disabledColor ?? (ghost ? null : theme.colors.bgRaised))
-            : switch (variant) {
-                TpButtonVariant.ghost => null,
-                TpButtonVariant.primary =>
-                  active ? theme.colors.accentHover : theme.colors.accent,
-                TpButtonVariant.danger => active
-                    ? Color.lerp(danger, const Color(0xFF000000), 0.1)
-                    : danger,
-              };
+        final bool hovered = states.contains(WidgetState.hovered);
+        final bool pressed = states.contains(WidgetState.pressed);
+        final BoxDecoration decoration = _decoration(
+          theme: theme,
+          enabled: enabled,
+          hovered: hovered && !pressed,
+          active: hovered || pressed,
+          danger: danger,
+          radius: radius,
+        );
         Widget visual = TpStateOverlay(
-          // The primary and danger fills already change on hover; only the
-          // press tint is layered on top of them.
-          states: ghost
-              ? states
-              : states.difference(<WidgetState>{WidgetState.hovered}),
+          // Every variant's fill already changes on hover; only the press
+          // tint is layered on top.
+          states: states.difference(<WidgetState>{WidgetState.hovered}),
           borderRadius: radius,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: fill,
-              borderRadius: radius,
-            ),
+          child: AnimatedContainer(
+            duration: duration,
+            curve: theme.motion.standard,
+            decoration: decoration,
             child: ConstrainedBox(
               constraints: BoxConstraints(
                 minWidth: math.max(0, 64 + adjust),
@@ -163,5 +162,60 @@ class TpButton extends StatelessWidget {
       },
     );
     return button;
+  }
+
+  /// Accent and danger buttons are lit from above: the fill brightens
+  /// toward the top and settles on the variant's color at the bottom, under
+  /// a light hairline. They glow in their own color while hovered. Ghost
+  /// buttons pick up an accent wash and outline on hover.
+  BoxDecoration _decoration({
+    required TpThemeData theme,
+    required bool enabled,
+    required bool hovered,
+    required bool active,
+    required Color danger,
+    required BorderRadius radius,
+  }) {
+    final TpColors colors = theme.colors;
+    final bool ghost = variant == TpButtonVariant.ghost;
+    if (!enabled) {
+      return BoxDecoration(
+        color: disabledColor ?? (ghost ? null : colors.bgRaised),
+        borderRadius: radius,
+        border: ghost && disabledColor == null
+            ? null
+            : Border.all(color: colors.borderSubtle),
+      );
+    }
+    if (ghost) {
+      return BoxDecoration(
+        color: active ? colors.accentSoft : colors.transparent,
+        borderRadius: radius,
+        border: Border.all(
+            color: active ? colors.accentBorder : colors.transparent),
+      );
+    }
+    final Color base =
+        variant == TpButtonVariant.danger ? danger : colors.accent;
+    const Color white = Color(0xFFFFFFFF);
+    return BoxDecoration(
+      borderRadius: radius,
+      gradient: LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: <Color>[
+          Color.lerp(base, white, active ? 0.24 : 0.14)!,
+          active ? Color.lerp(base, white, 0.06)! : base,
+        ],
+      ),
+      border: Border.all(color: const Color(0x2EFFFFFF)),
+      boxShadow: <BoxShadow>[
+        BoxShadow(
+          color: base.withValues(alpha: hovered ? 0.45 : 0.18),
+          blurRadius: hovered ? 16 : 6,
+          offset: Offset(0, hovered ? 4 : 2),
+        ),
+      ],
+    );
   }
 }

@@ -211,21 +211,20 @@ class SettingsPageState extends State<SettingsPage>
                         onTapOutside: (_) => _dismissNarrowMenu(),
                         child: SlideTransition(
                           position: _menuSlideAnimation,
-                          child: Container(
+                          child: SizedBox(
                             width: 200,
-                            decoration: BoxDecoration(
-                              color: context.tp.colors.bgSunken,
+                            child: TpSurface(
                               borderRadius: const BorderRadius.only(
                                 topRight: Radius.circular(8),
                                 bottomRight: Radius.circular(8),
                               ),
-                            ),
-                            padding: const EdgeInsets.only(top: 60),
-                            child: SettingsMenu(
-                              selected: _section,
-                              onSectionSelected: (section) =>
-                                  tapHandler(section),
-                              showOverlayItem: !kIsWeb && Platform.isWindows,
+                              padding: const EdgeInsets.only(top: 60),
+                              child: SettingsMenu(
+                                selected: _section,
+                                onSectionSelected: (section) =>
+                                    tapHandler(section),
+                                showOverlayItem: !kIsWeb && Platform.isWindows,
+                              ),
                             ),
                           ),
                         ),

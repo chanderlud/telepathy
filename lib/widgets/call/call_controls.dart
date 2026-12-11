@@ -342,10 +342,12 @@ class _CallControlsState extends State<CallControls> {
         ),
         Container(
             decoration: BoxDecoration(
-              color: context.tp.colors.bgPanel,
+              color: context.tp.colors.bgSunken.withValues(alpha: 0.55),
               borderRadius: const BorderRadius.only(
                   bottomLeft: Radius.circular(10.0),
                   bottomRight: Radius.circular(10.0)),
+              border: Border(
+                  top: BorderSide(color: context.tp.colors.borderSubtle)),
             ),
             child: Padding(
               padding: EdgeInsets.all(isCompact ? 0 : 5.0),

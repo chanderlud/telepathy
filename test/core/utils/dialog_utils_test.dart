@@ -22,7 +22,8 @@ Future<BuildContext> _pumpHome(WidgetTester tester) async {
   return navigatorKey.currentContext!;
 }
 
-/// The fill of the [TpButton] labelled [label].
+/// The resting fill of the [TpButton] labelled [label]: the color its
+/// lit-from-above gradient settles on at the bottom edge.
 Color? _buttonFill(WidgetTester tester, String label) {
   final decorations = tester
       .widgetList<DecoratedBox>(find.descendant(
@@ -33,8 +34,9 @@ Color? _buttonFill(WidgetTester tester, String label) {
       .where((box) => box.position == DecorationPosition.background)
       .map((box) => box.decoration)
       .whereType<BoxDecoration>()
-      .where((decoration) => decoration.color != null);
-  return decorations.single.color;
+      .map((decoration) => decoration.gradient)
+      .whereType<LinearGradient>();
+  return decorations.single.colors.last;
 }
 
 void main() {

@@ -144,9 +144,13 @@ class _TpSwitchState extends State<TpSwitch> {
             builder:
                 (BuildContext context, Set<WidgetState> states, Widget? _) {
               final bool hovered = states.contains(WidgetState.hovered);
-              final Color track = widget.value && enabled
-                  ? theme.colors.accentHover
-                  : theme.colors.track;
+              final bool on = widget.value && enabled;
+              final Color track = on ? theme.colors.accent : theme.colors.track;
+              final Color edge = on
+                  ? const Color(0x2EFFFFFF)
+                  : hovered
+                      ? theme.colors.borderStrong
+                      : theme.colors.borderHover;
               final double position = _dragPosition ?? (widget.value ? 1 : 0);
               Widget visual = AnimatedContainer(
                 duration: duration,
@@ -158,6 +162,13 @@ class _TpSwitchState extends State<TpSwitch> {
                 decoration: BoxDecoration(
                   color: track,
                   borderRadius: pill,
+                  border: Border.all(color: edge),
+                  boxShadow: on && hovered
+                      ? <BoxShadow>[
+                          BoxShadow(
+                              color: theme.colors.accentGlow, blurRadius: 10),
+                        ]
+                      : null,
                 ),
                 foregroundDecoration: BoxDecoration(
                   color: hovered ? theme.colors.hoverOverlay : null,
@@ -170,9 +181,18 @@ class _TpSwitchState extends State<TpSwitch> {
                   child: Container(
                     width: TpSwitch.knobSize,
                     height: TpSwitch.knobSize,
-                    decoration: const BoxDecoration(
-                      color: Color(0xFFFFFFFF),
+                    decoration: BoxDecoration(
+                      color: widget.value
+                          ? const Color(0xFFFFFFFF)
+                          : theme.colors.textMuted,
                       shape: BoxShape.circle,
+                      boxShadow: const <BoxShadow>[
+                        BoxShadow(
+                          color: Color(0x59000000),
+                          blurRadius: 3,
+                          offset: Offset(0, 1),
+                        ),
+                      ],
                     ),
                   ),
                 ),

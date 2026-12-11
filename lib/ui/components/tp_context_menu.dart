@@ -88,12 +88,12 @@ class TpMenuPanel extends StatelessWidget {
         decoration: BoxDecoration(
           color: background ?? theme.colors.bgOverlay,
           borderRadius: radius,
-          border: Border.all(color: theme.colors.borderSubtle),
+          border: Border.all(color: theme.colors.borderDefault),
           boxShadow: <BoxShadow>[
             BoxShadow(
-              color: theme.colors.scrim.withValues(alpha: 0.25),
-              blurRadius: 12,
-              offset: const Offset(0, 4),
+              color: theme.colors.shadow,
+              blurRadius: 20,
+              offset: const Offset(0, 8),
             ),
           ],
         ),

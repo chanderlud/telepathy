@@ -33,7 +33,7 @@ class _SelectedAttachmentsState extends State<SelectedAttachments> {
               decoration: BoxDecoration(
                 color: context.tp.colors.bgRaised,
                 borderRadius: BorderRadius.circular(10.0),
-                border: Border.all(color: context.tp.colors.borderStrong),
+                border: Border.all(color: context.tp.colors.borderDefault),
               ),
               margin: const EdgeInsets.only(top: 5, right: 5),
               child: Padding(

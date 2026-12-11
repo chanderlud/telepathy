@@ -1,9 +1,10 @@
 import 'package:flutter/widgets.dart';
+import 'package:telepathy/ui/components/tp_surface.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
-/// A Telepathy dialog surface: panel background, subtle border, 10 px
-/// corners, 24 px padding, an optional [title], scrollable [content], and a
-/// right-aligned [actions] row.
+/// A Telepathy dialog surface: a panel with the accent edge and a deep
+/// shadow, 10 px corners, 24 px padding, an optional [title], scrollable
+/// [content], and a right-aligned [actions] row.
 ///
 /// Show it with [showTpDialog] or push a [TpDialogRoute].
 class TpDialog extends StatelessWidget {
@@ -80,16 +81,24 @@ class TpDialog extends StatelessWidget {
 
     Widget surface = DecoratedBox(
       decoration: BoxDecoration(
-        color: theme.colors.bgPanel,
         borderRadius: BorderRadius.circular(theme.radii.lg),
-        border: Border.all(color: theme.colors.borderSubtle),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: theme.colors.shadow,
+            blurRadius: 40,
+            offset: const Offset(0, 16),
+          ),
+        ],
       ),
-      child: Padding(
-        padding: contentPadding ?? EdgeInsets.all(theme.space.xxl),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: children,
+      child: TpSurface(
+        accentEdge: true,
+        child: Padding(
+          padding: contentPadding ?? EdgeInsets.all(theme.space.xxl),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: children,
+          ),
         ),
       ),
     );

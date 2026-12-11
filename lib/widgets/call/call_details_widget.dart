@@ -20,14 +20,11 @@ class CallDetailsWidget extends StatelessWidget {
       final bool showChart = constraints.maxHeight >= 240;
       final double verticalPadding = showChart ? 15.0 : 11.0;
 
-      return Container(
+      return TpSurface(
+        accentEdge: true,
         padding: EdgeInsets.symmetric(
           vertical: verticalPadding,
           horizontal: 20.0,
-        ),
-        decoration: BoxDecoration(
-          color: context.tp.colors.bgPanel,
-          borderRadius: BorderRadius.circular(10.0),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,

@@ -234,8 +234,8 @@ class _TpSelectState<T> extends State<TpSelect<T>> {
         : open
             ? theme.colors.accent
             : hovered
-                ? theme.colors.textPrimary
-                : theme.colors.borderStrong;
+                ? theme.colors.borderStrong
+                : theme.colors.borderMuted;
     final Color fill = hovered && !open
         ? Color.alphaBlend(theme.colors.hoverOverlay, theme.colors.bgRaised)
         : theme.colors.bgRaised;

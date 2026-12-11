@@ -7,6 +7,7 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 
 import 'call_start_lifecycle.dart';
+import 'contact_row_style.dart';
 import 'package:telepathy/ui/ui.dart';
 
 /// A widget which displays a single contact.
@@ -222,10 +223,15 @@ class ContactWidgetState extends State<ContactWidget> {
         onPressed: () => _showEditDialog(context),
         borderRadius: radius,
         builder: (BuildContext context, Set<WidgetState> states, _) =>
-            Container(
-          decoration: BoxDecoration(
-            color: theme.colors.bgPanel,
-            borderRadius: radius,
+            AnimatedContainer(
+          duration: theme.motion.scaled(theme.motion.fast,
+              disableAnimations:
+                  MediaQuery.maybeDisableAnimationsOf(context) ?? false),
+          decoration: contactRowDecoration(
+            theme,
+            states: states,
+            live: active || pending,
+            radius: radius,
           ),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
           child: Row(

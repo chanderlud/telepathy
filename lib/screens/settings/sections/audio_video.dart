@@ -21,7 +21,7 @@ class AVSettings extends StatelessWidget {
         if (!kIsWeb && !Platform.isAndroid && !Platform.isIOS) ...[
           const SizedBox(height: 20),
           // The Material divider this replaced drew in the outline color.
-          TpDivider(color: context.tp.colors.outline),
+          const TpDivider(),
           const SizedBox(height: 20),
           ScreenshareSettings(
             constraints: constraints,

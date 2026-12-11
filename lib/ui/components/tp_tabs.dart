@@ -144,7 +144,7 @@ class _TpTabsState extends State<TpTabs> {
                                   child: TpIcon(
                                     widget.tabs[i].icon,
                                     color: i == _index
-                                        ? theme.colors.accent
+                                        ? theme.colors.accentText
                                         : theme.colors.textMuted,
                                   ),
                                 ),
@@ -170,6 +170,7 @@ class _TpTabsState extends State<TpTabs> {
                           page: page,
                           count: count,
                           color: theme.colors.accent,
+                          glow: theme.colors.accentGlow,
                         ),
                       );
                     },
@@ -202,12 +203,17 @@ class _TpTabsState extends State<TpTabs> {
 }
 
 class _IndicatorPainter extends CustomPainter {
-  _IndicatorPainter(
-      {required this.page, required this.count, required this.color});
+  _IndicatorPainter({
+    required this.page,
+    required this.count,
+    required this.color,
+    required this.glow,
+  });
 
   final double page;
   final int count;
   final Color color;
+  final Color glow;
 
   static const double width = 40;
   static const double height = 3;
@@ -216,17 +222,25 @@ class _IndicatorPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final double tabWidth = size.width / count;
     final double cx = tabWidth * (page + 0.5);
-    canvas.drawRRect(
-      RRect.fromRectAndCorners(
-        Rect.fromLTWH(cx - width / 2, size.height - height, width, height),
-        topLeft: const Radius.circular(height),
-        topRight: const Radius.circular(height),
-      ),
-      Paint()..color = color,
+    final RRect bar = RRect.fromRectAndCorners(
+      Rect.fromLTWH(cx - width / 2, size.height - height, width, height),
+      topLeft: const Radius.circular(height),
+      topRight: const Radius.circular(height),
     );
+    // A soft glow rises from the bar, like light from a lit edge.
+    canvas.drawRRect(
+      bar.inflate(1),
+      Paint()
+        ..color = glow
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
+    );
+    canvas.drawRRect(bar, Paint()..color = color);
   }
 
   @override
   bool shouldRepaint(_IndicatorPainter old) =>
-      old.page != page || old.count != count || old.color != color;
+      old.page != page ||
+      old.count != count ||
+      old.color != color ||
+      old.glow != glow;
 }

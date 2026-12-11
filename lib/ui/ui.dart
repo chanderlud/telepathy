@@ -12,6 +12,7 @@ export 'components/tp_misc.dart';
 export 'components/tp_select.dart';
 export 'components/tp_selectable_text.dart';
 export 'components/tp_slider.dart';
+export 'components/tp_surface.dart';
 export 'components/tp_switch.dart';
 export 'components/tp_tabs.dart';
 export 'components/tp_text_field.dart';

@@ -64,9 +64,16 @@ class _TpTooltipState extends State<TpTooltip> {
             child: IgnorePointer(
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: theme.colors.bgRaised,
+                  color: theme.colors.bgOverlay,
                   borderRadius: BorderRadius.circular(theme.radii.sm),
-                  border: Border.all(color: theme.colors.borderSubtle),
+                  border: Border.all(color: theme.colors.borderDefault),
+                  boxShadow: <BoxShadow>[
+                    BoxShadow(
+                      color: theme.colors.shadow,
+                      blurRadius: 10,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
                 ),
                 child: Padding(
                   padding:
