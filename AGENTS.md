@@ -32,10 +32,11 @@ After Dart edits:
 ```sh
 flutter analyze --fatal-infos --fatal-warnings
 dart format .
+cargo build --manifest-path rust/Cargo.toml -p telepathy_core --lib
 flutter test test
 ```
 
-Format only after cleanup is complete.
+Format only after cleanup is complete. Some Flutter tests load the debug `telepathy_core` library through `test/support/native_rust_lib.dart`, so build it before `flutter test`.
 
 ## Flutter UI
 

@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
@@ -12,8 +12,14 @@ import 'package:telepathy/core/rust/frb_generated.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 
+import '../support/native_rust_lib.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  // Profile creation generates real identity keys through the Rust core.
+  setUpAll(initNativeRustLib);
+  tearDownAll(RustLib.dispose);
 
   setUp(() {
     FlutterSecureStorage.setMockInitialValues(<String, String>{});
@@ -39,6 +45,79 @@ void main() {
     expect(fixture.controller.isIdentitySwitchPending, isFalse);
     expect(await fixture.options.getString('activeProfile'), 'alpha');
     expect(fixture.telepathy.commits, 0);
+  });
+
+  test(
+      'unavailable keychain starts a session-only profile and keeps saved ones',
+      () async {
+    final SharedPreferencesAsync options = SharedPreferencesAsync();
+    await options.setStringList('profilesV2', const <String>['alpha', 'beta']);
+    await options.setString('activeProfile', 'alpha');
+    final _UnavailableStorage storage = _UnavailableStorage();
+    final ProfilesController controller = ProfilesController(
+      storage: storage,
+      options: options,
+      roomHasher: _roomHash,
+    );
+
+    await controller.init(const <String>[]);
+
+    expect(controller.isInitialized, isTrue);
+    expect(controller.isSessionOnly, isTrue);
+    expect(controller.currentProfile.nickname, 'Default');
+    expect(controller.peerId, isNotEmpty);
+    expect(controller.keypair, hasLength(ProfilesController.identityKeyLength));
+
+    final String added = await controller.createProfile('Mira Okafor-Ståhl');
+    expect(controller.profiles[added]?.nickname, 'Mira Okafor-Ståhl');
+    expect(controller.profiles[added]?.peerId, isNot(controller.peerId));
+    expect(controller.profiles, hasLength(2));
+
+    // The saved profiles must survive for the next start with a working
+    // keychain, so neither the index nor the keychain is written.
+    expect(await options.getStringList('profilesV2'),
+        const <String>['alpha', 'beta']);
+    expect(await options.getString('activeProfile'), 'alpha');
+    expect(storage.writes, 0);
+  });
+
+  test(
+      'unavailable keychain on first start keeps the temporary profile unsaved',
+      () async {
+    final SharedPreferencesAsync options = SharedPreferencesAsync();
+    final ProfilesController controller = ProfilesController(
+      storage: _UnavailableStorage(),
+      options: options,
+      roomHasher: _roomHash,
+    );
+
+    await controller.init(const <String>[]);
+
+    expect(controller.isSessionOnly, isTrue);
+    expect(controller.hasActiveProfile, isTrue);
+    expect(controller.keypair, hasLength(ProfilesController.identityKeyLength));
+    expect(
+      await options.getStringList('profilesV2') ?? const <String>[],
+      isNot(contains(controller.activeProfile)),
+    );
+    expect(await options.getString('activeProfile'), isNull);
+  });
+
+  test('a preferences failure at startup still fails init', () async {
+    final _ThrowingPreferences options = _ThrowingPreferences()
+      ..failures.failIndexWrite = true;
+    final ProfilesController controller = ProfilesController(
+      storage: const FlutterSecureStorage(),
+      options: options,
+      roomHasher: _roomHash,
+    );
+
+    await expectLater(
+      controller.init(const <String>[]),
+      throwsA(isA<StateError>()),
+    );
+    expect(controller.isSessionOnly, isFalse);
+    expect(controller.isInitialized, isFalse);
   });
 
   test('invalid persisted keypairs are excluded and index is repaired',
@@ -204,8 +283,9 @@ void main() {
     expect(fixture.controller.profiles, isNot(contains(id)));
     expect(await preferences.getStringList('profilesV2'),
         const <String>['alpha', 'beta', 'gamma']);
-    expect(await storage.read(key: '$id-keypair'), isNull);
-    await storage.write(key: '$id-keypair', value: 'pending-cleanup');
+    // The keypair was written before the index write failed, and the failed
+    // cleanup left it behind for the tombstone retry to remove.
+    expect(await storage.read(key: '$id-keypair'), isNotNull);
 
     storage.failDeletes = false;
     final restarted = ProfilesController(
@@ -287,8 +367,6 @@ void main() {
 
   test('sole active deletion commits replacement before old profile removal',
       () async {
-    RustLib.initMock(api: _RustApi());
-    addTearDown(RustLib.dispose);
     final fixture = await _fixture();
     await fixture.controller
         .removeProfile('beta', telepathy: fixture.telepathy);
@@ -369,15 +447,6 @@ class _Prepared implements PreparedIdentitySwitch {
   bool get isDisposed => false;
 }
 
-class _RustApi implements RustLibApi {
-  @override
-  (String, Uint8List) crateFlutterUtilsGenerateKeys() =>
-      ('replacement-peer', Uint8List.fromList(List<int>.filled(32, 4)));
-
-  @override
-  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
 class _Telepathy implements Telepathy {
   int commits = 0;
   int disposals = 0;
@@ -448,6 +517,60 @@ class _ThrowingPreferences extends SharedPreferencesAsync {
 class _ThrowingPreferencesFailures {
   bool failActiveWrite = false;
   bool failIndexWrite = false;
+}
+
+/// Stands in for the platform keychain refusing the app, as the macOS data
+/// protection keychain does for a build without a keychain entitlement.
+class _UnavailableStorage extends FlutterSecureStorage {
+  int _writes = 0;
+
+  /// How many times the controller tried to write to the keychain.
+  int get writes => _writes;
+
+  static PlatformException _refusal() => PlatformException(
+        code: 'Unexpected security result code',
+        message: "Code: -34018, Message: A required entitlement isn't present.",
+        details: -34018,
+      );
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async =>
+      throw _refusal();
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    _writes += 1;
+    throw _refusal();
+  }
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async =>
+      throw _refusal();
 }
 
 class _ThrowingStorage extends FlutterSecureStorage {

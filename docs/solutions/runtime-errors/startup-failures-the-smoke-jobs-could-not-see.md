@@ -16,6 +16,7 @@ related_components:
   - rust/telepathy-core/src/flutter/logging.rs
   - .github/workflows/smoke.yml
   - lib/main.dart
+  - lib/controllers/profiles_controller.dart
 tags: [smoke, ci, startup-crash, tracing, ios, macos, keychain, bash, errexit]
 ---
 
@@ -34,10 +35,10 @@ Once a match failed the step, two start-up failures showed at once, both older t
 
 - **Logging never fails the start-up.** The trace file is created through `RollingFileAppender::builder().build(dir)`, which returns a result instead of panicking. When no file can be created the reason goes to stderr and the logs go to the Dart stream alone, as Android's already do.
 - **The smoke jobs fail on a logged start-up error.** Each step runs `if grep -E "$STARTUP_ERRORS" app.log; then exit 1; else test "$?" -eq 1; fi`, so a match fails and an unreadable log cannot pass as a clean one. The iOS step reads the simulator's system log for the app's own process.
-- **The macOS smoke job cannot pass yet.** It stays red until CI signs the macOS build with a development certificate, or the app starts without a keychain and says so. Signing the artifact ad hoc with the app's own keychain group was tried: macOS killed the process at launch, because those entitlements count only with a provisioning profile.
+- **The app starts without a keychain and says so.** When secure storage throws while `ProfilesController` loads the profiles, the controller keeps that session's profiles in memory, along with the profile index it would otherwise write to preferences, so the profiles saved by an earlier start are left alone. The app then opens with a temporary profile and a dialog says that profiles, contacts and rooms will be lost on quit. Only an error thrown by secure storage starts this mode; any other start-up failure still stops `main()`. Signing the artifact ad hoc with the app's own keychain group was tried first: macOS killed the process at launch, because those entitlements count only with a provisioning profile.
 
 A negated command under `set -e` is not an assertion. Write the failure out.
 
 ## Test coverage
 
-`rust/telepathy-core/src/flutter/logging.rs` builds the trace file appender in a writable directory and in a read-only one. The second fails with the same panic if the builder's result is ignored again. The smoke jobs cover the rest: launch each platform's artifact, keep it alive for thirty seconds, and fail on any logged start-up error. [Smoke workflow](../../../.github/workflows/smoke.yml)
+`rust/telepathy-core/src/flutter/logging.rs` builds the trace file appender in a writable directory and in a read-only one. The second fails with the same panic if the builder's result is ignored again. `test/controllers/profiles_controller_test.dart` starts the profiles against a keychain that refuses every call with `-34018`: with saved profiles in the index, and on a first start. Both start session-only and leave the saved index as it was. A failed preferences write at start-up still fails `init`. The smoke jobs cover the rest: launch each platform's artifact, keep it alive for thirty seconds, and fail on any logged start-up error. [Smoke workflow](../../../.github/workflows/smoke.yml)
