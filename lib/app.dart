@@ -28,13 +28,26 @@ class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
       windowManager.addListener(this);
       _initWindow();
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkForUpdates();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _warnIfProfilesAreSessionOnly();
+      await _checkForUpdates();
     });
   }
 
+  Future<void> _warnIfProfilesAreSessionOnly() async {
+    if (!context.read<ProfilesController>().isSessionOnly) {
+      return;
+    }
+
+    final navigator = navigatorKey.currentState;
+    if (navigator?.mounted == true) {
+      await showSessionOnlyProfilesDialog(navigator!.context);
+    }
+  }
+
   Future<void> _checkForUpdates() async {
-    if (!context.read<PreferencesController>().automaticUpdateChecks) {
+    if (!mounted ||
+        !context.read<PreferencesController>().automaticUpdateChecks) {
       return;
     }
 
