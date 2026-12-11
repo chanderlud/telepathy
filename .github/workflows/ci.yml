@@ -141,10 +141,24 @@ jobs:
     needs: lint_flutter
     runs-on: ubuntu-latest
     name: Test Flutter
-    timeout-minutes: 15
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v7
+
+      - name: Linux Prerequisites
+        run: sudo apt-get update && sudo apt-get install clang cmake git ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libasound2-dev
+
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: 'stable'
+          cache: true
+          cache-workspaces: rust
+
+      # Tests that create profiles call the real Rust key generation over FFI.
+      - name: Build telepathy_core for tests
+        run: cargo build --manifest-path rust/Cargo.toml -p telepathy_core --lib
 
       - name: Setup Flutter SDK
         uses: flutter-actions/setup-flutter@v4
