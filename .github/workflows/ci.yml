@@ -158,14 +158,6 @@ jobs:
       - name: Run Flutter tests
         run: flutter test test
 
-      - name: Upload golden failure images
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: flutter-golden-failures
-          path: test/**/failures/
-          if-no-files-found: ignore
-
   test_rust:
     needs: lint_rust
     runs-on: ubuntu-latest
