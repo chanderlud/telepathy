@@ -21,7 +21,6 @@ class HomeTabView extends StatelessWidget {
     return Flexible(
       fit: FlexFit.loose,
       child: TpSurface(
-        accentEdge: true,
         child: TpTabs(
           // The Material tab bar this replaced was 50 px tall (a 26 px icon
           // with 12 px padding), with its indicator on the bottom edge.

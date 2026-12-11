@@ -42,7 +42,6 @@ class ContactsList extends StatelessWidget {
     ];
 
     return TpSurface(
-      accentEdge: true,
       padding: EdgeInsets.only(
         bottom: isCompact ? 8 : 15,
         left: 12,

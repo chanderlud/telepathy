@@ -35,7 +35,7 @@ class MessageItem extends StatelessWidget {
                 : context.tp.colors.bgRaised,
             border: Border.all(
               color: isSender
-                  ? context.tp.colors.borderOnAccent
+                  ? context.tp.colors.transparent
                   : context.tp.colors.borderDefault,
             ),
             borderRadius: BorderRadius.only(

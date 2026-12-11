@@ -13,18 +13,15 @@ enum TpSurfaceTone {
   raised,
 }
 
-/// A rounded card with a hairline edge.
+/// A rounded card with a 1 px hairline edge.
 ///
-/// With [accentEdge] the edge picks up a faint accent tint at the top-left
-/// corner that fades into the hairline along the top and left sides.
-/// Top-level panels and dialogs carry it, so the user's accent color frames
-/// the window without filling it.
+/// The edge is painted over the content without taking layout space, so a
+/// surface lays out exactly like an undecorated box of the same padding.
 class TpSurface extends StatelessWidget {
   const TpSurface({
     super.key,
     required this.child,
     this.tone = TpSurfaceTone.panel,
-    this.accentEdge = false,
     this.padding,
     this.borderRadius,
     this.color,
@@ -32,7 +29,6 @@ class TpSurface extends StatelessWidget {
 
   final Widget child;
   final TpSurfaceTone tone;
-  final bool accentEdge;
   final EdgeInsetsGeometry? padding;
 
   /// Defaults to the theme's large radius on every corner.
@@ -60,63 +56,14 @@ class TpSurface extends StatelessWidget {
     if (padding != null) content = Padding(padding: padding!, child: content);
     return DecoratedBox(
       decoration: BoxDecoration(color: fill, borderRadius: radius),
-      child: CustomPaint(
-        foregroundPainter: TpEdgePainter(
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
           borderRadius: radius,
-          hairline: hairline,
-          edge: accentEdge ? theme.colors.accentEdge : null,
+          border: Border.all(color: hairline),
         ),
         child: content,
       ),
     );
   }
-}
-
-/// Paints a 1 px rounded edge inside its box. When [edge] is set, the
-/// stroke starts as [edge] at the top-left corner and fades into
-/// [hairline] over a fixed distance, so wide and narrow boxes show the
-/// same corner.
-class TpEdgePainter extends CustomPainter {
-  const TpEdgePainter({
-    required this.borderRadius,
-    required this.hairline,
-    this.edge,
-    this.width = 1,
-  });
-
-  final BorderRadius borderRadius;
-  final Color hairline;
-  final Color? edge;
-  final double width;
-
-  /// Distance from the corner at which the tint has faded into the hairline.
-  static const double tintReach = 200;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final RRect line =
-        borderRadius.toRRect(Offset.zero & size).deflate(width / 2);
-    final Paint stroke = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = width
-      ..color = hairline;
-    final Color? tint = edge;
-    if (tint != null) {
-      // The paint's alpha scales a shader's output, so the gradient needs an
-      // opaque paint color to show its own colors.
-      stroke
-        ..color = const Color(0xFFFFFFFF)
-        ..shader = RadialGradient(
-          colors: <Color>[tint, hairline],
-        ).createShader(Rect.fromCircle(center: Offset.zero, radius: tintReach));
-    }
-    canvas.drawRRect(line, stroke);
-  }
-
-  @override
-  bool shouldRepaint(TpEdgePainter oldDelegate) =>
-      oldDelegate.borderRadius != borderRadius ||
-      oldDelegate.hairline != hairline ||
-      oldDelegate.edge != edge ||
-      oldDelegate.width != width;
 }

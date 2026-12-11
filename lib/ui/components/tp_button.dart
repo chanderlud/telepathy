@@ -158,9 +158,8 @@ class TpButton extends StatelessWidget {
     return button;
   }
 
-  /// Accent and danger buttons are flat fills with a light hairline that
-  /// darken on hover. Ghost buttons pick up an accent wash and outline on
-  /// hover.
+  /// Accent and danger buttons are flat fills that darken on hover. Ghost
+  /// buttons pick up an accent wash and outline on hover.
   BoxDecoration _decoration({
     required TpThemeData theme,
     required bool enabled,
@@ -193,7 +192,6 @@ class TpButton extends StatelessWidget {
     return BoxDecoration(
       color: fill,
       borderRadius: radius,
-      border: Border.all(color: colors.borderOnAccent),
     );
   }
 }

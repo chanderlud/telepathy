@@ -147,7 +147,9 @@ class _TpSwitchState extends State<TpSwitch> {
               final bool on = widget.value && enabled;
               final Color track = on ? theme.colors.accent : theme.colors.track;
               final Color edge = on
-                  ? theme.colors.borderOnAccent
+                  // Transparent, so the on track has no outline but keeps
+                  // the off track's 1 px inset for the knob.
+                  ? theme.colors.transparent
                   : hovered
                       ? theme.colors.borderStrong
                       : theme.colors.borderHover;

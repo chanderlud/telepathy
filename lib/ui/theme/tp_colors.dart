@@ -48,14 +48,6 @@ class TpColors {
   /// Outline of selected or live items, such as the contact in a call.
   Color get accentBorder => accent.withValues(alpha: 0.6);
 
-  /// The faint accent tint that panel and dialog edges carry at their
-  /// top-left corner.
-  Color get accentEdge => accent.withValues(alpha: 0.45);
-
-  /// Hairline edge of accent and danger fills (buttons, the on switch,
-  /// sent chat bubbles).
-  Color get borderOnAccent => const Color(0x2EFFFFFF);
-
   // Surfaces, from darkest to lightest. The window background is the
   // deepest layer; panels, rows, and floating surfaces rise above it in
   // cool neutral steps.

@@ -41,7 +41,6 @@ class RoomDetailsWidget extends StatelessWidget {
         room.peerIds.where((p) => !online.contains(p)).toList();
 
     return TpSurface(
-      accentEdge: true,
       padding: const EdgeInsets.only(bottom: 12, left: 12, right: 12, top: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

@@ -112,7 +112,6 @@ class TpAvatar extends StatelessWidget {
       decoration: BoxDecoration(
         color: backgroundColor ?? theme.colors.accent,
         shape: BoxShape.circle,
-        border: Border.all(color: theme.colors.borderHover),
       ),
       child: child,
     );

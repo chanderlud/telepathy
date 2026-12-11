@@ -106,13 +106,11 @@ class HomePage extends StatelessWidget {
                         child: Row(mainAxisSize: MainAxisSize.min, children: [
                           ConstrainedBox(
                               constraints: const BoxConstraints(maxWidth: 260),
-                              child: const TpSurface(
-                                  accentEdge: true, child: CallControls())),
+                              child: const TpSurface(child: CallControls())),
                           const SizedBox(width: 20),
                           const Flexible(
                               fit: FlexFit.loose,
                               child: TpSurface(
-                                  accentEdge: true,
                                   padding: EdgeInsets.only(
                                       left: 10, right: 10, top: 5, bottom: 10),
                                   child: ChatWidget()))

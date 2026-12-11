@@ -21,7 +21,6 @@ class CallDetailsWidget extends StatelessWidget {
       final double verticalPadding = showChart ? 15.0 : 11.0;
 
       return TpSurface(
-        accentEdge: true,
         padding: EdgeInsets.symmetric(
           vertical: verticalPadding,
           horizontal: 20.0,

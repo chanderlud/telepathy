@@ -91,7 +91,6 @@ class TpDialog extends StatelessWidget {
         ],
       ),
       child: TpSurface(
-        accentEdge: true,
         child: Padding(
           padding: contentPadding ?? EdgeInsets.all(theme.space.xxl),
           child: Column(
