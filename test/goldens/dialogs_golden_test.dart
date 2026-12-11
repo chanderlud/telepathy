@@ -1,12 +1,53 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/utils/contact_picture.dart';
 import 'package:telepathy/core/utils/dialog_utils.dart';
 import 'package:telepathy/core/utils/update_checker.dart';
 import 'package:telepathy/widgets/contacts/add_entry_dialog.dart';
 
 import 'support/golden_app.dart';
+
+/// A 640 x 480 landscape portrait: a figure against a dusk sky, off the
+/// square so the crop shows.
+Future<Uint8List> _portraitPng() async {
+  const double width = 640, height = 480;
+  final ui.PictureRecorder recorder = ui.PictureRecorder();
+  final Canvas canvas = Canvas(recorder);
+  canvas.drawRect(
+    const Rect.fromLTWH(0, 0, width, height),
+    Paint()
+      ..shader = ui.Gradient.linear(const Offset(0, 0), const Offset(0, height),
+          const <Color>[Color(0xFF3E5C8A), Color(0xFFE9B872)]),
+  );
+  final Paint hair = Paint()..color = const Color(0xFF3A2A22);
+  canvas.drawOval(
+      Rect.fromCenter(
+          center: const Offset(width / 2, height), width: 380, height: 300),
+      Paint()..color = const Color(0xFF6D3B47));
+  canvas.drawCircle(const Offset(width / 2, height * 0.46), 100, hair);
+  canvas.drawCircle(const Offset(width / 2, height * 0.5), 84,
+      Paint()..color = const Color(0xFFEFC4A1));
+  canvas.drawArc(
+      Rect.fromCircle(
+          center: const Offset(width / 2, height * 0.44), radius: 92),
+      math.pi,
+      math.pi,
+      true,
+      hair);
+  final ui.Picture picture = recorder.endRecording();
+  final ui.Image image = await picture.toImage(width.toInt(), height.toInt());
+  final ByteData png =
+      (await image.toByteData(format: ui.ImageByteFormat.png))!;
+  picture.dispose();
+  image.dispose();
+  return png.buffer.asUint8List();
+}
 
 /// Dialog goldens, each opened over the demo home screen.
 void main() {
@@ -98,6 +139,24 @@ void main() {
     await settle(tester);
     expect(find.text('Edit Contact'), findsOneWidget);
     await expectGolden(tester, 'dialog_edit_contact');
+  });
+
+  goldenTest('dialog, edit contact with a picture',
+      (WidgetTester tester) async {
+    final GoldenApp app = await GoldenApp.create('demo');
+    final Contact ada = app.profiles.contacts.values
+        .firstWhere((Contact c) => c.nickname() == 'Ada Lovelace');
+    final Uint8List picture = (await tester
+        .runAsync(() async => prepareContactPicture(await _portraitPng())))!;
+    await tester.runAsync(() => app.profiles.setContactPicture(ada, picture));
+    await app.pump(tester);
+    // Decode the picture before the capture so both avatars paint it.
+    await tester.runAsync(() => precacheImage(
+        MemoryImage(picture), tester.element(find.text('Ada Lovelace'))));
+    await tester.tap(find.text('Ada Lovelace'));
+    await settle(tester);
+    expect(find.text('Change Picture'), findsOneWidget);
+    await expectGolden(tester, 'dialog_edit_contact_picture');
   });
 
   goldenTest('dialog, edit room', (WidgetTester tester) async {

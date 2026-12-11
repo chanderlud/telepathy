@@ -1,3 +1,6 @@
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
@@ -21,6 +24,10 @@ class ContactWidget extends StatefulWidget {
 
 class ContactWidgetState extends State<ContactWidget> {
   late TextEditingController _nicknameInput;
+
+  /// True from opening the picture picker until the picked file is saved
+  /// or refused. The picture buttons are disabled meanwhile.
+  bool _choosingPicture = false;
 
   @override
   void initState() {
@@ -124,6 +131,8 @@ class ContactWidgetState extends State<ContactWidget> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                _pictureEditor(context, setDialogState),
+                const SizedBox(height: 20),
                 // The lock follows the call state: a call from this contact
                 // can be accepted above the open editor, and a contact on
                 // a call keeps its name.
@@ -200,12 +209,121 @@ class ContactWidgetState extends State<ContactWidget> {
         false;
   }
 
+  /// Lets the user pick an image file and saves it, cropped and scaled, as
+  /// this contact's picture. [context] belongs to the edit dialog and
+  /// [setDialogState] rebuilds it.
+  Future<void> _choosePicture(
+      BuildContext context, StateSetter setDialogState) async {
+    final ProfilesController profilesController =
+        context.read<ProfilesController>();
+    setDialogState(() => _choosingPicture = true);
+    try {
+      final PlatformFile? file = await FilePicker.pickFile(
+        dialogTitle: 'Choose a picture for ${widget.contact.nickname()}',
+        type: FileType.image,
+      );
+      if (file == null) return;
+      final int? length = await file.length();
+      if (length != null && length > maxContactPictureFileBytes) {
+        throw ContactPictureException.tooLarge;
+      }
+      final picture = await prepareContactPicture(await file.readAsBytes());
+      // A contact deleted while the picker was open is skipped here.
+      await profilesController.setContactPicture(widget.contact, picture);
+    } on ContactPictureException catch (error) {
+      if (context.mounted) {
+        showErrorDialog(context, 'Picture not changed', error.message);
+      }
+    } catch (error, stackTrace) {
+      DebugConsole.warn('contact picture failed: $error\n$stackTrace');
+      if (context.mounted) {
+        showErrorDialog(context, 'Picture not changed',
+            'Telepathy could not open or save that picture.');
+      }
+    } finally {
+      if (context.mounted) {
+        setDialogState(() => _choosingPicture = false);
+      } else {
+        _choosingPicture = false;
+      }
+    }
+  }
+
+  /// Clears this contact's picture. A failed save keeps the picture and
+  /// says so.
+  Future<void> _removePicture(BuildContext context) async {
+    try {
+      await context
+          .read<ProfilesController>()
+          .setContactPicture(widget.contact, null);
+    } catch (error, stackTrace) {
+      DebugConsole.warn('removing contact picture failed: $error\n$stackTrace');
+      if (context.mounted) {
+        showErrorDialog(context, 'Picture not removed',
+            'Telepathy could not save the change. Try again.');
+      }
+    }
+  }
+
+  /// The contact's picture with buttons to choose, change or remove it.
+  Widget _pictureEditor(BuildContext context, StateSetter setDialogState) {
+    return Selector<ProfilesController, Uint8List?>(
+      selector: (_, ProfilesController profiles) =>
+          profiles.contactPicture(widget.contact.id()),
+      builder: (BuildContext context, Uint8List? picture, _) {
+        return Row(
+          children: [
+            Semantics(
+              image: true,
+              label: picture == null ? 'No contact picture' : 'Contact picture',
+              child: TpAvatar(
+                radius: 32,
+                image: picture == null ? null : MemoryImage(picture),
+                child: picture == null
+                    ? const TpIcon(TpIcons.profile, size: 36)
+                    : null,
+              ),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  TpButton(
+                    label:
+                        picture == null ? 'Choose Picture' : 'Change Picture',
+                    variant: TpButtonVariant.ghost,
+                    onPressed: _choosingPicture
+                        ? null
+                        : () => _choosePicture(context, setDialogState),
+                  ),
+                  if (picture != null)
+                    TpButton(
+                      label: 'Remove Picture',
+                      variant: TpButtonVariant.ghost,
+                      onPressed: _choosingPicture
+                          ? null
+                          : () => _removePicture(context),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final stateController = context.watch<StateController>();
     final telepathy = context.read<Telepathy>();
     final player = context.read<SoundPlayer>();
     final theme = context.tp;
+    final Uint8List? picture = context.select<ProfilesController, Uint8List?>(
+        (ProfilesController profiles) =>
+            profiles.contactPicture(widget.contact.id()));
 
     bool active = stateController.isActiveContact(widget.contact);
     bool pending = stateController.pendingContact?.id() == widget.contact.id();
@@ -231,12 +349,16 @@ class ContactWidgetState extends State<ContactWidget> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              // Hovering the row swaps the avatar for the edit icon.
+              // Hovering the row shows the edit icon in the avatar, over
+              // the contact's picture when it has one.
               TpAvatar(
                 radius: 17,
-                child: TpIcon(states.contains(WidgetState.hovered)
-                    ? TpIcons.edit
-                    : TpIcons.profile),
+                image: picture == null ? null : MemoryImage(picture),
+                child: states.contains(WidgetState.hovered)
+                    ? const TpIcon(TpIcons.edit)
+                    : picture == null
+                        ? const TpIcon(TpIcons.profile)
+                        : null,
               ),
               const SizedBox(width: 10),
               // The nickname is the row's slack absorber (replacing the old

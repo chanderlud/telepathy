@@ -89,21 +89,26 @@ class _ArcPainter extends CustomPainter {
 }
 
 /// A circular avatar of [radius] holding a centered [child]. The fill
-/// defaults to the accent color.
+/// defaults to the accent color. An [image] covers the circle instead, and a
+/// [child] drawn over it sits on the scrim so it stays legible.
 class TpAvatar extends StatelessWidget {
   const TpAvatar({
     super.key,
     required this.radius,
-    required this.child,
+    this.child,
+    this.image,
     this.backgroundColor,
   });
 
   final double radius;
-  final Widget child;
+  final Widget? child;
+  final ImageProvider? image;
   final Color? backgroundColor;
 
   @override
   Widget build(BuildContext context) {
+    final ImageProvider? image = this.image;
+    final Widget? child = this.child;
     return Container(
       width: radius * 2,
       height: radius * 2,
@@ -111,8 +116,20 @@ class TpAvatar extends StatelessWidget {
       decoration: BoxDecoration(
         color: backgroundColor ?? context.tp.colors.accent,
         shape: BoxShape.circle,
+        image: image == null
+            ? null
+            : DecorationImage(image: image, fit: BoxFit.cover),
       ),
-      child: child,
+      child: image != null && child != null
+          ? Container(
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: context.tp.colors.scrim,
+                shape: BoxShape.circle,
+              ),
+              child: child,
+            )
+          : child,
     );
   }
 }
