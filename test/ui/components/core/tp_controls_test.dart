@@ -18,21 +18,6 @@ Future<TestGesture> _hover(WidgetTester tester, Finder target) async {
   return mouse;
 }
 
-/// The fill behind the [TpButton] showing [label]: the nearest decoration
-/// that paints the button's lit-from-above gradient.
-BoxDecoration _buttonDecoration(WidgetTester tester, String label) {
-  return tester
-      .widgetList<DecoratedBox>(find.ancestor(
-          of: find.text(label), matching: find.byType(DecoratedBox)))
-      .map((DecoratedBox box) => box.decoration)
-      .whereType<BoxDecoration>()
-      .firstWhere((BoxDecoration d) => d.gradient != null);
-}
-
-/// The color a button's gradient settles on at its bottom edge.
-Color _restingFill(BoxDecoration decoration) =>
-    (decoration.gradient! as LinearGradient).colors.last;
-
 void main() {
   group('TpButton', () {
     testWidgets('tap, Enter, and Space all activate it',
@@ -90,25 +75,25 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets(
-        'primary fill rests on the accent and brightens with a glow '
-        'on hover', (WidgetTester tester) async {
+    testWidgets('primary fill moves to accentHover on hover',
+        (WidgetTester tester) async {
       final TpThemeData theme =
           TpThemeData.dark(accent: const Color(0xFF0E9F6E));
       await tester.pumpWidget(tpTestApp(
         theme: theme,
         home: Center(child: TpButton(label: 'Call', onPressed: () {})),
       ));
-      final BoxDecoration rest = _buttonDecoration(tester, 'Call');
-      expect(_restingFill(rest), theme.colors.accent);
-
+      Color? fill() => (tester
+              .widget<DecoratedBox>(find
+                  .ancestor(
+                      of: find.text('Call'),
+                      matching: find.byType(DecoratedBox))
+                  .first)
+              .decoration as BoxDecoration)
+          .color;
+      expect(fill(), theme.colors.accent);
       await _hover(tester, find.text('Call'));
-      await tester.pumpAndSettle();
-      final BoxDecoration hovered = _buttonDecoration(tester, 'Call');
-      expect(_restingFill(hovered).computeLuminance(),
-          greaterThan(theme.colors.accent.computeLuminance()));
-      expect(hovered.boxShadow!.single.blurRadius,
-          greaterThan(rest.boxShadow!.single.blurRadius));
+      expect(fill(), theme.colors.accentHover);
     });
 
     testWidgets('ghost uses accent text and danger uses the danger fill',
@@ -126,8 +111,13 @@ void main() {
       ));
       expect(tester.widget<Text>(find.text('Later')).style!.color,
           theme.colors.accentText);
-      expect(_restingFill(_buttonDecoration(tester, 'Delete')),
-          theme.colors.danger);
+      final BoxDecoration danger = tester
+          .widget<DecoratedBox>(find
+              .ancestor(
+                  of: find.text('Delete'), matching: find.byType(DecoratedBox))
+              .first)
+          .decoration as BoxDecoration;
+      expect(danger.color, theme.colors.danger);
     });
 
     testWidgets('long and unicode labels lay out without overflow',

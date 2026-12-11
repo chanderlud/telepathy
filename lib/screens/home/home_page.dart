@@ -25,7 +25,8 @@ class HomePage extends StatelessWidget {
   Widget _buildPage(BuildContext context) {
     // Keeps the page above the on-screen keyboard, as Scaffold did.
     final double keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
-    return TpBackdrop(
+    return ColoredBox(
+      color: context.tp.colors.bgApp,
       child: Padding(
         padding: EdgeInsets.only(bottom: keyboardInset),
         child: _buildBody(context),

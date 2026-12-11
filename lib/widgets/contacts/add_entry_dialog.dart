@@ -173,9 +173,6 @@ class _OptionCard extends StatelessWidget {
                 : colors.borderDefault,
             width: 1.5,
           ),
-          boxShadow: states.contains(WidgetState.hovered)
-              ? <BoxShadow>[BoxShadow(color: colors.accentSoft, blurRadius: 16)]
-              : null,
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,

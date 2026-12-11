@@ -15,10 +15,10 @@ enum TpSurfaceTone {
 
 /// A rounded card with a hairline edge.
 ///
-/// With [accentEdge] the edge brightens to the accent color at the top-left
-/// corner and fades into the hairline along the top and left sides. This is
-/// Telepathy's signature: top-level panels and dialogs carry it, so the
-/// user's accent color frames the window without filling it.
+/// With [accentEdge] the edge picks up a faint accent tint at the top-left
+/// corner that fades into the hairline along the top and left sides.
+/// Top-level panels and dialogs carry it, so the user's accent color frames
+/// the window without filling it.
 class TpSurface extends StatelessWidget {
   const TpSurface({
     super.key,
@@ -73,7 +73,7 @@ class TpSurface extends StatelessWidget {
 }
 
 /// Paints a 1 px rounded edge inside its box. When [edge] is set, the
-/// stroke glows with [edge] at the top-left corner and fades into
+/// stroke starts as [edge] at the top-left corner and fades into
 /// [hairline] over a fixed distance, so wide and narrow boxes show the
 /// same corner.
 class TpEdgePainter extends CustomPainter {
@@ -89,8 +89,8 @@ class TpEdgePainter extends CustomPainter {
   final Color? edge;
   final double width;
 
-  /// Distance from the corner at which the glow has faded into the hairline.
-  static const double glowReach = 360;
+  /// Distance from the corner at which the tint has faded into the hairline.
+  static const double tintReach = 200;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -100,16 +100,15 @@ class TpEdgePainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = width
       ..color = hairline;
-    final Color? glow = edge;
-    if (glow != null) {
+    final Color? tint = edge;
+    if (tint != null) {
       // The paint's alpha scales a shader's output, so the gradient needs an
       // opaque paint color to show its own colors.
       stroke
         ..color = const Color(0xFFFFFFFF)
         ..shader = RadialGradient(
-          colors: <Color>[glow, Color.lerp(glow, hairline, 0.55)!, hairline],
-          stops: const <double>[0, 0.45, 1],
-        ).createShader(Rect.fromCircle(center: Offset.zero, radius: glowReach));
+          colors: <Color>[tint, hairline],
+        ).createShader(Rect.fromCircle(center: Offset.zero, radius: tintReach));
     }
     canvas.drawRRect(line, stroke);
   }
@@ -120,36 +119,4 @@ class TpEdgePainter extends CustomPainter {
       oldDelegate.hairline != hairline ||
       oldDelegate.edge != edge ||
       oldDelegate.width != width;
-}
-
-/// The window background: the app color with a faint accent glow from the
-/// top-left corner, echoing the panels' accent edge.
-class TpBackdrop extends StatelessWidget {
-  const TpBackdrop({super.key, required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final TpThemeData theme = context.tp;
-    final Color accent = theme.colors.accent;
-    return ColoredBox(
-      color: theme.colors.bgApp,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: RadialGradient(
-            center: Alignment.topLeft,
-            radius: 1.5,
-            colors: <Color>[
-              accent.withValues(alpha: 0.12),
-              accent.withValues(alpha: 0.035),
-              accent.withValues(alpha: 0),
-            ],
-            stops: const <double>[0, 0.45, 1],
-          ),
-        ),
-        child: child,
-      ),
-    );
-  }
 }

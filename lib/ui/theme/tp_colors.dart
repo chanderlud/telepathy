@@ -42,23 +42,19 @@ class TpColors {
   Color get selectionOnAccent => const Color(0x59FFFFFF);
   Color get focusRing => Color.lerp(accent, const Color(0xFFFFFFFF), 0.35)!;
 
-  /// The accent lightened for the top of gradient fills (primary buttons,
-  /// avatars), so accent surfaces read as lit from above.
-  Color get accentLight => Color.lerp(accent, const Color(0xFFFFFFFF), 0.12)!;
-
   /// A faint accent wash for selected rows and ghost button hovers.
   Color get accentSoft => accent.withValues(alpha: 0.16);
 
   /// Outline of selected or live items, such as the contact in a call.
   Color get accentBorder => accent.withValues(alpha: 0.6);
 
-  /// Soft glow under hovered accent buttons and focused fields.
-  Color get accentGlow => accent.withValues(alpha: 0.35);
+  /// The faint accent tint that panel and dialog edges carry at their
+  /// top-left corner.
+  Color get accentEdge => accent.withValues(alpha: 0.45);
 
-  /// The bright end of the signature edge that panels and dialogs draw
-  /// from their top-left corner.
-  Color get accentEdge =>
-      Color.lerp(accent, const Color(0xFFFFFFFF), 0.3)!.withValues(alpha: 0.9);
+  /// Hairline edge of accent and danger fills (buttons, the on switch,
+  /// sent chat bubbles).
+  Color get borderOnAccent => const Color(0x2EFFFFFF);
 
   // Surfaces, from darkest to lightest. The window background is the
   // deepest layer; panels, rows, and floating surfaces rise above it in

@@ -147,7 +147,7 @@ class _TpSwitchState extends State<TpSwitch> {
               final bool on = widget.value && enabled;
               final Color track = on ? theme.colors.accent : theme.colors.track;
               final Color edge = on
-                  ? const Color(0x2EFFFFFF)
+                  ? theme.colors.borderOnAccent
                   : hovered
                       ? theme.colors.borderStrong
                       : theme.colors.borderHover;
@@ -163,12 +163,6 @@ class _TpSwitchState extends State<TpSwitch> {
                   color: track,
                   borderRadius: pill,
                   border: Border.all(color: edge),
-                  boxShadow: on && hovered
-                      ? <BoxShadow>[
-                          BoxShadow(
-                              color: theme.colors.accentGlow, blurRadius: 10),
-                        ]
-                      : null,
                 ),
                 foregroundDecoration: BoxDecoration(
                   color: hovered ? theme.colors.hoverOverlay : null,
@@ -186,13 +180,6 @@ class _TpSwitchState extends State<TpSwitch> {
                           ? const Color(0xFFFFFFFF)
                           : theme.colors.textMuted,
                       shape: BoxShape.circle,
-                      boxShadow: const <BoxShadow>[
-                        BoxShadow(
-                          color: Color(0x59000000),
-                          blurRadius: 3,
-                          offset: Offset(0, 1),
-                        ),
-                      ],
                     ),
                   ),
                 ),

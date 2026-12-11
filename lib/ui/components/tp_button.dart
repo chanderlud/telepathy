@@ -83,9 +83,6 @@ class TpButton extends StatelessWidget {
     );
     final BorderRadius radius = BorderRadius.circular(theme.radii.lg);
     final Color danger = theme.colors.danger;
-    final Duration duration = theme.motion.scaled(theme.motion.fast,
-        disableAnimations:
-            MediaQuery.maybeDisableAnimationsOf(context) ?? false);
     final Color foreground = !enabled && disabledColor == null
         ? theme.colors.textMuted
         : ghost
@@ -128,7 +125,6 @@ class TpButton extends StatelessWidget {
         final BoxDecoration decoration = _decoration(
           theme: theme,
           enabled: enabled,
-          hovered: hovered && !pressed,
           active: hovered || pressed,
           danger: danger,
           radius: radius,
@@ -138,9 +134,7 @@ class TpButton extends StatelessWidget {
           // tint is layered on top.
           states: states.difference(<WidgetState>{WidgetState.hovered}),
           borderRadius: radius,
-          child: AnimatedContainer(
-            duration: duration,
-            curve: theme.motion.standard,
+          child: DecoratedBox(
             decoration: decoration,
             child: ConstrainedBox(
               constraints: BoxConstraints(
@@ -164,14 +158,12 @@ class TpButton extends StatelessWidget {
     return button;
   }
 
-  /// Accent and danger buttons are lit from above: the fill brightens
-  /// toward the top and settles on the variant's color at the bottom, under
-  /// a light hairline. They glow in their own color while hovered. Ghost
-  /// buttons pick up an accent wash and outline on hover.
+  /// Accent and danger buttons are flat fills with a light hairline that
+  /// darken on hover. Ghost buttons pick up an accent wash and outline on
+  /// hover.
   BoxDecoration _decoration({
     required TpThemeData theme,
     required bool enabled,
-    required bool hovered,
     required bool active,
     required Color danger,
     required BorderRadius radius,
@@ -195,27 +187,13 @@ class TpButton extends StatelessWidget {
             color: active ? colors.accentBorder : colors.transparent),
       );
     }
-    final Color base =
-        variant == TpButtonVariant.danger ? danger : colors.accent;
-    const Color white = Color(0xFFFFFFFF);
+    final Color fill = variant == TpButtonVariant.danger
+        ? (active ? Color.lerp(danger, const Color(0xFF000000), 0.1)! : danger)
+        : (active ? colors.accentHover : colors.accent);
     return BoxDecoration(
+      color: fill,
       borderRadius: radius,
-      gradient: LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: <Color>[
-          Color.lerp(base, white, active ? 0.24 : 0.14)!,
-          active ? Color.lerp(base, white, 0.06)! : base,
-        ],
-      ),
-      border: Border.all(color: const Color(0x2EFFFFFF)),
-      boxShadow: <BoxShadow>[
-        BoxShadow(
-          color: base.withValues(alpha: hovered ? 0.45 : 0.18),
-          blurRadius: hovered ? 16 : 6,
-          offset: Offset(0, hovered ? 4 : 2),
-        ),
-      ],
+      border: Border.all(color: colors.borderOnAccent),
     );
   }
 }

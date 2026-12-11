@@ -51,8 +51,8 @@ class SettingsMenu extends StatelessWidget {
 }
 
 /// A sidebar entry. The selected entry carries an accent wash, outline, and
-/// a glowing bar at its leading edge; hovering any other entry lightens it
-/// and draws a hairline edge.
+/// a bar at its leading edge; hovering any other entry lightens it and
+/// draws a hairline edge.
 class SettingsMenuItem extends StatelessWidget {
   final String text;
   final bool selected;
@@ -120,11 +120,6 @@ class SettingsMenuItem extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: selected ? colors.accentText : colors.transparent,
                       borderRadius: BorderRadius.circular(theme.radii.pill),
-                      boxShadow: selected
-                          ? <BoxShadow>[
-                              BoxShadow(color: colors.accent, blurRadius: 8),
-                            ]
-                          : null,
                     ),
                   ),
                   const SizedBox(width: 10),

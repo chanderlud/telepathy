@@ -1,11 +1,11 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
-import 'package:telepathy/ui/components/tp_surface.dart';
+import 'package:telepathy/ui/theme/tp_theme.dart';
 
 /// A full-screen page that fades in while rising 12 px over 200 ms, on the
-/// app backdrop. On iOS a leading-edge drag drives the transition back to
-/// the previous page.
+/// app background color. On iOS a leading-edge drag drives the transition
+/// back to the previous page.
 class TpPageRoute<T> extends PageRouteBuilder<T> {
   TpPageRoute({required WidgetBuilder builder, super.settings})
       : super(
@@ -14,7 +14,10 @@ class TpPageRoute<T> extends PageRouteBuilder<T> {
           reverseTransitionDuration: const Duration(milliseconds: 200),
           pageBuilder: (BuildContext context, Animation<double> animation,
                   Animation<double> secondaryAnimation) =>
-              TpBackdrop(child: Builder(builder: builder)),
+              ColoredBox(
+            color: context.tp.colors.bgApp,
+            child: Builder(builder: builder),
+          ),
           transitionsBuilder: (BuildContext context,
               Animation<double> animation,
               Animation<double> secondaryAnimation,
