@@ -87,9 +87,9 @@ void main() {
         mid.accentHover,
         Color.lerp(violet.colors.accentHover, teal.colors.accentHover, 0.5),
       );
-      expect(mid.bgPanel, const Color(0xFF191919));
-      expect(mid.bgRaised, const Color(0xFF27292A));
-      expect(mid.dangerText, const Color(0xFFCF6679));
+      expect(mid.bgPanel, const Color(0xFF1A1B20));
+      expect(mid.bgRaised, const Color(0xFF23252B));
+      expect(mid.dangerText, const Color(0xFFF07A8A));
     });
 
     test('equality follows the accent pair', () {

@@ -144,7 +144,7 @@ class _TpTabsState extends State<TpTabs> {
                                   child: TpIcon(
                                     widget.tabs[i].icon,
                                     color: i == _index
-                                        ? theme.colors.accent
+                                        ? theme.colors.accentText
                                         : theme.colors.textMuted,
                                   ),
                                 ),

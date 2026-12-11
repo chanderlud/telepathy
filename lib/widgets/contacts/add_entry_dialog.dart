@@ -170,7 +170,7 @@ class _OptionCard extends StatelessWidget {
           border: Border.all(
             color: states.contains(WidgetState.hovered)
                 ? colors.accent
-                : colors.transparent,
+                : colors.borderDefault,
             width: 1.5,
           ),
         ),

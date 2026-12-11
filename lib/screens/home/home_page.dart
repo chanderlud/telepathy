@@ -104,24 +104,16 @@ class HomePage extends StatelessWidget {
                     Flexible(
                         fit: FlexFit.loose,
                         child: Row(mainAxisSize: MainAxisSize.min, children: [
-                          Container(
+                          ConstrainedBox(
                               constraints: const BoxConstraints(maxWidth: 260),
-                              decoration: BoxDecoration(
-                                color: context.tp.colors.bgRaised,
-                                borderRadius: BorderRadius.circular(10.0),
-                              ),
-                              child: const CallControls()),
+                              child: const TpSurface(child: CallControls())),
                           const SizedBox(width: 20),
-                          Flexible(
+                          const Flexible(
                               fit: FlexFit.loose,
-                              child: Container(
-                                  decoration: BoxDecoration(
-                                    color: context.tp.colors.bgPanel,
-                                    borderRadius: BorderRadius.circular(10.0),
-                                  ),
-                                  padding: const EdgeInsets.only(
+                              child: TpSurface(
+                                  padding: EdgeInsets.only(
                                       left: 10, right: 10, top: 5, bottom: 10),
-                                  child: const ChatWidget()))
+                                  child: ChatWidget()))
                         ])),
                   ],
                 );
@@ -151,16 +143,14 @@ class HomePage extends StatelessWidget {
                         : contactsList,
                   ),
                   SizedBox(height: isCompact ? 10 : 20),
-                  HomeTabView(tabs: [
+                  const HomeTabView(tabs: [
                     HomeTab(
-                      tab: const TpTab(icon: TpIcons.phone, label: 'Call'),
-                      background: context.tp.colors.bgRaised,
-                      child: const CallControls(),
+                      tab: TpTab(icon: TpIcons.phone, label: 'Call'),
+                      child: CallControls(),
                     ),
                     HomeTab(
-                      tab: const TpTab(icon: TpIcons.chat, label: 'Chat'),
-                      background: context.tp.colors.bgPanel,
-                      child: const Padding(
+                      tab: TpTab(icon: TpIcons.chat, label: 'Chat'),
+                      child: Padding(
                           padding: EdgeInsets.only(
                               left: 10, right: 10, top: 5, bottom: 10),
                           child: ChatWidget()),

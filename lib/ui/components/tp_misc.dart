@@ -104,12 +104,13 @@ class TpAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final TpThemeData theme = context.tp;
     return Container(
       width: radius * 2,
       height: radius * 2,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: backgroundColor ?? context.tp.colors.accent,
+        color: backgroundColor ?? theme.colors.accent,
         shape: BoxShape.circle,
       ),
       child: child,
@@ -170,9 +171,10 @@ class TpChip extends StatelessWidget {
       decoration: BoxDecoration(
         color: theme.colors.bgRaised,
         borderRadius: BorderRadius.circular(theme.radii.chip),
-        border: outlined
-            ? Border.all(color: theme.colors.outline.withValues(alpha: 0.35))
-            : null,
+        border: Border.all(
+          color:
+              outlined ? theme.colors.borderHover : theme.colors.borderSubtle,
+        ),
       ),
       child: child,
     );

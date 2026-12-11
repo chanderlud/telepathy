@@ -40,12 +40,8 @@ class RoomDetailsWidget extends StatelessWidget {
     final List<String> offline =
         room.peerIds.where((p) => !online.contains(p)).toList();
 
-    return Container(
+    return TpSurface(
       padding: const EdgeInsets.only(bottom: 12, left: 12, right: 12, top: 8),
-      decoration: BoxDecoration(
-        color: context.tp.colors.bgPanel,
-        borderRadius: BorderRadius.circular(10.0),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,

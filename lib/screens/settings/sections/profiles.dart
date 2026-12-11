@@ -207,9 +207,12 @@ class ProfileSettingsState extends State<ProfileSettings> {
     final telepathy = context.read<Telepathy>();
 
     return Container(
+      // Clipped so the striped rows follow the rounded corners.
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: context.tp.colors.bgApp,
-        borderRadius: BorderRadius.circular(5),
+        color: context.tp.colors.bgPanel,
+        borderRadius: BorderRadius.circular(context.tp.radii.lg),
+        border: Border.all(color: context.tp.colors.borderSubtle),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
@@ -222,7 +225,7 @@ class ProfileSettingsState extends State<ProfileSettings> {
               if (even ? index % 2 == 0 : index % 2 != 0) {
                 return builderContext.tp.colors.transparent;
               } else {
-                return builderContext.tp.colors.bgPanel;
+                return builderContext.tp.colors.bgRaised;
               }
             }
 
@@ -238,11 +241,6 @@ class ProfileSettingsState extends State<ProfileSettings> {
                   return Container(
                     decoration: BoxDecoration(
                       color: colorPicker(index),
-                      borderRadius: index == 0
-                          ? const BorderRadius.only(
-                              topLeft: Radius.circular(5),
-                              topRight: Radius.circular(5))
-                          : null,
                     ),
                     padding: const EdgeInsets.only(
                         top: 5, bottom: 5, left: 20, right: 10),

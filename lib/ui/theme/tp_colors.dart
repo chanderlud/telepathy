@@ -42,34 +42,58 @@ class TpColors {
   Color get selectionOnAccent => const Color(0x59FFFFFF);
   Color get focusRing => Color.lerp(accent, const Color(0xFFFFFFFF), 0.35)!;
 
-  // Surfaces, from darkest to lightest.
-  Color get bgSunken => const Color(0xFF121212);
-  Color get bgPanel => const Color(0xFF191919);
-  Color get bgApp => const Color(0xFF222425);
-  Color get bgRaised => const Color(0xFF27292A);
+  /// A faint accent wash for selected rows and ghost button hovers.
+  Color get accentSoft => accent.withValues(alpha: 0.16);
+
+  /// Outline of selected or live items, such as the contact in a call.
+  Color get accentBorder => accent.withValues(alpha: 0.6);
+
+  // Surfaces, from darkest to lightest. The window background is the
+  // deepest layer; panels, rows, and floating surfaces rise above it in
+  // cool neutral steps.
+  Color get bgSunken => const Color(0xFF111216);
+  Color get bgApp => const Color(0xFF131418);
+  Color get bgPanel => const Color(0xFF1A1B20);
+  Color get bgRaised => const Color(0xFF23252B);
 
   /// Floating surfaces such as menus and dropdown lists. Lighter than
   /// [bgRaised] so they lift off the fields and cards that open them.
-  Color get bgOverlay => const Color(0xFF323437);
-  Color get scrim => const Color(0x8A000000);
+  Color get bgOverlay => const Color(0xFF2C2E35);
+  Color get scrim => const Color(0x9E000000);
+
+  /// Drop shadow under floating surfaces.
+  Color get shadow => const Color(0x8C000000);
   Color get transparent => const Color(0x00000000);
 
   // Text.
-  Color get textPrimary => const Color(0xFFFFFFFF);
-  Color get textMuted => const Color(0xFFBDBDBD);
-  Color get textHint => const Color(0xFFA9A9AA);
-  Color get textDisabled => const Color(0xFF757575);
+  Color get textPrimary => const Color(0xFFF5F6F8);
+  Color get textMuted => const Color(0xFFC3C6CE);
+  Color get textHint => const Color(0xFFA2A6B0);
+  Color get textDisabled => const Color(0xFF6F737D);
 
   // Lines and tracks.
   Color get outline => const Color(0xFFFFFFFF);
-  Color get borderStrong => const Color(0xFFBDBDBD);
-  Color get borderMuted => const Color(0xFF757575);
-  Color get borderSubtle => const Color(0x1FFFFFFF);
-  Color get track => const Color(0xFF80848E);
+
+  /// Hovered field outlines and other emphasized edges.
+  Color get borderStrong => const Color(0xFFA4A8B2);
+
+  /// Resting outline of fields and selects.
+  Color get borderMuted => const Color(0xFF545862);
+
+  /// Hairline edge of rows, chips, and buttons; brightens on hover to
+  /// [borderHover].
+  Color get borderDefault => const Color(0x24FFFFFF);
+  Color get borderHover => const Color(0x47FFFFFF);
+
+  /// Panel edges, dividers, and disabled outlines.
+  Color get borderSubtle => const Color(0x17FFFFFF);
+
+  /// The unfilled part of sliders, the off switch, and unlit meter bars.
+  Color get track => const Color(0xFF3A3D45);
 
   // Status.
-  Color get danger => const Color(0xFFDC2626);
-  Color get dangerText => const Color(0xFFCF6679);
+  Color get danger => const Color(0xFFE0353A);
+  Color get dangerText => const Color(0xFFF07A8A);
   Color get success => const Color(0xFF22C55E);
   Color get warning => const Color(0xFFFFC107);
   Color get warningText => const Color(0xFFFF8F00);
@@ -81,11 +105,11 @@ class TpColors {
   Color get meterHigh => const Color(0xFFF44336);
 
   // Interaction state overlays drawn over a component's own fill.
-  Color get hoverOverlay => const Color(0x0DFFFFFF);
-  Color get pressedOverlay => const Color(0x17FFFFFF);
+  Color get hoverOverlay => const Color(0x14FFFFFF);
+  Color get pressedOverlay => const Color(0x24FFFFFF);
 
   /// Hover and keyboard highlight for rows in menus and dropdown lists.
-  Color get menuHighlight => const Color(0x1AFFFFFF);
+  Color get menuHighlight => const Color(0x1FFFFFFF);
 
   /// The selected row in a menu or dropdown list: a solid accent fill with
   /// [onAccent] text, matching selected navigation items.

@@ -484,8 +484,8 @@ class _TpTextFieldState extends State<TpTextField>
             : focused
                 ? theme.colors.accent
                 : hovering
-                    ? theme.colors.textPrimary
-                    : theme.colors.borderStrong;
+                    ? theme.colors.borderStrong
+                    : theme.colors.borderMuted;
     final Color fill = hovering && !focused
         ? Color.alphaBlend(theme.colors.hoverOverlay, theme.colors.bgRaised)
         : theme.colors.bgRaised;

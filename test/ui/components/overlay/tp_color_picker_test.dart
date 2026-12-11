@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/ui/components/tp_color_picker.dart';
+import 'package:telepathy/ui/theme/tp_theme.dart';
 
 import '../../support.dart';
 
@@ -139,7 +140,7 @@ void main() {
             of: find.byType(EditableText), matching: find.byType(DecoratedBox))
         .first);
     expect((box.decoration as BoxDecoration).border,
-        Border.all(color: const Color(0xFFCF6679)));
+        Border.all(color: TpThemeData.dark().colors.dangerText));
 
     // Non-hex characters, including emoji and full-width letters, are kept
     // and flagged instead of being dropped into a different valid color.

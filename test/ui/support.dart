@@ -38,7 +38,7 @@ Widget tpTestApp({
   );
 }
 
-/// Loads the bundled Nunito faces so golden text matches production.
+/// Loads the bundled Nunito faces so text metrics match production.
 Future<void> loadNunito() async {
   final FontLoader loader = FontLoader('Nunito');
   for (final String name in const <String>[

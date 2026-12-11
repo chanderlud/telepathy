@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/screens/settings/header.dart';
 import 'package:telepathy/screens/settings/view.dart';
 
-import '../../goldens/support/golden_app.dart';
+import '../../support/mock_app.dart';
 import '../../support/control_finders.dart';
 import 'support/layout_harness.dart';
 
@@ -23,7 +23,7 @@ void main() {
 
   /// Boots the app and opens Settings from the gear button.
   Future<void> openSettingsPage(WidgetTester tester) async {
-    final GoldenApp app = await GoldenApp.create('demo');
+    final MockApp app = await MockApp.create('demo');
     await app.pump(tester);
     await openSettings(tester);
     expect(find.byType(SettingsPage), findsOneWidget);
@@ -122,7 +122,7 @@ void main() {
   testWidgets(
       'on a phone-sized screen system back asks first, and Leave closes '
       'Settings', (WidgetTester tester) async {
-    final GoldenApp app = await GoldenApp.create('demo');
+    final MockApp app = await MockApp.create('demo');
     await app.pump(tester, size: narrowCanvas);
     await openSettings(tester);
     // The section menu is behind the hamburger button at this width.
@@ -269,7 +269,7 @@ void main() {
     });
 
     Future<void> openAlone(WidgetTester tester) async {
-      final GoldenApp app = await GoldenApp.create('demo');
+      final MockApp app = await MockApp.create('demo');
       await app.pump(tester,
           home: const SettingsPage(
               constraints: BoxConstraints.tightFor(width: 1000, height: 700)));

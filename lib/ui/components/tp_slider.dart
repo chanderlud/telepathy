@@ -187,8 +187,10 @@ class _TpSliderState extends State<TpSlider>
       painter: _SliderPainter(
         fraction: fraction,
         activeColor: theme.colors.accent,
-        inactiveColor: theme.colors.bgSunken,
+        inactiveColor: theme.colors.track,
         thumbColor: theme.colors.accent,
+        ringColor: theme.colors.textPrimary,
+        haloColor: active ? theme.colors.accentSoft : null,
         thumbSize: active ? TpSlider.thumbSize + 2 : TpSlider.thumbSize,
         focusColor: showFocusRing ? theme.colors.focusRing : null,
         focusGap: theme.focus.gap,
@@ -278,6 +280,8 @@ class _SliderPainter extends CustomPainter {
     required this.activeColor,
     required this.inactiveColor,
     required this.thumbColor,
+    required this.ringColor,
+    required this.haloColor,
     required this.thumbSize,
     required this.focusColor,
     required this.focusGap,
@@ -288,6 +292,12 @@ class _SliderPainter extends CustomPainter {
   final Color activeColor;
   final Color inactiveColor;
   final Color thumbColor;
+
+  /// The light ring that separates the thumb from the filled track.
+  final Color ringColor;
+
+  /// A soft disc behind the thumb while hovered or dragged.
+  final Color? haloColor;
   final double thumbSize;
   final Color? focusColor;
   final double focusGap;
@@ -310,7 +320,18 @@ class _SliderPainter extends CustomPainter {
       );
     }
     final Offset center = Offset(x, cy);
+    if (haloColor != null) {
+      canvas.drawCircle(center, thumbSize / 2 + 7, Paint()..color = haloColor!);
+    }
     canvas.drawCircle(center, thumbSize / 2, Paint()..color = thumbColor);
+    canvas.drawCircle(
+      center,
+      thumbSize / 2 - 1,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2
+        ..color = ringColor,
+    );
     if (focusColor != null) {
       canvas.drawCircle(
         center,
@@ -329,6 +350,8 @@ class _SliderPainter extends CustomPainter {
       old.activeColor != activeColor ||
       old.inactiveColor != inactiveColor ||
       old.thumbColor != thumbColor ||
+      old.ringColor != ringColor ||
+      old.haloColor != haloColor ||
       old.thumbSize != thumbSize ||
       old.focusColor != focusColor;
 }

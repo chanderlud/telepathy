@@ -1,6 +1,5 @@
 import 'dart:typed_data';
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -19,18 +18,12 @@ import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/testing/mock_backend.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/screens/home/home_page.dart';
-import 'package:telepathy/ui/shell/telepathy_shell.dart';
 
-import '../../support/app_shell_harness.dart';
+import 'app_shell_harness.dart';
 
-/// Canvas sizes used across the golden suite.
+/// Canvas sizes for the wide desktop and narrow phone layouts.
 const Size wideCanvas = Size(1280, 800);
 const Size narrowCanvas = Size(400, 800);
-
-/// The whole rendered app, including routes and dialogs on the navigator
-/// overlay. Captures always cover the full canvas so layout drift anywhere
-/// on screen shows up in the diff.
-final Finder appSurface = find.byType(TelepathyShell);
 
 /// Finds an `SvgPicture.asset` by its asset name. Most icon buttons carry
 /// no text, so the icon asset is a stable handle.
@@ -52,48 +45,6 @@ Future<void> settle(WidgetTester tester, {int steps = 8}) async {
   }
 }
 
-/// Declares a golden test: tagged `golden` (see dart_test.yaml) and run
-/// with [platform] as the target platform. Linux is the default because
-/// Telepathy is a desktop app first and Linux selects the compact desktop
-/// density, mouse-first scrollbars, and desktop text editing.
-void goldenTest(
-  String description,
-  Future<void> Function(WidgetTester tester) body, {
-  TargetPlatform platform = TargetPlatform.linux,
-}) {
-  testWidgets(
-    description,
-    (WidgetTester tester) async {
-      // A blinking caret would make focused-field captures flaky.
-      EditableText.debugDeterministicCursor = true;
-      addTearDown(() => EditableText.debugDeterministicCursor = false);
-      // The debug-mode banner is not part of the product's look.
-      WidgetsApp.debugAllowBannerOverride = false;
-      addTearDown(() => WidgetsApp.debugAllowBannerOverride = true);
-      await body(tester);
-    },
-    tags: const <String>['golden'],
-    variant: TargetPlatformVariant.only(platform),
-  );
-}
-
-/// Compares the whole canvas against test/goldens/goldens/[name].png.
-Future<void> expectGolden(WidgetTester tester, String name) async {
-  await expectLater(appSurface, matchesGoldenFile('goldens/$name.png'));
-}
-
-/// Hovers a mouse over the center of [target] and lets hover effects
-/// finish. The pointer is removed when the test ends.
-Future<void> hover(WidgetTester tester, Finder target) async {
-  final TestGesture mouse =
-      await tester.createGesture(kind: PointerDeviceKind.mouse);
-  addTearDown(mouse.removePointer);
-  await mouse.addPointer(location: Offset.zero);
-  await tester.pump();
-  await mouse.moveTo(tester.getCenter(target));
-  await settle(tester, steps: 4);
-}
-
 /// Opens the settings route through the gear button in the call controls,
 /// the same way a user gets there.
 Future<void> openSettings(WidgetTester tester) async {
@@ -103,8 +54,8 @@ Future<void> openSettings(WidgetTester tester) async {
 
 /// The real app wired to the mock backend from lib/core/testing, the same
 /// way lib/mock_main.dart boots it, with fakes only at the Rust bridge.
-class GoldenApp {
-  GoldenApp._({
+class MockApp {
+  MockApp._({
     required this.mock,
     required this.telepathy,
     required this.options,
@@ -119,7 +70,7 @@ class GoldenApp {
   });
 
   final MockAppContext mock;
-  final GoldenTelepathy telepathy;
+  final MockAppTelepathy telepathy;
   final SharedPreferencesAsync options;
   final AudioSettingsController audioSettings;
   final PreferencesController preferences;
@@ -128,14 +79,14 @@ class GoldenApp {
   final StatisticsController statistics;
   final ChatStateController chat;
   final AudioDevices audioDevices;
-  final GoldenOverlay overlay;
+  final MockAppOverlay overlay;
 
   StateController get state => mock.stateController;
   ProfilesController get profiles => mock.profilesController;
 
   /// Boots [scenario] (`demo`, `room-active`, or `empty`). Call it inside
   /// the test body so the scenario's timers run on the fake clock.
-  static Future<GoldenApp> create(String scenario) async {
+  static Future<MockApp> create(String scenario) async {
     FlutterSecureStorage.setMockInitialValues(<String, String>{});
     SharedPreferencesAsyncPlatform.instance =
         InMemorySharedPreferencesAsync.empty();
@@ -144,8 +95,8 @@ class GoldenApp {
     final SharedPreferencesAsync options = SharedPreferencesAsync();
     final MockAppContext mock =
         await createMockAppContext(scenario: scenario, options: options);
-    final GoldenTelepathy telepathy =
-        GoldenTelepathy(stateController: mock.stateController);
+    final MockAppTelepathy telepathy =
+        MockAppTelepathy(stateController: mock.stateController);
 
     final AudioSettingsController audioSettings =
         AudioSettingsController(options: options);
@@ -158,9 +109,9 @@ class GoldenApp {
 
     final NetworkSettingsController network =
         NetworkSettingsController(options: options)
-          ..networkConfig = GoldenNetworkConfig()
-          ..screenshareConfig = GoldenScreenshareConfig()
-          ..codecConfig = GoldenCodecConfig()
+          ..networkConfig = MockAppNetworkConfig()
+          ..screenshareConfig = MockAppScreenshareConfig()
+          ..codecConfig = MockAppCodecConfig()
           ..overlayConfig = OverlayConfig(
             enabled: true,
             x: 24,
@@ -173,7 +124,7 @@ class GoldenApp {
             backgroundColor: const Color(0xCC1E1B4B),
           );
 
-    return GoldenApp._(
+    return MockApp._(
       mock: mock,
       telepathy: telepathy,
       options: options,
@@ -184,7 +135,7 @@ class GoldenApp {
       statistics: StatisticsController(),
       chat: ChatStateController(mock.soundPlayer, mock.stateController),
       audioDevices: AudioDevices(telepathy: telepathy),
-      overlay: GoldenOverlay(),
+      overlay: MockAppOverlay(),
     );
   }
 
@@ -214,43 +165,12 @@ class GoldenApp {
     await pumpInShell(tester, home, providers: providers, size: size);
     await settle(tester);
   }
-
-  /// Puts [contact] into an active direct call through the real lifecycle
-  /// path (pending, then active). The call timer is a wall-clock Stopwatch
-  /// that only `setStatus('Active')` and promotion start, so the status
-  /// label is assigned directly; the duration then reads 00:00:00 in every
-  /// run.
-  void startCallWith(Contact contact) {
-    state.status = 'Active';
-    state.setPendingContact(contact);
-    state.setActiveContact(contact);
-  }
-
-  /// Feeds one statistics sample, as the backend does during a call.
-  void reportStatistics() {
-    statistics.setStatistics(Statistics(
-      inputLevel: 0.42,
-      outputLevel: 0.67,
-      latency: BigInt.from(38),
-      uploadBandwidth: BigInt.from(48200),
-      downloadBandwidth: BigInt.from(51700),
-      loss: BigInt.zero,
-    ));
-  }
-
-  Contact contactNamed(String nickname) => profiles.contacts.values
-      .firstWhere((Contact contact) => contact.nickname() == nickname);
-
-  /// A context under the app's navigator, for opening the dialog helpers
-  /// the way the app's own callers do.
-  BuildContext navigatorContext(WidgetTester tester) =>
-      tester.state<NavigatorState>(find.byType(Navigator).first).context;
 }
 
 /// [MockTelepathy] with realistic audio devices so the device dropdowns
 /// have entries to show.
-class GoldenTelepathy extends MockTelepathy {
-  GoldenTelepathy({required super.stateController});
+class MockAppTelepathy extends MockTelepathy {
+  MockAppTelepathy({required super.stateController});
 
   @override
   Future<(List<AudioDevice>, List<AudioDevice>)> listDevices() async => (
@@ -276,49 +196,7 @@ class GoldenTelepathy extends MockTelepathy {
       );
 }
 
-/// A chat message as the Rust core would deliver it.
-class GoldenChatMessage implements ChatMessage {
-  GoldenChatMessage({
-    required String text,
-    required String senderPeerId,
-    required String time,
-    List<(String, Uint8List)> attachments = const <(String, Uint8List)>[],
-  })  : _text = text,
-        _senderPeerId = senderPeerId,
-        _time = time,
-        _attachments = attachments;
-
-  final String _text;
-  final String _senderPeerId;
-  final String _time;
-  final List<(String, Uint8List)> _attachments;
-
-  @override
-  String get text => _text;
-
-  @override
-  String time() => _time;
-
-  @override
-  bool isSender({required String identity}) => identity == _senderPeerId;
-
-  @override
-  List<(String, Uint8List)> attachments() => _attachments;
-
-  @override
-  void clearAttachments() {}
-
-  @override
-  void dispose() {}
-
-  @override
-  bool get isDisposed => false;
-
-  @override
-  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class GoldenNetworkConfig implements NetworkConfig {
+class MockAppNetworkConfig implements NetworkConfig {
   @override
   int getListenPort() => 40142;
 
@@ -347,9 +225,9 @@ class GoldenNetworkConfig implements NetworkConfig {
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class GoldenScreenshareConfig implements ScreenshareConfig {
+class MockAppScreenshareConfig implements ScreenshareConfig {
   @override
-  Future<Capabilities> capabilities() async => GoldenCapabilities();
+  Future<Capabilities> capabilities() async => MockAppCapabilities();
 
   @override
   Future<RecordingConfig?> recordingConfig() async => null;
@@ -367,7 +245,7 @@ class GoldenScreenshareConfig implements ScreenshareConfig {
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class GoldenCapabilities implements Capabilities {
+class MockAppCapabilities implements Capabilities {
   @override
   List<String> encoders() =>
       const <String>['h264_vaapi', 'libx264', 'libvpx-vp9'];
@@ -382,7 +260,7 @@ class GoldenCapabilities implements Capabilities {
   bool get isDisposed => false;
 }
 
-class GoldenCodecConfig implements CodecConfig {
+class MockAppCodecConfig implements CodecConfig {
   @override
   (bool, bool, double) toValues() => (true, true, 5.0);
 
@@ -417,7 +295,7 @@ class GoldenCodecConfig implements CodecConfig {
 }
 
 /// The Windows overlay bridge, reporting a 2560x1440 screen.
-class GoldenOverlay implements rust.Overlay {
+class MockAppOverlay implements rust.Overlay {
   @override
   (int, int) screenResolution() => (2560, 1440);
 

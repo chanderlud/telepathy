@@ -1,6 +1,6 @@
 ---
 name: flutter-ui
-description: Add or restyle Telepathy Flutter screens and design-system components. Covers tokens, interaction, widget and golden tests, and checking UI dependencies.
+description: Add or restyle Telepathy Flutter screens and design-system components. Covers tokens, interaction, widget tests, and checking UI dependencies.
 ---
 
 # Flutter UI
@@ -19,10 +19,10 @@ description: Add or restyle Telepathy Flutter screens and design-system componen
 
 - For a component, pump `tpTestApp(home: ...)` from `test/ui/support.dart`. It installs the theme on a `WidgetsApp` and can include a toast host. TelepathyTheme.of reports a missing theme in debug builds, so pump components inside it rather than a bare `WidgetsApp`.
 - For a screen or dialog flow, use `pumpInShell` from `test/support/app_shell_harness.dart` with the needed providers. For the real home layout, use `Harness.create()`, `setCanvasSize` and `pumpApp` from `test/widgets/home/support/layout_harness.dart`.
-- Screens read controllers from the provider tree. A new provider goes into three lists with the same type: `lib/main.dart` and `lib/mock_main.dart`, spelled `Provider<T>.value(...)` or `ChangeNotifierProvider<T>.value(...)` because `test/architecture/entry_point_providers_test.dart` compares the two, and the screen harness in `test/goldens/support/golden_app.dart`.
+- Screens read controllers from the provider tree. A new provider goes into three lists with the same type: `lib/main.dart` and `lib/mock_main.dart`, spelled `Provider<T>.value(...)` or `ChangeNotifierProvider<T>.value(...)` because `test/architecture/entry_point_providers_test.dart` compares the two, and the mock-backend app harness in `test/support/mock_app.dart`.
 - Drive controls by visible text or semantics. `test/support/control_finders.dart` supplies `buttonOf`, `textFieldLabelled`, `toggleIn` and `findSlider`, so tests can keep finding the action when its widget type changes. Check the resulting value, focus, navigation or semantics.
 - CI's launch checks fail when the app logs a framework exception during startup, including the missing-theme report, so run the app once after changing how it is wired.
-- Nunito loads automatically under `test/goldens/`. Elsewhere, use `setUpAll(Harness.loadAppFont)` for production text metrics. After a UI change, compare the screen and component images on Linux with the CI Flutter version. [Golden test guide](../../../test/goldens/README.md)
+- Use `setUpAll(Harness.loadAppFont)` or `setUpAll(loadNunito)` from `test/ui/support.dart` when a test depends on production text metrics. After a visual change, check the affected screens in the running app (`flutter run -t lib/mock_main.dart`) and include screenshots in the pull request.
 - Work that waits on the platform, a background isolate or the network can outlive the call or screen it started in. Read the call generation before the first `await`, pass it along, and compare it before attaching, editing or reporting anything, and in every catch. In a widget test, make a held `Completer` in the test body rather than in `setUp`, and wait for a background read by alternating `tester.runAsync` with `tester.pump()` until a predicate holds. [Chat work that outlives its call](../../../docs/solutions/runtime-errors/chat-work-outlives-its-call.md)
 
 ## Read-only text that can be copied

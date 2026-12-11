@@ -232,9 +232,16 @@ class _TpToastPresenterState extends State<_TpToastPresenter>
                   constraints: const BoxConstraints(maxWidth: 480),
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: theme.colors.bgRaised,
+                      color: theme.colors.bgOverlay,
                       borderRadius: BorderRadius.circular(theme.radii.lg),
-                      border: Border.all(color: theme.colors.borderSubtle),
+                      border: Border.all(color: theme.colors.borderDefault),
+                      boxShadow: <BoxShadow>[
+                        BoxShadow(
+                          color: theme.colors.shadow,
+                          blurRadius: 24,
+                          offset: const Offset(0, 8),
+                        ),
+                      ],
                     ),
                     child: Padding(
                       padding: EdgeInsets.symmetric(
