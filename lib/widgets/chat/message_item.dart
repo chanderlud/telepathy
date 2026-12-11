@@ -1,8 +1,8 @@
 import 'package:telepathy/core/utils/io_shim.dart';
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:telepathy/widgets/chat/attachment_list.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class MessageItem extends StatelessWidget {
   final ChatMessage message;
@@ -31,8 +31,8 @@ class MessageItem extends StatelessWidget {
           margin: const EdgeInsets.symmetric(vertical: 5),
           decoration: BoxDecoration(
             color: isSender
-                ? Theme.of(context).colorScheme.secondary
-                : Theme.of(context).colorScheme.tertiaryContainer,
+                ? context.tp.colors.accentHover
+                : context.tp.colors.bgRaised,
             borderRadius: BorderRadius.only(
               topLeft: const Radius.circular(10.0),
               topRight: const Radius.circular(10.0),
@@ -44,21 +44,23 @@ class MessageItem extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              Theme(
-                data: ThemeData(
-                  textSelectionTheme: TextSelectionThemeData(
-                    selectionColor: isSender ? Colors.blue : null,
-                  ),
+              // Flexible lets long messages wrap inside the bubble instead
+              // of overflowing the row.
+              Flexible(
+                child: TpSelectableText(
+                  message.text,
+                  // The accent selection would vanish on the accent-filled
+                  // sent bubble, so sent text selects in translucent white.
+                  selectionColor: isSender
+                      ? context.tp.colors.selectionOnAccent
+                      : context.tp.colors.selection,
                 ),
-                child: SelectableText(message.text),
               ),
               const SizedBox(width: 5),
               Text(
                 message.time(),
-                style: TextStyle(
-                  fontSize: 10,
-                  color: isSender ? Colors.white60 : Colors.grey,
-                ),
+                style: context.tp.type.micro
+                    .copyWith(color: context.tp.colors.textMuted),
               ),
             ],
           ),

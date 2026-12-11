@@ -2,8 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart' hide Overlay;
+import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -107,7 +106,7 @@ Future<void> main(List<String> args) async {
 
   ArcHost host = soundPlayer.host();
 
-  final chatStateController = ChatStateController(soundPlayer);
+  final chatStateController = ChatStateController(soundPlayer, stateController);
 
   /// called when there is an incoming call
   FutureOr<bool> acceptCall(
@@ -273,6 +272,10 @@ Future<void> main(List<String> args) async {
   }
 
   final audioDevices = AudioDevices(telepathy: telepathy);
+  audioDevices.addListener(() => audioSettingsController.rememberDeviceNames(
+        inputDevices: audioDevices.inputDevices,
+        outputDevices: audioDevices.outputDevices,
+      ));
 
   // apply options to the instance
   telepathy.setRmsThreshold(decimal: audioSettingsController.inputSensitivity);
@@ -298,18 +301,25 @@ Future<void> main(List<String> args) async {
   runApp(
     MultiProvider(
       providers: [
-        ChangeNotifierProvider.value(value: profilesController),
-        ChangeNotifierProvider.value(value: audioSettingsController),
-        ChangeNotifierProvider.value(value: networkSettingsController),
-        ChangeNotifierProvider.value(value: preferencesController),
-        ChangeNotifierProvider.value(value: interfaceController),
-        ChangeNotifierProvider.value(value: stateController),
-        ChangeNotifierProvider.value(value: statisticsController),
-        ChangeNotifierProvider.value(value: chatStateController),
-        ChangeNotifierProvider.value(value: audioDevices),
-        Provider.value(value: telepathy),
-        Provider.value(value: soundPlayer),
-        Provider.value(value: overlay),
+        ChangeNotifierProvider<ProfilesController>.value(
+            value: profilesController),
+        ChangeNotifierProvider<AudioSettingsController>.value(
+            value: audioSettingsController),
+        ChangeNotifierProvider<NetworkSettingsController>.value(
+            value: networkSettingsController),
+        ChangeNotifierProvider<PreferencesController>.value(
+            value: preferencesController),
+        ChangeNotifierProvider<InterfaceController>.value(
+            value: interfaceController),
+        ChangeNotifierProvider<StateController>.value(value: stateController),
+        ChangeNotifierProvider<StatisticsController>.value(
+            value: statisticsController),
+        ChangeNotifierProvider<ChatStateController>.value(
+            value: chatStateController),
+        ChangeNotifierProvider<AudioDevices>.value(value: audioDevices),
+        Provider<Telepathy>.value(value: telepathy),
+        Provider<SoundPlayer>.value(value: soundPlayer),
+        Provider<Overlay>.value(value: overlay),
       ],
       child: const TelepathyApp(),
     ),

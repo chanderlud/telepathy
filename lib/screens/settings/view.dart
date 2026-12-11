@@ -1,8 +1,8 @@
 import 'dart:core';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart' hide Overlay;
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/screens/settings/header.dart';
 import 'package:telepathy/screens/settings/logs.dart';
@@ -12,6 +12,7 @@ import 'package:telepathy/screens/settings/sections/general.dart';
 import 'package:telepathy/screens/settings/sections/networking.dart';
 import 'package:telepathy/screens/settings/sections/overlay.dart';
 import 'package:telepathy/screens/settings/sections/profiles.dart';
+import 'package:telepathy/ui/ui.dart';
 
 enum SettingsSection {
   general,
@@ -108,6 +109,27 @@ class SettingsPageState extends State<SettingsPage>
     _setMenuVisibility(false);
   }
 
+  /// Leaves the Settings page, asking first when the Networking form has
+  /// unsaved changes. When the page is the app's only route there is
+  /// nothing to return to: the system back button keeps the platform's
+  /// behavior for the last route instead of emptying the navigator.
+  Future<void> _leave({bool fromSystemBack = false}) async {
+    if (_section == SettingsSection.networking &&
+        (_key.currentState?.unsavedChanges ?? false)) {
+      bool leave = await unsavedConfirmation(context);
+      if (!leave) return;
+    }
+
+    if (mounted) {
+      final NavigatorState navigator = Navigator.of(context);
+      if (navigator.canPop()) {
+        navigator.pop();
+      } else if (fromSystemBack) {
+        await SystemNavigator.pop();
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     BoxConstraints constraints = widget.constraints;
@@ -131,7 +153,7 @@ class SettingsPageState extends State<SettingsPage>
       showMenu = false;
     }
 
-    return SafeArea(
+    final Widget page = SafeArea(
         bottom: false,
         child: Stack(
           children: [
@@ -192,7 +214,7 @@ class SettingsPageState extends State<SettingsPage>
                           child: Container(
                             width: 200,
                             decoration: BoxDecoration(
-                              color: Theme.of(context).colorScheme.surfaceDim,
+                              color: context.tp.colors.bgSunken,
                               borderRadius: const BorderRadius.only(
                                 topRight: Radius.circular(8),
                                 bottomRight: Radius.circular(8),
@@ -213,17 +235,7 @@ class SettingsPageState extends State<SettingsPage>
                       child: SettingsHeader(
                         isNarrow: constraints.maxWidth < 600,
                         showMenu: showMenu ?? true,
-                        onBack: () async {
-                          if (_section == SettingsSection.networking &&
-                              (_key.currentState?.unsavedChanges ?? false)) {
-                            bool leave = await unsavedConfirmation(context);
-                            if (!leave) return;
-                          }
-
-                          if (context.mounted) {
-                            Navigator.of(context).pop();
-                          }
-                        },
+                        onBack: _leave,
                         onToggleMenu: () =>
                             _setMenuVisibility(!(showMenu ?? true)),
                       ),
@@ -234,6 +246,17 @@ class SettingsPageState extends State<SettingsPage>
             ),
           ],
         ));
+
+    // The Networking form can hold unsaved changes, so while it is showing,
+    // the system back button does not pop the page on its own: it goes
+    // through [_leave], like the header's back button.
+    return PopScope<Object?>(
+      canPop: _section != SettingsSection.networking,
+      onPopInvokedWithResult: (bool didPop, Object? result) {
+        if (!didPop) _leave(fromSystemBack: true);
+      },
+      child: page,
+    );
   }
 
   Future<void> tapHandler(SettingsSection target) async {

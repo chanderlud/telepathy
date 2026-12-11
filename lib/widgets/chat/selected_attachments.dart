@@ -1,7 +1,6 @@
 import 'dart:typed_data';
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
+import 'package:flutter/widgets.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class SelectedAttachments extends StatefulWidget {
   final List<(String, Uint8List)> attachments;
@@ -25,17 +24,16 @@ class _SelectedAttachmentsState extends State<SelectedAttachments> {
     final chips = widget.attachments.map((attachment) {
       final name = attachment.$1;
 
-      return InkWell(
-        mouseCursor: SystemMouseCursors.basic,
-        onTap: () {},
-        onHover: (hovered) => setState(() => _hovered[name] = hovered),
+      return MouseRegion(
+        onEnter: (_) => setState(() => _hovered[name] = true),
+        onExit: (_) => setState(() => _hovered[name] = false),
         child: Stack(
           children: [
             Container(
               decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.tertiaryContainer,
+                color: context.tp.colors.bgRaised,
                 borderRadius: BorderRadius.circular(10.0),
-                border: Border.all(color: Colors.grey.shade400),
+                border: Border.all(color: context.tp.colors.borderStrong),
               ),
               margin: const EdgeInsets.only(top: 5, right: 5),
               child: Padding(
@@ -47,22 +45,19 @@ class _SelectedAttachmentsState extends State<SelectedAttachments> {
             if (_hovered[name] ?? false)
               Positioned(
                 right: 0,
-                child: InkWell(
-                  mouseCursor: SystemMouseCursors.click,
-                  onTap: () => widget.onRemove(name),
+                child: TpPressable(
+                  semanticLabel: 'Remove attachment $name',
+                  borderRadius: BorderRadius.circular(context.tp.radii.lg),
+                  onPressed: () => widget.onRemove(name),
                   child: Container(
                     decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.tertiaryContainer,
+                      color: context.tp.colors.bgRaised,
                       borderRadius: BorderRadius.circular(10.0),
                     ),
-                    child: SvgPicture.asset(
-                      'assets/icons/Trash.svg',
-                      semanticsLabel: 'Close attachment icon',
-                      colorFilter: const ColorFilter.mode(
-                        Color(0xFFdc2626),
-                        BlendMode.srcIn,
-                      ),
-                      width: 20,
+                    child: TpIcon(
+                      TpIcons.trash,
+                      color: context.tp.colors.danger,
+                      size: 20,
                     ),
                   ),
                 ),

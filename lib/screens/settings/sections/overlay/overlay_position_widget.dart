@@ -1,8 +1,8 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart' hide Overlay;
+import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/overlay.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class OverlayPositionWidget extends StatefulWidget {
   final double realMaxX;
@@ -120,8 +120,8 @@ class OverlayPositionWidgetState extends State<OverlayPositionWidget> {
 
         return Container(
           decoration: BoxDecoration(
-            border: Border.all(color: Colors.black, width: 2),
-            color: Theme.of(context).colorScheme.surface,
+            border: Border.all(color: context.tp.colors.bgSunken, width: 2),
+            color: context.tp.colors.bgApp,
           ),
           height: _maxY,
           child: Stack(
@@ -138,8 +138,7 @@ class OverlayPositionWidgetState extends State<OverlayPositionWidget> {
                         color: networkSettingsController
                             .overlayConfig.backgroundColor,
                         border: Border.all(
-                            color: Theme.of(context).colorScheme.secondary,
-                            width: 2),
+                            color: context.tp.colors.accentHover, width: 2),
                       ),
                       child: MouseRegion(
                         cursor: SystemMouseCursors.move,

@@ -1,8 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,11 +21,12 @@ import 'package:telepathy/core/utils/sound_effects.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/widgets/call/call_controls.dart';
 import 'package:telepathy/widgets/call/room_details_widget.dart';
-import 'package:telepathy/widgets/common/text_input.dart' as common_widgets;
 import 'package:telepathy/widgets/contacts/contact_widget.dart';
 import 'package:telepathy/widgets/contacts/room_widget.dart';
 
+import '../../support/control_finders.dart';
 import '../../support/fake_contact.dart';
+import '../../support/test_page.dart';
 
 /// Fakes of the rust bridge types used by the contact/room widgets.
 ///
@@ -395,23 +395,27 @@ Widget _harness({
   required Telepathy telepathy,
   required SoundPlayer player,
 }) {
-  return DefaultAssetBundle(
+  return buildPageInShell(
+    child,
     bundle: _SvgAwareAssetBundle(),
-    child: MultiProvider(
-      providers: [
-        ChangeNotifierProvider<StateController>.value(value: stateController),
-        ChangeNotifierProvider<ProfilesController>.value(
-          value: profilesController,
-        ),
-        Provider<Telepathy>.value(value: telepathy),
-        Provider<SoundPlayer>.value(value: player),
-      ],
-      child: MaterialApp(
-        home: Scaffold(body: child),
+    providers: [
+      ChangeNotifierProvider<StateController>.value(value: stateController),
+      ChangeNotifierProvider<ProfilesController>.value(
+        value: profilesController,
       ),
-    ),
+      Provider<Telepathy>.value(value: telepathy),
+      Provider<SoundPlayer>.value(value: player),
+    ],
   );
 }
+
+/// The call button of the contact or room row. Rows show it only while
+/// idle; an active or pending row shows the 'End call icon' instead.
+final Finder _callButton = buttonOf(find.bySemanticsLabel('Call icon'));
+
+/// The call button inside the row keyed [rowKey].
+Finder _callButtonIn(Key rowKey) => buttonOf(find.descendant(
+    of: find.byKey(rowKey), matching: find.bySemanticsLabel('Call icon')));
 
 /// Mark the contact as `Connected` so the call icon renders; otherwise the
 /// widget shows the Offline icon and there is no target to tap.
@@ -711,7 +715,7 @@ void main() {
         ),
       );
 
-      await tester.tap(find.byType(IconButton));
+      await tester.tap(_callButton);
       await tester.pump();
 
       expect(stateController.pendingContact, same(alice),
@@ -745,7 +749,7 @@ void main() {
         ),
       );
 
-      await tester.tap(find.byType(IconButton));
+      await tester.tap(_callButton);
       await tester.pump();
 
       expect(stateController.pendingContact, same(alice));
@@ -854,7 +858,7 @@ void main() {
 
       // Tap Alice's phone icon. The closure captures `target = alice`, registers
       // pending, and suspends on `await telepathy.startCall(contact: target)`.
-      await tester.tap(find.byType(IconButton));
+      await tester.tap(_callButton);
       await tester.pump();
 
       expect(stateController.pendingContact, same(alice),
@@ -927,15 +931,18 @@ void main() {
         ),
       );
 
-      await tester.tap(find.byType(IconButton).first);
+      await tester.tap(_callButtonIn(aliceKey));
       await tester.pump();
 
       expect(stateController.pendingContact, same(alice));
       expect(stateController.hasLiveCall, isTrue);
       expect(telepathy.startCallContacts, [alice]);
 
-      await tester.tap(find.byType(IconButton).last);
+      await tester.tap(_callButtonIn(bobKey));
       await tester.pump();
+      expect(find.text('There is a call already active'), findsOneWidget,
+          reason: 'the tap must reach Bob\'s call button, which refuses to '
+              'start a second call');
 
       expect(telepathy.startCallContacts, [alice],
           reason: 'second tap must not register a new startCall while the '
@@ -1004,7 +1011,7 @@ void main() {
         ),
       );
 
-      await tester.tap(find.byType(IconButton).last);
+      await tester.tap(_callButton);
       await tester.pump();
 
       expect(stateController.pendingRoom, same(alpha),
@@ -1036,7 +1043,7 @@ void main() {
         ),
       );
 
-      await tester.tap(find.byType(IconButton).last);
+      await tester.tap(_callButton);
       await tester.pump();
 
       expect(stateController.pendingRoom, same(alpha));
@@ -1080,7 +1087,7 @@ void main() {
         ),
       );
 
-      await tester.tap(find.byType(IconButton).last);
+      await tester.tap(_callButton);
       await tester.pump();
 
       final operation = telepathy.startOperations.single;
@@ -1141,7 +1148,7 @@ void main() {
         ),
       );
 
-      await tester.tap(find.byType(IconButton).last);
+      await tester.tap(_callButton);
       await tester.pump();
       telepathy.joinRoomCallers.single.completeError(
         const DartError(message: 'selected input device is unavailable'),
@@ -1171,9 +1178,8 @@ void main() {
         ),
       );
 
-      // Tap Alpha's phone icon. RoomWidget renders [Copy, Phone] in row order;
-// Phone is the last IconButton.
-      await tester.tap(find.byType(IconButton).last);
+      // Tap Alpha's phone icon.
+      await tester.tap(_callButton);
       await tester.pump();
 
       expect(stateController.pendingRoom, same(alpha),
@@ -1246,9 +1252,7 @@ void main() {
         ),
       );
 
-      // Each row's IconButtons are [Copy, Phone]; with two rooms the order is
-      // [Copy_α, Phone_α, Copy_β, Phone_β]. Alpha's Phone is at index 1.
-      await tester.tap(find.byType(IconButton).at(1));
+      await tester.tap(_callButtonIn(alphaKey));
       await tester.pump();
 
       expect(stateController.pendingRoom, same(alpha));
@@ -1257,9 +1261,11 @@ void main() {
         <String>['peer-1', 'peer-2'],
       ]);
 
-      // Bravo's Phone is at index 3.
-      await tester.tap(find.byType(IconButton).at(3));
+      await tester.tap(_callButtonIn(bravoKey));
       await tester.pump();
+      expect(find.text('There is a call already active'), findsOneWidget,
+          reason: 'the tap must reach Bravo\'s call button, which refuses to '
+              'start a second call');
 
       expect(
           telepathy.joinRoomMemberStrings,
@@ -1444,7 +1450,8 @@ void main() {
         ),
       );
 
-      await tester.tap(find.byType(IconButton).first);
+      // The mute button exposes no semantics label; find it by its icon.
+      await tester.tap(buttonOf(svgIcon('Microphone')));
       await tester.pump();
 
       expect(throwingPlayer.playCalls, 1,
@@ -1479,7 +1486,8 @@ void main() {
         ),
       );
 
-      await tester.tap(find.byType(IconButton).at(1));
+      // The deafen button exposes no semantics label; find it by its icon.
+      await tester.tap(buttonOf(svgIcon('Speaker')));
       await tester.pump();
 
       expect(throwingPlayer.playCalls, 1,
@@ -1575,7 +1583,7 @@ void main() {
       expect(stateController.pendingContact, same(alice),
           reason: 'fixture precondition: alice must be the pending target');
 
-      // Tapping the row body (not an IconButton) opens the edit dialog.
+      // Tapping the row body (not a button) opens the edit dialog.
       await tester.tap(find.text('Alice Ng'));
       await tester.pumpAndSettle();
 
@@ -1613,10 +1621,8 @@ void main() {
       await tester.tap(find.text('Alice Ng'));
       await tester.pumpAndSettle();
 
-      final common_widgets.TextInput input =
-          tester.widget<common_widgets.TextInput>(
-              find.byType(common_widgets.TextInput));
-      expect(input.enabled, isFalse,
+      expect(tester.getSemantics(find.byType(EditableText)),
+          isEnabledControl(false),
           reason: 'pending target must not allow identity-changing edits '
               'while the backend start request is in flight');
     });
@@ -1719,10 +1725,8 @@ void main() {
       expect(alpha.nickname, 'Alpha Room',
           reason: 'rejected rename must leave the room identity intact');
 
-      final common_widgets.TextInput input =
-          tester.widget<common_widgets.TextInput>(
-              find.byType(common_widgets.TextInput));
-      expect(input.enabled, isFalse,
+      expect(tester.getSemantics(find.byType(EditableText)),
+          isEnabledControl(false),
           reason: 'pending target must not allow identity-changing edits');
     });
   });

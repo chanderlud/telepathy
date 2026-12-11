@@ -1,14 +1,15 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
+import 'dart:typed_data';
+
+import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/types.dart';
-import 'package:telepathy/widgets/common/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
+import 'package:telepathy/widgets/chat/attachment_menu.dart';
 import 'package:telepathy/widgets/chat/message_item.dart';
 import 'package:telepathy/widgets/chat/selected_attachments.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class ChatWidget extends StatefulWidget {
   const ChatWidget({super.key});
@@ -18,10 +19,6 @@ class ChatWidget extends StatefulWidget {
 }
 
 class ChatWidgetState extends State<ChatWidget> {
-  static const OutlineInputBorder _noBorder = OutlineInputBorder(
-    borderSide: BorderSide(color: Colors.transparent),
-  );
-
   final FocusNode _focusNode = FocusNode();
   late final ChatInputController _chatInputController;
   late final StateController _stateController;
@@ -30,10 +27,11 @@ class ChatWidgetState extends State<ChatWidget> {
   void initState() {
     super.initState();
     _stateController = context.read<StateController>();
-    _stateController.addListener(_onStateControllerChange);
+    final ChatStateController chatStateController =
+        context.read<ChatStateController>();
 
     _chatInputController = ChatInputController(
-      chatStateController: context.read<ChatStateController>(),
+      chatStateController: chatStateController,
       focusNode: _focusNode,
     )..init();
 
@@ -42,7 +40,6 @@ class ChatWidgetState extends State<ChatWidget> {
 
   @override
   void dispose() {
-    _stateController.removeListener(_onStateControllerChange);
     _chatInputController.dispose();
     _focusNode.dispose();
     super.dispose();
@@ -59,37 +56,49 @@ class ChatWidgetState extends State<ChatWidget> {
     // Chat is only supported for direct contact calls right now (not rooms).
     if (contact == null) return;
 
+    // One send at a time: a second would hand the backend the same draft.
+    final SendClaim? claim = chatStateController.beginSend();
+    if (claim == null) return;
     try {
-      ChatMessage message = telepathy.buildChat(
-          contact: contact,
-          text: text,
-          attachments: chatStateController.attachments);
-      await telepathy.sendChat(message: message);
-
-      message.clearAttachments();
-      chatStateController.messages.add(message);
-      chatStateController.clearInput();
-    } on DartError catch (error) {
-      if (!mounted) return;
-      showErrorDialog(context, 'Message Send Failed', error.message);
+      await _deliver(
+        chatStateController,
+        telepathy,
+        contact,
+        text,
+      );
+    } finally {
+      chatStateController.endSend(claim);
     }
   }
 
-  void _onStateControllerChange() {
-    final chatStateController = context.read<ChatStateController>();
+  Future<void> _deliver(
+    ChatStateController chatStateController,
+    Telepathy telepathy,
+    Contact contact,
+    String text,
+  ) async {
+    final int generation = chatStateController.callGeneration;
+    // What the send takes out of the composer; the user can keep typing.
+    final List<(String, Uint8List)> sentAttachments =
+        List<(String, Uint8List)>.of(chatStateController.attachments);
 
-    // Only enable chat when a direct contact is active.
-    final bool desiredActive = _stateController.activeContact != null;
+    try {
+      ChatMessage message = telepathy.buildChat(
+          contact: contact, text: text, attachments: sentAttachments);
+      await telepathy.sendChat(message: message);
 
-    if (desiredActive == chatStateController.active) {
-      return;
-    } else if (!desiredActive && chatStateController.active) {
-      chatStateController.clearState();
+      message.clearAttachments();
+      // The call can end or change while the message is in flight. Its
+      // conversation and draft belong to the call that sent it.
+      if (generation != chatStateController.callGeneration) return;
+      chatStateController.messageSent(message,
+          sentText: text, sentAttachments: sentAttachments);
+    } on DartError catch (error) {
+      if (!mounted || generation != chatStateController.callGeneration) {
+        return;
+      }
+      showErrorDialog(context, 'Message Send Failed', error.message);
     }
-
-    setState(() {
-      chatStateController.active = desiredActive;
-    });
   }
 
   @override
@@ -130,12 +139,12 @@ class ChatWidgetState extends State<ChatWidget> {
               Container(
                 height: 50,
                 decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.tertiaryContainer,
+                  color: context.tp.colors.bgRaised,
                   borderRadius: BorderRadius.circular(10.0),
                   border: Border.all(
                       color: chatStateController.active
-                          ? Colors.grey.shade400
-                          : Colors.grey.shade600),
+                          ? context.tp.colors.borderStrong
+                          : context.tp.colors.borderMuted),
                 ),
                 padding: EdgeInsets.symmetric(
                     horizontal: chatStateController.active ? 4 : 12),
@@ -144,50 +153,44 @@ class ChatWidgetState extends State<ChatWidget> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (chatStateController.active)
-                      IconButton(
+                      TpIconButton(
+                        semanticLabel: 'Attach file',
                         onPressed: _chatInputController.chooseFile,
-                        icon: SvgPicture.asset(
-                          'assets/icons/Attachment.svg',
-                          semanticsLabel: 'Attachment button icon',
-                          width: 26,
+                        icon: const TpIcon(
+                          TpIcons.attachment,
+                          semanticLabel: 'Attachment button icon',
+                          size: 26,
                         ),
-                        hoverColor: Colors.transparent,
                       ),
                     Flexible(
                         fit: FlexFit.loose,
-                        child: TextField(
+                        child: TpTextField.bare(
                           focusNode: _focusNode,
                           controller: chatStateController.messageInput,
                           enabled: chatStateController.active,
                           onSubmitted: (message) {
                             sendMessage(message);
                           },
-                          decoration: InputDecoration(
-                            labelText: chatStateController.active
-                                ? 'Message'
-                                : 'Chat disabled',
-                            floatingLabelBehavior: FloatingLabelBehavior.never,
-                            disabledBorder: _noBorder,
-                            border: _noBorder,
-                            focusedBorder: _noBorder,
-                            enabledBorder: _noBorder,
-                            contentPadding:
-                                const EdgeInsets.symmetric(horizontal: 2),
-                          ),
+                          hint: chatStateController.active
+                              ? 'Message'
+                              : 'Chat disabled',
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
                         )),
                     if (chatStateController.active)
-                      IconButton(
-                        onPressed: () {
-                          String message =
-                              chatStateController.messageInput.text;
-                          sendMessage(message);
-                        },
-                        icon: SvgPicture.asset(
-                          'assets/icons/Send.svg',
-                          semanticsLabel: 'Send button icon',
-                          width: 32,
+                      TpIconButton(
+                        semanticLabel: 'Send message',
+                        onPressed: chatStateController.sending
+                            ? null
+                            : () {
+                                String message =
+                                    chatStateController.messageInput.text;
+                                sendMessage(message);
+                              },
+                        icon: const TpIcon(
+                          TpIcons.send,
+                          semanticLabel: 'Send button icon',
+                          size: 32,
                         ),
-                        hoverColor: Colors.transparent,
                       )
                   ],
                 ),
@@ -200,30 +203,25 @@ class ChatWidgetState extends State<ChatWidget> {
   }
 
   void showAttachmentMenu(Offset position, File? file) {
-    showDialog(
-      context: context,
-      barrierColor: Colors.transparent,
-      builder: (BuildContext context) {
-        return CustomPositionedDialog(position: position, file: file);
-      },
-    );
+    showChatAttachmentMenu(context, globalPosition: position, file: file);
   }
 
   void showImagePreview(Image image) {
-    showDialog(
-        context: context,
-        builder: (BuildContext context) {
-          return GestureDetector(
-            onTap: () {
-              Navigator.of(context).pop();
-            },
-            child: Center(
-              child: InkWell(
-                onTap: () {},
-                child: image,
-              ),
+    showTpDialog<void>(
+      context: context,
+      builder: (BuildContext context) {
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => Navigator.of(context).pop(),
+          child: Center(
+            child: Semantics(
+              image: true,
+              label: 'Attachment preview',
+              child: image,
             ),
-          );
-        });
+          ),
+        );
+      },
+    );
   }
 }

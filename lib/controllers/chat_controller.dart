@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:telepathy/app.dart';
+import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/types.dart';
@@ -9,6 +9,13 @@ import 'package:telepathy/core/rust/types.dart';
 Future<Uint8List> _readFileBytes(String path) async {
   final file = File(path);
   return await file.readAsBytes();
+}
+
+/// A send's claim on the composer. [ChatStateController.beginSend] hands one
+/// to the send that takes it, and only that send can end it with
+/// [ChatStateController.endSend]. No other code can make one.
+final class SendClaim {
+  SendClaim._();
 }
 
 /// Manages the state of chat messages and attachments.
@@ -21,8 +28,10 @@ class ChatStateController extends ChangeNotifier {
   /// a list of attachments to be sent with the next message
   List<(String, Uint8List)> attachments = [];
 
-  /// a flag indicating if the chat is active and should be enabled
-  bool active = false;
+  /// a flag indicating if the chat is active and should be enabled; once
+  /// it is true while a direct call is active
+  bool get active => _active;
+  bool _active = false;
 
   /// the input field for the chat
   TextEditingController messageInput = TextEditingController();
@@ -34,7 +43,74 @@ class ChatStateController extends ChangeNotifier {
 
   final SoundPlayer soundPlayer;
 
-  ChatStateController(this.soundPlayer);
+  /// The calls this chat follows.
+  final StateController _calls;
+
+  /// The id of the contact in the direct call that the conversation and
+  /// draft belong to, or null outside a direct call.
+  String? _callContactId;
+
+  /// Whether a message is with the backend. A second send would hand it
+  /// the same draft again, so it waits for the first to finish.
+  bool get sending => _claim != null;
+  SendClaim? _claim;
+
+  /// Starts a send; null when one is already in flight or the chat is
+  /// closed. What comes back ends it with [endSend].
+  SendClaim? beginSend() {
+    if (_claim != null || !active) return null;
+    final SendClaim claim = _claim = SendClaim._();
+    notifyListeners();
+    return claim;
+  }
+
+  /// Ends the send that took [claim], delivered or not. Nothing else
+  /// releases a send: a claim that has ended one is spent, and a send that
+  /// outlasted its call lost its claim when that call ended.
+  void endSend(SendClaim claim) {
+    if (_claim != claim) return;
+    _claim = null;
+    notifyListeners();
+  }
+
+  /// Identifies the current call. It changes whenever the chat moves to
+  /// another call or to no call, so work that started in one call, such as
+  /// a file being picked or a message being sent, can tell whether that
+  /// call is still the one on screen. The same contact calling again is a
+  /// new call.
+  int get callGeneration => _callGeneration;
+  int _callGeneration = 0;
+
+  /// Keeps the chat in step with the calls [calls] tracks, for as long as
+  /// this controller lives: the chat is [active] during a direct call, and
+  /// the conversation, draft and attachments of a call are dropped when it
+  /// ends or gives way to a call with someone else. This holds while no chat
+  /// panel is built, so nothing written for one contact can reach another.
+  ChatStateController(this.soundPlayer, StateController calls)
+      : _calls = calls {
+    calls.addListener(_followCalls);
+    _adoptCall(calls.activeContact?.id());
+  }
+
+  void _followCalls() {
+    if (_adoptCall(_calls.activeContact?.id())) notifyListeners();
+  }
+
+  /// Makes the chat belong to the direct call with [contactId], or to no
+  /// call when it is null. Returns whether anything changed.
+  bool _adoptCall(String? contactId) {
+    final bool callActive = contactId != null;
+    if (contactId == _callContactId && active == callActive) return false;
+    _callGeneration++;
+    _claim = null;
+    if (_callContactId != null && contactId != _callContactId) {
+      // The call the conversation and draft belong to is over.
+      _clear();
+    }
+    _callContactId = contactId;
+    _active = callActive;
+    return true;
+  }
 
   /// called when a new chat message is received by the backend
   void messageReceived(ChatMessage message) async {
@@ -65,8 +141,14 @@ class ChatStateController extends ChangeNotifier {
     // otherSoundHandle = await soundPlayer.play(bytes: await readSeaBytes(''));
   }
 
-  /// adds a file to the list of attachments
-  void addAttachmentFile(String name, File file) async {
+  /// adds a file to the list of attachments; a file is dropped when the
+  /// chat is not active, or when [generation] is not the call on screen by
+  /// the time the file has been read
+  Future<void> addAttachmentFile(
+    String name,
+    File file, {
+    required int generation,
+  }) async {
     if (kIsWeb) {
       final context = navigatorKey.currentState?.context;
       if (context != null && navigatorKey.currentState!.mounted) {
@@ -78,6 +160,8 @@ class ChatStateController extends ChangeNotifier {
       }
       return;
     }
+
+    if (!active || generation != _callGeneration) return;
 
     final lastDot = name.lastIndexOf('.');
     final nowMs = DateTime.now().millisecondsSinceEpoch;
@@ -96,6 +180,9 @@ class ChatStateController extends ChangeNotifier {
     try {
       bytes = await compute(_readFileBytes, file.path);
     } catch (e) {
+      // Reading can outlast the call the file was picked for, and a file
+      // that cannot be read must not interrupt whichever call is on screen.
+      if (!active || generation != _callGeneration) return;
       if (navigatorKey.currentState != null &&
           navigatorKey.currentState!.mounted) {
         showErrorDialog(
@@ -106,13 +193,25 @@ class ChatStateController extends ChangeNotifier {
       }
       return;
     }
+    // Reading can outlast the call the file was picked for.
+    if (!active || generation != _callGeneration) return;
+
     attachments.add((newName, bytes));
     _addFile(newName, file, bytes);
     notifyListeners();
   }
 
-  /// adds an attachment from memory to the list of attachments
-  void addAttachmentMemory(String name, Uint8List data) {
+  /// adds an attachment from memory to the list of attachments; it is
+  /// dropped when the chat is not active or [generation] is not the call on
+  /// screen, since picked or pasted data can arrive after the call it was
+  /// meant for has ended
+  void addAttachmentMemory(
+    String name,
+    Uint8List data, {
+    required int generation,
+  }) {
+    if (!active || generation != _callGeneration) return;
+
     final lastDot = name.lastIndexOf('.');
     final nowMs = DateTime.now().millisecondsSinceEpoch;
 
@@ -156,18 +255,51 @@ class ChatStateController extends ChangeNotifier {
 
   /// clears the state of the chat
   void clearState() {
+    _clear();
+    notifyListeners();
+  }
+
+  void _clear() {
     messages.clear();
     attachments.clear();
     messageInput.clear();
     files.clear();
     _imageKeys.clear();
-    notifyListeners();
   }
 
   /// clears the input field and attachments
   void clearInput() {
     messageInput.clear();
     attachments.clear();
+    notifyListeners();
+  }
+
+  /// Shows [message] in the conversation and clears what it was sent from,
+  /// [sentText] and [sentAttachments]. Text typed and files attached since
+  /// the send started stay in the composer: the sent text is removed from
+  /// the start of the input, leaving what was typed after it.
+  void messageSent(
+    ChatMessage message, {
+    required String sentText,
+    required List<(String, Uint8List)> sentAttachments,
+  }) {
+    messages.add(message);
+    // Attachment names are unique, and the bytes are re-created when the
+    // chat panel is rebuilt, so match on the name.
+    attachments.removeWhere(
+      ((String, Uint8List) attachment) => sentAttachments
+          .any(((String, Uint8List) sent) => sent.$1 == attachment.$1),
+    );
+    final String current = messageInput.text;
+    if (sentText.isNotEmpty && current.startsWith(sentText)) {
+      final String rest = current.substring(sentText.length);
+      messageInput.value = TextEditingValue(
+        text: rest,
+        selection: TextSelection.collapsed(offset: rest.length),
+      );
+    } else if (current == sentText) {
+      messageInput.clear();
+    }
     notifyListeners();
   }
 
@@ -191,5 +323,11 @@ class ChatStateController extends ChangeNotifier {
     files.remove(name);
     _imageKeys.remove(name);
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _calls.removeListener(_followCalls);
+    super.dispose();
   }
 }

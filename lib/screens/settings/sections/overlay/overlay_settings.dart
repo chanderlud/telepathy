@@ -1,11 +1,10 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart' hide Overlay;
+import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/screens/settings/sections/overlay/color_picker_dialog.dart';
 import 'package:telepathy/screens/settings/sections/overlay/overlay_position_widget.dart';
 import 'package:telepathy/core/rust/overlay.dart';
-import 'package:telepathy/widgets/common/index.dart';
+import 'package:telepathy/ui/ui.dart';
 
 class OverlaySettings extends StatefulWidget {
   const OverlaySettings({super.key});
@@ -38,8 +37,8 @@ class OverlaySettingsState extends State<OverlaySettings> {
       children: [
         Text(label, style: const TextStyle(fontSize: 18)),
         const SizedBox(height: 10),
-        Button(
-          text: 'Change',
+        TpButton(
+          label: 'Change',
           onPressed: () {
             colorPicker(context, onColorChanged, currentColor);
           },
@@ -59,6 +58,31 @@ class OverlaySettingsState extends State<OverlaySettings> {
     super.dispose();
   }
 
+  /// Whether the overlay can be shown or hidden as a preview: it is enabled
+  /// and no call is showing it.
+  bool get _canPreview =>
+      !_stateController.isCallActive &&
+      _networkSettingsController.overlayConfig.enabled;
+
+  void _togglePreview() {
+    // This section does not rebuild when a call starts, so the button can
+    // still look enabled while the overlay belongs to a live call.
+    if (!_canPreview) {
+      setState(() {});
+      return;
+    }
+
+    if (overlayVisible) {
+      _overlay.hide_();
+    } else {
+      _overlay.show_();
+    }
+
+    setState(() {
+      overlayVisible = !overlayVisible;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     (int, int) size = _overlay.screenResolution();
@@ -68,30 +92,15 @@ class OverlaySettingsState extends State<OverlaySettings> {
       children: [
         Row(
           children: [
-            Button(
-              text: overlayVisible ? 'Hide overlay' : 'Show overlay',
-              onPressed: () {
-                if (_stateController.isCallActive ||
-                    !_networkSettingsController.overlayConfig.enabled) {
-                  return;
-                } else if (overlayVisible) {
-                  _overlay.hide_();
-                } else {
-                  _overlay.show_();
-                }
-
-                setState(() {
-                  overlayVisible = !overlayVisible;
-                });
-              },
-              disabled: _stateController.isCallActive ||
-                  !_networkSettingsController.overlayConfig.enabled,
+            TpButton(
+              label: overlayVisible ? 'Hide overlay' : 'Show overlay',
+              onPressed: _canPreview ? _togglePreview : null,
               width: 90,
               height: 25,
             ),
             const SizedBox(width: 20),
-            Button(
-              text: _networkSettingsController.overlayConfig.enabled
+            TpButton(
+              label: _networkSettingsController.overlayConfig.enabled
                   ? 'Disable overlay'
                   : 'Enable overlay',
               onPressed: () async {
@@ -132,9 +141,10 @@ class OverlaySettingsState extends State<OverlaySettings> {
         ),
         const SizedBox(height: 20),
         const Text('Font Size', style: TextStyle(fontSize: 18)),
-        Slider(
+        TpSlider(
             value:
                 _networkSettingsController.overlayConfig.fontHeight.toDouble(),
+            semanticLabel: 'Font Size',
             onChanged: (value) {
               _overlay.setFontHeight(height: value.round());
               _networkSettingsController.overlayConfig.fontHeight =

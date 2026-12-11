@@ -1,6 +1,8 @@
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -10,9 +12,14 @@ import 'package:shared_preferences_platform_interface/shared_preferences_async_p
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/utils/dialog_utils.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/screens/settings/sections/profiles.dart';
-import 'package:telepathy/widgets/common/index.dart';
+import 'package:telepathy/ui/ui.dart';
+
+import '../../../support/control_finders.dart';
+import '../../../support/fake_contact.dart';
+import '../../../support/test_page.dart';
 
 void main() {
   setUp(() {
@@ -31,7 +38,7 @@ void main() {
 
     await tester.pumpProfileSettings(profilesController: profilesController);
     await tester.openCreateProfileDialog();
-    await tester.enterText(find.byType(TextField), 'Keyboard Profile');
+    await tester.enterText(find.byType(EditableText), 'Keyboard Profile');
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
 
@@ -46,11 +53,19 @@ void main() {
 
     await tester.pumpProfileSettings(profilesController: profilesController);
     await tester.openCreateProfileDialog();
-    await tester.tap(find.widgetWithText(Button, 'Create'));
+    await tester.tap(buttonOf(find.text('Create')));
     await tester.pumpAndSettle();
 
     expect(find.text('Profile name is required.'), findsOneWidget);
     expect(profilesController.createdNames, isEmpty);
+
+    await tester.enterText(find.byType(EditableText), 'Zoë’s Laptop');
+    await tester.pump();
+    expect(find.text('Profile name is required.'), findsNothing,
+        reason: 'typing a name clears the error');
+    await tester.tap(buttonOf(find.text('Create')));
+    await tester.pumpAndSettle();
+    expect(profilesController.createdNames, <String>['Zoë’s Laptop']);
   });
 
   testWidgets('create dialog rejects duplicate profile names',
@@ -59,7 +74,7 @@ void main() {
 
     await tester.pumpProfileSettings(profilesController: profilesController);
     await tester.openCreateProfileDialog();
-    await tester.enterText(find.byType(TextField), 'existing');
+    await tester.enterText(find.byType(EditableText), 'existing');
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
 
@@ -84,8 +99,8 @@ void main() {
     stateController.setPendingRoom(_roomFixture('connecting'));
     await tester.pump();
 
-    final setActive = find.widgetWithText(Button, 'Set Active');
-    expect(tester.widget<Button>(setActive).disabled, isTrue);
+    final setActive = buttonOf(find.text('Set Active'));
+    expect(tester.getSemantics(setActive), isEnabledControl(false));
 
     await tester.tap(setActive);
     await tester.pump();
@@ -106,11 +121,11 @@ void main() {
       stateController: stateController,
     );
 
-    final deleteButtons = find.byWidgetPredicate(
-      (widget) => widget is IconButton && widget.tooltip == 'Delete Profile',
-    );
-    expect(tester.widget<IconButton>(deleteButtons.first).onPressed, isNull);
-    expect(tester.widget<IconButton>(deleteButtons.at(1)).onPressed, isNotNull);
+    expect(
+        tester.getSemantics(_deleteButtonFor('Alpha')), isEnabledControl(false),
+        reason: 'the active profile cannot be deleted during an audio test');
+    expect(
+        tester.getSemantics(_deleteButtonFor('Beta')), isEnabledControl(true));
   });
 
   testWidgets('pending operation disables profile mutation controls',
@@ -123,24 +138,20 @@ void main() {
     profilesController.setPending(true);
     await tester.pump();
 
+    expect(tester.getSemantics(buttonOf(find.text('Set Active'))),
+        isEnabledControl(false));
+    expect(tester.getSemantics(_deleteButtonFor('Alpha')),
+        isEnabledControl(false));
     expect(
-      tester.widget<Button>(find.widgetWithText(Button, 'Set Active')).disabled,
-      isTrue,
-    );
-    final deleteButtons = find.byWidgetPredicate(
-      (widget) => widget is IconButton && widget.tooltip == 'Delete Profile',
-    );
-    expect(tester.widget<IconButton>(deleteButtons.first).onPressed, isNull);
-    expect(tester.widget<IconButton>(deleteButtons.at(1)).onPressed, isNull);
-    expect(
-      tester
-          .widget<IconButton>(find.byWidgetPredicate(
-            (widget) =>
-                widget is IconButton && widget.tooltip == 'Create Profile',
-          ))
-          .onPressed,
-      isNull,
-    );
+        tester.getSemantics(_deleteButtonFor('Beta')), isEnabledControl(false));
+    expect(tester.getSemantics(_createProfileButton), isEnabledControl(false));
+
+    await tester.tap(_createProfileButton, warnIfMissed: false);
+    await tester.tap(_deleteButtonFor('Beta'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(find.text('Create Profile'), findsNothing,
+        reason: 'a disabled control must not open its dialog');
+    expect(find.text('Delete Profile'), findsNothing);
   });
 
   testWidgets('Set Active calls only switchActiveProfile',
@@ -150,7 +161,7 @@ void main() {
 
     await tester.pumpProfileSettings(profilesController: profilesController);
 
-    await tester.tap(find.widgetWithText(Button, 'Set Active'));
+    await tester.tap(buttonOf(find.text('Set Active')));
     await tester.pumpAndSettle();
 
     expect(profilesController.switchActiveCalls, <String>['profile-1']);
@@ -165,9 +176,9 @@ void main() {
 
     await tester.pumpProfileSettings(profilesController: profilesController);
 
-    await tester.tap(find.byTooltip('Delete Profile'));
+    await tester.tap(_deleteButtonFor('Alpha'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(Button, 'Delete'));
+    await tester.tap(buttonOf(find.text('Delete')));
     await tester.pumpAndSettle();
 
     expect(profilesController.removeCalls, <String>['profile-0']);
@@ -190,9 +201,9 @@ void main() {
 
     await tester.pumpProfileSettings(profilesController: profilesController);
 
-    await tester.tap(find.byTooltip('Delete Profile'));
+    await tester.tap(_deleteButtonFor('Alpha'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(Button, 'Delete'));
+    await tester.tap(buttonOf(find.text('Delete')));
     await tester.pumpAndSettle();
 
     expect(profilesController.removeCalls, <String>['profile-0']);
@@ -202,8 +213,330 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Retry Cleanup'), findsNothing);
+
+    // The notice keeps the 4 s the snackbar it replaced stayed up for.
+    await tester.pump(const Duration(milliseconds: 3500));
+    expect(
+      find.text('Profile deleted. Cleanup will retry at next startup.'),
+      findsOneWidget,
+    );
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Profile deleted. Cleanup will retry at next startup.'),
+      findsNothing,
+    );
+  });
+
+  testWidgets('Cancel closes the delete dialog without deleting',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController()
+      ..addProfile('Ada Lovelace')
+      ..addProfile('Grace Hopper');
+
+    await tester.pumpProfileSettings(profilesController: profilesController);
+
+    await tester.tap(_deleteButtonFor('Grace Hopper'));
+    await tester.pumpAndSettle();
+    expect(find.text('Are you sure you want to delete this profile?'),
+        findsOneWidget);
+
+    await tester.tap(buttonOf(find.text('Cancel')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Are you sure you want to delete this profile?'),
+        findsNothing);
+    expect(profilesController.removeCalls, isEmpty);
+    expect(find.text('Grace Hopper'), findsOneWidget);
+  });
+
+  testWidgets('Escape dismisses the create dialog without creating a profile',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController();
+
+    await tester.pumpProfileSettings(profilesController: profilesController);
+    await tester.openCreateProfileDialog();
+    await tester.enterText(find.byType(EditableText), 'Zoë’s Laptop');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Create Profile'), findsNothing);
+    expect(profilesController.createdNames, isEmpty);
+  });
+
+  testWidgets('Copy Peer ID copies the row profile peer ID',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController()
+      ..addProfile('Ada Lovelace')
+      ..addProfile('Grace Hopper');
+    final List<Object?> clipboard = <Object?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (MethodCall call) async {
+        if (call.method == 'Clipboard.setData') {
+          clipboard.add((call.arguments as Map<Object?, Object?>)['text']);
+        }
+        return null;
+      },
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+
+    await tester.pumpProfileSettings(profilesController: profilesController);
+
+    final Finder copyGrace = buttonOf(find.descendant(
+      of: find
+          .ancestor(of: find.text('Grace Hopper'), matching: find.byType(Row))
+          .first,
+      matching: find.bySemanticsLabel('Copy Peer ID'),
+    ));
+    expect(tester.getSemantics(copyGrace),
+        isSemantics(tooltip: 'Copy Peer ID', isButton: true));
+    await tester.tap(copyGrace);
+    await tester.pump();
+
+    expect(clipboard, <Object?>['peer-profile-1']);
+  });
+
+  // Deleting a profile waits for storage, and the user can dismiss the
+  // confirmation or open something else before storage answers. These run
+  // the real controller over storage doubles that the test holds back.
+  group('deleting a profile while storage is slow', () {
+    late _SlowSecureStorage keyring;
+    late _SlowPreferences options;
+    late _CountingProfilesController profilesController;
+
+    // Called from the test body rather than setUp: the controller queues its
+    // storage work on futures, and futures made outside the test body do not
+    // run on the fake clock the test pumps.
+    Future<Route<void>> openSettings(WidgetTester tester) async {
+      keyring = _SlowSecureStorage();
+      options = _SlowPreferences();
+      profilesController =
+          await _savedProfiles(storage: keyring, options: options);
+      return tester.pushProfileSettingsPage(profilesController);
+    }
+
+    testWidgets(
+        'a delete that finishes after its confirmation was dismissed leaves '
+        'the Settings page open', (WidgetTester tester) async {
+      final Route<void> settings = await openSettings(tester);
+      keyring.deletes.hold();
+
+      await tester.pressDeleteFor('Work Laptop');
+      expect(keyring.deletes.hasWaiting, isTrue,
+          reason: 'the delete is still waiting for the keyring');
+
+      await tester.tap(buttonOf(find.text('Cancel')));
+      await tester.pumpAndSettle();
+      expect(find.text('Delete Profile'), findsNothing);
+
+      keyring.deletes.release();
+      await tester.pumpAndSettle();
+
+      expect(settings.isCurrent, isTrue,
+          reason: 'the finished delete must not close the Settings page');
+      expect(find.byType(ProfileSettings), findsOneWidget);
+      expect(find.text('Work Laptop'), findsNothing,
+          reason: 'the profile was deleted');
+      expect(find.text('Ada Lovelace'), findsOneWidget);
+      expect(find.text('Zoë’s Desktop'), findsOneWidget);
+    });
+
+    testWidgets(
+        'a delete that finishes after its confirmation was dismissed does '
+        'not close a confirmation opened in the meantime',
+        (WidgetTester tester) async {
+      final Route<void> settings = await openSettings(tester);
+      keyring.deletes.hold();
+
+      await tester.pressDeleteFor('Work Laptop');
+      // A click outside the dialog dismisses it while the keyring is busy.
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pumpAndSettle();
+      expect(find.text('Delete Profile'), findsNothing);
+
+      await tester.tap(_deleteButtonFor('Zoë’s Desktop'));
+      await tester.pumpAndSettle();
+      expect(find.text('Delete Profile'), findsOneWidget);
+
+      keyring.deletes.release();
+      await tester.pumpAndSettle();
+
+      expect(find.text('Delete Profile'), findsOneWidget,
+          reason: 'the open confirmation is for another profile');
+      expect(find.text('Work Laptop'), findsNothing);
+      expect(find.text('Zoë’s Desktop'), findsOneWidget);
+
+      await tester.tap(buttonOf(find.text('Delete')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Delete Profile'), findsNothing);
+      expect(find.text('Zoë’s Desktop'), findsNothing);
+      expect(settings.isCurrent, isTrue);
+    });
+
+    testWidgets(
+        'a delete that fails after its confirmation was dismissed leaves the '
+        'closed dialog and the Settings page alone',
+        (WidgetTester tester) async {
+      final Route<void> settings = await openSettings(tester);
+      options.indexWrites.hold();
+
+      await tester.pressDeleteFor('Work Laptop');
+      expect(options.indexWrites.hasWaiting, isTrue,
+          reason: 'the delete is still waiting for the profile index');
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete Profile'), findsNothing);
+
+      options.indexWrites.failWith(StateError('profile index write failed'));
+      options.indexWrites.release();
+      await tester.pumpAndSettle();
+
+      expect(settings.isCurrent, isTrue);
+      expect(find.text('Work Laptop'), findsOneWidget,
+          reason: 'nothing was deleted');
+      expect(profilesController.profiles, contains('work-laptop'));
+      expect(find.text('Could not delete profile. Please try again.'),
+          findsNothing);
+    });
+
+    testWidgets(
+        'a dismissed delete whose cleanup fails still announces it and '
+        'leaves the Settings page open', (WidgetTester tester) async {
+      final Route<void> settings = await openSettings(tester);
+      keyring.deletes.hold();
+
+      await tester.pressDeleteFor('Work Laptop');
+      await tester.tap(buttonOf(find.text('Cancel')));
+      await tester.pumpAndSettle();
+
+      keyring.deletes.failWith(StateError('keyring is locked'));
+      keyring.deletes.release();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(
+        find.text('Profile deleted. Cleanup will retry at next startup.'),
+        findsOneWidget,
+      );
+      expect(settings.isCurrent, isTrue,
+          reason: 'the finished delete must not close the Settings page');
+      expect(find.text('Work Laptop'), findsNothing);
+
+      // Let the 4 s notice run out.
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets(
+        'pressing Delete again while the delete is in flight does nothing '
+        'more', (WidgetTester tester) async {
+      final Route<void> settings = await openSettings(tester);
+      keyring.deletes.hold();
+
+      await tester.tap(_deleteButtonFor('Work Laptop'));
+      await tester.pumpAndSettle();
+      final Finder delete = buttonOf(find.text('Delete'));
+      // A double click lands both presses before the next frame.
+      await tester.tap(delete);
+      await tester.tap(delete);
+      await tester.pump();
+
+      expect(tester.getSemantics(delete), isEnabledControl(false),
+          reason: 'Delete is unavailable while its delete is in flight');
+      expect(tester.getSemantics(buttonOf(find.text('Cancel'))),
+          isEnabledControl(true));
+      await tester.tap(delete, warnIfMissed: false);
+      await tester.pump();
+      expect(profilesController.deleteRequests, 1,
+          reason: 'the extra presses must not start another delete');
+
+      keyring.deletes.release();
+      await tester.pumpAndSettle();
+
+      expect(find.text('Delete Profile'), findsNothing);
+      expect(settings.isCurrent, isTrue,
+          reason: 'one delete closes one route: its confirmation');
+      expect(find.text('Work Laptop'), findsNothing);
+    });
+
+    testWidgets(
+        'a finished delete closes its confirmation underneath an incoming '
+        'call prompt and leaves the prompt open', (WidgetTester tester) async {
+      final Route<void> settings = await openSettings(tester);
+      keyring.deletes.hold();
+
+      await tester.pressDeleteFor('Work Laptop');
+
+      // A call comes in while the keyring is still busy. The app opens the
+      // prompt on the root navigator, above whatever is showing.
+      final Future<bool> answer = acceptCallPrompt(
+        settings.navigator!.context,
+        FakeContact(id: 'peer-grace-hopper', contactNickname: 'Grace Hopper'),
+        Completer<void>().future,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Accept call from Grace Hopper?'), findsOneWidget);
+
+      keyring.deletes.release();
+      await tester.pumpAndSettle();
+
+      expect(find.text('Accept call from Grace Hopper?'), findsOneWidget,
+          reason: 'the finished delete must not answer the call');
+      expect(find.text('Delete Profile'), findsNothing,
+          reason: 'the confirmation closes underneath the prompt');
+
+      await tester.tap(buttonOf(find.text('Accept')));
+      await tester.pumpAndSettle();
+      expect(await answer, isTrue);
+      expect(settings.isCurrent, isTrue);
+      expect(find.text('Work Laptop'), findsNothing);
+
+      // Run out the prompt's 10 s answer timeout.
+      await tester.pump(const Duration(seconds: 10));
+    });
+
+    testWidgets(
+        'a failed delete keeps its confirmation open with the error and can '
+        'be retried', (WidgetTester tester) async {
+      final Route<void> settings = await openSettings(tester);
+      options.indexWrites.failWith(StateError('profile index write failed'));
+
+      await tester.pressDeleteFor('Work Laptop');
+      await tester.pumpAndSettle();
+
+      expect(find.text('Delete Profile'), findsOneWidget);
+      expect(find.text('Could not delete profile. Please try again.'),
+          findsOneWidget);
+      expect(find.text('Work Laptop'), findsOneWidget);
+      expect(tester.getSemantics(buttonOf(find.text('Delete'))),
+          isEnabledControl(true),
+          reason: 'Delete is available again for another try');
+
+      options.indexWrites.failWith(null);
+      await tester.tap(buttonOf(find.text('Delete')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Delete Profile'), findsNothing);
+      expect(find.text('Work Laptop'), findsNothing);
+      expect(profilesController.profiles, isNot(contains('work-laptop')));
+      expect(profilesController.deleteRequests, 2);
+      expect(settings.isCurrent, isTrue);
+    });
   });
 }
+
+/// The delete button in the list row of the profile named [name].
+Finder _deleteButtonFor(String name) => buttonOf(find.descendant(
+      of: find.ancestor(of: find.text(name), matching: find.byType(Row)).first,
+      matching: find.bySemanticsLabel('Delete Profile'),
+    ));
+
+final Finder _createProfileButton =
+    buttonOf(find.bySemanticsLabel('Create Profile'));
 
 Room _roomFixture(String id) => Room(
       id: id,
@@ -211,31 +544,216 @@ Room _roomFixture(String id) => Room(
       nickname: 'Room $id',
     );
 
+/// The real profiles controller with three saved profiles, the first one
+/// active, stored the way the controller persists them.
+Future<_CountingProfilesController> _savedProfiles({
+  required FlutterSecureStorage storage,
+  required SharedPreferencesAsync options,
+}) async {
+  const List<(String, String, int)> saved = <(String, String, int)>[
+    ('ada-main', 'Ada Lovelace', 1),
+    ('work-laptop', 'Work Laptop', 2),
+    ('zoe-desktop', 'Zoë’s Desktop', 3),
+  ];
+  for (final (String id, String nickname, int keyByte) in saved) {
+    await storage.write(
+      key: '$id-keypair',
+      value: base64Encode(List<int>.filled(32, keyByte)),
+    );
+    await storage.write(key: '$id-peerId', value: 'peer-$id');
+    await storage.write(key: '$id-nickname', value: nickname);
+    await storage.write(key: '$id-contacts', value: '{}');
+    await storage.write(key: '$id-rooms', value: '{}');
+  }
+  await options.setStringList(
+    'profilesV2',
+    <String>[for (final (String id, _, _) in saved) id],
+  );
+  await options.setString('activeProfile', saved.first.$1);
+
+  final _CountingProfilesController controller = _CountingProfilesController(
+    storage: storage,
+    options: options,
+    roomHasher: ({required List<String> peers}) => peers.join('|'),
+  );
+  await controller.init(const <String>[]);
+  return controller;
+}
+
 extension on WidgetTester {
   Future<void> pumpProfileSettings({
     required FakeProfilesController profilesController,
     StateController? stateController,
   }) {
-    return pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider<ProfilesController>.value(
-            value: profilesController,
-          ),
-          ChangeNotifierProvider<StateController>.value(
-            value: stateController ?? StateController(),
-          ),
-          Provider<Telepathy>.value(value: _FakeTelepathy()),
-        ],
-        child: const MaterialApp(home: Scaffold(body: ProfileSettings())),
-      ),
+    return pumpPageInShell(
+      this,
+      const ProfileSettings(),
+      providers: [
+        ChangeNotifierProvider<ProfilesController>.value(
+          value: profilesController,
+        ),
+        ChangeNotifierProvider<StateController>.value(
+          value: stateController ?? StateController(),
+        ),
+        Provider<Telepathy>.value(value: _FakeTelepathy()),
+      ],
     );
   }
 
+  /// Shows the profiles section on its own page above a home page, the way
+  /// the Settings page sits above the home page in the app, and returns that
+  /// page's route.
+  Future<Route<void>> pushProfileSettingsPage(
+    ProfilesController profilesController,
+  ) async {
+    final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+    await pumpPageInShell(
+      this,
+      const Center(child: Text('Telepathy home')),
+      navigatorKey: navigatorKey,
+      providers: [
+        ChangeNotifierProvider<ProfilesController>.value(
+          value: profilesController,
+        ),
+        ChangeNotifierProvider<StateController>.value(
+          value: StateController(),
+        ),
+        Provider<Telepathy>.value(value: _FakeTelepathy()),
+      ],
+    );
+    final TpPageRoute<void> settings = TpPageRoute<void>(
+      builder: (BuildContext context) =>
+          const TestPage(child: ProfileSettings()),
+    );
+    unawaited(navigatorKey.currentState!.push(settings));
+    await pumpAndSettle();
+    return settings;
+  }
+
+  /// Opens the delete confirmation of the profile named [name] and presses
+  /// its Delete button.
+  Future<void> pressDeleteFor(String name) async {
+    await tap(_deleteButtonFor(name));
+    await pumpAndSettle();
+    expect(find.text('Are you sure you want to delete this profile?'),
+        findsOneWidget);
+    await tap(buttonOf(find.text('Delete')));
+    await pump();
+  }
+
   Future<void> openCreateProfileDialog() async {
-    await tap(find.byTooltip('Create Profile'));
+    await tap(_createProfileButton);
     await pumpAndSettle();
     expect(find.text('Create Profile'), findsOneWidget);
+  }
+}
+
+/// Holds a storage operation in flight until the test lets it finish or
+/// fail.
+class _Gate {
+  Completer<void>? _held;
+  Object? _failure;
+  int _waiting = 0;
+
+  /// Whether an operation is waiting to be released.
+  bool get hasWaiting => _waiting > 0;
+
+  /// Makes operations wait until [release] is called.
+  void hold() => _held ??= Completer<void>();
+
+  /// Lets the waiting operations, and later ones, through.
+  void release() {
+    final Completer<void>? held = _held;
+    _held = null;
+    held?.complete();
+  }
+
+  /// Makes operations throw [failure] once they are let through, or succeed
+  /// again when [failure] is null.
+  void failWith(Object? failure) => _failure = failure;
+
+  /// Awaited by a storage double before it performs the operation.
+  Future<void> pass() async {
+    final Completer<void>? held = _held;
+    if (held != null) {
+      _waiting += 1;
+      await held.future;
+      _waiting -= 1;
+    }
+    final Object? failure = _failure;
+    if (failure != null) {
+      throw failure;
+    }
+  }
+}
+
+/// Secure storage whose deletes can be held back or failed, like a system
+/// keyring that is slow to answer or locked.
+class _SlowSecureStorage extends FlutterSecureStorage {
+  final _Gate _deletes = _Gate();
+
+  /// Controls every [delete].
+  _Gate get deletes => _deletes;
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    await _deletes.pass();
+    return super.delete(
+      key: key,
+      iOptions: iOptions,
+      aOptions: aOptions,
+      lOptions: lOptions,
+      webOptions: webOptions,
+      mOptions: mOptions,
+      wOptions: wOptions,
+    );
+  }
+}
+
+/// Preferences whose writes of the profile index can be held back or
+/// failed, like a slow or full disk.
+class _SlowPreferences extends SharedPreferencesAsync {
+  final _Gate _indexWrites = _Gate();
+
+  /// Controls every write of the profile index.
+  _Gate get indexWrites => _indexWrites;
+
+  @override
+  Future<void> setStringList(String key, List<String> value) async {
+    if (key == 'profilesV2') {
+      await _indexWrites.pass();
+    }
+    return super.setStringList(key, value);
+  }
+}
+
+/// The real [ProfilesController], counting the deletes it is asked for. A
+/// repeated request for a profile that is already gone changes nothing a
+/// user can see, so the count is the only way to tell it happened.
+class _CountingProfilesController extends ProfilesController {
+  _CountingProfilesController({
+    required super.storage,
+    required super.options,
+    required super.roomHasher,
+  });
+
+  int _deleteRequests = 0;
+
+  /// How many times [removeProfile] was called.
+  int get deleteRequests => _deleteRequests;
+
+  @override
+  Future<void> removeProfile(String id, {required Telepathy telepathy}) {
+    _deleteRequests += 1;
+    return super.removeProfile(id, telepathy: telepathy);
   }
 }
 

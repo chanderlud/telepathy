@@ -1,7 +1,7 @@
 ---
-name: rust-tests
+name: rust-testing
 description: "Use this skill when testing Rust changes in Telepathy. Covers nextest commands, core integration tests, focused tests, stress testing, and handoff requirements. For end-to-end system testing, use the system-tests skill."
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+---
 
 # Rust Testing
 
@@ -33,12 +33,21 @@ cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core --test core_
 
 Integration modules:
 
-* `session_lifecycle`
-* `call_lifecycle`
 * `audio_streams`
-* `device_failures`
-* `room_lifecycle`
 * `call_end_copy`
+* `call_lifecycle`
+* `device_failures`
+* `identity_switch`
+* `race_call_negotiation`
+* `race_manager_dials`
+* `race_protocol_transport`
+* `race_room_controller`
+* `race_session_collision`
+* `race_state_lifecycle`
+* `race_video_transport`
+* `room_lifecycle`
+* `runtime_readiness`
+* `session_lifecycle`
 * `video_sessions`
 
 ## Package Tests

@@ -77,16 +77,19 @@ PNGs directly and is the reliable fallback.
 
 ### Text input and finder pitfalls (flutter_driver over MCP)
 
-- `xdotool type` is a silent no-op against Flutter `TextField`s — the
-  keystrokes never reach the framework. Instead: focus the field with an
-  `xdotool` click, then use the dart-mcp-server
+- `xdotool type` is a silent no-op against the app's `TpTextField`s.
+  Focus the field with an `xdotool` click, then use the dart-mcp-server
   `flutter_driver_command` with `command=enter_text`. Called with only
   `text` (no finder) it types into the currently focused field, which
   sidesteps finder ambiguity entirely.
 - `ByType` finders fail with `Bad state: Too many elements` whenever more
-  than one widget of that type is on screen (multiple `TextField`s,
-  `IconButton`s). Prefer `ByText` on unique labels, or fall back to
-  screenshot + `xdotool` coordinates.
+  than one widget of that type is on screen (multiple `TpTextField`s or
+  `TpIconButton`s). Use `ByText` for unique visible text or
+  `BySemanticsLabel` for a labelled control.
+- `ByTooltipMessage` looks for Material's `Tooltip`. `PageBack` looks for a
+  Material `Tooltip` with the message `Back` or a Cupertino navigation bar
+  back button. Both finders miss Telepathy controls. Use a semantics label
+  or screenshot + `xdotool` coordinates.
 - `Descendant`/`Ancestor` finders passed through the MCP tool can hang
   ("Timed out waiting for Flutter Driver response") even when the driver
   is healthy (`get_health` ok). Don't retry them; use coordinates.
@@ -108,13 +111,17 @@ Then `widget_inspector`, `get_runtime_errors`, `hot_reload`, and
 `flutter_driver_command` (e.g. `get_offset` by semantics label) are
 available.
 
-## Mock Mode (no Rust backend)
+## Mock Mode (simulated calls and sessions)
 
 `lib/mock_main.dart` boots the real app UI against the fake backend in
 `lib/core/testing/mock_backend.dart` — seeded contacts, rooms, session
 states, and a simulated call lifecycle (`MockTelepathy` drives
 `StateController` through the same public transitions the real callbacks
-use). No Rust build, no network, no keyring profile needed. Run it with:
+use). The Linux build compiles and bundles the Rust library. `mock_main.dart` calls
+`await initRust()` at startup because Settings holds Rust-backed network,
+codec, and screenshare configuration. The mock backend runs offline and
+needs no existing keyring profile. It seeds `mock-profile` through
+`FlutterSecureStorage` and keeps preferences in memory.
 
 ```sh
 TARGET=lib/mock_main.dart ./scripts/run-linux-debug.sh \
@@ -128,7 +135,8 @@ TARGET=lib/mock_main.dart ./scripts/run-linux-debug.sh \
 Calls and room joins succeed after a short delay; room members trickle in.
 Use this for visual iteration on contacts/rooms/call UI without two real
 instances. Text entry does not work through `xdotool` (GTK input method);
-drive text-dependent flows with widget tests or the clipboard paste paths.
+drive text-dependent flows with the driver's `enter_text` (see the finder
+notes above), widget tests, or the clipboard paste paths.
 
 ## Two Instances (P2P flows)
 

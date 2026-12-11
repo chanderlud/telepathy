@@ -1,0 +1,10 @@
+# Test configuration for `flutter test`.
+tags:
+  # Screen and component screenshot tests (test/goldens/README.md).
+  # Run them alone with
+  # `flutter test --tags golden` and re-capture with `--update-goldens`.
+  # Compare and capture on Linux with the Flutter version pinned in CI.
+  golden:
+    on_platform:
+      "!linux":
+        skip: "Golden images are rendered and compared on Linux only."

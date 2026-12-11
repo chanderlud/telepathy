@@ -1,18 +1,16 @@
 import 'package:collection/collection.dart';
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' hide TextInput;
-import 'package:flutter_svg/flutter_svg.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/room_format_utils.dart';
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/widgets/common/index.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/ui/ui.dart';
 
 /// Opens the add contact / add room flow.
 Future<void> showAddEntryDialog(BuildContext context) {
-  return showDialog(
+  return showTpDialog(
     context: context,
     builder: (BuildContext context) => const AddEntryDialog(),
   );
@@ -35,7 +33,8 @@ class AddEntryDialog extends StatefulWidget {
 class _AddEntryDialogState extends State<AddEntryDialog> {
   _AddEntryView _view = _AddEntryView.chooser;
 
-  static const double _dialogWidth = 380;
+  /// Width of the cards and forms inside the dialog's padding.
+  static const double _contentWidth = 340;
 
   @override
   Widget build(BuildContext context) {
@@ -47,34 +46,22 @@ class _AddEntryDialogState extends State<AddEntryDialog> {
       _AddEntryView.contact => const _AddContactForm(),
       _AddEntryView.room => const _AddRoomForm(),
     };
+    final String title = switch (_view) {
+      _AddEntryView.chooser => 'Add New',
+      _AddEntryView.contact => 'Add Contact',
+      _AddEntryView.room => 'Add Room',
+    };
 
-    return Dialog(
-      backgroundColor: Theme.of(context).colorScheme.secondaryContainer,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: _dialogWidth),
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _DialogHeader(
-                title: switch (_view) {
-                  _AddEntryView.chooser => 'Add New',
-                  _AddEntryView.contact => 'Add Contact',
-                  _AddEntryView.room => 'Add Room',
-                },
-                onBack: _view == _AddEntryView.chooser
-                    ? null
-                    : () => setState(() => _view = _AddEntryView.chooser),
-              ),
-              const SizedBox(height: 16),
-              Flexible(child: SingleChildScrollView(child: body)),
-            ],
-          ),
-        ),
+    return TpDialog(
+      width: _contentWidth + 2 * context.tp.space.xxl,
+      semanticLabel: title,
+      title: _DialogHeader(
+        title: title,
+        onBack: _view == _AddEntryView.chooser
+            ? null
+            : () => setState(() => _view = _AddEntryView.chooser),
       ),
+      content: body,
     );
   }
 }
@@ -92,18 +79,17 @@ class _DialogHeader extends StatelessWidget {
         if (onBack != null) ...[
           SizedBox.square(
             dimension: 32,
-            child: IconButton(
+            child: TpIconButton(
               onPressed: onBack,
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-              icon: SvgPicture.asset('assets/icons/Back.svg',
-                  width: 22, semanticsLabel: 'Back'),
+              icon: const TpIcon(TpIcons.back, size: 22),
               tooltip: 'Back',
             ),
           ),
           const SizedBox(width: 8),
         ],
-        Text(title, style: const TextStyle(fontSize: 20)),
+        Text(title),
       ],
     );
   }
@@ -118,31 +104,36 @@ class _Chooser extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: _OptionCard(
-            icon: 'assets/icons/Profile.svg',
-            title: 'Contact',
-            description: 'Call one person directly',
-            onTap: onContact,
+    // Both cards take the height of the taller one, so enlarged text grows
+    // them alike.
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: _OptionCard(
+              icon: TpIcons.profile,
+              title: 'Contact',
+              description: 'Call one person directly',
+              onTap: onContact,
+            ),
           ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: _OptionCard(
-            icon: 'assets/icons/Group.svg',
-            title: 'Room',
-            description: 'Group call with several peers',
-            onTap: onRoom,
+          const SizedBox(width: 12),
+          Expanded(
+            child: _OptionCard(
+              icon: TpIcons.group,
+              title: 'Room',
+              description: 'Group call with several peers',
+              onTap: onRoom,
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
 
-class _OptionCard extends StatefulWidget {
+class _OptionCard extends StatelessWidget {
   final String icon;
   final String title;
   final String description;
@@ -156,48 +147,44 @@ class _OptionCard extends StatefulWidget {
   });
 
   @override
-  State<_OptionCard> createState() => _OptionCardState();
-}
-
-class _OptionCardState extends State<_OptionCard> {
-  bool _hovered = false;
-
-  @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
+    final theme = context.tp;
+    final colors = theme.colors;
+    final BorderRadius radius = BorderRadius.circular(theme.radii.lg);
+    final Duration duration = theme.motion.scaled(theme.motion.fast,
+        disableAnimations:
+            MediaQuery.maybeDisableAnimationsOf(context) ?? false);
 
-    return InkWell(
-      mouseCursor: SystemMouseCursors.click,
-      onTap: widget.onTap,
-      onHover: (hovered) => setState(() => _hovered = hovered),
-      borderRadius: BorderRadius.circular(10),
-      hoverColor: Colors.transparent,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 120),
-        height: 164,
+    return TpPressable.builder(
+      onPressed: onTap,
+      borderRadius: radius,
+      builder: (BuildContext context, Set<WidgetState> states, _) =>
+          AnimatedContainer(
+        duration: duration,
+        // 164 px at the default text size; taller when the text needs it.
+        constraints: const BoxConstraints(minHeight: 164),
         padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 12),
         decoration: BoxDecoration(
-          color: colorScheme.tertiaryContainer,
-          borderRadius: BorderRadius.circular(10),
+          color: colors.bgRaised,
+          borderRadius: radius,
           border: Border.all(
-            color: _hovered ? colorScheme.primary : Colors.transparent,
+            color: states.contains(WidgetState.hovered)
+                ? colors.accent
+                : colors.transparent,
             width: 1.5,
           ),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            CircleAvatar(
-              maxRadius: 22,
-              child: SvgPicture.asset(widget.icon, width: 26),
-            ),
+            TpAvatar(radius: 22, child: TpIcon(icon, size: 26)),
             const SizedBox(height: 12),
-            Text(widget.title, style: const TextStyle(fontSize: 16)),
+            Text(title, style: theme.type.large),
             const SizedBox(height: 4),
             Text(
-              widget.description,
+              description,
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
+              style: TextStyle(fontSize: 12, color: colors.textMuted),
             ),
           ],
         ),
@@ -218,10 +205,8 @@ class _ErrorLine extends StatelessWidget {
       padding: const EdgeInsets.only(top: 10),
       child: Text(
         message,
-        style: TextStyle(
-          fontSize: 13,
-          color: Theme.of(context).colorScheme.error,
-        ),
+        style: context.tp.type.caption
+            .copyWith(color: context.tp.colors.dangerText),
       ),
     );
   }
@@ -296,9 +281,9 @@ class _AddContactFormState extends State<_AddContactForm> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextInput(
+        TpTextField(
           controller: _nicknameInput,
-          labelText: 'Nickname',
+          label: 'Nickname',
           focusNode: _nicknameFocusNode,
           onChanged: (_) => setState(() => _error = null),
           onSubmitted: (_) {
@@ -310,10 +295,10 @@ class _AddContactFormState extends State<_AddContactForm> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
-              child: TextInput(
+              child: TpTextField(
                 controller: _peerIdInput,
-                labelText: 'Peer ID',
-                hintText: 'string encoded peer ID',
+                label: 'Peer ID',
+                hint: 'string encoded peer ID',
                 onChanged: (_) => setState(() => _error = null),
                 onSubmitted: (_) {
                   if (canSubmit) _submit(profilesController, telepathy);
@@ -321,10 +306,9 @@ class _AddContactFormState extends State<_AddContactForm> {
               ),
             ),
             const SizedBox(width: 8),
-            IconButton(
+            TpIconButton(
               onPressed: _pastePeerId,
-              icon: SvgPicture.asset('assets/icons/Copy.svg',
-                  width: 24, semanticsLabel: 'Paste peer ID'),
+              icon: const TpIcon(TpIcons.copy, semanticLabel: 'Paste peer ID'),
               tooltip: 'Paste from clipboard',
             ),
           ],
@@ -332,10 +316,10 @@ class _AddContactFormState extends State<_AddContactForm> {
         if (_error != null) _ErrorLine(_error!),
         const SizedBox(height: 18),
         Center(
-          child: Button(
-            text: 'Add Contact',
-            disabled: !canSubmit,
-            onPressed: () => _submit(profilesController, telepathy),
+          child: TpButton(
+            label: 'Add Contact',
+            onPressed:
+                canSubmit ? () => _submit(profilesController, telepathy) : null,
           ),
         ),
       ],
@@ -466,15 +450,21 @@ class _AddRoomFormState extends State<_AddRoomForm> {
             c.peerId() != profilesController.peerId)
         .toList();
 
+    // The contact shown in the picker: the last choice while it is still
+    // available, otherwise the first remaining contact.
+    final String? shownPeer = contacts.any((c) => c.peerId() == selectedPeer)
+        ? selectedPeer
+        : contacts.firstOrNull?.peerId();
+
     final bool canSubmit =
         _nicknameInput.text.trim().isNotEmpty && _peerIds.isNotEmpty;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextInput(
+        TpTextField(
           controller: _nicknameInput,
-          labelText: 'Room name',
+          label: 'Room name',
           focusNode: _nicknameFocusNode,
           onChanged: (_) => setState(() {}),
         ),
@@ -483,18 +473,17 @@ class _AddRoomFormState extends State<_AddRoomForm> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(
-              child: TextInput(
+              child: TpTextField(
                 controller: _peerIdInput,
-                labelText: 'Peer ID',
-                hintText: 'string encoded peer ID',
+                label: 'Peer ID',
+                hint: 'string encoded peer ID',
                 onChanged: (_) => setState(() => _error = null),
                 onSubmitted: (value) => _addPeerId(profilesController, value),
               ),
             ),
             const SizedBox(width: 8),
-            IconButton(
-              icon: SvgPicture.asset('assets/icons/Plus.svg',
-                  width: 24, semanticsLabel: 'Add peer ID'),
+            TpIconButton(
+              icon: const TpIcon(TpIcons.plus, semanticLabel: 'Add peer ID'),
               tooltip: 'Add peer ID',
               onPressed: () =>
                   _addPeerId(profilesController, _peerIdInput.text),
@@ -506,24 +495,29 @@ class _AddRoomFormState extends State<_AddRoomForm> {
           Row(
             children: [
               Expanded(
-                child: DropDown(
-                  items:
-                      contacts.map((c) => (c.peerId(), c.nickname())).toList(),
-                  initialSelection: contacts.firstOrNull?.peerId(),
-                  onSelected: (selected) => selectedPeer = selected,
-                  label: 'Contact',
+                // The picker keeps its own width, sized to the longest name.
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TpSelect<String>(
+                    items: [
+                      for (final Contact c in contacts)
+                        TpSelectItem(value: c.peerId(), label: c.nickname()),
+                    ],
+                    value: shownPeer,
+                    onSelected: (selected) =>
+                        setState(() => selectedPeer = selected),
+                    label: 'Contact',
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
-              IconButton(
-                icon: SvgPicture.asset('assets/icons/Plus.svg',
-                    width: 24, semanticsLabel: 'Add contact to room'),
+              TpIconButton(
+                icon: const TpIcon(TpIcons.plus,
+                    semanticLabel: 'Add contact to room'),
                 tooltip: 'Add contact to room',
                 onPressed: () {
-                  final String? peerId =
-                      selectedPeer ?? contacts.firstOrNull?.peerId();
-                  if (peerId != null) {
-                    _addPeerId(profilesController, peerId);
+                  if (shownPeer != null) {
+                    _addPeerId(profilesController, shownPeer);
                   }
                 },
               ),
@@ -550,20 +544,23 @@ class _AddRoomFormState extends State<_AddRoomForm> {
         ],
         if (_error != null) _ErrorLine(_error!),
         const SizedBox(height: 18),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+        // One centered line when the buttons fit; on very narrow windows
+        // Create Room moves to a second line instead of being clipped.
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 8,
           children: [
-            TextButton.icon(
+            TpButton(
+              variant: TpButtonVariant.ghost,
               onPressed: () => _pasteRoomDetails(profilesController),
-              icon: SvgPicture.asset('assets/icons/Copy.svg',
-                  width: 18, semanticsLabel: 'Paste room details'),
-              label: const Text('Paste room details'),
+              icon: const TpIcon(TpIcons.copy, size: 18),
+              label: 'Paste room details',
             ),
-            const SizedBox(width: 12),
-            Button(
-              text: 'Create Room',
-              disabled: !canSubmit,
-              onPressed: () => _submit(profilesController),
+            TpButton(
+              label: 'Create Room',
+              onPressed: canSubmit ? () => _submit(profilesController) : null,
             ),
           ],
         ),
@@ -586,25 +583,21 @@ class _MemberChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return TpChip(
       padding: const EdgeInsets.only(left: 12, right: 4, top: 4, bottom: 4),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.tertiaryContainer,
-        borderRadius: BorderRadius.circular(16),
-      ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(label, style: const TextStyle(fontSize: 13)),
+          Text(label, style: context.tp.type.caption),
           const SizedBox(width: 4),
           SizedBox.square(
             dimension: 24,
-            child: IconButton(
+            child: TpIconButton(
               onPressed: onRemove,
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints.tightFor(width: 24, height: 24),
-              iconSize: 14,
-              icon: const Icon(Icons.close),
+              icon: TpIcon(TpIcons.close,
+                  size: 14, semanticLabel: 'Remove $label'),
               tooltip: 'Remove',
             ),
           ),
