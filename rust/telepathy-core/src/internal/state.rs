@@ -1,7 +1,7 @@
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
 use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::media::{AudioControls, EarlyCallState};
-use crate::internal::messages::{ProtocolMessage, RoomMessage};
+use crate::internal::media::AudioControls;
+use crate::internal::messages::ProtocolMessage;
 use crate::internal::runtime::RuntimeIntent;
 use crate::internal::video::{VideoMediaDescriptor, VideoSessions};
 use crate::types::{
@@ -10,7 +10,6 @@ use crate::types::{
 };
 use iroh::endpoint::{Connection, Path};
 use iroh::{PublicKey, TransportAddr};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
@@ -34,13 +33,6 @@ pub struct CoreState {
     /// Authoritative global call-slot guard covering negotiation and active calls.
     pub call_slot: CallSlot,
 
-    /// Monotonic room-generation counter. Bumped on every `join_room`
-    /// acquisition, before the new `RoomState` is published. This is the room
-    /// analog of `CallSlot::generation` and is captured into `RoomState` so
-    /// `room_handshake` and `room_controller` can validate against the
-    /// currently installed room.
-    pub(crate) next_room_generation: Arc<AtomicU64>,
-
     /// Configuration for the screenshare functionality
     #[allow(dead_code)]
     pub(crate) screenshare_config: ScreenshareConfig,
@@ -58,36 +50,6 @@ impl CoreState {
             screenshare_config: screenshare_config.clone(),
             ..Self::default()
         }
-    }
-}
-
-pub(crate) fn room_hash_for_peers(peers: &[PublicKey]) -> u64 {
-    peers.iter().fold(0u64, |acc, peer| {
-        let mut hasher = DefaultHasher::new();
-        peer.hash(&mut hasher);
-        acc ^ hasher.finish()
-    })
-}
-
-pub(crate) struct RoomState {
-    pub(crate) peers: Vec<PublicKey>,
-
-    pub(crate) sender: Sender<RoomMessage>,
-
-    pub(crate) cancel: CancellationToken,
-
-    pub(crate) end_call: Arc<Notify>,
-
-    pub(crate) early_state: EarlyCallState,
-
-    /// Monotonic ownership token bumped every time a new room is established.
-    pub(crate) generation: u64,
-}
-
-impl RoomState {
-    /// Computes the room hash from the current member list
-    pub(crate) fn room_hash(&self) -> u64 {
-        room_hash_for_peers(&self.peers)
     }
 }
 

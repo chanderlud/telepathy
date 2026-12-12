@@ -3,7 +3,6 @@ use crate::internal::call::slot::{CallSlot, OutgoingSlotDecision, PendingDirectC
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::core::{RoomControllerCleanup, RoomControllerOutcome, TelepathyCore};
 use crate::internal::error::Error;
-use crate::internal::messages::RoomMessage;
 use crate::internal::utils::JoinHandle;
 #[cfg(target_os = "ios")]
 use crate::internal::utils::deactivate_audio_session;
@@ -12,11 +11,10 @@ use iroh::PublicKey;
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 use tokio::sync::Notify;
-use tokio::sync::mpsc::Sender;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, warn};
 use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::timeout;
@@ -28,70 +26,15 @@ where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    /// Returns the generation of the currently installed `RoomState`, or
-    /// `None` if no room is active.
     pub async fn current_room_generation(&self) -> Option<u64> {
-        self.room_state.read().await.as_ref().map(|s| s.generation)
-    }
-
-    /// helper method to check if a peer is in the current room
-    pub(crate) async fn is_in_room(&self, peer_id: &PublicKey) -> bool {
-        self.room_state
-            .read()
-            .await
-            .as_ref()
-            .map(|m| m.peers.contains(peer_id))
-            .unwrap_or(false)
-    }
-
-    pub(crate) async fn room_hash(&self) -> Option<u64> {
-        self.room_state
-            .read()
-            .await
-            .as_ref()
-            .map(|state| state.room_hash())
-    }
-
-    /// Atomic snapshot of `(local_room_hash, is_in_room_for_peer, room_generation)`
-    pub(crate) async fn room_snapshot_for_peer(
-        &self,
-        peer_id: &PublicKey,
-    ) -> RoomNegotiationSnapshot {
-        let room_guard = self.room_state.read().await;
-        match room_guard.as_ref() {
-            Some(state) => RoomNegotiationSnapshot {
-                local_room_hash: Some(state.room_hash()),
-                is_in_room: state.peers.contains(peer_id),
-                room_generation: state.generation,
-            },
-            None => RoomNegotiationSnapshot {
-                local_room_hash: None,
-                is_in_room: false,
-                room_generation: 0,
-            },
-        }
-    }
-
-    /// Atomic snapshot of `(sender, cancel)` for the current `room_state`,
-    /// or `None` if no room is currently active.
-    pub(crate) async fn room_handshake_snapshot_for_peer(
-        &self,
-        peer: &PublicKey,
-        expected_room_hash: u64,
-    ) -> Option<(Sender<RoomMessage>, CancellationToken)> {
-        self.room_state
-            .read()
-            .await
-            .as_ref()
-            .filter(|state| state.peers.contains(peer) && state.room_hash() == expected_room_hash)
-            .map(|s| (s.sender.clone(), s.cancel.clone()))
+        self.rooms.current_generation().await
     }
 
     pub async fn shutdown(&self) {
         self.core_state.runtime.stop_manager.cancel();
         // A room join that has not published RoomState is invisible to the manager
         // teardown and to the handle list, so cancel it directly.
-        self.cancel_any_pending_room_join();
+        self.rooms.cancel_unpublished();
         self.reset_sessions().await;
     }
 
@@ -264,22 +207,7 @@ where
             record_room_terminal_error(&mut terminal_error, error);
         }
         debug!(event = "room_processing_teardown_done");
-        // Clear `room_state` only if it's still the currently installed generation.
-        {
-            let mut room_guard = self.room_state.write().await;
-            if room_guard
-                .as_ref()
-                .is_some_and(|state| state.generation == room_generation)
-            {
-                let _ = room_guard.take();
-            } else {
-                info!(
-                    event = "room_state_take_skipped_stale_generation",
-                    room.generation = room_generation
-                );
-            }
-        }
-        self.request_room_reconcile();
+        self.rooms.clear_generation(room_generation).await;
         // Release the slot only against the exact `room_owner` snapshot.
         if let Err(error) = self.core_state.call_slot.release_if_match(room_owner) {
             warn!(event = "room_call_slot_release_failed_on_teardown", ?error);
@@ -478,11 +406,4 @@ pub(crate) async fn join_room_task_bounded(
             RoomTaskOutcome::PeerLocal
         }
     }
-}
-
-/// Atomic snapshot of room-related values
-pub(crate) struct RoomNegotiationSnapshot {
-    pub(crate) local_room_hash: Option<u64>,
-    pub(crate) is_in_room: bool,
-    pub(crate) room_generation: u64,
 }

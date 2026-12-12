@@ -28,18 +28,19 @@ use crate::internal::media::{
 use crate::internal::messages::{
     AudioHeader, GoodbyeReason, ProtocolMessage, RoomControl, RoomJoinAdmission, RoomMessage,
 };
+use crate::internal::room::RoomRegistry;
 use crate::internal::runtime::RuntimeSnapshot;
 use crate::internal::runtime::{
     retry::manager_retry_delay_ms,
     room_dials::{RoomDialEvent, RoomDialLaunch, RoomDialScheduler},
 };
-use crate::internal::state::{CoreState, room_hash_for_peers};
+use crate::internal::state::CoreState;
 use crate::internal::utils::{JoinHandle, spawn_task};
 #[cfg(target_os = "ios")]
 use crate::internal::utils::{configure_audio_session, deactivate_audio_session};
 use crate::internal::utils::{loopback, read_message, write_message};
 use crate::internal::{
-    ALPN, EarlyCallState, HELLO_TIMEOUT, KEEP_ALIVE, MAX_RINGTONE_LENGTH, Result, RoomState,
+    ALPN, EarlyCallState, HELLO_TIMEOUT, KEEP_ALIVE, MAX_RINGTONE_LENGTH, Result,
     SESSION_MAX_FRAME_LENGTH, SessionState,
 };
 use crate::overlay::CONNECTED;
@@ -93,12 +94,7 @@ where
     /// Core state for telepathy
     pub core_state: CoreState,
 
-    /// Tracks state for the current room
-    pub(crate) room_state: Arc<RwLock<Option<RoomState>>>,
-
-    room_reconcile: Arc<Notify>,
-
-    pending_room_admission: PendingRoomAdmissionRegistry,
+    pub(crate) rooms: Arc<RoomRegistry>,
 
     pending_session_candidates: PendingSessionCandidateRegistry,
 
@@ -152,116 +148,6 @@ where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    pub(crate) fn install_pending_room_admission(
-        &self,
-        owner: CallSlotSnapshot,
-        members: &[PublicKey],
-        join_cancel: CancellationToken,
-    ) -> PendingRoomAdmissionLease {
-        self.pending_room_admission
-            .install(owner, members, join_cancel)
-    }
-
-    /// Cancels the unpublished room join that owns `owner`, if there is one.
-    ///
-    /// Returns `false` when no pending join holds that exact slot snapshot (the room
-    /// has already published its `RoomState`, or the slot belongs to something else).
-    pub(crate) fn cancel_pending_room_join(&self, owner: CallSlotSnapshot) -> bool {
-        self.pending_room_admission.cancel_join_if_match(owner)
-    }
-
-    /// Cancels whatever room join is still between slot acquisition and publication.
-    pub(crate) fn cancel_any_pending_room_join(&self) {
-        self.pending_room_admission.cancel_join();
-    }
-
-    pub(crate) fn request_room_reconcile(&self) {
-        self.room_reconcile.notify_one();
-    }
-
-    async fn is_admitted_room_peer(&self, peer: &PublicKey) -> Result<bool> {
-        let owner = self.core_state.call_slot.snapshot()?;
-        if self.pending_room_admission.allows(peer, owner) {
-            return Ok(true);
-        }
-        Ok(self.is_in_room(peer).await)
-    }
-
-    fn pending_room_negotiation_for_peer(
-        &self,
-        peer: &PublicKey,
-    ) -> Result<Option<PendingRoomNegotiationSnapshot>> {
-        let owner = self.core_state.call_slot.snapshot()?;
-        Ok(self.pending_room_admission.negotiation_for(peer, owner))
-    }
-
-    async fn active_room_handshake_for_peer(
-        &self,
-        peer: &PublicKey,
-        expected_room_hash: u64,
-    ) -> Option<(Sender<RoomMessage>, CancellationToken)> {
-        self.room_handshake_snapshot_for_peer(peer, expected_room_hash)
-            .await
-    }
-
-    async fn active_room_generation_for_peer(
-        &self,
-        peer: &PublicKey,
-        expected_room_hash: u64,
-    ) -> Option<u64> {
-        self.room_state
-            .read()
-            .await
-            .as_ref()
-            .filter(|state| {
-                !state.cancel.is_cancelled()
-                    && state.peers.contains(peer)
-                    && state.room_hash() == expected_room_hash
-            })
-            .map(|state| state.generation)
-    }
-
-    async fn is_current_room_dial(&self, peer: &PublicKey, room_generation: u64) -> bool {
-        self.room_state.read().await.as_ref().is_some_and(|state| {
-            !state.cancel.is_cancelled()
-                && state.generation == room_generation
-                && state.peers.contains(peer)
-        })
-    }
-
-    async fn await_room_state_for_peer(
-        &self,
-        stop_session: &CancellationToken,
-        peer: &PublicKey,
-        expected_room_hash: u64,
-    ) -> Result<Option<(Sender<RoomMessage>, CancellationToken)>> {
-        loop {
-            if let Some(active) = self
-                .active_room_handshake_for_peer(peer, expected_room_hash)
-                .await
-            {
-                return Ok(Some(active));
-            }
-            if stop_session.is_cancelled() {
-                return Ok(None);
-            }
-
-            let Some(pending) = self.pending_room_negotiation_for_peer(peer)? else {
-                return Ok(self
-                    .active_room_handshake_for_peer(peer, expected_room_hash)
-                    .await);
-            };
-            if pending.expected_room_hash != expected_room_hash {
-                return Ok(None);
-            }
-            select! {
-                biased;
-                _ = stop_session.cancelled() => return Ok(None),
-                _ = pending.completion.cancelled() => {}
-            }
-        }
-    }
-
     pub fn new(
         host: H,
         network_config: &NetworkConfig,
@@ -270,12 +156,11 @@ where
         codec_config: &CodecConfig,
         callbacks: C,
     ) -> TelepathyCore<C, H> {
+        let core_state = CoreState::new(network_config, screenshare_config, codec_config);
         Self {
             host,
-            core_state: CoreState::new(network_config, screenshare_config, codec_config),
-            room_state: Default::default(),
-            room_reconcile: Default::default(),
-            pending_room_admission: Default::default(),
+            rooms: Arc::new(RoomRegistry::new(&core_state.call_slot)),
+            core_state,
             pending_session_candidates: Default::default(),
             pending_accept_transfers: Default::default(),
             accepted_answers: Default::default(),
@@ -541,7 +426,7 @@ where
                         )
                         .await;
                 }
-                _ = self.room_reconcile.notified() => {
+                _ = self.rooms.reconcile_requested() => {
                     self
                         .reconcile_room_dials(
                             &public_identity,
@@ -609,16 +494,12 @@ where
         debug!(event = "manager_teardown_start");
         iteration_scope.cancel();
         room_dials.cancel_all();
-        self.pending_room_admission.cancel_current();
+        self.rooms.revoke_admission();
         manager_states.emit(ManagerState::Stopped);
         self.cancel_outbound_connections.notify_waiters();
         self.outbound_attempts.write().await.clear();
         self.reset_sessions().await;
-        // reset room state
-        if let Some(state) = self.room_state.write().await.take() {
-            state.end_call.notify_one();
-            state.cancel.cancel();
-        }
+        self.rooms.reset_active().await;
         // join all sessions created in manager; a task that panicked must not skip
         // the remaining joins or the endpoint close below
         let mut join_error = None;
@@ -649,19 +530,7 @@ where
         handles: &mut Vec<JoinHandle<()>>,
         iteration_scope: &CancellationToken,
     ) {
-        let desired = self.room_state.read().await.as_ref().and_then(|state| {
-            (!state.cancel.is_cancelled()).then(|| {
-                (
-                    state.generation,
-                    state
-                        .peers
-                        .iter()
-                        .copied()
-                        .filter(|peer| peer != local_peer && local_peer < peer)
-                        .collect::<HashSet<_>>(),
-                )
-            })
-        });
+        let desired = self.rooms.dial_targets(local_peer).await;
         // Without a live room there is nothing to dial or rearm: drop any room
         // dials and return before touching the session map. This runs on the
         // manager loop every second, so reading the map here would stop the loop
@@ -750,7 +619,7 @@ where
         let peer_id = connection.remote_id();
         let contact = self.callbacks.get_contact(peer_id.to_vec()).await;
         if contact.is_none() {
-            match self.is_admitted_room_peer(&peer_id).await {
+            match self.rooms.admits(&peer_id).await {
                 Ok(true) => {}
                 Ok(false) => {
                     warn!(event = "unknown_peer_connected", peer.id = %peer_id);
@@ -805,7 +674,7 @@ where
                     Ok(connection) => {
                         info!(event = "room_connect_succeeded", peer.id = %peer);
                         if launch.cancel.is_cancelled()
-                            || !self.is_current_room_dial(&peer, launch.room_generation).await
+                            || !self.rooms.is_current_dial(&peer, launch.room_generation).await
                         {
                             connection.close(VarInt::from_u32(0), b"room dial canceled");
                         } else if let Err(error) = self
@@ -964,7 +833,7 @@ where
         ));
         Span::current().record("session.id", state.id.to_string());
         let local_peer = self.core_state.runtime.peer_id().await;
-        let is_room = self.is_in_room(&peer).await;
+        let is_room = self.rooms.contains(&peer).await;
         let keep_new_session =
             should_keep_new_session(&local_peer, &peer, connection.side().is_client());
         let mut states = self.session_states.write().await;
@@ -1195,7 +1064,7 @@ where
         }
         drop(dial_landing);
 
-        self.request_room_reconcile();
+        self.rooms.request_reconcile();
 
         // connection monitor sends SessionStatus::Connected to the frontend
         let state_clone = state.clone();
@@ -1344,7 +1213,7 @@ where
             self.emit_inactive(peer, session_generation).await;
         }
         if still_current {
-            self.request_room_reconcile();
+            self.rooms.request_reconcile();
         }
 
         info!(event = "session_cleaned_up", session.id = %state.id);
@@ -1415,7 +1284,7 @@ where
         }
 
         // the dialer for room sessions always starts a call
-        if self.is_in_room(&peer).await && connection.side().is_client() {
+        if self.rooms.contains(&peer).await && connection.side().is_client() {
             state.start_call.notify_one();
         } else {
             // Re-arm a pending outgoing call intent that may have been notified to a stale
@@ -1467,7 +1336,7 @@ where
                 (Err(error), room_only) => {
                     let peer = contact.peer_id;
                     let call_slot = &self.core_state.call_slot;
-                    let in_room = self.is_in_room(&peer).await;
+                    let in_room = self.rooms.contains(&peer).await;
                     // A critical transport error with a pending outgoing call is usually a
                     // dial glare: the peer's collision winner tore down this session's
                     // connection, and the replacement session is already on its way. Give it
@@ -2633,12 +2502,11 @@ where
                     }
                 }
 
-                let room_snapshot = self.room_snapshot_for_peer(&contact.peer_id).await;
+                let room_snapshot = self.rooms.snapshot_for_peer(&contact.peer_id).await;
                 let (is_in_room, local_room_hash) = match room_snapshot.local_room_hash {
                     Some(hash) => (room_snapshot.is_in_room, Some(hash)),
-                    None if peer_room_hash.is_some() => self
-                        .pending_room_negotiation_for_peer(&contact.peer_id)?
-                        .map(|pending| (true, Some(pending.expected_room_hash)))
+                    None if peer_room_hash.is_some() => self.rooms.pending_hash(&contact.peer_id)?
+                        .map(|hash| (true, Some(hash)))
                         .unwrap_or((false, None)),
                     None => (false, None),
                 };
@@ -2661,7 +2529,7 @@ where
                 Ok(outcome.to_outcome())
             }
             _ = io.state.start_call.notified() => {
-                let room_snapshot = self.room_snapshot_for_peer(&contact.peer_id).await;
+                let room_snapshot = self.rooms.snapshot_for_peer(&contact.peer_id).await;
                 Span::current().record("room.hash", field::debug(room_snapshot.local_room_hash));
                 Span::current().record("room.generation", room_snapshot.room_generation);
                 let outcome = self
@@ -2680,10 +2548,9 @@ where
                     debug!(event = "room_reconcile_call_discarded_missing_generation");
                     return Ok(true);
                 };
-                let room_snapshot = self.room_snapshot_for_peer(&contact.peer_id).await;
+                let room_snapshot = self.rooms.snapshot_for_peer(&contact.peer_id).await;
                 if room_snapshot.room_generation != expected_generation
-                    || !self
-                        .is_current_room_dial(&contact.peer_id, expected_generation)
+                    || !self.rooms.is_current_dial(&contact.peer_id, expected_generation)
                         .await
                 {
                     debug!(
@@ -3124,7 +2991,8 @@ where
         let peer_id = call_state.peer;
         let connection_id = connection.stable_id();
         let Some((sender, cancel)) = self
-            .await_room_state_for_peer(&session.stop_session, &peer_id, expected_room_hash)
+            .rooms
+            .await_handshake(&session.stop_session, &peer_id, expected_room_hash)
             .await?
         else {
             self.abandon_room_handshake(send, session, &peer_id).await;
@@ -3163,7 +3031,8 @@ where
         }
         session.complete_room_replacement().await;
         let Some(room_generation) = self
-            .active_room_generation_for_peer(&peer_id, expected_room_hash)
+            .rooms
+            .generation_for_peer(&peer_id, expected_room_hash)
             .await
         else {
             self.abandon_room_handshake(send, session, &peer_id).await;
@@ -3239,7 +3108,7 @@ where
             session.take_room_reconcile_generation();
         }
         session.leave_room(room_generation);
-        self.request_room_reconcile();
+        self.rooms.request_reconcile();
 
         // sender may already be closed at this point
         _ = sender
@@ -3269,7 +3138,7 @@ where
     ) {
         _ = write_message(send, &ProtocolMessage::goodbye()).await;
         discard_stale_room_start_call(session, peer_id).await;
-        self.request_room_reconcile();
+        self.rooms.request_reconcile();
     }
 
     /// The controller for rooms
@@ -3294,7 +3163,7 @@ where
             publication_receiver,
         } = start;
         let mut receiver = PendingRoomJoinGuard::new(receiver);
-        let room_hash = self.room_hash().await;
+        let room_hash = self.rooms.room_hash().await;
         Span::current().record("room.hash", field::debug(room_hash));
         if end_sessions.is_cancelled() || operation.is_cancelled() {
             drop(ready_sender);
@@ -3954,9 +3823,7 @@ where
         Self {
             host: self.host.clone(),
             core_state: self.core_state.clone(),
-            room_state: Arc::clone(&self.room_state),
-            room_reconcile: Arc::clone(&self.room_reconcile),
-            pending_room_admission: self.pending_room_admission.clone(),
+            rooms: Arc::clone(&self.rooms),
             pending_session_candidates: self.pending_session_candidates.clone(),
             pending_accept_transfers: self.pending_accept_transfers.clone(),
             accepted_answers: self.accepted_answers.clone(),
@@ -4150,175 +4017,6 @@ struct IncomingRoomDecision {
     is_in_room: bool,
     peer_room_hash: Option<u64>,
     local_room_hash: Option<u64>,
-}
-
-#[derive(Clone, Default)]
-struct PendingRoomAdmissionRegistry {
-    inner: Arc<StdMutex<Option<PendingRoomAdmission>>>,
-    /// The join that installed the current admission, kept apart from `inner` so it
-    /// stays reachable by `end_call` and `shutdown` until it publishes `RoomState` or
-    /// is dropped, even after a manager teardown took the admission out of `inner`.
-    unpublished_join: Arc<StdMutex<Option<UnpublishedRoomJoin>>>,
-}
-
-struct PendingRoomAdmission {
-    owner: CallSlotSnapshot,
-    members: HashSet<PublicKey>,
-    expected_room_hash: u64,
-    completion: CancellationToken,
-}
-
-/// Tears down a join (and its controller) that holds the `RoomCall` slot but has not
-/// published `RoomState`.
-struct UnpublishedRoomJoin {
-    owner: CallSlotSnapshot,
-    cancel: CancellationToken,
-}
-
-#[derive(Clone)]
-struct PendingRoomNegotiationSnapshot {
-    expected_room_hash: u64,
-    completion: CancellationToken,
-}
-
-fn lock_unpoisoned<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-impl PendingRoomAdmissionRegistry {
-    fn install(
-        &self,
-        owner: CallSlotSnapshot,
-        members: &[PublicKey],
-        join_cancel: CancellationToken,
-    ) -> PendingRoomAdmissionLease {
-        let completion = CancellationToken::new();
-        let expected_room_hash = room_hash_for_peers(members);
-        let previous = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .replace(PendingRoomAdmission {
-                owner,
-                members: members.iter().copied().collect(),
-                expected_room_hash,
-                completion: completion.clone(),
-            });
-        if let Some(previous) = previous {
-            previous.completion.cancel();
-        }
-        *lock_unpoisoned(&self.unpublished_join) = Some(UnpublishedRoomJoin {
-            owner,
-            cancel: join_cancel,
-        });
-        PendingRoomAdmissionLease {
-            registry: self.clone(),
-            owner,
-            active: true,
-        }
-    }
-
-    fn allows(&self, peer: &PublicKey, owner: CallSlotSnapshot) -> bool {
-        owner.state == CallSlotState::RoomCall
-            && self
-                .inner
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .as_ref()
-                .is_some_and(|pending| pending.owner == owner && pending.members.contains(peer))
-    }
-
-    fn negotiation_for(
-        &self,
-        peer: &PublicKey,
-        owner: CallSlotSnapshot,
-    ) -> Option<PendingRoomNegotiationSnapshot> {
-        if owner.state != CallSlotState::RoomCall {
-            return None;
-        }
-        self.inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-            .filter(|pending| pending.owner == owner && pending.members.contains(peer))
-            .map(|pending| PendingRoomNegotiationSnapshot {
-                expected_room_hash: pending.expected_room_hash,
-                completion: pending.completion.clone(),
-            })
-    }
-
-    fn finish_if_match(&self, owner: CallSlotSnapshot) {
-        {
-            let mut join = lock_unpoisoned(&self.unpublished_join);
-            if join.as_ref().is_some_and(|join| join.owner == owner) {
-                join.take();
-            }
-        }
-        let pending = {
-            let mut guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if guard.as_ref().is_some_and(|pending| pending.owner == owner) {
-                guard.take()
-            } else {
-                None
-            }
-        };
-        if let Some(pending) = pending {
-            pending.completion.cancel();
-        }
-    }
-
-    fn cancel_join_if_match(&self, owner: CallSlotSnapshot) -> bool {
-        match lock_unpoisoned(&self.unpublished_join).as_ref() {
-            Some(join) if join.owner == owner => {
-                join.cancel.cancel();
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn cancel_join(&self) {
-        if let Some(join) = lock_unpoisoned(&self.unpublished_join).as_ref() {
-            join.cancel.cancel();
-        }
-    }
-
-    fn cancel_current(&self) {
-        let pending = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
-        if let Some(pending) = pending {
-            pending.completion.cancel();
-        }
-    }
-}
-
-pub(crate) struct PendingRoomAdmissionLease {
-    registry: PendingRoomAdmissionRegistry,
-    owner: CallSlotSnapshot,
-    active: bool,
-}
-
-impl PendingRoomAdmissionLease {
-    pub(crate) fn publish(mut self) {
-        self.registry.finish_if_match(self.owner);
-        self.active = false;
-    }
-}
-
-impl Drop for PendingRoomAdmissionLease {
-    fn drop(&mut self) {
-        if self.active {
-            self.registry.finish_if_match(self.owner);
-        }
-    }
 }
 
 /// Per-call inputs for [`TelepathyCore::negotiate_outgoing_call`].
@@ -5403,70 +5101,6 @@ mod tests {
         assert!(!ringtone_is_within_limit(&ringtone));
     }
 
-    /// A manager teardown takes the pending admission out of the registry
-    /// (`cancel_current`). That must not hide the unpublished join from `end_call` and
-    /// `shutdown`: in CI the teardown ran between `shutdown`'s `stop_manager` cancel and
-    /// its sweep, the sweep found nothing, and the join published a room after
-    /// shutdown began (room_controller-3 follow-up).
-    #[test]
-    fn unpublished_join_stays_cancellable_after_manager_teardown_takes_admission() {
-        let registry = PendingRoomAdmissionRegistry::default();
-        let owner = CallSlotSnapshot {
-            state: CallSlotState::RoomCall,
-            direct_peer: None,
-            generation: 7,
-        };
-        let members = [
-            SecretKey::generate().public(),
-            SecretKey::generate().public(),
-        ];
-
-        // shutdown's sweep after the teardown
-        let join_cancel = CancellationToken::new();
-        let lease = registry.install(owner, &members, join_cancel.clone());
-        registry.cancel_current();
-        assert!(
-            !registry.allows(&members[0], owner),
-            "teardown revokes the admission"
-        );
-        registry.cancel_join();
-        assert!(
-            join_cancel.is_cancelled(),
-            "shutdown must still reach the unpublished join"
-        );
-        drop(lease);
-
-        // end_call after the teardown, only for the join that owns the slot
-        let join_cancel = CancellationToken::new();
-        let lease = registry.install(owner, &members, join_cancel.clone());
-        registry.cancel_current();
-        let stale_owner = CallSlotSnapshot {
-            generation: owner.generation - 1,
-            ..owner
-        };
-        assert!(!registry.cancel_join_if_match(stale_owner));
-        assert!(!join_cancel.is_cancelled());
-        assert!(registry.cancel_join_if_match(owner));
-        assert!(join_cancel.is_cancelled());
-        drop(lease);
-
-        // once published, the join is reached through RoomState instead
-        let join_cancel = CancellationToken::new();
-        let lease = registry.install(owner, &members, join_cancel.clone());
-        lease.publish();
-        registry.cancel_join();
-        assert!(!registry.cancel_join_if_match(owner));
-        assert!(
-            !join_cancel.is_cancelled(),
-            "a published join is not cancelled by the sweep"
-        );
-
-        // a dropped join leaves nothing behind
-        let join_cancel = CancellationToken::new();
-        drop(registry.install(owner, &members, join_cancel.clone()));
-        assert!(!registry.cancel_join_if_match(owner));
-        assert!(!join_cancel.is_cancelled());
-    }
     #[test]
     fn incoming_candidate_leases_keep_the_direct_attempt_live_until_all_are_released() {
         let availability = Arc::new(SessionAvailability::default());

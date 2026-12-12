@@ -115,6 +115,10 @@ Run the suites below on the base revision. Capture existing failures, callback s
 
 **Exit** — Slot, scheduler and admission policies can be tested without a host or endpoint. Verify stale release, simultaneous match, prepared-switch drop, retry exhaustion, rearming and the unpublished join surviving admission removal. No actor or channel behavior has changed.
 
+**Stage 1 checkpoint.** The [slot](../../rust/telepathy-core/src/internal/call/slot.rs), [scheduler](../../rust/telepathy-core/src/internal/runtime/room_dials.rs), [retry curve](../../rust/telepathy-core/src/internal/runtime/retry.rs) and [collision rule](../../rust/telepathy-core/src/internal/directory/collision.rs) have colocated tests. [Runtime intent](../../rust/telepathy-core/src/internal/runtime/intent.rs) retains the prepared switch's session gate and lease. [Audio controls](../../rust/telepathy-core/src/internal/media/controls.rs) share live gains across streams.
+
+The [room registry](../../rust/telepathy-core/src/internal/room/registry.rs) owns pending and published state. Manager teardown revokes admission and wakes handshakes. The unpublished join remains reachable for hang-up and shutdown. Stage 2 can move the controller while retaining the registry's publication barrier and the caller's drop guard.
+
 ### 2. Isolate the room actor behind the registry
 
 **2a.** Extract `join_room_with_operation` into caller-side setup and a tracked controller task. The calling future keeps the unpublished drop guard. Before spawn, cancellation releases the exact slot. After spawn, cancellation signals that controller and it owns cleanup. Explicit abort awaits that generation's completion. Drop signals synchronously. Keep the ready → publish → acknowledge barrier for early stream errors. Disarm the guard only on publication.

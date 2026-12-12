@@ -2017,8 +2017,7 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
         .map(|s| s.id())
         .expect("client_a should have a session for contact_b before restart");
 
-    // Timeout: a regression that hangs waiting for the new `manager_active`
-    // notification would stall the test.
+    // Bound the wait for the restarted manager to apply the requested revision.
     tokio::time::timeout(
         Duration::from_secs(15),
         client_a.telepathy.restart_manager(),

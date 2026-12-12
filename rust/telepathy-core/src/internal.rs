@@ -12,22 +12,21 @@ mod helpers;
 mod media;
 pub(crate) mod messages;
 mod peer_crypto;
+mod room;
 pub mod runtime;
 pub mod state;
 mod utils;
 pub(crate) mod video;
 
 use crate::AudioDevice;
-use crate::internal::call::slot::{
-    CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState,
-};
+use crate::internal::call::slot::{CallSlotAcquireResult, CallSlotState};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::core::{RoomControllerStart, TelepathyCore};
 use crate::internal::error::{Error, ErrorKind};
 use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{Attachment, ProtocolMessage};
 use crate::internal::runtime::PreparedIdentitySwitch;
-use crate::internal::state::{RoomState, SessionState};
+use crate::internal::state::SessionState;
 pub(crate) use crate::internal::utils::{JoinHandle, spawn_task};
 use crate::overlay::Overlay;
 use crate::types::{
@@ -180,34 +179,6 @@ async fn abort_room_generation(
     cancel.cancel();
     end_call.notify_one();
     let _ = completion.await;
-}
-
-/// Tears a room join down when its future is dropped before `RoomState` is published.
-///
-/// Before the controller is spawned the join itself owns the `RoomCall` slot, so the
-/// guard releases it. Afterwards the controller owns teardown: the cancelled token makes
-/// it close its input and release the slot. Disarmed once the room is published, because
-/// `end_call` and the manager teardown reach it through `room_state` from then on.
-struct UnpublishedRoomJoinGuard<'a> {
-    call_slot: &'a CallSlot,
-    owner: CallSlotSnapshot,
-    join_cancel: CancellationToken,
-    controller_spawned: bool,
-    armed: bool,
-}
-
-impl Drop for UnpublishedRoomJoinGuard<'_> {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        self.join_cancel.cancel();
-        if !self.controller_spawned
-            && let Err(error) = self.call_slot.release_if_match(self.owner)
-        {
-            error!(event = "room_join_drop_slot_release_failed", %error);
-        }
-    }
 }
 
 impl<C, H> TelepathyHandle<C, H>
@@ -489,15 +460,8 @@ where
         {
             debug!("ending audio test");
             end_audio_test.notify_one();
-        } else if owner.state == CallSlotState::RoomCall
-            && self.inner.cancel_pending_room_join(owner)
-        {
-            // The join still owns the slot and has not published RoomState; cancelling it
-            // releases the slot (or tears its controller down) before the room appears.
-            debug!("ending unpublished room join");
-        } else if let Some(room_state) = self.inner.room_state.read().await.as_ref() {
+        } else if owner.state == CallSlotState::RoomCall && self.inner.rooms.end_call(owner).await {
             debug!("ending room");
-            room_state.end_call.notify_one();
         } else if let Some(peer) = owner.direct_peer
             && let Some(session_state) = self.inner.session_states.read().await.get(&peer)
         {
@@ -562,32 +526,9 @@ where
             .filter_map(|member| member.parse().ok())
             .collect();
 
-        let Some(room_owner) = self
-            .inner
-            .core_state
-            .call_slot
-            .try_acquire_with_snapshot(CallSlotState::RoomCall)?
-        else {
-            return Err(ErrorKind::CallAlreadyActive.into());
-        };
-        // Every later step and the controller observe this token instead of `operation`.
-        // Besides the caller's operation (parent), `end_call` and `shutdown` cancel it
-        // through the pending admission, and dropping this future before publication
-        // cancels it through `join_guard`.
-        let join_cancel = operation.child_token();
-        // No await/yield is allowed between slot acquisition and admission publication.
-        let mut pending_admission = Some(self.inner.install_pending_room_admission(
-            room_owner,
-            &members,
-            join_cancel.clone(),
-        ));
-        let mut join_guard = UnpublishedRoomJoinGuard {
-            call_slot: &self.inner.core_state.call_slot,
-            owner: room_owner,
-            join_cancel: join_cancel.clone(),
-            controller_spawned: false,
-            armed: true,
-        };
+        let mut join = self.inner.rooms.begin_join(&members, operation)?;
+        let room_owner = join.owner();
+        let join_cancel = join.cancellation();
         // `shutdown` cancels `stop_manager` before it cancels the pending join, so a join
         // installed after that sweep sees the stopped manager here.
         if self.inner.core_state.runtime.stop_manager.is_cancelled() {
@@ -596,30 +537,13 @@ where
         let operation = &join_cancel;
 
         if operation.is_cancelled() {
-            let _ = self
-                .inner
-                .core_state
-                .call_slot
-                .release_if_match(room_owner)?;
             return Ok(());
         }
 
         #[cfg(target_family = "wasm")]
         {
-            if let Err(error) = self.inner.init_web_audio().await {
-                let _ = self
-                    .inner
-                    .core_state
-                    .call_slot
-                    .release_if_match(room_owner)?;
-                return Err(error);
-            }
+            self.inner.init_web_audio().await?;
             if operation.is_cancelled() {
-                let _ = self
-                    .inner
-                    .core_state
-                    .call_slot
-                    .release_if_match(room_owner)?;
                 return Ok(());
             }
         }
@@ -631,32 +555,9 @@ where
         // gracefully ends the room call
         let end_call = Arc::new(Notify::new());
         // the same early call state is used throughout the room, the real peer ids are set later
-        // Pre-spawn cancellation branches release the slot directly (no controller yet);
-        // post-spawn branches route through `abort_room_generation` to await this exact
-        // generation's controller teardown.
-        let call_state = {
-            let result = tokio::select! {
-                state = self.inner.setup_call(SecretKey::generate().public()) => state,
-                _ = operation.cancelled() => {
-                    let _ = self
-                        .inner
-                        .core_state
-                        .call_slot
-                        .release_if_match(room_owner)?;
-                    return Ok(());
-                }
-            };
-            match result {
-                Ok(state) => state,
-                Err(error) => {
-                    let _ = self
-                        .inner
-                        .core_state
-                        .call_slot
-                        .release_if_match(room_owner)?;
-                    return Err(error);
-                }
-            }
+        let call_state = tokio::select! {
+            state = self.inner.setup_call(SecretKey::generate().public()) => state?,
+            _ = operation.cancelled() => return Ok(()),
         };
         // `setup_call` can block this worker on a device query. Yield once so a caller that
         // aborted or timed out the join meanwhile drops it here, before a controller opens
@@ -664,20 +565,9 @@ where
         // that arrived during the query.
         tokio::task::yield_now().await;
         if operation.is_cancelled() {
-            let _ = self
-                .inner
-                .core_state
-                .call_slot
-                .release_if_match(room_owner)?;
             return Ok(());
         }
-        // acquire fresh generation for the new state
-        let room_generation = self
-            .inner
-            .core_state
-            .next_room_generation
-            .fetch_add(1, Relaxed)
-            .saturating_add(1);
+        let room_generation = self.inner.rooms.next_generation();
         let (ready_sender, ready_receiver) = oneshot::channel();
         let (publication_sender, publication_receiver) = oneshot::channel();
         let (controller_completion_sender, mut controller_completion_receiver) = oneshot::channel();
@@ -689,11 +579,6 @@ where
             let mut handles = tokio::select! {
                 guard = self.handles.lock() => guard,
                 _ = operation.cancelled() => {
-                    let _ = self
-                        .inner
-                        .core_state
-                        .call_slot
-                        .release_if_match(room_owner)?;
                     return Ok(());
                 }
             };
@@ -726,7 +611,7 @@ where
                 }
                 .in_current_span(),
             ));
-            join_guard.controller_spawned = true;
+            join.controller_spawned();
         }
 
         let setup_has_stream_error = tokio::select! {
@@ -735,7 +620,7 @@ where
                 Err(_) => return Ok(()),
             },
             _ = operation.cancelled() => {
-                drop(pending_admission.take());
+                drop(join);
                 abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver)
                     .await;
                 return Ok(());
@@ -743,35 +628,19 @@ where
         };
 
         // Publish this generation before the controller can process stream errors.
-        let mut room_guard = tokio::select! {
-            guard = self.inner.room_state.write() => guard,
-            _ = operation.cancelled() => {
-                drop(pending_admission.take());
-                abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver)
-                    .await;
-                return Ok(());
-            }
-        };
-        if operation.is_cancelled() {
-            drop(room_guard);
-            drop(pending_admission.take());
+        let Some(publication) = join
+            .publish(
+                room_generation,
+                sender,
+                cancel.clone(),
+                end_call.clone(),
+                call_state,
+            )
+            .await
+        else {
             abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver).await;
             return Ok(());
-        }
-        let old_state_option = room_guard.replace(RoomState {
-            peers: members.clone(),
-            sender,
-            cancel: cancel.clone(),
-            end_call: end_call.clone(),
-            early_state: call_state.clone(),
-            generation: room_generation,
-        });
-        drop(room_guard);
-        if let Some(pending_admission) = pending_admission.take() {
-            pending_admission.publish();
-        }
-        join_guard.armed = false;
-        self.inner.request_room_reconcile();
+        };
         if operation.is_cancelled() {
             drop(publication_sender);
             abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver).await;
@@ -786,10 +655,7 @@ where
             abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver).await;
             return Ok(());
         }
-        if let Some(old_state) = old_state_option {
-            old_state.cancel.cancel();
-            old_state.end_call.notify_one();
-        }
+        publication.stop_previous();
         for member in members {
             let read_guard = tokio::select! {
                 guard = self.inner.session_states.read() => guard,
@@ -898,7 +764,7 @@ where
         if let Some(state) = removed_state {
             state.teardown().await;
         }
-        self.inner.request_room_reconcile();
+        self.inner.rooms.request_reconcile();
     }
 
     /// Blocks while an audio test is running

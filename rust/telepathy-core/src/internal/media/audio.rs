@@ -150,13 +150,7 @@ where
     /// helper method to set up EarlyCallState
     pub(crate) async fn setup_call(&self, peer: PublicKey) -> Result<EarlyCallState> {
         // if there is an early room state, use it w/ the real peer id
-        if let Some(mut state) = self
-            .room_state
-            .read()
-            .await
-            .as_ref()
-            .map(|s| s.early_state.clone())
-        {
+        if let Some(mut state) = self.rooms.early_state().await {
             state.peer = peer;
             return Ok(state);
         }
