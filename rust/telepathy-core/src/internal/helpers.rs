@@ -1,48 +1,22 @@
-#[cfg(not(target_family = "wasm"))]
-use crate::internal::MAX_RINGTONE_LENGTH;
+use crate::internal::Result;
 use crate::internal::call::slot::{CallSlot, OutgoingSlotDecision, PendingDirectCallSlot};
 use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::core::manager_states::ManagerStates;
 use crate::internal::core::{RoomControllerCleanup, RoomControllerOutcome, TelepathyCore};
-use crate::internal::error::{AudioStreamError, Error, ErrorKind};
-use crate::internal::messages::{AudioHeader, RoomMessage};
-use crate::internal::state::{EarlyCallState, StatisticsCollectorState};
+use crate::internal::error::Error;
+use crate::internal::messages::RoomMessage;
+use crate::internal::utils::JoinHandle;
 #[cfg(target_os = "ios")]
 use crate::internal::utils::deactivate_audio_session;
-use crate::internal::utils::{JoinHandle, KanalSink, KanalSource};
-use crate::internal::{ALPN, Result};
-use crate::types::{ManagerState, SessionStatus};
-use bytes::Bytes;
-use iroh::address_lookup::PkarrPublisher;
-use iroh::endpoint::{default_relay_mode, presets};
-use iroh::{Endpoint, PublicKey, RelayMode, SecretKey};
-#[cfg(not(target_family = "wasm"))]
-use std::net::SocketAddr;
-#[cfg(not(target_family = "wasm"))]
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
+use crate::types::SessionStatus;
+use iroh::PublicKey;
 use std::time::Duration;
-#[cfg(target_family = "wasm")]
-use telepathy_audio::WebAudioWrapper;
 use telepathy_audio::devices::AudioHost;
-use telepathy_audio::internal::buffer_pool::PooledBuffer;
-use telepathy_audio::io::{
-    AudioInputBuilder, AudioInputHandle, AudioOutputBuilder, AudioOutputHandle, CodecBitrateMode,
-};
-use telepathy_audio::{CpalError, CpalErrorKind};
-#[cfg(not(target_family = "wasm"))]
-use tokio::fs::File;
-#[cfg(not(target_family = "wasm"))]
-use tokio::io::AsyncReadExt;
-use tokio::select;
 use tokio::sync::Notify;
-use tokio::sync::mpsc::{Sender, UnboundedSender};
+use tokio::sync::mpsc::Sender;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error, info, instrument, trace, warn};
-use url::Url;
+use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::timeout;
@@ -54,377 +28,6 @@ where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    #[instrument(name = "manager.setup_endpoint", skip_all)]
-    pub(crate) async fn setup_endpoint(
-        &self,
-        identity: &SecretKey,
-        iteration_cancellation: &CancellationToken,
-        manager_states: &ManagerStates,
-    ) -> Result<Option<Endpoint>> {
-        trace!(event = "endpoint_launch", config = ?self.core_state.network_config);
-        let starting = manager_states.emit_and_wait(ManagerState::Starting);
-        select! {
-            biased;
-            _ = self.core_state.stop_manager.cancelled() => return Ok(None),
-            _ = iteration_cancellation.cancelled() => return Ok(None),
-            _ = starting => (),
-        }
-
-        let mut endpoint_builder = Endpoint::builder(presets::Empty)
-            .secret_key(identity.clone())
-            .crypto_provider(Arc::new(super::peer_crypto::peer_crypto_provider()))
-            .alpns(vec![ALPN.to_vec()])
-            .relay_mode(default_relay_mode());
-
-        let pkarr_relay_value: Option<Url> = self
-            .core_state
-            .network_config
-            .pkarr_relay
-            .read()
-            .map_err(|_| ErrorKind::Poison("pkarr_relay"))?
-            .clone();
-
-        if let Some(ref relay) = pkarr_relay_value {
-            endpoint_builder =
-                endpoint_builder.address_lookup(PkarrPublisher::builder(relay.clone()));
-        } else {
-            endpoint_builder = endpoint_builder.address_lookup(PkarrPublisher::n0_dns());
-        }
-
-        cfg_if::cfg_if! {
-            if #[cfg(target_family = "wasm")] {
-                use iroh::address_lookup::PkarrResolver;
-
-                if let Some(relay) = pkarr_relay_value {
-                    endpoint_builder = endpoint_builder.address_lookup(PkarrResolver::builder(relay.clone()));
-                } else {
-                    endpoint_builder = endpoint_builder.address_lookup(PkarrResolver::n0_dns());
-                }
-            } else {
-                use iroh::address_lookup::DnsAddressLookup;
-                use iroh::dns::DnsResolver;
-
-                endpoint_builder = endpoint_builder
-                    .hooks(super::peer_crypto::RequireHybridPeerKx)
-                    .clear_ip_transports();
-
-                let listen_port = self.core_state.network_config.listen_port.load(Relaxed);
-                let bind_addresses = self
-                    .core_state
-                    .network_config
-                    .bind_addresses
-                    .read()
-                    .map_err(|_| ErrorKind::Poison("bind_addresses"))?
-                    .clone();
-
-                for ip in bind_addresses {
-                    endpoint_builder = endpoint_builder
-                        .bind_addr(SocketAddr::new(ip, listen_port))?;
-                }
-
-                let dns_endpoint = *self
-                    .core_state
-                    .network_config
-                    .dns_endpoint
-                    .read()
-                    .map_err(|_| ErrorKind::Poison("dns_endpoint"))?;
-
-                let dns_origin_domain = self
-                    .core_state
-                    .network_config
-                    .dns_origin_domain
-                    .read()
-                    .map_err(|_| ErrorKind::Poison("dns_origin_domain"))?.clone();
-
-                if let (Some(endpoint), Some(origin_domain)) = (dns_endpoint, dns_origin_domain) {
-                    let resolver = DnsResolver::with_nameserver(endpoint);
-                    endpoint_builder = endpoint_builder.address_lookup(
-                        DnsAddressLookup::builder(origin_domain)
-                            .dns_resolver(resolver)
-                            .build()
-                    );
-                } else {
-                    endpoint_builder = endpoint_builder.address_lookup(DnsAddressLookup::n0_dns());
-                }
-            }
-        }
-
-        if let Some(ref relays) = *self
-            .core_state
-            .network_config
-            .relays
-            .read()
-            .map_err(|_| ErrorKind::Poison("relays"))?
-        {
-            // Keep endpoint relay identity exactly aligned with NetworkConfig so PKARR
-            // advertisements use one canonical relay URL per physical relay service.
-            endpoint_builder = endpoint_builder.relay_mode(RelayMode::Custom(relays.clone()));
-        }
-
-        #[cfg(feature = "integration-testing")]
-        {
-            // Integration tests opt out of the n0 PKARR / DNS address discovery path
-            // and register a shared in-process `MemoryLookup` instead.
-            let lookup = self
-                .core_state
-                .network_config
-                .address_lookup
-                .read()
-                .map_err(|_| ErrorKind::Poison("address_lookup"))?
-                .clone();
-
-            if let Some(lookup) = lookup {
-                endpoint_builder = endpoint_builder
-                    .clear_address_lookup()
-                    .address_lookup(lookup.clone());
-            }
-
-            // Integration tests use a local relay without signed certificates
-            endpoint_builder =
-                endpoint_builder.ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify());
-        }
-
-        let endpoint = select! {
-            biased;
-            _ = self.core_state.stop_manager.cancelled() => return Ok(None),
-            _ = iteration_cancellation.cancelled() => return Ok(None),
-            endpoint = endpoint_builder.bind() => endpoint?,
-        };
-
-        // Register this endpoint's own `addr()` (relay URL + direct addrs) into
-        // the shared `MemoryLookup` so other in-process peers can resolve it.
-        #[cfg(feature = "integration-testing")]
-        {
-            if let Some(shared_lookup) = self
-                .core_state
-                .network_config
-                .address_lookup
-                .read()
-                .map_err(|_| ErrorKind::Poison("address_lookup"))?
-                .clone()
-            {
-                shared_lookup.add_endpoint_info(endpoint.addr());
-            }
-        }
-
-        select! {
-            biased;
-            _ = self.core_state.stop_manager.cancelled() => {
-                endpoint.close().await;
-                return Ok(None);
-            },
-            _ = iteration_cancellation.cancelled() => {
-                endpoint.close().await;
-                return Ok(None);
-            },
-            _ = endpoint.online() => (),
-        }
-
-        Ok(Some(endpoint))
-    }
-
-    /// helper method to set up audio input stack using the telepathy-audio library
-    pub(crate) async fn setup_input(
-        &self,
-        codec_options: (bool, bool, f32),
-        statistics_state: &StatisticsCollectorState,
-        end_call: &Arc<Notify>,
-        stream_error: UnboundedSender<AudioStreamError>,
-    ) -> Result<InputHelper<H::InputStream>> {
-        let (codec_enabled, vbr, residual_bits) = codec_options;
-        // Channel for receiving processed audio data
-        let (sender, receiver) = kanal::unbounded_async();
-        let input_end_call = end_call.clone();
-
-        let input_device_id = self.core_state.input_device.lock().await.clone();
-
-        let mut builder = AudioInputBuilder::new()
-            .device(input_device_id)
-            .input_volume_shared(self.core_state.get_input_volume())
-            .rms_threshold_shared(self.core_state.get_rms_threshold())
-            .muted_shared(&self.core_state.muted)
-            .rms_shared(&statistics_state.input_rms)
-            .on_error(move |error| {
-                if is_stream_diagnostic(&error) {
-                    warn!(error = %error, "input_stream_diagnostic");
-                    return;
-                }
-                error!(error = %error, "input_stream_error");
-                report_stream_error(
-                    &stream_error,
-                    &input_end_call,
-                    AudioStreamError::input(error.to_string()),
-                );
-            })
-            .sink(KanalSink::new(sender));
-
-        if codec_enabled {
-            builder = builder
-                .codec(
-                    if vbr {
-                        CodecBitrateMode::Vbr
-                    } else {
-                        CodecBitrateMode::Cbr
-                    },
-                    residual_bits,
-                )
-                // encoder-only, so the local preference applies even when the
-                // peer is the one that asked for VBR
-                .codec_vbr_effort(self.core_state.codec_config.vbr_effort());
-        }
-
-        if self.core_state.denoise.load(Relaxed) {
-            builder = builder.denoise(self.core_state.denoise_model.read().await.clone());
-        }
-
-        #[cfg(target_family = "wasm")]
-        {
-            let wrapper = self
-                .web_input
-                .lock()
-                .await
-                .take()
-                .expect("web audio wrapper was not initialized");
-
-            builder = builder.web_audio_wrapper(wrapper);
-        }
-
-        Ok(InputHelper::new(builder.build(&self.host)?, receiver))
-    }
-
-    /// helper method to set up audio output stack using the telepathy-audio library
-    pub(crate) async fn setup_output(
-        &self,
-        peer: PublicKey,
-        remote_sample_rate: f64,
-        codec_enabled: bool,
-        statistics_state: &StatisticsCollectorState,
-        end_call: Arc<Notify>,
-        stream_error: UnboundedSender<AudioStreamError>,
-    ) -> Result<OutputHelper<H::OutputStream>> {
-        let device_id = self.core_state.output_device.lock().await.clone();
-        // Create the input channel
-        let (sender, receiver) = kanal::unbounded();
-        // Get the shared volume multiplier
-        let output_volume = self.core_state.output_volume_for_peer(peer)?;
-        // Create the audio output using the builder
-        let handle = AudioOutputBuilder::new()
-            .source(KanalSource::new(receiver))
-            .device(device_id)
-            .sample_rate(remote_sample_rate as u32)
-            .output_volume_shared(&output_volume)
-            .deafened_shared(&self.core_state.deafened)
-            .rms_shared(&statistics_state.output_rms)
-            .loss_shared(&statistics_state.loss)
-            .codec(codec_enabled)
-            .on_error(move |error| {
-                if is_stream_diagnostic(&error) {
-                    warn!(error = %error, "output_stream_diagnostic");
-                    return;
-                }
-                error!(error = %error, "output_stream_error");
-                report_stream_error(
-                    &stream_error,
-                    &end_call,
-                    AudioStreamError::output(error.to_string()),
-                );
-            })
-            .build(&self.host)?;
-
-        Ok(OutputHelper::new(handle, sender))
-    }
-
-    /// helper method to set up EarlyCallState
-    pub(crate) async fn setup_call(&self, peer: PublicKey) -> Result<EarlyCallState> {
-        // if there is an early room state, use it w/ the real peer id
-        if let Some(mut state) = self
-            .room_state
-            .read()
-            .await
-            .as_ref()
-            .map(|s| s.early_state.clone())
-        {
-            state.peer = peer;
-            return Ok(state);
-        }
-
-        // rnnoise requires a 48kHz sample rate
-        let sample_rate = if self.core_state.denoise.load(Relaxed) {
-            48_000
-        } else {
-            cfg_if::cfg_if! {
-                if #[cfg(target_family = "wasm")] {
-                     self
-                        .web_input
-                        .lock()
-                        .await
-                        .as_ref()
-                        .expect("web audio wrapper was not initialized")
-                        .sample_rate as u32
-                } else {
-                    let device_id = self.core_state.input_device.lock().await;
-                    self.host.input_sample_rate(device_id.as_deref())?
-                }
-            }
-        };
-
-        Ok(EarlyCallState {
-            peer,
-            local_configuration: AudioHeader {
-                sample_rate,
-                codec_enabled: self.core_state.codec_config.enabled.load(Relaxed),
-                vbr: self.core_state.codec_config.vbr.load(Relaxed),
-                residual_bits: self.core_state.codec_config.residual_bits.load(Relaxed) as f64,
-            },
-            remote_configuration: AudioHeader::default(),
-        })
-    }
-
-    /// helper method to load pre-encoded ringtone bytes
-    pub(crate) async fn load_ringtone(&self) -> Option<Vec<u8>> {
-        cfg_if::cfg_if! {
-            if #[cfg(target_family = "wasm")] {
-                None
-            } else {
-                if !self.core_state.send_custom_ringtone.load(Relaxed) {
-                    return None;
-                }
-                let path = PathBuf::from("ringtone.sea");
-                if !path.exists() {
-                    None
-                } else {
-                    match File::open("ringtone.sea").await {
-                        Ok(file) => {
-                            let mut buffer = Vec::new();
-
-                            if let Err(error) = file
-                                .take((MAX_RINGTONE_LENGTH + 1) as u64)
-                                .read_to_end(&mut buffer)
-                                .await
-                            {
-                                error!("failed to read ringtone: {:?}", error);
-                                None
-                            } else if buffer.len() > MAX_RINGTONE_LENGTH {
-                                warn!(
-                                    event = "custom_ringtone_too_large",
-                                    size = buffer.len(),
-                                    limit = MAX_RINGTONE_LENGTH
-                                );
-                                None
-                            } else {
-                                Some(buffer)
-                            }
-                        }
-                        Err(error) => {
-                            error!("failed to open ringtone: {:?}", error);
-                            None
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     /// Returns the generation of the currently installed `RoomState`, or
     /// `None` if no room is active.
     pub async fn current_room_generation(&self) -> Option<u64> {
@@ -484,16 +87,8 @@ where
             .map(|s| (s.sender.clone(), s.cancel.clone()))
     }
 
-    pub(crate) async fn peer_id(&self) -> PublicKey {
-        if let Some(keypair) = self.core_state.identity.read().await.as_ref() {
-            keypair.public()
-        } else {
-            SecretKey::generate().public()
-        }
-    }
-
     pub async fn shutdown(&self) {
-        self.core_state.stop_manager.cancel();
+        self.core_state.runtime.stop_manager.cancel();
         // A room join that has not published RoomState is invisible to the manager
         // teardown and to the handle list, so cancel it directly.
         self.cancel_any_pending_room_join();
@@ -588,13 +183,6 @@ where
         self.callbacks
             .session_status(SessionStatus::Inactive, peer)
             .await;
-    }
-
-    #[cfg(target_family = "wasm")]
-    pub(crate) async fn init_web_audio(&self) -> Result<()> {
-        let wrapper = WebAudioWrapper::new().await?;
-        *self.web_input.lock().await = Some(wrapper);
-        Ok(())
     }
 
     /// Ends all sessions & restores session_states to default
@@ -892,74 +480,9 @@ pub(crate) async fn join_room_task_bounded(
     }
 }
 
-/// cpal delivers some conditions through the stream error callback while the
-/// stream keeps running, so they are logged instead of ending the call or audio
-/// test. `RealtimeDenied` means the audio thread could not get real-time
-/// scheduling and continues at normal priority. `Xrun` means the stream missed
-/// a buffer deadline (for example a WASAPI capture packet flagged as a data
-/// discontinuity) and dropped or repeated some samples before carrying on.
-fn is_stream_diagnostic(error: &CpalError) -> bool {
-    matches!(
-        error.kind(),
-        CpalErrorKind::RealtimeDenied | CpalErrorKind::Xrun
-    )
-}
-
-fn report_stream_error(
-    sender: &UnboundedSender<AudioStreamError>,
-    end_call: &Notify,
-    error: AudioStreamError,
-) {
-    let sent = sender.send(error).is_ok();
-    if !sent {
-        end_call.notify_one();
-    }
-}
-
-pub(crate) struct OutputHelper<O> {
-    _handle: AudioOutputHandle<O>,
-    sender: Option<kanal::Sender<Bytes>>,
-}
-
 /// Atomic snapshot of room-related values
 pub(crate) struct RoomNegotiationSnapshot {
     pub(crate) local_room_hash: Option<u64>,
     pub(crate) is_in_room: bool,
     pub(crate) room_generation: u64,
-}
-
-impl<O> OutputHelper<O> {
-    /// Creates a new OutputHelper and stores the handle in the shared storage
-    pub(crate) fn new(handle: AudioOutputHandle<O>, sender: kanal::Sender<Bytes>) -> Self {
-        Self {
-            _handle: handle,
-            sender: Some(sender),
-        }
-    }
-
-    pub(crate) fn sender(&mut self) -> kanal::Sender<Bytes> {
-        self.sender.take().expect("sender already taken")
-    }
-}
-
-pub(crate) struct InputHelper<I> {
-    _handle: AudioInputHandle<I>,
-    receiver: Option<kanal::AsyncReceiver<PooledBuffer>>,
-}
-
-impl<I> InputHelper<I> {
-    /// Creates a new InputHelper and stores the handle in the shared storage
-    pub(crate) fn new(
-        handle: AudioInputHandle<I>,
-        receiver: kanal::AsyncReceiver<PooledBuffer>,
-    ) -> Self {
-        Self {
-            _handle: handle,
-            receiver: Some(receiver),
-        }
-    }
-
-    pub(crate) fn receiver(&mut self) -> kanal::AsyncReceiver<PooledBuffer> {
-        self.receiver.take().expect("receiver already taken")
-    }
 }

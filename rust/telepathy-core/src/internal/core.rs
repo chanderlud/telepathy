@@ -21,22 +21,23 @@ use crate::internal::error::{
     peer_busy_message, peer_goodbye_reason_message, peer_no_response_message,
     peer_not_accepted_message, peer_unexpected_message,
 };
-use crate::internal::helpers::OutputHelper;
 use crate::internal::helpers::{RoomTaskOutcome, join_room_task_bounded};
+use crate::internal::media::{
+    StatisticsCollectorState, audio::OutputHelper, statistics::statistics_collector,
+};
 use crate::internal::messages::{
     AudioHeader, GoodbyeReason, ProtocolMessage, RoomControl, RoomJoinAdmission, RoomMessage,
 };
+use crate::internal::runtime::RuntimeSnapshot;
 use crate::internal::runtime::{
     retry::manager_retry_delay_ms,
     room_dials::{RoomDialEvent, RoomDialLaunch, RoomDialScheduler},
 };
-use crate::internal::state::{
-    CoreState, RuntimeSnapshot, StatisticsCollectorState, room_hash_for_peers,
-};
+use crate::internal::state::{CoreState, room_hash_for_peers};
 use crate::internal::utils::{JoinHandle, spawn_task};
 #[cfg(target_os = "ios")]
 use crate::internal::utils::{configure_audio_session, deactivate_audio_session};
-use crate::internal::utils::{loopback, read_message, statistics_collector, write_message};
+use crate::internal::utils::{loopback, read_message, write_message};
 use crate::internal::{
     ALPN, EarlyCallState, HELLO_TIMEOUT, KEEP_ALIVE, MAX_RINGTONE_LENGTH, Result, RoomState,
     SESSION_MAX_FRAME_LENGTH, SessionState,
@@ -312,12 +313,12 @@ where
             async move {
                 let mut retries = 0;
                 loop {
-                    if manager_clone.core_state.stop_manager.is_cancelled() {
+                    if manager_clone.core_state.runtime.stop_manager.is_cancelled() {
                         break;
                     }
 
                     let last_launch = Instant::now();
-                    let runtime = match manager_clone.core_state.desired_runtime() {
+                    let runtime = match manager_clone.core_state.runtime.desired_runtime() {
                         Ok(runtime) => runtime,
                         Err(error) => {
                             error!(event = "desired_runtime_read_failed", error = %error);
@@ -337,8 +338,7 @@ where
                         Ok(ManagerIterationOutcome::Shutdown) => break,
                         Err(error) => {
                             if let Err(mark_error) = manager_clone
-                                .core_state
-                                .mark_runtime_setup_failed(runtime.revision)
+                                .core_state.runtime.mark_runtime_setup_failed(runtime.revision)
                             {
                                 error!(
                                     event = "runtime_setup_failure_mark_failed",
@@ -358,7 +358,7 @@ where
                             if next_launch > Instant::now() {
                                 select! {
                                     biased;
-                                    _ = manager_clone.core_state.stop_manager.cancelled() => break,
+                                    _ = manager_clone.core_state.runtime.stop_manager.cancelled() => break,
                                     _ = runtime.cancellation.cancelled() => (),
                                     _ = sleep_until(next_launch) => (),
                                 }
@@ -394,6 +394,8 @@ where
             return Err(ErrorKind::NoIdentityAvailable.into());
         };
         let setup_result = self
+            .core_state
+            .runtime
             .setup_endpoint(identity, &iteration_cancellation, manager_states)
             .await;
 
@@ -401,7 +403,7 @@ where
             Ok(Some(endpoint)) => endpoint,
             Ok(None) => {
                 manager_states.emit(ManagerState::Stopped);
-                return if self.core_state.stop_manager.is_cancelled() {
+                return if self.core_state.runtime.stop_manager.is_cancelled() {
                     Ok(ManagerIterationOutcome::Shutdown)
                 } else {
                     Ok(ManagerIterationOutcome::Continue)
@@ -414,9 +416,12 @@ where
             elapsed_ms = setup_started.elapsed().as_millis() as u64
         );
 
-        *self.core_state.identity.write().await = runtime.identity.clone();
+        self.core_state
+            .runtime
+            .set_current_identity(identity.clone())
+            .await;
         self.reset_sessions().await;
-        self.core_state.reset_peer_output_volumes()?;
+        self.core_state.audio.reset_peer_output_volumes()?;
 
         // handles to threads spawned by the session manager
         let mut handles: Vec<JoinHandle<()>> = Vec::new();
@@ -431,7 +436,7 @@ where
         let mut room_reconcile_timer = interval(ROOM_DIAL_RECONCILE_INTERVAL);
         room_reconcile_timer.tick().await;
         // preload public identity
-        let public_identity = self.peer_id().await;
+        let public_identity = self.core_state.runtime.peer_id().await;
         let mut pending_contacts: VecDeque<_> =
             runtime.contacts.iter().map(Contact::get_peer_id).collect();
         let mut published = false;
@@ -463,7 +468,10 @@ where
 
             if !published {
                 if iteration_cancellation.is_cancelled()
-                    || !self.core_state.mark_runtime_applied(runtime.revision)?
+                    || !self
+                        .core_state
+                        .runtime
+                        .mark_runtime_applied(runtime.revision)?
                 {
                     break ManagerIterationOutcome::Continue;
                 }
@@ -471,17 +479,18 @@ where
                 // (`stop_manager` breaks the loop straight into the teardown, which
                 // cancels `iteration_scope` before it emits `Stopped`).
                 manager_states.emit_until(ManagerState::Active, iteration_scope.clone());
-                if iteration_cancellation.is_cancelled() || !self.core_state.is_runtime_applied()? {
+                if iteration_cancellation.is_cancelled()
+                    || !self.core_state.runtime.is_runtime_applied()?
+                {
                     break ManagerIterationOutcome::Continue;
                 }
-                self.core_state.manager_active.notify_waiters();
                 published = true;
                 continue;
             }
 
             select! {
                 biased;
-                _ = self.core_state.stop_manager.cancelled() => {
+                _ = self.core_state.runtime.stop_manager.cancelled() => {
                     break ManagerIterationOutcome::Shutdown;
                 },
                 _ = iteration_cancellation.cancelled() => {
@@ -727,7 +736,7 @@ where
     ) {
         let connection = select! {
             biased;
-            _ = self.core_state.stop_manager.cancelled() => return,
+            _ = self.core_state.runtime.stop_manager.cancelled() => return,
             _ = iteration_cancellation.cancelled() => return,
             result = accepting => match result {
                 Ok(connection) => connection,
@@ -944,7 +953,7 @@ where
             }
         });
 
-        self.core_state.set_peer_output_volume(&contact)?;
+        self.core_state.audio.set_peer_output_volume(&contact)?;
 
         // sends messages to the session from elsewhere in the program
         let message_channel = channel::<ProtocolMessage>(8);
@@ -954,7 +963,7 @@ where
             self.session_video(peer),
         ));
         Span::current().record("session.id", state.id.to_string());
-        let local_peer = self.peer_id().await;
+        let local_peer = self.core_state.runtime.peer_id().await;
         let is_room = self.is_in_room(&peer).await;
         let keep_new_session =
             should_keep_new_session(&local_peer, &peer, connection.side().is_client());
@@ -962,7 +971,7 @@ where
         // Checked under the same write lock `reset_sessions()` drains with: the
         // session either lands before the drain and is torn down with the rest, or
         // sees the cancelled iteration here and is never published.
-        if iteration_scope.is_cancelled() || self.core_state.stop_manager.is_cancelled() {
+        if iteration_scope.is_cancelled() || self.core_state.runtime.stop_manager.is_cancelled() {
             drop(states);
             info!(event = "session_init_manager_stopped", peer.id = %peer);
             connection.close(VarInt::from_u32(0), b"manager stopped");
@@ -1311,7 +1320,9 @@ where
             }
             states.remove(&peer);
             // clean up output volume state
-            self.core_state.reset_peer_output_volume(&contact.peer_id)?;
+            self.core_state
+                .audio
+                .reset_peer_output_volume(&contact.peer_id)?;
         } else {
             debug!(
                 event = "session_cleanup_skipped_replaced",
@@ -1802,7 +1813,7 @@ where
                 // We are the lower peer -> we lose the tiebreaker -> accept their Hello here
                 // (mirrors negotiate_incoming_call's HelloAck path). Otherwise, we win and keep
                 // waiting for their HelloAck.
-                if self.peer_id().await < args.contact.peer_id {
+                if self.core_state.runtime.peer_id().await < args.contact.peer_id {
                     info!(event = "simultaneous_dial_detected_yielding");
                     if !audio_header.is_valid() {
                         warn!(event = "invalid_audio_header_rejected");
@@ -2323,7 +2334,7 @@ where
             }
         }
 
-        let other_ringtone = self.load_ringtone().await;
+        let other_ringtone = self.core_state.audio.load_ringtone().await;
         let offer_id = self.outgoing_offers.offer_for(
             pending_slot
                 .as_ref()
@@ -2601,7 +2612,7 @@ where
                         remote_audio_header = audio_header;
                         peer_room_hash = room_hash;
                         offer_id = offered;
-                        if self.core_state.play_custom_ringtones.load(Relaxed) {
+                        if self.core_state.audio.play_custom_ringtones.load(Relaxed) {
                             other_ringtone = ringtone;
                         }
                     },
@@ -2864,14 +2875,17 @@ where
             statistics_state,
             self.callbacks.statistics_callback(),
             stop_io.clone(),
-            self.core_state.efficiency_mode.load(Relaxed),
-            self.core_state.statistics_paused.clone(),
+            self.core_state.audio.efficiency_mode.load(Relaxed),
+            self.core_state.audio.statistics_paused.clone(),
         ));
 
         let call_result = if let Some(o) = optional {
             let input_handle = spawn_task(audio_input(
                 input_helper.receiver(),
-                ConstConnection::new(o.connection.clone(), self.core_state.audio_sequence.clone()),
+                ConstConnection::new(
+                    o.connection.clone(),
+                    self.core_state.audio.audio_sequence.clone(),
+                ),
                 stop_io.clone(),
             ));
 
@@ -2969,7 +2983,7 @@ where
         peer: PublicKey,
         stream_errors: &mut UnboundedReceiver<AudioStreamError>,
     ) -> Result<CallControllerOutcome> {
-        let identity = self.peer_id().await;
+        let identity = self.core_state.runtime.peer_id().await;
         let mut stream_errors_open = true;
         // Chat left in the session channel by an earlier call (sent just before it
         // ended) belongs to that call. Discard it before `CallVideo::new` opens this
@@ -3464,7 +3478,7 @@ where
         // `input_done_rx`; the `JoinHandle` itself still resolves to `Ok(())`
         // so centralized cleanup can timeout+abort a hung task.
         let input_connection_sender = connection_sender.clone();
-        let input_audio_sequence = self.core_state.audio_sequence.clone();
+        let input_audio_sequence = self.core_state.audio.audio_sequence.clone();
         let input_stop_io = stop_io.clone();
         let input_receiver = input_helper.receiver();
         let mut input_handle: Option<JoinHandle<Result<()>>> = Some(spawn_task(async move {
@@ -3485,8 +3499,8 @@ where
             statistics_state.clone(),
             self.callbacks.statistics_callback(),
             stop_io.clone(),
-            self.core_state.efficiency_mode.load(Relaxed),
-            self.core_state.statistics_paused.clone(),
+            self.core_state.audio.efficiency_mode.load(Relaxed),
+            self.core_state.audio.statistics_paused.clone(),
         ));
 
         // kick the UI out of connecting mode
@@ -5127,7 +5141,7 @@ where
     /// session through the collision tiebreaker once it lands.
     async fn winning_dial_in_flight(&self, peer: PublicKey) -> bool {
         self.in_flight_dials.in_flight(peer)
-            && should_keep_new_session(&self.peer_id().await, &peer, true)
+            && should_keep_new_session(&self.core_state.runtime.peer_id().await, &peer, true)
     }
 
     /// Waits, bounded, for our in-flight dials to `peer` to land or fail.

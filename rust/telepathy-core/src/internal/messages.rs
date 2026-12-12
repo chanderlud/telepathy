@@ -1,5 +1,5 @@
 use crate::internal::error::Error;
-use crate::internal::state::EarlyCallState;
+use crate::internal::media::EarlyCallState;
 use crate::internal::video::{VideoControl, VideoEnvelope};
 use iroh::PublicKey;
 use iroh::endpoint::Connection;

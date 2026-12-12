@@ -1,53 +1,35 @@
-use crate::internal::Result;
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
 use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::error::ErrorKind;
-use crate::internal::messages::{AudioHeader, ProtocolMessage, RoomMessage};
+use crate::internal::media::{AudioControls, EarlyCallState};
+use crate::internal::messages::{ProtocolMessage, RoomMessage};
+use crate::internal::runtime::RuntimeIntent;
 use crate::internal::video::{VideoMediaDescriptor, VideoSessions};
 use crate::types::{
-    CodecConfig, Contact, NetworkConfig, RecordingConfig, ScreenshareConfig, SessionStatus,
-    VideoSessionId, VideoStartOutcome, VideoStopOutcome, VideoTerminalReason,
+    CodecConfig, NetworkConfig, RecordingConfig, ScreenshareConfig, SessionStatus, VideoSessionId,
+    VideoStartOutcome, VideoStopOutcome, VideoTerminalReason,
 };
-use atomic_float::AtomicF32;
 use iroh::endpoint::{Connection, Path};
-use iroh::{PublicKey, SecretKey, TransportAddr};
-use std::collections::HashMap;
+use iroh::{PublicKey, TransportAddr};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use std::time::Duration;
-use telepathy_audio::RnnModel;
-use telepathy_audio::internal::utils::db_to_multiplier;
 use tokio::select;
 use tokio::sync::mpsc::Sender;
 use tokio::sync::{Mutex, Notify, RwLock};
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::interval;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::interval;
 
-type SharedDeviceId = Arc<Mutex<Option<String>>>;
-
 #[derive(Clone, Default)]
 pub struct CoreState {
-    /// Enables rnnoise denoising
-    pub(crate) denoise: Arc<AtomicBool>,
-
-    /// The rnnoise model
-    pub(crate) denoise_model: Arc<RwLock<RnnModel>>,
-
-    /// Manually set the input device
-    pub(crate) input_device: SharedDeviceId,
-
-    /// Manually set the output device
-    pub(crate) output_device: SharedDeviceId,
-
-    /// The current iroh secret key
-    pub identity: Arc<RwLock<Option<SecretKey>>>,
+    pub(crate) runtime: Arc<RuntimeIntent>,
+    pub(crate) audio: Arc<AudioControls>,
 
     /// Authoritative global call-slot guard covering negotiation and active calls.
     pub call_slot: CallSlot,
@@ -59,348 +41,9 @@ pub struct CoreState {
     /// currently installed room.
     pub(crate) next_room_generation: Arc<AtomicU64>,
 
-    /// used to end an audio test, if there is one
-    pub(crate) end_audio_test: Arc<Mutex<Option<Arc<Notify>>>>,
-
-    /// Disables the output stream
-    pub(crate) deafened: Arc<AtomicBool>,
-
-    /// Disables the input stream
-    pub(crate) muted: Arc<AtomicBool>,
-
-    /// Disables the playback of custom ringtones
-    pub(crate) play_custom_ringtones: Arc<AtomicBool>,
-
-    /// Enables sending your custom ringtone
-    pub(crate) send_custom_ringtone: Arc<AtomicBool>,
-
-    /// Decreases the statistics update rate
-    pub(crate) efficiency_mode: Arc<AtomicBool>,
-
-    /// Pauses statistics callbacks when window is minimized
-    pub(crate) statistics_paused: Arc<AtomicBool>,
-
-    pub(crate) stop_manager: CancellationToken,
-
-    /// notifies when a manager starts
-    pub manager_active: Arc<Notify>,
-
-    /// Runtime configuration the manager is converging toward.
-    pub(crate) desired_runtime: Arc<StdMutex<DesiredRuntime>>,
-
-    /// Revision last published by an active manager using the matching desired runtime.
-    pub(crate) applied_runtime_revision: Arc<AtomicU64>,
-
-    pub(crate) failed_runtime_revision: Arc<AtomicU64>,
-
-    pub(crate) runtime_applied: Arc<Notify>,
-
-    /// Serializes public session starts with identity-switch installation.
-    pub(crate) identity_session_gate: Arc<Mutex<()>>,
-
-    /// Network configuration for p2p connections
-    pub(crate) network_config: NetworkConfig,
-
     /// Configuration for the screenshare functionality
     #[allow(dead_code)]
     pub(crate) screenshare_config: ScreenshareConfig,
-
-    /// configuration for audio codec, or lack thereof
-    pub(crate) codec_config: CodecConfig,
-
-    /// Controls the threshold for silence detection
-    rms_threshold: Arc<AtomicF32>,
-
-    /// Every input sample is multiplied by this number
-    input_multiplier: Arc<AtomicF32>,
-
-    /// The output volume in decibels
-    output_volume: Arc<AtomicF32>,
-
-    /// Output samples are multiplied by this number, per-peer
-    peer_output_volumes: Arc<StdMutex<HashMap<PublicKey, PeerVolume>>>,
-
-    /// serializes access to shared volume state
-    output_lock: Arc<StdMutex<()>>,
-
-    /// global audio sequence number
-    pub(crate) audio_sequence: Arc<AtomicU32>,
-}
-
-/// Immutable runtime target captured by one manager generation.
-#[derive(Clone)]
-pub(crate) struct RuntimeSnapshot {
-    pub(crate) identity: Option<SecretKey>,
-    pub(crate) contacts: Vec<Contact>,
-    pub(crate) revision: u64,
-    pub(crate) cancellation: CancellationToken,
-}
-
-/// Latest requested runtime. Replacing it cancels obsolete manager setup.
-pub(crate) struct DesiredRuntime {
-    snapshot: RuntimeSnapshot,
-}
-
-impl Default for DesiredRuntime {
-    fn default() -> Self {
-        Self {
-            snapshot: RuntimeSnapshot {
-                identity: None,
-                contacts: Vec::new(),
-                revision: 0,
-                cancellation: CancellationToken::new(),
-            },
-        }
-    }
-}
-
-impl CoreState {
-    pub(crate) fn desired_runtime(&self) -> Result<RuntimeSnapshot> {
-        self.desired_runtime
-            .lock()
-            .map(|runtime| runtime.snapshot.clone())
-            .map_err(|_| ErrorKind::Poison("desired runtime mutex poisoned").into())
-    }
-
-    pub(crate) fn replace_desired_runtime_infallible(
-        &self,
-        identity: SecretKey,
-        contacts: Vec<Contact>,
-    ) -> u64 {
-        let mut runtime = match self.desired_runtime.lock() {
-            Ok(runtime) => runtime,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        runtime.snapshot.cancellation.cancel();
-        let revision = runtime.snapshot.revision.wrapping_add(1);
-        runtime.snapshot = RuntimeSnapshot {
-            identity: Some(identity),
-            contacts,
-            revision,
-            cancellation: CancellationToken::new(),
-        };
-        self.failed_runtime_revision.store(u64::MAX, Relaxed);
-        self.runtime_applied.notify_waiters();
-        revision
-    }
-
-    pub(crate) fn replace_desired_identity_infallible(&self, identity: SecretKey) -> u64 {
-        let contacts = match self.desired_runtime.lock() {
-            Ok(runtime) => runtime.snapshot.contacts.clone(),
-            Err(poisoned) => poisoned.into_inner().snapshot.contacts.clone(),
-        };
-        self.replace_desired_runtime_infallible(identity, contacts)
-    }
-
-    pub(crate) fn restart_desired_runtime_infallible(&self) -> u64 {
-        let runtime = match self.desired_runtime.lock() {
-            Ok(runtime) => runtime.snapshot.clone(),
-            Err(poisoned) => poisoned.into_inner().snapshot.clone(),
-        };
-        match runtime.identity {
-            Some(identity) => self.replace_desired_runtime_infallible(identity, runtime.contacts),
-            None => runtime.revision,
-        }
-    }
-
-    pub(crate) fn remove_desired_contact_infallible(&self, peer: PublicKey) {
-        let runtime = match self.desired_runtime.lock() {
-            Ok(runtime) => runtime.snapshot.clone(),
-            Err(poisoned) => poisoned.into_inner().snapshot.clone(),
-        };
-        let contacts: Vec<_> = runtime
-            .contacts
-            .iter()
-            .filter(|contact| contact.peer_id != peer)
-            .cloned()
-            .collect();
-        if contacts.len() != runtime.contacts.len()
-            && let Some(identity) = runtime.identity
-        {
-            self.replace_desired_runtime_infallible(identity, contacts);
-        }
-    }
-
-    pub(crate) fn add_desired_contact_infallible(&self, contact: Contact) {
-        let mut runtime = match self.desired_runtime.lock() {
-            Ok(runtime) => runtime,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if runtime
-            .snapshot
-            .contacts
-            .iter()
-            .all(|existing| existing.peer_id != contact.peer_id)
-        {
-            runtime.snapshot.contacts.push(contact);
-        }
-    }
-
-    pub(crate) fn is_runtime_applied(&self) -> Result<bool> {
-        Ok(self.desired_runtime()?.revision == self.applied_runtime_revision.load(Relaxed))
-    }
-
-    pub(crate) fn mark_runtime_applied(&self, revision: u64) -> Result<bool> {
-        if self.desired_runtime()?.revision == revision {
-            self.applied_runtime_revision.store(revision, Relaxed);
-            self.runtime_applied.notify_waiters();
-            Ok(true)
-        } else {
-            Ok(false)
-        }
-    }
-
-    pub(crate) fn mark_runtime_setup_failed(&self, revision: u64) -> Result<bool> {
-        if self.desired_runtime()?.revision == revision {
-            self.failed_runtime_revision.store(revision, Relaxed);
-            self.runtime_applied.notify_waiters();
-            Ok(true)
-        } else {
-            Ok(false)
-        }
-    }
-
-    pub(crate) async fn wait_for_runtime_applied(&self, revision: u64) -> Result<()> {
-        loop {
-            let notified = self.runtime_applied.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.desired_runtime()?.revision != revision {
-                return Err(ErrorKind::RuntimeSuperseded.into());
-            }
-            if self.applied_runtime_revision.load(Relaxed) == revision {
-                return Ok(());
-            }
-            if self.failed_runtime_revision.load(Relaxed) == revision {
-                return Err(ErrorKind::RuntimeSetupFailed.into());
-            }
-            if self.stop_manager.is_cancelled() {
-                return Err(ErrorKind::RuntimeManagerStopped.into());
-            }
-            select! {
-                biased;
-                _ = self.stop_manager.cancelled() => return Err(ErrorKind::RuntimeManagerStopped.into()),
-                _ = notified => (),
-            }
-        }
-    }
-}
-
-/// Exact call-slot ownership held between prepare and commit.
-pub(crate) struct PreparedSwitchLease {
-    slot: CallSlot,
-    snapshot: CallSlotSnapshot,
-}
-
-impl PreparedSwitchLease {
-    pub(crate) fn acquire(slot: &CallSlot) -> Result<Self> {
-        let snapshot = slot
-            .try_acquire_with_snapshot(CallSlotState::IdentitySwitch)?
-            .ok_or(ErrorKind::ManagerRestartDuringCall)?;
-        Ok(Self {
-            slot: slot.clone(),
-            snapshot,
-        })
-    }
-}
-
-impl Drop for PreparedSwitchLease {
-    fn drop(&mut self) {
-        if let Err(error) = self.slot.release_if_match(self.snapshot) {
-            warn!(event = "prepared_identity_switch_lease_release_failed", error = %error);
-        }
-    }
-}
-
-/// Validated target plus its exact prepared-switch lease.
-pub struct PreparedIdentitySwitch {
-    identity: SecretKey,
-    contacts: Vec<Contact>,
-    core_state: CoreState,
-    _session_gate: tokio::sync::OwnedMutexGuard<()>,
-    _lease: PreparedSwitchLease,
-}
-
-impl PreparedIdentitySwitch {
-    pub(crate) fn new(
-        identity: SecretKey,
-        contacts: Vec<Contact>,
-        core_state: CoreState,
-        session_gate: tokio::sync::OwnedMutexGuard<()>,
-        lease: PreparedSwitchLease,
-    ) -> Self {
-        Self {
-            identity,
-            contacts,
-            core_state,
-            _session_gate: session_gate,
-            _lease: lease,
-        }
-    }
-
-    pub async fn commit(self) -> Result<()> {
-        let revision = self
-            .core_state
-            .replace_desired_runtime_infallible(self.identity, self.contacts);
-        self.core_state.wait_for_runtime_applied(revision).await
-    }
-}
-
-#[cfg(test)]
-mod prepared_switch_tests {
-    use super::{CallSlot, CallSlotState, CoreState, PreparedSwitchLease};
-    use iroh::SecretKey;
-
-    #[test]
-    fn dropped_lease_releases_only_its_exact_slot_generation() {
-        let slot = CallSlot::default();
-        match PreparedSwitchLease::acquire(&slot) {
-            Ok(lease) => {
-                let stale_snapshot = lease.snapshot;
-                drop(lease);
-                match slot.try_acquire_with_snapshot(CallSlotState::AudioTest) {
-                    Ok(Some(_)) => {}
-                    Ok(None) => panic!("new owner could not acquire released slot"),
-                    Err(error) => panic!("new slot acquisition failed: {error}"),
-                }
-                match slot.release_if_match(stale_snapshot) {
-                    Ok(released) => assert!(!released),
-                    Err(error) => panic!("stale lease release failed: {error}"),
-                }
-            }
-            Err(error) => panic!("lease acquisition failed: {error}"),
-        }
-        assert_eq!(slot.current(), CallSlotState::AudioTest);
-    }
-
-    #[test]
-    fn only_matching_desired_revision_becomes_applied() {
-        let state = CoreState::default();
-        let first_revision =
-            state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new());
-        assert!(state.is_runtime_applied().is_ok_and(|applied| !applied));
-        assert!(
-            state
-                .mark_runtime_applied(first_revision)
-                .is_ok_and(|published| published)
-        );
-
-        let second_revision =
-            state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new());
-        assert_ne!(first_revision, second_revision);
-        assert!(
-            state
-                .mark_runtime_applied(first_revision)
-                .is_ok_and(|published| !published)
-        );
-        assert!(state.is_runtime_applied().is_ok_and(|applied| !applied));
-        assert!(
-            state
-                .mark_runtime_applied(second_revision)
-                .is_ok_and(|published| published)
-        );
-        assert!(state.is_runtime_applied().is_ok_and(|applied| applied));
-    }
 }
 
 impl CoreState {
@@ -410,101 +53,11 @@ impl CoreState {
         codec_config: &CodecConfig,
     ) -> Self {
         Self {
-            network_config: network_config.clone(),
+            runtime: Arc::new(RuntimeIntent::new(network_config)),
+            audio: Arc::new(AudioControls::new(codec_config)),
             screenshare_config: screenshare_config.clone(),
-            codec_config: codec_config.clone(),
-            applied_runtime_revision: Arc::new(AtomicU64::new(u64::MAX)),
-            failed_runtime_revision: Arc::new(AtomicU64::new(u64::MAX)),
-            input_multiplier: Arc::new(AtomicF32::new(1.0)),
             ..Self::default()
         }
-    }
-
-    pub fn set_input_volume(&self, decibel: f32) {
-        self.input_multiplier
-            .store(db_to_multiplier(decibel), Relaxed);
-    }
-
-    pub(crate) fn get_input_volume(&self) -> &Arc<AtomicF32> {
-        &self.input_multiplier
-    }
-
-    pub(crate) fn set_rms_threshold(&self, decibel: f32) {
-        self.rms_threshold.store(db_to_multiplier(decibel), Relaxed);
-    }
-
-    pub(crate) fn get_rms_threshold(&self) -> &Arc<AtomicF32> {
-        &self.rms_threshold
-    }
-
-    /// returns the volume multiplier to share with the output processor
-    pub(crate) fn output_volume_for_peer(&self, peer: PublicKey) -> Result<Arc<AtomicF32>> {
-        Ok(self.get_peer_volume(peer)?.multiplier)
-    }
-
-    /// updates the base output volume in decibels
-    /// all peer output volumes are updated with the new base
-    pub(crate) fn set_output_volume(&self, decibel: f32) -> Result<()> {
-        let lock = self
-            .output_lock
-            .lock()
-            .map_err(|_| ErrorKind::Poison("output lock mutex poisoned"))?;
-        let peer_volume_lock = self
-            .peer_output_volumes
-            .lock()
-            .map_err(|_| ErrorKind::Poison("peer output volume mutex poisoned"))?;
-        let old_decibel = self.output_volume.swap(decibel, Relaxed);
-        let offset = decibel - old_decibel;
-        for peer in peer_volume_lock.values() {
-            let new_volume = peer.volume.fetch_add(offset, Relaxed) + offset;
-            peer.multiplier.store(db_to_multiplier(new_volume), Relaxed);
-        }
-        drop(lock);
-        Ok(())
-    }
-
-    /// updates the peer output volume for a contact
-    pub(crate) fn set_peer_output_volume(&self, contact: &Contact) -> Result<()> {
-        let lock = self
-            .output_lock
-            .lock()
-            .map_err(|_| ErrorKind::Poison("output lock mutex poisoned"))?;
-        let global_volume = self.output_volume.load(Relaxed);
-        let peer_volume = self.get_peer_volume(contact.peer_id)?;
-        let new_volume = global_volume + contact.output_volume;
-        peer_volume.volume.store(new_volume, Relaxed);
-        peer_volume
-            .multiplier
-            .store(db_to_multiplier(new_volume), Relaxed);
-        drop(lock);
-        Ok(())
-    }
-
-    pub(crate) fn reset_peer_output_volumes(&self) -> Result<()> {
-        self.peer_output_volumes
-            .lock()
-            .map_err(|_| ErrorKind::Poison("peer output volume mutex poisoned"))?
-            .clear();
-        Ok(())
-    }
-
-    pub(crate) fn reset_peer_output_volume(&self, peer: &PublicKey) -> Result<()> {
-        self.peer_output_volumes
-            .lock()
-            .map_err(|_| ErrorKind::Poison("peer output volume mutex poisoned"))?
-            .remove(peer);
-        Ok(())
-    }
-
-    fn get_peer_volume(&self, peer: PublicKey) -> Result<PeerVolume> {
-        Ok(self
-            .peer_output_volumes
-            .lock()
-            .map_err(|_| ErrorKind::Poison("peer output volume mutex poisoned"))?
-            .entry(peer)
-            // peers from rooms will not have a cached output volume
-            .or_insert_with(|| PeerVolume::new(self.output_volume.load(Relaxed)))
-            .clone())
     }
 }
 
@@ -535,52 +88,6 @@ impl RoomState {
     /// Computes the room hash from the current member list
     pub(crate) fn room_hash(&self) -> u64 {
         room_hash_for_peers(&self.peers)
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct StatisticsCollectorState {
-    pub(crate) input_rms: Arc<AtomicF32>,
-    pub(crate) output_rms: Arc<AtomicF32>,
-    pub(crate) latency: Arc<AtomicUsize>,
-    pub(crate) upload_bandwidth: Arc<AtomicUsize>,
-    pub(crate) download_bandwidth: Arc<AtomicUsize>,
-    pub(crate) loss: Arc<AtomicUsize>,
-}
-
-impl StatisticsCollectorState {
-    pub(crate) fn new(state: Option<&Arc<SessionState>>) -> Self {
-        Self {
-            input_rms: Arc::new(Default::default()),
-            output_rms: Arc::new(Default::default()),
-            latency: state.map(|s| s.latency.clone()).unwrap_or_default(),
-            upload_bandwidth: state
-                .map(|s| s.upload_bandwidth.clone())
-                .unwrap_or_default(),
-            download_bandwidth: state
-                .map(|s| s.download_bandwidth.clone())
-                .unwrap_or_default(),
-            loss: Arc::new(Default::default()),
-        }
-    }
-}
-
-/// state used early in the call before it starts
-#[derive(Clone)]
-pub(crate) struct EarlyCallState {
-    pub(crate) peer: PublicKey,
-    pub(crate) local_configuration: AudioHeader,
-    pub(crate) remote_configuration: AudioHeader,
-}
-
-impl EarlyCallState {
-    pub(crate) fn codec_config(&self) -> (bool, bool, f32) {
-        let codec_enabled =
-            self.remote_configuration.codec_enabled || self.local_configuration.codec_enabled;
-        let vbr = self.remote_configuration.vbr || self.local_configuration.vbr;
-        let residual_bits = (self.remote_configuration.residual_bits as f32)
-            .min(self.local_configuration.residual_bits as f32);
-        (codec_enabled, vbr, residual_bits)
     }
 }
 
@@ -929,24 +436,6 @@ impl Drop for SessionState {
     }
 }
 
-#[derive(Clone, Default)]
-struct PeerVolume {
-    /// the volume is stored for updating the multiplier
-    volume: Arc<AtomicF32>,
-
-    /// multiplier is shared with the output processor thread
-    multiplier: Arc<AtomicF32>,
-}
-
-impl PeerVolume {
-    fn new(decibel: f32) -> Self {
-        Self {
-            volume: Arc::new(AtomicF32::new(decibel)),
-            multiplier: Arc::new(AtomicF32::new(db_to_multiplier(decibel))),
-        }
-    }
-}
-
 fn relay_identifier(relay_url: &iroh::RelayUrl) -> String {
     let port = relay_url.port().map(|port| format!(":{port}"));
 
@@ -972,24 +461,6 @@ fn relay_identifier(relay_url: &iroh::RelayUrl) -> String {
             None => address.to_string(),
         },
         None => "unknown".to_string(),
-    }
-}
-
-#[cfg(test)]
-mod core_state_tests {
-    use super::CoreState;
-    use crate::types::{CodecConfig, NetworkConfig, ScreenshareConfig};
-    use std::sync::atomic::Ordering::Relaxed;
-
-    #[test]
-    fn new_initializes_input_multiplier_at_unity_gain() {
-        let state = CoreState::new(
-            &NetworkConfig::default(),
-            &ScreenshareConfig::default(),
-            &CodecConfig::default(),
-        );
-
-        assert_eq!(state.get_input_volume().load(Relaxed), 1.0);
     }
 }
 

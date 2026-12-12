@@ -5,7 +5,7 @@ pub mod utils;
 
 use crate::AudioDevice;
 use crate::internal::TelepathyHandle;
-use crate::internal::state::PreparedIdentitySwitch as InternalPreparedIdentitySwitch;
+use crate::internal::runtime::PreparedIdentitySwitch as InternalPreparedIdentitySwitch;
 use crate::overlay::Overlay;
 pub use crate::types::*;
 use flutter_rust_bridge::{DartFnFuture, frb};
