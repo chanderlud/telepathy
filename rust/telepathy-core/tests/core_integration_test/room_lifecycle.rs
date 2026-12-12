@@ -20,7 +20,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::state::CallSlotState;
+use telepathy_core::internal::call::slot::CallSlotState;
 use telepathy_core::types::{CallState, CodecConfig, Contact, SessionStatus};
 use tokio::sync::Notify;
 use tokio::time::sleep;
@@ -501,7 +501,7 @@ async fn cancelled_room_join_after_acquisition_does_not_publish_or_promote_room(
         .iter()
         .any(|state| matches!(state, CallState::Waiting | CallState::Connected));
     if published_room
-        || cancelled_slot.state != telepathy_core::internal::state::CallSlotState::Idle
+        || cancelled_slot.state != telepathy_core::internal::call::slot::CallSlotState::Idle
         || promoted
     {
         client.telepathy.end_call().await;
@@ -517,7 +517,7 @@ async fn cancelled_room_join_after_acquisition_does_not_publish_or_promote_room(
     );
     assert_eq!(
         cancelled_slot.state,
-        telepathy_core::internal::state::CallSlotState::Idle,
+        telepathy_core::internal::call::slot::CallSlotState::Idle,
         "cancelled room join after setup must release RoomCall ownership; slot={cancelled_slot:?}"
     );
 
@@ -2541,7 +2541,7 @@ async fn parked_call_ended_callback_does_not_wedge_room_slot_ownership() {
         .expect("room slot snapshot should succeed while room is active");
     assert_eq!(
         slot_in_room.state,
-        telepathy_core::internal::state::CallSlotState::RoomCall,
+        telepathy_core::internal::call::slot::CallSlotState::RoomCall,
         "slot should be RoomCall while the room is up; got {slot_in_room:?}"
     );
 

@@ -1,14 +1,12 @@
 #[cfg(not(target_family = "wasm"))]
 use crate::internal::MAX_RINGTONE_LENGTH;
+use crate::internal::call::slot::{CallSlot, OutgoingSlotDecision, PendingDirectCallSlot};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::core::manager_states::ManagerStates;
-use crate::internal::core::{
-    OutgoingSlotDecision, PendingDirectCallSlot, RoomControllerCleanup, RoomControllerOutcome,
-    TelepathyCore,
-};
+use crate::internal::core::{RoomControllerCleanup, RoomControllerOutcome, TelepathyCore};
 use crate::internal::error::{AudioStreamError, Error, ErrorKind};
 use crate::internal::messages::{AudioHeader, RoomMessage};
-use crate::internal::state::{CallSlot, EarlyCallState, StatisticsCollectorState};
+use crate::internal::state::{EarlyCallState, StatisticsCollectorState};
 #[cfg(target_os = "ios")]
 use crate::internal::utils::deactivate_audio_session;
 use crate::internal::utils::{JoinHandle, KanalSink, KanalSource};

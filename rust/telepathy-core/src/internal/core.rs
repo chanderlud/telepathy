@@ -7,10 +7,15 @@ mod video_call;
 use manager_states::ManagerStates;
 use video_call::CallVideo;
 
+use crate::internal::call::slot::{
+    CallSlot, CallSlotSnapshot, CallSlotState, IncomingSlotDecision, OutgoingSlotDecision,
+    PendingDirectCallSlot,
+};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::connections::{
     ConstConnection, DynamicConnection, SharedConnections, audio_input, audio_output,
 };
+use crate::internal::directory::collision::should_keep_new_session;
 use crate::internal::error::{
     AudioStreamError, CALL_END_ALREADY_ACTIVE, CALL_END_GENERIC, CallEndMessage, Error, ErrorKind,
     peer_busy_message, peer_goodbye_reason_message, peer_no_response_message,
@@ -21,9 +26,12 @@ use crate::internal::helpers::{RoomTaskOutcome, join_room_task_bounded};
 use crate::internal::messages::{
     AudioHeader, GoodbyeReason, ProtocolMessage, RoomControl, RoomJoinAdmission, RoomMessage,
 };
+use crate::internal::runtime::{
+    retry::manager_retry_delay_ms,
+    room_dials::{RoomDialEvent, RoomDialLaunch, RoomDialScheduler},
+};
 use crate::internal::state::{
-    CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState, CoreState, RuntimeSnapshot,
-    StatisticsCollectorState, room_hash_for_peers,
+    CoreState, RuntimeSnapshot, StatisticsCollectorState, room_hash_for_peers,
 };
 use crate::internal::utils::{JoinHandle, spawn_task};
 #[cfg(target_os = "ios")]
@@ -71,16 +79,7 @@ use wasmtimer::std::Instant;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::{Interval, interval, sleep, sleep_until, timeout};
 
-const MANAGER_RETRY_BASE_MS: u64 = 500;
-const MANAGER_RETRY_MAX_MS: u64 = 30_000;
-const ROOM_DIAL_CONCURRENCY: usize = 4;
 const ROOM_DIAL_RECONCILE_INTERVAL: Duration = Duration::from_secs(1);
-const ROOM_DIAL_BACKOFF_BASE_MS: u64 = 100;
-const ROOM_DIAL_BACKOFF_MAX_MS: u64 = 30_000;
-/// failed attempts before a room dial is exhausted; the backoff curve reaches
-/// the 30s cap at retry 10, so exhaustion follows ~80s of active retrying
-const ROOM_DIAL_MAX_RETRIES: u32 = 10;
-const ROOM_DIAL_EXISTING_SESSION_BACKOFF: Duration = Duration::from_secs(5);
 
 pub struct TelepathyCore<C, H>
 where
@@ -1921,7 +1920,7 @@ where
                 let transferred = self
                     .pending_accept_transfers
                     .take_valid(peer, self.core_state.call_slot.snapshot().ok());
-                prompt_generation = slot.release_snapshot;
+                prompt_generation = slot.release_snapshot();
                 pending_slot = Some(slot);
                 if let Some(transfer) = transferred {
                     info!(event = "accept_prompt_transferred", peer.id = %peer);
@@ -2328,7 +2327,7 @@ where
         let offer_id = self.outgoing_offers.offer_for(
             pending_slot
                 .as_ref()
-                .and_then(|slot| slot.release_snapshot)
+                .and_then(|slot| slot.release_snapshot())
                 .map(|snapshot| snapshot.generation),
         );
         // a new offer supersedes any earlier one we withdrew from this peer
@@ -4321,32 +4320,6 @@ enum HandshakeDispatch {
     SessionStopped,
 }
 
-/// Early slot-acquisition decision for an incoming `Hello`.
-enum IncomingSlotDecision<'a> {
-    /// Peer room hash matches ours; proceed without acquiring a direct-call slot.
-    RoomMatch,
-    /// Peer wants a room call but we are not in that room; `Reject` already sent.
-    RejectedNotInRoom,
-    /// Direct-call slot is busy; `Busy` already sent.
-    Busy,
-    /// Session is no longer the current map entry for the peer (collision-replacement
-    /// loser or drained by `reset_sessions`); NO wire response is sent. The dialer is
-    /// informed via connection teardown: a fresh replacement session (if any) owns
-    /// its own connection and serves the dialer there; if no fresh session exists,
-    /// the connection was closed in `acquire_incoming_call_slot` so the dialer
-    /// observes a transport close rather than waiting for a `HelloAck` that will
-    /// never come.
-    StaleSession,
-    Acquired(PendingDirectCallSlot<'a>),
-}
-
-pub(crate) enum OutgoingSlotDecision<'a> {
-    Acquired(PendingDirectCallSlot<'a>),
-    Busy,
-    StaleSession,
-    SessionStopped,
-}
-
 /// Result of handling one message while awaiting `HelloAck` on an outgoing call.
 enum HelloResponse {
     Completed,
@@ -4356,69 +4329,6 @@ enum HelloResponse {
     EndedSilently,
     /// Keep waiting (e.g. `KeepAlive`, ignored room reject/busy, simultaneous-dial winner).
     Continue,
-}
-
-/// Owns a direct-call pending slot from acquisition until handshake entry or explicit release.
-///
-/// Incoming negotiation takes over a matched incoming generation when its session is current;
-/// an incoming match against pending outgoing remains owned by the simultaneous dial. Outgoing
-/// negotiation may release either matched pending state through the exact captured generation.
-/// The handshake path does not release the slot; it transitions the slot to active.
-pub(crate) struct PendingDirectCallSlot<'a> {
-    call_slot: &'a CallSlot,
-    release_snapshot: Option<CallSlotSnapshot>,
-    release_if_session_absent: bool,
-}
-
-impl<'a> PendingDirectCallSlot<'a> {
-    /// Acquires or matches an incoming direct-call pending slot for `peer`.
-    fn try_acquire_incoming(call_slot: &'a CallSlot, peer: PublicKey) -> Result<Option<Self>> {
-        let (result, snapshot) =
-            call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)?;
-        match result {
-            CallSlotAcquireResult::Acquired | CallSlotAcquireResult::MatchedPendingIncoming => {
-                Ok(Some(Self {
-                    call_slot,
-                    release_snapshot: snapshot,
-                    release_if_session_absent: true,
-                }))
-            }
-            // In simultaneous dial, outgoing negotiation still owns the matching generation.
-            CallSlotAcquireResult::MatchedPendingOutgoing => Ok(Some(Self {
-                call_slot,
-                release_snapshot: None,
-                release_if_session_absent: false,
-            })),
-            CallSlotAcquireResult::Failed => Ok(None),
-        }
-    }
-
-    /// Acquires or matches an outgoing direct-call pending slot for `peer`.
-    pub(crate) fn try_acquire_outgoing(
-        call_slot: &'a CallSlot,
-        peer: PublicKey,
-    ) -> Result<Option<Self>> {
-        let (result, snapshot) =
-            call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)?;
-        match result {
-            CallSlotAcquireResult::Acquired
-            | CallSlotAcquireResult::MatchedPendingIncoming
-            | CallSlotAcquireResult::MatchedPendingOutgoing => Ok(Some(Self {
-                call_slot,
-                release_snapshot: snapshot,
-                release_if_session_absent: false,
-            })),
-            CallSlotAcquireResult::Failed => Ok(None),
-        }
-    }
-
-    /// Releases the pending slot when negotiation fails before handshake.
-    fn release(self) -> Result<()> {
-        if let Some(snapshot) = self.release_snapshot {
-            self.call_slot.release_if_match(snapshot)?;
-        }
-        Ok(())
-    }
 }
 
 /// Outcome of [`TelepathyCore::negotiate_incoming_call`], mapped by [`TelepathyCore::session_inner`].
@@ -4491,43 +4401,6 @@ impl DerefMut for PendingRoomJoinGuard {
         &mut self.0
     }
 }
-#[derive(Default)]
-struct RoomDialScheduler {
-    dials: HashMap<PublicKey, RoomDialState>,
-    rearms: HashMap<PublicKey, RoomRearmState>,
-    next_attempt_id: u64,
-}
-
-struct RoomDialState {
-    room_generation: u64,
-    attempt_id: u64,
-    retries: u32,
-    next_attempt_at: Instant,
-    in_flight: bool,
-    has_session: bool,
-    has_live_session: bool,
-    cancel: CancellationToken,
-}
-
-struct RoomDialLaunch {
-    peer: PublicKey,
-    room_generation: u64,
-    attempt_id: u64,
-    cancel: CancellationToken,
-}
-
-struct RoomRearmState {
-    room_generation: u64,
-    attempts: u32,
-    last_attempt_at: Instant,
-}
-
-struct RoomDialEvent {
-    peer: PublicKey,
-    room_generation: u64,
-    attempt_id: u64,
-}
-
 enum ManagerDialEvent {
     Room(RoomDialEvent),
     DirectCompleted(PublicKey, u64),
@@ -5359,191 +5232,9 @@ where
     }
 }
 
-impl RoomDialScheduler {
-    fn reconcile(
-        &mut self,
-        desired: Option<(u64, HashSet<PublicKey>)>,
-        admitted_sessions: &HashSet<PublicKey>,
-        active_sessions: &HashSet<PublicKey>,
-        now: Instant,
-    ) {
-        let Some((room_generation, desired_peers)) = desired else {
-            self.cancel_all();
-            return;
-        };
-
-        self.dials.retain(|peer, dial| {
-            let keep = dial.room_generation == room_generation && desired_peers.contains(peer);
-            if !keep {
-                dial.cancel.cancel();
-            }
-            keep
-        });
-        self.rearms.retain(|peer, rearm| {
-            rearm.room_generation == room_generation && desired_peers.contains(peer)
-        });
-
-        for (peer, dial) in &mut self.dials {
-            let has_session = active_sessions.contains(peer);
-            let has_live_session = admitted_sessions.contains(peer);
-            if dial.has_session && !has_session && !dial.in_flight && dial.retries == 0 {
-                dial.retries = 1;
-                dial.next_attempt_at = now + ROOM_DIAL_EXISTING_SESSION_BACKOFF;
-            }
-            if has_live_session {
-                dial.in_flight = false;
-            }
-            dial.has_session = has_session;
-            dial.has_live_session = has_live_session;
-        }
-
-        for peer in desired_peers {
-            if self.dials.contains_key(&peer) {
-                continue;
-            }
-            self.next_attempt_id = self.next_attempt_id.wrapping_add(1);
-            let has_session = active_sessions.contains(&peer);
-            let has_live_session = admitted_sessions.contains(&peer);
-            self.dials.insert(
-                peer,
-                RoomDialState {
-                    room_generation,
-                    attempt_id: self.next_attempt_id,
-                    retries: 0,
-                    next_attempt_at: now,
-                    in_flight: false,
-                    has_session,
-                    has_live_session,
-                    cancel: CancellationToken::new(),
-                },
-            );
-        }
-    }
-
-    fn take_ready(
-        &mut self,
-        now: Instant,
-        direct_dials: &HashSet<PublicKey>,
-    ) -> Vec<RoomDialLaunch> {
-        let available = ROOM_DIAL_CONCURRENCY.saturating_sub(
-            self.dials
-                .values()
-                .filter(|dial| dial.in_flight && !dial.has_session && !dial.has_live_session)
-                .count(),
-        );
-        if available == 0 {
-            return Vec::new();
-        }
-
-        self.dials
-            .iter_mut()
-            .filter(|(_, dial)| {
-                !dial.in_flight
-                    && !dial.has_session
-                    && !dial.has_live_session
-                    && dial.retries < ROOM_DIAL_MAX_RETRIES
-                    && dial.next_attempt_at <= now
-            })
-            .filter(|(peer, _)| !direct_dials.contains(*peer))
-            .take(available)
-            .map(|(peer, dial)| {
-                dial.in_flight = true;
-                RoomDialLaunch {
-                    peer: *peer,
-                    room_generation: dial.room_generation,
-                    attempt_id: dial.attempt_id,
-                    cancel: dial.cancel.clone(),
-                }
-            })
-            .collect()
-    }
-
-    fn complete(&mut self, event: RoomDialEvent, now: Instant) {
-        let Some(dial) = self.dials.get_mut(&event.peer) else {
-            return;
-        };
-        if dial.room_generation != event.room_generation || dial.attempt_id != event.attempt_id {
-            return;
-        }
-
-        dial.in_flight = false;
-        dial.retries = dial.retries.saturating_add(1);
-        dial.next_attempt_at = now + room_dial_backoff(dial.retries);
-    }
-
-    fn is_in_flight(&self, peer: PublicKey) -> bool {
-        self.dials.get(&peer).is_some_and(|dial| dial.in_flight)
-    }
-
-    /// gates session re-arm notifications for a retained, non-admitted member:
-    /// allowed immediately the first time per room generation, then throttled by
-    /// the room dial backoff curve so a departed member is not re-negotiated
-    /// on every reconcile tick
-    fn rearm(&mut self, peer: PublicKey, room_generation: u64, now: Instant) -> bool {
-        let attempts = match self.rearms.get(&peer) {
-            Some(rearm) if rearm.room_generation == room_generation => {
-                if now < rearm.last_attempt_at + room_dial_backoff(rearm.attempts) {
-                    return false;
-                }
-                rearm.attempts.saturating_add(1)
-            }
-            _ => 1,
-        };
-        self.rearms.insert(
-            peer,
-            RoomRearmState {
-                room_generation,
-                attempts,
-                last_attempt_at: now,
-            },
-        );
-        true
-    }
-
-    fn cancel_all(&mut self) {
-        for dial in self.dials.values() {
-            dial.cancel.cancel();
-        }
-        self.dials.clear();
-        self.rearms.clear();
-    }
-}
-
-fn room_dial_backoff(retries: u32) -> Duration {
-    // 100ms * 2^9 = 51.2s, so the shift limit lets the curve reach the 30s cap
-    let multiplier = 1_u64 << retries.saturating_sub(1).min(9);
-    Duration::from_millis(
-        ROOM_DIAL_BACKOFF_BASE_MS
-            .saturating_mul(multiplier)
-            .min(ROOM_DIAL_BACKOFF_MAX_MS),
-    )
-}
-
 enum ManagerIterationOutcome {
     Continue,
     Shutdown,
-}
-
-/// Bounded exponential backoff before restarting the session manager.
-/// Retry `n` waits `BASE * 2^(n-1)` milliseconds, capped at [`MANAGER_RETRY_MAX_MS`].
-fn manager_retry_delay_ms(retries: u32) -> u64 {
-    if retries == 0 {
-        return 0;
-    }
-    let exponent = retries.saturating_sub(1).min(63);
-    let multiplier = 1u64.checked_shl(exponent).unwrap_or(u64::MAX);
-    MANAGER_RETRY_BASE_MS
-        .saturating_mul(multiplier)
-        .min(MANAGER_RETRY_MAX_MS)
-}
-
-/// Tiebreaker for simultaneous-dial collision resolution.
-///
-/// When both peers send `Hello` before receiving the other's, the lower [`PublicKey`] yields
-/// and accepts the incoming `Hello` (see `simultaneous_dial_detected_yielding` in
-/// [`TelepathyCore::negotiate_outgoing_call`]); the higher peer keeps waiting for `HelloAck`.
-fn should_keep_new_session(local_peer: &PublicKey, peer: &PublicKey, new_is_client: bool) -> bool {
-    new_is_client == (local_peer < peer)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -5600,7 +5291,7 @@ async fn release_pending(
     let states = session_states.read().await;
     let release = match relation_in(&states, peer, session_id) {
         SessionRelation::Current => true,
-        SessionRelation::Absent => slot.release_if_session_absent,
+        SessionRelation::Absent => slot.can_release_if_session_absent(),
         SessionRelation::Replaced => false,
     };
     if !release {
@@ -5762,52 +5453,6 @@ mod tests {
         assert!(!registry.cancel_join_if_match(owner));
         assert!(!join_cancel.is_cancelled());
     }
-    use super::{
-        MANAGER_RETRY_BASE_MS, MANAGER_RETRY_MAX_MS, manager_retry_delay_ms,
-        should_keep_new_session,
-    };
-
-    #[test]
-    fn manager_retry_delay_schedule_is_bounded_exponential_backoff() {
-        assert_eq!(manager_retry_delay_ms(0), 0);
-        assert_eq!(manager_retry_delay_ms(1), MANAGER_RETRY_BASE_MS);
-        assert_eq!(manager_retry_delay_ms(2), MANAGER_RETRY_BASE_MS * 2);
-        assert_eq!(manager_retry_delay_ms(3), MANAGER_RETRY_BASE_MS * 4);
-        assert_eq!(manager_retry_delay_ms(4), MANAGER_RETRY_BASE_MS * 8);
-        assert_eq!(manager_retry_delay_ms(6), MANAGER_RETRY_BASE_MS * 32);
-        assert_eq!(manager_retry_delay_ms(7), MANAGER_RETRY_MAX_MS);
-        assert_eq!(manager_retry_delay_ms(8), MANAGER_RETRY_MAX_MS);
-        assert_eq!(manager_retry_delay_ms(u32::MAX), MANAGER_RETRY_MAX_MS);
-    }
-
-    #[test]
-    fn session_collision_lower_peer_keeps_client_connection() {
-        let first = SecretKey::generate().public();
-        let second = SecretKey::generate().public();
-        let (lower, higher) = if first < second {
-            (first, second)
-        } else {
-            (second, first)
-        };
-
-        assert!(should_keep_new_session(&lower, &higher, true));
-        assert!(!should_keep_new_session(&lower, &higher, false));
-    }
-
-    #[test]
-    fn session_collision_higher_peer_keeps_server_connection() {
-        let first = SecretKey::generate().public();
-        let second = SecretKey::generate().public();
-        let (lower, higher) = if first < second {
-            (first, second)
-        } else {
-            (second, first)
-        };
-
-        assert!(!should_keep_new_session(&higher, &lower, true));
-        assert!(should_keep_new_session(&higher, &lower, false));
-    }
-
     #[test]
     fn incoming_candidate_leases_keep_the_direct_attempt_live_until_all_are_released() {
         let availability = Arc::new(SessionAvailability::default());
@@ -6091,201 +5736,6 @@ mod tests {
             registry.resolution_for(peer, predecessor_id).is_none(),
             "promotion must remove the resolved candidate"
         );
-    }
-
-    #[test]
-    fn room_dial_in_flight_state_is_peer_scoped() {
-        let peer = SecretKey::generate().public();
-        let other = SecretKey::generate().public();
-        let mut scheduler = RoomDialScheduler::default();
-        scheduler.dials.insert(
-            peer,
-            RoomDialState {
-                room_generation: 1,
-                attempt_id: 1,
-                retries: 0,
-                next_attempt_at: Instant::now(),
-                in_flight: true,
-                has_session: false,
-                has_live_session: false,
-                cancel: CancellationToken::new(),
-            },
-        );
-
-        assert!(scheduler.is_in_flight(peer));
-        assert!(!scheduler.is_in_flight(other));
-    }
-
-    fn peers(count: usize) -> Vec<PublicKey> {
-        (0..count).map(|_| SecretKey::generate().public()).collect()
-    }
-
-    #[test]
-    fn caps_and_coalesces_ready_room_dials() {
-        let peers = peers(ROOM_DIAL_CONCURRENCY + 2);
-        let desired = peers.iter().copied().collect();
-        let mut scheduler = RoomDialScheduler::default();
-        let now = Instant::now();
-
-        scheduler.reconcile(Some((1, desired)), &HashSet::new(), &HashSet::new(), now);
-        let first = scheduler.take_ready(now, &HashSet::new());
-
-        assert_eq!(first.len(), ROOM_DIAL_CONCURRENCY);
-        assert!(scheduler.take_ready(now, &HashSet::new()).is_empty());
-        assert_eq!(
-            first
-                .iter()
-                .map(|launch| launch.peer)
-                .collect::<HashSet<_>>()
-                .len(),
-            ROOM_DIAL_CONCURRENCY
-        );
-    }
-
-    #[test]
-    fn ignores_stale_completion_events() {
-        let peer = peers(1)[0];
-        let mut scheduler = RoomDialScheduler::default();
-        let now = Instant::now();
-        scheduler.reconcile(
-            Some((1, HashSet::from([peer]))),
-            &HashSet::new(),
-            &HashSet::new(),
-            now,
-        );
-        let launch = scheduler.take_ready(now, &HashSet::new()).pop().unwrap();
-
-        scheduler.complete(
-            RoomDialEvent {
-                peer,
-                room_generation: 2,
-                attempt_id: launch.attempt_id,
-            },
-            now,
-        );
-        scheduler.complete(
-            RoomDialEvent {
-                peer,
-                room_generation: launch.room_generation,
-                attempt_id: launch.attempt_id.wrapping_add(1),
-            },
-            now,
-        );
-
-        let dial = scheduler.dials.get(&peer).unwrap();
-        assert!(dial.in_flight);
-        assert_eq!(dial.retries, 0);
-    }
-
-    #[test]
-    fn defers_a_room_dial_while_a_direct_dial_owns_the_peer() {
-        let peer = peers(1)[0];
-        let mut scheduler = RoomDialScheduler::default();
-        let now = Instant::now();
-        scheduler.reconcile(
-            Some((1, HashSet::from([peer]))),
-            &HashSet::new(),
-            &HashSet::new(),
-            now,
-        );
-
-        assert!(scheduler.take_ready(now, &HashSet::from([peer])).is_empty());
-        assert_eq!(scheduler.take_ready(now, &HashSet::new()).len(), 1);
-    }
-
-    #[test]
-    fn cancels_replaced_or_removed_generations() {
-        let peer = peers(1)[0];
-        let mut scheduler = RoomDialScheduler::default();
-        let now = Instant::now();
-        scheduler.reconcile(
-            Some((1, HashSet::from([peer]))),
-            &HashSet::new(),
-            &HashSet::new(),
-            now,
-        );
-        let first_cancel = scheduler.dials[&peer].cancel.clone();
-
-        scheduler.reconcile(
-            Some((2, HashSet::from([peer]))),
-            &HashSet::new(),
-            &HashSet::new(),
-            now,
-        );
-        let second_cancel = scheduler.dials[&peer].cancel.clone();
-        assert!(first_cancel.is_cancelled());
-        assert!(!second_cancel.is_cancelled());
-
-        scheduler.reconcile(None, &HashSet::new(), &HashSet::new(), now);
-        assert!(second_cancel.is_cancelled());
-        assert!(scheduler.dials.is_empty());
-    }
-
-    #[test]
-    fn backs_off_and_rearms_after_an_admitted_session_disappears() {
-        let peer = peers(1)[0];
-        let mut scheduler = RoomDialScheduler::default();
-        let now = Instant::now();
-        let desired = Some((1, HashSet::from([peer])));
-        let active = HashSet::from([peer]);
-
-        scheduler.reconcile(desired.clone(), &active, &active, now);
-        scheduler.reconcile(desired.clone(), &HashSet::new(), &active, now);
-        assert!(scheduler.take_ready(now, &HashSet::new()).is_empty());
-
-        scheduler.reconcile(desired, &HashSet::new(), &HashSet::new(), now);
-        assert!(scheduler.take_ready(now, &HashSet::new()).is_empty());
-        let rearmed =
-            scheduler.take_ready(now + ROOM_DIAL_EXISTING_SESSION_BACKOFF, &HashSet::new());
-        assert_eq!(rearmed.len(), 1);
-        assert_eq!(room_dial_backoff(1), Duration::from_millis(100));
-        assert_eq!(room_dial_backoff(2), Duration::from_millis(200));
-        assert_eq!(
-            room_dial_backoff(99),
-            Duration::from_millis(ROOM_DIAL_BACKOFF_MAX_MS)
-        );
-    }
-
-    #[test]
-    fn throttles_session_rearms_with_backoff_per_room_generation() {
-        let peer = peers(1)[0];
-        let mut scheduler = RoomDialScheduler::default();
-        let now = Instant::now();
-
-        assert!(scheduler.rearm(peer, 1, now));
-        assert!(!scheduler.rearm(peer, 1, now));
-        assert!(scheduler.rearm(peer, 1, now + room_dial_backoff(1)));
-        assert!(!scheduler.rearm(peer, 1, now + room_dial_backoff(1)));
-        assert!(scheduler.rearm(peer, 2, now + room_dial_backoff(1)));
-    }
-
-    #[test]
-    fn stops_redialing_a_peer_after_the_retry_bound() {
-        let peer = peers(1)[0];
-        let mut scheduler = RoomDialScheduler::default();
-        let mut now = Instant::now();
-
-        scheduler.reconcile(
-            Some((1, HashSet::from([peer]))),
-            &HashSet::new(),
-            &HashSet::new(),
-            now,
-        );
-
-        for _ in 0..ROOM_DIAL_MAX_RETRIES {
-            let launch = scheduler.take_ready(now, &HashSet::new()).pop().unwrap();
-            scheduler.complete(
-                RoomDialEvent {
-                    peer,
-                    room_generation: launch.room_generation,
-                    attempt_id: launch.attempt_id,
-                },
-                now,
-            );
-            now += room_dial_backoff(ROOM_DIAL_MAX_RETRIES);
-        }
-
-        assert!(scheduler.take_ready(now, &HashSet::new()).is_empty());
     }
 
     #[tokio::test]

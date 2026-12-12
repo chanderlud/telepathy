@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::state::CallSlotState;
+use telepathy_core::internal::call::slot::CallSlotState;
 use telepathy_core::types::{
     CallState, CodecConfig, Contact, VideoCapabilityAvailability, VideoSource, VideoStartOutcome,
     VideoUnavailable,
