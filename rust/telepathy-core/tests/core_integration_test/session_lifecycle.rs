@@ -291,7 +291,9 @@ async fn buffered_candidate_hello_is_negotiated_after_predecessor_finishes() {
         accept_probe_a.clone(),
     )
     .await;
-    let old_client_b = build_client(
+    // Only A dials the predecessor. B can then stop this accepted session
+    // without removing a desired contact and restarting its endpoint.
+    let old_client_b = build_client_with_lookup_contacts(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -307,10 +309,7 @@ async fn buffered_candidate_hello_is_negotiated_after_predecessor_finishes() {
     .await;
 
     client_a.telepathy.start_session(&contact_b).await;
-    old_client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &old_client_b, &contact_a).await;
-    wait_for_active_transport(&client_a, "client_a predecessor").await;
-    wait_for_active_transport(&old_client_b, "old client_b predecessor").await;
+    wait_for_initial_sessions(&client_a, &contact_b, &old_client_b, &contact_a).await;
     let predecessor_id = client_a
         .telepathy
         .inner
@@ -385,29 +384,27 @@ async fn buffered_candidate_hello_is_negotiated_after_predecessor_finishes() {
     )
     .await;
 
-    old_client_b.telepathy.shutdown().await;
-
-    let promoted_id = {
-        let promoted = async {
-            loop {
-                let current = client_a
-                    .telepathy
-                    .inner
-                    .session_states
-                    .read()
-                    .await
-                    .get(&peer_b)
-                    .map(|state| state.id());
-                if current != Some(predecessor_id) {
-                    return current.expect("client_a should promote the deferred candidate");
-                }
-                sleep(Duration::from_millis(25)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(60), promoted)
-            .await
-            .unwrap_or_else(|_| panic!("the completed predecessor must promote its candidate"))
-    };
+    // Keep the endpoint alive to deliver stream closure. Shutting it down
+    // here can leave A waiting for QUIC idle expiry past the Hello deadline.
+    old_client_b.telepathy.stop_session(&contact_a).await;
+    wait_for_log_line(
+        &[
+            "session_collision_candidate_promoted",
+            &peer_b_id,
+            &predecessor_log_id,
+        ],
+        "the completed predecessor must promote its buffered candidate",
+    )
+    .await;
+    let promoted_id = client_a
+        .telepathy
+        .inner
+        .session_states
+        .read()
+        .await
+        .get(&peer_b)
+        .map(|state| state.id())
+        .expect("client_a should promote the deferred candidate");
     assert_ne!(
         promoted_id, predecessor_id,
         "only the completed predecessor may yield ownership to the candidate"
@@ -433,6 +430,7 @@ async fn buffered_candidate_hello_is_negotiated_after_predecessor_finishes() {
     assert_no_call_ended_before_connected(&replacement_states, "replacement client_b");
 
     replacement_client_b.telepathy.end_call().await;
+    old_client_b.telepathy.shutdown().await;
     replacement_client_b.telepathy.shutdown().await;
     client_a.telepathy.shutdown().await;
 }
