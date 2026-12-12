@@ -1,0 +1,414 @@
+use iroh::PublicKey;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+#[cfg(not(target_family = "wasm"))]
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+#[cfg(target_family = "wasm")]
+use wasmtimer::std::Instant;
+
+const ROOM_DIAL_CONCURRENCY: usize = 4;
+const ROOM_DIAL_BACKOFF_BASE_MS: u64 = 100;
+const ROOM_DIAL_BACKOFF_MAX_MS: u64 = 30_000;
+/// failed attempts before a room dial is exhausted; the backoff curve reaches
+/// the 30s cap at retry 10, so exhaustion follows ~80s of active retrying
+const ROOM_DIAL_MAX_RETRIES: u32 = 10;
+const ROOM_DIAL_EXISTING_SESSION_BACKOFF: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+pub(crate) struct RoomDialScheduler {
+    dials: HashMap<PublicKey, RoomDialState>,
+    rearms: HashMap<PublicKey, RoomRearmState>,
+    next_attempt_id: u64,
+}
+
+struct RoomDialState {
+    room_generation: u64,
+    attempt_id: u64,
+    retries: u32,
+    next_attempt_at: Instant,
+    in_flight: bool,
+    has_session: bool,
+    has_live_session: bool,
+    cancel: CancellationToken,
+}
+
+pub(crate) struct RoomDialLaunch {
+    pub(crate) peer: PublicKey,
+    pub(crate) room_generation: u64,
+    pub(crate) attempt_id: u64,
+    pub(crate) cancel: CancellationToken,
+}
+
+struct RoomRearmState {
+    room_generation: u64,
+    attempts: u32,
+    last_attempt_at: Instant,
+}
+
+pub(crate) struct RoomDialEvent {
+    pub(crate) peer: PublicKey,
+    pub(crate) room_generation: u64,
+    pub(crate) attempt_id: u64,
+}
+
+impl RoomDialScheduler {
+    pub(crate) fn reconcile(
+        &mut self,
+        desired: Option<(u64, HashSet<PublicKey>)>,
+        admitted_sessions: &HashSet<PublicKey>,
+        active_sessions: &HashSet<PublicKey>,
+        now: Instant,
+    ) {
+        let Some((room_generation, desired_peers)) = desired else {
+            self.cancel_all();
+            return;
+        };
+
+        self.dials.retain(|peer, dial| {
+            let keep = dial.room_generation == room_generation && desired_peers.contains(peer);
+            if !keep {
+                dial.cancel.cancel();
+            }
+            keep
+        });
+        self.rearms.retain(|peer, rearm| {
+            rearm.room_generation == room_generation && desired_peers.contains(peer)
+        });
+
+        for (peer, dial) in &mut self.dials {
+            let has_session = active_sessions.contains(peer);
+            let has_live_session = admitted_sessions.contains(peer);
+            if dial.has_session && !has_session && !dial.in_flight && dial.retries == 0 {
+                dial.retries = 1;
+                dial.next_attempt_at = now + ROOM_DIAL_EXISTING_SESSION_BACKOFF;
+            }
+            if has_live_session {
+                dial.in_flight = false;
+            }
+            dial.has_session = has_session;
+            dial.has_live_session = has_live_session;
+        }
+
+        for peer in desired_peers {
+            if self.dials.contains_key(&peer) {
+                continue;
+            }
+            self.next_attempt_id = self.next_attempt_id.wrapping_add(1);
+            let has_session = active_sessions.contains(&peer);
+            let has_live_session = admitted_sessions.contains(&peer);
+            self.dials.insert(
+                peer,
+                RoomDialState {
+                    room_generation,
+                    attempt_id: self.next_attempt_id,
+                    retries: 0,
+                    next_attempt_at: now,
+                    in_flight: false,
+                    has_session,
+                    has_live_session,
+                    cancel: CancellationToken::new(),
+                },
+            );
+        }
+    }
+
+    pub(crate) fn take_ready(
+        &mut self,
+        now: Instant,
+        direct_dials: &HashSet<PublicKey>,
+    ) -> Vec<RoomDialLaunch> {
+        let available = ROOM_DIAL_CONCURRENCY.saturating_sub(
+            self.dials
+                .values()
+                .filter(|dial| dial.in_flight && !dial.has_session && !dial.has_live_session)
+                .count(),
+        );
+        if available == 0 {
+            return Vec::new();
+        }
+
+        self.dials
+            .iter_mut()
+            .filter(|(_, dial)| {
+                !dial.in_flight
+                    && !dial.has_session
+                    && !dial.has_live_session
+                    && dial.retries < ROOM_DIAL_MAX_RETRIES
+                    && dial.next_attempt_at <= now
+            })
+            .filter(|(peer, _)| !direct_dials.contains(*peer))
+            .take(available)
+            .map(|(peer, dial)| {
+                dial.in_flight = true;
+                RoomDialLaunch {
+                    peer: *peer,
+                    room_generation: dial.room_generation,
+                    attempt_id: dial.attempt_id,
+                    cancel: dial.cancel.clone(),
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn complete(&mut self, event: RoomDialEvent, now: Instant) {
+        let Some(dial) = self.dials.get_mut(&event.peer) else {
+            return;
+        };
+        if dial.room_generation != event.room_generation || dial.attempt_id != event.attempt_id {
+            return;
+        }
+
+        dial.in_flight = false;
+        dial.retries = dial.retries.saturating_add(1);
+        dial.next_attempt_at = now + room_dial_backoff(dial.retries);
+    }
+
+    pub(crate) fn is_in_flight(&self, peer: PublicKey) -> bool {
+        self.dials.get(&peer).is_some_and(|dial| dial.in_flight)
+    }
+
+    /// gates session re-arm notifications for a retained, non-admitted member:
+    /// allowed immediately the first time per room generation, then throttled by
+    /// the room dial backoff curve so a departed member is not re-negotiated
+    /// on every reconcile tick
+    pub(crate) fn rearm(&mut self, peer: PublicKey, room_generation: u64, now: Instant) -> bool {
+        let attempts = match self.rearms.get(&peer) {
+            Some(rearm) if rearm.room_generation == room_generation => {
+                if now < rearm.last_attempt_at + room_dial_backoff(rearm.attempts) {
+                    return false;
+                }
+                rearm.attempts.saturating_add(1)
+            }
+            _ => 1,
+        };
+        self.rearms.insert(
+            peer,
+            RoomRearmState {
+                room_generation,
+                attempts,
+                last_attempt_at: now,
+            },
+        );
+        true
+    }
+
+    pub(crate) fn cancel_all(&mut self) {
+        for dial in self.dials.values() {
+            dial.cancel.cancel();
+        }
+        self.dials.clear();
+        self.rearms.clear();
+    }
+}
+
+fn room_dial_backoff(retries: u32) -> Duration {
+    // 100ms * 2^9 = 51.2s, so the shift limit lets the curve reach the 30s cap
+    let multiplier = 1_u64 << retries.saturating_sub(1).min(9);
+    Duration::from_millis(
+        ROOM_DIAL_BACKOFF_BASE_MS
+            .saturating_mul(multiplier)
+            .min(ROOM_DIAL_BACKOFF_MAX_MS),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iroh::SecretKey;
+
+    #[test]
+    fn room_dial_in_flight_state_is_peer_scoped() {
+        let peer = SecretKey::generate().public();
+        let other = SecretKey::generate().public();
+        let mut scheduler = RoomDialScheduler::default();
+        scheduler.dials.insert(
+            peer,
+            RoomDialState {
+                room_generation: 1,
+                attempt_id: 1,
+                retries: 0,
+                next_attempt_at: Instant::now(),
+                in_flight: true,
+                has_session: false,
+                has_live_session: false,
+                cancel: CancellationToken::new(),
+            },
+        );
+
+        assert!(scheduler.is_in_flight(peer));
+        assert!(!scheduler.is_in_flight(other));
+    }
+
+    fn peers(count: usize) -> Vec<PublicKey> {
+        (0..count).map(|_| SecretKey::generate().public()).collect()
+    }
+
+    #[test]
+    fn caps_and_coalesces_ready_room_dials() {
+        let peers = peers(ROOM_DIAL_CONCURRENCY + 2);
+        let desired = peers.iter().copied().collect();
+        let mut scheduler = RoomDialScheduler::default();
+        let now = Instant::now();
+
+        scheduler.reconcile(Some((1, desired)), &HashSet::new(), &HashSet::new(), now);
+        let first = scheduler.take_ready(now, &HashSet::new());
+
+        assert_eq!(first.len(), ROOM_DIAL_CONCURRENCY);
+        assert!(scheduler.take_ready(now, &HashSet::new()).is_empty());
+        assert_eq!(
+            first
+                .iter()
+                .map(|launch| launch.peer)
+                .collect::<HashSet<_>>()
+                .len(),
+            ROOM_DIAL_CONCURRENCY
+        );
+    }
+
+    #[test]
+    fn ignores_stale_completion_events() {
+        let peer = peers(1)[0];
+        let mut scheduler = RoomDialScheduler::default();
+        let now = Instant::now();
+        scheduler.reconcile(
+            Some((1, HashSet::from([peer]))),
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        );
+        let launch = scheduler.take_ready(now, &HashSet::new()).pop().unwrap();
+
+        scheduler.complete(
+            RoomDialEvent {
+                peer,
+                room_generation: 2,
+                attempt_id: launch.attempt_id,
+            },
+            now,
+        );
+        scheduler.complete(
+            RoomDialEvent {
+                peer,
+                room_generation: launch.room_generation,
+                attempt_id: launch.attempt_id.wrapping_add(1),
+            },
+            now,
+        );
+
+        let dial = scheduler.dials.get(&peer).unwrap();
+        assert!(dial.in_flight);
+        assert_eq!(dial.retries, 0);
+    }
+
+    #[test]
+    fn defers_a_room_dial_while_a_direct_dial_owns_the_peer() {
+        let peer = peers(1)[0];
+        let mut scheduler = RoomDialScheduler::default();
+        let now = Instant::now();
+        scheduler.reconcile(
+            Some((1, HashSet::from([peer]))),
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        );
+
+        assert!(scheduler.take_ready(now, &HashSet::from([peer])).is_empty());
+        assert_eq!(scheduler.take_ready(now, &HashSet::new()).len(), 1);
+    }
+
+    #[test]
+    fn cancels_replaced_or_removed_generations() {
+        let peer = peers(1)[0];
+        let mut scheduler = RoomDialScheduler::default();
+        let now = Instant::now();
+        scheduler.reconcile(
+            Some((1, HashSet::from([peer]))),
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        );
+        let first_cancel = scheduler.dials[&peer].cancel.clone();
+
+        scheduler.reconcile(
+            Some((2, HashSet::from([peer]))),
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        );
+        let second_cancel = scheduler.dials[&peer].cancel.clone();
+        assert!(first_cancel.is_cancelled());
+        assert!(!second_cancel.is_cancelled());
+
+        scheduler.reconcile(None, &HashSet::new(), &HashSet::new(), now);
+        assert!(second_cancel.is_cancelled());
+        assert!(scheduler.dials.is_empty());
+    }
+
+    #[test]
+    fn backs_off_and_rearms_after_an_admitted_session_disappears() {
+        let peer = peers(1)[0];
+        let mut scheduler = RoomDialScheduler::default();
+        let now = Instant::now();
+        let desired = Some((1, HashSet::from([peer])));
+        let active = HashSet::from([peer]);
+
+        scheduler.reconcile(desired.clone(), &active, &active, now);
+        scheduler.reconcile(desired.clone(), &HashSet::new(), &active, now);
+        assert!(scheduler.take_ready(now, &HashSet::new()).is_empty());
+
+        scheduler.reconcile(desired, &HashSet::new(), &HashSet::new(), now);
+        assert!(scheduler.take_ready(now, &HashSet::new()).is_empty());
+        let rearmed =
+            scheduler.take_ready(now + ROOM_DIAL_EXISTING_SESSION_BACKOFF, &HashSet::new());
+        assert_eq!(rearmed.len(), 1);
+        assert_eq!(room_dial_backoff(1), Duration::from_millis(100));
+        assert_eq!(room_dial_backoff(2), Duration::from_millis(200));
+        assert_eq!(
+            room_dial_backoff(99),
+            Duration::from_millis(ROOM_DIAL_BACKOFF_MAX_MS)
+        );
+    }
+
+    #[test]
+    fn throttles_session_rearms_with_backoff_per_room_generation() {
+        let peer = peers(1)[0];
+        let mut scheduler = RoomDialScheduler::default();
+        let now = Instant::now();
+
+        assert!(scheduler.rearm(peer, 1, now));
+        assert!(!scheduler.rearm(peer, 1, now));
+        assert!(scheduler.rearm(peer, 1, now + room_dial_backoff(1)));
+        assert!(!scheduler.rearm(peer, 1, now + room_dial_backoff(1)));
+        assert!(scheduler.rearm(peer, 2, now + room_dial_backoff(1)));
+    }
+
+    #[test]
+    fn stops_redialing_a_peer_after_the_retry_bound() {
+        let peer = peers(1)[0];
+        let mut scheduler = RoomDialScheduler::default();
+        let mut now = Instant::now();
+
+        scheduler.reconcile(
+            Some((1, HashSet::from([peer]))),
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        );
+
+        for _ in 0..ROOM_DIAL_MAX_RETRIES {
+            let launch = scheduler.take_ready(now, &HashSet::new()).pop().unwrap();
+            scheduler.complete(
+                RoomDialEvent {
+                    peer,
+                    room_generation: launch.room_generation,
+                    attempt_id: launch.attempt_id,
+                },
+                now,
+            );
+            now += room_dial_backoff(ROOM_DIAL_MAX_RETRIES);
+        }
+
+        assert!(scheduler.take_ready(now, &HashSet::new()).is_empty());
+    }
+}

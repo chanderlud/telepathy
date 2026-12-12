@@ -15,13 +15,12 @@ use std::str::FromStr;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-#[path = "platform/desktop_ffmpeg.rs"]
+#[path = "desktop_ffmpeg.rs"]
 mod selected;
 #[cfg(any(
     test,
     not(any(target_os = "windows", target_os = "macos", target_os = "linux"))
 ))]
-#[path = "platform/unsupported.rs"]
 mod unsupported;
 pub(crate) use selected::{prepare_sender, run_receiver, run_sender};
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]

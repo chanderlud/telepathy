@@ -1,11 +1,10 @@
 //! Video negotiation and media workers for a single direct call.
-use super::{
-    CallSlotSnapshot, CallSlotState, CoreCallbacks, Instant, Result, ScreenshareConfig,
-    SessionState, TelepathyCore, sleep_until, write_message,
-};
+use crate::internal::Result;
+use crate::internal::call::slot::{CallSlotSnapshot, CallSlotState};
+use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::messages::ProtocolMessage;
-use crate::internal::state::VideoCommand;
-use crate::internal::utils::spawn_task;
+use crate::internal::runtime::{TelepathyCore, spawn_task};
+use crate::internal::session::{SessionState, VideoCommand, write_message};
 use crate::internal::video::platform::PlaybackConfig;
 use crate::internal::video::transport::{InboundStream, InboundStreams, run_receiver, run_sender};
 use crate::internal::video::{
@@ -13,8 +12,8 @@ use crate::internal::video::{
     VideoMediaDescriptor, VideoMessage, VideoPreamble, VideoRejectReason, VideoSessions,
 };
 use crate::types::{
-    RecordingConfig, VideoSessionId, VideoSessionIdentity, VideoSource, VideoStartOutcome,
-    VideoStopOutcome, VideoTerminalReason, VideoUnavailable,
+    RecordingConfig, ScreenshareConfig, VideoSessionId, VideoSessionIdentity, VideoSource,
+    VideoStartOutcome, VideoStopOutcome, VideoTerminalReason, VideoUnavailable,
 };
 use futures_util::future::BoxFuture;
 use iroh::{
@@ -24,6 +23,8 @@ use iroh::{
 use std::collections::HashMap;
 use std::sync::Arc;
 use telepathy_audio::devices::AudioHost;
+#[cfg(not(target_family = "wasm"))]
+use tokio::time::{Instant, sleep_until};
 use tokio::{
     select,
     sync::{
@@ -33,13 +34,15 @@ use tokio::{
 };
 use tokio_util::codec::{FramedWrite, LengthDelimitedCodec};
 use tracing::instrument;
+#[cfg(target_family = "wasm")]
+use wasmtimer::{std::Instant, tokio::sleep_until};
 
 impl<C, H> TelepathyCore<C, H>
 where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    pub(super) fn session_video(&self, peer: PublicKey) -> VideoSessions {
+    pub(in crate::internal) fn session_video(&self, peer: PublicKey) -> VideoSessions {
         let (events, mut video_events) = unbounded_channel();
         let callbacks = Arc::clone(&self.callbacks);
         spawn_task(async move {
@@ -149,7 +152,7 @@ enum VideoWorkerConfig {
     Receiver(PlaybackConfig, oneshot::Receiver<InboundStream>),
 }
 
-pub(super) enum VideoAction {
+pub(in crate::internal) enum VideoAction {
     Command(VideoCommand),
     Expire(VideoSessionId),
     Prepared(
@@ -164,7 +167,7 @@ pub(super) enum VideoAction {
 }
 
 /// Owns video negotiation, deadlines, and media stream routing for one active direct call.
-pub(super) struct CallVideo<'a> {
+pub(in crate::internal) struct CallVideo<'a> {
     commands: Receiver<VideoCommand>,
     sessions: &'a Arc<VideoSessions>,
     config: &'a ScreenshareConfig,
@@ -178,7 +181,7 @@ pub(super) struct CallVideo<'a> {
 }
 
 impl<'a> CallVideo<'a> {
-    pub(super) async fn new(
+    pub(in crate::internal) async fn new(
         state: &'a SessionState,
         config: &'a ScreenshareConfig,
         connection: &'a Connection,
@@ -199,7 +202,7 @@ impl<'a> CallVideo<'a> {
         }
     }
 
-    pub(super) async fn next_action(&mut self) -> VideoAction {
+    pub(in crate::internal) async fn next_action(&mut self) -> VideoAction {
         let Self {
             commands,
             connection,
@@ -240,7 +243,7 @@ impl<'a> CallVideo<'a> {
         }
     }
 
-    pub(super) async fn apply(
+    pub(in crate::internal) async fn apply(
         &mut self,
         action: VideoAction,
         peer: PublicKey,
@@ -345,7 +348,10 @@ impl<'a> CallVideo<'a> {
     }
 
     /// Handles one video control from the peer and returns the reply to send, if any.
-    pub(super) async fn receive(&mut self, envelope: &VideoEnvelope) -> Option<VideoControl> {
+    pub(in crate::internal) async fn receive(
+        &mut self,
+        envelope: &VideoEnvelope,
+    ) -> Option<VideoControl> {
         let control = match envelope.open() {
             Ok(control) => control,
             Err(unreadable) => {
@@ -563,4 +569,4 @@ impl<'a> CallVideo<'a> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::internal) mod tests;

@@ -13,7 +13,7 @@ use std::time::Duration;
 use telepathy_audio::devices::{AudioDeviceInfo, AudioDeviceList, AudioHost, DeviceError};
 use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
 use telepathy_audio::io::StreamErrorCallback;
-use telepathy_core::internal::state::{CallSlotSnapshot, CallSlotState};
+use telepathy_core::internal::call::slot::{CallSlotSnapshot, CallSlotState};
 use telepathy_core::types::{CallState, CodecConfig};
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};

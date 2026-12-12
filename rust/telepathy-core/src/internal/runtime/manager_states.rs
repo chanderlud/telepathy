@@ -1,6 +1,6 @@
 //! Ordered, non-blocking delivery of `ManagerState` callbacks.
 use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::utils::spawn_task;
+use crate::internal::runtime::spawn_task;
 use crate::types::ManagerState;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;

@@ -1,28 +1,23 @@
+pub mod call;
 /// callback traits shared by FRB and native frontends
 pub mod callbacks;
-/// networking code for live audio streams
-mod connections;
-/// implementations for core telepathy functionality
-pub mod core;
+mod directory;
 pub mod error;
-/// helper methods used by telepathy core
-mod helpers;
+mod media;
 pub(crate) mod messages;
-mod peer_crypto;
-pub mod state;
-mod utils;
+mod room;
+pub mod runtime;
+pub mod session;
 pub(crate) mod video;
 
 use crate::AudioDevice;
+use crate::internal::call::slot::{CallSlotAcquireResult, CallSlotState};
 use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::core::{RoomControllerStart, TelepathyCore};
 use crate::internal::error::{Error, ErrorKind};
 use crate::internal::messages::{Attachment, ProtocolMessage};
-use crate::internal::state::{
-    CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState, EarlyCallState,
-    PreparedIdentitySwitch, PreparedSwitchLease, RoomState, SessionState,
-};
-pub(crate) use crate::internal::utils::{JoinHandle, spawn_task};
+use crate::internal::runtime::PreparedIdentitySwitch;
+pub(crate) use crate::internal::runtime::{JoinHandle, spawn_task};
+use crate::internal::runtime::{RoomControllerStart, TelepathyCore};
 use crate::overlay::Overlay;
 use crate::types::{
     CallState, ChatMessage, CodecConfig, Contact, NetworkConfig, ScreenshareConfig,
@@ -176,34 +171,6 @@ async fn abort_room_generation(
     let _ = completion.await;
 }
 
-/// Tears a room join down when its future is dropped before `RoomState` is published.
-///
-/// Before the controller is spawned the join itself owns the `RoomCall` slot, so the
-/// guard releases it. Afterwards the controller owns teardown: the cancelled token makes
-/// it close its input and release the slot. Disarmed once the room is published, because
-/// `end_call` and the manager teardown reach it through `room_state` from then on.
-struct UnpublishedRoomJoinGuard<'a> {
-    call_slot: &'a CallSlot,
-    owner: CallSlotSnapshot,
-    join_cancel: CancellationToken,
-    controller_spawned: bool,
-    armed: bool,
-}
-
-impl Drop for UnpublishedRoomJoinGuard<'_> {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        self.join_cancel.cancel();
-        if !self.controller_spawned
-            && let Err(error) = self.call_slot.release_if_match(self.owner)
-        {
-            error!(event = "room_join_drop_slot_release_failed", %error);
-        }
-    }
-}
-
 impl<C, H> TelepathyHandle<C, H>
 where
     C: CoreCallbacks + Send + Sync + 'static,
@@ -232,17 +199,6 @@ where
     }
 
     pub async fn start_manager(&mut self) {
-        if self
-            .inner
-            .core_state
-            .desired_runtime()
-            .is_ok_and(|runtime| runtime.identity.is_none())
-            && let Some(identity) = self.inner.core_state.identity.read().await.clone()
-        {
-            self.inner
-                .core_state
-                .replace_desired_identity_infallible(identity);
-        }
         if let Some(handle) = self.inner.start_manager().await {
             self.handles.lock().await.push(handle);
         }
@@ -254,9 +210,10 @@ where
     /// callers that need the synchronous readiness guarantee.
     pub async fn start_manager_and_wait(&mut self) -> Result<()> {
         self.start_manager().await;
-        let revision = self.inner.core_state.desired_runtime()?.revision;
+        let revision = self.inner.core_state.runtime.desired_runtime()?.revision;
         self.inner
             .core_state
+            .runtime
             .wait_for_runtime_applied(revision)
             .await
     }
@@ -269,9 +226,16 @@ where
     }
 
     pub async fn try_start_session(&self, contact: &Contact) -> Result<()> {
-        let _session_gate = self.inner.core_state.identity_session_gate.lock().await;
+        let _session_gate = self
+            .inner
+            .core_state
+            .runtime
+            .identity_session_gate
+            .lock()
+            .await;
         self.inner
             .core_state
+            .runtime
             .add_desired_contact_infallible(contact.clone());
         self.await_runtime_applied(&CancellationToken::new())
             .await?;
@@ -306,12 +270,12 @@ where
         if self.inner.start_session.is_none() {
             return Err(ErrorKind::RuntimeNotReady.into());
         }
-        let revision = self.inner.core_state.desired_runtime()?.revision;
+        let revision = self.inner.core_state.runtime.desired_runtime()?.revision;
         let wait = async {
             tokio::select! {
                 biased;
                 _ = operation.cancelled() => Ok(()),
-                result = self.inner.core_state.wait_for_runtime_applied(revision) => result,
+                result = self.inner.core_state.runtime.wait_for_runtime_applied(revision) => result,
             }
         };
         timeout(START_SESSION_RUNTIME_TIMEOUT, wait)
@@ -475,18 +439,19 @@ where
             self.inner.record_withdrawn_offer(peer);
         }
 
-        if let Some(end_audio_test) = self.inner.core_state.end_audio_test.lock().await.as_ref() {
+        if let Some(end_audio_test) = self
+            .inner
+            .core_state
+            .audio
+            .end_audio_test
+            .lock()
+            .await
+            .as_ref()
+        {
             debug!("ending audio test");
             end_audio_test.notify_one();
-        } else if owner.state == CallSlotState::RoomCall
-            && self.inner.cancel_pending_room_join(owner)
-        {
-            // The join still owns the slot and has not published RoomState; cancelling it
-            // releases the slot (or tears its controller down) before the room appears.
-            debug!("ending unpublished room join");
-        } else if let Some(room_state) = self.inner.room_state.read().await.as_ref() {
+        } else if owner.state == CallSlotState::RoomCall && self.inner.rooms.end_call(owner).await {
             debug!("ending room");
-            room_state.end_call.notify_one();
         } else if let Some(peer) = owner.direct_peer
             && let Some(session_state) = self.inner.session_states.read().await.get(&peer)
         {
@@ -551,64 +516,24 @@ where
             .filter_map(|member| member.parse().ok())
             .collect();
 
-        let Some(room_owner) = self
-            .inner
-            .core_state
-            .call_slot
-            .try_acquire_with_snapshot(CallSlotState::RoomCall)?
-        else {
-            return Err(ErrorKind::CallAlreadyActive.into());
-        };
-        // Every later step and the controller observe this token instead of `operation`.
-        // Besides the caller's operation (parent), `end_call` and `shutdown` cancel it
-        // through the pending admission, and dropping this future before publication
-        // cancels it through `join_guard`.
-        let join_cancel = operation.child_token();
-        // No await/yield is allowed between slot acquisition and admission publication.
-        let mut pending_admission = Some(self.inner.install_pending_room_admission(
-            room_owner,
-            &members,
-            join_cancel.clone(),
-        ));
-        let mut join_guard = UnpublishedRoomJoinGuard {
-            call_slot: &self.inner.core_state.call_slot,
-            owner: room_owner,
-            join_cancel: join_cancel.clone(),
-            controller_spawned: false,
-            armed: true,
-        };
+        let mut join = self.inner.rooms.begin_join(&members, operation)?;
+        let room_owner = join.owner();
+        let join_cancel = join.cancellation();
         // `shutdown` cancels `stop_manager` before it cancels the pending join, so a join
         // installed after that sweep sees the stopped manager here.
-        if self.inner.core_state.stop_manager.is_cancelled() {
+        if self.inner.core_state.runtime.stop_manager.is_cancelled() {
             join_cancel.cancel();
         }
         let operation = &join_cancel;
 
         if operation.is_cancelled() {
-            let _ = self
-                .inner
-                .core_state
-                .call_slot
-                .release_if_match(room_owner)?;
             return Ok(());
         }
 
         #[cfg(target_family = "wasm")]
         {
-            if let Err(error) = self.inner.init_web_audio().await {
-                let _ = self
-                    .inner
-                    .core_state
-                    .call_slot
-                    .release_if_match(room_owner)?;
-                return Err(error);
-            }
+            self.inner.init_web_audio().await?;
             if operation.is_cancelled() {
-                let _ = self
-                    .inner
-                    .core_state
-                    .call_slot
-                    .release_if_match(room_owner)?;
                 return Ok(());
             }
         }
@@ -620,32 +545,9 @@ where
         // gracefully ends the room call
         let end_call = Arc::new(Notify::new());
         // the same early call state is used throughout the room, the real peer ids are set later
-        // Pre-spawn cancellation branches release the slot directly (no controller yet);
-        // post-spawn branches route through `abort_room_generation` to await this exact
-        // generation's controller teardown.
-        let call_state = {
-            let result = tokio::select! {
-                state = self.inner.setup_call(SecretKey::generate().public()) => state,
-                _ = operation.cancelled() => {
-                    let _ = self
-                        .inner
-                        .core_state
-                        .call_slot
-                        .release_if_match(room_owner)?;
-                    return Ok(());
-                }
-            };
-            match result {
-                Ok(state) => state,
-                Err(error) => {
-                    let _ = self
-                        .inner
-                        .core_state
-                        .call_slot
-                        .release_if_match(room_owner)?;
-                    return Err(error);
-                }
-            }
+        let call_state = tokio::select! {
+            state = self.inner.setup_call(SecretKey::generate().public()) => state?,
+            _ = operation.cancelled() => return Ok(()),
         };
         // `setup_call` can block this worker on a device query. Yield once so a caller that
         // aborted or timed out the join meanwhile drops it here, before a controller opens
@@ -653,20 +555,9 @@ where
         // that arrived during the query.
         tokio::task::yield_now().await;
         if operation.is_cancelled() {
-            let _ = self
-                .inner
-                .core_state
-                .call_slot
-                .release_if_match(room_owner)?;
             return Ok(());
         }
-        // acquire fresh generation for the new state
-        let room_generation = self
-            .inner
-            .core_state
-            .next_room_generation
-            .fetch_add(1, Relaxed)
-            .saturating_add(1);
+        let room_generation = self.inner.rooms.next_generation();
         let (ready_sender, ready_receiver) = oneshot::channel();
         let (publication_sender, publication_receiver) = oneshot::channel();
         let (controller_completion_sender, mut controller_completion_receiver) = oneshot::channel();
@@ -678,11 +569,6 @@ where
             let mut handles = tokio::select! {
                 guard = self.handles.lock() => guard,
                 _ = operation.cancelled() => {
-                    let _ = self
-                        .inner
-                        .core_state
-                        .call_slot
-                        .release_if_match(room_owner)?;
                     return Ok(());
                 }
             };
@@ -715,7 +601,7 @@ where
                 }
                 .in_current_span(),
             ));
-            join_guard.controller_spawned = true;
+            join.controller_spawned();
         }
 
         let setup_has_stream_error = tokio::select! {
@@ -724,7 +610,7 @@ where
                 Err(_) => return Ok(()),
             },
             _ = operation.cancelled() => {
-                drop(pending_admission.take());
+                drop(join);
                 abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver)
                     .await;
                 return Ok(());
@@ -732,35 +618,19 @@ where
         };
 
         // Publish this generation before the controller can process stream errors.
-        let mut room_guard = tokio::select! {
-            guard = self.inner.room_state.write() => guard,
-            _ = operation.cancelled() => {
-                drop(pending_admission.take());
-                abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver)
-                    .await;
-                return Ok(());
-            }
-        };
-        if operation.is_cancelled() {
-            drop(room_guard);
-            drop(pending_admission.take());
+        let Some(publication) = join
+            .publish(
+                room_generation,
+                sender,
+                cancel.clone(),
+                end_call.clone(),
+                call_state,
+            )
+            .await
+        else {
             abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver).await;
             return Ok(());
-        }
-        let old_state_option = room_guard.replace(RoomState {
-            peers: members.clone(),
-            sender,
-            cancel: cancel.clone(),
-            end_call: end_call.clone(),
-            early_state: call_state.clone(),
-            generation: room_generation,
-        });
-        drop(room_guard);
-        if let Some(pending_admission) = pending_admission.take() {
-            pending_admission.publish();
-        }
-        join_guard.armed = false;
-        self.inner.request_room_reconcile();
+        };
         if operation.is_cancelled() {
             drop(publication_sender);
             abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver).await;
@@ -775,10 +645,7 @@ where
             abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver).await;
             return Ok(());
         }
-        if let Some(old_state) = old_state_option {
-            old_state.cancel.cancel();
-            old_state.end_call.notify_one();
-        }
+        publication.stop_previous();
         for member in members {
             let read_guard = tokio::select! {
                 guard = self.inner.session_states.read() => guard,
@@ -804,9 +671,14 @@ where
         if self.inner.core_state.call_slot.current() != CallSlotState::Idle {
             return Err(ErrorKind::ManagerRestartDuringCall.into());
         }
-        let revision = self.inner.core_state.restart_desired_runtime_infallible();
+        let revision = self
+            .inner
+            .core_state
+            .runtime
+            .restart_desired_runtime_infallible();
         self.inner
             .core_state
+            .runtime
             .wait_for_runtime_applied(revision)
             .await?;
         Ok(())
@@ -819,21 +691,11 @@ where
     ) -> Result<PreparedIdentitySwitch> {
         let target_identity = SecretKey::from_bytes(&target_key);
         validate_identity_switch_contacts(&target_contacts)?;
-        let session_gate = self
-            .inner
-            .core_state
-            .identity_session_gate
-            .clone()
-            .lock_owned()
-            .await;
-        let lease = PreparedSwitchLease::acquire(&self.inner.core_state.call_slot)?;
-        Ok(PreparedIdentitySwitch::new(
-            target_identity,
-            target_contacts,
-            self.inner.core_state.clone(),
-            session_gate,
-            lease,
-        ))
+        let state = &self.inner.core_state;
+        state
+            .runtime
+            .prepare_switch(&state.call_slot, target_identity, target_contacts)
+            .await
     }
 
     /// shuts down the entire rust backend
@@ -853,10 +715,7 @@ where
     /// Sets the signing key (called when the profile changes)
     pub async fn set_identity(&self, key: &[u8; 32]) -> Result<()> {
         let identity = SecretKey::from_bytes(key);
-        *self.inner.core_state.identity.write().await = Some(identity.clone());
-        self.inner
-            .core_state
-            .replace_desired_identity_infallible(identity);
+        self.inner.core_state.runtime.set_identity(identity).await;
         Ok(())
     }
 
@@ -864,11 +723,13 @@ where
     pub async fn stop_session(&self, contact: &Contact) {
         self.inner
             .core_state
+            .runtime
             .remove_desired_contact_infallible(contact.peer_id);
         // clear volume cache entry for contact
         if let Err(error) = self
             .inner
             .core_state
+            .audio
             .reset_peer_output_volume(&contact.peer_id)
         {
             error!("reset_peer_output_volume failed: {}", error);
@@ -893,7 +754,7 @@ where
         if let Some(state) = removed_state {
             state.teardown().await;
         }
-        self.inner.request_room_reconcile();
+        self.inner.rooms.request_reconcile();
     }
 
     /// Blocks while an audio test is running
@@ -911,12 +772,18 @@ where
 
         // update state right away to handle the test being ended quickly
         let end_call = Arc::new(Notify::new());
-        *self.inner.core_state.end_audio_test.lock().await = Some(end_call.clone());
+        *self.inner.core_state.audio.end_audio_test.lock().await = Some(end_call.clone());
 
         #[cfg(target_family = "wasm")]
         if let Err(error) = self.inner.init_web_audio().await {
             // clean up state before propagating error
-            self.inner.core_state.end_audio_test.lock().await.take();
+            self.inner
+                .core_state
+                .audio
+                .end_audio_test
+                .lock()
+                .await
+                .take();
             self.inner.core_state.call_slot.release()?;
             return Err(error);
         }
@@ -944,8 +811,17 @@ where
             Err(error) => Err(error),
         };
 
-        self.inner.core_state.reset_peer_output_volume(&peer_id)?;
-        self.inner.core_state.end_audio_test.lock().await.take();
+        self.inner
+            .core_state
+            .audio
+            .reset_peer_output_volume(&peer_id)?;
+        self.inner
+            .core_state
+            .audio
+            .end_audio_test
+            .lock()
+            .await
+            .take();
         self.inner.core_state.call_slot.release()?;
         result
     }
@@ -1064,37 +940,42 @@ where
     }
 
     pub fn set_rms_threshold(&self, decimal: f32) {
-        self.inner.core_state.set_rms_threshold(decimal);
+        self.inner.core_state.audio.set_rms_threshold(decimal);
     }
 
     pub fn set_input_volume(&self, decibel: f32) {
-        self.inner.core_state.set_input_volume(decibel)
+        self.inner.core_state.audio.set_input_volume(decibel)
     }
 
     pub fn set_output_volume(&self, decibel: f32) -> Result<()> {
-        self.inner.core_state.set_output_volume(decibel)
+        self.inner.core_state.audio.set_output_volume(decibel)
     }
 
     pub fn set_contact_output_volume(&self, contact: &Contact) -> Result<()> {
-        self.inner.core_state.set_peer_output_volume(contact)
+        self.inner.core_state.audio.set_peer_output_volume(contact)
     }
 
     pub fn set_deafened(&self, deafened: bool) {
-        self.inner.core_state.deafened.store(deafened, Relaxed);
+        self.inner
+            .core_state
+            .audio
+            .deafened
+            .store(deafened, Relaxed);
     }
 
     pub fn set_muted(&self, muted: bool) {
-        self.inner.core_state.muted.store(muted, Relaxed);
+        self.inner.core_state.audio.muted.store(muted, Relaxed);
     }
 
     /// Changing the denoise flag will not affect the current call
     pub fn set_denoise(&self, denoise: bool) {
-        self.inner.core_state.denoise.store(denoise, Relaxed);
+        self.inner.core_state.audio.denoise.store(denoise, Relaxed);
     }
 
     pub fn set_play_custom_ringtones(&self, play: bool) {
         self.inner
             .core_state
+            .audio
             .play_custom_ringtones
             .store(play, Relaxed);
     }
@@ -1102,6 +983,7 @@ where
     pub fn set_send_custom_ringtone(&self, send: bool) {
         self.inner
             .core_state
+            .audio
             .send_custom_ringtone
             .store(send, Relaxed);
     }
@@ -1109,27 +991,33 @@ where
     pub fn set_efficiency_mode(&self, enabled: bool) {
         self.inner
             .core_state
+            .audio
             .efficiency_mode
             .store(enabled, Relaxed);
     }
 
     pub fn pause_statistics(&self) {
-        self.inner.core_state.statistics_paused.store(true, Relaxed);
+        self.inner
+            .core_state
+            .audio
+            .statistics_paused
+            .store(true, Relaxed);
     }
 
     pub fn resume_statistics(&self) {
         self.inner
             .core_state
+            .audio
             .statistics_paused
             .store(false, Relaxed);
     }
 
     pub async fn set_input_device(&self, device_id: Option<String>) {
-        *self.inner.core_state.input_device.lock().await = device_id;
+        *self.inner.core_state.audio.input_device.lock().await = device_id;
     }
 
     pub async fn set_output_device(&self, device_id: Option<String>) {
-        *self.inner.core_state.output_device.lock().await = device_id;
+        *self.inner.core_state.audio.output_device.lock().await = device_id;
     }
 
     /// Lists the input and output devices
@@ -1156,7 +1044,7 @@ where
             RnnModel::default()
         };
 
-        *self.inner.core_state.denoise_model.write().await = model;
+        *self.inner.core_state.audio.denoise_model.write().await = model;
         Ok(())
     }
 }

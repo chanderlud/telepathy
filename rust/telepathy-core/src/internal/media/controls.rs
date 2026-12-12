@@ -1,0 +1,231 @@
+use crate::internal::Result;
+use crate::internal::error::ErrorKind;
+use crate::types::{CodecConfig, Contact};
+use atomic_float::AtomicF32;
+use iroh::PublicKey;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex as StdMutex};
+use telepathy_audio::RnnModel;
+use telepathy_audio::internal::utils::db_to_multiplier;
+use tokio::sync::{Mutex, Notify, RwLock};
+
+/// Shared by all streams and sessions on a handle. Open streams retain their
+/// atomic controls while new streams read the latest device preferences.
+#[derive(Default)]
+pub(crate) struct AudioControls {
+    /// Enables rnnoise denoising
+    pub(crate) denoise: AtomicBool,
+
+    /// The rnnoise model
+    pub(crate) denoise_model: RwLock<RnnModel>,
+
+    /// Manually set the input device
+    pub(crate) input_device: Mutex<Option<String>>,
+
+    /// Manually set the output device
+    pub(crate) output_device: Mutex<Option<String>>,
+
+    /// used to end an audio test, if there is one
+    pub(crate) end_audio_test: Mutex<Option<Arc<Notify>>>,
+
+    /// Disables the output stream
+    pub(crate) deafened: Arc<AtomicBool>,
+
+    /// Disables the input stream
+    pub(crate) muted: Arc<AtomicBool>,
+
+    /// Disables the playback of custom ringtones
+    pub(crate) play_custom_ringtones: AtomicBool,
+
+    /// Enables sending your custom ringtone
+    pub(crate) send_custom_ringtone: AtomicBool,
+
+    /// Decreases the statistics update rate
+    pub(crate) efficiency_mode: AtomicBool,
+
+    /// Pauses statistics callbacks when window is minimized
+    pub(crate) statistics_paused: Arc<AtomicBool>,
+
+    /// configuration for audio codec, or lack thereof
+    pub(crate) codec_config: CodecConfig,
+
+    /// Controls the threshold for silence detection
+    rms_threshold: Arc<AtomicF32>,
+
+    /// Every input sample is multiplied by this number
+    input_multiplier: Arc<AtomicF32>,
+
+    /// The output volume in decibels
+    output_volume: AtomicF32,
+
+    /// Output samples are multiplied by this number, per-peer
+    peer_output_volumes: StdMutex<HashMap<PublicKey, PeerVolume>>,
+
+    /// serializes access to shared volume state
+    output_lock: StdMutex<()>,
+
+    /// global audio sequence number
+    pub(crate) audio_sequence: Arc<AtomicU32>,
+}
+
+impl AudioControls {
+    pub(crate) fn new(codec_config: &CodecConfig) -> Self {
+        Self {
+            codec_config: codec_config.clone(),
+            input_multiplier: Arc::new(AtomicF32::new(1.0)),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn set_input_volume(&self, decibel: f32) {
+        self.input_multiplier
+            .store(db_to_multiplier(decibel), Relaxed);
+    }
+
+    pub(crate) fn get_input_volume(&self) -> &Arc<AtomicF32> {
+        &self.input_multiplier
+    }
+
+    pub(crate) fn set_rms_threshold(&self, decibel: f32) {
+        self.rms_threshold.store(db_to_multiplier(decibel), Relaxed);
+    }
+
+    pub(crate) fn get_rms_threshold(&self) -> &Arc<AtomicF32> {
+        &self.rms_threshold
+    }
+
+    /// returns the volume multiplier to share with the output processor
+    pub(crate) fn output_volume_for_peer(&self, peer: PublicKey) -> Result<Arc<AtomicF32>> {
+        Ok(self.get_peer_volume(peer)?.multiplier)
+    }
+
+    /// updates the base output volume in decibels
+    /// all peer output volumes are updated with the new base
+    pub(crate) fn set_output_volume(&self, decibel: f32) -> Result<()> {
+        let lock = self
+            .output_lock
+            .lock()
+            .map_err(|_| ErrorKind::Poison("output lock mutex poisoned"))?;
+        let peer_volume_lock = self
+            .peer_output_volumes
+            .lock()
+            .map_err(|_| ErrorKind::Poison("peer output volume mutex poisoned"))?;
+        let old_decibel = self.output_volume.swap(decibel, Relaxed);
+        let offset = decibel - old_decibel;
+        for peer in peer_volume_lock.values() {
+            let new_volume = peer.volume.fetch_add(offset, Relaxed) + offset;
+            peer.multiplier.store(db_to_multiplier(new_volume), Relaxed);
+        }
+        drop(lock);
+        Ok(())
+    }
+
+    /// updates the peer output volume for a contact
+    pub(crate) fn set_peer_output_volume(&self, contact: &Contact) -> Result<()> {
+        let lock = self
+            .output_lock
+            .lock()
+            .map_err(|_| ErrorKind::Poison("output lock mutex poisoned"))?;
+        let global_volume = self.output_volume.load(Relaxed);
+        let peer_volume = self.get_peer_volume(contact.peer_id)?;
+        let new_volume = global_volume + contact.output_volume;
+        peer_volume.volume.store(new_volume, Relaxed);
+        peer_volume
+            .multiplier
+            .store(db_to_multiplier(new_volume), Relaxed);
+        drop(lock);
+        Ok(())
+    }
+
+    pub(crate) fn reset_peer_output_volumes(&self) -> Result<()> {
+        self.peer_output_volumes
+            .lock()
+            .map_err(|_| ErrorKind::Poison("peer output volume mutex poisoned"))?
+            .clear();
+        Ok(())
+    }
+
+    pub(crate) fn reset_peer_output_volume(&self, peer: &PublicKey) -> Result<()> {
+        self.peer_output_volumes
+            .lock()
+            .map_err(|_| ErrorKind::Poison("peer output volume mutex poisoned"))?
+            .remove(peer);
+        Ok(())
+    }
+
+    fn get_peer_volume(&self, peer: PublicKey) -> Result<PeerVolume> {
+        Ok(self
+            .peer_output_volumes
+            .lock()
+            .map_err(|_| ErrorKind::Poison("peer output volume mutex poisoned"))?
+            .entry(peer)
+            // peers from rooms will not have a cached output volume
+            .or_insert_with(|| PeerVolume::new(self.output_volume.load(Relaxed)))
+            .clone())
+    }
+}
+
+#[derive(Clone, Default)]
+struct PeerVolume {
+    /// the volume is stored for updating the multiplier
+    volume: Arc<AtomicF32>,
+
+    /// multiplier is shared with the output processor thread
+    multiplier: Arc<AtomicF32>,
+}
+
+impl PeerVolume {
+    fn new(decibel: f32) -> Self {
+        Self {
+            volume: Arc::new(AtomicF32::new(decibel)),
+            multiplier: Arc::new(AtomicF32::new(db_to_multiplier(decibel))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AudioControls;
+    use crate::types::CodecConfig;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    #[test]
+    fn new_initializes_input_multiplier_at_unity_gain() {
+        let state = AudioControls::new(&CodecConfig::default());
+
+        assert_eq!(state.get_input_volume().load(Relaxed), 1.0);
+    }
+
+    #[test]
+    fn open_streams_follow_global_and_per_peer_volume_until_reset() {
+        use crate::types::Contact;
+        use iroh::SecretKey;
+        use telepathy_audio::internal::utils::db_to_multiplier;
+
+        let audio = AudioControls::new(&CodecConfig::default());
+        let peer = SecretKey::generate().public();
+        let other = SecretKey::generate().public();
+        let contact = Contact::from_parts(
+            uuid::Uuid::new_v4().to_string(),
+            "Björk".into(),
+            peer.to_string(),
+            -3.0,
+        )
+        .unwrap();
+        let stream = audio.output_volume_for_peer(peer).unwrap();
+        let room_stream = audio.output_volume_for_peer(other).unwrap();
+        audio.set_peer_output_volume(&contact).unwrap();
+        assert_eq!(stream.load(Relaxed), db_to_multiplier(-3.0));
+        audio.set_output_volume(-6.0).unwrap();
+        assert_eq!(stream.load(Relaxed), db_to_multiplier(-9.0));
+        assert_eq!(room_stream.load(Relaxed), db_to_multiplier(-6.0));
+
+        audio.reset_peer_output_volume(&peer).unwrap();
+        let replacement = audio.output_volume_for_peer(peer).unwrap();
+        audio.set_output_volume(-4.0).unwrap();
+        assert_eq!(replacement.load(Relaxed), db_to_multiplier(-4.0));
+        assert_eq!(room_stream.load(Relaxed), db_to_multiplier(-4.0));
+        assert_eq!(stream.load(Relaxed), db_to_multiplier(-9.0));
+    }
+}

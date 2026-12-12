@@ -36,7 +36,7 @@ Keep these observable results alongside the timings.
 - A normal hang-up is silent locally and delivers one remote `CallEnded("", true)`. A busy peer produces localized copy with the contact's nickname.
 - Each of six room members retains five sessions and sees exactly one join and zero leaves per remote before teardown. Preserve the separate leave and rejoin test.
 
-The four [internal sources](../../rust/telepathy-core/src) have the following production / test line counts at the base, including blank lines and comments. Count each top-level `#[cfg(test)]` module from the attribute through its closing brace. Only the test section of `internal/state.rs` changes in stage 0, growing by five lines.
+The four [original sources](https://github.com/chanderlud/telepathy/tree/3617532a6ac1ff4e339f767c81c3db18a37c5bdf/rust/telepathy-core/src) have the following production / test line counts at the base, including blank lines and comments. Count each top-level `#[cfg(test)]` module from the attribute through its closing brace. Only the test section of `internal/state.rs` changes in stage 0, growing by five lines.
 
 | File | Production | Tests |
 | --- | ---: | ---: |
@@ -58,10 +58,12 @@ The [integration tests](../../rust/telepathy-core/tests/core_integration_test) h
 | Forced audio slot in two busy tests | `outgoing_call_busy_emits_localized_copy` and `raw_internal_error_strings_never_reach_call_ended` wait for audio output to open during a real audio test. Check “Björk is busy” and exclude raw errors. |
 | Empty map after peer rejection | `classical_peer_is_rejected_in_both_roles_over_classical_relay` checks that lookup was never called and a public call returns the missing-session error. |
 | Listener UUID polling and two map write barriers during glare | `caller_cancel_during_glare_allows_immediate_room_join_without_second_prompt`, `reset_sessions_cancels_parked_accept_prompt` and `parked_accept_prompt_expires_when_caller_hangs_up_before_adoption` park the winning connection at contact lookup. Observe the old peer's prompt stop and cleanup before acting. Check immediate room reuse, one cancellation on reset or one on confirmed expiry. The expiry test now actually awaits hang-up before checking cancellation. |
-| `cancelled_start_call_releases_only_acquisition_time_ownership_not_post_acquisition_state` | [Slot unit test](../../rust/telepathy-core/src/internal/state.rs) `call_slot_acquisition_snapshot_does_not_release_post_acquisition_transition` checks the pending peer and preserves the exact active owner after a stale release in the same generation. |
+| `cancelled_start_call_releases_only_acquisition_time_ownership_not_post_acquisition_state` | [Slot unit test](../../rust/telepathy-core/src/internal/call/slot.rs) `call_slot_acquisition_snapshot_does_not_release_post_acquisition_transition` checks the pending peer and preserves the exact active owner after a stale release in the same generation. |
 | `cancelled_start_call_releases_only_acquisition_time_ownership_not_replacement_generation` | `call_slot_acquisition_snapshot_does_not_release_replacement_generation` checks that reacquisition changes the generation and a stale release leaves the complete replacement snapshot intact. Both former integration cases exercised slot methods only. |
 
 ## Remaining dependencies
+
+Use the [module layout from stage 1 onward](2026-12-12-001-refactor-telepathy-core-actors-plan.md#module-layout-from-stage-1-onward) for all migrations below. The size table records historical paths. Move each regression test with the transition it protects and retire the old access when equivalent coverage is in place. Room tests follow `room/` in stage 2, manager tests follow `runtime/` in stage 3, and peer map and replacement tests follow `directory/` in stage 4. Stage 5 separates session negotiation in `session/` from active calls in `call/`.
 
 Keep the tests below running until a production transition can reproduce the same ordering. Land the replacement before removing its lock or channel. Retain real competing connections alongside owner-level tests for exact UUID and generation decisions.
 
@@ -86,4 +88,4 @@ Direct counts changed from 60 to 52 session reads, 20 to 18 writes and 56 to 50 
 | 4b, 5a | `race_call_negotiation_stale_session_start_call_reports_spurious_already_active` | Install a fresh session and signal the displaced one. Suppress stale terminal events and allow the winner to re-drive. |
 | 4c | `shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap` | Block the remote map before bootstrap. Shutdown must cancel the waiting candidate and release ownership. |
 
-Remove `SessionState::new_for_test` only after the fresh replacement, third room UUID and stale negotiation cases have equivalent coverage. Keep the peer-specific prompt log markers until the directory can prove parking and expiry directly.
+Remove [`SessionState::new_for_test`](../../rust/telepathy-core/src/internal/session/mod.rs) only after the fresh replacement, third room UUID and stale negotiation cases have equivalent coverage. Keep the peer-specific prompt log markers until the directory can prove parking and expiry directly.

@@ -1,37 +1,50 @@
+//! Temporary home for the shared core while stages 2–5 move each lifecycle to its owner.
+//!
 //! `TelepathyCore` lifecycle: session manager spawns per-peer sessions, each session
 //! negotiates incoming or outgoing calls, then transitions into direct [`call_handshake`]
 //! or room [`room_handshake`] handling.
 
-pub(crate) mod manager_states;
-mod video_call;
-use manager_states::ManagerStates;
-use video_call::CallVideo;
+#[cfg(all(test, feature = "native"))]
+mod video_tests;
 
-use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::connections::{
-    ConstConnection, DynamicConnection, SharedConnections, audio_input, audio_output,
+use super::{
+    JoinHandle, RuntimeIntent, RuntimeSnapshot,
+    manager_states::ManagerStates,
+    retry::manager_retry_delay_ms,
+    room_dials::{RoomDialEvent, RoomDialLaunch, RoomDialScheduler},
+    spawn_task,
 };
+use crate::internal::call::slot::{
+    CallSlot, CallSlotSnapshot, CallSlotState, IncomingSlotDecision, OutgoingSlotDecision,
+    PendingDirectCallSlot,
+};
+use crate::internal::callbacks::{
+    CoreCallbacks, deliver_callback_against_teardown, deliver_callback_against_teardown_with,
+};
+use crate::internal::directory::collision::should_keep_new_session;
 use crate::internal::error::{
     AudioStreamError, CALL_END_ALREADY_ACTIVE, CALL_END_GENERIC, CallEndMessage, Error, ErrorKind,
     peer_busy_message, peer_goodbye_reason_message, peer_no_response_message,
     peer_not_accepted_message, peer_unexpected_message,
 };
-use crate::internal::helpers::OutputHelper;
-use crate::internal::helpers::{RoomTaskOutcome, join_room_task_bounded};
+use crate::internal::media::audio::loopback;
+#[cfg(target_os = "ios")]
+use crate::internal::media::audio::{configure_audio_session, deactivate_audio_session};
+use crate::internal::media::connections::{
+    ConstConnection, DynamicConnection, SharedConnections, audio_input, audio_output,
+};
+use crate::internal::media::{
+    AudioControls, EarlyCallState, StatisticsCollectorState, audio::OutputHelper,
+    statistics::statistics_collector,
+};
 use crate::internal::messages::{
     AudioHeader, GoodbyeReason, ProtocolMessage, RoomControl, RoomJoinAdmission, RoomMessage,
 };
-use crate::internal::state::{
-    CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState, CoreState, RuntimeSnapshot,
-    StatisticsCollectorState, room_hash_for_peers,
-};
-use crate::internal::utils::{JoinHandle, spawn_task};
-#[cfg(target_os = "ios")]
-use crate::internal::utils::{configure_audio_session, deactivate_audio_session};
-use crate::internal::utils::{loopback, read_message, statistics_collector, write_message};
+use crate::internal::room::{RoomRegistry, RoomTaskOutcome, join_room_task_bounded};
+use crate::internal::session::{SessionState, read_message, write_message};
+use crate::internal::video::call::CallVideo;
 use crate::internal::{
-    ALPN, EarlyCallState, HELLO_TIMEOUT, KEEP_ALIVE, MAX_RINGTONE_LENGTH, Result, RoomState,
-    SESSION_MAX_FRAME_LENGTH, SessionState,
+    ALPN, HELLO_TIMEOUT, KEEP_ALIVE, MAX_RINGTONE_LENGTH, Result, SESSION_MAX_FRAME_LENGTH,
 };
 use crate::overlay::CONNECTED;
 use crate::overlay::Overlay;
@@ -71,16 +84,35 @@ use wasmtimer::std::Instant;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::{Interval, interval, sleep, sleep_until, timeout};
 
-const MANAGER_RETRY_BASE_MS: u64 = 500;
-const MANAGER_RETRY_MAX_MS: u64 = 30_000;
-const ROOM_DIAL_CONCURRENCY: usize = 4;
 const ROOM_DIAL_RECONCILE_INTERVAL: Duration = Duration::from_secs(1);
-const ROOM_DIAL_BACKOFF_BASE_MS: u64 = 100;
-const ROOM_DIAL_BACKOFF_MAX_MS: u64 = 30_000;
-/// failed attempts before a room dial is exhausted; the backoff curve reaches
-/// the 30s cap at retry 10, so exhaustion follows ~80s of active retrying
-const ROOM_DIAL_MAX_RETRIES: u32 = 10;
-const ROOM_DIAL_EXISTING_SESSION_BACKOFF: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Default)]
+pub struct CoreState {
+    pub(crate) runtime: Arc<RuntimeIntent>,
+    pub(crate) audio: Arc<AudioControls>,
+
+    /// Authoritative global call-slot guard covering negotiation and active calls.
+    pub call_slot: CallSlot,
+
+    /// Configuration for the screenshare functionality
+    #[allow(dead_code)]
+    pub(crate) screenshare_config: ScreenshareConfig,
+}
+
+impl CoreState {
+    pub(crate) fn new(
+        network_config: &NetworkConfig,
+        screenshare_config: &ScreenshareConfig,
+        codec_config: &CodecConfig,
+    ) -> Self {
+        Self {
+            runtime: Arc::new(RuntimeIntent::new(network_config)),
+            audio: Arc::new(AudioControls::new(codec_config)),
+            screenshare_config: screenshare_config.clone(),
+            ..Self::default()
+        }
+    }
+}
 
 pub struct TelepathyCore<C, H>
 where
@@ -93,12 +125,7 @@ where
     /// Core state for telepathy
     pub core_state: CoreState,
 
-    /// Tracks state for the current room
-    pub(crate) room_state: Arc<RwLock<Option<RoomState>>>,
-
-    room_reconcile: Arc<Notify>,
-
-    pending_room_admission: PendingRoomAdmissionRegistry,
+    pub(crate) rooms: Arc<RoomRegistry>,
 
     pending_session_candidates: PendingSessionCandidateRegistry,
 
@@ -152,114 +179,12 @@ where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    pub(crate) fn install_pending_room_admission(
-        &self,
-        owner: CallSlotSnapshot,
-        members: &[PublicKey],
-        join_cancel: CancellationToken,
-    ) -> PendingRoomAdmissionLease {
-        self.pending_room_admission
-            .install(owner, members, join_cancel)
-    }
-
-    /// Cancels the unpublished room join that owns `owner`, if there is one.
-    ///
-    /// Returns `false` when no pending join holds that exact slot snapshot (the room
-    /// has already published its `RoomState`, or the slot belongs to something else).
-    pub(crate) fn cancel_pending_room_join(&self, owner: CallSlotSnapshot) -> bool {
-        self.pending_room_admission.cancel_join_if_match(owner)
-    }
-
-    /// Cancels whatever room join is still between slot acquisition and publication.
-    pub(crate) fn cancel_any_pending_room_join(&self) {
-        self.pending_room_admission.cancel_join();
-    }
-
-    pub(crate) fn request_room_reconcile(&self) {
-        self.room_reconcile.notify_one();
-    }
-
-    async fn is_admitted_room_peer(&self, peer: &PublicKey) -> Result<bool> {
-        let owner = self.core_state.call_slot.snapshot()?;
-        if self.pending_room_admission.allows(peer, owner) {
-            return Ok(true);
-        }
-        Ok(self.is_in_room(peer).await)
-    }
-
-    fn pending_room_negotiation_for_peer(
-        &self,
-        peer: &PublicKey,
-    ) -> Result<Option<PendingRoomNegotiationSnapshot>> {
-        let owner = self.core_state.call_slot.snapshot()?;
-        Ok(self.pending_room_admission.negotiation_for(peer, owner))
-    }
-
-    async fn active_room_handshake_for_peer(
-        &self,
-        peer: &PublicKey,
-        expected_room_hash: u64,
-    ) -> Option<(Sender<RoomMessage>, CancellationToken)> {
-        self.room_handshake_snapshot_for_peer(peer, expected_room_hash)
-            .await
-    }
-
-    async fn active_room_generation_for_peer(
-        &self,
-        peer: &PublicKey,
-        expected_room_hash: u64,
-    ) -> Option<u64> {
-        self.room_state
-            .read()
-            .await
-            .as_ref()
-            .filter(|state| {
-                !state.cancel.is_cancelled()
-                    && state.peers.contains(peer)
-                    && state.room_hash() == expected_room_hash
-            })
-            .map(|state| state.generation)
-    }
-
-    async fn is_current_room_dial(&self, peer: &PublicKey, room_generation: u64) -> bool {
-        self.room_state.read().await.as_ref().is_some_and(|state| {
-            !state.cancel.is_cancelled()
-                && state.generation == room_generation
-                && state.peers.contains(peer)
-        })
-    }
-
-    async fn await_room_state_for_peer(
-        &self,
-        stop_session: &CancellationToken,
-        peer: &PublicKey,
-        expected_room_hash: u64,
-    ) -> Result<Option<(Sender<RoomMessage>, CancellationToken)>> {
-        loop {
-            if let Some(active) = self
-                .active_room_handshake_for_peer(peer, expected_room_hash)
-                .await
-            {
-                return Ok(Some(active));
-            }
-            if stop_session.is_cancelled() {
-                return Ok(None);
-            }
-
-            let Some(pending) = self.pending_room_negotiation_for_peer(peer)? else {
-                return Ok(self
-                    .active_room_handshake_for_peer(peer, expected_room_hash)
-                    .await);
-            };
-            if pending.expected_room_hash != expected_room_hash {
-                return Ok(None);
-            }
-            select! {
-                biased;
-                _ = stop_session.cancelled() => return Ok(None),
-                _ = pending.completion.cancelled() => {}
-            }
-        }
+    pub async fn shutdown(&self) {
+        self.core_state.runtime.stop_manager.cancel();
+        // A room join that has not published RoomState is invisible to the manager
+        // teardown and to the handle list, so cancel it directly.
+        self.rooms.cancel_unpublished();
+        self.reset_sessions().await;
     }
 
     pub fn new(
@@ -270,12 +195,11 @@ where
         codec_config: &CodecConfig,
         callbacks: C,
     ) -> TelepathyCore<C, H> {
+        let core_state = CoreState::new(network_config, screenshare_config, codec_config);
         Self {
             host,
-            core_state: CoreState::new(network_config, screenshare_config, codec_config),
-            room_state: Default::default(),
-            room_reconcile: Default::default(),
-            pending_room_admission: Default::default(),
+            rooms: Arc::new(RoomRegistry::new(&core_state.call_slot)),
+            core_state,
             pending_session_candidates: Default::default(),
             pending_accept_transfers: Default::default(),
             accepted_answers: Default::default(),
@@ -313,12 +237,12 @@ where
             async move {
                 let mut retries = 0;
                 loop {
-                    if manager_clone.core_state.stop_manager.is_cancelled() {
+                    if manager_clone.core_state.runtime.stop_manager.is_cancelled() {
                         break;
                     }
 
                     let last_launch = Instant::now();
-                    let runtime = match manager_clone.core_state.desired_runtime() {
+                    let runtime = match manager_clone.core_state.runtime.desired_runtime() {
                         Ok(runtime) => runtime,
                         Err(error) => {
                             error!(event = "desired_runtime_read_failed", error = %error);
@@ -338,8 +262,7 @@ where
                         Ok(ManagerIterationOutcome::Shutdown) => break,
                         Err(error) => {
                             if let Err(mark_error) = manager_clone
-                                .core_state
-                                .mark_runtime_setup_failed(runtime.revision)
+                                .core_state.runtime.mark_runtime_setup_failed(runtime.revision)
                             {
                                 error!(
                                     event = "runtime_setup_failure_mark_failed",
@@ -359,7 +282,7 @@ where
                             if next_launch > Instant::now() {
                                 select! {
                                     biased;
-                                    _ = manager_clone.core_state.stop_manager.cancelled() => break,
+                                    _ = manager_clone.core_state.runtime.stop_manager.cancelled() => break,
                                     _ = runtime.cancellation.cancelled() => (),
                                     _ = sleep_until(next_launch) => (),
                                 }
@@ -395,6 +318,8 @@ where
             return Err(ErrorKind::NoIdentityAvailable.into());
         };
         let setup_result = self
+            .core_state
+            .runtime
             .setup_endpoint(identity, &iteration_cancellation, manager_states)
             .await;
 
@@ -402,7 +327,7 @@ where
             Ok(Some(endpoint)) => endpoint,
             Ok(None) => {
                 manager_states.emit(ManagerState::Stopped);
-                return if self.core_state.stop_manager.is_cancelled() {
+                return if self.core_state.runtime.stop_manager.is_cancelled() {
                     Ok(ManagerIterationOutcome::Shutdown)
                 } else {
                     Ok(ManagerIterationOutcome::Continue)
@@ -415,9 +340,12 @@ where
             elapsed_ms = setup_started.elapsed().as_millis() as u64
         );
 
-        *self.core_state.identity.write().await = runtime.identity.clone();
+        self.core_state
+            .runtime
+            .set_current_identity(identity.clone())
+            .await;
         self.reset_sessions().await;
-        self.core_state.reset_peer_output_volumes()?;
+        self.core_state.audio.reset_peer_output_volumes()?;
 
         // handles to threads spawned by the session manager
         let mut handles: Vec<JoinHandle<()>> = Vec::new();
@@ -432,7 +360,7 @@ where
         let mut room_reconcile_timer = interval(ROOM_DIAL_RECONCILE_INTERVAL);
         room_reconcile_timer.tick().await;
         // preload public identity
-        let public_identity = self.peer_id().await;
+        let public_identity = self.core_state.runtime.peer_id().await;
         let mut pending_contacts: VecDeque<_> =
             runtime.contacts.iter().map(Contact::get_peer_id).collect();
         let mut published = false;
@@ -464,7 +392,10 @@ where
 
             if !published {
                 if iteration_cancellation.is_cancelled()
-                    || !self.core_state.mark_runtime_applied(runtime.revision)?
+                    || !self
+                        .core_state
+                        .runtime
+                        .mark_runtime_applied(runtime.revision)?
                 {
                     break ManagerIterationOutcome::Continue;
                 }
@@ -472,17 +403,18 @@ where
                 // (`stop_manager` breaks the loop straight into the teardown, which
                 // cancels `iteration_scope` before it emits `Stopped`).
                 manager_states.emit_until(ManagerState::Active, iteration_scope.clone());
-                if iteration_cancellation.is_cancelled() || !self.core_state.is_runtime_applied()? {
+                if iteration_cancellation.is_cancelled()
+                    || !self.core_state.runtime.is_runtime_applied()?
+                {
                     break ManagerIterationOutcome::Continue;
                 }
-                self.core_state.manager_active.notify_waiters();
                 published = true;
                 continue;
             }
 
             select! {
                 biased;
-                _ = self.core_state.stop_manager.cancelled() => {
+                _ = self.core_state.runtime.stop_manager.cancelled() => {
                     break ManagerIterationOutcome::Shutdown;
                 },
                 _ = iteration_cancellation.cancelled() => {
@@ -533,7 +465,7 @@ where
                         )
                         .await;
                 }
-                _ = self.room_reconcile.notified() => {
+                _ = self.rooms.reconcile_requested() => {
                     self
                         .reconcile_room_dials(
                             &public_identity,
@@ -601,16 +533,12 @@ where
         debug!(event = "manager_teardown_start");
         iteration_scope.cancel();
         room_dials.cancel_all();
-        self.pending_room_admission.cancel_current();
+        self.rooms.revoke_admission();
         manager_states.emit(ManagerState::Stopped);
         self.cancel_outbound_connections.notify_waiters();
         self.outbound_attempts.write().await.clear();
         self.reset_sessions().await;
-        // reset room state
-        if let Some(state) = self.room_state.write().await.take() {
-            state.end_call.notify_one();
-            state.cancel.cancel();
-        }
+        self.rooms.reset_active().await;
         // join all sessions created in manager; a task that panicked must not skip
         // the remaining joins or the endpoint close below
         let mut join_error = None;
@@ -641,19 +569,7 @@ where
         handles: &mut Vec<JoinHandle<()>>,
         iteration_scope: &CancellationToken,
     ) {
-        let desired = self.room_state.read().await.as_ref().and_then(|state| {
-            (!state.cancel.is_cancelled()).then(|| {
-                (
-                    state.generation,
-                    state
-                        .peers
-                        .iter()
-                        .copied()
-                        .filter(|peer| peer != local_peer && local_peer < peer)
-                        .collect::<HashSet<_>>(),
-                )
-            })
-        });
+        let desired = self.rooms.dial_targets(local_peer).await;
         // Without a live room there is nothing to dial or rearm: drop any room
         // dials and return before touching the session map. This runs on the
         // manager loop every second, so reading the map here would stop the loop
@@ -728,7 +644,7 @@ where
     ) {
         let connection = select! {
             biased;
-            _ = self.core_state.stop_manager.cancelled() => return,
+            _ = self.core_state.runtime.stop_manager.cancelled() => return,
             _ = iteration_cancellation.cancelled() => return,
             result = accepting => match result {
                 Ok(connection) => connection,
@@ -742,7 +658,7 @@ where
         let peer_id = connection.remote_id();
         let contact = self.callbacks.get_contact(peer_id.to_vec()).await;
         if contact.is_none() {
-            match self.is_admitted_room_peer(&peer_id).await {
+            match self.rooms.admits(&peer_id).await {
                 Ok(true) => {}
                 Ok(false) => {
                     warn!(event = "unknown_peer_connected", peer.id = %peer_id);
@@ -797,7 +713,7 @@ where
                     Ok(connection) => {
                         info!(event = "room_connect_succeeded", peer.id = %peer);
                         if launch.cancel.is_cancelled()
-                            || !self.is_current_room_dial(&peer, launch.room_generation).await
+                            || !self.rooms.is_current_dial(&peer, launch.room_generation).await
                         {
                             connection.close(VarInt::from_u32(0), b"room dial canceled");
                         } else if let Err(error) = self
@@ -945,7 +861,7 @@ where
             }
         });
 
-        self.core_state.set_peer_output_volume(&contact)?;
+        self.core_state.audio.set_peer_output_volume(&contact)?;
 
         // sends messages to the session from elsewhere in the program
         let message_channel = channel::<ProtocolMessage>(8);
@@ -955,15 +871,15 @@ where
             self.session_video(peer),
         ));
         Span::current().record("session.id", state.id.to_string());
-        let local_peer = self.peer_id().await;
-        let is_room = self.is_in_room(&peer).await;
+        let local_peer = self.core_state.runtime.peer_id().await;
+        let is_room = self.rooms.contains(&peer).await;
         let keep_new_session =
             should_keep_new_session(&local_peer, &peer, connection.side().is_client());
         let mut states = self.session_states.write().await;
         // Checked under the same write lock `reset_sessions()` drains with: the
         // session either lands before the drain and is torn down with the rest, or
         // sees the cancelled iteration here and is never published.
-        if iteration_scope.is_cancelled() || self.core_state.stop_manager.is_cancelled() {
+        if iteration_scope.is_cancelled() || self.core_state.runtime.stop_manager.is_cancelled() {
             drop(states);
             info!(event = "session_init_manager_stopped", peer.id = %peer);
             connection.close(VarInt::from_u32(0), b"manager stopped");
@@ -1187,7 +1103,7 @@ where
         }
         drop(dial_landing);
 
-        self.request_room_reconcile();
+        self.rooms.request_reconcile();
 
         // connection monitor sends SessionStatus::Connected to the frontend
         let state_clone = state.clone();
@@ -1312,7 +1228,9 @@ where
             }
             states.remove(&peer);
             // clean up output volume state
-            self.core_state.reset_peer_output_volume(&contact.peer_id)?;
+            self.core_state
+                .audio
+                .reset_peer_output_volume(&contact.peer_id)?;
         } else {
             debug!(
                 event = "session_cleanup_skipped_replaced",
@@ -1334,7 +1252,7 @@ where
             self.emit_inactive(peer, session_generation).await;
         }
         if still_current {
-            self.request_room_reconcile();
+            self.rooms.request_reconcile();
         }
 
         info!(event = "session_cleaned_up", session.id = %state.id);
@@ -1405,7 +1323,7 @@ where
         }
 
         // the dialer for room sessions always starts a call
-        if self.is_in_room(&peer).await && connection.side().is_client() {
+        if self.rooms.contains(&peer).await && connection.side().is_client() {
             state.start_call.notify_one();
         } else {
             // Re-arm a pending outgoing call intent that may have been notified to a stale
@@ -1457,7 +1375,7 @@ where
                 (Err(error), room_only) => {
                     let peer = contact.peer_id;
                     let call_slot = &self.core_state.call_slot;
-                    let in_room = self.is_in_room(&peer).await;
+                    let in_room = self.rooms.contains(&peer).await;
                     // A critical transport error with a pending outgoing call is usually a
                     // dial glare: the peer's collision winner tore down this session's
                     // connection, and the replacement session is already on its way. Give it
@@ -1803,7 +1721,7 @@ where
                 // We are the lower peer -> we lose the tiebreaker -> accept their Hello here
                 // (mirrors negotiate_incoming_call's HelloAck path). Otherwise, we win and keep
                 // waiting for their HelloAck.
-                if self.peer_id().await < args.contact.peer_id {
+                if self.core_state.runtime.peer_id().await < args.contact.peer_id {
                     info!(event = "simultaneous_dial_detected_yielding");
                     if !audio_header.is_valid() {
                         warn!(event = "invalid_audio_header_rejected");
@@ -1921,7 +1839,7 @@ where
                 let transferred = self
                     .pending_accept_transfers
                     .take_valid(peer, self.core_state.call_slot.snapshot().ok());
-                prompt_generation = slot.release_snapshot;
+                prompt_generation = slot.release_snapshot();
                 pending_slot = Some(slot);
                 if let Some(transfer) = transferred {
                     info!(event = "accept_prompt_transferred", peer.id = %peer);
@@ -2324,11 +2242,11 @@ where
             }
         }
 
-        let other_ringtone = self.load_ringtone().await;
+        let other_ringtone = self.core_state.audio.load_ringtone().await;
         let offer_id = self.outgoing_offers.offer_for(
             pending_slot
                 .as_ref()
-                .and_then(|slot| slot.release_snapshot)
+                .and_then(|slot| slot.release_snapshot())
                 .map(|snapshot| snapshot.generation),
         );
         // a new offer supersedes any earlier one we withdrew from this peer
@@ -2602,7 +2520,7 @@ where
                         remote_audio_header = audio_header;
                         peer_room_hash = room_hash;
                         offer_id = offered;
-                        if self.core_state.play_custom_ringtones.load(Relaxed) {
+                        if self.core_state.audio.play_custom_ringtones.load(Relaxed) {
                             other_ringtone = ringtone;
                         }
                     },
@@ -2623,12 +2541,11 @@ where
                     }
                 }
 
-                let room_snapshot = self.room_snapshot_for_peer(&contact.peer_id).await;
+                let room_snapshot = self.rooms.snapshot_for_peer(&contact.peer_id).await;
                 let (is_in_room, local_room_hash) = match room_snapshot.local_room_hash {
                     Some(hash) => (room_snapshot.is_in_room, Some(hash)),
-                    None if peer_room_hash.is_some() => self
-                        .pending_room_negotiation_for_peer(&contact.peer_id)?
-                        .map(|pending| (true, Some(pending.expected_room_hash)))
+                    None if peer_room_hash.is_some() => self.rooms.pending_hash(&contact.peer_id)?
+                        .map(|hash| (true, Some(hash)))
                         .unwrap_or((false, None)),
                     None => (false, None),
                 };
@@ -2651,7 +2568,7 @@ where
                 Ok(outcome.to_outcome())
             }
             _ = io.state.start_call.notified() => {
-                let room_snapshot = self.room_snapshot_for_peer(&contact.peer_id).await;
+                let room_snapshot = self.rooms.snapshot_for_peer(&contact.peer_id).await;
                 Span::current().record("room.hash", field::debug(room_snapshot.local_room_hash));
                 Span::current().record("room.generation", room_snapshot.room_generation);
                 let outcome = self
@@ -2670,10 +2587,9 @@ where
                     debug!(event = "room_reconcile_call_discarded_missing_generation");
                     return Ok(true);
                 };
-                let room_snapshot = self.room_snapshot_for_peer(&contact.peer_id).await;
+                let room_snapshot = self.rooms.snapshot_for_peer(&contact.peer_id).await;
                 if room_snapshot.room_generation != expected_generation
-                    || !self
-                        .is_current_room_dial(&contact.peer_id, expected_generation)
+                    || !self.rooms.is_current_dial(&contact.peer_id, expected_generation)
                         .await
                 {
                     debug!(
@@ -2865,14 +2781,17 @@ where
             statistics_state,
             self.callbacks.statistics_callback(),
             stop_io.clone(),
-            self.core_state.efficiency_mode.load(Relaxed),
-            self.core_state.statistics_paused.clone(),
+            self.core_state.audio.efficiency_mode.load(Relaxed),
+            self.core_state.audio.statistics_paused.clone(),
         ));
 
         let call_result = if let Some(o) = optional {
             let input_handle = spawn_task(audio_input(
                 input_helper.receiver(),
-                ConstConnection::new(o.connection.clone(), self.core_state.audio_sequence.clone()),
+                ConstConnection::new(
+                    o.connection.clone(),
+                    self.core_state.audio.audio_sequence.clone(),
+                ),
                 stop_io.clone(),
             ));
 
@@ -2970,7 +2889,7 @@ where
         peer: PublicKey,
         stream_errors: &mut UnboundedReceiver<AudioStreamError>,
     ) -> Result<CallControllerOutcome> {
-        let identity = self.peer_id().await;
+        let identity = self.core_state.runtime.peer_id().await;
         let mut stream_errors_open = true;
         // Chat left in the session channel by an earlier call (sent just before it
         // ended) belongs to that call. Discard it before `CallVideo::new` opens this
@@ -2992,13 +2911,12 @@ where
         // and proceed to release the slot: a local hang-up ends silently, a
         // session teardown reports the end of the call.
         let call_slot = &self.core_state.call_slot;
-        let connected_delivered = self
-            .deliver_callback_against_teardown_with(
-                o.state.end_call_requested(call_slot),
-                &[&o.state.stop_session],
-                self.callbacks.call_state(CallState::Connected),
-            )
-            .await;
+        let connected_delivered = deliver_callback_against_teardown_with(
+            o.state.end_call_requested(call_slot),
+            &[&o.state.stop_session],
+            self.callbacks.call_state(CallState::Connected),
+        )
+        .await;
         if !connected_delivered {
             info!(
                 event = "call_controller_teardown_during_connected",
@@ -3111,7 +3029,8 @@ where
         let peer_id = call_state.peer;
         let connection_id = connection.stable_id();
         let Some((sender, cancel)) = self
-            .await_room_state_for_peer(&session.stop_session, &peer_id, expected_room_hash)
+            .rooms
+            .await_handshake(&session.stop_session, &peer_id, expected_room_hash)
             .await?
         else {
             self.abandon_room_handshake(send, session, &peer_id).await;
@@ -3150,7 +3069,8 @@ where
         }
         session.complete_room_replacement().await;
         let Some(room_generation) = self
-            .active_room_generation_for_peer(&peer_id, expected_room_hash)
+            .rooms
+            .generation_for_peer(&peer_id, expected_room_hash)
             .await
         else {
             self.abandon_room_handshake(send, session, &peer_id).await;
@@ -3226,7 +3146,7 @@ where
             session.take_room_reconcile_generation();
         }
         session.leave_room(room_generation);
-        self.request_room_reconcile();
+        self.rooms.request_reconcile();
 
         // sender may already be closed at this point
         _ = sender
@@ -3256,7 +3176,7 @@ where
     ) {
         _ = write_message(send, &ProtocolMessage::goodbye()).await;
         discard_stale_room_start_call(session, peer_id).await;
-        self.request_room_reconcile();
+        self.rooms.request_reconcile();
     }
 
     /// The controller for rooms
@@ -3281,7 +3201,7 @@ where
             publication_receiver,
         } = start;
         let mut receiver = PendingRoomJoinGuard::new(receiver);
-        let room_hash = self.room_hash().await;
+        let room_hash = self.rooms.room_hash().await;
         Span::current().record("room.hash", field::debug(room_hash));
         if end_sessions.is_cancelled() || operation.is_cancelled() {
             drop(ready_sender);
@@ -3465,7 +3385,7 @@ where
         // `input_done_rx`; the `JoinHandle` itself still resolves to `Ok(())`
         // so centralized cleanup can timeout+abort a hung task.
         let input_connection_sender = connection_sender.clone();
-        let input_audio_sequence = self.core_state.audio_sequence.clone();
+        let input_audio_sequence = self.core_state.audio.audio_sequence.clone();
         let input_stop_io = stop_io.clone();
         let input_receiver = input_helper.receiver();
         let mut input_handle: Option<JoinHandle<Result<()>>> = Some(spawn_task(async move {
@@ -3486,8 +3406,8 @@ where
             statistics_state.clone(),
             self.callbacks.statistics_callback(),
             stop_io.clone(),
-            self.core_state.efficiency_mode.load(Relaxed),
-            self.core_state.statistics_paused.clone(),
+            self.core_state.audio.efficiency_mode.load(Relaxed),
+            self.core_state.audio.statistics_paused.clone(),
         ));
 
         // kick the UI out of connecting mode
@@ -3513,13 +3433,12 @@ where
         // abandon it and proceed straight to clean up so the call slot and
         // room_state are released; otherwise the local hangup is consumed
         // here and the controller never exits.
-        if !self
-            .deliver_callback_against_teardown(
-                &end_call,
-                &[&end_sessions, &operation],
-                self.callbacks.call_state(CallState::Waiting),
-            )
-            .await
+        if !deliver_callback_against_teardown(
+            &end_call,
+            &[&end_sessions, &operation],
+            self.callbacks.call_state(CallState::Waiting),
+        )
+        .await
         {
             return self
                 .cleanup_room_controller(
@@ -3663,13 +3582,12 @@ where
                                 CONNECTED.store(true, Relaxed);
                                 // Frontend callback delivery must not block authoritative
                                 // teardown; abandon Connected and break to cleanup.
-                                if !self
-                                    .deliver_callback_against_teardown(
-                                        &end_call,
-                                        &[&end_sessions, &operation],
-                                        self.callbacks.call_state(CallState::Connected),
-                                    )
-                                    .await
+                                if !deliver_callback_against_teardown(
+                                    &end_call,
+                                    &[&end_sessions, &operation],
+                                    self.callbacks.call_state(CallState::Connected),
+                                )
+                                .await
                                 {
                                     let _ = admission_sender.send(RoomJoinAdmission::Aborted);
                                     break;
@@ -3778,14 +3696,13 @@ where
                             }
                             // Frontend callback delivery must not block authoritative
                             // teardown; abandon RoomJoin and break to cleanup.
-                            if !self
-                                .deliver_callback_against_teardown(
-                                    &end_call,
-                                    &[&end_sessions, &operation],
-                                    self.callbacks
-                                        .call_state(CallState::RoomJoin(state.peer.to_string())),
-                                )
-                                .await
+                            if !deliver_callback_against_teardown(
+                                &end_call,
+                                &[&end_sessions, &operation],
+                                self.callbacks
+                                    .call_state(CallState::RoomJoin(state.peer.to_string())),
+                            )
+                            .await
                             {
                                 break;
                             }
@@ -3800,14 +3717,13 @@ where
                                 {
                                     // Frontend callback delivery must not block authoritative
                                     // teardown; abandon RoomLeave and break to cleanup.
-                                    if !self
-                                        .deliver_callback_against_teardown(
-                                            &end_call,
-                                            &[&end_sessions, &operation],
-                                            self.callbacks
-                                                .call_state(CallState::RoomLeave(peer.to_string())),
-                                        )
-                                        .await
+                                    if !deliver_callback_against_teardown(
+                                        &end_call,
+                                        &[&end_sessions, &operation],
+                                        self.callbacks
+                                            .call_state(CallState::RoomLeave(peer.to_string())),
+                                    )
+                                    .await
                                     {
                                         break;
                                     }
@@ -3941,9 +3857,7 @@ where
         Self {
             host: self.host.clone(),
             core_state: self.core_state.clone(),
-            room_state: Arc::clone(&self.room_state),
-            room_reconcile: Arc::clone(&self.room_reconcile),
-            pending_room_admission: self.pending_room_admission.clone(),
+            rooms: Arc::clone(&self.rooms),
             pending_session_candidates: self.pending_session_candidates.clone(),
             pending_accept_transfers: self.pending_accept_transfers.clone(),
             accepted_answers: self.accepted_answers.clone(),
@@ -4139,175 +4053,6 @@ struct IncomingRoomDecision {
     local_room_hash: Option<u64>,
 }
 
-#[derive(Clone, Default)]
-struct PendingRoomAdmissionRegistry {
-    inner: Arc<StdMutex<Option<PendingRoomAdmission>>>,
-    /// The join that installed the current admission, kept apart from `inner` so it
-    /// stays reachable by `end_call` and `shutdown` until it publishes `RoomState` or
-    /// is dropped, even after a manager teardown took the admission out of `inner`.
-    unpublished_join: Arc<StdMutex<Option<UnpublishedRoomJoin>>>,
-}
-
-struct PendingRoomAdmission {
-    owner: CallSlotSnapshot,
-    members: HashSet<PublicKey>,
-    expected_room_hash: u64,
-    completion: CancellationToken,
-}
-
-/// Tears down a join (and its controller) that holds the `RoomCall` slot but has not
-/// published `RoomState`.
-struct UnpublishedRoomJoin {
-    owner: CallSlotSnapshot,
-    cancel: CancellationToken,
-}
-
-#[derive(Clone)]
-struct PendingRoomNegotiationSnapshot {
-    expected_room_hash: u64,
-    completion: CancellationToken,
-}
-
-fn lock_unpoisoned<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-impl PendingRoomAdmissionRegistry {
-    fn install(
-        &self,
-        owner: CallSlotSnapshot,
-        members: &[PublicKey],
-        join_cancel: CancellationToken,
-    ) -> PendingRoomAdmissionLease {
-        let completion = CancellationToken::new();
-        let expected_room_hash = room_hash_for_peers(members);
-        let previous = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .replace(PendingRoomAdmission {
-                owner,
-                members: members.iter().copied().collect(),
-                expected_room_hash,
-                completion: completion.clone(),
-            });
-        if let Some(previous) = previous {
-            previous.completion.cancel();
-        }
-        *lock_unpoisoned(&self.unpublished_join) = Some(UnpublishedRoomJoin {
-            owner,
-            cancel: join_cancel,
-        });
-        PendingRoomAdmissionLease {
-            registry: self.clone(),
-            owner,
-            active: true,
-        }
-    }
-
-    fn allows(&self, peer: &PublicKey, owner: CallSlotSnapshot) -> bool {
-        owner.state == CallSlotState::RoomCall
-            && self
-                .inner
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .as_ref()
-                .is_some_and(|pending| pending.owner == owner && pending.members.contains(peer))
-    }
-
-    fn negotiation_for(
-        &self,
-        peer: &PublicKey,
-        owner: CallSlotSnapshot,
-    ) -> Option<PendingRoomNegotiationSnapshot> {
-        if owner.state != CallSlotState::RoomCall {
-            return None;
-        }
-        self.inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-            .filter(|pending| pending.owner == owner && pending.members.contains(peer))
-            .map(|pending| PendingRoomNegotiationSnapshot {
-                expected_room_hash: pending.expected_room_hash,
-                completion: pending.completion.clone(),
-            })
-    }
-
-    fn finish_if_match(&self, owner: CallSlotSnapshot) {
-        {
-            let mut join = lock_unpoisoned(&self.unpublished_join);
-            if join.as_ref().is_some_and(|join| join.owner == owner) {
-                join.take();
-            }
-        }
-        let pending = {
-            let mut guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if guard.as_ref().is_some_and(|pending| pending.owner == owner) {
-                guard.take()
-            } else {
-                None
-            }
-        };
-        if let Some(pending) = pending {
-            pending.completion.cancel();
-        }
-    }
-
-    fn cancel_join_if_match(&self, owner: CallSlotSnapshot) -> bool {
-        match lock_unpoisoned(&self.unpublished_join).as_ref() {
-            Some(join) if join.owner == owner => {
-                join.cancel.cancel();
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn cancel_join(&self) {
-        if let Some(join) = lock_unpoisoned(&self.unpublished_join).as_ref() {
-            join.cancel.cancel();
-        }
-    }
-
-    fn cancel_current(&self) {
-        let pending = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
-        if let Some(pending) = pending {
-            pending.completion.cancel();
-        }
-    }
-}
-
-pub(crate) struct PendingRoomAdmissionLease {
-    registry: PendingRoomAdmissionRegistry,
-    owner: CallSlotSnapshot,
-    active: bool,
-}
-
-impl PendingRoomAdmissionLease {
-    pub(crate) fn publish(mut self) {
-        self.registry.finish_if_match(self.owner);
-        self.active = false;
-    }
-}
-
-impl Drop for PendingRoomAdmissionLease {
-    fn drop(&mut self) {
-        if self.active {
-            self.registry.finish_if_match(self.owner);
-        }
-    }
-}
-
 /// Per-call inputs for [`TelepathyCore::negotiate_outgoing_call`].
 struct OutgoingCallArgs<'a> {
     contact: &'a Contact,
@@ -4321,32 +4066,6 @@ enum HandshakeDispatch {
     SessionStopped,
 }
 
-/// Early slot-acquisition decision for an incoming `Hello`.
-enum IncomingSlotDecision<'a> {
-    /// Peer room hash matches ours; proceed without acquiring a direct-call slot.
-    RoomMatch,
-    /// Peer wants a room call but we are not in that room; `Reject` already sent.
-    RejectedNotInRoom,
-    /// Direct-call slot is busy; `Busy` already sent.
-    Busy,
-    /// Session is no longer the current map entry for the peer (collision-replacement
-    /// loser or drained by `reset_sessions`); NO wire response is sent. The dialer is
-    /// informed via connection teardown: a fresh replacement session (if any) owns
-    /// its own connection and serves the dialer there; if no fresh session exists,
-    /// the connection was closed in `acquire_incoming_call_slot` so the dialer
-    /// observes a transport close rather than waiting for a `HelloAck` that will
-    /// never come.
-    StaleSession,
-    Acquired(PendingDirectCallSlot<'a>),
-}
-
-pub(crate) enum OutgoingSlotDecision<'a> {
-    Acquired(PendingDirectCallSlot<'a>),
-    Busy,
-    StaleSession,
-    SessionStopped,
-}
-
 /// Result of handling one message while awaiting `HelloAck` on an outgoing call.
 enum HelloResponse {
     Completed,
@@ -4356,69 +4075,6 @@ enum HelloResponse {
     EndedSilently,
     /// Keep waiting (e.g. `KeepAlive`, ignored room reject/busy, simultaneous-dial winner).
     Continue,
-}
-
-/// Owns a direct-call pending slot from acquisition until handshake entry or explicit release.
-///
-/// Incoming negotiation takes over a matched incoming generation when its session is current;
-/// an incoming match against pending outgoing remains owned by the simultaneous dial. Outgoing
-/// negotiation may release either matched pending state through the exact captured generation.
-/// The handshake path does not release the slot; it transitions the slot to active.
-pub(crate) struct PendingDirectCallSlot<'a> {
-    call_slot: &'a CallSlot,
-    release_snapshot: Option<CallSlotSnapshot>,
-    release_if_session_absent: bool,
-}
-
-impl<'a> PendingDirectCallSlot<'a> {
-    /// Acquires or matches an incoming direct-call pending slot for `peer`.
-    fn try_acquire_incoming(call_slot: &'a CallSlot, peer: PublicKey) -> Result<Option<Self>> {
-        let (result, snapshot) =
-            call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)?;
-        match result {
-            CallSlotAcquireResult::Acquired | CallSlotAcquireResult::MatchedPendingIncoming => {
-                Ok(Some(Self {
-                    call_slot,
-                    release_snapshot: snapshot,
-                    release_if_session_absent: true,
-                }))
-            }
-            // In simultaneous dial, outgoing negotiation still owns the matching generation.
-            CallSlotAcquireResult::MatchedPendingOutgoing => Ok(Some(Self {
-                call_slot,
-                release_snapshot: None,
-                release_if_session_absent: false,
-            })),
-            CallSlotAcquireResult::Failed => Ok(None),
-        }
-    }
-
-    /// Acquires or matches an outgoing direct-call pending slot for `peer`.
-    pub(crate) fn try_acquire_outgoing(
-        call_slot: &'a CallSlot,
-        peer: PublicKey,
-    ) -> Result<Option<Self>> {
-        let (result, snapshot) =
-            call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)?;
-        match result {
-            CallSlotAcquireResult::Acquired
-            | CallSlotAcquireResult::MatchedPendingIncoming
-            | CallSlotAcquireResult::MatchedPendingOutgoing => Ok(Some(Self {
-                call_slot,
-                release_snapshot: snapshot,
-                release_if_session_absent: false,
-            })),
-            CallSlotAcquireResult::Failed => Ok(None),
-        }
-    }
-
-    /// Releases the pending slot when negotiation fails before handshake.
-    fn release(self) -> Result<()> {
-        if let Some(snapshot) = self.release_snapshot {
-            self.call_slot.release_if_match(snapshot)?;
-        }
-        Ok(())
-    }
 }
 
 /// Outcome of [`TelepathyCore::negotiate_incoming_call`], mapped by [`TelepathyCore::session_inner`].
@@ -4491,43 +4147,6 @@ impl DerefMut for PendingRoomJoinGuard {
         &mut self.0
     }
 }
-#[derive(Default)]
-struct RoomDialScheduler {
-    dials: HashMap<PublicKey, RoomDialState>,
-    rearms: HashMap<PublicKey, RoomRearmState>,
-    next_attempt_id: u64,
-}
-
-struct RoomDialState {
-    room_generation: u64,
-    attempt_id: u64,
-    retries: u32,
-    next_attempt_at: Instant,
-    in_flight: bool,
-    has_session: bool,
-    has_live_session: bool,
-    cancel: CancellationToken,
-}
-
-struct RoomDialLaunch {
-    peer: PublicKey,
-    room_generation: u64,
-    attempt_id: u64,
-    cancel: CancellationToken,
-}
-
-struct RoomRearmState {
-    room_generation: u64,
-    attempts: u32,
-    last_attempt_at: Instant,
-}
-
-struct RoomDialEvent {
-    peer: PublicKey,
-    room_generation: u64,
-    attempt_id: u64,
-}
-
 enum ManagerDialEvent {
     Room(RoomDialEvent),
     DirectCompleted(PublicKey, u64),
@@ -5254,7 +4873,7 @@ where
     /// session through the collision tiebreaker once it lands.
     async fn winning_dial_in_flight(&self, peer: PublicKey) -> bool {
         self.in_flight_dials.in_flight(peer)
-            && should_keep_new_session(&self.peer_id().await, &peer, true)
+            && should_keep_new_session(&self.core_state.runtime.peer_id().await, &peer, true)
     }
 
     /// Waits, bounded, for our in-flight dials to `peer` to land or fail.
@@ -5359,191 +4978,9 @@ where
     }
 }
 
-impl RoomDialScheduler {
-    fn reconcile(
-        &mut self,
-        desired: Option<(u64, HashSet<PublicKey>)>,
-        admitted_sessions: &HashSet<PublicKey>,
-        active_sessions: &HashSet<PublicKey>,
-        now: Instant,
-    ) {
-        let Some((room_generation, desired_peers)) = desired else {
-            self.cancel_all();
-            return;
-        };
-
-        self.dials.retain(|peer, dial| {
-            let keep = dial.room_generation == room_generation && desired_peers.contains(peer);
-            if !keep {
-                dial.cancel.cancel();
-            }
-            keep
-        });
-        self.rearms.retain(|peer, rearm| {
-            rearm.room_generation == room_generation && desired_peers.contains(peer)
-        });
-
-        for (peer, dial) in &mut self.dials {
-            let has_session = active_sessions.contains(peer);
-            let has_live_session = admitted_sessions.contains(peer);
-            if dial.has_session && !has_session && !dial.in_flight && dial.retries == 0 {
-                dial.retries = 1;
-                dial.next_attempt_at = now + ROOM_DIAL_EXISTING_SESSION_BACKOFF;
-            }
-            if has_live_session {
-                dial.in_flight = false;
-            }
-            dial.has_session = has_session;
-            dial.has_live_session = has_live_session;
-        }
-
-        for peer in desired_peers {
-            if self.dials.contains_key(&peer) {
-                continue;
-            }
-            self.next_attempt_id = self.next_attempt_id.wrapping_add(1);
-            let has_session = active_sessions.contains(&peer);
-            let has_live_session = admitted_sessions.contains(&peer);
-            self.dials.insert(
-                peer,
-                RoomDialState {
-                    room_generation,
-                    attempt_id: self.next_attempt_id,
-                    retries: 0,
-                    next_attempt_at: now,
-                    in_flight: false,
-                    has_session,
-                    has_live_session,
-                    cancel: CancellationToken::new(),
-                },
-            );
-        }
-    }
-
-    fn take_ready(
-        &mut self,
-        now: Instant,
-        direct_dials: &HashSet<PublicKey>,
-    ) -> Vec<RoomDialLaunch> {
-        let available = ROOM_DIAL_CONCURRENCY.saturating_sub(
-            self.dials
-                .values()
-                .filter(|dial| dial.in_flight && !dial.has_session && !dial.has_live_session)
-                .count(),
-        );
-        if available == 0 {
-            return Vec::new();
-        }
-
-        self.dials
-            .iter_mut()
-            .filter(|(_, dial)| {
-                !dial.in_flight
-                    && !dial.has_session
-                    && !dial.has_live_session
-                    && dial.retries < ROOM_DIAL_MAX_RETRIES
-                    && dial.next_attempt_at <= now
-            })
-            .filter(|(peer, _)| !direct_dials.contains(*peer))
-            .take(available)
-            .map(|(peer, dial)| {
-                dial.in_flight = true;
-                RoomDialLaunch {
-                    peer: *peer,
-                    room_generation: dial.room_generation,
-                    attempt_id: dial.attempt_id,
-                    cancel: dial.cancel.clone(),
-                }
-            })
-            .collect()
-    }
-
-    fn complete(&mut self, event: RoomDialEvent, now: Instant) {
-        let Some(dial) = self.dials.get_mut(&event.peer) else {
-            return;
-        };
-        if dial.room_generation != event.room_generation || dial.attempt_id != event.attempt_id {
-            return;
-        }
-
-        dial.in_flight = false;
-        dial.retries = dial.retries.saturating_add(1);
-        dial.next_attempt_at = now + room_dial_backoff(dial.retries);
-    }
-
-    fn is_in_flight(&self, peer: PublicKey) -> bool {
-        self.dials.get(&peer).is_some_and(|dial| dial.in_flight)
-    }
-
-    /// gates session re-arm notifications for a retained, non-admitted member:
-    /// allowed immediately the first time per room generation, then throttled by
-    /// the room dial backoff curve so a departed member is not re-negotiated
-    /// on every reconcile tick
-    fn rearm(&mut self, peer: PublicKey, room_generation: u64, now: Instant) -> bool {
-        let attempts = match self.rearms.get(&peer) {
-            Some(rearm) if rearm.room_generation == room_generation => {
-                if now < rearm.last_attempt_at + room_dial_backoff(rearm.attempts) {
-                    return false;
-                }
-                rearm.attempts.saturating_add(1)
-            }
-            _ => 1,
-        };
-        self.rearms.insert(
-            peer,
-            RoomRearmState {
-                room_generation,
-                attempts,
-                last_attempt_at: now,
-            },
-        );
-        true
-    }
-
-    fn cancel_all(&mut self) {
-        for dial in self.dials.values() {
-            dial.cancel.cancel();
-        }
-        self.dials.clear();
-        self.rearms.clear();
-    }
-}
-
-fn room_dial_backoff(retries: u32) -> Duration {
-    // 100ms * 2^9 = 51.2s, so the shift limit lets the curve reach the 30s cap
-    let multiplier = 1_u64 << retries.saturating_sub(1).min(9);
-    Duration::from_millis(
-        ROOM_DIAL_BACKOFF_BASE_MS
-            .saturating_mul(multiplier)
-            .min(ROOM_DIAL_BACKOFF_MAX_MS),
-    )
-}
-
 enum ManagerIterationOutcome {
     Continue,
     Shutdown,
-}
-
-/// Bounded exponential backoff before restarting the session manager.
-/// Retry `n` waits `BASE * 2^(n-1)` milliseconds, capped at [`MANAGER_RETRY_MAX_MS`].
-fn manager_retry_delay_ms(retries: u32) -> u64 {
-    if retries == 0 {
-        return 0;
-    }
-    let exponent = retries.saturating_sub(1).min(63);
-    let multiplier = 1u64.checked_shl(exponent).unwrap_or(u64::MAX);
-    MANAGER_RETRY_BASE_MS
-        .saturating_mul(multiplier)
-        .min(MANAGER_RETRY_MAX_MS)
-}
-
-/// Tiebreaker for simultaneous-dial collision resolution.
-///
-/// When both peers send `Hello` before receiving the other's, the lower [`PublicKey`] yields
-/// and accepts the incoming `Hello` (see `simultaneous_dial_detected_yielding` in
-/// [`TelepathyCore::negotiate_outgoing_call`]); the higher peer keeps waiting for `HelloAck`.
-fn should_keep_new_session(local_peer: &PublicKey, peer: &PublicKey, new_is_client: bool) -> bool {
-    new_is_client == (local_peer < peer)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -5600,7 +5037,7 @@ async fn release_pending(
     let states = session_states.read().await;
     let release = match relation_in(&states, peer, session_id) {
         SessionRelation::Current => true,
-        SessionRelation::Absent => slot.release_if_session_absent,
+        SessionRelation::Absent => slot.can_release_if_session_absent(),
         SessionRelation::Replaced => false,
     };
     if !release {
@@ -5696,116 +5133,6 @@ mod tests {
         };
 
         assert!(!ringtone_is_within_limit(&ringtone));
-    }
-
-    /// A manager teardown takes the pending admission out of the registry
-    /// (`cancel_current`). That must not hide the unpublished join from `end_call` and
-    /// `shutdown`: in CI the teardown ran between `shutdown`'s `stop_manager` cancel and
-    /// its sweep, the sweep found nothing, and the join published a room after
-    /// shutdown began (room_controller-3 follow-up).
-    #[test]
-    fn unpublished_join_stays_cancellable_after_manager_teardown_takes_admission() {
-        let registry = PendingRoomAdmissionRegistry::default();
-        let owner = CallSlotSnapshot {
-            state: CallSlotState::RoomCall,
-            direct_peer: None,
-            generation: 7,
-        };
-        let members = [
-            SecretKey::generate().public(),
-            SecretKey::generate().public(),
-        ];
-
-        // shutdown's sweep after the teardown
-        let join_cancel = CancellationToken::new();
-        let lease = registry.install(owner, &members, join_cancel.clone());
-        registry.cancel_current();
-        assert!(
-            !registry.allows(&members[0], owner),
-            "teardown revokes the admission"
-        );
-        registry.cancel_join();
-        assert!(
-            join_cancel.is_cancelled(),
-            "shutdown must still reach the unpublished join"
-        );
-        drop(lease);
-
-        // end_call after the teardown, only for the join that owns the slot
-        let join_cancel = CancellationToken::new();
-        let lease = registry.install(owner, &members, join_cancel.clone());
-        registry.cancel_current();
-        let stale_owner = CallSlotSnapshot {
-            generation: owner.generation - 1,
-            ..owner
-        };
-        assert!(!registry.cancel_join_if_match(stale_owner));
-        assert!(!join_cancel.is_cancelled());
-        assert!(registry.cancel_join_if_match(owner));
-        assert!(join_cancel.is_cancelled());
-        drop(lease);
-
-        // once published, the join is reached through RoomState instead
-        let join_cancel = CancellationToken::new();
-        let lease = registry.install(owner, &members, join_cancel.clone());
-        lease.publish();
-        registry.cancel_join();
-        assert!(!registry.cancel_join_if_match(owner));
-        assert!(
-            !join_cancel.is_cancelled(),
-            "a published join is not cancelled by the sweep"
-        );
-
-        // a dropped join leaves nothing behind
-        let join_cancel = CancellationToken::new();
-        drop(registry.install(owner, &members, join_cancel.clone()));
-        assert!(!registry.cancel_join_if_match(owner));
-        assert!(!join_cancel.is_cancelled());
-    }
-    use super::{
-        MANAGER_RETRY_BASE_MS, MANAGER_RETRY_MAX_MS, manager_retry_delay_ms,
-        should_keep_new_session,
-    };
-
-    #[test]
-    fn manager_retry_delay_schedule_is_bounded_exponential_backoff() {
-        assert_eq!(manager_retry_delay_ms(0), 0);
-        assert_eq!(manager_retry_delay_ms(1), MANAGER_RETRY_BASE_MS);
-        assert_eq!(manager_retry_delay_ms(2), MANAGER_RETRY_BASE_MS * 2);
-        assert_eq!(manager_retry_delay_ms(3), MANAGER_RETRY_BASE_MS * 4);
-        assert_eq!(manager_retry_delay_ms(4), MANAGER_RETRY_BASE_MS * 8);
-        assert_eq!(manager_retry_delay_ms(6), MANAGER_RETRY_BASE_MS * 32);
-        assert_eq!(manager_retry_delay_ms(7), MANAGER_RETRY_MAX_MS);
-        assert_eq!(manager_retry_delay_ms(8), MANAGER_RETRY_MAX_MS);
-        assert_eq!(manager_retry_delay_ms(u32::MAX), MANAGER_RETRY_MAX_MS);
-    }
-
-    #[test]
-    fn session_collision_lower_peer_keeps_client_connection() {
-        let first = SecretKey::generate().public();
-        let second = SecretKey::generate().public();
-        let (lower, higher) = if first < second {
-            (first, second)
-        } else {
-            (second, first)
-        };
-
-        assert!(should_keep_new_session(&lower, &higher, true));
-        assert!(!should_keep_new_session(&lower, &higher, false));
-    }
-
-    #[test]
-    fn session_collision_higher_peer_keeps_server_connection() {
-        let first = SecretKey::generate().public();
-        let second = SecretKey::generate().public();
-        let (lower, higher) = if first < second {
-            (first, second)
-        } else {
-            (second, first)
-        };
-
-        assert!(!should_keep_new_session(&higher, &lower, true));
-        assert!(should_keep_new_session(&higher, &lower, false));
     }
 
     #[test]
@@ -6091,201 +5418,6 @@ mod tests {
             registry.resolution_for(peer, predecessor_id).is_none(),
             "promotion must remove the resolved candidate"
         );
-    }
-
-    #[test]
-    fn room_dial_in_flight_state_is_peer_scoped() {
-        let peer = SecretKey::generate().public();
-        let other = SecretKey::generate().public();
-        let mut scheduler = RoomDialScheduler::default();
-        scheduler.dials.insert(
-            peer,
-            RoomDialState {
-                room_generation: 1,
-                attempt_id: 1,
-                retries: 0,
-                next_attempt_at: Instant::now(),
-                in_flight: true,
-                has_session: false,
-                has_live_session: false,
-                cancel: CancellationToken::new(),
-            },
-        );
-
-        assert!(scheduler.is_in_flight(peer));
-        assert!(!scheduler.is_in_flight(other));
-    }
-
-    fn peers(count: usize) -> Vec<PublicKey> {
-        (0..count).map(|_| SecretKey::generate().public()).collect()
-    }
-
-    #[test]
-    fn caps_and_coalesces_ready_room_dials() {
-        let peers = peers(ROOM_DIAL_CONCURRENCY + 2);
-        let desired = peers.iter().copied().collect();
-        let mut scheduler = RoomDialScheduler::default();
-        let now = Instant::now();
-
-        scheduler.reconcile(Some((1, desired)), &HashSet::new(), &HashSet::new(), now);
-        let first = scheduler.take_ready(now, &HashSet::new());
-
-        assert_eq!(first.len(), ROOM_DIAL_CONCURRENCY);
-        assert!(scheduler.take_ready(now, &HashSet::new()).is_empty());
-        assert_eq!(
-            first
-                .iter()
-                .map(|launch| launch.peer)
-                .collect::<HashSet<_>>()
-                .len(),
-            ROOM_DIAL_CONCURRENCY
-        );
-    }
-
-    #[test]
-    fn ignores_stale_completion_events() {
-        let peer = peers(1)[0];
-        let mut scheduler = RoomDialScheduler::default();
-        let now = Instant::now();
-        scheduler.reconcile(
-            Some((1, HashSet::from([peer]))),
-            &HashSet::new(),
-            &HashSet::new(),
-            now,
-        );
-        let launch = scheduler.take_ready(now, &HashSet::new()).pop().unwrap();
-
-        scheduler.complete(
-            RoomDialEvent {
-                peer,
-                room_generation: 2,
-                attempt_id: launch.attempt_id,
-            },
-            now,
-        );
-        scheduler.complete(
-            RoomDialEvent {
-                peer,
-                room_generation: launch.room_generation,
-                attempt_id: launch.attempt_id.wrapping_add(1),
-            },
-            now,
-        );
-
-        let dial = scheduler.dials.get(&peer).unwrap();
-        assert!(dial.in_flight);
-        assert_eq!(dial.retries, 0);
-    }
-
-    #[test]
-    fn defers_a_room_dial_while_a_direct_dial_owns_the_peer() {
-        let peer = peers(1)[0];
-        let mut scheduler = RoomDialScheduler::default();
-        let now = Instant::now();
-        scheduler.reconcile(
-            Some((1, HashSet::from([peer]))),
-            &HashSet::new(),
-            &HashSet::new(),
-            now,
-        );
-
-        assert!(scheduler.take_ready(now, &HashSet::from([peer])).is_empty());
-        assert_eq!(scheduler.take_ready(now, &HashSet::new()).len(), 1);
-    }
-
-    #[test]
-    fn cancels_replaced_or_removed_generations() {
-        let peer = peers(1)[0];
-        let mut scheduler = RoomDialScheduler::default();
-        let now = Instant::now();
-        scheduler.reconcile(
-            Some((1, HashSet::from([peer]))),
-            &HashSet::new(),
-            &HashSet::new(),
-            now,
-        );
-        let first_cancel = scheduler.dials[&peer].cancel.clone();
-
-        scheduler.reconcile(
-            Some((2, HashSet::from([peer]))),
-            &HashSet::new(),
-            &HashSet::new(),
-            now,
-        );
-        let second_cancel = scheduler.dials[&peer].cancel.clone();
-        assert!(first_cancel.is_cancelled());
-        assert!(!second_cancel.is_cancelled());
-
-        scheduler.reconcile(None, &HashSet::new(), &HashSet::new(), now);
-        assert!(second_cancel.is_cancelled());
-        assert!(scheduler.dials.is_empty());
-    }
-
-    #[test]
-    fn backs_off_and_rearms_after_an_admitted_session_disappears() {
-        let peer = peers(1)[0];
-        let mut scheduler = RoomDialScheduler::default();
-        let now = Instant::now();
-        let desired = Some((1, HashSet::from([peer])));
-        let active = HashSet::from([peer]);
-
-        scheduler.reconcile(desired.clone(), &active, &active, now);
-        scheduler.reconcile(desired.clone(), &HashSet::new(), &active, now);
-        assert!(scheduler.take_ready(now, &HashSet::new()).is_empty());
-
-        scheduler.reconcile(desired, &HashSet::new(), &HashSet::new(), now);
-        assert!(scheduler.take_ready(now, &HashSet::new()).is_empty());
-        let rearmed =
-            scheduler.take_ready(now + ROOM_DIAL_EXISTING_SESSION_BACKOFF, &HashSet::new());
-        assert_eq!(rearmed.len(), 1);
-        assert_eq!(room_dial_backoff(1), Duration::from_millis(100));
-        assert_eq!(room_dial_backoff(2), Duration::from_millis(200));
-        assert_eq!(
-            room_dial_backoff(99),
-            Duration::from_millis(ROOM_DIAL_BACKOFF_MAX_MS)
-        );
-    }
-
-    #[test]
-    fn throttles_session_rearms_with_backoff_per_room_generation() {
-        let peer = peers(1)[0];
-        let mut scheduler = RoomDialScheduler::default();
-        let now = Instant::now();
-
-        assert!(scheduler.rearm(peer, 1, now));
-        assert!(!scheduler.rearm(peer, 1, now));
-        assert!(scheduler.rearm(peer, 1, now + room_dial_backoff(1)));
-        assert!(!scheduler.rearm(peer, 1, now + room_dial_backoff(1)));
-        assert!(scheduler.rearm(peer, 2, now + room_dial_backoff(1)));
-    }
-
-    #[test]
-    fn stops_redialing_a_peer_after_the_retry_bound() {
-        let peer = peers(1)[0];
-        let mut scheduler = RoomDialScheduler::default();
-        let mut now = Instant::now();
-
-        scheduler.reconcile(
-            Some((1, HashSet::from([peer]))),
-            &HashSet::new(),
-            &HashSet::new(),
-            now,
-        );
-
-        for _ in 0..ROOM_DIAL_MAX_RETRIES {
-            let launch = scheduler.take_ready(now, &HashSet::new()).pop().unwrap();
-            scheduler.complete(
-                RoomDialEvent {
-                    peer,
-                    room_generation: launch.room_generation,
-                    attempt_id: launch.attempt_id,
-                },
-                now,
-            );
-            now += room_dial_backoff(ROOM_DIAL_MAX_RETRIES);
-        }
-
-        assert!(scheduler.take_ready(now, &HashSet::new()).is_empty());
     }
 
     #[tokio::test]

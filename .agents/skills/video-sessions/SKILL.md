@@ -1,6 +1,6 @@
 ---
 name: video-sessions
-description: Work on Telepathy video sessions (screenshare today; camera, mobile, and web later) in telepathy-core and Flutter. Covers the session table and joined teardown, the versioned control envelope and wire-evolution rules, media stream routing, FFmpeg capability probing, module conventions, and the tests to run. Use before changing anything under rust/telepathy-core/src/internal/video*, core/video_call*, or Flutter video state.
+description: Work on Telepathy video sessions (screenshare today; camera, mobile, and web later) in telepathy-core and Flutter. Covers the session table and joined teardown, the versioned control envelope and wire-evolution rules, media stream routing, FFmpeg capability probing, module conventions, and the tests to run. Use before changing anything under rust/telepathy-core/src/internal/video/, rust/telepathy-core/src/internal/runtime/core/video_tests.rs, or Flutter video state.
 ---
 
 # Video Sessions
@@ -12,10 +12,11 @@ This skill lists the rules that keep those designs intact.
 
 ## Map
 
-- `internal/video.rs`: `VideoSessions` (per-peer session table), wire types, `VideoEnvelope`.
-- `internal/core/video_call.rs`: `CallVideo`, the per-call coordinator driven by the direct call controller.
-- `internal/video/transport.rs`: media streams, preambles, and `InboundStreams` routing.
-- `internal/video/platform.rs` + `platform/desktop_ffmpeg.rs` / `platform/unsupported.rs`: the compile-time adapter, `CapabilityCache`, decoder preference.
+- `internal/video/mod.rs`: `VideoSessions` (per-peer session table), wire types, `VideoEnvelope`.
+- `internal/video/call/mod.rs`: `CallVideo`, the per-call coordinator driven by the direct call controller.
+- `internal/video/transport/mod.rs`: media streams, preambles, and `InboundStreams` routing.
+- `internal/video/platform/mod.rs` + `desktop_ffmpeg.rs` / `unsupported.rs`: the compile-time adapter, `CapabilityCache`, decoder preference.
+- `internal/runtime/core/video_tests.rs` covers native direct calls that need private session setup.
 - Flutter: `StateController.videoLifecycle` and `CallControls`.
 
 ## Invariants

@@ -5,7 +5,7 @@ use super::{
     VideoRejectReason, VideoRole, VideoSessionId, VideoSessions, VideoTerminalReason,
     VideoWorkerStartup, decode_preamble, encode_preamble,
 };
-use crate::internal::state::SessionState;
+use crate::internal::session::SessionState;
 use speedy::Writable;
 use std::sync::Arc;
 use std::time::Duration;

@@ -12,8 +12,8 @@ use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
 use telepathy_audio::io::StreamErrorCallback;
 use telepathy_audio::{CpalError, CpalErrorKind};
 use telepathy_core::internal::TelepathyHandle;
+use telepathy_core::internal::call::slot::CallSlotState;
 use telepathy_core::internal::callbacks::{MockCoreCallbacks, MockCoreStatisticsCallback};
-use telepathy_core::internal::state::CallSlotState;
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{

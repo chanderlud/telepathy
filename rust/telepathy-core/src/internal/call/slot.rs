@@ -1,35 +1,8 @@
-use crate::internal::Result;
-use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::error::ErrorKind;
-use crate::internal::messages::{AudioHeader, ProtocolMessage, RoomMessage};
-use crate::internal::video::{VideoMediaDescriptor, VideoSessions};
-use crate::types::{
-    CodecConfig, Contact, NetworkConfig, RecordingConfig, ScreenshareConfig, SessionStatus,
-    VideoSessionId, VideoStartOutcome, VideoStopOutcome, VideoTerminalReason,
-};
-use atomic_float::AtomicF32;
-use iroh::endpoint::{Connection, Path};
-use iroh::{PublicKey, SecretKey, TransportAddr};
-use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
+use crate::internal::{Result, error::ErrorKind};
+use iroh::PublicKey;
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
-use telepathy_audio::RnnModel;
-use telepathy_audio::internal::utils::db_to_multiplier;
-use tokio::select;
-use tokio::sync::mpsc::Sender;
-use tokio::sync::{Mutex, Notify, RwLock};
-#[cfg(not(target_family = "wasm"))]
-use tokio::time::interval;
-use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, warn};
-use uuid::Uuid;
-#[cfg(target_family = "wasm")]
-use wasmtimer::tokio::interval;
-
-type SharedDeviceId = Arc<Mutex<Option<String>>>;
+use tokio::sync::Notify;
+use tracing::warn;
 
 /// Per-state lifecycle for the global call slot. Only one non-idle state may be held at a time.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -446,7 +419,7 @@ impl CallSlot {
     /// This is the terminal-clear path used by [`TelepathyCore::reset_sessions`] and is
     /// only safe to call when no `SessionState` in `session_states` is allowed to own
     /// the pending direct-call slot anymore (the per-session ownership invariant in
-    /// [`crate::internal::core::TelepathyCore`] guarantees that a drained session cannot
+    /// [`crate::internal::runtime::TelepathyCore`] guarantees that a drained session cannot
     /// re-acquire a pending slot). Active non-pending states (`Idle`, `ActiveDirect`,
     /// `RoomCall`, `AudioTest`) are left untouched so terminal teardown can never
     /// clobber a live call.
@@ -471,993 +444,110 @@ impl CallSlot {
     }
 }
 
-#[derive(Clone, Default)]
-pub struct CoreState {
-    /// Enables rnnoise denoising
-    pub(crate) denoise: Arc<AtomicBool>,
-
-    /// The rnnoise model
-    pub(crate) denoise_model: Arc<RwLock<RnnModel>>,
-
-    /// Manually set the input device
-    pub(crate) input_device: SharedDeviceId,
-
-    /// Manually set the output device
-    pub(crate) output_device: SharedDeviceId,
-
-    /// The current iroh secret key
-    pub identity: Arc<RwLock<Option<SecretKey>>>,
-
-    /// Authoritative global call-slot guard covering negotiation and active calls.
-    pub call_slot: CallSlot,
-
-    /// Monotonic room-generation counter. Bumped on every `join_room`
-    /// acquisition, before the new `RoomState` is published. This is the room
-    /// analog of `CallSlot::generation` and is captured into `RoomState` so
-    /// `room_handshake` and `room_controller` can validate against the
-    /// currently installed room.
-    pub(crate) next_room_generation: Arc<AtomicU64>,
-
-    /// used to end an audio test, if there is one
-    pub(crate) end_audio_test: Arc<Mutex<Option<Arc<Notify>>>>,
-
-    /// Disables the output stream
-    pub(crate) deafened: Arc<AtomicBool>,
-
-    /// Disables the input stream
-    pub(crate) muted: Arc<AtomicBool>,
-
-    /// Disables the playback of custom ringtones
-    pub(crate) play_custom_ringtones: Arc<AtomicBool>,
-
-    /// Enables sending your custom ringtone
-    pub(crate) send_custom_ringtone: Arc<AtomicBool>,
-
-    /// Decreases the statistics update rate
-    pub(crate) efficiency_mode: Arc<AtomicBool>,
-
-    /// Pauses statistics callbacks when window is minimized
-    pub(crate) statistics_paused: Arc<AtomicBool>,
-
-    pub(crate) stop_manager: CancellationToken,
-
-    /// notifies when a manager starts
-    pub manager_active: Arc<Notify>,
-
-    /// Runtime configuration the manager is converging toward.
-    pub(crate) desired_runtime: Arc<StdMutex<DesiredRuntime>>,
-
-    /// Revision last published by an active manager using the matching desired runtime.
-    pub(crate) applied_runtime_revision: Arc<AtomicU64>,
-
-    pub(crate) failed_runtime_revision: Arc<AtomicU64>,
-
-    pub(crate) runtime_applied: Arc<Notify>,
-
-    /// Serializes public session starts with identity-switch installation.
-    pub(crate) identity_session_gate: Arc<Mutex<()>>,
-
-    /// Network configuration for p2p connections
-    pub(crate) network_config: NetworkConfig,
-
-    /// Configuration for the screenshare functionality
-    #[allow(dead_code)]
-    pub(crate) screenshare_config: ScreenshareConfig,
-
-    /// configuration for audio codec, or lack thereof
-    pub(crate) codec_config: CodecConfig,
-
-    /// Controls the threshold for silence detection
-    rms_threshold: Arc<AtomicF32>,
-
-    /// Every input sample is multiplied by this number
-    input_multiplier: Arc<AtomicF32>,
-
-    /// The output volume in decibels
-    output_volume: Arc<AtomicF32>,
-
-    /// Output samples are multiplied by this number, per-peer
-    peer_output_volumes: Arc<StdMutex<HashMap<PublicKey, PeerVolume>>>,
-
-    /// serializes access to shared volume state
-    output_lock: Arc<StdMutex<()>>,
-
-    /// global audio sequence number
-    pub(crate) audio_sequence: Arc<AtomicU32>,
+/// Early slot-acquisition decision for an incoming `Hello`.
+pub(crate) enum IncomingSlotDecision<'a> {
+    /// Peer room hash matches ours; proceed without acquiring a direct-call slot.
+    RoomMatch,
+    /// Peer wants a room call but we are not in that room; `Reject` already sent.
+    RejectedNotInRoom,
+    /// Direct-call slot is busy; `Busy` already sent.
+    Busy,
+    /// Session is no longer the current map entry for the peer (collision-replacement
+    /// loser or drained by `reset_sessions`); NO wire response is sent. The dialer is
+    /// informed via connection teardown: a fresh replacement session (if any) owns
+    /// its own connection and serves the dialer there; if no fresh session exists,
+    /// the connection was closed in `acquire_incoming_call_slot` so the dialer
+    /// observes a transport close rather than waiting for a `HelloAck` that will
+    /// never come.
+    StaleSession,
+    Acquired(PendingDirectCallSlot<'a>),
 }
 
-/// Immutable runtime target captured by one manager generation.
-#[derive(Clone)]
-pub(crate) struct RuntimeSnapshot {
-    pub(crate) identity: Option<SecretKey>,
-    pub(crate) contacts: Vec<Contact>,
-    pub(crate) revision: u64,
-    pub(crate) cancellation: CancellationToken,
+pub(crate) enum OutgoingSlotDecision<'a> {
+    Acquired(PendingDirectCallSlot<'a>),
+    Busy,
+    StaleSession,
+    SessionStopped,
 }
 
-/// Latest requested runtime. Replacing it cancels obsolete manager setup.
-pub(crate) struct DesiredRuntime {
-    snapshot: RuntimeSnapshot,
+/// Owns a direct-call pending slot from acquisition until handshake entry or explicit release.
+///
+/// Incoming negotiation takes over a matched incoming generation when its session is current;
+/// an incoming match against pending outgoing remains owned by the simultaneous dial. Outgoing
+/// negotiation may release either matched pending state through the exact captured generation.
+/// The handshake path does not release the slot; it transitions the slot to active.
+pub(crate) struct PendingDirectCallSlot<'a> {
+    call_slot: &'a CallSlot,
+    release_snapshot: Option<CallSlotSnapshot>,
+    release_if_session_absent: bool,
 }
 
-impl Default for DesiredRuntime {
-    fn default() -> Self {
-        Self {
-            snapshot: RuntimeSnapshot {
-                identity: None,
-                contacts: Vec::new(),
-                revision: 0,
-                cancellation: CancellationToken::new(),
-            },
-        }
-    }
-}
-
-impl CoreState {
-    pub(crate) fn desired_runtime(&self) -> Result<RuntimeSnapshot> {
-        self.desired_runtime
-            .lock()
-            .map(|runtime| runtime.snapshot.clone())
-            .map_err(|_| ErrorKind::Poison("desired runtime mutex poisoned").into())
-    }
-
-    pub(crate) fn replace_desired_runtime_infallible(
-        &self,
-        identity: SecretKey,
-        contacts: Vec<Contact>,
-    ) -> u64 {
-        let mut runtime = match self.desired_runtime.lock() {
-            Ok(runtime) => runtime,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        runtime.snapshot.cancellation.cancel();
-        let revision = runtime.snapshot.revision.wrapping_add(1);
-        runtime.snapshot = RuntimeSnapshot {
-            identity: Some(identity),
-            contacts,
-            revision,
-            cancellation: CancellationToken::new(),
-        };
-        self.failed_runtime_revision.store(u64::MAX, Relaxed);
-        self.runtime_applied.notify_waiters();
-        revision
-    }
-
-    pub(crate) fn replace_desired_identity_infallible(&self, identity: SecretKey) -> u64 {
-        let contacts = match self.desired_runtime.lock() {
-            Ok(runtime) => runtime.snapshot.contacts.clone(),
-            Err(poisoned) => poisoned.into_inner().snapshot.contacts.clone(),
-        };
-        self.replace_desired_runtime_infallible(identity, contacts)
-    }
-
-    pub(crate) fn restart_desired_runtime_infallible(&self) -> u64 {
-        let runtime = match self.desired_runtime.lock() {
-            Ok(runtime) => runtime.snapshot.clone(),
-            Err(poisoned) => poisoned.into_inner().snapshot.clone(),
-        };
-        match runtime.identity {
-            Some(identity) => self.replace_desired_runtime_infallible(identity, runtime.contacts),
-            None => runtime.revision,
-        }
-    }
-
-    pub(crate) fn remove_desired_contact_infallible(&self, peer: PublicKey) {
-        let runtime = match self.desired_runtime.lock() {
-            Ok(runtime) => runtime.snapshot.clone(),
-            Err(poisoned) => poisoned.into_inner().snapshot.clone(),
-        };
-        let contacts: Vec<_> = runtime
-            .contacts
-            .iter()
-            .filter(|contact| contact.peer_id != peer)
-            .cloned()
-            .collect();
-        if contacts.len() != runtime.contacts.len()
-            && let Some(identity) = runtime.identity
-        {
-            self.replace_desired_runtime_infallible(identity, contacts);
-        }
-    }
-
-    pub(crate) fn add_desired_contact_infallible(&self, contact: Contact) {
-        let mut runtime = match self.desired_runtime.lock() {
-            Ok(runtime) => runtime,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if runtime
-            .snapshot
-            .contacts
-            .iter()
-            .all(|existing| existing.peer_id != contact.peer_id)
-        {
-            runtime.snapshot.contacts.push(contact);
-        }
-    }
-
-    pub(crate) fn is_runtime_applied(&self) -> Result<bool> {
-        Ok(self.desired_runtime()?.revision == self.applied_runtime_revision.load(Relaxed))
-    }
-
-    pub(crate) fn mark_runtime_applied(&self, revision: u64) -> Result<bool> {
-        if self.desired_runtime()?.revision == revision {
-            self.applied_runtime_revision.store(revision, Relaxed);
-            self.runtime_applied.notify_waiters();
-            Ok(true)
-        } else {
-            Ok(false)
-        }
-    }
-
-    pub(crate) fn mark_runtime_setup_failed(&self, revision: u64) -> Result<bool> {
-        if self.desired_runtime()?.revision == revision {
-            self.failed_runtime_revision.store(revision, Relaxed);
-            self.runtime_applied.notify_waiters();
-            Ok(true)
-        } else {
-            Ok(false)
-        }
-    }
-
-    pub(crate) async fn wait_for_runtime_applied(&self, revision: u64) -> Result<()> {
-        loop {
-            let notified = self.runtime_applied.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.desired_runtime()?.revision != revision {
-                return Err(ErrorKind::RuntimeSuperseded.into());
-            }
-            if self.applied_runtime_revision.load(Relaxed) == revision {
-                return Ok(());
-            }
-            if self.failed_runtime_revision.load(Relaxed) == revision {
-                return Err(ErrorKind::RuntimeSetupFailed.into());
-            }
-            if self.stop_manager.is_cancelled() {
-                return Err(ErrorKind::RuntimeManagerStopped.into());
-            }
-            select! {
-                biased;
-                _ = self.stop_manager.cancelled() => return Err(ErrorKind::RuntimeManagerStopped.into()),
-                _ = notified => (),
-            }
-        }
-    }
-}
-
-/// Exact call-slot ownership held between prepare and commit.
-pub(crate) struct PreparedSwitchLease {
-    slot: CallSlot,
-    snapshot: CallSlotSnapshot,
-}
-
-impl PreparedSwitchLease {
-    pub(crate) fn acquire(slot: &CallSlot) -> Result<Self> {
-        let snapshot = slot
-            .try_acquire_with_snapshot(CallSlotState::IdentitySwitch)?
-            .ok_or(ErrorKind::ManagerRestartDuringCall)?;
-        Ok(Self {
-            slot: slot.clone(),
-            snapshot,
-        })
-    }
-}
-
-impl Drop for PreparedSwitchLease {
-    fn drop(&mut self) {
-        if let Err(error) = self.slot.release_if_match(self.snapshot) {
-            warn!(event = "prepared_identity_switch_lease_release_failed", error = %error);
-        }
-    }
-}
-
-/// Validated target plus its exact prepared-switch lease.
-pub struct PreparedIdentitySwitch {
-    identity: SecretKey,
-    contacts: Vec<Contact>,
-    core_state: CoreState,
-    _session_gate: tokio::sync::OwnedMutexGuard<()>,
-    _lease: PreparedSwitchLease,
-}
-
-impl PreparedIdentitySwitch {
-    pub(crate) fn new(
-        identity: SecretKey,
-        contacts: Vec<Contact>,
-        core_state: CoreState,
-        session_gate: tokio::sync::OwnedMutexGuard<()>,
-        lease: PreparedSwitchLease,
-    ) -> Self {
-        Self {
-            identity,
-            contacts,
-            core_state,
-            _session_gate: session_gate,
-            _lease: lease,
-        }
-    }
-
-    pub async fn commit(self) -> Result<()> {
-        let revision = self
-            .core_state
-            .replace_desired_runtime_infallible(self.identity, self.contacts);
-        self.core_state.wait_for_runtime_applied(revision).await
-    }
-}
-
-#[cfg(test)]
-mod prepared_switch_tests {
-    use super::{CallSlot, CallSlotState, CoreState, PreparedSwitchLease};
-    use iroh::SecretKey;
-
-    #[test]
-    fn dropped_lease_releases_only_its_exact_slot_generation() {
-        let slot = CallSlot::default();
-        match PreparedSwitchLease::acquire(&slot) {
-            Ok(lease) => {
-                let stale_snapshot = lease.snapshot;
-                drop(lease);
-                match slot.try_acquire_with_snapshot(CallSlotState::AudioTest) {
-                    Ok(Some(_)) => {}
-                    Ok(None) => panic!("new owner could not acquire released slot"),
-                    Err(error) => panic!("new slot acquisition failed: {error}"),
-                }
-                match slot.release_if_match(stale_snapshot) {
-                    Ok(released) => assert!(!released),
-                    Err(error) => panic!("stale lease release failed: {error}"),
-                }
-            }
-            Err(error) => panic!("lease acquisition failed: {error}"),
-        }
-        assert_eq!(slot.current(), CallSlotState::AudioTest);
-    }
-
-    #[test]
-    fn only_matching_desired_revision_becomes_applied() {
-        let state = CoreState::default();
-        let first_revision =
-            state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new());
-        assert!(state.is_runtime_applied().is_ok_and(|applied| !applied));
-        assert!(
-            state
-                .mark_runtime_applied(first_revision)
-                .is_ok_and(|published| published)
-        );
-
-        let second_revision =
-            state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new());
-        assert_ne!(first_revision, second_revision);
-        assert!(
-            state
-                .mark_runtime_applied(first_revision)
-                .is_ok_and(|published| !published)
-        );
-        assert!(state.is_runtime_applied().is_ok_and(|applied| !applied));
-        assert!(
-            state
-                .mark_runtime_applied(second_revision)
-                .is_ok_and(|published| published)
-        );
-        assert!(state.is_runtime_applied().is_ok_and(|applied| applied));
-    }
-}
-
-impl CoreState {
-    pub(crate) fn new(
-        network_config: &NetworkConfig,
-        screenshare_config: &ScreenshareConfig,
-        codec_config: &CodecConfig,
-    ) -> Self {
-        Self {
-            network_config: network_config.clone(),
-            screenshare_config: screenshare_config.clone(),
-            codec_config: codec_config.clone(),
-            applied_runtime_revision: Arc::new(AtomicU64::new(u64::MAX)),
-            failed_runtime_revision: Arc::new(AtomicU64::new(u64::MAX)),
-            input_multiplier: Arc::new(AtomicF32::new(1.0)),
-            ..Self::default()
-        }
-    }
-
-    pub fn set_input_volume(&self, decibel: f32) {
-        self.input_multiplier
-            .store(db_to_multiplier(decibel), Relaxed);
-    }
-
-    pub(crate) fn get_input_volume(&self) -> &Arc<AtomicF32> {
-        &self.input_multiplier
-    }
-
-    pub(crate) fn set_rms_threshold(&self, decibel: f32) {
-        self.rms_threshold.store(db_to_multiplier(decibel), Relaxed);
-    }
-
-    pub(crate) fn get_rms_threshold(&self) -> &Arc<AtomicF32> {
-        &self.rms_threshold
-    }
-
-    /// returns the volume multiplier to share with the output processor
-    pub(crate) fn output_volume_for_peer(&self, peer: PublicKey) -> Result<Arc<AtomicF32>> {
-        Ok(self.get_peer_volume(peer)?.multiplier)
-    }
-
-    /// updates the base output volume in decibels
-    /// all peer output volumes are updated with the new base
-    pub(crate) fn set_output_volume(&self, decibel: f32) -> Result<()> {
-        let lock = self
-            .output_lock
-            .lock()
-            .map_err(|_| ErrorKind::Poison("output lock mutex poisoned"))?;
-        let peer_volume_lock = self
-            .peer_output_volumes
-            .lock()
-            .map_err(|_| ErrorKind::Poison("peer output volume mutex poisoned"))?;
-        let old_decibel = self.output_volume.swap(decibel, Relaxed);
-        let offset = decibel - old_decibel;
-        for peer in peer_volume_lock.values() {
-            let new_volume = peer.volume.fetch_add(offset, Relaxed) + offset;
-            peer.multiplier.store(db_to_multiplier(new_volume), Relaxed);
-        }
-        drop(lock);
-        Ok(())
-    }
-
-    /// updates the peer output volume for a contact
-    pub(crate) fn set_peer_output_volume(&self, contact: &Contact) -> Result<()> {
-        let lock = self
-            .output_lock
-            .lock()
-            .map_err(|_| ErrorKind::Poison("output lock mutex poisoned"))?;
-        let global_volume = self.output_volume.load(Relaxed);
-        let peer_volume = self.get_peer_volume(contact.peer_id)?;
-        let new_volume = global_volume + contact.output_volume;
-        peer_volume.volume.store(new_volume, Relaxed);
-        peer_volume
-            .multiplier
-            .store(db_to_multiplier(new_volume), Relaxed);
-        drop(lock);
-        Ok(())
-    }
-
-    pub(crate) fn reset_peer_output_volumes(&self) -> Result<()> {
-        self.peer_output_volumes
-            .lock()
-            .map_err(|_| ErrorKind::Poison("peer output volume mutex poisoned"))?
-            .clear();
-        Ok(())
-    }
-
-    pub(crate) fn reset_peer_output_volume(&self, peer: &PublicKey) -> Result<()> {
-        self.peer_output_volumes
-            .lock()
-            .map_err(|_| ErrorKind::Poison("peer output volume mutex poisoned"))?
-            .remove(peer);
-        Ok(())
-    }
-
-    fn get_peer_volume(&self, peer: PublicKey) -> Result<PeerVolume> {
-        Ok(self
-            .peer_output_volumes
-            .lock()
-            .map_err(|_| ErrorKind::Poison("peer output volume mutex poisoned"))?
-            .entry(peer)
-            // peers from rooms will not have a cached output volume
-            .or_insert_with(|| PeerVolume::new(self.output_volume.load(Relaxed)))
-            .clone())
-    }
-}
-
-pub(crate) fn room_hash_for_peers(peers: &[PublicKey]) -> u64 {
-    peers.iter().fold(0u64, |acc, peer| {
-        let mut hasher = DefaultHasher::new();
-        peer.hash(&mut hasher);
-        acc ^ hasher.finish()
-    })
-}
-
-pub(crate) struct RoomState {
-    pub(crate) peers: Vec<PublicKey>,
-
-    pub(crate) sender: Sender<RoomMessage>,
-
-    pub(crate) cancel: CancellationToken,
-
-    pub(crate) end_call: Arc<Notify>,
-
-    pub(crate) early_state: EarlyCallState,
-
-    /// Monotonic ownership token bumped every time a new room is established.
-    pub(crate) generation: u64,
-}
-
-impl RoomState {
-    /// Computes the room hash from the current member list
-    pub(crate) fn room_hash(&self) -> u64 {
-        room_hash_for_peers(&self.peers)
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct StatisticsCollectorState {
-    pub(crate) input_rms: Arc<AtomicF32>,
-    pub(crate) output_rms: Arc<AtomicF32>,
-    pub(crate) latency: Arc<AtomicUsize>,
-    pub(crate) upload_bandwidth: Arc<AtomicUsize>,
-    pub(crate) download_bandwidth: Arc<AtomicUsize>,
-    pub(crate) loss: Arc<AtomicUsize>,
-}
-
-impl StatisticsCollectorState {
-    pub(crate) fn new(state: Option<&Arc<SessionState>>) -> Self {
-        Self {
-            input_rms: Arc::new(Default::default()),
-            output_rms: Arc::new(Default::default()),
-            latency: state.map(|s| s.latency.clone()).unwrap_or_default(),
-            upload_bandwidth: state
-                .map(|s| s.upload_bandwidth.clone())
-                .unwrap_or_default(),
-            download_bandwidth: state
-                .map(|s| s.download_bandwidth.clone())
-                .unwrap_or_default(),
-            loss: Arc::new(Default::default()),
-        }
-    }
-}
-
-/// state used early in the call before it starts
-#[derive(Clone)]
-pub(crate) struct EarlyCallState {
-    pub(crate) peer: PublicKey,
-    pub(crate) local_configuration: AudioHeader,
-    pub(crate) remote_configuration: AudioHeader,
-}
-
-impl EarlyCallState {
-    pub(crate) fn codec_config(&self) -> (bool, bool, f32) {
-        let codec_enabled =
-            self.remote_configuration.codec_enabled || self.local_configuration.codec_enabled;
-        let vbr = self.remote_configuration.vbr || self.local_configuration.vbr;
-        let residual_bits = (self.remote_configuration.residual_bits as f32)
-            .min(self.local_configuration.residual_bits as f32);
-        (codec_enabled, vbr, residual_bits)
-    }
-}
-
-#[derive(Debug)]
-pub(crate) enum VideoCommand {
-    Start {
-        config: RecordingConfig,
-        descriptor: VideoMediaDescriptor,
-        result: tokio::sync::oneshot::Sender<VideoStartOutcome>,
-    },
-    Stop {
-        session_id: VideoSessionId,
-        result: tokio::sync::oneshot::Sender<VideoStopOutcome>,
-    },
-}
-
-/// shared values for a single session
-#[derive(Debug)]
-pub struct SessionState {
-    /// identifies a unique session state
-    pub(crate) id: Uuid,
-
-    /// signals the session to initiate a call
-    pub start_call: Notify,
-
-    pub(crate) reconcile_room_call: Notify,
-
-    /// notifies during shutdown & manager restarts
-    pub(crate) stop_session: CancellationToken,
-
-    /// a reusable sender for messages while a call is active
-    pub(crate) message_sender: Sender<ProtocolMessage>,
-
-    /// a shared latency value for the session from iroh rtt
-    pub(crate) latency: Arc<AtomicUsize>,
-
-    /// a shared upload bandwidth value for the session
-    pub(crate) upload_bandwidth: Arc<AtomicUsize>,
-
-    /// a shared download bandwidth value for the session
-    pub(crate) download_bandwidth: Arc<AtomicUsize>,
-
-    pub(crate) end_call: Arc<Notify>,
-
-    /// Call-slot generation targeted by the latest local hang-up on this session.
-    /// `end_call` permits outlive the call they were raised for, so consumers only
-    /// honor a permit whose generation still owns the slot (see [`Self::end_call_requested`]).
-    end_call_generation: AtomicU64,
-
-    pub(crate) video: Arc<VideoSessions>,
-    video_commands: RwLock<Option<(CallSlotSnapshot, Sender<VideoCommand>)>>,
-
-    finished: CancellationToken,
-
-    /// Set when this session was replaced by an outbound collision winner (our own
-    /// dial completing against a live session); a pending accept prompt then parks
-    /// for adoption by the replacement instead of being cancelled.
-    replaced_by_outbound: AtomicBool,
-
-    /// Set when the last direct call on this session ended with our own `Goodbye` (local
-    /// hang-up or stream error) before we read the peer's. If the peer hung up at the same
-    /// time, its goodbye for that finished call is still in flight. See
-    /// [`Self::observe_peer_message`].
-    crossing_goodbye_possible: AtomicBool,
-
-    room_admission: AtomicU64,
-
-    reconcile_room_generation: AtomicU64,
-
-    deferred_room_predecessor: Mutex<Option<Arc<SessionState>>>,
-}
-
-impl SessionState {
-    pub(crate) fn new(message_sender: &Sender<ProtocolMessage>, video: VideoSessions) -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            start_call: Notify::new(),
-            reconcile_room_call: Notify::new(),
-            stop_session: Default::default(),
-            message_sender: message_sender.clone(),
-            latency: Default::default(),
-            upload_bandwidth: Default::default(),
-            download_bandwidth: Default::default(),
-            end_call: Default::default(),
-            end_call_generation: AtomicU64::new(0),
-            video: Arc::new(video),
-            video_commands: RwLock::new(None),
-            finished: Default::default(),
-            replaced_by_outbound: AtomicBool::new(false),
-            crossing_goodbye_possible: AtomicBool::new(false),
-            room_admission: AtomicU64::new(0),
-            reconcile_room_generation: AtomicU64::new(0),
-            deferred_room_predecessor: Default::default(),
-        }
-    }
-
-    pub(crate) async fn open_video_commands(
-        &self,
-        owner: CallSlotSnapshot,
-    ) -> tokio::sync::mpsc::Receiver<VideoCommand> {
-        let (sender, receiver) = tokio::sync::mpsc::channel(8);
-        *self.video_commands.write().await = Some((owner, sender));
-        receiver
-    }
-
-    pub(crate) async fn video_commands(
-        &self,
-        owner: CallSlotSnapshot,
-    ) -> Option<Sender<VideoCommand>> {
-        self.video_commands
-            .read()
-            .await
-            .as_ref()
-            .filter(|(registered, sender)| {
-                *registered == owner && !sender.is_closed() && !self.stop_session.is_cancelled()
-            })
-            .map(|(_, sender)| sender.clone())
-    }
-
-    pub(crate) fn mark_finished(&self) {
-        self.finished.cancel();
-    }
-
-    pub(crate) fn is_finished(&self) -> bool {
-        self.finished.is_cancelled()
-    }
-
-    pub(crate) async fn finished(&self) {
-        self.finished.cancelled().await;
-    }
-
-    pub(crate) fn mark_replaced_by_outbound(&self) {
-        self.replaced_by_outbound.store(true, Relaxed);
-    }
-
-    pub(crate) fn was_replaced_by_outbound(&self) -> bool {
-        self.replaced_by_outbound.load(Relaxed)
-    }
-
-    /// Records that the direct call on this session just ended with our goodbye, so a
-    /// goodbye the peer wrote for the same call may cross it and arrive after the call.
-    pub(crate) fn expect_crossing_goodbye(&self) {
-        self.crossing_goodbye_possible.store(true, Relaxed);
-    }
-
-    /// Tracks a message read from the peer outside a call and returns whether it is the
-    /// goodbye for the previous call that crossed ours (see [`Self::expect_crossing_goodbye`]).
-    ///
-    /// The peer writes that goodbye from inside the previous call, so it reaches us ahead of
-    /// everything the peer sends after that call: keep-alives, a `Hello`, or an answer to
-    /// our next `Hello`. Any such message therefore proves no crossing goodbye is still
-    /// pending. Chat and video were written during the previous call and may sit ahead of
-    /// the goodbye, so they leave the record untouched.
-    pub(crate) fn observe_peer_message(&self, message: &ProtocolMessage) -> bool {
-        match message {
-            ProtocolMessage::Chat { .. } | ProtocolMessage::Video { .. } => false,
-            ProtocolMessage::Goodbye { .. } => self.crossing_goodbye_possible.swap(false, Relaxed),
-            _ => {
-                self.crossing_goodbye_possible.store(false, Relaxed);
-                false
-            }
-        }
-    }
-
-    pub(crate) fn can_restore_room_predecessor(&self) -> bool {
-        !self.stop_session.is_cancelled() && !self.is_finished()
-    }
-
-    pub(crate) fn admit_to_room(&self, generation: u64) {
-        self.room_admission.store(generation, Relaxed);
-    }
-
-    pub(crate) fn is_admitted_to_room(&self, generation: u64) -> bool {
-        self.room_admission.load(Relaxed) == generation
-    }
-
-    pub(crate) fn leave_room(&self, generation: u64) {
-        _ = self
-            .room_admission
-            .compare_exchange(generation, 0, Relaxed, Relaxed);
-    }
-
-    pub(crate) fn notify_room_reconcile(&self, generation: u64) {
-        self.reconcile_room_generation.store(generation, Release);
-        self.reconcile_room_call.notify_one();
-    }
-
-    pub(crate) fn take_room_reconcile_generation(&self) -> Option<u64> {
-        match self.reconcile_room_generation.swap(0, Acquire) {
-            0 => None,
-            generation => Some(generation),
-        }
-    }
-
-    /// Asks the direct call that owns `owner` on this session to hang up.
-    pub(crate) fn request_end_call(&self, owner: CallSlotSnapshot) {
-        self.end_call_generation.store(owner.generation, Release);
-        self.end_call.notify_one();
-    }
-
-    /// Resolves once a local hang-up targets the call that currently owns `call_slot`.
-    ///
-    /// A hang-up that lands after its call stopped polling (between the controller exiting
-    /// and the slot release), or a stream error reported after the controller is gone,
-    /// leaves an `end_call` permit behind. Such permits name an older generation and are
-    /// consumed and dropped here so they cannot end a later call on the same session.
-    /// Session teardown is signalled through `stop_session`, which every consumer polls.
-    pub(crate) async fn end_call_requested(&self, call_slot: &CallSlot) {
-        loop {
-            self.end_call.notified().await;
-            let target = self.end_call_generation.load(Acquire);
-            match call_slot.snapshot() {
-                Ok(current)
-                    if current.state == CallSlotState::Idle || current.generation != target =>
-                {
-                    debug!(
-                        event = "stale_end_call_discarded",
-                        target_generation = target,
-                        current = ?current,
-                    );
-                }
-                _ => return,
-            }
-        }
-    }
-
-    pub(crate) async fn defer_room_predecessor(&self, predecessor: Arc<SessionState>) {
-        *self.deferred_room_predecessor.lock().await = Some(predecessor);
-    }
-
-    pub(crate) async fn take_deferred_room_predecessor(&self) -> Option<Arc<SessionState>> {
-        self.deferred_room_predecessor.lock().await.take()
-    }
-
-    pub(crate) async fn complete_room_replacement(&self) {
-        if let Some(predecessor) = self.take_deferred_room_predecessor().await {
-            predecessor.teardown().await;
-        }
-    }
-
-    /// Test-only constructor that creates a fresh `SessionState` with a
-    /// unique `id` and a dummy `message_sender`. Used by integration tests
-    /// to simulate a "fresh replacement session" entry in `session_states`
-    /// without actually dialing a new connection. The dummy sender has no
-    /// attached receiver and is never written to in test scenarios, so the
-    /// dropped-on-drop sender is sufficient.
-    #[cfg(feature = "integration-testing")]
-    pub fn new_for_test() -> Self {
-        let (tx, _rx) = tokio::sync::mpsc::channel::<ProtocolMessage>(1);
-        Self::new(
-            &tx,
-            VideoSessions::new(String::new(), tokio::sync::mpsc::unbounded_channel().0),
-        )
-    }
-
-    /// Returns the unique identifier for this session state.
-    pub fn id(&self) -> Uuid {
-        self.id
-    }
-
-    pub(crate) async fn teardown(&self) {
-        // stops the session loop and any call or negotiation on it; `end_call` is reserved
-        // for local hang-ups so a call can tell the two apart
-        self.stop_session.cancel();
-        self.video.stop_all(VideoTerminalReason::Teardown).await;
-    }
-
-    /// monitors the session connection to update bandwidth, latency, and push session statuses
-    pub(crate) async fn connection_monitor<C>(
-        &self,
-        connection: Connection,
-        callbacks: Arc<C>,
+impl<'a> PendingDirectCallSlot<'a> {
+    /// Acquires or matches an incoming direct-call pending slot for `peer`.
+    pub(crate) fn try_acquire_incoming(
+        call_slot: &'a CallSlot,
         peer: PublicKey,
-    ) where
-        C: CoreCallbacks + Send + Sync + 'static,
-    {
-        let mut interval = interval(Duration::from_secs(1));
-        interval.tick().await;
-
-        loop {
-            select! {
-                _ = self.stop_session.cancelled() => break,
-                _ = interval.tick() => {
-                    if connection.close_reason().is_some() {
-                        break;
-                    }
-
-                    // track overall bandwidth across all connections
-                    self.upload_bandwidth.store(connection.stats().udp_tx.bytes as usize, Relaxed);
-                    self.download_bandwidth.store(connection.stats().udp_rx.bytes as usize, Relaxed);
-
-                    let paths = connection.paths();
-                    let mut max_data = u64::MIN;
-                    let mut primary_connection: Option<Path> = None;
-
-                    for path in paths.iter() {
-                        let stats = path.stats();
-                        // Log scalar fields only: `Path`'s Debug output includes the whole
-                        // QUIC connection state, which is costly to format every second for
-                        // every path of every session.
-                        debug!(
-                            event = "connection_path",
-                            path.id = ?path.id(),
-                            path.remote = ?path.remote_addr(),
-                            path.selected = path.is_selected(),
-                            path.rtt_ms = path.rtt().as_millis() as u64,
-                        );
-
-                        // the connection with the most bandwidth should be considered primary
-                        let bandwidth = stats.udp_rx.bytes + stats.udp_tx.bytes;
-                        if bandwidth > max_data {
-                            max_data = bandwidth;
-                            primary_connection = Some(path);
-                        }
-                    }
-
-                    if let Some(primary_connection) = primary_connection {
-                        self.latency.store(primary_connection.rtt().as_millis() as usize, Relaxed);
-
-                        callbacks
-                            .session_status(
-                                SessionStatus::Connected {
-                                    relayed: primary_connection.is_relay(),
-                                    remote_address: match primary_connection.remote_addr() {
-                                        TransportAddr::Ip(socket) => socket.ip().to_string(),
-                                        TransportAddr::Relay(relay_url) => relay_identifier(relay_url),
-                                        TransportAddr::Custom(_) => "custom".to_string(),
-                                        _ => "unknown".to_string(),
-                                    },
-                                },
-                                peer,
-                            )
-                            .await;
-                    } else {
-                        info!(event = "no_primary_connection", peer.id = %peer)
-                    }
-                }
+    ) -> Result<Option<Self>> {
+        let (result, snapshot) =
+            call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)?;
+        match result {
+            CallSlotAcquireResult::Acquired | CallSlotAcquireResult::MatchedPendingIncoming => {
+                Ok(Some(Self {
+                    call_slot,
+                    release_snapshot: snapshot,
+                    release_if_session_absent: true,
+                }))
             }
+            // In simultaneous dial, outgoing negotiation still owns the matching generation.
+            CallSlotAcquireResult::MatchedPendingOutgoing => Ok(Some(Self {
+                call_slot,
+                release_snapshot: None,
+                release_if_session_absent: false,
+            })),
+            CallSlotAcquireResult::Failed => Ok(None),
         }
     }
-}
 
-impl Drop for SessionState {
-    fn drop(&mut self) {
-        self.stop_session.cancel();
-    }
-}
-
-#[derive(Clone, Default)]
-struct PeerVolume {
-    /// the volume is stored for updating the multiplier
-    volume: Arc<AtomicF32>,
-
-    /// multiplier is shared with the output processor thread
-    multiplier: Arc<AtomicF32>,
-}
-
-impl PeerVolume {
-    fn new(decibel: f32) -> Self {
-        Self {
-            volume: Arc::new(AtomicF32::new(decibel)),
-            multiplier: Arc::new(AtomicF32::new(db_to_multiplier(decibel))),
+    /// Acquires or matches an outgoing direct-call pending slot for `peer`.
+    pub(crate) fn try_acquire_outgoing(
+        call_slot: &'a CallSlot,
+        peer: PublicKey,
+    ) -> Result<Option<Self>> {
+        let (result, snapshot) =
+            call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)?;
+        match result {
+            CallSlotAcquireResult::Acquired
+            | CallSlotAcquireResult::MatchedPendingIncoming
+            | CallSlotAcquireResult::MatchedPendingOutgoing => Ok(Some(Self {
+                call_slot,
+                release_snapshot: snapshot,
+                release_if_session_absent: false,
+            })),
+            CallSlotAcquireResult::Failed => Ok(None),
         }
     }
-}
 
-fn relay_identifier(relay_url: &iroh::RelayUrl) -> String {
-    let port = relay_url.port().map(|port| format!(":{port}"));
+    pub(crate) fn release_snapshot(&self) -> Option<CallSlotSnapshot> {
+        self.release_snapshot
+    }
 
-    match relay_url.host() {
-        Some(url::Host::Domain(domain)) => {
-            let mut labels = domain.trim_end_matches('.').split('.');
-            let first = labels.next().unwrap_or("unknown");
-            let identifier = if first.eq_ignore_ascii_case("relay") {
-                labels
-                    .next()
-                    .map(|second| format!("{first}.{second}"))
-                    .unwrap_or_else(|| first.to_string())
-            } else {
-                first.to_string()
-            };
-            format!("{identifier}{}", port.as_deref().unwrap_or_default())
+    pub(crate) fn can_release_if_session_absent(&self) -> bool {
+        self.release_if_session_absent
+    }
+
+    /// Releases the pending slot when negotiation fails before handshake.
+    pub(crate) fn release(self) -> Result<()> {
+        if let Some(snapshot) = self.release_snapshot {
+            self.call_slot.release_if_match(snapshot)?;
         }
-        Some(url::Host::Ipv4(address)) => {
-            format!("{address}{}", port.as_deref().unwrap_or_default())
-        }
-        Some(url::Host::Ipv6(address)) => match port {
-            Some(port) => format!("[{address}]{port}"),
-            None => address.to_string(),
-        },
-        None => "unknown".to_string(),
+        Ok(())
     }
 }
 
 #[cfg(test)]
-mod core_state_tests {
-    use super::CoreState;
-    use crate::types::{CodecConfig, NetworkConfig, ScreenshareConfig};
-    use std::sync::atomic::Ordering::Relaxed;
-
-    #[test]
-    fn new_initializes_input_multiplier_at_unity_gain() {
-        let state = CoreState::new(
-            &NetworkConfig::default(),
-            &ScreenshareConfig::default(),
-            &CodecConfig::default(),
-        );
-
-        assert_eq!(state.get_input_volume().load(Relaxed), 1.0);
-    }
-}
-
-#[cfg(test)]
-mod call_slot_tests {
-    use super::{CallSlot, CallSlotAcquireResult, CallSlotState, relay_identifier};
-    use iroh::{RelayUrl, SecretKey};
-
-    #[test]
-    fn relay_identifier_uses_short_distinct_part_of_domain() {
-        let production: RelayUrl = "https://use1-1.relay.n0.iroh.link."
-            .parse()
-            .expect("valid production relay URL");
-        let custom: RelayUrl = "https://relay.example.com"
-            .parse()
-            .expect("valid custom relay URL");
-
-        assert_eq!(relay_identifier(&production), "use1-1");
-        assert_eq!(relay_identifier(&custom), "relay.example");
-    }
-
-    #[test]
-    fn relay_identifier_keeps_ip_and_port_for_local_relays() {
-        let local: RelayUrl = "https://127.0.0.1:3340"
-            .parse()
-            .expect("valid local relay URL");
-
-        assert_eq!(relay_identifier(&local), "127.0.0.1:3340");
-    }
+mod tests {
+    use super::{CallSlot, CallSlotAcquireResult, CallSlotState};
+    use iroh::SecretKey;
 
     impl CallSlot {
         fn try_transition(&self, from: CallSlotState, to: CallSlotState) -> bool {
