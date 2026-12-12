@@ -1,8 +1,9 @@
 pub(crate) mod audio;
+pub(crate) mod connections;
 mod controls;
 pub(crate) mod statistics;
 use crate::internal::messages::AudioHeader;
-use crate::internal::state::SessionState;
+use crate::internal::session::SessionState;
 use atomic_float::AtomicF32;
 pub(crate) use controls::AudioControls;
 use iroh::PublicKey;

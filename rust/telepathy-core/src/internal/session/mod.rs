@@ -1,15 +1,17 @@
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
 use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::media::AudioControls;
 use crate::internal::messages::ProtocolMessage;
-use crate::internal::runtime::RuntimeIntent;
 use crate::internal::video::{VideoMediaDescriptor, VideoSessions};
+use crate::internal::{Result, error::ErrorKind};
 use crate::types::{
-    CodecConfig, NetworkConfig, RecordingConfig, ScreenshareConfig, SessionStatus, VideoSessionId,
-    VideoStartOutcome, VideoStopOutcome, VideoTerminalReason,
+    RecordingConfig, SessionStatus, VideoSessionId, VideoStartOutcome, VideoStopOutcome,
+    VideoTerminalReason,
 };
-use iroh::endpoint::{Connection, Path};
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use iroh::endpoint::{Connection, Path, RecvStream, SendStream};
 use iroh::{PublicKey, TransportAddr};
+use speedy::{Readable, Writable};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
@@ -19,39 +21,12 @@ use tokio::sync::mpsc::Sender;
 use tokio::sync::{Mutex, Notify, RwLock};
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::interval;
+use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::interval;
-
-#[derive(Clone, Default)]
-pub struct CoreState {
-    pub(crate) runtime: Arc<RuntimeIntent>,
-    pub(crate) audio: Arc<AudioControls>,
-
-    /// Authoritative global call-slot guard covering negotiation and active calls.
-    pub call_slot: CallSlot,
-
-    /// Configuration for the screenshare functionality
-    #[allow(dead_code)]
-    pub(crate) screenshare_config: ScreenshareConfig,
-}
-
-impl CoreState {
-    pub(crate) fn new(
-        network_config: &NetworkConfig,
-        screenshare_config: &ScreenshareConfig,
-        codec_config: &CodecConfig,
-    ) -> Self {
-        Self {
-            runtime: Arc::new(RuntimeIntent::new(network_config)),
-            audio: Arc::new(AudioControls::new(codec_config)),
-            screenshare_config: screenshare_config.clone(),
-            ..Self::default()
-        }
-    }
-}
 
 #[derive(Debug)]
 pub(crate) enum VideoCommand {
@@ -423,6 +398,30 @@ fn relay_identifier(relay_url: &iroh::RelayUrl) -> String {
             None => address.to_string(),
         },
         None => "unknown".to_string(),
+    }
+}
+
+/// Writes a message to the stream
+pub(crate) async fn write_message(
+    transport: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
+    message: &ProtocolMessage,
+) -> Result<()> {
+    let buffer = message.write_to_vec()?;
+    transport
+        .send(Bytes::from(buffer))
+        .await
+        .map_err(|_| ErrorKind::TransportSend.into())
+}
+
+/// Reads a message from the stream
+pub(crate) async fn read_message(
+    transport: &mut FramedRead<RecvStream, LengthDelimitedCodec>,
+) -> Result<ProtocolMessage> {
+    if let Some(Ok(buffer)) = transport.next().await {
+        let message = ProtocolMessage::read_from_buffer(&buffer[..])?;
+        Ok(message)
+    } else {
+        Err(ErrorKind::TransportRecv.into())
     }
 }
 

@@ -419,7 +419,7 @@ impl CallSlot {
     /// This is the terminal-clear path used by [`TelepathyCore::reset_sessions`] and is
     /// only safe to call when no `SessionState` in `session_states` is allowed to own
     /// the pending direct-call slot anymore (the per-session ownership invariant in
-    /// [`crate::internal::core::TelepathyCore`] guarantees that a drained session cannot
+    /// [`crate::internal::runtime::TelepathyCore`] guarantees that a drained session cannot
     /// re-acquire a pending slot). Active non-pending states (`Idle`, `ActiveDirect`,
     /// `RoomCall`, `AudioTest`) are left untouched so terminal teardown can never
     /// clobber a live call.

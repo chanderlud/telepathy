@@ -1,19 +1,25 @@
+//! Temporary home for the shared core while stages 2–5 move each lifecycle to its owner.
+//!
 //! `TelepathyCore` lifecycle: session manager spawns per-peer sessions, each session
 //! negotiates incoming or outgoing calls, then transitions into direct [`call_handshake`]
 //! or room [`room_handshake`] handling.
 
-pub(crate) mod manager_states;
-mod video_call;
-use manager_states::ManagerStates;
-use video_call::CallVideo;
+#[cfg(all(test, feature = "native"))]
+mod video_tests;
 
+use super::{
+    JoinHandle, RuntimeIntent, RuntimeSnapshot,
+    manager_states::ManagerStates,
+    retry::manager_retry_delay_ms,
+    room_dials::{RoomDialEvent, RoomDialLaunch, RoomDialScheduler},
+    spawn_task,
+};
 use crate::internal::call::slot::{
     CallSlot, CallSlotSnapshot, CallSlotState, IncomingSlotDecision, OutgoingSlotDecision,
     PendingDirectCallSlot,
 };
-use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::connections::{
-    ConstConnection, DynamicConnection, SharedConnections, audio_input, audio_output,
+use crate::internal::callbacks::{
+    CoreCallbacks, deliver_callback_against_teardown, deliver_callback_against_teardown_with,
 };
 use crate::internal::directory::collision::should_keep_new_session;
 use crate::internal::error::{
@@ -21,27 +27,24 @@ use crate::internal::error::{
     peer_busy_message, peer_goodbye_reason_message, peer_no_response_message,
     peer_not_accepted_message, peer_unexpected_message,
 };
-use crate::internal::helpers::{RoomTaskOutcome, join_room_task_bounded};
+use crate::internal::media::audio::loopback;
+#[cfg(target_os = "ios")]
+use crate::internal::media::audio::{configure_audio_session, deactivate_audio_session};
+use crate::internal::media::connections::{
+    ConstConnection, DynamicConnection, SharedConnections, audio_input, audio_output,
+};
 use crate::internal::media::{
-    StatisticsCollectorState, audio::OutputHelper, statistics::statistics_collector,
+    AudioControls, EarlyCallState, StatisticsCollectorState, audio::OutputHelper,
+    statistics::statistics_collector,
 };
 use crate::internal::messages::{
     AudioHeader, GoodbyeReason, ProtocolMessage, RoomControl, RoomJoinAdmission, RoomMessage,
 };
-use crate::internal::room::RoomRegistry;
-use crate::internal::runtime::RuntimeSnapshot;
-use crate::internal::runtime::{
-    retry::manager_retry_delay_ms,
-    room_dials::{RoomDialEvent, RoomDialLaunch, RoomDialScheduler},
-};
-use crate::internal::state::CoreState;
-use crate::internal::utils::{JoinHandle, spawn_task};
-#[cfg(target_os = "ios")]
-use crate::internal::utils::{configure_audio_session, deactivate_audio_session};
-use crate::internal::utils::{loopback, read_message, write_message};
+use crate::internal::room::{RoomRegistry, RoomTaskOutcome, join_room_task_bounded};
+use crate::internal::session::{SessionState, read_message, write_message};
+use crate::internal::video::call::CallVideo;
 use crate::internal::{
-    ALPN, EarlyCallState, HELLO_TIMEOUT, KEEP_ALIVE, MAX_RINGTONE_LENGTH, Result,
-    SESSION_MAX_FRAME_LENGTH, SessionState,
+    ALPN, HELLO_TIMEOUT, KEEP_ALIVE, MAX_RINGTONE_LENGTH, Result, SESSION_MAX_FRAME_LENGTH,
 };
 use crate::overlay::CONNECTED;
 use crate::overlay::Overlay;
@@ -82,6 +85,34 @@ use wasmtimer::std::Instant;
 use wasmtimer::tokio::{Interval, interval, sleep, sleep_until, timeout};
 
 const ROOM_DIAL_RECONCILE_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Default)]
+pub struct CoreState {
+    pub(crate) runtime: Arc<RuntimeIntent>,
+    pub(crate) audio: Arc<AudioControls>,
+
+    /// Authoritative global call-slot guard covering negotiation and active calls.
+    pub call_slot: CallSlot,
+
+    /// Configuration for the screenshare functionality
+    #[allow(dead_code)]
+    pub(crate) screenshare_config: ScreenshareConfig,
+}
+
+impl CoreState {
+    pub(crate) fn new(
+        network_config: &NetworkConfig,
+        screenshare_config: &ScreenshareConfig,
+        codec_config: &CodecConfig,
+    ) -> Self {
+        Self {
+            runtime: Arc::new(RuntimeIntent::new(network_config)),
+            audio: Arc::new(AudioControls::new(codec_config)),
+            screenshare_config: screenshare_config.clone(),
+            ..Self::default()
+        }
+    }
+}
 
 pub struct TelepathyCore<C, H>
 where
@@ -148,6 +179,14 @@ where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
+    pub async fn shutdown(&self) {
+        self.core_state.runtime.stop_manager.cancel();
+        // A room join that has not published RoomState is invisible to the manager
+        // teardown and to the handle list, so cancel it directly.
+        self.rooms.cancel_unpublished();
+        self.reset_sessions().await;
+    }
+
     pub fn new(
         host: H,
         network_config: &NetworkConfig,
@@ -2872,13 +2911,12 @@ where
         // and proceed to release the slot: a local hang-up ends silently, a
         // session teardown reports the end of the call.
         let call_slot = &self.core_state.call_slot;
-        let connected_delivered = self
-            .deliver_callback_against_teardown_with(
-                o.state.end_call_requested(call_slot),
-                &[&o.state.stop_session],
-                self.callbacks.call_state(CallState::Connected),
-            )
-            .await;
+        let connected_delivered = deliver_callback_against_teardown_with(
+            o.state.end_call_requested(call_slot),
+            &[&o.state.stop_session],
+            self.callbacks.call_state(CallState::Connected),
+        )
+        .await;
         if !connected_delivered {
             info!(
                 event = "call_controller_teardown_during_connected",
@@ -3395,13 +3433,12 @@ where
         // abandon it and proceed straight to clean up so the call slot and
         // room_state are released; otherwise the local hangup is consumed
         // here and the controller never exits.
-        if !self
-            .deliver_callback_against_teardown(
-                &end_call,
-                &[&end_sessions, &operation],
-                self.callbacks.call_state(CallState::Waiting),
-            )
-            .await
+        if !deliver_callback_against_teardown(
+            &end_call,
+            &[&end_sessions, &operation],
+            self.callbacks.call_state(CallState::Waiting),
+        )
+        .await
         {
             return self
                 .cleanup_room_controller(
@@ -3545,13 +3582,12 @@ where
                                 CONNECTED.store(true, Relaxed);
                                 // Frontend callback delivery must not block authoritative
                                 // teardown; abandon Connected and break to cleanup.
-                                if !self
-                                    .deliver_callback_against_teardown(
-                                        &end_call,
-                                        &[&end_sessions, &operation],
-                                        self.callbacks.call_state(CallState::Connected),
-                                    )
-                                    .await
+                                if !deliver_callback_against_teardown(
+                                    &end_call,
+                                    &[&end_sessions, &operation],
+                                    self.callbacks.call_state(CallState::Connected),
+                                )
+                                .await
                                 {
                                     let _ = admission_sender.send(RoomJoinAdmission::Aborted);
                                     break;
@@ -3660,14 +3696,13 @@ where
                             }
                             // Frontend callback delivery must not block authoritative
                             // teardown; abandon RoomJoin and break to cleanup.
-                            if !self
-                                .deliver_callback_against_teardown(
-                                    &end_call,
-                                    &[&end_sessions, &operation],
-                                    self.callbacks
-                                        .call_state(CallState::RoomJoin(state.peer.to_string())),
-                                )
-                                .await
+                            if !deliver_callback_against_teardown(
+                                &end_call,
+                                &[&end_sessions, &operation],
+                                self.callbacks
+                                    .call_state(CallState::RoomJoin(state.peer.to_string())),
+                            )
+                            .await
                             {
                                 break;
                             }
@@ -3682,14 +3717,13 @@ where
                                 {
                                     // Frontend callback delivery must not block authoritative
                                     // teardown; abandon RoomLeave and break to cleanup.
-                                    if !self
-                                        .deliver_callback_against_teardown(
-                                            &end_call,
-                                            &[&end_sessions, &operation],
-                                            self.callbacks
-                                                .call_state(CallState::RoomLeave(peer.to_string())),
-                                        )
-                                        .await
+                                    if !deliver_callback_against_teardown(
+                                        &end_call,
+                                        &[&end_sessions, &operation],
+                                        self.callbacks
+                                            .call_state(CallState::RoomLeave(peer.to_string())),
+                                    )
+                                    .await
                                     {
                                         break;
                                     }

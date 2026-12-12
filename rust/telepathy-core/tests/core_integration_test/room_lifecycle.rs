@@ -3259,7 +3259,7 @@ async fn room_replacement_map_mismatch_tears_down_deferred_predecessor() {
         .await
         .insert(
             peer_b,
-            Arc::new(telepathy_core::internal::state::SessionState::new_for_test()),
+            Arc::new(telepathy_core::internal::session::SessionState::new_for_test()),
         )
         .expect("the replacement should still own the map entry");
     assert_eq!(displaced.id(), replacement.id());

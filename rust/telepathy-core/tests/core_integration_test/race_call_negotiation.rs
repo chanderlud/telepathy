@@ -17,7 +17,7 @@ use telepathy_audio::devices::{AudioHost, MockAudioHost, MockAudioInput, MockAud
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::call::slot::CallSlotState;
 use telepathy_core::internal::callbacks::{MockCoreCallbacks, MockCoreStatisticsCallback};
-use telepathy_core::internal::state::SessionState;
+use telepathy_core::internal::session::SessionState;
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig, NetworkConfig, ScreenshareConfig};
