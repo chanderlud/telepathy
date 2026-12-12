@@ -1,7 +1,7 @@
 ---
 title: "refactor: Decompose Telepathy Core into actors"
 type: refactor
-status: proposed
+status: active
 date: 2026-12-12
 ---
 
@@ -87,6 +87,8 @@ Decide the current, absent or replaced relationship and release in the same dire
 Each numbered stage is a checkpoint. Use the lettered steps as separate review units. Forward to the existing owner until the replacement is ready. Keep each change independently revertible and the tests runnable at every step. No parallel writers, shadow maps, runtime toggles or test-only production entry points.
 
 ### 0. Establish the baseline and move the tests off shared state
+
+See the [baseline and test migration checklist](2026-12-12-core-actors-stage-0.md) for results and the remaining dependencies by stage.
 
 Run the suites below on the base revision. Capture existing failures, callback sequences, startup and teardown timing, room convergence and module sizes. Inventory multiline accesses to `inner`, aliases and construction of internal types in [core integration tests](../../rust/telepathy-core/tests/core_integration_test). Keep a checklist of the exact interleaving and assertion each affected test protects.
 

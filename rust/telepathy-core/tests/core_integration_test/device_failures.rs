@@ -5,7 +5,7 @@ use super::common::{
     assert_call_slot_idle, assert_no_call_ended_contains, build_client,
     build_client_with_accept_probe, build_client_with_options, call_state_snapshot,
     init_test_tracing, shared_relay_map, sorted_room_members, wait_for_call_ended_contains,
-    wait_for_connected, wait_for_sessions, wait_for_slot_idle,
+    wait_for_connected, wait_for_initial_sessions, wait_for_slot_idle,
 };
 
 use iroh::SecretKey;
@@ -73,7 +73,7 @@ async fn setup_output_synchronous_failure_emits_call_ended() {
 
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     client_a
         .telepathy
@@ -169,7 +169,7 @@ async fn setup_output_synchronous_flag_disabled_still_connects() {
 
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     client_a
         .telepathy
@@ -245,7 +245,7 @@ async fn room_output_setup_synchronous_failure_clears_state_and_releases_slot() 
 
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     client_a
         .telepathy
@@ -399,7 +399,7 @@ async fn room_input_error_during_open_clears_state_releases_slot_and_skips_membe
 
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     client_a
         .telepathy
@@ -498,7 +498,7 @@ async fn stale_input_device_returns_room_setup_error_without_call_ended() {
         .await;
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     let error = client_a
         .telepathy
@@ -603,7 +603,7 @@ async fn stale_output_device_ends_direct_call_and_allows_retry() {
         .await;
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     client_a
         .telepathy
@@ -692,7 +692,7 @@ async fn stale_output_device_ends_room_call_and_allows_retry() {
         .await;
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
     client_a
         .telepathy
         .join_room(room_members.clone())
@@ -795,7 +795,7 @@ async fn stale_input_device_ends_direct_call_before_connection_and_allows_retry(
         .await;
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     client_a
         .telepathy
@@ -887,7 +887,7 @@ async fn accepting_callee_stale_input_device_notifies_both_sides_and_releases_sl
         .await;
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     client_a
         .telepathy
@@ -985,7 +985,7 @@ async fn accepting_callee_stale_input_device_releases_slot_when_control_stream_i
         .await;
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     client_a
         .telepathy

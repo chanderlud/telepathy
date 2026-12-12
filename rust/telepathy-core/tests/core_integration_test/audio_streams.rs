@@ -5,8 +5,9 @@ use super::common::{
     build_client_with_accept_probe, build_client_with_options, call_state_snapshot,
     init_test_tracing, shared_relay_map, simulated_realtime_denied, simulated_stream_error,
     simulated_xrun, sorted_room_members, stream_error_scenario, wait_for_call_ended_contains,
-    wait_for_connected, wait_for_no_extra_room_leave, wait_for_room_join_count,
-    wait_for_room_leave_count, wait_for_sessions, wait_for_slot_idle, wait_for_slot_room_call,
+    wait_for_connected, wait_for_initial_sessions, wait_for_no_extra_room_leave,
+    wait_for_room_join_count, wait_for_room_leave_count, wait_for_slot_idle,
+    wait_for_slot_room_call,
 };
 
 use iroh::SecretKey;
@@ -32,7 +33,7 @@ async fn audio_frames_play_in_order() {
     let contact_b = Contact::new("client-b".to_string(), key_b.public().to_string())
         .expect("contact b invalid");
 
-    let playback_log = Arc::new(Mutex::new(Vec::new()));
+    let playback = RecordingOutput::default();
 
     let client_a = build_client(
         relay_map,
@@ -57,7 +58,7 @@ async fn audio_frames_play_in_order() {
         MockAudioHost::new(
             MockAudioInput::default(),
             DEFAULT_SAMPLE_RATE,
-            RecordingOutput::new(playback_log.clone()),
+            playback.clone(),
             DEFAULT_SAMPLE_RATE,
         ),
         Default::default(),
@@ -66,33 +67,20 @@ async fn audio_frames_play_in_order() {
 
     client_a.telepathy.start_session(&contact_b).await;
 
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    client_a.telepathy.inner.core_state.set_input_volume(0.0);
-
-    let b_session = client_a
+    client_a.telepathy.set_input_volume(0.0);
+    client_a
         .telepathy
-        .inner
-        .session_states
-        .read()
+        .start_call(&contact_b)
         .await
-        .get(&contact_b.get_peer_id())
-        .cloned()
-        .unwrap();
-
-    b_session.start_call.notify_one();
-
-    tokio::time::sleep(Duration::from_secs(5)).await;
+        .expect("start audio call");
+    playback.wait_for_frames(30).await;
 
     client_a.telepathy.shutdown().await;
     client_b.telepathy.shutdown().await;
 
-    let log = playback_log.lock().unwrap();
-    assert!(
-        log.len() >= 30,
-        "expected at least 30 playback frames, got {}",
-        log.len()
-    );
+    let log = playback.frames();
     assert!(
         *log.first().unwrap() <= 50,
         "expected first recovered index near stream start, got {}",
@@ -302,9 +290,9 @@ async fn room_input_stream_error_removes_only_failing_peer() {
     client_b.telepathy.start_session(&contact_c).await;
     client_c.telepathy.start_session(&contact_a).await;
     client_c.telepathy.start_session(&contact_b).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
-    wait_for_sessions(&client_a, &contact_c, &client_c, &contact_a).await;
-    wait_for_sessions(&client_b, &contact_c, &client_c, &contact_b).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_c, &client_c, &contact_a).await;
+    wait_for_initial_sessions(&client_b, &contact_c, &client_c, &contact_b).await;
 
     client_a
         .telepathy
@@ -411,7 +399,7 @@ async fn room_stream_error_surfaces_local_message(trigger_input: bool) {
 
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     let shutdown_guard = TwoClientShutdownGuard {
         a: &client_a,
@@ -513,7 +501,7 @@ async fn normal_call_stream_error_surfaces_local_message(trigger_input: bool) {
 
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     client_a
         .telepathy
@@ -700,7 +688,7 @@ async fn normal_call_stream_diagnostic_keeps_call_connected(
 
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     client_a
         .telepathy

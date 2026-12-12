@@ -250,6 +250,46 @@ async fn start_ready(handle: &mut MockHandle) {
     }
 }
 
+/// A second wait on a running handle must observe the requested revision.
+/// It must not launch another manager or replay the original Active callback.
+#[tokio::test(flavor = "multi_thread")]
+async fn repeated_readiness_waits_follow_identity_changes_without_duplicate_starts() {
+    init_test_tracing();
+    let stopped = CallbackGate::new();
+    stopped.release();
+    let log = ManagerStateLog::default();
+    let mut handle = gated_handle(None, &stopped, &log);
+    start_ready(&mut handle).await;
+    handle
+        .start_manager_and_wait()
+        .await
+        .expect("observe current runtime");
+    assert_eq!(log.wait_for_len(2).await, ["Starting", "Active"]);
+
+    let replacement = SecretKey::generate();
+    handle
+        .set_identity(&replacement.to_bytes())
+        .await
+        .expect("replace identity");
+    handle
+        .start_manager_and_wait()
+        .await
+        .expect("apply replacement runtime");
+    // Readiness is observable independently of callback delivery.
+    assert!(
+        shared_address_lookup()
+            .get_endpoint_info(replacement.public())
+            .is_some()
+    );
+    handle.shutdown().await;
+    assert_eq!(
+        log.snapshot(),
+        [
+            "Starting", "Active", "Stopped", "Starting", "Active", "Stopped"
+        ],
+    );
+}
+
 /// Finding `state_lifecycle-1` (docs/findings/2026-12-01-core-race-hunt/state_lifecycle.md#state_lifecycle-1).
 ///
 /// Mechanism: `TelepathyCore::session_manager` tears the manager down in this order:
@@ -622,7 +662,7 @@ async fn race_state_lifecycle_stop_session_during_active_call_emits_no_call_ende
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
 
     // `stop_session` restarts the manager, so client a needs the multi-lifecycle mock.
-    let client_a = build_client_with_options(
+    let mut client_a = build_client_with_options(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -635,7 +675,7 @@ async fn race_state_lifecycle_stop_session_during_active_call_emits_no_call_ende
         ),
         call_states_a.clone(),
         None,
-        ManagerLifecycle::Restartable,
+        ManagerLifecycle::RevisionCycles(2),
     )
     .await;
     let client_b = build_client(

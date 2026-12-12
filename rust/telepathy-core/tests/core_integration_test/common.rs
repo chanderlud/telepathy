@@ -56,13 +56,31 @@ impl<H> ClientHarness<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    pub(super) async fn stop_session_and_wait_for_runtime(&self, contact: &Contact) {
-        let runtime_applied = self.telepathy.inner.core_state.manager_active.notified();
-        tokio::pin!(runtime_applied);
-        runtime_applied.as_mut().enable();
+    pub(super) async fn stop_session_and_wait_for_runtime(&mut self, contact: &Contact) {
         self.telepathy.stop_session(contact).await;
-        runtime_applied.await;
+        // Starting an already running manager is idempotent. Wait for the
+        // revision selected by removal, even if it applied before stop returned.
+        self.telepathy
+            .start_manager_and_wait()
+            .await
+            .expect("apply contact removal");
     }
+}
+
+pub(super) async fn start_ready_manager<H>(
+    handle: &mut MockTelepathyHandle<H>,
+    identity: &SecretKey,
+) where
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    handle
+        .set_identity(&identity.to_bytes())
+        .await
+        .expect("configure client identity");
+    handle
+        .start_manager_and_wait()
+        .await
+        .expect("apply initial runtime");
 }
 
 #[derive(Clone, Default)]
@@ -343,14 +361,30 @@ impl AudioInput for SequencedInput {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct RecordingOutput {
     log: Arc<Mutex<Vec<usize>>>,
+    written: Arc<Notify>,
 }
 
 impl RecordingOutput {
-    pub(super) fn new(log: Arc<Mutex<Vec<usize>>>) -> Self {
-        Self { log }
+    pub(super) async fn wait_for_frames(&self, count: usize) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while self.log.lock().unwrap().len() < count {
+                self.written.notified().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "expected {count} frames, got {}",
+                self.log.lock().unwrap().len()
+            )
+        });
+    }
+
+    pub(super) fn frames(&self) -> Vec<usize> {
+        self.log.lock().unwrap().clone()
     }
 }
 
@@ -362,6 +396,7 @@ impl AudioOutput for RecordingOutput {
     fn write_samples(&mut self, samples: &[f32]) -> Result<usize, telepathy_audio::Error> {
         let idx = (samples[0] / SEQUENCED_STEP).round() as usize;
         self.log.lock().unwrap().push(idx);
+        self.written.notify_one();
         Ok(0)
     }
 }
@@ -1275,9 +1310,7 @@ where
         codec_config,
         mock,
     );
-    *telepathy.inner.core_state.identity.write().await = Some(identity);
-    telepathy.start_manager().await;
-    telepathy.inner.core_state.manager_active.notified().await;
+    start_ready_manager(&mut telepathy, &identity).await;
 
     ClientHarness {
         telepathy,
@@ -1339,9 +1372,7 @@ where
         codec_config,
         mock,
     );
-    *telepathy.inner.core_state.identity.write().await = Some(identity);
-    telepathy.start_manager().await;
-    telepathy.inner.core_state.manager_active.notified().await;
+    start_ready_manager(&mut telepathy, &identity).await;
 
     ClientHarness {
         telepathy,
@@ -1403,9 +1434,7 @@ where
         codec_config,
         mock,
     );
-    *telepathy.inner.core_state.identity.write().await = Some(identity);
-    telepathy.start_manager().await;
-    telepathy.inner.core_state.manager_active.notified().await;
+    start_ready_manager(&mut telepathy, &identity).await;
 
     ClientHarness {
         telepathy,
@@ -1496,9 +1525,7 @@ where
         codec_config,
         mock,
     );
-    *telepathy.inner.core_state.identity.write().await = Some(identity);
-    telepathy.start_manager().await;
-    telepathy.inner.core_state.manager_active.notified().await;
+    start_ready_manager(&mut telepathy, &identity).await;
 
     ClientHarness {
         telepathy,
@@ -2090,6 +2117,31 @@ pub(super) async fn wait_for_no_extra_room_leave(
         "expected no extra RoomLeave events for {peer} during {:?}, got {} before and {} after",
         stability_window, before, after
     );
+}
+
+/// For fresh pairs, wait for an actual transport observation from each peer.
+/// Reconnect and replacement tests must distinguish successive sessions and
+/// cannot use a connection reported by an earlier incarnation.
+pub(super) async fn wait_for_initial_sessions<HA, HB>(
+    a: &ClientHarness<HA>,
+    a_peer: &Contact,
+    b: &ClientHarness<HB>,
+    b_peer: &Contact,
+) where
+    HA: AudioHost + Send + Sync + Clone + 'static,
+    HB: AudioHost + Send + Sync + Clone + 'static,
+{
+    let peer_on_a = a_peer.get_peer_id();
+    let peer_on_b = b_peer.get_peer_id();
+    let within = Duration::from_secs(60);
+    let (on_a, on_b) = tokio::join!(
+        a.session_status_probe
+            .wait_for_connected_count(peer_on_a.as_bytes(), 1, within),
+        b.session_status_probe
+            .wait_for_connected_count(peer_on_b.as_bytes(), 1, within),
+    );
+    assert!(on_a > 0, "no Connected callback for {peer_on_a}");
+    assert!(on_b > 0, "no Connected callback for {peer_on_b}");
 }
 
 pub(super) async fn wait_for_sessions<HA, HB>(
