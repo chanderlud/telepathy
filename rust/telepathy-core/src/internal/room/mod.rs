@@ -1,21 +1,23 @@
+mod controller;
 mod join;
 mod registry;
-pub(crate) use registry::RoomRegistry;
+pub(crate) use registry::{RoomIdentity, RoomRegistry};
 
 use crate::internal::Result;
+use crate::internal::call::slot::CallSlotSnapshot;
 use crate::internal::callbacks::CoreCallbacks;
+use crate::internal::directory::RoomSessions;
 use crate::internal::error::Error;
-#[cfg(target_os = "ios")]
-use crate::internal::media::audio::deactivate_audio_session;
-use crate::internal::runtime::{
-    JoinHandle, RoomControllerCleanup, RoomControllerOutcome, TelepathyCore,
-};
+use crate::internal::media::audio::AudioDevices;
+use crate::internal::runtime::{JoinHandle, TelepathyCore};
+use std::sync::Arc;
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
+use tokio::sync::Notify;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error, warn};
+use tracing::warn;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::timeout;
 
@@ -29,75 +31,18 @@ where
     pub async fn current_room_generation(&self) -> Option<u64> {
         self.rooms.current_generation().await
     }
+}
 
-    pub(crate) async fn cleanup_room_controller(
-        &self,
-        stop_io: &CancellationToken,
-        cleanup: RoomControllerCleanup<H::OutputStream>,
-    ) -> RoomControllerOutcome {
-        let RoomControllerCleanup {
-            end_sessions,
-            room_owner,
-            room_generation,
-            input_handle,
-            connections,
-            statistics_handle,
-            terminal_error,
-            outcome,
-        } = cleanup;
-
-        debug!(event = "room_processing_teardown_start");
-        end_sessions.cancel();
-        #[cfg(target_os = "ios")]
-        deactivate_audio_session();
-        #[cfg(target_family = "wasm")]
-        {
-            *self.web_input.lock().await = None;
-        }
-        stop_io.cancel();
-        let mut terminal_error = terminal_error;
-        if let Some(error) =
-            join_room_io_tasks_bounded(input_handle, "room_input", "teardown").await
-        {
-            record_room_terminal_error(&mut terminal_error, error);
-        }
-        if let Some(error) = join_room_io_tasks_bounded(
-            connections
-                .into_values()
-                .map(|connection| connection.handle),
-            "room_output",
-            "teardown",
-        )
-        .await
-        {
-            record_room_terminal_error(&mut terminal_error, error);
-        }
-        debug!(event = "room_processing_teardown_done");
-        self.rooms.clear_generation(room_generation).await;
-        // Release the slot only against the exact `room_owner` snapshot.
-        if let Err(error) = self.core_state.call_slot.release_if_match(room_owner) {
-            warn!(event = "room_call_slot_release_failed_on_teardown", ?error);
-            record_room_terminal_error(&mut terminal_error, error);
-        }
-        if let Some(mut statistics_handle) = statistics_handle {
-            match timeout(ROOM_TASK_JOIN_TIMEOUT, &mut statistics_handle).await {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    warn!(event = "room_statistics_join_failed_on_teardown", ?error);
-                    record_room_terminal_error(&mut terminal_error, error.into());
-                }
-                Err(error) => {
-                    abort_room_task(&statistics_handle);
-                    warn!(event = "room_statistics_join_timed_out", ?error);
-                    record_room_terminal_error(&mut terminal_error, error.into());
-                }
-            }
-        }
-        if let Some(error) = terminal_error {
-            error!(event = "room_controller_terminated_with_error", ?error);
-        }
-        outcome
-    }
+struct RoomController<C, H> {
+    rooms: Arc<RoomRegistry>,
+    sessions: RoomSessions,
+    devices: AudioDevices<H>,
+    callbacks: Arc<C>,
+    end_sessions: CancellationToken,
+    end_call: Arc<Notify>,
+    operation: CancellationToken,
+    room_owner: CallSlotSnapshot,
+    identity: RoomIdentity,
 }
 
 /// Bounded join classification for room tasks.
@@ -112,7 +57,7 @@ where
 /// `Terminal` covers genuinely unexpected failures: a panic or `JoinError`
 /// observed while awaiting the handle. These can indicate corrupted shared
 /// state and propagate as terminal room errors with user-visible notification.
-pub(crate) enum RoomTaskOutcome {
+enum RoomTaskOutcome {
     PeerLocal,
     Terminal(Error),
 }
@@ -148,7 +93,7 @@ fn abort_room_task<T>(handle: &JoinHandle<T>) {
 }
 
 /// Joins a room task with a bounded timeout and classifies the outcome.
-pub(crate) async fn join_room_task_bounded(
+async fn join_room_task_bounded(
     handle: &mut JoinHandle<Result<()>>,
     task_kind: &'static str,
     event_kind: &'static str,

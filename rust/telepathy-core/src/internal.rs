@@ -358,7 +358,7 @@ where
 
         #[cfg(target_family = "wasm")]
         {
-            if let Err(error) = self.inner.init_web_audio().await {
+            if let Err(error) = self.inner.devices.init_web_audio().await {
                 if let Some(owner) = direct_owner {
                     let _ = self.inner.core_state.call_slot.release_if_match(owner)?;
                 }
@@ -607,7 +607,7 @@ where
         *self.inner.core_state.audio.end_audio_test.lock().await = Some(end_call.clone());
 
         #[cfg(target_family = "wasm")]
-        if let Err(error) = self.inner.init_web_audio().await {
+        if let Err(error) = self.inner.devices.init_web_audio().await {
             // clean up state before propagating error
             self.inner
                 .core_state
@@ -854,7 +854,7 @@ where
 
     /// Lists the input and output devices
     pub fn list_devices(&self) -> Result<(Vec<AudioDevice>, Vec<AudioDevice>)> {
-        let device_list = self.inner.host.list_all_devices().map_err(Error::from)?;
+        let device_list = self.inner.devices.list()?;
         Ok((
             device_list
                 .input_devices

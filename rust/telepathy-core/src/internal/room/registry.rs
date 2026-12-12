@@ -34,7 +34,7 @@ struct UnpublishedJoin {
 
 struct Admission {
     members: HashSet<PublicKey>,
-    hash: u64,
+    identity: RoomIdentity,
     completion: CancellationToken,
 }
 
@@ -64,22 +64,15 @@ struct RoomState {
 
     early_state: EarlyCallState,
 
-    /// Monotonic ownership token bumped every time a new room is established.
-    generation: u64,
+    identity: RoomIdentity,
 }
 
-impl RoomState {
-    /// Computes the room hash from the current member list
-    fn room_hash(&self) -> u64 {
-        room_hash_for_peers(&self.peers)
-    }
-}
-
-/// Atomic snapshot of room-related values
-pub(crate) struct RoomNegotiationSnapshot {
-    pub(crate) local_room_hash: Option<u64>,
-    pub(crate) is_in_room: bool,
-    pub(crate) room_generation: u64,
+/// Only the member hash travels on the wire. The generation pins local
+/// negotiation to one join even when the same members immediately rejoin.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct RoomIdentity {
+    pub(crate) hash: u64,
+    pub(crate) generation: u64,
 }
 
 impl RoomRegistry {
@@ -102,11 +95,8 @@ impl RoomRegistry {
         members: &'a [PublicKey],
         operation: &CancellationToken,
     ) -> Result<PendingRoomJoin<'a>> {
-        let admission = Admission {
-            members: members.iter().copied().collect(),
-            hash: room_hash_for_peers(members),
-            completion: CancellationToken::new(),
-        };
+        let hash = room_hash_for_peers(members);
+        let authorized = members.iter().copied().collect();
         let cancel = operation.child_token();
         // Lock before taking the slot. Observers that see RoomCall must also
         // find the exact admission and cancellation handle in this same turn.
@@ -115,6 +105,15 @@ impl RoomRegistry {
             .slot
             .try_acquire_with_snapshot(CallSlotState::RoomCall)?
             .ok_or(ErrorKind::CallAlreadyActive)?;
+        let identity = RoomIdentity {
+            hash,
+            generation: self.next_generation.fetch_add(1, Relaxed).saturating_add(1),
+        };
+        let admission = Admission {
+            members: authorized,
+            identity,
+            completion: CancellationToken::new(),
+        };
         *pending = Some(UnpublishedJoin {
             owner,
             cancel: cancel.clone(),
@@ -122,6 +121,7 @@ impl RoomRegistry {
         });
         Ok(PendingRoomJoin {
             registry: self,
+            identity,
             owner,
             cancel,
             members,
@@ -163,7 +163,7 @@ impl RoomRegistry {
         false
     }
 
-    fn pending_for(&self, peer: &PublicKey) -> Result<Option<(u64, CancellationToken)>> {
+    fn pending_for(&self, peer: &PublicKey) -> Result<Option<(RoomIdentity, CancellationToken)>> {
         let pending = self.pending();
         let owner = self.slot.snapshot()?;
         Ok(pending
@@ -171,11 +171,11 @@ impl RoomRegistry {
             .filter(|join| join.owner == owner)
             .and_then(|join| join.admission.as_ref())
             .filter(|admission| admission.members.contains(peer))
-            .map(|admission| (admission.hash, admission.completion.clone())))
+            .map(|admission| (admission.identity, admission.completion.clone())))
     }
 
-    pub(crate) fn pending_hash(&self, peer: &PublicKey) -> Result<Option<u64>> {
-        Ok(self.pending_for(peer)?.map(|(hash, _)| hash))
+    fn pending_identity(&self, peer: &PublicKey) -> Result<Option<RoomIdentity>> {
+        Ok(self.pending_for(peer)?.map(|(identity, _)| identity))
     }
 
     pub(crate) async fn admits(&self, peer: &PublicKey) -> Result<bool> {
@@ -188,10 +188,6 @@ impl RoomRegistry {
             .await
             .as_ref()
             .map(|state| state.early_state.clone())
-    }
-
-    pub(crate) fn next_generation(&self) -> u64 {
-        self.next_generation.fetch_add(1, Relaxed).saturating_add(1)
     }
 
     pub(crate) fn request_reconcile(&self) {
@@ -209,13 +205,19 @@ impl RoomRegistry {
         }
     }
 
-    pub(crate) async fn clear_generation(&self, room_generation: u64) {
+    pub(super) async fn finish(&self, generation: u64, owner: CallSlotSnapshot) -> Result<()> {
+        self.clear_generation(generation).await;
+        self.slot.release_if_match(owner)?;
+        Ok(())
+    }
+
+    async fn clear_generation(&self, room_generation: u64) {
         // Clear `room_state` only if it's still the currently installed generation.
         {
             let mut room_guard = self.active.write().await;
             if room_guard
                 .as_ref()
-                .is_some_and(|state| state.generation == room_generation)
+                .is_some_and(|state| state.identity.generation == room_generation)
             {
                 let _ = room_guard.take();
             } else {
@@ -235,7 +237,7 @@ impl RoomRegistry {
         self.active.read().await.as_ref().and_then(|state| {
             (!state.cancel.is_cancelled()).then(|| {
                 (
-                    state.generation,
+                    state.identity.generation,
                     state
                         .peers
                         .iter()
@@ -250,7 +252,11 @@ impl RoomRegistry {
     /// Returns the generation of the currently installed `RoomState`, or
     /// `None` if no room is active.
     pub(crate) async fn current_generation(&self) -> Option<u64> {
-        self.active.read().await.as_ref().map(|s| s.generation)
+        self.active
+            .read()
+            .await
+            .as_ref()
+            .map(|s| s.identity.generation)
     }
 
     pub(crate) async fn contains(&self, peer_id: &PublicKey) -> bool {
@@ -261,67 +267,47 @@ impl RoomRegistry {
             .is_some_and(|room| room.peers.contains(peer_id))
     }
 
-    pub(crate) async fn room_hash(&self) -> Option<u64> {
+    pub(crate) async fn active_for(&self, peer: &PublicKey) -> Option<RoomIdentity> {
         self.active
             .read()
             .await
             .as_ref()
-            .map(|state| state.room_hash())
+            .filter(|state| !state.cancel.is_cancelled() && state.peers.contains(peer))
+            .map(|state| state.identity)
     }
 
-    /// Atomic snapshot of `(local_room_hash, is_in_room_for_peer, room_generation)`
-    pub(crate) async fn snapshot_for_peer(&self, peer_id: &PublicKey) -> RoomNegotiationSnapshot {
-        let room_guard = self.active.read().await;
-        match room_guard.as_ref() {
-            Some(state) => RoomNegotiationSnapshot {
-                local_room_hash: Some(state.room_hash()),
-                is_in_room: state.peers.contains(peer_id),
-                room_generation: state.generation,
-            },
-            None => RoomNegotiationSnapshot {
-                local_room_hash: None,
-                is_in_room: false,
-                room_generation: 0,
-            },
+    pub(crate) async fn incoming_for(&self, peer: &PublicKey) -> Result<Option<RoomIdentity>> {
+        // Publication takes these locks in the same order. No gap between
+        // looking up the live generation and checking pending admission.
+        let active = self.active.read().await;
+        match active.as_ref() {
+            Some(state) => Ok((!state.cancel.is_cancelled() && state.peers.contains(peer))
+                .then_some(state.identity)),
+            None => self.pending_identity(peer),
         }
     }
 
-    /// Atomic snapshot of `(sender, cancel)` for the current `room_state`,
-    /// or `None` if no room is currently active.
     async fn handshake_for_peer(
         &self,
         peer: &PublicKey,
-        expected_room_hash: u64,
+        expected: RoomIdentity,
     ) -> Option<(Sender<RoomMessage>, CancellationToken)> {
-        self.active
-            .read()
-            .await
-            .as_ref()
-            .filter(|state| state.peers.contains(peer) && state.room_hash() == expected_room_hash)
-            .map(|s| (s.sender.clone(), s.cancel.clone()))
-    }
-
-    pub(crate) async fn generation_for_peer(
-        &self,
-        peer: &PublicKey,
-        expected_room_hash: u64,
-    ) -> Option<u64> {
         self.active
             .read()
             .await
             .as_ref()
             .filter(|state| {
                 !state.cancel.is_cancelled()
+                    && state.identity == expected
                     && state.peers.contains(peer)
-                    && state.room_hash() == expected_room_hash
             })
-            .map(|state| state.generation)
+            .map(|s| (s.sender.clone(), s.cancel.clone()))
     }
 
     pub(crate) async fn is_current_dial(&self, peer: &PublicKey, room_generation: u64) -> bool {
         self.active.read().await.as_ref().is_some_and(|state| {
             !state.cancel.is_cancelled()
-                && state.generation == room_generation
+                && state.identity.generation == room_generation
                 && state.peers.contains(peer)
         })
     }
@@ -330,20 +316,20 @@ impl RoomRegistry {
         &self,
         stop_session: &CancellationToken,
         peer: &PublicKey,
-        expected_room_hash: u64,
+        expected: RoomIdentity,
     ) -> Result<Option<(Sender<RoomMessage>, CancellationToken)>> {
         loop {
-            if let Some(active) = self.handshake_for_peer(peer, expected_room_hash).await {
+            if let Some(active) = self.handshake_for_peer(peer, expected).await {
                 return Ok(Some(active));
             }
             if stop_session.is_cancelled() {
                 return Ok(None);
             }
 
-            let Some((hash, completion)) = self.pending_for(peer)? else {
-                return Ok(self.handshake_for_peer(peer, expected_room_hash).await);
+            let Some((identity, completion)) = self.pending_for(peer)? else {
+                return Ok(self.handshake_for_peer(peer, expected).await);
             };
-            if hash != expected_room_hash {
+            if identity != expected {
                 return Ok(None);
             }
             select! {
@@ -359,6 +345,7 @@ impl RoomRegistry {
 /// handoff, dropping the join signals the controller and leaves release to it.
 pub(crate) struct PendingRoomJoin<'a> {
     registry: &'a RoomRegistry,
+    identity: RoomIdentity,
     owner: CallSlotSnapshot,
     members: &'a [PublicKey],
     cancel: CancellationToken,
@@ -367,6 +354,10 @@ pub(crate) struct PendingRoomJoin<'a> {
 }
 
 impl PendingRoomJoin<'_> {
+    pub(super) fn identity(&self) -> RoomIdentity {
+        self.identity
+    }
+
     pub(crate) fn owner(&self) -> CallSlotSnapshot {
         self.owner
     }
@@ -381,7 +372,6 @@ impl PendingRoomJoin<'_> {
 
     pub(crate) async fn publish(
         mut self,
-        generation: u64,
         sender: Sender<RoomMessage>,
         cancel: CancellationToken,
         end_call: Arc<Notify>,
@@ -404,7 +394,7 @@ impl PendingRoomJoin<'_> {
             cancel,
             end_call,
             early_state,
-            generation,
+            identity: self.identity,
         });
         self.published = true;
         pending.take();
@@ -485,21 +475,29 @@ mod tests {
         let outsider = SecretKey::generate().public();
         let operation = CancellationToken::new();
         let join = rooms.begin_join(&peers, &operation).unwrap();
-        let hash = room_hash_for_peers(&[peers[1], peers[0]]);
+        let identity = join.identity();
+        assert_eq!(identity.hash, room_hash_for_peers(&[peers[1], peers[0]]));
         assert_eq!(slot.snapshot().unwrap(), join.owner());
-        assert_eq!(rooms.pending_hash(&peers[0]).unwrap(), Some(hash));
+        assert_eq!(rooms.pending_identity(&peers[0]).unwrap(), Some(identity));
         assert!(rooms.admits(&peers[1]).await.unwrap());
         assert!(!rooms.admits(&outsider).await.unwrap());
         assert!(
             rooms
-                .await_handshake(&operation, &outsider, hash)
+                .await_handshake(&operation, &outsider, identity)
                 .await
                 .unwrap()
                 .is_none()
         );
         assert!(
             rooms
-                .await_handshake(&operation, &peers[0], hash ^ 1)
+                .await_handshake(
+                    &operation,
+                    &peers[0],
+                    RoomIdentity {
+                        hash: identity.hash ^ 1,
+                        ..identity
+                    }
+                )
                 .await
                 .unwrap()
                 .is_none()
@@ -508,7 +506,7 @@ mod tests {
         assert!(
             matches!(rooms.begin_join(&[outsider], &operation), Err(e) if matches!(e.kind,ErrorKind::CallAlreadyActive))
         );
-        assert_eq!(rooms.pending_hash(&peers[1]).unwrap(), Some(hash));
+        assert_eq!(rooms.pending_identity(&peers[1]).unwrap(), Some(identity));
         assert_eq!(rooms.current_generation().await, None);
         let cancel = join.cancellation();
         let owner = join.owner();
@@ -530,8 +528,8 @@ mod tests {
         let operation = CancellationToken::new();
         let join = rooms.begin_join(&peers, &operation).unwrap();
         let first = join.owner();
-        let (hash, completion) = rooms.pending_for(&peers[0]).unwrap().unwrap();
-        let mut waiter = pin!(rooms.await_handshake(&operation, &peers[0], hash));
+        let (identity, completion) = rooms.pending_for(&peers[0]).unwrap().unwrap();
+        let mut waiter = pin!(rooms.await_handshake(&operation, &peers[0], identity));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(waiter.as_mut().poll(&mut cx).is_pending());
         rooms.revoke_admission();
@@ -563,18 +561,17 @@ mod tests {
         let mut join = rooms.begin_join(&peers, &operation).unwrap();
         let owner = join.owner();
         let join_cancel = join.cancellation();
-        let hash = room_hash_for_peers(&peers);
-        let mut waiter = pin!(rooms.await_handshake(&operation, &peers[0], hash));
+        let identity = join.identity();
+        let mut waiter = pin!(rooms.await_handshake(&operation, &peers[0], identity));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(waiter.as_mut().poll(&mut cx).is_pending());
         rooms.revoke_admission();
         let (sender, _receiver) = mpsc::channel(32);
-        let generation = rooms.next_generation();
+        let generation = identity.generation;
         let cancel = CancellationToken::new();
         let end_call = Arc::new(Notify::new());
         join.controller_spawned();
         join.publish(
-            generation,
             sender.clone(),
             cancel.clone(),
             end_call.clone(),
@@ -591,15 +588,94 @@ mod tests {
         assert!(!rooms.cancel_if_match(owner));
         assert!(!join_cancel.is_cancelled());
         rooms.clear_generation(generation.wrapping_sub(1)).await;
-        assert_eq!(
-            rooms.generation_for_peer(&peers[0], hash).await,
-            Some(generation)
-        );
+        assert_eq!(rooms.active_for(&peers[0]).await, Some(identity));
         assert!(rooms.end_call(owner).await);
         assert!(pin!(end_call.notified()).as_mut().poll(&mut cx).is_ready());
         rooms.reset_active().await;
         assert!(stop.is_cancelled());
         assert_eq!(rooms.current_generation().await, None);
+    }
+
+    #[tokio::test]
+    async fn same_members_rejoin_rejects_old_handshake_leave_and_cleanup() {
+        let slot = CallSlot::default();
+        let rooms = RoomRegistry::new(&slot);
+        let peers = members();
+        let operation = CancellationToken::new();
+        let mut first = rooms.begin_join(&peers, &operation).unwrap();
+        let original = rooms.incoming_for(&peers[0]).await.unwrap().unwrap();
+        let first_owner = first.owner();
+        let mut stalled = pin!(rooms.await_handshake(&operation, &peers[0], original));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(stalled.as_mut().poll(&mut cx).is_pending());
+
+        let (sender, receiver) = mpsc::channel(32);
+        first.controller_spawned();
+        first
+            .publish(
+                sender,
+                CancellationToken::new(),
+                Arc::new(Notify::new()),
+                early_state(peers[0]),
+            )
+            .await
+            .unwrap()
+            .stop_previous();
+        let (old_sender, stop) = rooms
+            .await_handshake(&operation, &peers[1], original)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(receiver);
+        stop.cancel();
+        rooms
+            .finish(original.generation, first_owner)
+            .await
+            .unwrap();
+
+        let mut retry = rooms.begin_join(&peers, &operation).unwrap();
+        let current = retry.identity();
+        let owner = retry.owner();
+        assert_eq!(original.hash, current.hash);
+        assert!(current.generation > original.generation);
+        let (sender, mut receiver) = mpsc::channel(32);
+        retry.controller_spawned();
+        retry
+            .publish(
+                sender,
+                CancellationToken::new(),
+                Arc::new(Notify::new()),
+                early_state(peers[0]),
+            )
+            .await
+            .unwrap()
+            .stop_previous();
+
+        // Resume the old negotiation only after the replacement is visible.
+        assert!(stalled.await.unwrap().is_none());
+        assert!(
+            old_sender
+                .send(RoomMessage::Leave {
+                    peer: peers[1],
+                    connection_id: 17
+                })
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        rooms
+            .finish(original.generation, first_owner)
+            .await
+            .unwrap();
+        assert_eq!(slot.snapshot().unwrap(), owner);
+        assert_eq!(rooms.active_for(&peers[0]).await, Some(current));
+        assert!(!rooms.is_current_dial(&peers[0], original.generation).await);
+        assert!(rooms.is_current_dial(&peers[0], current.generation).await);
+        rooms.finish(current.generation, owner).await.unwrap();
+        assert_eq!(slot.current(), CallSlotState::Idle);
     }
 
     #[test]
@@ -621,8 +697,8 @@ mod tests {
         drop(first);
         assert_eq!(slot.snapshot().unwrap(), retry.owner());
         assert_eq!(
-            rooms.pending_hash(&peers[0]).unwrap(),
-            Some(room_hash_for_peers(&peers))
+            rooms.pending_identity(&peers[0]).unwrap(),
+            Some(retry.identity())
         );
         assert!(!retry_completion.is_cancelled());
         assert!(!retry.cancellation().is_cancelled());

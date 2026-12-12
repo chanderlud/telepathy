@@ -1,8 +1,8 @@
 //! Caller-owned room setup and the handoff to a tracked controller.
+use super::RoomController;
 use crate::internal::Result;
 use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::runtime::{JoinHandle, RoomControllerStart, TelepathyCore, spawn_task};
-use crate::types::CallState;
+use crate::internal::runtime::{JoinHandle, TelepathyCore, spawn_task};
 use iroh::SecretKey;
 use std::sync::Arc;
 use telepathy_audio::devices::AudioHost;
@@ -43,7 +43,7 @@ where
 
         #[cfg(target_family = "wasm")]
         {
-            self.init_web_audio().await?;
+            self.devices.init_web_audio().await?;
             if operation.is_cancelled() {
                 return Ok(());
             }
@@ -57,7 +57,7 @@ where
         let end_call = Arc::new(Notify::new());
         // the same early call state is used throughout the room, the real peer ids are set later
         let call_state = tokio::select! {
-            state = self.setup_call(SecretKey::generate().public()) => state?,
+            state = self.devices.setup_call(SecretKey::generate().public()) => state?,
             _ = operation.cancelled() => return Ok(()),
         };
         // `setup_call` can block this worker on a device query. Yield once so a caller that
@@ -68,39 +68,28 @@ where
         if operation.is_cancelled() {
             return Ok(());
         }
-        let room_generation = self.rooms.next_generation();
+        let identity = join.identity();
         let (ready_sender, ready_receiver) = oneshot::channel();
         let (publication_sender, publication_receiver) = oneshot::channel();
         let (controller_completion_sender, mut controller_completion_receiver) = oneshot::channel();
-        let core = self.clone();
-        let controller_cancel = cancel.clone();
-        let controller_end_call = Arc::clone(&end_call);
-        let controller_operation = operation.clone();
-        let controller = async move {
-            let stop_io = Default::default();
-            let outcome = core
-                .room_controller(
-                    receiver,
-                    &stop_io,
-                    RoomControllerStart {
-                        end_sessions: controller_cancel,
-                        end_call: controller_end_call,
-                        operation: controller_operation,
-                        room_owner,
-                        room_generation,
-                        ready_sender,
-                        publication_receiver,
-                    },
-                )
-                .await;
-            let _ = controller_completion_sender.send(());
-            if let Some(message) = outcome.into_message() {
-                core.callbacks
-                    .call_state(CallState::CallEnded(message, false))
-                    .await;
-            }
-            stop_io.cancel();
+        let sessions = self.room_sessions();
+        let controller = RoomController {
+            rooms: self.rooms.clone(),
+            sessions: sessions.clone(),
+            devices: self.devices.clone(),
+            callbacks: self.callbacks.clone(),
+            end_sessions: cancel.clone(),
+            end_call: end_call.clone(),
+            operation: operation.clone(),
+            room_owner,
+            identity,
         }
+        .run(
+            receiver,
+            ready_sender,
+            publication_receiver,
+            controller_completion_sender,
+        )
         .in_current_span();
         if !register_controller(handles, operation, controller).await {
             return Ok(());
@@ -126,13 +115,7 @@ where
 
         // Publish this generation before the controller can process stream errors.
         let Some(publication) = join
-            .publish(
-                room_generation,
-                sender,
-                cancel.clone(),
-                end_call.clone(),
-                call_state,
-            )
+            .publish(sender, cancel.clone(), end_call.clone(), call_state)
             .await
         else {
             abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver).await;
@@ -153,21 +136,14 @@ where
             return Ok(());
         }
         publication.stop_previous();
-        for member in members {
-            let read_guard = tokio::select! {
-                guard = self.session_states.read() => guard,
+        if !members.is_empty() {
+            tokio::select! {
+                biased;
                 _ = operation.cancelled() => {
-                    abort_room_generation(
-                        &cancel,
-                        &end_call,
-                        &mut controller_completion_receiver,
-                    )
-                    .await;
-                    return Ok(());
+                    abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver).await;
                 }
-            };
-            if let Some(state) = read_guard.get(&member) {
-                state.start_call.notify_one();
+                _ = cancel.cancelled() => { let _ = controller_completion_receiver.await; }
+                _ = sessions.notify_members(&members, identity.generation) => {}
             }
         }
         Ok(())
