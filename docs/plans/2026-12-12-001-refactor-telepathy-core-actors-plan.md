@@ -1,0 +1,189 @@
+---
+title: "refactor: Decompose Telepathy Core into actors"
+type: refactor
+status: proposed
+date: 2026-12-12
+---
+
+# Decompose Telepathy Core into actors
+
+**Protect the existing race tests first.** Then extract the call slot and manager policies and move ownership one lifecycle at a time. Reuse the manager, peer and room tasks. Add one new serialization point per manager iteration for session publication and replacement. This directory is the only new long-lived task on the normal direct-call path.
+
+A developer should be able to test changes to room dial backoff with a sequence of events and a clock, without starting audio, a relay or a Flutter runtime. A change to chat admission should stay in the direct call and its tests. Keep real two-peer and room coverage for the behavior at those boundaries.
+
+The migration proceeds from tests and policy extraction to rooms, then runtime supervision. Move the session map into the directory only after those dependencies are narrow. Finish with peer negotiation, per-call commands and removal of the old shared state. The only downstream Rust consumer in scope is `telepathy-cli`.
+
+## What exists today
+
+Source paths below are relative to [telepathy-core/src](../../rust/telepathy-core/src). Line counts include tests at `3617532`. See the [domain glossary](../CONCEPTS.md) for the terminology.
+
+| Source | Lines | Responsibilities to separate |
+| --- | ---: | --- |
+| [internal.rs](../../rust/telepathy-core/src/internal.rs) | 1,267 | Both adapters use `TelepathyHandle<C,H>`. It also mutates the session map, acquires slots, publishes rooms, runs audio tests, gates chat and joins tasks. |
+| [internal/core.rs](../../rust/telepathy-core/src/internal/core.rs) | 6,453 | `TelepathyCore<C,H>` is cloned into workers. Manager setup and scheduling, collision resolution, negotiation, call and room controllers and their registries all live here. Tests start at line 5,671. |
+| [internal/state.rs](../../rust/telepathy-core/src/internal/state.rs) | 2,416 | A clone of `CoreState` shares runtime, call slot, devices, controls and volumes. `SessionState` combines task identity, signals, statistics, video registration and replacement history. |
+| [internal/helpers.rs](../../rust/telepathy-core/src/internal/helpers.rs) | 967 | More methods on the same core own endpoint setup, audio construction, stale status filtering, reset barriers and room cleanup. |
+
+A dial or accept task currently runs through `initialize_session` into `session_outer` and can live for the whole session. A call borrows that session's control stream. A room controller outlives individual member handshakes. `stop_session`, manager reset and worker completion can each remove entries. Splitting the files alone would leave these writers competing.
+
+Keep [ManagerStates](../../rust/telepathy-core/src/internal/core/manager_states.rs), [CallVideo](../../rust/telepathy-core/src/internal/core/video_call.rs), [VideoSessions](../../rust/telepathy-core/src/internal/video.rs) and the [audio connections](../../rust/telepathy-core/src/internal/connections.rs) as existing boundaries. Preserve the Flutter contract, CLI protocol, observable callback ordering, `telepathy/session/2`, frame limits, media formats and platform behavior. No actor framework or feature work is required.
+
+## Target ownership
+
+An actor owns private state and serializes its transitions in a task. The names below describe proposed modules under `internal/`. The facade constructs handles and forwards operations. The actors never receive the facade.
+
+| Owner and lifetime | Commands or inputs | Sole responsibility and observable result |
+| --- | --- | --- |
+| `runtime/manager` per started handle | Desired revision, queued direct dial, endpoint accept, room change, worker completion, stop | Own endpoint iterations, retries, direct and room dial scheduling and worker joins. Publish readiness with the live directory handle and emit manager states. |
+| `directory` per iteration | Begin or complete attempt, admit candidate, promote, reserve or activate direct, retire, stop peer, drain | Own the current peer map, availability, status generations, deferred replacement decisions and continuity across connections. Return scoped session handles, ownership decisions and cleanup work. |
+| `session` per admitted connection | Transport input, start intent, room reconciliation, hang-up and cancellation | Own the framed control stream, keepalive, buffered message and negotiation phase. Run the direct controller or a room handshake in that same task and resume idle reads only when it returns. |
+| `room` per join | Ready, publication acknowledgement, member join/leave, media error, end | Own membership, admitted connections, media tasks and terminal outcome for one room generation. Publish a cancellable membership view for negotiation and dial scheduling. |
+
+Keep the following operations synchronous or local.
+
+- **Runtime intent.** A small store owns the desired identity, contacts, revision and cancellation token. A prepared switch holds the origin store, session gate and exact slot lease through commit or abandonment. Setup and backoff must be interruptible even when the manager is not reading commands.
+- **Call slot.** Preserve one synchronous `CallSlot` for pending incoming/outgoing, active direct, room, audio test and identity switch. An acquisition returns its exact owner in the same critical section. A matched public start owns no release right. Negotiation can inherit release responsibility under the rules below. Preserve generation through glare. Keep synchronous release for leases that have not been transferred.
+- **Room registry.** A handle-scoped registry owns pending admission, the unpublished join's cancellation handle and the published generation. The caller owns setup until handoff. The controller owns live membership and cleanup. The manager can revoke admission without losing the ability to cancel the join.
+- **Call and media.** A direct call is a phase of the peer actor. Give it a fresh command port and its own workers. Keep the audio test caller-owned with an exact end signal. Extract device setup, codec configuration, overlay and statistics into focused dependencies. Pass atomic controls and volume handles directly to audio. Keep samples, packets and video frames off the actor queues.
+
+## Rules at the boundaries
+
+### Admission and backpressure
+
+Use the existing `spawn_task` and `JoinHandle` abstraction for Flutter and native, and retain platform clocks and audio setup. Use bounded Tokio mpsc for new work queues, typed oneshot results for decisions, and versioned observations for repeatable reads. Preserve the existing capacities of 8 for session starts, chat and video commands each, and 32 for room messages initially. Give the new directory a named finite capacity and test it at saturation. Keep existing callback delivery semantics separate.
+
+1. A prepared switch retains the session gate through commit and readiness or drop. For ordinary starts, take the gate to record the contact and capture its revision. Release it before waiting for readiness, queue space or a reply. Adding a contact does not bump the revision. Removing an existing one can replace the runtime. Keep the 30-second readiness bound on dependent starts.
+2. Bind each request to the live iteration, even across retries of the same revision. Recheck after waits. Reserve manager queue capacity before recording an attempt. Pass the permit into a directory turn that tries the gate without waiting, checks the revision and iteration again, coalesces or records the attempt and enqueues its ID synchronously. If the gate is busy, drop the permit, wait outside the actor and revalidate before resubmitting. Reject a changed revision with `RuntimeSuperseded`. Never retain capacity while waiting on a switch. A successful session start acknowledges submission. Connectivity arrives later by callback.
+3. A call with no current session waits only while a direct attempt or its associated inbound candidates can still publish. Return a subscribed availability view in the same turn as the decision to wait. Recheck on change or closure, and race operation cancellation. Never hold the slot while waiting. Without a session or viable attempt, return `NoSessionForContact`.
+4. In one directory turn, check current UUID, iteration and stop state, then synchronously acquire or match the slot. Use the same authority for incoming, outgoing and activation decisions. Carry an owned reservation across any asynchronous setup. Until handoff, keep a new public start reservation provisional and ineligible for re-drive. A dropped reply releases only that provisional acquisition. Revalidate at handoff, then commit the intent, notify the current session and disarm the reservation in one turn. Keep the existing re-drive of pending outgoing intent on replacement.
+5. No directory turn awaits a callback, task, channel send, lock or network operation. Return effects for workers to run. Keep waits for a predecessor, a candidate, a winning dial or a prompt outside the turn. Return results tagged with the identity that authorized the work. Never wait for the manager from the directory.
+
+Cancellation and completion must make progress even with full mailboxes. Use independent cancellation tokens for stop and per-operation abandonment. For a worker that must report completion on drop, register a oneshot with the owner before starting the worker and poll completions alongside commands. Treat a closed result as abandonment. Do not rely on a best-effort send in Drop. Reject new work during drain, map closure to existing API outcomes and never retry an old request against a new iteration.
+
+Keep API-specific failure semantics. A missing manager, readiness timeout or closed dial queue yields `RuntimeNotReady`. Revision waits distinguish `RuntimeSuperseded`, `RuntimeSetupFailed` and `RuntimeManagerStopped`. Preserve the existing successful no-op result when a start observes cancellation before handoff. Preserve `CallAlreadyActive` on contention. An expired call port yields `NoActiveCall` for chat, `NoSession` for video start and `NotFound` for video stop. Preserve transport errors separately.
+
+### Who may end a pending direct call
+
+Preserve the distinction between `try_acquire_or_match_with_owner`, `PendingDirectCallSlot` and `release_pending`. Matching the same generation does not establish that the same session is still responsible.
+
+| Caller | Release rule |
+| --- | --- |
+| Cancelled public start | Only its own uncommitted acquisition. A retry or simultaneous match cannot undo the original. |
+| Incoming negotiation | The acquired or matched incoming generation can be released while current or absent. A match against pending outgoing leaves release to the outgoing side. |
+| Outgoing negotiation | May release the exact acquired or matched pending generation only while current. |
+| Replaced session | Never release its successor's pending generation. If the successor carries the pending outgoing intent, leave it to re-drive without a spurious terminal callback. |
+
+Decide the current, absent or replaced relationship and release in the same directory turn. Test each case with a stale completion after the same peer reacquires the slot. After activation, the controller owns the captured active snapshot through I/O teardown. Release before exposing [terminal call state](../solutions/runtime-errors/terminal-call-state-before-slot-release-2026-08-05.md).
+
+### Shutdown and failure
+
+1. Public shutdown marks the handle stopped, cancels any unpublished join and wakes readiness waiters. A restart cancels only its old iteration. Seal registration of new tasks before taking their handles.
+2. Cancel the iteration and room dials before draining. Withdraw its live directory handle. Emit `Stopped` before waiting for cleanup. In one directory turn, reject publication and reservation, terminalize attempts, detach and signal sessions, cancel parked prompts and candidates, and clear pending direct slots. Wake every predecessor waiting on candidate resolution explicitly. Do not rely on a later lease drop to signal completion. Leave active, room, test and switch leases to their owners.
+3. Signal the published room and perform asynchronous teardown outside the directory. Keep a cleanup phase in the directory. Retain enough identity history to distinguish removed and replaced sessions. Continue serving retirement, transfer cancellation, relation queries and release requests until all dependent workers have finished their cleanup. Join the iteration workers even after an error, then close the directory and endpoint. A controller may outlive the iteration only after it has relinquished directory dependencies. An unexpected directory exit cancels the iteration and wakes callers. Create the next directory only after the prior iteration has joined its workers and closed.
+4. On manager exit, flush callback **invocations**. Public shutdown also joins registered room controllers. Preserve cancellable `Starting` acknowledgement, ordered first polls, abandonable `Active` and non-blocking `Stopped`. Do not make shutdown wait for a frontend to answer the final manager callback. Track observer tasks separately from resource-owning tasks.
+
+## Delivery sequence
+
+Each numbered stage is a checkpoint. Use the lettered steps as separate review units. Forward to the existing owner until the replacement is ready. Keep each change independently revertible and the tests runnable at every step. No parallel writers, shadow maps, runtime toggles or test-only production entry points.
+
+### 0. Establish the baseline and move the tests off shared state
+
+Run the suites below on the base revision. Capture existing failures, callback sequences, startup and teardown timing, room convergence and module sizes. Inventory multiline accesses to `inner`, aliases and construction of internal types in [core integration tests](../../rust/telepathy-core/tests/core_integration_test). Keep a checklist of the exact interleaving and assertion each affected test protects.
+
+| Existing dependency | Replacement and required evidence |
+| --- | --- |
+| Direct identity writes and `manager_active.notified()` in `common.rs` | Use `set_identity` and `start_manager_and_wait` for ready fixtures. Keep separate tests for asynchronous startup and revision-specific readiness. |
+| Map locks deliberately held in `call_lifecycle`, `room_lifecycle` and `session_lifecycle` | Use existing contact, session status, accept and device gates when they stop the same transition. For cancellation between validation and reservation, drive the real directory decision and reply in a colocated test. Prove a cancelled retry leaves the original offer live. |
+| Inserted or removed sessions in `race_call_negotiation` and `session_lifecycle` | Force real competing connections for end-to-end coverage. Exercise precise UUID orderings on the production transition code in crate-local tests. Remove `SessionState::new_for_test` once unused. |
+| Slot, room generation and raw sender inspection | Assert call and room events, successful immediate reuse, absence of stale effects and real queue pressure. Test exact generations on the owner itself. |
+
+**Exit** — Record the replacement test for each old assertion. Keep the original test active until its replacement exists, including when a later stage introduces the necessary owner. Never leave a test waiting on a lock the product no longer takes. Use [observable progress](../solutions/conventions/race-free-test-synchronization-probes-2026-07-28.md) and controlled deadlines.
+
+**Rust API scope** — Remove public mutable fields as soon as their in-tree uses have migrated. Keep actor internals private or `pub(crate)`. No compatibility mirror, deprecation period or external release gate is needed.
+
+**CLI migration** — [runner.rs](../../rust/telepathy-cli/src/runner.rs) uses `NativeTelepathy`, [callbacks.rs](../../rust/telepathy-cli/src/callbacks.rs) uses `NativeCallbacks`, and both use shared types. They already avoid the inner map. Update them in the same change as any native API break. If keeping the old wrapper would expose actor state or force an outer lock across waits, rewrite the runner to own cloneable command handles and a callback/event adapter. Keep [the JSON protocol](../CLI.md) as the system-test contract. Verify ordered commands and request IDs, startup acknowledgement before Active, detached room results, cancellation by dropping the join future, callback stall controls and shutdown.
+
+### 1. Extract policies and a room registry without changing tasks
+
+**1a.** Move `CallSlot`, snapshots, acquisition decisions and matching release tests into `call/slot`. Update in-tree imports. Extract the pure `RoomDialScheduler`, retry curve and collision tie-breaker into their owning modules with existing tests. Pass timestamps into policy transitions. Keep this change mechanical.
+
+**1b.** Separate runtime intent/readiness and prepared leases from audio controls and peer volumes. Move endpoint setup to `runtime`, audio construction and statistics to `media`. Retain shared volume synchronization, live device preferences, the global audio sequence and platform-specific behavior. Replace broad state arguments incrementally.
+
+**1c.** Put all pending and active room access behind a per-handle `RoomRegistry`. Keep active storage behind its current lock initially. In one synchronous operation acquire the room slot and install the exact authorized members, hash, completion and cancellation handle. No mailbox or yield between these steps. Preserve the distinction between revoking pending admission and cancelling an unpublished join. When revocation wakes a waiting handshake it must recheck active membership. Teardown must still be able to find the unpublished join.
+
+**Exit** — Slot, scheduler and admission policies can be tested without a host or endpoint. Verify stale release, simultaneous match, prepared-switch drop, retry exhaustion, rearming and the unpublished join surviving admission removal. No actor or channel behavior has changed.
+
+### 2. Isolate the room actor behind the registry
+
+**2a.** Extract `join_room_with_operation` into caller-side setup and a tracked controller task. The calling future keeps the unpublished drop guard. Before spawn, cancellation releases the exact slot. After spawn, cancellation signals that controller and it owns cleanup. Explicit abort awaits that generation's completion. Drop signals synchronously. Keep the ready → publish → acknowledge barrier for early stream errors. Disarm the guard only on publication.
+
+**2b.** Move `room_controller`, member handling and `cleanup_room_controller` into separate room modules. Use narrow operations to notify current sessions and wake manager reconciliation. The manager reads a published snapshot without a room mailbox round trip and owns scheduling. A room never waits for a manager command to finish. Match local generation as well as member hash on rejoin, preserve goodbye grace, and keep connection tombstones and bounded per-peer task outcomes. Clear only the matching room, request reconciliation, then release its slot. Complete cleanup before reporting a terminal callback.
+
+**Exit** — Cover drop on both sides of spawn, hang-up during a device query, shutdown waiting to register a controller, rejected restart while the room slot is held, iteration cancellation during setup, stream error before publication, immediate rejoin, reconciliation while a join awaits a dial and a late leave from an older generation. Run `room_lifecycle`, `race_room_controller`, `device_failures` and the room system scenarios. See [unpublished room cancellation](../solutions/runtime-errors/unpublished-room-join-cancellation-2026-12-01.md).
+
+### 3. Extract the runtime manager and its iteration
+
+**3a.** Move `start_manager`, `session_manager`, readiness and `ManagerStates` wiring behind a runtime handle. Preserve one non-blocking start and the separate waiting API. Keep setup failure, retry backoff, contact preload before readiness and revision supersession. A prepared switch commits on its origin and retains exclusivity through readiness. Restart while the slot is occupied still fails.
+
+**3b.** Give each iteration a cancellation scope and task owner. Keep accept handshakes, contact lookup, dial I/O and asynchronous teardown off the manager loop. Preserve coalescing between direct and room dials and revalidate after callbacks. Retain the current locked session store in this step. Explicitly track which workers run until session exit and when their completion releases dial capacity.
+
+**3c.** Isolate the gate change described above in its own review. Today `try_start_session` holds the gate through readiness and a send to a bounded channel. First reproduce contention with a stalled setup and, separately, a full start queue. For the locked store use a reserved permit and synchronous gate-protected submission. Stage 4 transfers this final decision to the directory. Verify prepare progresses, abandonment resumes a waiting start, commit supersedes stale submissions, and no contact leaks into a new identity. Do not shorten the prepared token's lease.
+
+**Exit** — `runtime_readiness`, `identity_switch`, `race_state_lifecycle` and `race_manager_dials` prove startup, retry, stopped or superseded waits, late dial/accept rejection and stalled callback handling. Run the manager acknowledgement and stalled-stop system cases. See [iteration scope](../solutions/runtime-errors/manager-iteration-scope-for-dials-and-accepts-2026-12-01.md) and [manager callback ordering](../solutions/runtime-errors/manager-stopped-callback-pins-teardown-2026-12-01.md).
+
+### 4. Transfer session ownership to the directory
+
+This stage carries the most risk because reservation and session replacement must stay atomic. Split policy by peer, availability, collision and offer continuity so the directory loop only routes commands and drives completions.
+
+**4a.** Migrate lookups to narrow queries backed by the current map. Return immutable observations or scoped handles. An observation alone never authorizes a write. Migrate the remaining lock-dependent tests before their barriers disappear.
+
+**4b.** With the original lock still enforcing exclusion, funnel publication, promotion, reservation, release, stop and reset through the same transitions. Move one operation at a time, including callers in `helpers.rs` and `internal.rs`. Separate synchronous decisions from async effects. Preserve these cases explicitly.
+
+- Direct attempt ID, availability version, outbound status generation, session UUID, offer ID and call generation have different lifetimes. A late completion can apply only to its original owner. Keep the direct attempt viable until the dial and associated inbound candidates resolve. Stale retirement cannot reset replacement volume, emit inactive or terminate its call.
+- On glare the lower public key keeps its client connection. A deferred candidate can bootstrap and retain one message. It cannot negotiate until promoted. Cancellation must interrupt each network wait. Resolve sequential aborted or superseding candidates before deciding whether to end a pending call.
+- A room replacement keeps its predecessor alive through admission. Restore it on abort only if viable and the aborting session still owns the entry. A third winner or a finished predecessor prevents restoration. See [deferred teardown](../solutions/runtime-errors/deferred-room-predecessor-teardown-2026-07-28.md).
+- Keep connection collision policy in the directory and simultaneous `Hello` resolution in negotiation. Publish the winner before signalling its predecessor. Mark outbound replacement before stopping the old session. Park its live prompt before the replacement goodbye. Keep the synchronous `AcceptPromptGuard` handoff through a narrow per-iteration registry until replacement and adoption are ordered by the directory. Never depend on queue space in the guard's destructor.
+- Re-arm pending outgoing intent with the same offer ID. Adopt an open prompt by peer and matching pending owner, including the simultaneous-dial case. Reuse an already accepted answer only for the same peer and offer ID. After device setup, a stale acceptance exits without sending another goodbye. Preserve the bounded wait for a winning dial before acknowledgement.
+- On hang-up retain a withdrawal for the replacement to deliver before re-drive. Expiry is keyed by transfer ID. Adoption, withdrawal, prompt crash, expiry and reset must leave exactly one final disposition. Test reset while the replacement is blocked.
+
+**4c.** Replace the storage lock with the directory task, preserving the transition functions. Start it before preload. Bind every worker and request to that iteration's address. Check the live iteration, expected predecessor and candidate ID on promotion, and validate any inherited call ownership in the same turn as publication. During drain that address still accepts cleanup requests. Reject new admissions immediately. Remove the old map and reset barrier only once every reservation and publication uses the directory.
+
+**Exit** — Run `session_lifecycle`, `race_manager_dials`, `race_session_collision`, `race_call_negotiation`, `race_state_lifecycle` and `peer_crypto`. Exercise a dropped reservation reply under queue saturation, shutdown with a predecessor waiting on a parked candidate, a closed directory and a late completion from the previous iteration. Prove one current session, no stranded slot or waiter, no stale status and prompt continuity. Keep `redriven_offer_reaches_callee_before_callers_goodbye`, `accepted_prompt_on_stale_session_aborts_before_hello_ack`, `parked_accept_prompt_expires_when_caller_hangs_up_before_adoption` and `reset_sessions_cancels_parked_accept_prompt` as explicit gates. Run simultaneous-dial, parked-dial and parked-accept system cases.
+
+### 5. Narrow the peer actor and scope commands to a call
+
+**5a.** Move transport bootstrap, idle dispatch, incoming negotiation, outgoing negotiation and the direct controller into focused modules. Keep one reader and writer for `SessionIo`. Preserve first buffered message delivery, keepalive timing, ringtone limits, call-end reasons and handling of a crossing goodbye. A generation-scoped local hang-up stays distinct from session teardown. Preserve the five-second `end_call` fallback without force-releasing another owner.
+
+**5b.** Give each call a fresh port with separate bounded chat and video senders. This removes the dependency of `send_chat` on the video registration and the session-long chat queue. Validate the receiver, live session and exact active owner. Preserve frame checks before taking attachment bytes and the current enqueue and typed video outcomes. While the legacy channel exists, drain stale chat before opening the new registration. Race capacity against closure so a blocked send returns `NoActiveCall`. Queued chat must never reach the next call.
+
+**5c.** On controller exit close admission immediately. Settle pending command replies, cancel outstanding offers and receiver preparation, then stop and join video workers. Keep stopping entries until join and emit one terminal event per video session. Stop and join audio and statistics, release the exact active slot and then deliver any `CallEnded`. Verify blocked preparation and concurrent stop. Keep `race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_next_call` as a regression gate.
+
+**Exit** — Run `call_lifecycle`, `call_end_copy`, `audio_streams`, `device_failures`, `race_call_negotiation`, `race_protocol_transport`, `video_sessions` and video unit/transport tests. Verify local silence versus remote terminal events, slot release before terminal callbacks, immediate redial, a blocked chat send during hang-up and teardown during video startup. The Linux `race_video_transport` module has no runnable reproducer. Use supported capture hardware for end-to-end sender coverage and report any gap.
+
+### 6. Remove the obsolete core and verify the result
+
+Delete the remaining `TelepathyCore` clone graph, catch-all `CoreState`, forwarding adapters and orphaned helpers. Keep `TelepathyHandle` as composition and delegation. Verify that no actor imports the facade, no mutable map escapes, and no new actor receives every service. Confirm each resource-owning task has a cancellation and join path, including error and panic paths.
+
+Report production and test lines separately for the original four files and their replacements. Aim for each new production module to stay under 800 lines as a review guide. Split by decision or lifecycle when a module grows. Show that scheduler and collision policy tests run without a relay or audio host. Compare the same startup, teardown and room scenarios against stage 0. Investigate regressions before deleting the last adapter.
+
+## Review decisions
+
+| Review | Change to the initial design | Where to verify |
+| --- | --- | --- |
+| Claude Opus 5.5 | Preserve synchronous pending room admission and caller drop ownership. Move the room registry and test migration ahead of the directory. | Stages 0–2 |
+| GLM 5.4 | Keep ordinary start waits outside the identity gate. Use snapshots for reconciliation. Resolve parked candidates during drain. | Stages 2–4 |
+| Kimi K3.1 Pro | Keep cleanup requests live during drain, preserve negotiation-specific release rights and close chat admission before media joins. | Stages 4–5 |
+
+## Verification for implementation
+
+Run from the repository root. For each Rust change run formatting, package Clippy, the main suite, focused integration modules and the applicable system scenarios. Check native through the CLI independently of the default Flutter feature. Follow the repository's FRB bindings workflow for any public member change and verify that no actor types leak into Dart. Preserve platform build coverage in CI.
+
+```sh
+cargo fmt --manifest-path rust/Cargo.toml --all
+cargo clippy --manifest-path rust/Cargo.toml -p telepathy_core
+cargo check --manifest-path rust/Cargo.toml -p telepathy-cli --all-targets
+rtk cargo nextest run --manifest-path rust/Cargo.toml --all-targets -E 'not kind(=bench) and not binary(=core_integration_test)'
+rtk cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core --test core_integration_test --features integration-testing
+```
+
+Append a module filter such as `race_manager_dials::` to the final command for focused feedback. For lifecycle changes run the full integration command with `--stress-count 10`. Use the [system test procedure](../SYSTEM-TESTS.md) and [scenario names](../../system-tests/tests/test_scenarios.py) for real CLI, relay and DNS coverage. Run the full system suite at the final checkpoint. Record failures, flakes, unsupported platforms and skipped checks. A longer timeout or extra retry does not establish correctness.
