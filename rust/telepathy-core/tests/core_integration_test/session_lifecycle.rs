@@ -3,8 +3,8 @@ use super::common::{
     assert_no_busy_end, assert_no_call_ended_before_connected, build_client,
     build_client_with_accept_probe, build_client_with_lookup_contacts, build_client_with_options,
     call_state_snapshot, init_test_tracing, shared_address_lookup, shared_relay_map,
-    wait_for_active_transport, wait_for_connected, wait_for_log_line, wait_for_sessions,
-    wait_for_stable_session_pair,
+    wait_for_active_transport, wait_for_connected, wait_for_initial_sessions, wait_for_log_line,
+    wait_for_sessions, wait_for_stable_session_pair,
 };
 
 use iroh::SecretKey;
@@ -17,7 +17,6 @@ use telepathy_core::internal::state::{CallSlotState, SessionState};
 use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig, SessionStatus};
 use tokio::time::sleep;
-use tracing::info;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn session_collision_doesnt_fail() {
@@ -70,29 +69,7 @@ async fn session_collision_doesnt_fail() {
         client_b.telepathy.start_session(&contact_a),
     );
 
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
-
-    let b_session = client_a
-        .telepathy
-        .inner
-        .session_states
-        .read()
-        .await
-        .get(&contact_b.get_peer_id())
-        .cloned()
-        .unwrap();
-    let a_session = client_b
-        .telepathy
-        .inner
-        .session_states
-        .read()
-        .await
-        .get(&contact_a.get_peer_id())
-        .cloned()
-        .unwrap();
-
-    info!("session state a: {:?}", a_session);
-    info!("session state b: {:?}", b_session);
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     client_a
         .telepathy
@@ -672,7 +649,7 @@ async fn memory_address_lookup_resolves_peer_over_relay() {
 
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     client_a
         .telepathy

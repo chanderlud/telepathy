@@ -83,15 +83,12 @@ async fn classical_peer_is_rejected_in_both_roles_over_classical_relay() {
             client.contact_lookup_probe.count(classical_id.as_bytes()),
             0
         );
-        assert!(
-            client
-                .telepathy
-                .inner
-                .session_states
-                .read()
-                .await
-                .is_empty()
-        );
+        let error = client
+            .telepathy
+            .start_call(&contact)
+            .await
+            .expect_err("a rejected peer must not have a callable session");
+        assert_eq!(error.to_string(), "No session found for contact");
 
         client.telepathy.shutdown().await;
         classical.close().await;

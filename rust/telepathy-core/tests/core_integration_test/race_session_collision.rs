@@ -245,7 +245,7 @@ async fn race_session_collision_stop_session_lets_parked_incoming_session_surviv
     let peer_c = contact_c.get_peer_id();
     let peer_d = contact_d.get_peer_id();
 
-    let client_a = build_client_with_options(
+    let mut client_a = build_client_with_options(
         relay_map,
         key_a,
         vec![contact_b.clone(), contact_c.clone(), contact_d.clone()],
@@ -316,37 +316,29 @@ async fn race_session_collision_stop_session_lets_parked_incoming_session_surviv
     client_c.telepathy.start_session(&contact_a).await;
     client_a.contact_lookup_probe.wait_parked().await;
 
-    // 3. The user deletes B while the accept is parked. Removing B from the
-    //    desired runtime cancels the iteration; the new iteration publishes
-    //    (`manager_active`) once the removal's revision is applied.
-    let stop_and_apply = async {
-        let runtime_applied = client_a
-            .telepathy
-            .inner
-            .core_state
-            .manager_active
-            .notified();
-        tokio::pin!(runtime_applied);
-        runtime_applied.as_mut().enable();
-        client_a.telepathy.stop_session(&contact_b).await;
-        runtime_applied.await;
-    };
-    let stop = tokio::time::timeout(RESTART_BUDGET, stop_and_apply);
-    tokio::pin!(stop);
+    // The new runtime cannot apply before the old iteration drains D.
+    // Release the parked accept only once that drain is observable.
+    let lookup = client_a.contact_lookup_probe.clone();
     let d_session_log = d_session_on_a.to_string();
     let drained_markers = ["session_cleaned_up", d_session_log.as_str()];
-    tokio::select! {
-        biased;
-        _ = wait_for_log_line(
-            &drained_markers,
-            "client_a's iteration teardown must drain the map and tear down its session with client_d",
-        ) => {}
-        _ = &mut stop => {}
+    let stop_completed = tokio::time::timeout(RESTART_BUDGET, async {
+        let stop = client_a.stop_session_and_wait_for_runtime(&contact_b);
+        tokio::pin!(stop);
+        tokio::select! {
+            _ = wait_for_log_line(
+                &drained_markers,
+                "drain the session with client_d before releasing the parked accept",
+            ) => {}
+            _ = &mut stop => panic!("runtime applied before the parked accept was released"),
+        }
+        lookup.release_parked();
+        stop.await;
+    })
+    .await
+    .is_ok();
+    if !stop_completed {
+        lookup.release_parked();
     }
-
-    // 4. Let the parked accept resume; it must observe the cancelled iteration.
-    client_a.contact_lookup_probe.release_parked();
-    let stop_completed = matches!(stop.await, Ok(()));
     let ghost_session_on_a = client_a
         .telepathy
         .inner

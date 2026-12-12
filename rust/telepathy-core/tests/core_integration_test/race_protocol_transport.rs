@@ -4,8 +4,8 @@
 use super::common::{
     ClientHarness, ContactLookupProbe, DEFAULT_SAMPLE_RATE, ManagerLifecycle, MockTelepathyHandle,
     SessionStatusProbe, build_client_with_lookup_contacts, construct_mock_callbacks,
-    init_test_tracing, shared_address_lookup, shared_relay_map, wait_for_connected,
-    wait_for_sessions,
+    init_test_tracing, shared_address_lookup, shared_relay_map, start_ready_manager,
+    wait_for_connected, wait_for_initial_sessions,
 };
 use iroh::SecretKey;
 use std::future::Future;
@@ -85,7 +85,7 @@ async fn race_protocol_transport_send_chat_blocks_forever_without_active_call() 
     .await;
 
     client_a.telepathy.start_session(&contact_b).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     // Precondition: no call was ever placed, so no `call_controller` exists to
     // drain the session's chat channel.
@@ -223,9 +223,7 @@ async fn build_chat_client(
             codec_config,
             mock,
         );
-    *telepathy.inner.core_state.identity.write().await = Some(identity);
-    telepathy.start_manager().await;
-    telepathy.inner.core_state.manager_active.notified().await;
+    start_ready_manager(&mut telepathy, &identity).await;
 
     ClientHarness {
         telepathy,
@@ -314,7 +312,7 @@ async fn race_protocol_transport_stale_chat_is_flushed_on_the_next_call() {
     .await;
 
     client_a.telepathy.start_session(&contact_b).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     // Precondition: no call has been placed on either side.
     assert!(
@@ -438,7 +436,7 @@ async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_
     .await;
 
     client_a.telepathy.start_session(&contact_b).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     client_a
         .telepathy

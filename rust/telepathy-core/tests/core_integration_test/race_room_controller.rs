@@ -605,20 +605,9 @@ async fn race_room_controller_shutdown_never_returns_while_join_controller_is_in
     // is after the teardown took room_state (still None here). Only then may
     // the input open complete; otherwise the controller can publish before
     // the teardown runs and the result depends on scheduling.
-    {
-        let mut poll = tokio::time::interval(Duration::from_millis(10));
-        let deadline = tokio::time::Instant::now() + ORPHAN_STEP_BOUND;
-        loop {
-            poll.tick().await;
-            if start_sender.is_closed() {
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the manager must exit for the shutdown before the input gate opens"
-            );
-        }
-    }
+    timeout(ORPHAN_STEP_BOUND, start_sender.closed())
+        .await
+        .expect("the manager must exit before the input gate opens");
     input_open_gate.release();
 
     // Positive convergence first: the join either publishes a room and

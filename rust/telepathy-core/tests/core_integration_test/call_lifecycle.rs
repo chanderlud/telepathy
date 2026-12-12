@@ -18,13 +18,12 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
-use telepathy_audio::devices::{AudioHost, MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::state::{CallSlotAcquireResult, CallSlotState};
+use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
+use telepathy_core::internal::state::CallSlotState;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig, SessionStatus};
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
-use uuid::Uuid;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cancelled_start_call_before_acquisition_leaves_slot_idle() {
@@ -2075,148 +2074,6 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn cancelled_start_call_releases_only_acquisition_time_ownership_not_post_acquisition_state()
-{
-    init_test_tracing();
-
-    let client = build_client(
-        shared_relay_map(),
-        SecretKey::generate(),
-        vec![],
-        &CodecConfig::new(true, true, 5.0),
-        MockAudioHost::new(
-            MockAudioInput::default(),
-            DEFAULT_SAMPLE_RATE,
-            MockAudioOutput,
-            DEFAULT_SAMPLE_RATE,
-        ),
-        Arc::new(Mutex::new(Vec::new())),
-    )
-    .await;
-
-    let peer = SecretKey::generate().public();
-    let call_slot = client.telepathy.inner.core_state.call_slot.clone();
-
-    // `start_call_with_operation`'s acquisition path: claim the pending outgoing
-    // slot and capture its ownership snapshot under a single lock hold.
-    let (result, owner) = call_slot
-        .try_acquire_or_match_with_owner(CallSlotState::PendingOutgoing, peer)
-        .expect("acquisition on an idle slot should succeed");
-    assert_eq!(result, CallSlotAcquireResult::Acquired);
-    let acquisition_snapshot = owner.expect("Acquired result must carry an ownership snapshot");
-    assert_eq!(acquisition_snapshot.state, CallSlotState::PendingOutgoing);
-    assert_eq!(acquisition_snapshot.direct_peer, Some(peer));
-    let acquisition_generation = acquisition_snapshot.generation;
-
-    // Reproduce the post-acquisition transition `call_handshake` performs once
-    // the peer accepts. `transition_pending_to_active_for_peer` preserves the
-    // generation, so a non-atomic snapshot captured after this transition would
-    // share the acquisition generation but report `ActiveDirect` — the exact
-    // stale-owner race the atomic acquisition eliminates.
-    assert!(
-        call_slot
-            .transition_pending_to_active_for_peer(peer)
-            .unwrap(),
-        "pending slot must transition to ActiveDirect for the acquiring peer"
-    );
-
-    let after_transition = call_slot
-        .snapshot()
-        .expect("snapshot after transition should succeed");
-    assert_eq!(after_transition.state, CallSlotState::ActiveDirect);
-    assert_eq!(after_transition.direct_peer, Some(peer));
-    assert_eq!(
-        after_transition.generation, acquisition_generation,
-        "transition_pending_to_active_for_peer must preserve the acquisition generation"
-    );
-
-    // The cancellation path in `start_call_with_operation` releases only against
-    // the acquisition-time snapshot. The state mismatch (PendingOutgoing vs
-    // ActiveDirect) is what the atomic snapshot guarantees it always observes.
-    let released = call_slot
-        .release_if_match(acquisition_snapshot)
-        .expect("release_if_match should not error");
-    assert!(
-        !released,
-        "cancelling the original operation must not release the active slot a \
-         concurrent handshake transitioned to after acquisition; the atomic \
-         acquisition-time snapshot must not match the post-transition state"
-    );
-
-    let final_snapshot = call_slot.snapshot().expect("final snapshot should succeed");
-    assert_eq!(final_snapshot.state, CallSlotState::ActiveDirect);
-    assert_eq!(final_snapshot.direct_peer, Some(peer));
-    assert_eq!(final_snapshot.generation, acquisition_generation);
-
-    call_slot.release().expect("cleanup release should succeed");
-    client.telepathy.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn cancelled_start_call_releases_only_acquisition_time_ownership_not_replacement_generation()
-{
-    init_test_tracing();
-
-    let client = build_client(
-        shared_relay_map(),
-        SecretKey::generate(),
-        vec![],
-        &CodecConfig::new(true, true, 5.0),
-        MockAudioHost::new(
-            MockAudioInput::default(),
-            DEFAULT_SAMPLE_RATE,
-            MockAudioOutput,
-            DEFAULT_SAMPLE_RATE,
-        ),
-        Arc::new(Mutex::new(Vec::new())),
-    )
-    .await;
-
-    let peer_a = SecretKey::generate().public();
-    let peer_b = SecretKey::generate().public();
-    let call_slot = client.telepathy.inner.core_state.call_slot.clone();
-
-    let (result, owner_a) = call_slot
-        .try_acquire_or_match_with_owner(CallSlotState::PendingOutgoing, peer_a)
-        .expect("acquisition for peer_a on an idle slot should succeed");
-    assert_eq!(result, CallSlotAcquireResult::Acquired);
-    let acquisition_snapshot = owner_a.expect("Acquired result must carry an ownership snapshot");
-    let acquisition_generation = acquisition_snapshot.generation;
-
-    // Release peer_a and re-acquire for peer_b, mirroring the replacement path
-    // `start_call_with_operation`'s cancellation must not clobber: the new owner
-    // gets a fresh generation.
-    call_slot.release().expect("release should succeed");
-    let (result, owner_b) = call_slot
-        .try_acquire_or_match_with_owner(CallSlotState::PendingOutgoing, peer_b)
-        .expect("re-acquisition for peer_b on an idle slot should succeed");
-    assert_eq!(result, CallSlotAcquireResult::Acquired);
-    let replacement_snapshot =
-        owner_b.expect("re-Acquired result must carry an ownership snapshot");
-    assert_ne!(
-        replacement_snapshot.generation, acquisition_generation,
-        "replacement acquisition must bump the generation"
-    );
-
-    let released = call_slot
-        .release_if_match(acquisition_snapshot)
-        .expect("release_if_match should not error");
-    assert!(
-        !released,
-        "cancelling the original operation must not release a replacement \
-         acquisition's slot (different generation)"
-    );
-
-    let final_snapshot = call_slot.snapshot().expect("final snapshot should succeed");
-    assert_eq!(final_snapshot.state, CallSlotState::PendingOutgoing);
-    assert_eq!(final_snapshot.direct_peer, Some(peer_b));
-    assert_eq!(final_snapshot.generation, replacement_snapshot.generation);
-
-    call_slot.release().expect("cleanup release should succeed");
-    client.telepathy.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn parked_connected_callback_does_not_block_end_call() {
     init_test_tracing();
     let relay_map = shared_relay_map();
@@ -3562,34 +3419,20 @@ async fn setup_parked_prompt_glare(
     )
 }
 
-/// Polls Bob's session map until his listener session is replaced, which is the
-/// point where his accept prompt parked in the transfer registry.
-async fn wait_for_prompt_parked<H>(
-    client_b: &ClientHarness<H>,
-    peer_a: &PublicKey,
-    listener_id: Uuid,
-) where
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
-    let replaced = async {
-        loop {
-            let current = client_b
-                .telepathy
-                .inner
-                .session_states
-                .read()
-                .await
-                .get(peer_a)
-                .map(|state| state.id());
-            if current != Some(listener_id) {
-                return;
-            }
-            sleep(Duration::from_millis(25)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(60), replaced)
-        .await
-        .unwrap_or_else(|_| panic!("bob's listener session should be replaced by his dial"));
+/// Alice holds the incoming dial before publication. Bob's old session
+/// must have dropped its prompt guard before the test resets or hangs up.
+async fn wait_for_prompt_parked(peer_a: &PublicKey) {
+    let peer = peer_a.to_string();
+    wait_for_log_line(
+        &["session_stopped_during_accept_prompt", &peer],
+        "Bob's listener was replaced during the prompt",
+    )
+    .await;
+    wait_for_log_line(
+        &["session_cleaned_up", &peer],
+        "Bob's old listener finished parking the prompt",
+    )
+    .await;
 }
 
 /// Recreates `test_caller_cancel_during_glare_then_room` from
@@ -3614,21 +3457,12 @@ async fn caller_cancel_during_glare_allows_immediate_room_join_without_second_pr
         dropped: AtomicBool::new(false),
     };
 
-    let listener_id = client_b
-        .telepathy
-        .inner
-        .session_states
-        .read()
-        .await
-        .get(&peer_a)
-        .map(|state| state.id())
-        .expect("bob should register the listener session");
     // Hold Bob's winning dial on Alice's side right after its handshake, so
     // Alice's replacement session cannot install before she hangs up.
     client_a.contact_lookup_probe.park_next(peer_b.as_bytes());
     client_b.session_status_probe.release_connecting();
     client_a.contact_lookup_probe.wait_parked().await;
-    wait_for_prompt_parked(&client_b, &peer_a, listener_id).await;
+    wait_for_prompt_parked(&peer_a).await;
 
     client_a.telepathy.end_call().await;
     client_a.contact_lookup_probe.release_parked();
@@ -3740,35 +3574,24 @@ async fn reset_sessions_cancels_parked_accept_prompt() {
     init_test_tracing();
     let relay_map = shared_relay_map();
     let codec_config = CodecConfig::new(true, true, 5.0);
-    let (client_a, client_b, contact_a, _contact_b, accept_probe_b, _states_a) =
+    let (client_a, client_b, contact_a, contact_b, accept_probe_b, _states_a) =
         setup_parked_prompt_glare(relay_map, &codec_config).await;
     let peer_a = contact_a.get_peer_id();
 
-    // Hold Alice's session map so her collision handling cannot install the
-    // replacement session: no re-driven Hello arrives and Bob's prompt stays parked.
-    let alice_session_lock = client_a.telepathy.inner.session_states.write().await;
-    let listener_id = client_b
-        .telepathy
-        .inner
-        .session_states
-        .read()
-        .await
-        .get(&peer_a)
-        .map(|state| state.id())
-        .expect("bob should register the listener session");
+    // Block installation on Alice's side so the new session cannot re-drive
+    // the offer and adopt Bob's parked prompt.
+    client_a
+        .contact_lookup_probe
+        .park_next(contact_b.get_peer_id().as_bytes());
 
     client_b.session_status_probe.release_connecting();
-    wait_for_prompt_parked(&client_b, &peer_a, listener_id).await;
+    client_a.contact_lookup_probe.wait_parked().await;
+    wait_for_prompt_parked(&peer_a).await;
 
-    let shutdown_b = client_b.telepathy.shutdown();
-    tokio::pin!(shutdown_b);
+    assert_eq!(accept_probe_b.cancelled.load(Relaxed), 0);
     tokio::join!(
-        async {
-            shutdown_b.await;
-        },
-        async {
-            accept_probe_b.wait_cancelled().await;
-        }
+        client_b.telepathy.shutdown(),
+        accept_probe_b.wait_cancelled()
     );
     wait_for_slot_idle(
         &client_b,
@@ -3780,7 +3603,7 @@ async fn reset_sessions_cancels_parked_accept_prompt() {
     assert_eq!(accept_probe_b.cancelled.load(Relaxed), 1);
     assert_eq!(accept_probe_b.accepted.load(Relaxed), 0);
 
-    drop(alice_session_lock);
+    client_a.contact_lookup_probe.release_parked();
     client_a.telepathy.shutdown().await;
 }
 
@@ -3792,38 +3615,36 @@ async fn parked_accept_prompt_expires_when_caller_hangs_up_before_adoption() {
     init_test_tracing();
     let relay_map = shared_relay_map();
     let codec_config = CodecConfig::new(true, true, 5.0);
-    let (client_a, client_b, contact_a, _contact_b, accept_probe_b, _states_a) =
+    let (client_a, client_b, contact_a, contact_b, accept_probe_b, _states_a) =
         setup_parked_prompt_glare(relay_map, &codec_config).await;
     let peer_a = contact_a.get_peer_id();
 
-    // Hold Alice's session map through the expiry window so her replacement
-    // session cannot install and no re-driven Hello can adopt Bob's prompt.
-    let alice_session_lock = client_a.telepathy.inner.session_states.write().await;
-    let listener_id = client_b
-        .telepathy
-        .inner
-        .session_states
-        .read()
-        .await
-        .get(&peer_a)
-        .map(|state| state.id())
-        .expect("bob should register the listener session");
+    // Block installation on Alice's side so the new session cannot re-drive
+    // the offer and adopt Bob's parked prompt.
+    client_a
+        .contact_lookup_probe
+        .park_next(contact_b.get_peer_id().as_bytes());
 
     client_b.session_status_probe.release_connecting();
-    wait_for_prompt_parked(&client_b, &peer_a, listener_id).await;
+    client_a.contact_lookup_probe.wait_parked().await;
+    wait_for_prompt_parked(&peer_a).await;
 
     // Alice hangs up while her replacement is still blocked: Bob's prompt can
     // never be adopted and must expire on its own.
-    let end_call_a = client_a.telepathy.end_call();
-    tokio::pin!(end_call_a);
-
+    assert_eq!(accept_probe_b.cancelled.load(Relaxed), 0);
+    client_a.telepathy.end_call().await;
     accept_probe_b.wait_cancelled().await;
+    wait_for_log_line(
+        &["parked_accept_transfer_expired", &peer_a.to_string()],
+        "only expiry can close the prompt while the replacement is blocked",
+    )
+    .await;
+    assert_eq!(accept_probe_b.cancelled.load(Relaxed), 1);
     assert_eq!(accept_probe_b.opened.load(Relaxed), 1);
     assert_eq!(accept_probe_b.accepted.load(Relaxed), 0);
     wait_for_slot_idle(&client_b, &peer_a.to_string()).await;
 
-    drop(alice_session_lock);
-    end_call_a.await;
+    client_a.contact_lookup_probe.release_parked();
     client_b.telepathy.shutdown().await;
     client_a.telepathy.shutdown().await;
 }

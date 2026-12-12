@@ -5,8 +5,8 @@ use super::common;
 use super::common::{
     ClientHarness, DEFAULT_SAMPLE_RATE, PendingAcceptProbe, TwoClientShutdownGuard,
     assert_call_slot_idle, build_client, build_client_with_accept_probe, call_state_snapshot,
-    init_test_tracing, log_lines_containing, shared_relay_map, wait_for_connected,
-    wait_for_log_line, wait_for_log_line_count, wait_for_sessions,
+    init_test_tracing, log_lines_containing, shared_relay_map, start_ready_manager,
+    wait_for_connected, wait_for_log_line, wait_for_log_line_count, wait_for_sessions,
 };
 use iroh::{RelayMap, SecretKey};
 use std::sync::atomic::Ordering::Relaxed;
@@ -187,9 +187,7 @@ where
         codec_config,
         mock,
     );
-    *telepathy.inner.core_state.identity.write().await = Some(identity);
-    telepathy.start_manager().await;
-    telepathy.inner.core_state.manager_active.notified().await;
+    start_ready_manager(&mut telepathy, &identity).await;
 
     ClientHarness {
         telepathy,

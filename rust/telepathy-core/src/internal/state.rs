@@ -1987,6 +1987,8 @@ mod call_slot_tests {
             .unwrap();
         assert_eq!(result, CallSlotAcquireResult::Acquired);
         let acquisition_snapshot = owner.expect("Acquired must carry an ownership snapshot");
+        assert_eq!(acquisition_snapshot.state, CallSlotState::PendingOutgoing);
+        assert_eq!(acquisition_snapshot.direct_peer, Some(peer));
         let acquisition_generation = acquisition_snapshot.generation;
 
         assert!(
@@ -2033,10 +2035,12 @@ mod call_slot_tests {
         let acquisition_snapshot = owner_a.expect("Acquired must carry an ownership snapshot");
 
         slot.release().unwrap();
-        let (result, _owner_b) = slot
+        let (result, owner_b) = slot
             .try_acquire_or_match_with_owner(CallSlotState::PendingOutgoing, peer_b)
             .unwrap();
         assert_eq!(result, CallSlotAcquireResult::Acquired);
+        let replacement = owner_b.expect("replacement must carry an ownership snapshot");
+        assert_ne!(replacement.generation, acquisition_snapshot.generation);
 
         let released = slot.release_if_match(acquisition_snapshot).unwrap();
         assert!(
@@ -2048,6 +2052,7 @@ mod call_slot_tests {
         let final_snapshot = slot.snapshot().unwrap();
         assert_eq!(final_snapshot.state, CallSlotState::PendingOutgoing);
         assert_eq!(final_snapshot.direct_peer, Some(peer_b));
+        assert_eq!(final_snapshot, replacement);
 
         slot.release().unwrap();
     }

@@ -1128,7 +1128,7 @@ async fn room_peer_disconnect_then_rejoin_emits_leave_then_join() {
     )
     .await;
 
-    let client_b = build_client_with_options(
+    let mut client_b = build_client_with_options(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -1230,7 +1230,7 @@ async fn room_multiple_quick_reconnects_do_not_emit_stale_room_leave() {
     )
     .await;
 
-    let client_b = build_client_with_options(
+    let mut client_b = build_client_with_options(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -1348,7 +1348,7 @@ async fn room_reconnect_does_not_emit_stale_room_leave() {
     )
     .await;
 
-    let client_b = build_client_with_options(
+    let mut client_b = build_client_with_options(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -2150,7 +2150,7 @@ async fn room_peer_leave_and_rejoin_reestablishes_mesh() {
     )
     .await;
 
-    let client_c = build_client_with_options(
+    let mut client_c = build_client_with_options(
         relay_map,
         key_c,
         vec![contact_a.clone(), contact_b.clone()],

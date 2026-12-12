@@ -1,28 +1,28 @@
 use super::common::{
-    DEFAULT_SAMPLE_RATE, assert_no_call_ended_before_connected, assert_no_call_ended_contains,
-    build_client, call_state_snapshot, init_test_tracing, shared_relay_map,
-    wait_for_call_ended_contains, wait_for_connected, wait_for_sessions,
+    CallbackCapturingAudioHost, DEFAULT_SAMPLE_RATE, StreamErrorProbe,
+    assert_no_call_ended_before_connected, build_client, call_state_snapshot, init_test_tracing,
+    shared_relay_map, wait_for_call_ended_contains, wait_for_connected, wait_for_initial_sessions,
 };
 
 use iroh::SecretKey;
 use std::sync::{Arc, Mutex};
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::state::CallSlotState;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig};
 
-#[tokio::test(flavor = "multi_thread")]
-async fn outgoing_call_busy_emits_localized_copy() {
+/// Start the real audio test and wait for the output stream to open before
+/// calling. This exercises the same busy response a second caller sees.
+async fn call_during_audio_test() -> Vec<CallState> {
     init_test_tracing();
     let relay_map = shared_relay_map();
     let codec_config = CodecConfig::new(true, true, 5.0);
 
     let key_a = SecretKey::generate();
     let key_b = SecretKey::generate();
-    let contact_a = Contact::new("busy-client-a".to_string(), key_a.public().to_string())
-        .expect("contact a invalid");
-    let contact_b = Contact::new("busy-client-b".to_string(), key_b.public().to_string())
-        .expect("contact b invalid");
+    let contact_a =
+        Contact::new("Alice".to_string(), key_a.public().to_string()).expect("contact a invalid");
+    let contact_b =
+        Contact::new("Björk".to_string(), key_b.public().to_string()).expect("contact b invalid");
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
 
@@ -40,62 +40,55 @@ async fn outgoing_call_busy_emits_localized_copy() {
         call_states_a.clone(),
     )
     .await;
+    let output = StreamErrorProbe::new();
     let client_b = build_client(
         relay_map,
         key_b,
         vec![contact_a.clone()],
         &codec_config,
-        MockAudioHost::new(
-            MockAudioInput::default(),
-            DEFAULT_SAMPLE_RATE,
-            MockAudioOutput,
-            DEFAULT_SAMPLE_RATE,
-        ),
+        CallbackCapturingAudioHost::new(StreamErrorProbe::new(), output.clone()),
         Default::default(),
     )
     .await;
 
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    // Force Bob's slot into `AudioTest` so his listener rejects Alice's `Hello` with
-    // `Busy`. We use the slot API directly (rather than `audio_test()`) because the
-    // latter drives a real call loop that would block on `end_call`.
-    assert!(
-        client_b
+    let (audio, ()) = tokio::join!(client_b.telepathy.audio_test(), async {
+        output.wait_captured().await;
+        client_a
             .telepathy
-            .inner
-            .core_state
-            .call_slot
-            .try_acquire(CallSlotState::AudioTest, None)
-            .expect("slot acquire should succeed"),
-        "Bob's slot must be acquirable for the busy test setup"
-    );
-
-    client_a
-        .telepathy
-        .start_call(&contact_b)
-        .await
-        .expect("alice should start the outgoing call");
-
-    let busy_message = format!("{} is busy", contact_b.nickname());
-    wait_for_call_ended_contains(&call_states_a, &busy_message, true, "alice").await;
-
-    assert_no_call_ended_contains(&call_states_a, "Busy", "alice");
-
-    // Release Bob's `AudioTest` slot so `shutdown` (which only touches
-    // `PendingDirect*`/`ActiveDirect`/`RoomCall`) can take it cleanly.
-    client_b
-        .telepathy
-        .inner
-        .core_state
-        .call_slot
-        .release()
-        .expect("slot release should succeed");
-
+            .start_call(&contact_b)
+            .await
+            .expect("start outgoing call");
+        wait_for_call_ended_contains(
+            &call_states_a,
+            &format!("{} is busy", contact_b.nickname()),
+            true,
+            "alice",
+        )
+        .await;
+        client_b.telepathy.end_call().await;
+    });
+    audio.expect("hang up the audio test");
     client_a.telepathy.shutdown().await;
     client_b.telepathy.shutdown().await;
+    call_state_snapshot(&call_states_a)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn outgoing_call_busy_emits_localized_copy() {
+    let states = call_during_audio_test().await;
+    assert!(
+        states.iter().any(|state| matches!(
+            state, CallState::CallEnded(message, true) if message == "Björk is busy"
+        )),
+        "unexpected call transcript: {states:?}"
+    );
+    assert!(!states.iter().any(|state| matches!(
+        state, CallState::CallEnded(message, _) if message.contains("Busy")
+    )));
 }
 
 #[test]
@@ -210,7 +203,7 @@ async fn normal_hangup_emits_silent_call_ended_for_remote_peer() {
 
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     // Drive a connected direct call.
     client_a
@@ -327,92 +320,10 @@ fn generic_controller_failure_emits_localized_copy() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn raw_internal_error_strings_never_reach_call_ended() {
-    init_test_tracing();
-    let relay_map = shared_relay_map();
-    let codec_config = CodecConfig::new(true, true, 5.0);
-
-    let key_a = SecretKey::generate();
-    let key_b = SecretKey::generate();
-    let contact_a = Contact::new("raw-error-client-a".to_string(), key_a.public().to_string())
-        .expect("contact a invalid");
-    let contact_b = Contact::new("raw-error-client-b".to_string(), key_b.public().to_string())
-        .expect("contact b invalid");
-
-    let call_states_a = Arc::new(Mutex::new(Vec::new()));
-
-    let client_a = build_client(
-        relay_map,
-        key_a,
-        vec![contact_b.clone()],
-        &codec_config,
-        MockAudioHost::new(
-            MockAudioInput::default(),
-            DEFAULT_SAMPLE_RATE,
-            MockAudioOutput,
-            DEFAULT_SAMPLE_RATE,
-        ),
-        call_states_a.clone(),
-    )
-    .await;
-    let client_b = build_client(
-        relay_map,
-        key_b,
-        vec![contact_a.clone()],
-        &codec_config,
-        MockAudioHost::new(
-            MockAudioInput::default(),
-            DEFAULT_SAMPLE_RATE,
-            MockAudioOutput,
-            DEFAULT_SAMPLE_RATE,
-        ),
-        Default::default(),
-    )
-    .await;
-
-    client_a.telepathy.start_session(&contact_b).await;
-    client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
-
-    // Drive the busy path: Bob's slot is `AudioTest` so he rejects Alice's `Hello`
-    // with `Busy`. Acquire the slot directly rather than driving `audio_test()`
-    // (which blocks on a real call loop).
-    assert!(
-        client_b
-            .telepathy
-            .inner
-            .core_state
-            .call_slot
-            .try_acquire(CallSlotState::AudioTest, None)
-            .expect("slot acquire should succeed"),
-        "Bob's slot must be acquirable for the busy test setup"
-    );
-    client_a
-        .telepathy
-        .start_call(&contact_b)
-        .await
-        .expect("alice should start the outgoing call");
-
-    wait_for_call_ended_contains(
-        &call_states_a,
-        &format!("{} is busy", contact_b.nickname()),
-        true,
-        "alice",
-    )
-    .await;
-    // Release Bob's `AudioTest` slot before the call-state snapshot so
-    // the shutdown path doesn't race with our walk.
-    client_b
-        .telepathy
-        .inner
-        .core_state
-        .call_slot
-        .release()
-        .expect("slot release should succeed");
-
+    let states = call_during_audio_test().await;
     // Walk every captured `CallEnded` and assert no known internal Display
     // string leaked through. Closed set: any new emission violating this contract
     // must add a row here AND be routed through `CallEndMessage`.
-    let states = call_state_snapshot(&call_states_a);
     let forbidden_substrings = [
         // `ErrorKind::Poison` wording
         "Poison",
@@ -499,7 +410,4 @@ async fn raw_internal_error_strings_never_reach_call_ended() {
             );
         }
     }
-
-    client_a.telepathy.shutdown().await;
-    client_b.telepathy.shutdown().await;
 }

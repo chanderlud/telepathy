@@ -3,7 +3,7 @@
 
 use super::common::{
     DEFAULT_SAMPLE_RATE, ManagerLifecycle, build_client_with_options, init_test_tracing,
-    shared_address_lookup, shared_relay_map,
+    shared_address_lookup, shared_relay_map, start_ready_manager,
 };
 use iroh::{PublicKey, RelayMap, SecretKey};
 use std::collections::HashMap;
@@ -345,9 +345,7 @@ async fn build_gated_client(
         codec_config,
         mock,
     );
-    *telepathy.inner.core_state.identity.write().await = Some(identity);
-    telepathy.start_manager().await;
-    telepathy.inner.core_state.manager_active.notified().await;
+    start_ready_manager(&mut telepathy, &identity).await;
 
     GatedClient {
         telepathy,

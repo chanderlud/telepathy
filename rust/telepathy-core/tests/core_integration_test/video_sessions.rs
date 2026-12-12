@@ -1,6 +1,6 @@
 use super::common::{
     DEFAULT_SAMPLE_RATE, ManagerLifecycle, TwoClientShutdownGuard, build_client_with_options,
-    init_test_tracing, shared_relay_map, wait_for_connected, wait_for_sessions,
+    init_test_tracing, shared_relay_map, wait_for_connected, wait_for_initial_sessions,
 };
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -26,7 +26,7 @@ async fn idle_session_rejects_video_before_active_call_uses_existing_behavior() 
         .expect("contact b must be valid");
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let client_a = build_client_with_options(
+    let mut client_a = build_client_with_options(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -39,10 +39,10 @@ async fn idle_session_rejects_video_before_active_call_uses_existing_behavior() 
         ),
         Arc::clone(&call_states_a),
         None,
-        ManagerLifecycle::Restartable,
+        ManagerLifecycle::RevisionCycles(2),
     )
     .await;
-    let client_b = build_client_with_options(
+    let mut client_b = build_client_with_options(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -55,7 +55,7 @@ async fn idle_session_rejects_video_before_active_call_uses_existing_behavior() 
         ),
         Arc::clone(&call_states_b),
         None,
-        ManagerLifecycle::Restartable,
+        ManagerLifecycle::RevisionCycles(2),
     )
     .await;
     let shutdown_guard = TwoClientShutdownGuard {
@@ -66,7 +66,7 @@ async fn idle_session_rejects_video_before_active_call_uses_existing_behavior() 
 
     client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     for _ in 0..2 {
         assert_eq!(
@@ -123,6 +123,8 @@ async fn idle_session_rejects_video_before_active_call_uses_existing_behavior() 
     timeout(Duration::from_secs(15), client_a.telepathy.end_call())
         .await
         .expect("call teardown must not hang after a no-config screenshare request");
+    shutdown_guard.disarm();
+    drop(shutdown_guard);
     client_a.stop_session_and_wait_for_runtime(&contact_b).await;
     client_b.stop_session_and_wait_for_runtime(&contact_a).await;
     assert_eq!(
@@ -130,8 +132,6 @@ async fn idle_session_rejects_video_before_active_call_uses_existing_behavior() 
         CallSlotState::Idle
     );
 
-    shutdown_guard.disarm();
-    drop(shutdown_guard);
     client_a.telepathy.shutdown().await;
     client_b.telepathy.shutdown().await;
 }
