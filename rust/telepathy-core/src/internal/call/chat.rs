@@ -3,22 +3,15 @@
 //! call's port for its controller to write.
 
 use crate::internal::SESSION_MAX_FRAME_LENGTH;
-use crate::internal::call::port::OutgoingChat;
-use crate::internal::callbacks::CoreCallbacks;
+use crate::internal::call::port::{CallPorts, OutgoingChat};
 use crate::internal::error::{Error, ErrorKind};
 use crate::internal::messages::Attachment;
-use crate::internal::runtime::TelepathyCore;
 use crate::types::ChatMessage;
 use speedy::{LittleEndian, Writable, Writer};
 use std::mem;
-use telepathy_audio::devices::AudioHost;
 use tracing::warn;
 
-impl<C, H> TelepathyCore<C, H>
-where
-    C: CoreCallbacks + Send + Sync + 'static,
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
+impl CallPorts {
     /// Sends a chat message to the peer of the active direct call.
     ///
     /// Chat only travels inside a direct call, on that call's own port. Without an
@@ -30,12 +23,12 @@ where
             return Err(ErrorKind::AttachmentsTooLarge.into());
         }
 
-        let Some(port) = self.call_port(message.receiver).await else {
+        let Some(port) = self.open_port(message.receiver).await else {
             warn!(
                 event = "edge_case",
                 case = "send_chat_without_active_call",
                 peer.id = %message.receiver,
-                slot.state = ?self.core_state.call_slot.current()
+                slot.state = ?self.call_slot.current()
             );
             return Err(ErrorKind::NoActiveCall.into());
         };

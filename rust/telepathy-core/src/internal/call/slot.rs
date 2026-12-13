@@ -17,10 +17,10 @@ pub enum CallSlotState {
     IdentitySwitch,
 }
 
-/// Result of [`CallSlot::try_acquire_or_match`].
+/// Result of [`CallSlot::try_acquire_or_match_with_snapshot`].
 ///
 /// `Matched*` variants report which pending state the held slot was in. The caller asked for
-/// `state` (the first argument to `try_acquire_or_match`) and the held slot was already in a
+/// `state` (the first argument to `try_acquire_or_match_with_snapshot`) and the held slot was already in a
 /// compatible pending state; the variant identifies that held state so the caller can decide
 /// whether the match is the same direction (idempotent retry) or the opposite direction
 /// (e.g. accepting a peer's incoming prompt while asking for an outgoing slot).
@@ -112,7 +112,11 @@ impl CallSlot {
     }
 
     /// Atomically claims the call slot from idle, bumping the ownership generation.
-    pub fn try_acquire(&self, state: CallSlotState, peer: Option<PublicKey>) -> Result<bool> {
+    pub(crate) fn try_acquire(
+        &self,
+        state: CallSlotState,
+        peer: Option<PublicKey>,
+    ) -> Result<bool> {
         let mut inner = self
             .inner
             .lock()
@@ -129,30 +133,9 @@ impl CallSlot {
         }
     }
 
-    /// Atomically claims the slot from idle, or confirms it is already compatible for `peer`.
-    ///
-    /// Succeeds when:
-    /// - the slot is idle and becomes `state` for `peer`, or
-    /// - `state` is a pending direct-call state and the slot is already pending for
-    ///   the same `peer` (including simultaneous dial).
-    ///
-    /// On `Acquired` the ownership generation is bumped so a stale snapshot from a prior
-    /// owner can never match this new acquisition. On `Matched*` the existing generation is
-    /// preserved so the matched peer observes the same ownership token the original acquirer
-    /// would have used. The `Matched*` variant reports the held pending state, so callers
-    /// that asked for `PendingOutgoing` can distinguish a same-peer retry
-    /// (`MatchedPendingOutgoing`, idempotent) from accepting a peer's incoming prompt
-    /// (`MatchedPendingIncoming`).
-    pub fn try_acquire_or_match(
-        &self,
-        state: CallSlotState,
-        peer: PublicKey,
-    ) -> Result<CallSlotAcquireResult> {
-        Ok(self.try_acquire_or_match_with_snapshot(state, peer)?.0)
-    }
-
-    /// Atomic variant of [`try_acquire_or_match`] that also returns the exact
-    /// [`CallSlotSnapshot`] captured under the same mutex acquisition.
+    /// Variant of [`try_acquire_or_match_with_snapshot`] that returns the
+    /// [`CallSlotSnapshot`] captured under the same mutex acquisition only when it
+    /// records this call's own acquisition.
     ///
     /// The returned snapshot is `Some(_)` only on [`CallSlotAcquireResult::Acquired`]:
     /// it reflects precisely the ownership this call established (the new pending
@@ -175,7 +158,7 @@ impl CallSlot {
     /// cancellation release a call this operation never owned.
     ///
     /// [`Failed`]: CallSlotAcquireResult::Failed
-    pub fn try_acquire_or_match_with_owner(
+    pub(crate) fn try_acquire_or_match_with_owner(
         &self,
         state: CallSlotState,
         peer: PublicKey,
@@ -189,8 +172,24 @@ impl CallSlot {
         ))
     }
 
-    /// Atomic acquisition result plus exact snapshot of either newly acquired or matched state.
-    /// Callers decide whether matched state represents releasable ownership for their protocol path.
+    /// Atomically claims the slot from idle, or confirms it is already compatible for `peer`.
+    ///
+    /// Succeeds when:
+    /// - the slot is idle and becomes `state` for `peer`, or
+    /// - `state` is a pending direct-call state and the slot is already pending for
+    ///   the same `peer` (including simultaneous dial).
+    ///
+    /// On `Acquired` the ownership generation is bumped so a stale snapshot from a prior
+    /// owner can never match this new acquisition. On `Matched*` the existing generation is
+    /// preserved so the matched peer observes the same ownership token the original acquirer
+    /// would have used. The `Matched*` variant reports the held pending state, so callers
+    /// that asked for `PendingOutgoing` can distinguish a same-peer retry
+    /// (`MatchedPendingOutgoing`, idempotent) from accepting a peer's incoming prompt
+    /// (`MatchedPendingIncoming`).
+    ///
+    /// Also returns the exact snapshot of either the newly acquired or the matched
+    /// state. Callers decide whether matched state represents releasable ownership
+    /// for their protocol path.
     pub(crate) fn try_acquire_or_match_with_snapshot(
         &self,
         state: CallSlotState,
@@ -270,10 +269,6 @@ impl CallSlot {
         }
     }
 
-    pub fn transition_pending_to_active_for_peer(&self, peer: PublicKey) -> Result<bool> {
-        Ok(self.activate_direct_call(peer)?.is_some())
-    }
-
     pub(crate) fn activate_direct_call(&self, peer: PublicKey) -> Result<Option<CallSlotSnapshot>> {
         let mut inner = self
             .inner
@@ -295,7 +290,7 @@ impl CallSlot {
         }
     }
 
-    pub fn release(&self) -> Result<()> {
+    pub(crate) fn release(&self) -> Result<()> {
         let mut inner = self
             .inner
             .lock()
@@ -330,7 +325,7 @@ impl CallSlot {
     /// generation check additionally guards against release/reacquire cycles that reuse the
     /// same `(state, peer)` pair — a stale snapshot from the prior owner will not match the
     /// post-reacquire slot.
-    pub fn release_if_match(&self, expected: CallSlotSnapshot) -> Result<bool> {
+    pub(crate) fn release_if_match(&self, expected: CallSlotSnapshot) -> Result<bool> {
         let mut inner = self
             .inner
             .lock()
@@ -365,7 +360,7 @@ impl CallSlot {
     /// capture the snapshot in one operation. Returns `Ok(Some(snapshot))`
     /// when the slot moved from idle to `state`, `Ok(None)` when the slot was
     /// not idle so begin can surface `ManagerRestartDuringCall`.
-    pub fn try_acquire_with_snapshot(
+    pub(crate) fn try_acquire_with_snapshot(
         &self,
         state: CallSlotState,
     ) -> Result<Option<CallSlotSnapshot>> {
@@ -387,7 +382,7 @@ impl CallSlot {
         }
     }
 
-    pub fn release_if_pending_for_peer(&self, peer: PublicKey) -> Result<()> {
+    pub(crate) fn release_if_pending_for_peer(&self, peer: PublicKey) -> Result<()> {
         let mut inner = self
             .inner
             .lock()
@@ -416,14 +411,13 @@ impl CallSlot {
     /// Clears a `PendingIncoming` or `PendingOutgoing` slot, regardless of which peer
     /// (if any) currently owns it, in a single lock acquisition.
     ///
-    /// This is the terminal-clear path used by [`TelepathyCore::reset_sessions`] and is
-    /// only safe to call when no `SessionState` in `session_states` is allowed to own
-    /// the pending direct-call slot anymore (the per-session ownership invariant in
-    /// [`crate::internal::runtime::TelepathyCore`] guarantees that a drained session cannot
-    /// re-acquire a pending slot). Active non-pending states (`Idle`, `ActiveDirect`,
+    /// This is the terminal-clear path the directory's drain turn uses, and is only safe
+    /// to call when no session is allowed to own the pending direct-call slot anymore
+    /// (the drain detaches every session in the same turn and rejects new reservations,
+    /// so a drained session cannot re-acquire a pending slot). Active non-pending states (`Idle`, `ActiveDirect`,
     /// `RoomCall`, `AudioTest`) are left untouched so terminal teardown can never
     /// clobber a live call.
-    pub fn clear_pending_direct(&self) -> Result<bool> {
+    pub(crate) fn clear_pending_direct(&self) -> Result<bool> {
         let mut inner = self
             .inner
             .lock()
@@ -712,8 +706,9 @@ mod tests {
         let peer = SecretKey::generate().public();
 
         assert_eq!(
-            slot.try_acquire_or_match(CallSlotState::PendingOutgoing, peer)
-                .unwrap(),
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
+                .unwrap()
+                .0,
             CallSlotAcquireResult::Acquired
         );
         assert_eq!(slot.current(), CallSlotState::PendingOutgoing);
@@ -729,8 +724,9 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(
-            slot.try_acquire_or_match(CallSlotState::PendingOutgoing, peer)
-                .unwrap(),
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
+                .unwrap()
+                .0,
             CallSlotAcquireResult::MatchedPendingOutgoing
         );
 
@@ -741,8 +737,9 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(
-            slot.try_acquire_or_match(CallSlotState::PendingIncoming, peer)
-                .unwrap(),
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)
+                .unwrap()
+                .0,
             CallSlotAcquireResult::MatchedPendingIncoming
         );
     }
@@ -760,8 +757,9 @@ mod tests {
         // held state is reported by the matched variant so the caller can decide whether to
         // notify on top of an already-pending outgoing request.
         assert_eq!(
-            slot.try_acquire_or_match(CallSlotState::PendingIncoming, peer)
-                .unwrap(),
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)
+                .unwrap()
+                .0,
             CallSlotAcquireResult::MatchedPendingOutgoing
         );
         let after = slot.snapshot().unwrap();
@@ -783,8 +781,9 @@ mod tests {
         // held state is reported by the matched variant so the caller can distinguish
         // "accept the incoming prompt" (MatchedPendingIncoming) from a same-direction retry.
         assert_eq!(
-            slot.try_acquire_or_match(CallSlotState::PendingOutgoing, peer)
-                .unwrap(),
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
+                .unwrap()
+                .0,
             CallSlotAcquireResult::MatchedPendingIncoming
         );
         let after = slot.snapshot().unwrap();
@@ -804,8 +803,9 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(
-            slot.try_acquire_or_match(CallSlotState::PendingOutgoing, other)
-                .unwrap(),
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, other)
+                .unwrap()
+                .0,
             CallSlotAcquireResult::Failed
         );
     }
@@ -822,8 +822,9 @@ mod tests {
         );
         let before = slot.snapshot().unwrap();
         assert_eq!(
-            slot.try_acquire_or_match(CallSlotState::PendingOutgoing, other)
-                .unwrap(),
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, other)
+                .unwrap()
+                .0,
             CallSlotAcquireResult::Failed
         );
         assert_eq!(slot.snapshot().unwrap(), before);
@@ -843,8 +844,9 @@ mod tests {
             let before = slot.snapshot().unwrap();
 
             assert_eq!(
-                slot.try_acquire_or_match(CallSlotState::PendingOutgoing, peer)
-                    .unwrap(),
+                slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
+                    .unwrap()
+                    .0,
                 CallSlotAcquireResult::Failed,
                 "{state:?} must not match a pending outgoing request"
             );
@@ -853,7 +855,7 @@ mod tests {
     }
 
     #[test]
-    fn call_slot_transition_pending_to_active_for_peer() {
+    fn call_slot_activates_pending_direct_call_for_peer() {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
 
@@ -861,7 +863,7 @@ mod tests {
             slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer))
                 .unwrap()
         );
-        assert!(slot.transition_pending_to_active_for_peer(peer).unwrap());
+        assert!(slot.activate_direct_call(peer).unwrap().is_some());
         assert_eq!(slot.current(), CallSlotState::ActiveDirect);
     }
 
@@ -874,7 +876,7 @@ mod tests {
         use std::thread;
         use std::time::Duration;
 
-        // The refactor this test guards against must keep `try_acquire_or_match` from
+        // The refactor this test guards against must keep `try_acquire_or_match_with_snapshot` from
         // returning `Matched*` for a peer that has already released the slot, even when
         // a competing thread is racing to release and re-acquire it for a different
         // peer.
@@ -882,7 +884,7 @@ mod tests {
         // The observer thread waits until the releaser has *committed* peer_b as
         // the new owner — meaning the releaser's `try_acquire(peer_b)` has
         // already returned `true` — and only then evaluates
-        // `try_acquire_or_match` for peer_a. A `Matched*` here would mean the
+        // `try_acquire_or_match_with_snapshot` for peer_a. A `Matched*` here would mean the
         // ownership transition from peer_a to peer_b was lost — the exact
         // regression this test guards against.
         //
@@ -938,13 +940,13 @@ mod tests {
                      after peer_a released; another caller must have stolen it"
                 );
                 // Signal the observer that peer_b now owns the slot. Any
-                // subsequent `try_acquire_or_match(peer_a)` call must
+                // subsequent `try_acquire_or_match_with_snapshot(peer_a)` call must
                 // observe peer_b's ownership and return `Failed`.
                 peer_b_tx.send(()).unwrap();
             });
 
             // Observer thread: wait until peer_b has committed, then call
-            // `try_acquire_or_match` for the old owner peer_a. The result must
+            // `try_acquire_or_match_with_snapshot` for the old owner peer_a. The result must
             // be `Failed` because the slot is now owned by peer_b. A `Matched*`
             // here would mean the ownership transition from peer_a to peer_b
             // was lost — the exact regression this test guards against.
@@ -959,8 +961,9 @@ mod tests {
                 // after peer_b has definitely taken the slot.
                 peer_b_rx.recv().unwrap();
                 let result = observer_slot
-                    .try_acquire_or_match(CallSlotState::PendingOutgoing, peer_a)
-                    .unwrap();
+                    .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer_a)
+                    .unwrap()
+                    .0;
                 if matches!(
                     result,
                     CallSlotAcquireResult::MatchedPendingIncoming
@@ -975,13 +978,13 @@ mod tests {
 
             assert!(
                 !observer_matched.load(Ordering::SeqCst),
-                "iteration {iteration}: try_acquire_or_match returned Matched* for peer_a \
+                "iteration {iteration}: try_acquire_or_match_with_snapshot returned Matched* for peer_a \
                  after peer_a had already released and peer_b had re-acquired the slot"
             );
 
             // The slot must end up owned by peer_b at the end of the race:
             // the releaser's reacquire succeeded and the observer's
-            // `try_acquire_or_match` did not change ownership.
+            // `try_acquire_or_match_with_snapshot` did not change ownership.
             assert_eq!(slot.current(), CallSlotState::PendingOutgoing);
             assert_eq!(slot.snapshot().unwrap().direct_peer, Some(peer_b));
 
@@ -1063,7 +1066,7 @@ mod tests {
         // releasing against it after a concurrent handshake transitioned the slot
         // to ActiveDirect must NOT release the active call.
         //
-        // transition_pending_to_active_for_peer preserves the generation, so a
+        // activate_direct_call preserves the generation, so a
         // non-atomic snapshot taken after the transition would share the
         // generation but report ActiveDirect; release_if_match against it would
         // succeed and release the active call. The atomic snapshot reports the
@@ -1082,7 +1085,7 @@ mod tests {
         let acquisition_generation = acquisition_snapshot.generation;
 
         assert!(
-            slot.transition_pending_to_active_for_peer(peer).unwrap(),
+            slot.activate_direct_call(peer).unwrap().is_some(),
             "pending slot must transition to ActiveDirect for the acquiring peer"
         );
         let after_transition = slot.snapshot().unwrap();
@@ -1090,7 +1093,7 @@ mod tests {
         assert_eq!(after_transition.direct_peer, Some(peer));
         assert_eq!(
             after_transition.generation, acquisition_generation,
-            "transition_pending_to_active_for_peer must preserve the acquisition generation"
+            "activate_direct_call must preserve the acquisition generation"
         );
 
         let released = slot.release_if_match(acquisition_snapshot).unwrap();
@@ -1266,7 +1269,7 @@ mod tests {
 
         // Snapshot the expected owner *before* the long-running call path, mirroring
         // the fixed expectation now captured in `call_handshake` immediately after
-        // `transition_pending_to_active_for_peer` succeeds.
+        // `activate_direct_call` succeeds.
         let expected_active = slot.snapshot().unwrap();
         assert_eq!(expected_active.state, CallSlotState::ActiveDirect);
         assert_eq!(expected_active.direct_peer, Some(peer_a));
@@ -1409,7 +1412,7 @@ mod tests {
         assert_eq!(slot.current(), CallSlotState::Idle);
     }
 
-    /// Regression test for the slot-generation token across `try_acquire_or_match`.
+    /// Regression test for the slot-generation token across `try_acquire_or_match_with_snapshot`.
     ///
     /// A matched simultaneous-dial path must preserve the existing generation so both peers
     /// observe the same ownership token. A later reacquire of the slot (e.g. by the same
@@ -1422,8 +1425,9 @@ mod tests {
 
         // Outgoing call acquires the slot first.
         assert_eq!(
-            slot.try_acquire_or_match(CallSlotState::PendingOutgoing, peer)
-                .unwrap(),
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
+                .unwrap()
+                .0,
             CallSlotAcquireResult::Acquired
         );
         let outgoing_snapshot = slot.snapshot().unwrap();
@@ -1435,8 +1439,9 @@ mod tests {
         // the held pending state so the caller can tell this is matching a peer's outgoing
         // request rather than a same-direction retry.
         assert_eq!(
-            slot.try_acquire_or_match(CallSlotState::PendingIncoming, peer)
-                .unwrap(),
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)
+                .unwrap()
+                .0,
             CallSlotAcquireResult::MatchedPendingOutgoing
         );
         let matched = slot.snapshot().unwrap();
@@ -1444,13 +1449,14 @@ mod tests {
         assert_eq!(matched.state, CallSlotState::PendingOutgoing);
         assert_eq!(matched.direct_peer, Some(peer));
 
-        // Release the slot, then re-acquire via `try_acquire_or_match` for the same peer.
+        // Release the slot, then re-acquire via `try_acquire_or_match_with_snapshot` for the same peer.
         // The generation MUST bump so a stale matched snapshot from the prior owner does
         // not match the new acquisition.
         slot.release().unwrap();
         assert_eq!(
-            slot.try_acquire_or_match(CallSlotState::PendingOutgoing, peer)
-                .unwrap(),
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
+                .unwrap()
+                .0,
             CallSlotAcquireResult::Acquired
         );
         let reacquired = slot.snapshot().unwrap();

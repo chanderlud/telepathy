@@ -1,7 +1,7 @@
 ---
 title: "refactor: Decompose Telepathy Core into actors"
 type: refactor
-status: active
+status: completed
 date: 2026-12-12
 ---
 
@@ -44,7 +44,7 @@ Keep [`internal.rs`](../../rust/telepathy-core/src/internal.rs) as the outer `Te
 
 The shared files are `callbacks.rs` for frontend contracts and delivery, `error.rs` for errors and `messages.rs` for wire messages. Keep state, helpers and tests with their owner. Extend a cohesive module first. Split it when a separate decision or lifecycle can be understood and tested independently. Use 800 production lines as a review guide. Count tests separately.
 
-[`runtime/core/`](../../rust/telepathy-core/src/internal/runtime/core) temporarily holds the shared `TelepathyCore` and `CoreState`. Move code and tests out as each owner takes over. Add new behavior directly to its destination. Delete superseded implementations, forwarding methods and empty modules in the stage that removes their last caller.
+Stages 1–5 kept a shared `TelepathyCore` and `CoreState` in `runtime/core/` while each owner took over. Stage 6 removed them. [`TelepathyHandle`](../../rust/telepathy-core/src/internal.rs) now builds each owner's dependencies and forwards to it. Add new behavior directly to its owner. Delete superseded implementations, forwarding methods and empty modules in the change that removes their last caller.
 
 ## Target ownership
 
@@ -207,6 +207,57 @@ Each call opens a [port](../../rust/telepathy-core/src/internal/call/port.rs) wi
 Remove the last `TelepathyCore` clones and `CoreState` references, then delete `runtime/core/` and its re-exports. Move any remaining tests to the owner of the behavior they exercise and update the layout above and the [video skill](../../.agents/skills/video-sessions/SKILL.md). Keep `TelepathyHandle` as composition and delegation. Verify that no actor imports the facade, no mutable map escapes, and no new actor receives every service. Confirm each resource-owning task has a cancellation and join path, including error and panic paths.
 
 Report production and test lines separately for the original four files and their replacements. Show that scheduler and collision policy tests run without a relay or audio host. Compare the same startup, teardown and room scenarios against stage 0. Investigate regressions before deleting the last adapter.
+
+**Stage 6 checkpoint.** `runtime/core/` and its re-exports are gone. The facade holds the runtime intent, call slot, audio controls, devices, room registry and live directory slot, and gives each owner only what it uses:
+
+- [`Sessions`](../../rust/telepathy-core/src/internal/session/mod.rs) is what a connection worker carries: runtime intent, call slot, audio controls, room registry, callbacks and the direct-call dependencies. A worker reaches only its own iteration's directory, so it never holds the live directory slot.
+- [`DirectCalls`](../../rust/telepathy-core/src/internal/call/controller/mod.rs) holds the slot, local identity, callbacks, devices, overlay and screenshare configuration.
+- [`CallPorts`](../../rust/telepathy-core/src/internal/call/port.rs) holds the slot and live directory slot for public chat and video requests.
+- [`RoomJoins`](../../rust/telepathy-core/src/internal/room/join.rs) runs joins and owns the controllers that shutdown joins.
+- The manager holds `Sessions` and the live directory slot.
+
+No owner refers to the facade. The facade's former public `inner` field is replaced by observers for the call slot, a peer's current session and the room generation. `CallSlot` keeps `current`, `snapshot` and `wait_for_release` public, and its acquisition and release methods are crate-private. The peer map stays inside the directory task. Its only copy out is a crate-private session snapshot for room-dial reconciliation.
+
+Two room tests inject a latched start into a live room leg, and one checks that replaced sessions are freed. Both kinds of test still read a session through `TelepathyHandle::session`. A public call start during a room fails with `CallAlreadyActive` before it can notify a session, so the public path cannot reproduce the latched start. The video, controller and manager unit tests now use the facade's owners directly. The manager tests only need the runtime intent, slot and audio controls, so they no longer require the `native` feature.
+
+Resource-owning tasks each have a cancellation and join path:
+
+- **Manager iteration workers and the directory task:** the iteration scope cancels them and the drain joins them. A worker panic or a panicking directory turn fails the iteration, which drains before it retries.
+- **Room controllers:** shutdown cancels them and joins them through `RoomJoins::join_controllers`.
+- **Call audio, statistics and video workers:** they stop and join before the call releases its slot.
+
+The remaining detached tasks are observers or bounded timers: the connection monitor, video lifecycle forwarder, manager state dispatcher and parked prompt expiry. Each ends on session stop, connection closure, sender drop or its deadline.
+
+Line counts use the stage 0 method. The original four files plus `utils.rs` (276 production lines), whose helpers moved into `media/`, `session/` and `runtime/`, compare with the folders that replaced them. Modules that already existed at the base (`callbacks.rs`, `error.rs`, `messages.rs`, `media/connections.rs`, `runtime/manager_states.rs`, `runtime/peer_crypto/` and `video/`) are excluded.
+
+| Base | Production | Tests | Replacement | Production | Tests |
+| --- | ---: | ---: | --- | ---: | ---: |
+| `internal.rs` | 1,174 | 93 | `internal.rs` | 641 | 17 |
+| `internal/core.rs` | 5,670 | 783 | `call/` | 1,241 | 1,428 |
+| `internal/state.rs` | 1,361 | 1,055 | `directory/` | 2,164 | 1,266 |
+| `internal/helpers.rs` | 967 | 0 | `room/` | 1,499 | 319 |
+| `internal/utils.rs` | 276 | 0 | `session/` | 3,044 | 80 |
+| | | | `runtime/` | 1,432 | 513 |
+| | | | `media/` | 987 | 45 |
+| **Total** | **9,448** | **1,931** | | **11,008** | **3,668** |
+
+Production code grew by 1,560 lines. The growth is the directory task and its typed turns, the per-call port and the owner structs with their documentation. The largest production file is now [directory state](../../rust/telepathy-core/src/internal/directory/state.rs) at 728 lines, against 5,670 for the old core. The room-dial scheduler, retry curve and collision tie-breaker tests run in the default library build without an endpoint, relay or audio host: 12 tests in 21 ms.
+
+Medians of ten stress passes match stage 0 within the run-to-run spread:
+
+| Case | Stage 0 | Stage 6 |
+| --- | ---: | ---: |
+| `start_manager_and_waits_for_runtime_application` | 0.305 | 0.296 |
+| `race_state_lifecycle_shutdown_does_not_wait_for_stalled_stopped_callback` | 0.257 | 0.289 |
+| `race_state_lifecycle_restart_invokes_manager_states_in_order_past_stalled_stopped` | 0.527 | 0.538 |
+| `six_peer_room_builds_the_canonical_mesh` | 2.893 | 2.766 |
+| `room_peer_leave_and_rejoin_reestablishes_mesh` | 16.021 | 15.967 |
+| `audio_frames_play_in_order` | 1.988 | 1.917 |
+| `reset_sessions_cancels_parked_accept_prompt` | 0.822 | 0.782 |
+
+The shutdown case rose from 0.257 to 0.289 seconds, so I ran it ten times alone on master and on this change. The medians were 0.289 and 0.271 seconds, with the same range of about 0.25 to 0.29 seconds, so the change is not a regression.
+
+The main suite passed 398 tests with the two existing player tests skipped. The core integration suite passed 155 tests with retries disabled. Ten stress passes ran 1,550 executions with no flaky or failed tests. The local system-test runner still cannot map user namespaces on this host, so CI runs the CLI scenarios.
 
 ## Review decisions
 

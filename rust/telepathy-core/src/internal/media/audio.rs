@@ -1,11 +1,10 @@
 #[cfg(not(target_family = "wasm"))]
 use crate::internal::MAX_RINGTONE_LENGTH;
 use crate::internal::Result;
-use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::error::AudioStreamError;
 use crate::internal::media::{AudioControls, EarlyCallState, StatisticsCollectorState};
 use crate::internal::messages::AudioHeader;
-use crate::internal::runtime::TelepathyCore;
+use crate::internal::room::RoomRegistry;
 use bytes::Bytes;
 use iroh::PublicKey;
 use kanal::AsyncReceiver;
@@ -217,17 +216,19 @@ impl<H: AudioHost> AudioDevices<H> {
     }
 }
 
-impl<C, H> TelepathyCore<C, H>
-where
-    C: CoreCallbacks + Send + Sync + 'static,
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
-    pub(crate) async fn setup_call(&self, peer: PublicKey) -> Result<EarlyCallState> {
-        if let Some(mut state) = self.rooms.early_state().await {
+impl<H: AudioHost> AudioDevices<H> {
+    /// The early state of a direct call or audio test. While a room is live its
+    /// state is reused, so the call keeps the room's sample rate and codec.
+    pub(crate) async fn setup_direct_call(
+        &self,
+        rooms: &RoomRegistry,
+        peer: PublicKey,
+    ) -> Result<EarlyCallState> {
+        if let Some(mut state) = rooms.early_state().await {
             state.peer = peer;
             return Ok(state);
         }
-        self.devices.setup_call(peer).await
+        self.setup_call(peer).await
     }
 }
 

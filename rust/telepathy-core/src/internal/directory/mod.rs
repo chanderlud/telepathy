@@ -29,15 +29,12 @@ use crate::internal::Result;
 use crate::internal::call::slot::{
     CallSlot, CallSlotSnapshot, OutgoingSlotDecision, PendingDirectCallSlot,
 };
-use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::media::AudioControls;
-use crate::internal::runtime::{DialQueue, RuntimeIntent, TelepathyCore};
+use crate::internal::runtime::{DialQueue, RuntimeIntent};
 use crate::internal::session::SessionState;
-use crate::types::SessionStatus;
 use futures_util::StreamExt;
 use iroh::PublicKey;
 use std::sync::{Arc, Mutex as StdMutex};
-use telepathy_audio::devices::AudioHost;
 use tokio::select;
 use tokio::sync::mpsc::{self, OwnedPermit};
 use tokio::sync::oneshot;
@@ -653,6 +650,19 @@ impl CurrentDirectory {
             *current = None;
         }
     }
+
+    /// The current session with `peer` in the live iteration. The handle
+    /// observes that session; it never authorizes a change to the directory.
+    pub(crate) async fn session(&self, peer: &PublicKey) -> Option<Arc<SessionState>> {
+        self.get()?.session(peer).await
+    }
+
+    /// Records that the user hung up on the pending outgoing call to `peer`.
+    pub(crate) fn record_withdrawn_offer(&self, peer: PublicKey) {
+        if let Some(directory) = self.get() {
+            directory.withdrawn().record(peer);
+        }
+    }
 }
 
 /// The room can signal the current sessions and validate a joining transport.
@@ -662,6 +672,10 @@ impl CurrentDirectory {
 pub(crate) struct RoomSessions(Arc<CurrentDirectory>);
 
 impl RoomSessions {
+    pub(crate) fn new(directories: Arc<CurrentDirectory>) -> Self {
+        Self(directories)
+    }
+
     pub(crate) async fn notify_members(&self, members: &[PublicKey], generation: u64) {
         if let Some(directory) = self.0.get() {
             directory.notify_members(members.to_vec(), generation).await;
@@ -683,91 +697,5 @@ impl RoomSessions {
             }
         }
         false
-    }
-}
-
-impl<C, H> TelepathyCore<C, H>
-where
-    C: CoreCallbacks + Send + Sync + 'static,
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
-    pub(crate) fn room_sessions(&self) -> RoomSessions {
-        RoomSessions(Arc::clone(&self.directories))
-    }
-
-    /// Records that the user hung up on the pending outgoing call to `peer`.
-    pub(crate) fn record_withdrawn_offer(&self, peer: PublicKey) {
-        if let Some(directory) = self.directory() {
-            directory.withdrawn().record(peer);
-        }
-    }
-
-    /// The live iteration's directory, if the manager is running one.
-    pub(crate) fn directory(&self) -> Option<DirectoryHandle> {
-        self.directories.get()
-    }
-
-    /// The current session with `peer`. The handle observes that session;
-    /// it never authorizes a change to the directory.
-    pub async fn session(&self, peer: &PublicKey) -> Option<Arc<SessionState>> {
-        self.directory()?.session(peer).await
-    }
-
-    /// The UUID of the current session with `peer`.
-    pub async fn session_id(&self, peer: &PublicKey) -> Option<Uuid> {
-        self.session(peer).await.map(|session| session.id)
-    }
-
-    /// Emits the session status for an outbound connection unless a newer
-    /// attempt superseded it or a live session makes `Inactive` stale.
-    pub(crate) async fn emit_outbound_status(
-        &self,
-        directory: &DirectoryHandle,
-        peer: PublicKey,
-        generation: u64,
-        status: SessionStatus,
-    ) {
-        let inactive = matches!(status, SessionStatus::Inactive);
-        match directory.outbound_status(peer, generation, inactive).await {
-            StatusDecision::Emit => self.callbacks.session_status(status, peer).await,
-            StatusDecision::Stale => debug!(
-                event = "outbound_session_status_stale",
-                peer.id = %peer,
-                generation,
-                ?status
-            ),
-            StatusDecision::SuppressedActiveSession => debug!(
-                event = "outbound_session_status_suppressed_active_session",
-                peer.id = %peer,
-                generation
-            ),
-        }
-    }
-
-    /// Emits `Inactive` for a retired session unless a newer attempt or
-    /// session for the peer exists.
-    pub(crate) async fn emit_inactive(
-        &self,
-        directory: &DirectoryHandle,
-        peer: PublicKey,
-        session_generation: u64,
-    ) {
-        match directory.inactive_status(peer, session_generation).await {
-            StatusDecision::Emit => {
-                self.callbacks
-                    .session_status(SessionStatus::Inactive, peer)
-                    .await
-            }
-            StatusDecision::Stale => debug!(
-                event = "session_inactive_stale_outbound_attempt",
-                peer.id = %peer,
-                session_generation
-            ),
-            StatusDecision::SuppressedActiveSession => debug!(
-                event = "session_inactive_suppressed_active_session",
-                peer.id = %peer,
-                session_generation
-            ),
-        }
     }
 }

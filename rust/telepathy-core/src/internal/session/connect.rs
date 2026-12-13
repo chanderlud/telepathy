@@ -3,9 +3,9 @@
 
 use crate::internal::ALPN;
 use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::directory::DirectoryHandle;
-use crate::internal::runtime::TelepathyCore;
+use crate::internal::directory::{DirectoryHandle, StatusDecision};
 use crate::internal::runtime::room_dials::RoomDialLaunch;
+use crate::internal::session::Sessions;
 use crate::types::SessionStatus;
 use iroh::endpoint::{Accepting, ConnectError, ConnectingError, ConnectionError, VarInt};
 use iroh::{Endpoint, PublicKey};
@@ -14,7 +14,7 @@ use tokio::select;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
 
-impl<C, H> TelepathyCore<C, H>
+impl<C, H> Sessions<C, H>
 where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
@@ -30,7 +30,7 @@ where
     ) {
         let connection = select! {
             biased;
-            _ = self.core_state.runtime.stop_manager.cancelled() => return,
+            _ = self.runtime.stop_manager.cancelled() => return,
             _ = iteration_cancellation.cancelled() => return,
             result = accepting => match result {
                 Ok(connection) => connection,
@@ -43,9 +43,7 @@ where
 
         let peer_id = connection.remote_id();
         let contact = self.callbacks.get_contact(peer_id.to_vec()).await;
-        if iteration_cancellation.is_cancelled()
-            || self.core_state.runtime.stop_manager.is_cancelled()
-        {
+        if iteration_cancellation.is_cancelled() || self.runtime.stop_manager.is_cancelled() {
             connection.close(VarInt::from_u32(0), b"manager stopped");
             return;
         }
@@ -225,6 +223,32 @@ where
                     .await;
                 }
             }
+        }
+    }
+
+    /// Emits the session status for an outbound connection unless a newer
+    /// attempt superseded it or a live session makes `Inactive` stale.
+    async fn emit_outbound_status(
+        &self,
+        directory: &DirectoryHandle,
+        peer: PublicKey,
+        generation: u64,
+        status: SessionStatus,
+    ) {
+        let inactive = matches!(status, SessionStatus::Inactive);
+        match directory.outbound_status(peer, generation, inactive).await {
+            StatusDecision::Emit => self.callbacks.session_status(status, peer).await,
+            StatusDecision::Stale => debug!(
+                event = "outbound_session_status_stale",
+                peer.id = %peer,
+                generation,
+                ?status
+            ),
+            StatusDecision::SuppressedActiveSession => debug!(
+                event = "outbound_session_status_suppressed_active_session",
+                peer.id = %peer,
+                generation
+            ),
         }
     }
 }

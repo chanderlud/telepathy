@@ -11,14 +11,18 @@ pub mod session;
 pub(crate) mod video;
 
 use crate::AudioDevice;
-use crate::internal::call::slot::CallSlotState;
+use crate::internal::call::slot::{CallSlot, CallSlotState};
+use crate::internal::call::{CallPorts, DirectCalls};
 use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::directory::CallReservation;
+use crate::internal::directory::{CallReservation, CurrentDirectory, RoomSessions};
 use crate::internal::error::{Error, ErrorKind};
+use crate::internal::media::AudioControls;
+use crate::internal::media::audio::AudioDevices;
 use crate::internal::messages::Attachment;
-use crate::internal::runtime::TelepathyCore;
+use crate::internal::room::{RoomJoins, RoomRegistry};
 pub(crate) use crate::internal::runtime::{JoinHandle, spawn_task};
-use crate::internal::runtime::{ManagerHandle, PreparedIdentitySwitch};
+use crate::internal::runtime::{ManagerHandle, PreparedIdentitySwitch, RuntimeIntent};
+use crate::internal::session::{SessionState, Sessions};
 use crate::overlay::Overlay;
 use crate::types::{
     ChatMessage, CodecConfig, Contact, NetworkConfig, ScreenshareConfig, VideoCapabilities,
@@ -32,12 +36,13 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 use telepathy_audio::RnnModel;
 use telepathy_audio::devices::AudioHost;
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::Notify;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 use tracing::{debug, error, info, info_span, warn};
+use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::timeout;
 
@@ -63,15 +68,29 @@ pub(crate) const SESSION_MAX_FRAME_LENGTH: usize = 8 * 1024 * 1024;
 /// Maximum encoded custom ringtone size accepted from disk or a remote peer.
 pub(crate) const MAX_RINGTONE_LENGTH: usize = 4 * 1024 * 1024;
 
+/// The public facade. It composes the owners of each lifecycle and forwards
+/// operations to them; none of those owners receives the facade.
 pub struct TelepathyHandle<C, H>
 where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    pub inner: TelepathyCore<C, H>,
-
+    /// Desired identity and contacts, revision and stop signal.
+    runtime: Arc<RuntimeIntent>,
+    /// Authoritative global call-slot guard covering negotiation and active calls.
+    call_slot: CallSlot,
+    audio: Arc<AudioControls>,
+    devices: AudioDevices<H>,
+    rooms: Arc<RoomRegistry>,
+    room_joins: RoomJoins<C, H>,
+    /// The live iteration's directory, for public operations. Session work
+    /// carries its own iteration's handle instead.
+    directories: Arc<CurrentDirectory>,
+    call_ports: CallPorts,
+    sessions: Sessions<C, H>,
+    screenshare_config: ScreenshareConfig,
+    callbacks: Arc<C>,
     manager: ManagerHandle,
-    room_controllers: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl<C, H> TelepathyHandle<C, H>
@@ -79,7 +98,6 @@ where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    /// Builds a new handle around a fresh `TelepathyCore`.
     pub fn new(
         host: H,
         network_config: &NetworkConfig,
@@ -88,22 +106,52 @@ where
         codec_config: &CodecConfig,
         callbacks: C,
     ) -> Self {
+        let runtime = Arc::new(RuntimeIntent::new(network_config));
+        let call_slot = CallSlot::default();
+        let audio = Arc::new(AudioControls::new(codec_config));
+        let devices = AudioDevices::new(host, Arc::clone(&audio));
+        let rooms = Arc::new(RoomRegistry::new(&call_slot));
+        let directories = Arc::new(CurrentDirectory::default());
+        let callbacks = Arc::new(callbacks);
+        let direct_calls = DirectCalls::new(
+            call_slot.clone(),
+            Arc::clone(&runtime),
+            Arc::clone(&callbacks),
+            devices.clone(),
+            overlay.clone(),
+            screenshare_config.clone(),
+        );
         Self {
-            inner: TelepathyCore::new(
-                host,
-                network_config,
-                screenshare_config,
-                overlay,
-                codec_config,
-                callbacks,
+            room_joins: RoomJoins::new(
+                Arc::clone(&rooms),
+                RoomSessions::new(Arc::clone(&directories)),
+                devices.clone(),
+                Arc::clone(&callbacks),
+                runtime.stop_manager.clone(),
             ),
+            call_ports: CallPorts::new(call_slot.clone(), Arc::clone(&directories)),
+            sessions: Sessions::new(
+                Arc::clone(&runtime),
+                call_slot.clone(),
+                Arc::clone(&audio),
+                Arc::clone(&rooms),
+                Arc::clone(&callbacks),
+                direct_calls,
+            ),
+            runtime,
+            call_slot,
+            audio,
+            devices,
+            rooms,
+            directories,
+            screenshare_config: screenshare_config.clone(),
+            callbacks,
             manager: Default::default(),
-            room_controllers: Default::default(),
         }
     }
 
     pub async fn start_manager(&mut self) {
-        self.manager.start(&self.inner);
+        self.manager.start(&self.sessions, &self.directories);
     }
 
     /// Wait for endpoint and session teardown, independently of room controllers.
@@ -111,12 +159,36 @@ where
         self.manager.join().await;
     }
 
+    /// The call slot, for observing which call owns it. Acquisition and release
+    /// stay with the owners inside the crate.
+    pub fn call_slot(&self) -> &CallSlot {
+        &self.call_slot
+    }
+
+    /// The UUID of the current session with `peer` in the live iteration.
+    pub async fn session_id(&self, peer: &PublicKey) -> Option<Uuid> {
+        self.session(peer).await.map(|session| session.id())
+    }
+
+    /// The current session with `peer` in the live iteration. The handle
+    /// observes that session; it never authorizes a change to the directory.
+    pub async fn session(&self, peer: &PublicKey) -> Option<Arc<SessionState>> {
+        self.directories.session(peer).await
+    }
+
+    /// The generation of the published room, if one is live.
+    pub async fn current_room_generation(&self) -> Option<u64> {
+        self.rooms.current_generation().await
+    }
+
     /// Spawns the manager (if needed) and blocks until the runtime revision is
     /// applied. Production bindings call the non-blocking `start_manager` and
     /// observe `ManagerState::Active` via callbacks; this is retained for
     /// callers that need the synchronous readiness guarantee.
     pub async fn start_manager_and_wait(&mut self) -> Result<()> {
-        self.manager.start_and_wait(&self.inner).await
+        self.manager
+            .start_and_wait(&self.sessions, &self.directories)
+            .await
     }
 
     /// Tries to start a session for a contact
@@ -127,7 +199,7 @@ where
     }
 
     pub async fn try_start_session(&self, contact: &Contact) -> Result<()> {
-        self.manager.start_session(&self.inner, contact).await
+        self.manager.start_session(&self.runtime, contact).await
     }
 
     /// Attempts to start a call through an existing session.
@@ -152,12 +224,12 @@ where
         // After shutdown no session or pending attempt can still become
         // callable. A readiness wait interrupted in progress retains its
         // distinct RuntimeManagerStopped outcome.
-        if self.inner.core_state.runtime.stop_manager.is_cancelled() {
+        if self.runtime.stop_manager.is_cancelled() {
             return Err(ErrorKind::NoSessionForContact.into());
         }
         let Some(directory) = self
             .manager
-            .await_runtime_applied(&self.inner.core_state.runtime, operation)
+            .await_runtime_applied(&self.runtime, operation)
             .await?
         else {
             return Ok(());
@@ -201,7 +273,7 @@ where
 
         #[cfg(target_family = "wasm")]
         {
-            if let Err(error) = self.inner.devices.init_web_audio().await {
+            if let Err(error) = self.devices.init_web_audio().await {
                 directory.cancel_call(owner).await?;
                 return Err(error);
             }
@@ -222,7 +294,7 @@ where
 
     /// Ends the current audio test, room, or call in that order
     pub async fn end_call(&self) {
-        let owner = match self.inner.core_state.call_slot.snapshot() {
+        let owner = match self.call_slot.snapshot() {
             Ok(owner) if owner.state != CallSlotState::Idle => owner,
             Ok(_) => {
                 warn!("end_call failed to end anything");
@@ -239,24 +311,16 @@ where
         if owner.state == CallSlotState::PendingOutgoing
             && let Some(peer) = owner.direct_peer
         {
-            self.inner.record_withdrawn_offer(peer);
+            self.directories.record_withdrawn_offer(peer);
         }
 
-        if let Some(end_audio_test) = self
-            .inner
-            .core_state
-            .audio
-            .end_audio_test
-            .lock()
-            .await
-            .as_ref()
-        {
+        if let Some(end_audio_test) = self.audio.end_audio_test.lock().await.as_ref() {
             debug!("ending audio test");
             end_audio_test.notify_one();
-        } else if owner.state == CallSlotState::RoomCall && self.inner.rooms.end_call(owner).await {
+        } else if owner.state == CallSlotState::RoomCall && self.rooms.end_call(owner).await {
             debug!("ending room");
         } else if let Some(peer) = owner.direct_peer
-            && let Some(session_state) = self.inner.session(&peer).await
+            && let Some(session_state) = self.directories.session(&peer).await
         {
             debug!("ending call");
             session_state.request_end_call(owner);
@@ -275,7 +339,7 @@ where
         // asynchronously once its callback is abandoned.
         match timeout(
             END_CALL_SLOT_RELEASE_TIMEOUT,
-            self.inner.core_state.call_slot.wait_for_release(owner),
+            self.call_slot.wait_for_release(owner),
         )
         .await
         {
@@ -284,7 +348,7 @@ where
                 error!("end_call could not confirm call slot release: {error}");
             }
             Err(_elapsed) => {
-                let current = self.inner.core_state.call_slot.snapshot();
+                let current = self.call_slot.snapshot();
                 error!(
                     event = "end_call_slot_release_timeout",
                     owner = ?owner,
@@ -312,17 +376,15 @@ where
             return Ok(());
         }
         self.manager
-            .await_runtime_applied(&self.inner.core_state.runtime, operation)
+            .await_runtime_applied(&self.runtime, operation)
             .await?;
 
-        self.inner
-            .join_room(member_strings, operation, &self.room_controllers)
-            .await
+        self.room_joins.join(member_strings, operation).await
     }
 
     /// Restarts the session manager
     pub async fn restart_manager(&self) -> Result<()> {
-        self.manager.restart(&self.inner.core_state).await
+        self.manager.restart(&self.runtime, &self.call_slot).await
     }
 
     pub async fn prepare_identity_switch(
@@ -332,10 +394,8 @@ where
     ) -> Result<PreparedIdentitySwitch> {
         let target_identity = SecretKey::from_bytes(&target_key);
         validate_identity_switch_contacts(&target_contacts)?;
-        let state = &self.inner.core_state;
-        state
-            .runtime
-            .prepare_switch(&state.call_slot, target_identity, target_contacts)
+        self.runtime
+            .prepare_switch(&self.call_slot, target_identity, target_contacts)
             .await
     }
 
@@ -343,84 +403,61 @@ where
     pub async fn shutdown(&self) {
         // Seal room registration before draining the controllers. The manager
         // owns the session drain and must signal Stopped before starting it.
-        self.inner.core_state.runtime.stop_manager.cancel();
-        self.inner.rooms.cancel_unpublished();
+        self.runtime.stop_manager.cancel();
+        self.rooms.cancel_unpublished();
         self.wait_for_manager_exit().await;
-        let handles: Vec<_> = self.room_controllers.lock().await.drain(..).collect();
-        for handle in handles {
-            if let Err(error) = handle.await {
-                error!(event = "shutdown_task_join_failed", error = %error);
-            }
-        }
+        self.room_joins.join_controllers().await;
         info!("shutdown complete");
     }
 
     /// Sets the signing key (called when the profile changes)
     pub async fn set_identity(&self, key: &[u8; 32]) -> Result<()> {
         let identity = SecretKey::from_bytes(key);
-        self.inner.core_state.runtime.set_identity(identity).await;
+        self.runtime.set_identity(identity).await;
         Ok(())
     }
 
     /// Stops a specific session (called when a contact is deleted)
     pub async fn stop_session(&self, contact: &Contact) {
-        self.inner
-            .core_state
-            .runtime
+        self.runtime
             .remove_desired_contact_infallible(contact.peer_id);
         // clear volume cache entry for contact
-        if let Err(error) = self
-            .inner
-            .core_state
-            .audio
-            .reset_peer_output_volume(&contact.peer_id)
-        {
+        if let Err(error) = self.audio.reset_peer_output_volume(&contact.peer_id) {
             error!("reset_peer_output_volume failed: {}", error);
         }
         // The directory removes the entry and releases its pending call in one turn,
         // so a replacement that has already been published keeps its slot.
-        if let Some(directory) = self.inner.directory()
+        if let Some(directory) = self.directories.get()
             && let Some(state) = directory.stop_peer(contact.peer_id).await
         {
             state.teardown().await;
         }
-        self.inner.rooms.request_reconcile();
+        self.rooms.request_reconcile();
     }
 
     /// Blocks while an audio test is running
     pub async fn audio_test(&self) -> Result<()> {
         self.manager
-            .await_runtime_applied(&self.inner.core_state.runtime, &CancellationToken::new())
+            .await_runtime_applied(&self.runtime, &CancellationToken::new())
             .await?;
-        if !self
-            .inner
-            .core_state
-            .call_slot
-            .try_acquire(CallSlotState::AudioTest, None)?
-        {
+        if !self.call_slot.try_acquire(CallSlotState::AudioTest, None)? {
             return Err(ErrorKind::CallAlreadyActive.into());
         }
 
         // update state right away to handle the test being ended quickly
         let end_call = Arc::new(Notify::new());
-        *self.inner.core_state.audio.end_audio_test.lock().await = Some(end_call.clone());
+        *self.audio.end_audio_test.lock().await = Some(end_call.clone());
 
         #[cfg(target_family = "wasm")]
-        if let Err(error) = self.inner.devices.init_web_audio().await {
+        if let Err(error) = self.devices.init_web_audio().await {
             // clean up state before propagating error
-            self.inner
-                .core_state
-                .audio
-                .end_audio_test
-                .lock()
-                .await
-                .take();
-            self.inner.core_state.call_slot.release()?;
+            self.audio.end_audio_test.lock().await.take();
+            self.call_slot.release()?;
             return Err(error);
         }
 
         let peer_id = SecretKey::generate().public();
-        let result = match self.inner.setup_call(peer_id).await {
+        let result = match self.devices.setup_direct_call(&self.rooms, peer_id).await {
             Ok(mut audio_config) => {
                 audio_config.remote_configuration = audio_config.local_configuration.clone();
                 let call_span = info_span!(
@@ -432,13 +469,12 @@ where
                 );
                 async {
                     let mut audio = self
-                        .inner
                         .devices
                         .start_call_audio(
                             &audio_config,
                             None,
                             &end_call,
-                            self.inner.callbacks.statistics_callback(),
+                            self.callbacks.statistics_callback(),
                         )
                         .await?;
                     let result = audio.loopback(&end_call).await;
@@ -451,18 +487,9 @@ where
             Err(error) => Err(error),
         };
 
-        self.inner
-            .core_state
-            .audio
-            .reset_peer_output_volume(&peer_id)?;
-        self.inner
-            .core_state
-            .audio
-            .end_audio_test
-            .lock()
-            .await
-            .take();
-        self.inner.core_state.call_slot.release()?;
+        self.audio.reset_peer_output_volume(&peer_id)?;
+        self.audio.end_audio_test.lock().await.take();
+        self.call_slot.release()?;
         result
     }
 
@@ -489,7 +516,7 @@ where
     /// [`ErrorKind::NoActiveCall`] instead of queueing the message for a later
     /// call, and a send waiting for capacity fails the same way when the call ends.
     pub async fn send_chat(&self, message: &mut ChatMessage) -> Result<()> {
-        self.inner.send_chat(message).await
+        self.call_ports.send_chat(message).await
     }
 
     pub async fn request_video_source(
@@ -497,8 +524,8 @@ where
         contact: &Contact,
         source: VideoSource,
     ) -> VideoStartOutcome {
-        self.inner
-            .request_video_source(contact.peer_id, source)
+        self.call_ports
+            .request_video_source(&self.screenshare_config, contact.peer_id, source)
             .await
     }
 
@@ -506,103 +533,75 @@ where
         let Ok(peer) = identity.peer_id.parse::<PublicKey>() else {
             return VideoStopOutcome::NotFound;
         };
-        self.inner
+        self.call_ports
             .stop_video_source(peer, identity.session_id)
             .await
     }
 
     pub async fn video_capabilities(&self) -> VideoCapabilities {
-        self.inner
-            .core_state
-            .screenshare_config
-            .video_capabilities()
-            .await
+        self.screenshare_config.video_capabilities().await
     }
 
     pub fn set_rms_threshold(&self, decimal: f32) {
-        self.inner.core_state.audio.set_rms_threshold(decimal);
+        self.audio.set_rms_threshold(decimal);
     }
 
     pub fn set_input_volume(&self, decibel: f32) {
-        self.inner.core_state.audio.set_input_volume(decibel)
+        self.audio.set_input_volume(decibel)
     }
 
     pub fn set_output_volume(&self, decibel: f32) -> Result<()> {
-        self.inner.core_state.audio.set_output_volume(decibel)
+        self.audio.set_output_volume(decibel)
     }
 
     pub fn set_contact_output_volume(&self, contact: &Contact) -> Result<()> {
-        self.inner.core_state.audio.set_peer_output_volume(contact)
+        self.audio.set_peer_output_volume(contact)
     }
 
     pub fn set_deafened(&self, deafened: bool) {
-        self.inner
-            .core_state
-            .audio
-            .deafened
-            .store(deafened, Relaxed);
+        self.audio.deafened.store(deafened, Relaxed);
     }
 
     pub fn set_muted(&self, muted: bool) {
-        self.inner.core_state.audio.muted.store(muted, Relaxed);
+        self.audio.muted.store(muted, Relaxed);
     }
 
     /// Changing the denoise flag will not affect the current call
     pub fn set_denoise(&self, denoise: bool) {
-        self.inner.core_state.audio.denoise.store(denoise, Relaxed);
+        self.audio.denoise.store(denoise, Relaxed);
     }
 
     pub fn set_play_custom_ringtones(&self, play: bool) {
-        self.inner
-            .core_state
-            .audio
-            .play_custom_ringtones
-            .store(play, Relaxed);
+        self.audio.play_custom_ringtones.store(play, Relaxed);
     }
 
     pub fn set_send_custom_ringtone(&self, send: bool) {
-        self.inner
-            .core_state
-            .audio
-            .send_custom_ringtone
-            .store(send, Relaxed);
+        self.audio.send_custom_ringtone.store(send, Relaxed);
     }
 
     pub fn set_efficiency_mode(&self, enabled: bool) {
-        self.inner
-            .core_state
-            .audio
-            .efficiency_mode
-            .store(enabled, Relaxed);
+        self.audio.efficiency_mode.store(enabled, Relaxed);
     }
 
     pub fn pause_statistics(&self) {
-        self.inner
-            .core_state
-            .audio
-            .statistics_paused
-            .store(true, Relaxed);
+        self.audio.statistics_paused.store(true, Relaxed);
     }
 
     pub fn resume_statistics(&self) {
-        self.inner
-            .core_state
-            .audio
-            .statistics_paused
-            .store(false, Relaxed);
+        self.audio.statistics_paused.store(false, Relaxed);
     }
 
     pub async fn set_input_device(&self, device_id: Option<String>) {
-        *self.inner.core_state.audio.input_device.lock().await = device_id;
+        *self.audio.input_device.lock().await = device_id;
     }
 
     pub async fn set_output_device(&self, device_id: Option<String>) {
-        *self.inner.core_state.audio.output_device.lock().await = device_id;
+        *self.audio.output_device.lock().await = device_id;
     }
 
     /// Lists the input and output devices
     pub fn list_devices(&self) -> Result<(Vec<AudioDevice>, Vec<AudioDevice>)> {
-        let device_list = self.inner.devices.list()?;
+        let device_list = self.devices.list()?;
         Ok((
             device_list
                 .input_devices
@@ -624,7 +623,7 @@ where
             RnnModel::default()
         };
 
-        *self.inner.core_state.audio.denoise_model.write().await = model;
+        *self.audio.denoise_model.write().await = model;
         Ok(())
     }
 }

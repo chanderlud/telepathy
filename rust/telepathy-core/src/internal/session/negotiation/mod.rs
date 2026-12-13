@@ -16,7 +16,7 @@ use crate::internal::directory::{DirectoryHandle, ReplacementProgress};
 use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage};
 use crate::internal::room::RoomIdentity;
-use crate::internal::runtime::TelepathyCore;
+use crate::internal::session::Sessions;
 use crate::internal::session::{SessionState, write_message};
 use iroh::PublicKey;
 use iroh::endpoint::SendStream;
@@ -31,7 +31,7 @@ use wasmtimer::std::Instant;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::{interval, timeout};
 
-impl<C, H> TelepathyCore<C, H>
+impl<C, H> Sessions<C, H>
 where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
@@ -58,7 +58,7 @@ where
             .await?;
             Ok(HandshakeDispatch::Completed)
         } else if let Some(_slot) = pending_slot.take() {
-            match self.call_handshake(io, call_state).await {
+            match self.calls.call_handshake(io, call_state).await {
                 Ok(()) => Ok(HandshakeDispatch::Completed),
                 Err(error) if error.is_session_stopped() => Ok(HandshakeDispatch::SessionStopped),
                 Err(error) => Err(error),
@@ -76,7 +76,7 @@ where
         peer: PublicKey,
     ) -> bool {
         directory.dials().in_flight(peer)
-            && should_keep_new_session(&self.core_state.runtime.peer_id().await, &peer, true)
+            && should_keep_new_session(&self.runtime.peer_id().await, &peer, true)
     }
 
     /// Waits, bounded, for our in-flight dials to `peer` to land or fail.
@@ -109,10 +109,8 @@ where
                 }
                 ReplacementProgress::None => {}
             }
-            if !matches!(
-                self.core_state.call_slot.current(),
-                CallSlotState::PendingOutgoing
-            ) || Instant::now() >= deadline
+            if !matches!(self.call_slot.current(), CallSlotState::PendingOutgoing)
+                || Instant::now() >= deadline
             {
                 return PendingOutgoingWait::Elapsed;
             }

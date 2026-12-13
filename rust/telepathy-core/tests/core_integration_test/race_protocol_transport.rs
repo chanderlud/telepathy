@@ -20,7 +20,7 @@ use telepathy_core::types::{CallState, CodecConfig, NetworkConfig, ScreenshareCo
 use telepathy_core::types::{ChatMessage, Contact};
 use tokio::sync::{Notify, Semaphore, mpsc};
 
-/// Capacity of the per-session chat channel (`TelepathyCore::initialize_session`).
+/// Capacity of one call's chat queue (`call::port::CALL_CHAT_CAPACITY`).
 const SESSION_CHAT_CHANNEL_CAPACITY: usize = 8;
 
 /// User-facing text of `ErrorKind::NoActiveCall`, which reaches Flutter as
@@ -447,16 +447,12 @@ async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_
     wait_for_connected(&call_states_b, "hang-up-chat client_b").await;
     let first_owner_a = client_a
         .telepathy
-        .inner
-        .core_state
-        .call_slot
+        .call_slot()
         .snapshot()
         .expect("snapshot a");
     let first_owner_b = client_b
         .telepathy
-        .inner
-        .core_state
-        .call_slot
+        .call_slot()
         .snapshot()
         .expect("snapshot b");
 
@@ -513,9 +509,7 @@ async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_
         Duration::from_secs(10),
         client_a
             .telepathy
-            .inner
-            .core_state
-            .call_slot
+            .call_slot()
             .wait_for_release(first_owner_a),
     )
     .await
@@ -525,9 +519,7 @@ async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_
         Duration::from_secs(10),
         client_b
             .telepathy
-            .inner
-            .core_state
-            .call_slot
+            .call_slot()
             .wait_for_release(first_owner_b),
     )
     .await

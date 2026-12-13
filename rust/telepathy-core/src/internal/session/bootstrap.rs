@@ -6,14 +6,16 @@ use crate::internal::call::slot::CallSlotState;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::collision::should_keep_new_session;
 use crate::internal::directory::{
-    Admission, DirectoryHandle, InFlightDial, IncomingCandidateLease, Retirement,
+    Admission, DirectoryHandle, InFlightDial, IncomingCandidateLease, Retirement, StatusDecision,
 };
 use crate::internal::error::{CallEndMessage, peer_goodbye_reason_message};
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage};
-use crate::internal::runtime::{TelepathyCore, spawn_task};
+use crate::internal::runtime::spawn_task;
+use crate::internal::session::Sessions;
 use crate::internal::session::{SessionState, read_message, write_message};
+use crate::internal::video::call::session_video;
 use crate::internal::{Result, SESSION_MAX_FRAME_LENGTH};
-use crate::types::{CallState, Contact};
+use crate::types::{CallState, Contact, SessionStatus};
 use iroh::PublicKey;
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
 use std::sync::Arc;
@@ -24,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Span, debug, error, field, info, instrument, warn};
 use uuid::Uuid;
 
-impl<C, H> TelepathyCore<C, H>
+impl<C, H> Sessions<C, H>
 where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
@@ -48,7 +50,7 @@ where
         };
 
         let contact_option = self.callbacks.get_contact(peer.to_vec()).await;
-        if iteration_scope.is_cancelled() || self.core_state.runtime.stop_manager.is_cancelled() {
+        if iteration_scope.is_cancelled() || self.runtime.stop_manager.is_cancelled() {
             connection.close(VarInt::from_u32(0), b"manager stopped");
             return Ok(());
         }
@@ -64,12 +66,12 @@ where
             }
         });
 
-        self.core_state.audio.set_peer_output_volume(&contact)?;
+        self.audio.set_peer_output_volume(&contact)?;
 
         // create the state and a clone of it for the session
-        let state = Arc::new(SessionState::new(self.session_video(peer)));
+        let state = Arc::new(SessionState::new(session_video(&self.callbacks, peer)));
         Span::current().record("session.id", state.id.to_string());
-        let local_peer = self.core_state.runtime.peer_id().await;
+        let local_peer = self.runtime.peer_id().await;
         let is_room = self.rooms.contains(&peer).await;
         let keep_new_session =
             should_keep_new_session(&local_peer, &peer, connection.side().is_client());
@@ -78,10 +80,7 @@ where
                 peer,
                 Arc::clone(&state),
                 keep_new_session,
-                [
-                    iteration_scope.clone(),
-                    self.core_state.runtime.stop_manager.clone(),
-                ],
+                [iteration_scope.clone(), self.runtime.stop_manager.clone()],
             )
             .await;
         let mut retained_transport = None;
@@ -181,7 +180,7 @@ where
                 }
 
                 loop {
-                    let slot_before_read = self.core_state.call_slot.snapshot()?;
+                    let slot_before_read = self.call_slot.snapshot()?;
                     select! {
                         _ = candidate.cancelled() => {
                             connection.close(VarInt::from_u32(0), b"session candidate canceled");
@@ -206,7 +205,7 @@ where
                                     ..
                                 } if audio_header.is_valid() && ringtone_is_within_limit(ringtone)
                             ) {
-                                let slot_after_read = self.core_state.call_slot.snapshot()?;
+                                let slot_after_read = self.call_slot.snapshot()?;
                                 let predecessor_current =
                                     directory.is_current(peer, old_state.id).await;
                                 !candidate.is_cancelled()
@@ -391,6 +390,33 @@ where
 
         info!(event = "session_cleaned_up", session.id = %state.id);
         Ok(())
+    }
+
+    /// Emits `Inactive` for a retired session unless a newer attempt or
+    /// session for the peer exists.
+    async fn emit_inactive(
+        &self,
+        directory: &DirectoryHandle,
+        peer: PublicKey,
+        session_generation: u64,
+    ) {
+        match directory.inactive_status(peer, session_generation).await {
+            StatusDecision::Emit => {
+                self.callbacks
+                    .session_status(SessionStatus::Inactive, peer)
+                    .await
+            }
+            StatusDecision::Stale => debug!(
+                event = "session_inactive_stale_outbound_attempt",
+                peer.id = %peer,
+                session_generation
+            ),
+            StatusDecision::SuppressedActiveSession => debug!(
+                event = "session_inactive_suppressed_active_session",
+                peer.id = %peer,
+                session_generation
+            ),
+        }
     }
 }
 

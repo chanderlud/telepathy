@@ -6,7 +6,7 @@ use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{ProtocolMessage, RoomControl, RoomJoinAdmission, RoomMessage};
 use crate::internal::room::RoomIdentity;
-use crate::internal::runtime::TelepathyCore;
+use crate::internal::session::Sessions;
 use crate::internal::session::{SessionState, read_message, write_message};
 use iroh::PublicKey;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
@@ -23,7 +23,7 @@ use tracing::{debug, info, instrument, warn};
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::timeout;
 
-impl<C, H> TelepathyCore<C, H>
+impl<C, H> Sessions<C, H>
 where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,

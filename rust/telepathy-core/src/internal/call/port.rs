@@ -3,15 +3,15 @@
 //! exact slot owner. Public operations reach the call only through a port that
 //! is still open, so nothing queued for one call can reach the next.
 
+use crate::internal::call::slot::CallSlot;
 use crate::internal::call::slot::{CallSlotSnapshot, CallSlotState};
-use crate::internal::callbacks::CoreCallbacks;
+use crate::internal::directory::CurrentDirectory;
 use crate::internal::error::{Error, ErrorKind};
 use crate::internal::messages::{Attachment, ProtocolMessage};
-use crate::internal::runtime::TelepathyCore;
 use crate::internal::video::VideoMediaDescriptor;
 use crate::types::{RecordingConfig, VideoSessionId, VideoStartOutcome, VideoStopOutcome};
 use iroh::PublicKey;
-use telepathy_audio::devices::AudioHost;
+use std::sync::Arc;
 use tokio::select;
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 use tokio::sync::oneshot;
@@ -123,20 +123,32 @@ impl CallPort {
     }
 }
 
-impl<C, H> TelepathyCore<C, H>
-where
-    C: CoreCallbacks + Send + Sync + 'static,
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
+/// How public chat and video requests reach the active direct call. It holds
+/// only the call slot and the live directory, and hands out a port only while
+/// the call it belongs to is running.
+#[derive(Clone)]
+pub(crate) struct CallPorts {
+    pub(super) call_slot: CallSlot,
+    directories: Arc<CurrentDirectory>,
+}
+
+impl CallPorts {
+    pub(crate) fn new(call_slot: CallSlot, directories: Arc<CurrentDirectory>) -> Self {
+        Self {
+            call_slot,
+            directories,
+        }
+    }
+
     /// The open port of the direct call with `peer`. The slot must hold that call
     /// and the current session for `peer` must have registered a port for the
     /// same owner that it has not closed.
-    pub(crate) async fn call_port(&self, peer: PublicKey) -> Option<CallPort> {
-        let owner = self.core_state.call_slot.snapshot().ok()?;
+    pub(crate) async fn open_port(&self, peer: PublicKey) -> Option<CallPort> {
+        let owner = self.call_slot.snapshot().ok()?;
         if owner.state != CallSlotState::ActiveDirect || owner.direct_peer != Some(peer) {
             return None;
         }
-        self.session(&peer).await?.call_port(owner)
+        self.directories.session(&peer).await?.call_port(owner)
     }
 }
 

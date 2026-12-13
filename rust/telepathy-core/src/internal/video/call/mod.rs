@@ -1,9 +1,9 @@
 //! Video negotiation and media workers for a single direct call.
 use crate::internal::Result;
-use crate::internal::call::port::VideoCommand;
+use crate::internal::call::port::{CallPorts, VideoCommand};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::messages::ProtocolMessage;
-use crate::internal::runtime::{TelepathyCore, spawn_task};
+use crate::internal::runtime::spawn_task;
 use crate::internal::session::write_message;
 use crate::internal::video::platform::PlaybackConfig;
 use crate::internal::video::transport::{InboundStream, InboundStreams, run_receiver, run_sender};
@@ -22,7 +22,6 @@ use iroh::{
 };
 use std::collections::HashMap;
 use std::sync::Arc;
-use telepathy_audio::devices::AudioHost;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, sleep_until};
 use tokio::{
@@ -37,42 +36,38 @@ use tracing::{debug, instrument};
 #[cfg(target_family = "wasm")]
 use wasmtimer::{std::Instant, tokio::sleep_until};
 
-impl<C, H> TelepathyCore<C, H>
+/// The video sessions of one peer session, with a task that delivers their
+/// lifecycle events to the frontend in order.
+pub(in crate::internal) fn session_video<C>(callbacks: &Arc<C>, peer: PublicKey) -> VideoSessions
 where
     C: CoreCallbacks + Send + Sync + 'static,
-    H: AudioHost + Send + Sync + Clone + 'static,
 {
-    pub(in crate::internal) fn session_video(&self, peer: PublicKey) -> VideoSessions {
-        let (events, mut video_events) = unbounded_channel();
-        let callbacks = Arc::clone(&self.callbacks);
-        spawn_task(async move {
-            while let Some(event) = video_events.recv().await {
-                callbacks.video_lifecycle(event).await;
-            }
-        });
-        VideoSessions::new(peer.to_string(), events)
-    }
+    let (events, mut video_events) = unbounded_channel();
+    let callbacks = Arc::clone(callbacks);
+    spawn_task(async move {
+        while let Some(event) = video_events.recv().await {
+            callbacks.video_lifecycle(event).await;
+        }
+    });
+    VideoSessions::new(peer.to_string(), events)
+}
 
+impl CallPorts {
     async fn direct_video_commands(&self, peer: PublicKey) -> Option<Sender<VideoCommand>> {
-        Some(self.call_port(peer).await?.video())
+        Some(self.open_port(peer).await?.video())
     }
 
     #[instrument(name = "video", skip_all)]
     pub(crate) async fn request_video_source(
         &self,
+        screenshare_config: &ScreenshareConfig,
         peer: PublicKey,
         source: VideoSource,
     ) -> VideoStartOutcome {
         let Some(commands) = self.direct_video_commands(peer).await else {
             return VideoStartOutcome::NoSession;
         };
-        prepare_video_start(
-            commands,
-            self.core_state
-                .screenshare_config
-                .prepare_video_sender(source),
-        )
-        .await
+        prepare_video_start(commands, screenshare_config.prepare_video_sender(source)).await
     }
 
     pub(crate) async fn stop_video_source(

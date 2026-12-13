@@ -372,9 +372,7 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
     .await;
     let owner = client_a
         .telepathy
-        .inner
-        .core_state
-        .call_slot
+        .call_slot()
         .snapshot()
         .expect("call slot snapshot should succeed");
     assert_eq!(
@@ -739,7 +737,7 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
         .await;
     client_b.telepathy.start_session(&contact_a).await;
     wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
-    let predecessor = client_a.telepathy.inner.session_id(&peer_b).await.unwrap();
+    let predecessor = client_a.telepathy.session_id(&peer_b).await.unwrap();
 
     client_a
         .telepathy
@@ -747,7 +745,7 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
         .await
         .expect("caller should reserve the outgoing offer");
     accept_probe_b.wait_opened().await;
-    let call_slot = &client_a.telepathy.inner.core_state.call_slot;
+    let call_slot = &client_a.telepathy.call_slot();
     let pending = call_slot.snapshot().unwrap();
     assert_eq!(pending.state, CallSlotState::PendingOutgoing);
     assert_eq!(pending.direct_peer, Some(peer_b));
@@ -761,7 +759,7 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
     assert_eq!(call_slot.snapshot().unwrap(), pending);
     client_a.session_status_probe.release_connecting();
     wait_for_stable_session_pair(&client_a, &peer_b, &client_b, &peer_a, Some(predecessor)).await;
-    let winner = client_a.telepathy.inner.session_id(&peer_b).await.unwrap();
+    let winner = client_a.telepathy.session_id(&peer_b).await.unwrap();
     wait_for_log_line(
         &["session_rearmed_pending_outgoing", &winner.to_string()],
         "the new session must re-arm the caller's pending intent",
@@ -933,7 +931,7 @@ async fn race_call_negotiation_crossing_hang_up_goodbye_ends_next_call_on_one_si
     )
     .await;
     assert_eq!(
-        client_b.telepathy.inner.core_state.call_slot.current(),
+        client_b.telepathy.call_slot().current(),
         CallSlotState::ActiveDirect,
         "precondition: bob is still in the first call, so his goodbye has not been written"
     );

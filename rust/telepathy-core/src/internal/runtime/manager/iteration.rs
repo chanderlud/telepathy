@@ -1,11 +1,12 @@
 //! One endpoint and all the work that must finish before the next bind.
-use crate::internal::directory::DirectoryHandle;
+use crate::internal::directory::{CurrentDirectory, DirectoryHandle};
 use crate::internal::runtime::{
-    JoinHandle, RuntimeSnapshot, TelepathyCore,
+    JoinHandle, RuntimeSnapshot,
     manager_states::ManagerStates,
     room_dials::{RoomDialEvent, RoomDialScheduler},
     spawn_task,
 };
+use crate::internal::session::Sessions;
 use crate::internal::{Result, callbacks::CoreCallbacks, error::ErrorKind};
 use crate::types::ManagerState;
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -38,7 +39,8 @@ where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    core: &'a TelepathyCore<C, H>,
+    sessions: &'a Sessions<C, H>,
+    directories: &'a CurrentDirectory,
     endpoint: Endpoint,
     scope: CancellationToken,
     /// This iteration's session directory. Every worker holds this handle, so
@@ -56,20 +58,20 @@ where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     pub(super) fn new(
-        core: &'a TelepathyCore<C, H>,
+        sessions: &'a Sessions<C, H>,
+        directories: &'a CurrentDirectory,
         endpoint: Endpoint,
         scope: CancellationToken,
     ) -> Self {
         // The previous iteration closed its directory before its endpoint, so
         // this one starts from an empty directory.
-        let (directory, task) = DirectoryHandle::new(
-            core.core_state.call_slot.clone(),
-            Arc::clone(&core.core_state.audio),
-        );
+        let (directory, task) =
+            DirectoryHandle::new(sessions.call_slot.clone(), Arc::clone(&sessions.audio));
         let directory_task = spawn_task(task.run());
-        core.directories.install(&directory);
+        directories.install(&directory);
         Self {
-            core,
+            sessions,
+            directories,
             endpoint,
             scope,
             directory,
@@ -89,7 +91,7 @@ where
         // drain path as a requested restart. Never return early with live work.
         let (queue, mut starts) = channel(super::START_QUEUE_CAPACITY);
         let result = self.serve(queue, &mut starts, target, states).await;
-        self.core.core_state.runtime.withdraw();
+        self.sessions.runtime.withdraw();
         starts.close();
         let cleanup = self.drain(states).await;
         result.and(cleanup)
@@ -102,8 +104,8 @@ where
         target: &RuntimeSnapshot,
         states: &ManagerStates,
     ) -> Result<()> {
-        let runtime = &self.core.core_state.runtime;
-        self.core.core_state.audio.reset_peer_output_volumes()?;
+        let runtime = &self.sessions.runtime;
+        self.sessions.audio.reset_peer_output_volumes()?;
         let mut timer = interval(ROOM_DIAL_RECONCILE_INTERVAL);
         timer.tick().await;
 
@@ -148,11 +150,11 @@ where
                     info!(event = "incoming_connection", remote_addr = ?incoming.remote_addr());
                     match incoming.accept() {
                         Ok(accepting) => {
-                            let core = self.core.clone();
+                            let sessions = self.sessions.clone();
                             let scope = self.scope.clone();
                             let directory = self.directory.clone();
                             self.workers.push(spawn_task(async move {
-                                core.accept_incoming_session(accepting, scope, directory).await;
+                                sessions.accept_incoming_session(accepting, scope, directory).await;
                                 WorkerExit::Incoming
                             }.in_current_span()));
                         }
@@ -160,7 +162,7 @@ where
                     }
                     continue;
                 }
-                _ = self.core.rooms.reconcile_requested() => {}
+                _ = self.sessions.rooms.reconcile_requested() => {}
                 _ = timer.tick() => {}
                 Some((peer, id)) = starts.recv() => {
                     self.dial(peer, Some(id)).await;
@@ -187,8 +189,7 @@ where
         } else if self.room_dials.is_in_flight(peer) {
             debug!(event = "dial_coalesced_room_in_flight", peer.id = %peer);
         } else {
-            if self.scope.is_cancelled() || self.core.core_state.runtime.stop_manager.is_cancelled()
-            {
+            if self.scope.is_cancelled() || self.sessions.runtime.stop_manager.is_cancelled() {
                 return;
             }
             if !self.direct_dials.insert(peer) {
@@ -209,18 +210,20 @@ where
     }
 
     fn spawn_direct(&self, peer: PublicKey, id: u64) {
-        let core = self.core.clone();
+        let sessions = self.sessions.clone();
         let endpoint = self.endpoint.clone();
         let scope = self.scope.clone();
         let directory = self.directory.clone();
         self.workers.push(spawn_task(async move {
-            core.open_session(peer, endpoint, scope, directory).await;
+            sessions
+                .open_session(peer, endpoint, scope, directory)
+                .await;
             WorkerExit::Direct(peer, id)
         }));
     }
 
     async fn reconcile_room_dials(&mut self) {
-        let desired = self.core.rooms.dial_targets(&self.endpoint.id()).await;
+        let desired = self.sessions.rooms.dial_targets(&self.endpoint.id()).await;
         // Without a live room there is nothing to dial or rearm: drop any room
         // dials and return before touching the session map. This runs on the
         // manager loop every second, so reading the map here would stop the loop
@@ -268,12 +271,13 @@ where
                 room_generation: launch.room_generation,
                 attempt_id: launch.attempt_id,
             };
-            let core = self.core.clone();
+            let sessions = self.sessions.clone();
             let endpoint = self.endpoint.clone();
             let scope = self.scope.clone();
             let directory = self.directory.clone();
             self.workers.push(spawn_task(async move {
-                core.open_room_session(launch, outbound_generation, endpoint, scope, directory)
+                sessions
+                    .open_room_session(launch, outbound_generation, endpoint, scope, directory)
                     .await;
                 WorkerExit::Room(event)
             }));
@@ -284,7 +288,7 @@ where
         debug!(event = "manager_teardown_start");
         self.scope.cancel();
         self.room_dials.cancel_all();
-        self.core.rooms.revoke_admission();
+        self.sessions.rooms.revoke_admission();
         states.emit(ManagerState::Stopped);
         // One directory turn detaches and signals every session and rejects new
         // admissions. The directory keeps serving cleanup until the workers
@@ -292,7 +296,7 @@ where
         for session in self.directory.drain().await {
             session.teardown().await;
         }
-        self.core.rooms.reset_active().await;
+        self.sessions.rooms.reset_active().await;
         let mut result = Ok(());
         while let Some(join) = self.workers.next().await {
             if let Err(error) = join {
@@ -308,7 +312,7 @@ where
             error!(event = "session_directory_join_failed", error = %error);
             result = result.and(Err(error.into()));
         }
-        self.core.directories.withdraw(&self.directory);
+        self.directories.withdraw(&self.directory);
         debug!(event = "session_directory_closed");
         self.endpoint.close().await;
         debug!(event = "endpoint_closed");

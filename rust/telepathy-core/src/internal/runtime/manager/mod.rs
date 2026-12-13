@@ -1,13 +1,15 @@
 //! Handle-scoped manager startup, revision waits and endpoint supervision.
 mod iteration;
-#[cfg(all(test, feature = "native"))]
+#[cfg(test)]
 mod tests;
 
 use super::{
-    CoreState, JoinHandle, ReadyRuntime, RuntimeIntent, RuntimeSnapshot, TelepathyCore,
-    manager_states::ManagerStates, retry::manager_retry_delay_ms, spawn_task,
+    JoinHandle, ReadyRuntime, RuntimeIntent, RuntimeSnapshot, manager_states::ManagerStates,
+    retry::manager_retry_delay_ms, spawn_task,
 };
-use crate::internal::directory::DirectoryHandle;
+use crate::internal::call::slot::CallSlot;
+use crate::internal::directory::{CurrentDirectory, DirectoryHandle};
+use crate::internal::session::Sessions;
 use crate::internal::{
     Result, call::slot::CallSlotState, callbacks::CoreCallbacks, error::ErrorKind,
 };
@@ -43,32 +45,40 @@ pub(crate) struct ManagerHandle {
 
 impl ManagerHandle {
     #[instrument(name = "manager.spawn", skip_all)]
-    pub(crate) fn start<C, H>(&mut self, core: &TelepathyCore<C, H>)
-    where
+    pub(crate) fn start<C, H>(
+        &mut self,
+        sessions: &Sessions<C, H>,
+        directories: &Arc<CurrentDirectory>,
+    ) where
         C: CoreCallbacks + Send + Sync + 'static,
         H: AudioHost + Send + Sync + Clone + 'static,
     {
-        if self.started || core.core_state.runtime.stop_manager.is_cancelled() {
+        if self.started || sessions.runtime.stop_manager.is_cancelled() {
             return;
         }
         self.started = true;
         *self.task.get_mut() = Some(spawn_task(
             Manager {
-                core: core.clone(),
-                states: ManagerStates::spawn(Arc::clone(&core.callbacks)),
+                sessions: sessions.clone(),
+                directories: Arc::clone(directories),
+                states: ManagerStates::spawn(Arc::clone(&sessions.callbacks)),
             }
             .run()
             .in_current_span(),
         ));
     }
 
-    pub(crate) async fn start_and_wait<C, H>(&mut self, core: &TelepathyCore<C, H>) -> Result<()>
+    pub(crate) async fn start_and_wait<C, H>(
+        &mut self,
+        sessions: &Sessions<C, H>,
+        directories: &Arc<CurrentDirectory>,
+    ) -> Result<()>
     where
         C: CoreCallbacks + Send + Sync + 'static,
         H: AudioHost + Send + Sync + Clone + 'static,
     {
-        self.start(core);
-        let runtime = &core.core_state.runtime;
+        self.start(sessions, directories);
+        let runtime = &sessions.runtime;
         runtime
             .wait_for_runtime_applied(runtime.revision()?)
             .await
@@ -86,28 +96,23 @@ impl ManagerHandle {
         }
     }
 
-    pub(crate) async fn restart(&self, state: &CoreState) -> Result<()> {
-        if state.call_slot.current() != CallSlotState::Idle {
+    pub(crate) async fn restart(
+        &self,
+        runtime: &RuntimeIntent,
+        call_slot: &CallSlot,
+    ) -> Result<()> {
+        if call_slot.current() != CallSlotState::Idle {
             return Err(ErrorKind::ManagerRestartDuringCall.into());
         }
-        let revision = state.runtime.restart_desired_runtime_infallible();
-        state
-            .runtime
-            .wait_for_runtime_applied(revision)
-            .await
-            .map(drop)
+        let revision = runtime.restart_desired_runtime_infallible();
+        runtime.wait_for_runtime_applied(revision).await.map(drop)
     }
 
-    pub(crate) async fn start_session<C, H>(
+    pub(crate) async fn start_session(
         &self,
-        core: &TelepathyCore<C, H>,
+        runtime: &Arc<RuntimeIntent>,
         contact: &Contact,
-    ) -> Result<()>
-    where
-        C: CoreCallbacks + Send + Sync + 'static,
-        H: AudioHost + Send + Sync + Clone + 'static,
-    {
-        let runtime = &core.core_state.runtime;
+    ) -> Result<()> {
         let (revision, superseded, ready) = runtime.record_start(contact).await?;
         if !self.started {
             return Err(ErrorKind::RuntimeNotReady.into());
@@ -192,7 +197,9 @@ where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    core: TelepathyCore<C, H>,
+    sessions: Sessions<C, H>,
+    /// Where public operations find this manager's live iteration directory.
+    directories: Arc<CurrentDirectory>,
     states: ManagerStates,
 }
 
@@ -204,12 +211,12 @@ where
     async fn run(self) {
         let mut retries = 0;
         loop {
-            if self.core.core_state.runtime.stop_manager.is_cancelled() {
+            if self.sessions.runtime.stop_manager.is_cancelled() {
                 break;
             }
 
             let last_launch = Instant::now();
-            let runtime = match self.core.core_state.runtime.desired_runtime() {
+            let runtime = match self.sessions.runtime.desired_runtime() {
                 Ok(runtime) => runtime,
                 Err(error) => {
                     error!(event = "desired_runtime_read_failed", error = %error);
@@ -226,8 +233,7 @@ where
                 }
                 Err(error) => {
                     if let Err(mark_error) = self
-                        .core
-                        .core_state
+                        .sessions
                         .runtime
                         .mark_runtime_setup_failed(runtime.revision)
                     {
@@ -249,7 +255,7 @@ where
                     if next_launch > Instant::now() {
                         select! {
                             biased;
-                            _ = self.core.core_state.runtime.stop_manager.cancelled() => break,
+                            _ = self.sessions.runtime.stop_manager.cancelled() => break,
                             _ = runtime.cancellation.cancelled() => (),
                             _ = sleep_until(next_launch) => (),
                         }
@@ -270,7 +276,7 @@ where
             .identity
             .as_ref()
             .ok_or(ErrorKind::NoIdentityAvailable)?;
-        let runtime = &self.core.core_state.runtime;
+        let runtime = &self.sessions.runtime;
         let scope = target.cancellation.child_token();
         let Some(endpoint) = runtime
             .setup_endpoint(identity, &scope, &self.states)
@@ -284,7 +290,7 @@ where
             elapsed_ms = setup_started.elapsed().as_millis() as u64
         );
         runtime.set_current_identity(identity.clone()).await;
-        Iteration::new(&self.core, endpoint, scope)
+        Iteration::new(&self.sessions, &self.directories, endpoint, scope)
             .run(target, &self.states)
             .await
     }

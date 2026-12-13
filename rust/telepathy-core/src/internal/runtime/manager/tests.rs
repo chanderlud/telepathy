@@ -1,45 +1,37 @@
 //! Start submission against a bounded dial queue the test owns, so a full
 //! queue stays full exactly as long as the test decides.
 use super::{ManagerHandle, START_QUEUE_CAPACITY};
+use crate::internal::call::slot::CallSlot;
 use crate::internal::directory::DirectoryHandle;
 use crate::internal::error::ErrorKind;
-use crate::internal::runtime::TelepathyCore;
-use crate::native::NativeCallbacks;
-use crate::overlay::Overlay;
-use crate::types::{CodecConfig, Contact, NetworkConfig, ScreenshareConfig};
+use crate::internal::media::AudioControls;
+use crate::internal::runtime::RuntimeIntent;
+use crate::types::{CodecConfig, Contact, NetworkConfig};
 use iroh::{PublicKey, SecretKey};
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
-use telepathy_audio::devices::CpalAudioHost;
 use tokio::sync::mpsc::{Receiver, channel};
 use tokio::time::timeout;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
-type Core = TelepathyCore<NativeCallbacks, CpalAudioHost>;
+/// What start submission reads: the runtime intent, plus the call slot and
+/// audio controls a directory and a prepared switch are built from.
+struct Core {
+    runtime: Arc<RuntimeIntent>,
+    call_slot: CallSlot,
+    audio: Arc<AudioControls>,
+}
 
 fn core() -> Core {
-    TelepathyCore::new(
-        CpalAudioHost::new(),
-        &NetworkConfig::default(),
-        &ScreenshareConfig::default(),
-        &Overlay::default(),
-        &CodecConfig::default(),
-        NativeCallbacks::new(
-            |_, _, _, _| {},
-            |_| Box::pin(async { None }),
-            |_| Box::pin(async {}),
-            |_| Box::pin(async {}),
-            |_| Box::pin(async { Vec::new() }),
-            |_| Box::pin(async {}),
-            |_| Box::pin(async {}),
-            |_| Box::pin(async {}),
-            |_| Box::pin(async {}),
-        ),
-    )
+    Core {
+        runtime: Arc::new(RuntimeIntent::new(&NetworkConfig::default())),
+        call_slot: CallSlot::default(),
+        audio: Arc::new(AudioControls::new(&CodecConfig::default())),
+    }
 }
 
 fn started() -> ManagerHandle {
@@ -57,7 +49,7 @@ fn contact(nickname: &str) -> Contact {
 /// Publishes readiness for the current revision with a queue nobody drains
 /// until the test receives from it, as a manager blocked after a dequeue.
 async fn ready(core: &Core) -> (Receiver<(PublicKey, u64)>, DirectoryHandle) {
-    let runtime = &core.core_state.runtime;
+    let runtime = &core.runtime;
     runtime.set_identity(SecretKey::generate()).await;
     let (queue, starts) = channel(START_QUEUE_CAPACITY);
     let directory = directory(core);
@@ -70,10 +62,7 @@ async fn ready(core: &Core) -> (Receiver<(PublicKey, u64)>, DirectoryHandle) {
 }
 
 fn directory(core: &Core) -> DirectoryHandle {
-    let (directory, task) = DirectoryHandle::new(
-        core.core_state.call_slot.clone(),
-        Arc::clone(&core.core_state.audio),
-    );
+    let (directory, task) = DirectoryHandle::new(core.call_slot.clone(), Arc::clone(&core.audio));
     tokio::spawn(task.run());
     directory
 }
@@ -83,7 +72,7 @@ async fn fill(manager: &ManagerHandle, core: &Core) -> Vec<Contact> {
         .map(|index| contact(&format!("Okafor household {index}")))
         .collect();
     for contact in &contacts {
-        timeout(TEST_TIMEOUT, manager.start_session(core, contact))
+        timeout(TEST_TIMEOUT, manager.start_session(&core.runtime, contact))
             .await
             .expect("a start with queue space must not wait")
             .expect("submit a start while the queue has space");
@@ -107,18 +96,15 @@ async fn dropping_prepare_resumes_a_start_stalled_on_a_full_queue() {
     let queued = fill(&manager, &core).await;
 
     let late = contact("Noor Haddad");
-    let mut start = pin!(manager.start_session(&core, &late));
+    let mut start = pin!(manager.start_session(&core.runtime, &late));
     assert_pending(start.as_mut(), "a start must wait for queue space").await;
 
     // The waiting start holds neither the gate nor capacity, so a switch can
     // prepare while it waits.
     let prepared = timeout(
         TEST_TIMEOUT,
-        core.core_state.runtime.prepare_switch(
-            &core.core_state.call_slot,
-            SecretKey::generate(),
-            Vec::new(),
-        ),
+        core.runtime
+            .prepare_switch(&core.call_slot, SecretKey::generate(), Vec::new()),
     )
     .await
     .expect("prepare must not wait behind a start stalled on the queue")
@@ -155,21 +141,17 @@ async fn dropping_prepare_resumes_a_start_stalled_on_a_full_queue() {
 async fn committing_prepare_supersedes_a_start_stalled_on_a_full_queue() {
     let core = core();
     let manager = started();
-    let runtime = &core.core_state.runtime;
+    let runtime = &core.runtime;
     let _ready = ready(&core).await;
     fill(&manager, &core).await;
 
     let late = contact("Noor Haddad");
-    let mut start = pin!(manager.start_session(&core, &late));
+    let mut start = pin!(manager.start_session(&core.runtime, &late));
     assert_pending(start.as_mut(), "a start must wait for queue space").await;
 
     let prepared = timeout(
         TEST_TIMEOUT,
-        runtime.prepare_switch(
-            &core.core_state.call_slot,
-            SecretKey::generate(),
-            Vec::new(),
-        ),
+        runtime.prepare_switch(&core.call_slot, SecretKey::generate(), Vec::new()),
     )
     .await
     .expect("prepare must not wait behind a start stalled on the queue")

@@ -89,9 +89,7 @@ async fn race_room_controller_end_call_during_pre_publication_join_is_dropped() 
         .await;
     let owner_while_parked = client
         .telepathy
-        .inner
-        .core_state
-        .call_slot
+        .call_slot()
         .snapshot()
         .expect("call slot snapshot must succeed while the join is parked");
     assert_eq!(
@@ -100,12 +98,7 @@ async fn race_room_controller_end_call_during_pre_publication_join_is_dropped() 
         "precondition: join_room must already own the RoomCall slot while parked in setup_call"
     );
     assert!(
-        client
-            .telepathy
-            .inner
-            .current_room_generation()
-            .await
-            .is_none(),
+        client.telepathy.current_room_generation().await.is_none(),
         "precondition: RoomState must not be published before the controller reports ready"
     );
 
@@ -121,12 +114,10 @@ async fn race_room_controller_end_call_during_pre_publication_join_is_dropped() 
     let join_result = join_task.await.expect("join task must not panic");
 
     // Settle before asserting so a failure cannot leave a live controller behind.
-    let room_after_hangup = client.telepathy.inner.current_room_generation().await;
+    let room_after_hangup = client.telepathy.current_room_generation().await;
     let slot_after_hangup = client
         .telepathy
-        .inner
-        .core_state
-        .call_slot
+        .call_slot()
         .snapshot()
         .expect("call slot snapshot must succeed after end_call");
     let states_after_hangup = call_state_snapshot(&call_states);
@@ -297,9 +288,7 @@ where
 {
     client
         .telepathy
-        .inner
-        .core_state
-        .call_slot
+        .call_slot()
         .snapshot()
         .expect("call slot snapshot must succeed")
 }
@@ -417,12 +406,7 @@ async fn race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot() {
         "precondition: join_room must already own the RoomCall slot while parked in setup_call"
     );
     assert!(
-        client
-            .telepathy
-            .inner
-            .current_room_generation()
-            .await
-            .is_none(),
+        client.telepathy.current_room_generation().await.is_none(),
         "precondition: no RoomState may exist before the controller is spawned"
     );
 
@@ -441,7 +425,7 @@ async fn race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot() {
     // opened so the retry's own controller is not held.)
     let orphan_parked_in_input_open = input_open_gate.wait_entered_or_slot_idle(&client).await;
     let slot_after_abort = call_slot(&client);
-    let room_after_abort = client.telepathy.inner.current_room_generation().await;
+    let room_after_abort = client.telepathy.current_room_generation().await;
     if slot_after_abort.state == CallSlotState::Idle {
         input_open_gate.release();
     }
@@ -577,7 +561,7 @@ async fn race_room_controller_shutdown_never_returns_while_join_controller_is_in
     // Step 3: the controller parks inside setup_input -> open_input.
     let controller_parked = input_open_gate.wait_entered_or_slot_idle(&client).await;
     let slot_while_parked = call_slot(&client);
-    let room_while_parked = client.telepathy.inner.current_room_generation().await;
+    let room_while_parked = client.telepathy.current_room_generation().await;
     assert!(
         controller_parked,
         "precondition: the room controller must be parked inside open_input; slot={slot_while_parked:?}"
@@ -611,7 +595,7 @@ async fn race_room_controller_shutdown_never_returns_while_join_controller_is_in
         Ok(Ok(Ok(()))) => "Ok: the join completed".to_string(),
         Ok(Ok(Err(error))) => format!("Err: {error}"),
     };
-    let room_after_shutdown = client.telepathy.inner.current_room_generation().await;
+    let room_after_shutdown = client.telepathy.current_room_generation().await;
     let shutdown_finished = timeout(ORPHAN_STEP_BOUND, shutdown_task).await.is_ok();
 
     // Settle: on the current code a room was published after shutdown began;
@@ -706,7 +690,7 @@ async fn race_room_controller_shutdown_during_pre_spawn_join_publishes_no_room()
         Ok(Err(join_error)) => format!("join task failed: {join_error}"),
         Ok(Ok(result)) => format!("{result:?}"),
     };
-    let room_after_join = client.telepathy.inner.current_room_generation().await;
+    let room_after_join = client.telepathy.current_room_generation().await;
     let slot_after_join = wait_for_slot_idle(&client, ORPHAN_STEP_BOUND).await;
     let input_opened = input_open_gate.was_entered();
     let states = call_state_snapshot(&call_states);
@@ -781,36 +765,17 @@ async fn dropped_join_after_spawn_keeps_slot_until_controller_finishes_input_set
     );
     timeout(
         ORPHAN_STEP_BOUND,
-        client
-            .telepathy
-            .inner
-            .core_state
-            .call_slot
-            .wait_for_release(owner),
+        client.telepathy.call_slot().wait_for_release(owner),
     )
     .await
     .expect("controller should relinquish the dropped join")
     .unwrap();
-    assert!(
-        client
-            .telepathy
-            .inner
-            .current_room_generation()
-            .await
-            .is_none()
-    );
+    assert!(client.telepathy.current_room_generation().await.is_none());
     assert!(call_state_snapshot(&states).is_empty());
 
     client.telepathy.join_room(vec![]).await.unwrap();
     assert_ne!(call_slot(&client), owner);
-    assert!(
-        client
-            .telepathy
-            .inner
-            .current_room_generation()
-            .await
-            .is_some()
-    );
+    assert!(client.telepathy.current_room_generation().await.is_some());
     client.telepathy.end_call().await;
     client.telepathy.shutdown().await;
 }
@@ -874,14 +839,7 @@ async fn manager_iteration_change_during_input_setup_preserves_hangup() {
         .unwrap();
     result.unwrap();
     assert_slot_idle_after(&call_slot(&client));
-    assert!(
-        client
-            .telepathy
-            .inner
-            .current_room_generation()
-            .await
-            .is_none()
-    );
+    assert!(client.telepathy.current_room_generation().await.is_none());
     assert!(call_state_snapshot(&states).is_empty());
     client.telepathy.shutdown().await;
 }

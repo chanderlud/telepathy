@@ -6,10 +6,14 @@ mod room_handshake;
 
 pub(crate) use idle::SessionIo;
 
+use crate::internal::call::DirectCalls;
 use crate::internal::call::port::{CallInbox, CallPort};
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
 use crate::internal::callbacks::CoreCallbacks;
+use crate::internal::media::AudioControls;
 use crate::internal::messages::ProtocolMessage;
+use crate::internal::room::RoomRegistry;
+use crate::internal::runtime::RuntimeIntent;
 use crate::internal::video::VideoSessions;
 use crate::internal::{Result, error::ErrorKind};
 use crate::types::{SessionStatus, VideoTerminalReason};
@@ -22,6 +26,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use std::time::Duration;
+use telepathy_audio::devices::AudioHost;
 use tokio::select;
 use tokio::sync::{Mutex, Notify};
 #[cfg(not(target_family = "wasm"))]
@@ -32,6 +37,64 @@ use tracing::{debug, info};
 use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::interval;
+
+/// What a connection worker needs to run a session from bootstrap through
+/// negotiation, a direct call or a room handshake. A worker never reaches the
+/// live directory through this: it carries the handle of the iteration that
+/// spawned it, so a late completion can only reach that iteration.
+pub(crate) struct Sessions<C, H>
+where
+    C: CoreCallbacks + Send + Sync + 'static,
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    pub(crate) runtime: Arc<RuntimeIntent>,
+    pub(crate) call_slot: CallSlot,
+    pub(crate) audio: Arc<AudioControls>,
+    pub(crate) rooms: Arc<RoomRegistry>,
+    pub(crate) callbacks: Arc<C>,
+    calls: DirectCalls<C, H>,
+}
+
+impl<C, H> Sessions<C, H>
+where
+    C: CoreCallbacks + Send + Sync + 'static,
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    pub(crate) fn new(
+        runtime: Arc<RuntimeIntent>,
+        call_slot: CallSlot,
+        audio: Arc<AudioControls>,
+        rooms: Arc<RoomRegistry>,
+        callbacks: Arc<C>,
+        calls: DirectCalls<C, H>,
+    ) -> Self {
+        Self {
+            runtime,
+            call_slot,
+            audio,
+            rooms,
+            callbacks,
+            calls,
+        }
+    }
+}
+
+impl<C, H> Clone for Sessions<C, H>
+where
+    C: CoreCallbacks + Send + Sync + 'static,
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    fn clone(&self) -> Self {
+        Self {
+            runtime: Arc::clone(&self.runtime),
+            call_slot: self.call_slot.clone(),
+            audio: Arc::clone(&self.audio),
+            rooms: Arc::clone(&self.rooms),
+            callbacks: Arc::clone(&self.callbacks),
+            calls: self.calls.clone(),
+        }
+    }
+}
 
 /// shared values for a single session
 #[derive(Debug)]

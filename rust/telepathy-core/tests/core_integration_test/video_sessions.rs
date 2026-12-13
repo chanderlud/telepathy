@@ -78,7 +78,7 @@ async fn idle_session_rejects_video_before_active_call_uses_existing_behavior() 
         );
     }
     assert_eq!(
-        client_a.telepathy.inner.core_state.call_slot.current(),
+        client_a.telepathy.call_slot().current(),
         CallSlotState::Idle
     );
 
@@ -128,7 +128,7 @@ async fn idle_session_rejects_video_before_active_call_uses_existing_behavior() 
     client_a.stop_session_and_wait_for_runtime(&contact_b).await;
     client_b.stop_session_and_wait_for_runtime(&contact_a).await;
     assert_eq!(
-        client_a.telepathy.inner.core_state.call_slot.current(),
+        client_a.telepathy.call_slot().current(),
         CallSlotState::Idle
     );
 
