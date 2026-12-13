@@ -58,7 +58,7 @@ where
         if owner.state != CallSlotState::ActiveDirect || owner.direct_peer != Some(peer) {
             return None;
         }
-        let state = self.session_states.read().await.get(&peer)?.clone();
+        let state = self.session(&peer).await?;
         state.video_commands(owner).await
     }
 

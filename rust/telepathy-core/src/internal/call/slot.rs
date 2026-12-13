@@ -445,7 +445,7 @@ impl CallSlot {
 }
 
 /// Early slot-acquisition decision for an incoming `Hello`.
-pub(crate) enum IncomingSlotDecision<'a> {
+pub(crate) enum IncomingSlotDecision {
     /// Peer room hash matches ours; proceed without acquiring a direct-call slot.
     RoomMatch,
     /// Peer wants a room call but we are not in that room; `Reject` already sent.
@@ -460,11 +460,11 @@ pub(crate) enum IncomingSlotDecision<'a> {
     /// observes a transport close rather than waiting for a `HelloAck` that will
     /// never come.
     StaleSession,
-    Acquired(PendingDirectCallSlot<'a>),
+    Acquired(PendingDirectCallSlot),
 }
 
-pub(crate) enum OutgoingSlotDecision<'a> {
-    Acquired(PendingDirectCallSlot<'a>),
+pub(crate) enum OutgoingSlotDecision {
+    Acquired(PendingDirectCallSlot),
     Busy,
     StaleSession,
     SessionStopped,
@@ -476,16 +476,16 @@ pub(crate) enum OutgoingSlotDecision<'a> {
 /// an incoming match against pending outgoing remains owned by the simultaneous dial. Outgoing
 /// negotiation may release either matched pending state through the exact captured generation.
 /// The handshake path does not release the slot; it transitions the slot to active.
-pub(crate) struct PendingDirectCallSlot<'a> {
-    call_slot: &'a CallSlot,
+pub(crate) struct PendingDirectCallSlot {
+    call_slot: CallSlot,
     release_snapshot: Option<CallSlotSnapshot>,
     release_if_session_absent: bool,
 }
 
-impl<'a> PendingDirectCallSlot<'a> {
+impl PendingDirectCallSlot {
     /// Acquires or matches an incoming direct-call pending slot for `peer`.
     pub(crate) fn try_acquire_incoming(
-        call_slot: &'a CallSlot,
+        call_slot: &CallSlot,
         peer: PublicKey,
     ) -> Result<Option<Self>> {
         let (result, snapshot) =
@@ -493,14 +493,14 @@ impl<'a> PendingDirectCallSlot<'a> {
         match result {
             CallSlotAcquireResult::Acquired | CallSlotAcquireResult::MatchedPendingIncoming => {
                 Ok(Some(Self {
-                    call_slot,
+                    call_slot: call_slot.clone(),
                     release_snapshot: snapshot,
                     release_if_session_absent: true,
                 }))
             }
             // In simultaneous dial, outgoing negotiation still owns the matching generation.
             CallSlotAcquireResult::MatchedPendingOutgoing => Ok(Some(Self {
-                call_slot,
+                call_slot: call_slot.clone(),
                 release_snapshot: None,
                 release_if_session_absent: false,
             })),
@@ -510,7 +510,7 @@ impl<'a> PendingDirectCallSlot<'a> {
 
     /// Acquires or matches an outgoing direct-call pending slot for `peer`.
     pub(crate) fn try_acquire_outgoing(
-        call_slot: &'a CallSlot,
+        call_slot: &CallSlot,
         peer: PublicKey,
     ) -> Result<Option<Self>> {
         let (result, snapshot) =
@@ -519,7 +519,7 @@ impl<'a> PendingDirectCallSlot<'a> {
             CallSlotAcquireResult::Acquired
             | CallSlotAcquireResult::MatchedPendingIncoming
             | CallSlotAcquireResult::MatchedPendingOutgoing => Ok(Some(Self {
-                call_slot,
+                call_slot: call_slot.clone(),
                 release_snapshot: snapshot,
                 release_if_session_absent: false,
             })),

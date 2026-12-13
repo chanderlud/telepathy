@@ -1,7 +1,7 @@
 use super::common::{
     DEFAULT_SAMPLE_RATE, ManagerActiveGate, ManagerLifecycle, ManagerStartingGate,
     SessionStatusProbe, construct_mock_callbacks, init_test_tracing, shared_address_lookup,
-    shared_relay_map, start_ready_manager,
+    shared_relay_map,
 };
 use iroh::SecretKey;
 use std::future::poll_fn;
@@ -15,9 +15,7 @@ use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::error::{Error, ErrorKind};
 use telepathy_core::internal::runtime::PreparedIdentitySwitch;
 use telepathy_core::overlay::Overlay;
-use telepathy_core::types::{
-    CallState, CodecConfig, Contact, NetworkConfig, ScreenshareConfig, SessionStatus,
-};
+use telepathy_core::types::{CallState, CodecConfig, Contact, NetworkConfig, ScreenshareConfig};
 use tokio::time::{Duration, timeout};
 
 type MockHandle = TelepathyHandle<
@@ -470,29 +468,18 @@ async fn prepare_replacement(handle: &MockHandle) -> PreparedIdentitySwitch {
 }
 
 async fn assert_old_contacts_absent(handle: &mut MockHandle, contacts: &[Contact]) {
-    let sessions = handle.inner.session_states.clone();
-    let session_guard = timeout(TEST_TIMEOUT, sessions.write())
-        .await
-        .expect("acquire session-map barrier for contact removal");
-
-    // stop_session updates the desired contacts before touching the session map.
-    // Removing a retained contact would replace the desired revision. The
-    // manager cannot apply another revision while this write guard is held.
+    // Removing a contact retained by the desired runtime replaces its revision
+    // and resets readiness to pending in the same step. The replacement runtime
+    // stays ready only if none of the stale starts left a contact behind.
+    // Crate-local manager tests cover the same rule against a full start queue.
     for contact in contacts {
-        let mut stop = Box::pin(handle.stop_session(contact));
-        assert_pending(
-            stop.as_mut(),
-            "contact removal should reach the map barrier",
-        )
-        .await;
+        handle.stop_session(contact).await;
+        let mut readiness = Box::pin(handle.start_manager_and_wait());
+        match poll_fn(|cx| Poll::Ready(readiness.as_mut().poll(cx))).await {
+            Poll::Ready(result) => result.expect("replacement runtime should still be ready"),
+            Poll::Pending => panic!("removing an old contact invalidated the replacement runtime"),
+        }
     }
-
-    let mut readiness = Box::pin(handle.start_manager_and_wait());
-    match poll_fn(|cx| Poll::Ready(readiness.as_mut().poll(cx))).await {
-        Poll::Ready(result) => result.expect("replacement runtime should still be ready"),
-        Poll::Pending => panic!("removing old contacts invalidated the replacement runtime"),
-    }
-    drop(session_guard);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -574,116 +561,4 @@ async fn assert_superseded_start(start: impl Future<Output = Result<(), Error>>)
         error.to_string(),
         Error::from(ErrorKind::RuntimeSuperseded).to_string()
     );
-}
-
-async fn fill_start_queue(handle: &MockHandle) -> Vec<Contact> {
-    const START_QUEUE_CAPACITY: usize = 8;
-
-    let contacts: Vec<_> = (1..=START_QUEUE_CAPACITY + 1)
-        .map(|index| new_contact(format!("Rivera family peer {index}")))
-        .collect();
-    // With the map write-locked, the manager can dequeue one request before
-    // parking on its session-map read. The other eight occupy the queue.
-    timeout(TEST_TIMEOUT, async {
-        for contact in &contacts {
-            handle
-                .try_start_session(contact)
-                .await
-                .expect("submit a start to fill the queue");
-        }
-    })
-    .await
-    .expect("manager did not take the first request while filling the start queue");
-    contacts
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn dropping_prepare_resumes_session_start_stalled_on_full_queue() {
-    init_test_tracing();
-    let status = SessionStatusProbe::default();
-    let mut handle = mock_handle_with_status_probe(
-        &runtime_config(0),
-        ManagerLifecycle::Restartable,
-        Some(status.clone()),
-    );
-    timeout(
-        TEST_TIMEOUT,
-        start_ready_manager(&mut handle, &SecretKey::generate()),
-    )
-    .await
-    .expect("initial runtime did not become ready");
-
-    let map_guard = timeout(TEST_TIMEOUT, handle.inner.session_states.write())
-        .await
-        .expect("acquire session-map barrier");
-    let queued = fill_start_queue(&handle).await;
-    let contact = new_contact("Noor Haddad");
-    let mut start = Box::pin(handle.try_start_session(&contact));
-    assert_pending(
-        start.as_mut(),
-        "the tenth start should wait for queue space",
-    )
-    .await;
-
-    let prepared = prepare_replacement(&handle).await;
-    status.park_connecting();
-    drop(map_guard);
-    // Once the second request starts dialing, its dequeue has freed capacity.
-    timeout(
-        TEST_TIMEOUT,
-        status.wait_for(queued[1].peer_id.as_bytes(), SessionStatus::Connecting),
-    )
-    .await
-    .expect("manager did not free start queue capacity");
-    assert_pending(start.as_mut(), "prepared switch should still hold the gate").await;
-
-    drop(prepared);
-    timeout(TEST_TIMEOUT, start)
-        .await
-        .expect("start did not resume after dropping the prepared switch")
-        .expect("submit the original session start");
-    status.release_connecting();
-    handle.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn committing_prepare_supersedes_session_start_stalled_on_full_queue() {
-    init_test_tracing();
-    let mut handle = mock_handle(&runtime_config(0), ManagerLifecycle::Restartable);
-    timeout(
-        TEST_TIMEOUT,
-        start_ready_manager(&mut handle, &SecretKey::generate()),
-    )
-    .await
-    .expect("initial runtime did not become ready");
-
-    let map_guard = timeout(TEST_TIMEOUT, handle.inner.session_states.write())
-        .await
-        .expect("acquire session-map barrier");
-    let mut old_contacts = fill_start_queue(&handle).await;
-    let contact = new_contact("Noor Haddad");
-    let mut start = Box::pin(handle.try_start_session(&contact));
-    assert_pending(
-        start.as_mut(),
-        "the tenth start should wait for queue space",
-    )
-    .await;
-
-    let prepared = prepare_replacement(&handle).await;
-    let mut commit = Box::pin(prepared.commit());
-    assert_pending(
-        commit.as_mut(),
-        "commit should wait for replacement readiness",
-    )
-    .await;
-    drop(map_guard);
-
-    assert_superseded_start(start).await;
-    timeout(TEST_TIMEOUT, commit)
-        .await
-        .expect("commit did not finish after releasing the session map")
-        .expect("apply replacement runtime");
-    old_contacts.push(contact);
-    assert_old_contacts_absent(&mut handle, &old_contacts).await;
-    handle.shutdown().await;
 }

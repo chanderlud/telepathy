@@ -9,7 +9,7 @@ pub(crate) mod room_dials;
 
 pub use core::{CoreState, TelepathyCore};
 pub use intent::PreparedIdentitySwitch;
-pub(crate) use intent::{RuntimeIntent, RuntimeSnapshot};
+pub(crate) use intent::{DialQueue, ReadyRuntime, RuntimeIntent, RuntimeSnapshot};
 pub(crate) use manager::ManagerHandle;
 
 #[cfg(feature = "flutter")]

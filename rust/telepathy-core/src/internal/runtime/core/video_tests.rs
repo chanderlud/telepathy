@@ -74,10 +74,24 @@ impl DirectCall {
             .await
             .unwrap();
         let core = handle.inner.clone();
+        let (directory, task) = DirectoryHandle::new(
+            core.core_state.call_slot.clone(),
+            Arc::clone(&core.core_state.audio),
+        );
+        tokio::spawn(task.run());
+        core.directories.install(&directory);
         let peer = client.id();
         let session = tokio::spawn(async move {
-            core.initialize_session(peer, inbound, None, None, None, &CancellationToken::new())
-                .await
+            core.initialize_session(
+                peer,
+                inbound,
+                None,
+                None,
+                None,
+                &CancellationToken::new(),
+                &directory,
+            )
+            .await
         });
         let (send, recv) = outbound.open_bi().await.unwrap();
         let frame = LengthDelimitedCodec::builder()
@@ -205,7 +219,12 @@ async fn incoming_share_and_queued_chat_both_progress_in_a_direct_call() {
         .unwrap();
 
     // Queue ordinary app sends while the frontend's Connected callback is pending.
-    let capacity = call.handle.inner.session_states.read().await[&call.client.id()]
+    let capacity = call
+        .handle
+        .inner
+        .session(&call.client.id())
+        .await
+        .expect("the direct call has a session")
         .message_sender
         .max_capacity();
     for index in 0..capacity {

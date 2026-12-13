@@ -459,6 +459,7 @@ async fn routed_stream_without_media_obeys_the_session_deadline_or_a_remote_stop
 #[cfg(feature = "native")]
 mod direct_call {
     use super::*;
+    use crate::internal::directory::Admission;
     use crate::native::NativeCallbacks;
     use crate::overlay::Overlay;
     use crate::types::{CodecConfig, NetworkConfig};
@@ -489,10 +490,18 @@ mod direct_call {
         let peer = SecretKey::generate().public();
         let (messages, _receiver) = channel(8);
         let state = Arc::new(SessionState::new(&messages, core.session_video(peer)));
-        core.session_states
-            .write()
-            .await
-            .insert(peer, Arc::clone(&state));
+        let (directory, task) = crate::internal::directory::DirectoryHandle::new(
+            core.core_state.call_slot.clone(),
+            Arc::clone(&core.core_state.audio),
+        );
+        tokio::spawn(task.run());
+        core.directories.install(&directory);
+        assert!(matches!(
+            directory
+                .admit(peer, Arc::clone(&state), true, Default::default())
+                .await,
+            Admission::Published { predecessor: None }
+        ));
         assert!(
             core.core_state
                 .call_slot
