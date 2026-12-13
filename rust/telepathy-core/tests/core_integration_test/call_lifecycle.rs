@@ -20,6 +20,7 @@ use std::task::Poll;
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::call::slot::CallSlotState;
+use telepathy_core::internal::error::{Error, ErrorKind};
 use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig, SessionStatus};
 use tokio::time::sleep;
@@ -262,9 +263,14 @@ async fn closed_session_sender_terminalizes_its_attempt() {
     .expect("contact should be valid");
 
     client.telepathy.shutdown().await;
-    assert!(
-        client.telepathy.try_start_session(&contact).await.is_err(),
-        "a closed manager sender must report RuntimeNotReady instead of stranding an attempt"
+    let error = client
+        .telepathy
+        .try_start_session(&contact)
+        .await
+        .expect_err("a closed manager cannot accept a dial");
+    assert_eq!(
+        error.to_string(),
+        Error::from(ErrorKind::RuntimeNotReady).to_string()
     );
     let error = tokio::time::timeout(
         Duration::from_secs(1),
@@ -273,8 +279,9 @@ async fn closed_session_sender_terminalizes_its_attempt() {
     .await
     .expect("terminal closed-sender attempt must not leave start_call waiting")
     .expect_err("closed sender cannot establish a session");
-    assert!(
-        error.to_string().contains("Runtime not ready") || error.to_string().contains("No session")
+    assert_eq!(
+        error.to_string(),
+        Error::from(ErrorKind::NoSessionForContact).to_string()
     );
     assert_call_slot_idle(&client, "closed sender must not leave a latent call slot");
 }

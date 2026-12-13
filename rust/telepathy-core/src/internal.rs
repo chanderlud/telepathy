@@ -224,6 +224,12 @@ where
         if operation.is_cancelled() {
             return Ok(());
         }
+        // After shutdown no session or pending attempt can still become
+        // callable. A readiness wait interrupted in progress retains its
+        // distinct RuntimeManagerStopped outcome.
+        if self.inner.core_state.runtime.stop_manager.is_cancelled() {
+            return Err(ErrorKind::NoSessionForContact.into());
+        }
         self.manager
             .await_runtime_applied(&self.inner.core_state.runtime, operation)
             .await?;
