@@ -13,7 +13,10 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use telepathy_audio::devices::AudioHost;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, interval};
-use tokio::{select, sync::mpsc::Receiver};
+use tokio::{
+    select,
+    sync::mpsc::{Receiver, Sender, channel},
+};
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, error, info, warn};
 #[cfg(target_family = "wasm")]
@@ -64,19 +67,22 @@ where
 
     pub(super) async fn run(
         mut self,
-        starts: &mut Receiver<(PublicKey, u64)>,
         target: &RuntimeSnapshot,
         states: &ManagerStates,
     ) -> Result<()> {
         // A failed preload, readiness update or worker join follows the same
         // drain path as a requested restart. Never return early with live work.
-        let result = self.serve(starts, target, states).await;
+        let (queue, mut starts) = channel(super::START_QUEUE_CAPACITY);
+        let result = self.serve(queue, &mut starts, target, states).await;
+        self.core.core_state.runtime.withdraw();
+        starts.close();
         let cleanup = self.drain(states).await;
         result.and(cleanup)
     }
 
     async fn serve(
         &mut self,
+        queue: Sender<(PublicKey, u64)>,
         starts: &mut Receiver<(PublicKey, u64)>,
         target: &RuntimeSnapshot,
         states: &ManagerStates,
@@ -96,14 +102,11 @@ where
         }
         if self.scope.is_cancelled()
             || runtime.stop_manager.is_cancelled()
-            || !runtime.mark_runtime_applied(target.revision)?
+            || !runtime.mark_runtime_applied(target.revision, queue)?
         {
             return Ok(());
         }
         states.emit_until(ManagerState::Active, self.scope.clone());
-        if !runtime.is_runtime_applied()? {
-            return Ok(());
-        }
 
         loop {
             select! {
@@ -111,6 +114,8 @@ where
                 _ = runtime.stop_manager.cancelled() => return Ok(()),
                 _ = self.scope.cancelled() => return Ok(()),
                 Some(result) = self.workers.next() => {
+                    // A panic may have left a published session without a reader.
+                    // Drain the iteration before retrying with a new endpoint.
                     match result? {
                         WorkerExit::Incoming => continue,
                         WorkerExit::Direct(peer, id) => {
@@ -149,22 +154,38 @@ where
     /// Preload supplies no ID. A queued request already owns an attempt,
     /// possibly the same one a running worker is responsible for completing.
     async fn dial(&mut self, peer: PublicKey, submitted: Option<u64>) {
-        if submitted.is_some_and(|id| !self.core.is_current_direct_attempt(peer, id)) {
-            return;
-        }
-        if peer == self.endpoint.id()
-            || self.core.session_states.read().await.contains_key(&peer)
-            || self.room_dials.is_in_flight(peer)
+        if let Some(id) = submitted
+            && !self.core.is_current_direct_attempt(peer, id)
         {
-            if let Some(id) = submitted {
-                self.core.complete_direct_attempt(peer, id);
+            debug!(event = "dial_ignored_stale_attempt", peer.id = %peer, attempt_id = id);
+            return;
+        }
+        if peer == self.endpoint.id() {
+            debug!(event = "dial_ignored_self", peer.id = %peer);
+        } else if self.core.session_states.read().await.contains_key(&peer) {
+            warn!(event = "ignored_redundant_outgoing", peer.id = %peer);
+        } else if self.room_dials.is_in_flight(peer) {
+            debug!(event = "dial_coalesced_room_in_flight", peer.id = %peer);
+        } else {
+            if self.scope.is_cancelled() || self.core.core_state.runtime.stop_manager.is_cancelled()
+            {
+                return;
             }
+            if !self.direct_dials.insert(peer) {
+                debug!(event = "dial_coalesced_in_flight", peer.id = %peer);
+                return;
+            }
+            debug!(event = "dial_initial", peer.id = %peer);
+            let id = submitted.unwrap_or_else(|| self.core.begin_direct_attempt(peer));
+            self.spawn_direct(peer, id);
             return;
         }
-        if self.scope.is_cancelled() || !self.direct_dials.insert(peer) {
-            return;
+        if let Some(id) = submitted {
+            self.core.complete_direct_attempt(peer, id);
         }
-        let id = submitted.unwrap_or_else(|| self.core.begin_direct_attempt(peer));
+    }
+
+    fn spawn_direct(&self, peer: PublicKey, id: u64) {
         let core = self.core.clone();
         let endpoint = self.endpoint.clone();
         let scope = self.scope.clone();

@@ -9,16 +9,12 @@ use crate::internal::{
     Result, call::slot::CallSlotState, callbacks::CoreCallbacks, error::ErrorKind,
 };
 use crate::types::{Contact, ManagerState};
-use iroh::PublicKey;
 use iteration::Iteration;
 use std::sync::Arc;
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
-use tokio::sync::{
-    Mutex,
-    mpsc::{Receiver, Sender, channel},
-};
+use tokio::sync::Mutex;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
@@ -38,7 +34,7 @@ const START_SESSION_RUNTIME_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(crate) struct ManagerHandle {
-    starts: Option<Sender<(PublicKey, u64)>>,
+    started: bool,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -49,17 +45,16 @@ impl ManagerHandle {
         C: CoreCallbacks + Send + Sync + 'static,
         H: AudioHost + Send + Sync + Clone + 'static,
     {
-        if self.starts.is_some() || core.core_state.runtime.stop_manager.is_cancelled() {
+        if self.started || core.core_state.runtime.stop_manager.is_cancelled() {
             return;
         }
-        let (sender, receiver) = channel(START_QUEUE_CAPACITY);
-        self.starts = Some(sender);
+        self.started = true;
         *self.task.get_mut() = Some(spawn_task(
             Manager {
                 core: core.clone(),
                 states: ManagerStates::spawn(Arc::clone(&core.callbacks)),
             }
-            .run(receiver)
+            .run()
             .in_current_span(),
         ));
     }
@@ -72,8 +67,9 @@ impl ManagerHandle {
         self.start(core);
         let runtime = &core.core_state.runtime;
         runtime
-            .wait_for_runtime_applied(runtime.desired_runtime()?.revision)
+            .wait_for_runtime_applied(runtime.revision()?)
             .await
+            .map(drop)
     }
 
     pub(crate) async fn join(&self) {
@@ -92,7 +88,11 @@ impl ManagerHandle {
             return Err(ErrorKind::ManagerRestartDuringCall.into());
         }
         let revision = state.runtime.restart_desired_runtime_infallible();
-        state.runtime.wait_for_runtime_applied(revision).await
+        state
+            .runtime
+            .wait_for_runtime_applied(revision)
+            .await
+            .map(drop)
     }
 
     pub(crate) async fn start_session<C, H>(
@@ -105,17 +105,50 @@ impl ManagerHandle {
         H: AudioHost + Send + Sync + Clone + 'static,
     {
         let runtime = &core.core_state.runtime;
-        let _gate = runtime.identity_session_gate.lock().await;
-        runtime.add_desired_contact_infallible(contact.clone());
-        self.await_runtime_applied(runtime, &CancellationToken::new())
-            .await?;
-        let sender = self.starts.as_ref().ok_or(ErrorKind::RuntimeNotReady)?;
-        let attempt_id = core.begin_direct_attempt(contact.peer_id);
-        if sender.send((contact.peer_id, attempt_id)).await.is_err() {
-            core.complete_direct_attempt(contact.peer_id, attempt_id);
+        let (revision, superseded, queue) = runtime.record_start(contact).await?;
+        if !self.started {
             return Err(ErrorKind::RuntimeNotReady.into());
         }
-        Ok(())
+        let queue = match queue {
+            Some(queue) => queue,
+            None => timeout(
+                START_SESSION_RUNTIME_TIMEOUT,
+                runtime.wait_for_runtime_applied(revision),
+            )
+            .await
+            .map_err(|_| ErrorKind::RuntimeNotReady)??,
+        };
+
+        let submit = async {
+            let (_gate, permit) = loop {
+                let permit = queue
+                    .reserve()
+                    .await
+                    .map_err(|_| ErrorKind::RuntimeNotReady)?;
+                if let Ok(gate) = runtime.identity_session_gate.try_lock() {
+                    break (gate, permit);
+                }
+                // Never hold capacity while waiting for a prepared switch.
+                // Once at the front of the gate queue, use available space
+                // immediately so concurrent waiters don't keep overtaking us.
+                drop(permit);
+                let gate = runtime.identity_session_gate.lock().await;
+                if let Ok(permit) = queue.try_reserve() {
+                    break (gate, permit);
+                }
+            };
+            runtime.submit_if_current(revision, &queue, || {
+                let id = core.begin_direct_attempt(contact.peer_id);
+                permit.send((contact.peer_id, id));
+            })
+        };
+        select! {
+            biased;
+            _ = superseded.cancelled() => Err(ErrorKind::RuntimeSuperseded.into()),
+            _ = runtime.stop_manager.cancelled() => Err(ErrorKind::RuntimeNotReady.into()),
+            _ = queue.closed() => Err(ErrorKind::RuntimeNotReady.into()),
+            result = submit => result,
+        }
     }
 
     pub(crate) async fn await_runtime_applied(
@@ -123,15 +156,15 @@ impl ManagerHandle {
         runtime: &RuntimeIntent,
         operation: &CancellationToken,
     ) -> Result<()> {
-        if self.starts.is_none() {
+        if !self.started {
             return Err(ErrorKind::RuntimeNotReady.into());
         }
-        let revision = runtime.desired_runtime()?.revision;
+        let revision = runtime.revision()?;
         let wait = async {
             select! {
                 biased;
                 _ = operation.cancelled() => Ok(()),
-                result = runtime.wait_for_runtime_applied(revision) => result,
+                result = runtime.wait_for_runtime_applied(revision) => result.map(drop),
             }
         };
         timeout(START_SESSION_RUNTIME_TIMEOUT, wait)
@@ -155,7 +188,7 @@ where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    async fn run(self, mut receive_session: Receiver<(PublicKey, u64)>) {
+    async fn run(self) {
         let mut retries = 0;
         loop {
             if self.core.core_state.runtime.stop_manager.is_cancelled() {
@@ -170,7 +203,7 @@ where
                     break;
                 }
             };
-            let result = self.session_manager(&mut receive_session, &runtime).await;
+            let result = self.session_manager(&runtime).await;
 
             match result {
                 Ok(()) => {
@@ -218,11 +251,7 @@ where
     }
 
     #[instrument(name = "manager.run", skip_all, fields(manager.id = %Uuid::new_v4(), restart_count = field::Empty))]
-    async fn session_manager(
-        &self,
-        starts: &mut Receiver<(PublicKey, u64)>,
-        target: &RuntimeSnapshot,
-    ) -> Result<()> {
+    async fn session_manager(&self, target: &RuntimeSnapshot) -> Result<()> {
         let setup_started = Instant::now();
         let identity = target
             .identity
@@ -243,7 +272,7 @@ where
         );
         runtime.set_current_identity(identity.clone()).await;
         Iteration::new(&self.core, endpoint, scope)
-            .run(starts, target, &self.states)
+            .run(target, &self.states)
             .await
     }
 }
