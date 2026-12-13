@@ -1,5 +1,6 @@
 use super::*;
 use crate::internal::TelepathyHandle;
+use crate::internal::call::port::CALL_CHAT_CAPACITY;
 use crate::internal::directory::DirectoryHandle;
 use crate::internal::messages::AudioHeader;
 use crate::internal::video::call::tests::{display, from_newer_peer, iroh_pair};
@@ -225,14 +226,7 @@ async fn incoming_share_and_queued_chat_both_progress_in_a_direct_call() {
         .unwrap();
 
     // Queue ordinary app sends while the frontend's Connected callback is pending.
-    let capacity = call
-        .handle
-        .inner
-        .session(&call.client.id())
-        .await
-        .expect("the direct call has a session")
-        .message_sender
-        .max_capacity();
+    let capacity = CALL_CHAT_CAPACITY;
     for index in 0..capacity {
         call.send_chat(&format!("Page {index} of the score")).await;
     }

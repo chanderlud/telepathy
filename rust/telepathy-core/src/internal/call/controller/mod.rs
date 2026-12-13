@@ -4,6 +4,7 @@
 //! then reports how the call ended.
 
 use crate::internal::Result;
+use crate::internal::call::port::{CallInbox, OutgoingChat};
 use crate::internal::call::slot::CallSlotSnapshot;
 use crate::internal::callbacks::{CoreCallbacks, deliver_callback_against_teardown_with};
 use crate::internal::directory::{DirectoryHandle, SessionRelation};
@@ -20,7 +21,7 @@ use iroh::PublicKey;
 use std::sync::atomic::Ordering::Relaxed;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::{Receiver, UnboundedReceiver};
 use tracing::{debug, error, info, instrument, warn};
 
 impl<C, H> TelepathyCore<C, H>
@@ -139,11 +140,49 @@ where
             .await?;
         audio.connect(io.connection);
 
+        // A fresh port admits this call's chat and video. Opening it before the
+        // Connected callback lets the frontend send as soon as it learns of the call.
+        let state = io.state;
+        let CallInbox {
+            chat: mut chat_queue,
+            video: video_commands,
+        } = state.open_call_port(owner);
+        let mut video = CallVideo::new(
+            &state.video,
+            &self.core_state.screenshare_config,
+            io.connection,
+            video_commands,
+        );
+
         info!(event = "call_controller_starting");
-        let call_ended = match self
-            .call_controller(io, owner, call_state.peer, audio.stream_errors())
-            .await
-        {
+        let outcome = self
+            .call_controller(
+                io,
+                owner,
+                call_state.peer,
+                audio.stream_errors(),
+                &mut chat_queue,
+                &mut video,
+            )
+            .await;
+
+        // Close admission before any teardown, so a request waiting on this call
+        // fails at once and nothing it queued can reach a later call.
+        state.close_call_port(owner);
+        chat_queue.close();
+        let mut dropped_chat = 0;
+        while chat_queue.try_recv().is_ok() {
+            dropped_chat += 1;
+        }
+        video.close_commands();
+        if dropped_chat > 0 {
+            info!(
+                event = "call_chat_dropped_at_call_end",
+                count = dropped_chat
+            );
+        }
+
+        let call_ended = match outcome {
             Ok(CallControllerOutcome::Notify { message, remote }) => {
                 info!(event = "call_controller_result", remote, message = %message);
                 Some((message, remote))
@@ -172,23 +211,13 @@ where
         owner: CallSlotSnapshot,
         peer: PublicKey,
         stream_errors: &mut UnboundedReceiver<AudioStreamError>,
+        chat_queue: &mut Receiver<OutgoingChat>,
+        video: &mut CallVideo<'_>,
     ) -> Result<CallControllerOutcome> {
         let state = io.state;
         let directory = io.directory;
         let identity = self.core_state.runtime.peer_id().await;
         let mut stream_errors_open = true;
-        let message_receiver = &mut io.message_channel.1;
-        // Chat left in the session channel by an earlier call (sent just before it
-        // ended) belongs to that call. Discard it before `CallVideo::new` opens this
-        // call's registration, which is what admits new chat from `send_chat`.
-        while message_receiver.try_recv().is_ok() {}
-        let mut video = CallVideo::new(
-            state,
-            &self.core_state.screenshare_config,
-            io.connection,
-            owner,
-        )
-        .await;
 
         CONNECTED.store(true, Relaxed);
         // Race Connected delivery against the two authoritative teardown signals
@@ -281,18 +310,9 @@ where
                         _ => error!(event = "call_controller_unexpected_message", ?message),
                     }
                 },
-                // sends messages to the callee
-                result = message_receiver.recv() => {
-                    if let Some(message) = result {
-                        write_message(io.send, &message).await?;
-                    } else {
-                        // if the channel closes, the call has ended
-                        info!(event = "call_message_channel_closed");
-                        break Ok(CallControllerOutcome::Notify {
-                            message: String::new(),
-                            remote: true,
-                        });
-                    }
+                // sends this call's chat to the peer
+                Some(chat) = chat_queue.recv() => {
+                    write_message(io.send, &chat.into_message()).await?;
                 },
             }
         }

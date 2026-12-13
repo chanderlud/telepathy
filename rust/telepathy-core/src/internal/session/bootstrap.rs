@@ -19,7 +19,6 @@ use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
 use std::sync::Arc;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
-use tokio::sync::mpsc::channel;
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
 use tracing::{Span, debug, error, field, info, instrument, warn};
@@ -67,13 +66,8 @@ where
 
         self.core_state.audio.set_peer_output_volume(&contact)?;
 
-        // sends messages to the session from elsewhere in the program
-        let message_channel = channel::<ProtocolMessage>(8);
         // create the state and a clone of it for the session
-        let state = Arc::new(SessionState::new(
-            &message_channel.0,
-            self.session_video(peer),
-        ));
+        let state = Arc::new(SessionState::new(self.session_video(peer)));
         Span::current().record("session.id", state.id.to_string());
         let local_peer = self.core_state.runtime.peer_id().await;
         let is_room = self.rooms.contains(&peer).await;
@@ -314,7 +308,6 @@ where
                 &connection,
                 &state,
                 &contact,
-                message_channel,
                 retained_transport,
                 directory,
             )

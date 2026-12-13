@@ -420,12 +420,8 @@ async fn concurrent_stops_wait_for_one_join_and_emit_once() {
 
 #[tokio::test]
 async fn session_teardown_joins_workers_in_both_directions() {
-    let (sender, _receiver) = mpsc::channel(1);
     let (events, mut observed) = mpsc::unbounded_channel();
-    let state = Arc::new(SessionState::new(
-        &sender,
-        VideoSessions::new(PEER.into(), events),
-    ));
+    let state = Arc::new(SessionState::new(VideoSessions::new(PEER.into(), events)));
     let outgoing = ready_sender(&state.video).await;
     let incoming = state
         .video

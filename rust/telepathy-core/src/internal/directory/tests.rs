@@ -6,14 +6,13 @@ use iroh::SecretKey;
 use std::future::{Future, poll_fn};
 use std::pin::pin;
 use std::task::Poll;
-use tokio::sync::mpsc::{channel, unbounded_channel};
+use tokio::sync::mpsc::unbounded_channel;
 
 fn session() -> Arc<SessionState> {
-    let (messages, _receiver) = channel(1);
-    Arc::new(SessionState::new(
-        &messages,
-        VideoSessions::new(String::new(), unbounded_channel().0),
-    ))
+    Arc::new(SessionState::new(VideoSessions::new(
+        String::new(),
+        unbounded_channel().0,
+    )))
 }
 
 fn spawn_directory(slot: &CallSlot) -> DirectoryHandle {

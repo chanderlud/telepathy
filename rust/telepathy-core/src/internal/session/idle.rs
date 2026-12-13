@@ -19,7 +19,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
-use tokio::sync::mpsc::{Receiver, Sender};
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, Interval, interval};
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
@@ -52,7 +51,6 @@ where
         connection: &Connection,
         state: &Arc<SessionState>,
         contact: &Contact,
-        mut message_channel: (Sender<ProtocolMessage>, Receiver<ProtocolMessage>),
         retained_transport: Option<SessionTransport>,
         directory: &DirectoryHandle,
     ) -> Result<()> {
@@ -122,7 +120,6 @@ where
             recv: &mut recv,
             connection,
             state,
-            message_channel: &mut message_channel,
             keep_alive: &mut keep_alive,
             buffered_message,
             directory,
@@ -360,7 +357,6 @@ pub(crate) struct SessionIo<'a> {
     pub(crate) recv: &'a mut FramedRead<RecvStream, LengthDelimitedCodec>,
     pub(crate) connection: &'a Connection,
     pub(crate) state: &'a Arc<SessionState>,
-    pub(crate) message_channel: &'a mut (Sender<ProtocolMessage>, Receiver<ProtocolMessage>),
     pub(crate) keep_alive: &'a mut Interval,
     pub(super) buffered_message: Option<ProtocolMessage>,
     /// The directory of the iteration this session belongs to.
