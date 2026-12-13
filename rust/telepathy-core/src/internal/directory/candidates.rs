@@ -152,9 +152,13 @@ impl PendingSessionCandidateRegistry {
     }
 
     /// Cancels every candidate and completes its resolution, so a predecessor
-    /// waiting on one wakes without depending on the lease being dropped.
+    /// waiting on one wakes without depending on the lease being dropped. A
+    /// failed directory calls this while unwinding, so it tolerates poisoning.
     pub(crate) fn cancel_all(&self) {
-        let candidates = self.inner.lock().unwrap();
+        let candidates = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         for candidate in candidates.values() {
             candidate.cancellation.cancel();
             candidate.resolution.completion.cancel();

@@ -142,7 +142,8 @@ pub(crate) struct DirectoryState {
     pub(super) withdrawn: WithdrawnOffers,
     pub(super) dials: InFlightDials,
     /// A public start that reserved the slot but has not handed it to a
-    /// session. A replacement session must not re-drive it.
+    /// session. A replacement session must not re-drive it. A marker left by
+    /// an abandoned start is harmless: its released generation never recurs.
     provisional_start: Option<CallSlotSnapshot>,
     /// Set by the drain: cleanup continues, new admissions and starts do not.
     draining: bool,
@@ -708,6 +709,20 @@ impl DirectoryState {
         if owner.is_some() && self.provisional_start == owner {
             self.provisional_start = None;
         }
+    }
+}
+
+/// A directory that goes away still holding sessions, such as when a turn
+/// panics, signals them and their candidates. An established session stops
+/// only on `stop_session`, so the iteration's workers could otherwise never
+/// join. A normal shutdown drained the sessions already. This runs during
+/// unwinding, so it must not panic.
+impl Drop for DirectoryState {
+    fn drop(&mut self) {
+        for session in self.sessions.values() {
+            session.stop_session.cancel();
+        }
+        self.candidates.cancel_all();
     }
 }
 

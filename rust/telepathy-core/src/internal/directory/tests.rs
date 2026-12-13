@@ -75,7 +75,41 @@ async fn dropped_reservation_reply_releases_only_that_acquisition_under_a_full_m
         panic!("the abandoned reservation must not block a new start");
     };
     assert!(owner.is_some());
-    assert!(directory.hand_off_call(peer, owner, &slot).await.unwrap());
+    assert!(directory.hand_off_call(peer, owner).await.unwrap());
+}
+
+#[tokio::test]
+async fn start_dropped_after_its_reply_arrives_releases_the_reservation() {
+    let slot = CallSlot::default();
+    let directory = spawn_directory(&slot);
+    let peer = SecretKey::generate().public();
+    publish(&directory, peer).await;
+
+    {
+        let mut reservation = pin!(directory.reserve_call(peer));
+        assert!(
+            poll_once(reservation.as_mut()),
+            "the reservation is queued and waits for its reply"
+        );
+        // Turns run in order, so the reservation's turn has replied once this returns.
+        let _ = directory.sessions().await;
+        assert_eq!(
+            slot.current(),
+            CallSlotState::PendingOutgoing,
+            "the turn reserved the slot and delivered its reply"
+        );
+    }
+
+    assert_eq!(
+        slot.current(),
+        CallSlotState::Idle,
+        "a delivered reservation nobody read must be released"
+    );
+    let CallReservation::Reserved { owner } = directory.reserve_call(peer).await.unwrap() else {
+        panic!("a retry must not see the abandoned start as in progress");
+    };
+    assert!(owner.is_some(), "the retry owns a fresh acquisition");
+    assert!(directory.hand_off_call(peer, owner).await.unwrap());
 }
 
 #[tokio::test]
@@ -142,12 +176,7 @@ async fn closed_directory_answers_as_if_every_session_were_absent() {
         .try_acquire_with_snapshot(CallSlotState::PendingOutgoing)
         .unwrap()
         .unwrap();
-    assert!(
-        !directory
-            .hand_off_call(peer, Some(owner), &slot)
-            .await
-            .unwrap()
-    );
+    assert!(!directory.hand_off_call(peer, Some(owner)).await.unwrap());
     assert_eq!(slot.current(), CallSlotState::Idle);
 }
 
@@ -279,4 +308,43 @@ async fn unexpected_exit_wakes_waiting_starts_and_reports_closure() {
         directory.reserve_call(peer).await.unwrap(),
         CallReservation::NoSession
     ));
+}
+
+#[tokio::test]
+async fn failed_directory_signals_the_sessions_and_candidates_it_held() {
+    let slot = CallSlot::default();
+    let directory = spawn_directory(&slot);
+    let peer = SecretKey::generate().public();
+    let established = publish(&directory, peer).await;
+    let bystander = publish(&directory, SecretKey::generate().public()).await;
+    let Admission::Deferred { candidate, .. } = directory
+        .admit(peer, session(), false, Default::default())
+        .await
+    else {
+        panic!("a losing connection waits behind the live predecessor");
+    };
+
+    assert!(
+        directory
+            .turn(|_| panic!("a transition failed"))
+            .await
+            .is_err()
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(1), directory.exited())
+        .await
+        .expect("a failed turn must end the task");
+
+    assert!(
+        directory.drain().await.is_empty(),
+        "the iteration's drain can no longer reach these sessions"
+    );
+    assert!(
+        established.stop_session.is_cancelled(),
+        "an established session stops only on its token, so the directory must signal it"
+    );
+    assert!(bystander.stop_session.is_cancelled());
+    assert!(
+        candidate.is_cancelled(),
+        "a deferred candidate must not wait on a directory that is gone"
+    );
 }

@@ -61,6 +61,7 @@ pub(crate) struct DirectoryClosed;
 pub(crate) struct DirectoryHandle {
     turns: mpsc::Sender<Turn>,
     exited: CancellationToken,
+    call_slot: CallSlot,
     prompts: PendingAcceptTransferRegistry,
     answers: AcceptedAnswerRegistry,
     offers: OutgoingOffers,
@@ -78,12 +79,13 @@ pub(crate) struct DirectoryTask {
 
 impl DirectoryHandle {
     pub(crate) fn new(call_slot: CallSlot, audio: Arc<AudioControls>) -> (Self, DirectoryTask) {
-        let state = DirectoryState::new(call_slot, audio);
+        let state = DirectoryState::new(call_slot.clone(), audio);
         let (turns, receiver) = mpsc::channel(DIRECTORY_QUEUE_CAPACITY);
         let exited = CancellationToken::new();
         let handle = Self {
             turns,
             exited: exited.clone(),
+            call_slot,
             prompts: state.prompts.clone(),
             answers: state.answers.clone(),
             offers: state.offers.clone(),
@@ -106,27 +108,28 @@ impl DirectoryHandle {
         &self,
         transition: impl FnOnce(&mut DirectoryState) -> T + Send + 'static,
     ) -> std::result::Result<T, DirectoryClosed> {
-        self.turn_or_undo(transition, |_, _| {}).await
-    }
-
-    /// Runs a turn whose result carries ownership. If the requester has gone
-    /// by the time the turn replies, `undo` returns that ownership in the same
-    /// turn, so a dropped request never strands a reservation.
-    async fn turn_or_undo<T: Send + 'static>(
-        &self,
-        transition: impl FnOnce(&mut DirectoryState) -> T + Send + 'static,
-        undo: impl FnOnce(&mut DirectoryState, T) + Send + 'static,
-    ) -> std::result::Result<T, DirectoryClosed> {
         let (reply, response) = oneshot::channel();
         self.turns
             .send(Box::new(move |state| {
-                if let Err(value) = reply.send(transition(state)) {
-                    undo(state, value);
-                }
+                _ = reply.send(transition(state));
             }))
             .await
             .map_err(|_| DirectoryClosed)?;
         response.await.map_err(|_| DirectoryClosed)
+    }
+
+    /// Runs a turn whose result carries ownership. The reply runs `undo` if it
+    /// is dropped unread: in the turn when the requester has already gone, or
+    /// later when the requester goes before reading a delivered reply. A
+    /// dropped request therefore never strands a reservation.
+    async fn turn_or_undo<T: Send + 'static>(
+        &self,
+        transition: impl FnOnce(&mut DirectoryState) -> T + Send + 'static,
+        undo: impl FnOnce(T) + Send + 'static,
+    ) -> std::result::Result<T, DirectoryClosed> {
+        self.turn(move |state| Unclaimed::new(transition(state), undo))
+            .await
+            .map(Unclaimed::claim)
     }
 
     /// Resolves once the directory task has exited.
@@ -385,7 +388,7 @@ impl DirectoryHandle {
     ) -> Result<OutgoingSlotDecision> {
         self.turn_or_undo(
             move |state| state.reserve_outgoing(peer, session_id, stop_session.is_cancelled()),
-            |_, decision| {
+            |decision| {
                 if let Ok(OutgoingSlotDecision::Acquired(slot)) = decision {
                     release_abandoned(slot);
                 }
@@ -402,7 +405,7 @@ impl DirectoryHandle {
     ) -> Result<IncomingReservation> {
         self.turn_or_undo(
             move |state| state.reserve_incoming(peer, session_id),
-            |_, reservation| {
+            |reservation| {
                 if let Ok(IncomingReservation::Acquired(slot)) = reservation {
                     release_abandoned(slot);
                 }
@@ -496,14 +499,21 @@ impl DirectoryHandle {
 
     /// Validates the current session and reserves or matches the slot in one
     /// turn. A reservation whose requester has gone is released at once.
+    /// Releasing the exact generation is enough: the directory's provisional
+    /// marker for it can never match a later call.
     pub(crate) async fn reserve_call(&self, peer: PublicKey) -> Result<CallReservation> {
+        let call_slot = self.call_slot.clone();
         self.turn_or_undo(
             move |state| state.reserve_call(peer),
-            |state, reservation| {
-                if let Ok(CallReservation::Reserved { owner }) = reservation
-                    && let Err(error) = state.cancel_call(owner)
-                {
-                    warn!(event = "start_call_abandoned_release_failed", error = %error);
+            move |reservation| {
+                if let Ok(CallReservation::Reserved { owner: Some(owner) }) = reservation {
+                    debug!(
+                        event = "start_call_reservation_abandoned",
+                        generation = owner.generation
+                    );
+                    if let Err(error) = call_slot.release_if_match(owner) {
+                        warn!(event = "start_call_abandoned_release_failed", error = %error);
+                    }
                 }
             },
         )
@@ -517,7 +527,6 @@ impl DirectoryHandle {
         &self,
         peer: PublicKey,
         owner: Option<CallSlotSnapshot>,
-        call_slot: &CallSlot,
     ) -> Result<bool> {
         match self
             .turn(move |state| state.hand_off_call(peer, owner))
@@ -526,26 +535,45 @@ impl DirectoryHandle {
             Ok(result) => result,
             Err(DirectoryClosed) => {
                 if let Some(owner) = owner {
-                    call_slot.release_if_match(owner)?;
+                    self.call_slot.release_if_match(owner)?;
                 }
                 Ok(false)
             }
         }
     }
 
-    pub(crate) async fn cancel_call(
-        &self,
-        owner: Option<CallSlotSnapshot>,
-        call_slot: &CallSlot,
-    ) -> Result<()> {
+    pub(crate) async fn cancel_call(&self, owner: Option<CallSlotSnapshot>) -> Result<()> {
         match self.turn(move |state| state.cancel_call(owner)).await {
             Ok(result) => result,
             Err(DirectoryClosed) => {
                 if let Some(owner) = owner {
-                    call_slot.release_if_match(owner)?;
+                    self.call_slot.release_if_match(owner)?;
                 }
                 Ok(())
             }
+        }
+    }
+}
+
+/// A turn result that owns something its requester must take over. Dropping
+/// it unclaimed hands the value to `undo`.
+struct Unclaimed<T, U: FnOnce(T)>(Option<(T, U)>);
+
+impl<T, U: FnOnce(T)> Unclaimed<T, U> {
+    fn new(value: T, undo: U) -> Self {
+        Self(Some((value, undo)))
+    }
+
+    fn claim(mut self) -> T {
+        let (value, _) = self.0.take().expect("a reply is claimed once");
+        value
+    }
+}
+
+impl<T, U: FnOnce(T)> Drop for Unclaimed<T, U> {
+    fn drop(&mut self) {
+        if let Some((value, undo)) = self.0.take() {
+            undo(value);
         }
     }
 }
@@ -561,29 +589,37 @@ impl DirectoryTask {
     /// Applies turns and worker completions until closed. Completions are
     /// polled alongside turns, so a lease dropped while the mailbox is full is
     /// still observed. Exiting for any reason, including a panic in a turn,
-    /// cancels `exited`; the iteration treats an unexpected exit as fatal.
-    pub(crate) async fn run(mut self) {
+    /// cancels `exited` and signals every session and candidate the state
+    /// still holds; the iteration treats an unexpected exit as fatal.
+    pub(crate) async fn run(self) {
+        // Declared first so it drops last: whoever observes `exited` also
+        // observes the state's cleanup.
         let _exited = self.exited.clone().drop_guard();
-        while !self.state.is_closed() {
+        let DirectoryTask {
+            mut state,
+            mut turns,
+            ..
+        } = self;
+        while !state.is_closed() {
             select! {
                 biased;
-                Some(completion) = self.state.completions.next(),
-                    if !self.state.completions.is_empty() =>
+                Some(completion) = state.completions.next(),
+                    if !state.completions.is_empty() =>
                 {
-                    self.state.complete(completion);
+                    state.complete(completion);
                 }
-                turn = self.turns.recv() => match turn {
-                    Some(turn) => turn(&mut self.state),
+                turn = turns.recv() => match turn {
+                    Some(turn) => turn(&mut state),
                     None => break,
                 },
             }
         }
         // Turns still queued after close see a closed mailbox and report it.
-        self.turns.close();
-        while let Ok(turn) = self.turns.try_recv() {
+        turns.close();
+        while let Ok(turn) = turns.try_recv() {
             drop(turn);
         }
-        self.state.close();
+        state.close();
     }
 }
 
