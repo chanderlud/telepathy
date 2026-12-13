@@ -9,7 +9,7 @@ use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{DirectoryHandle, Rearm, SessionErrorEnd};
 use crate::internal::error::{CallEndMessage, peer_goodbye_reason_message};
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage};
-use crate::internal::runtime::TelepathyCore;
+use crate::internal::session::Sessions;
 use crate::internal::session::{SessionState, read_message, write_message};
 use crate::internal::{KEEP_ALIVE, MAX_RINGTONE_LENGTH, Result};
 use crate::types::{CallState, Contact};
@@ -28,7 +28,7 @@ use wasmtimer::std::Instant;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::{Interval, interval};
 
-impl<C, H> TelepathyCore<C, H>
+impl<C, H> Sessions<C, H>
 where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
@@ -142,7 +142,7 @@ where
                 }
                 (Err(error), room_only) => {
                     let peer = contact.peer_id;
-                    let call_slot = &self.core_state.call_slot;
+                    let call_slot = &self.call_slot;
                     let in_room = self.rooms.contains(&peer).await;
                     // A critical transport error with a pending outgoing call is usually a
                     // dial glare: the peer's collision winner tore down this session's
@@ -255,7 +255,7 @@ where
                         remote_audio_header = audio_header;
                         peer_room_hash = room_hash;
                         offer_id = offered;
-                        if self.core_state.audio.play_custom_ringtones.load(Relaxed) {
+                        if self.audio.play_custom_ringtones.load(Relaxed) {
                             other_ringtone = ringtone;
                         }
                     },
@@ -265,7 +265,7 @@ where
                     ProtocolMessage::Goodbye { .. }
                         if io.directory
                             .prompts()
-                            .withdraw(contact.peer_id, &self.core_state.call_slot) =>
+                            .withdraw(contact.peer_id, &self.call_slot) =>
                     {
                         info!(event = "parked_accept_transfer_withdrawn", peer.id = %contact.peer_id);
                         return Ok(true);

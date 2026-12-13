@@ -268,7 +268,7 @@ async fn room_output_setup_synchronous_failure_clears_state_and_releases_slot() 
     .await;
     wait_for_slot_idle(&client_a, &contact_a.get_peer_id().to_string()).await;
     assert_eq!(
-        client_a.telepathy.inner.current_room_generation().await,
+        client_a.telepathy.current_room_generation().await,
         None,
         "synchronous output setup failure after peer join must clear RoomState"
     );
@@ -338,7 +338,7 @@ async fn room_input_setup_synchronous_failure_clears_state_and_releases_slot() {
     .await;
     wait_for_slot_idle(&client_a, &contact_a.get_peer_id().to_string()).await;
     assert_eq!(
-        client_a.telepathy.inner.current_room_generation().await,
+        client_a.telepathy.current_room_generation().await,
         None,
         "synchronous input setup failure must clear RoomState"
     );
@@ -416,7 +416,7 @@ async fn room_input_error_during_open_clears_state_releases_slot_and_skips_membe
     .await;
     wait_for_slot_idle(&client_a, &contact_a.get_peer_id().to_string()).await;
     assert_eq!(
-        client_a.telepathy.inner.current_room_generation().await,
+        client_a.telepathy.current_room_generation().await,
         None,
         "immediate input error must not leave a RoomState behind"
     );
@@ -512,7 +512,7 @@ async fn stale_input_device_returns_room_setup_error_without_call_ended() {
 
     wait_for_slot_idle(&client_a, &contact_a.get_peer_id().to_string()).await;
     assert_eq!(
-        client_a.telepathy.inner.current_room_generation().await,
+        client_a.telepathy.current_room_generation().await,
         None,
         "synchronous input setup failure must clear RoomState"
     );
@@ -713,7 +713,7 @@ async fn stale_output_device_ends_room_call_and_allows_retry() {
     .await;
     wait_for_slot_idle(&client_a, &peer_b).await;
     assert_eq!(
-        client_a.telepathy.inner.current_room_generation().await,
+        client_a.telepathy.current_room_generation().await,
         None,
         "stale output must clear failed room ownership"
     );

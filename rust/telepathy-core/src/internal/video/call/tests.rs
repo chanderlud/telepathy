@@ -597,7 +597,7 @@ mod direct_call {
         use iroh::SecretKey;
         use telepathy_audio::devices::CpalAudioHost;
 
-        let core = TelepathyCore::new(
+        let handle = crate::internal::TelepathyHandle::new(
             CpalAudioHost::new(),
             &NetworkConfig::default(),
             &ScreenshareConfig::default(),
@@ -616,13 +616,16 @@ mod direct_call {
             ),
         );
         let peer = SecretKey::generate().public();
-        let state = Arc::new(SessionState::new(core.session_video(peer)));
+        let state = Arc::new(SessionState::new(super::session_video(
+            &handle.callbacks,
+            peer,
+        )));
         let (directory, task) = crate::internal::directory::DirectoryHandle::new(
-            core.core_state.call_slot.clone(),
-            Arc::clone(&core.core_state.audio),
+            handle.call_slot.clone(),
+            Arc::clone(&handle.audio),
         );
         tokio::spawn(task.run());
-        core.directories.install(&directory);
+        handle.directories.install(&directory);
         assert!(matches!(
             directory
                 .admit(peer, Arc::clone(&state), true, Default::default())
@@ -630,7 +633,7 @@ mod direct_call {
             Admission::Published { predecessor: None }
         ));
         assert!(
-            core.core_state
+            handle
                 .call_slot
                 .try_acquire(CallSlotState::ActiveDirect, Some(peer))
                 .unwrap()
@@ -638,15 +641,18 @@ mod direct_call {
 
         // The audio controller has exited, but call teardown still owns the call slot.
         assert_eq!(
-            core.request_video_source(peer, VideoSource::Display).await,
+            handle
+                .call_ports
+                .request_video_source(&handle.screenshare_config, peer, VideoSource::Display)
+                .await,
             VideoStartOutcome::NoSession
         );
 
         // Poll an actual start until preparation yields, then hang up and redial the same peer.
-        let slot = &core.core_state.call_slot;
+        let slot = &handle.call_slot;
         let first = slot.snapshot().unwrap();
         let first_call = state.open_call_port(first);
-        let commands = core.direct_video_commands(peer).await.unwrap();
+        let commands = handle.call_ports.direct_video_commands(peer).await.unwrap();
         let (_prepared, preparing) = oneshot::channel();
         let starting = prepare_video_start(commands, async { preparing.await.unwrap() });
         tokio::pin!(starting);

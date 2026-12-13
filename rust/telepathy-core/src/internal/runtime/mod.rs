@@ -1,4 +1,3 @@
-mod core;
 mod endpoint;
 mod intent;
 mod manager;
@@ -7,7 +6,6 @@ mod peer_crypto;
 pub(crate) mod retry;
 pub(crate) mod room_dials;
 
-pub use core::{CoreState, TelepathyCore};
 pub use intent::PreparedIdentitySwitch;
 pub(crate) use intent::{DialQueue, ReadyRuntime, RuntimeIntent, RuntimeSnapshot};
 pub(crate) use manager::ManagerHandle;

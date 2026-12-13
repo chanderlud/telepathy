@@ -395,7 +395,7 @@ async fn build_peer_client(
 /// Polls the authoritative session map until `peer` has a session.
 async fn wait_until_session_installed(telepathy: &MockHandle, peer: &PublicKey) {
     loop {
-        if telepathy.inner.session(peer).await.is_some() {
+        if telepathy.session(peer).await.is_some() {
             return;
         }
         sleep(Duration::from_millis(20)).await;
@@ -466,7 +466,7 @@ async fn wait_until_session_drained(telepathy: &MockHandle, peer: &PublicKey) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
         poll.tick().await;
-        if telepathy.inner.session(peer).await.is_none() {
+        if telepathy.session(peer).await.is_none() {
             return;
         }
         assert!(
@@ -494,7 +494,7 @@ fn assert_stale_task_rejected(
 
 /// Finding manager_dials-1 (confirmed).
 ///
-/// Mechanism: TelepathyCore::open_session awaits
+/// Mechanism: Sessions::open_session awaits
 /// emit_outbound_status(peer, generation, Connecting) BEFORE its select!
 /// registers on cancel_outbound_connections. The manager's teardown cancels
 /// direct dials with cancel_outbound_connections.notify_waiters(), which
@@ -602,7 +602,7 @@ async fn race_manager_dials_parked_connecting_dial_survives_manager_teardown() {
         .wait_for(peer_b.as_bytes(), SessionStatus::Connecting)
         .await;
     assert!(
-        client_a.telepathy.inner.session(&peer_b).await.is_none(),
+        client_a.telepathy.session(&peer_b).await.is_none(),
         "precondition: the parked dial has not installed a session yet"
     );
 
@@ -634,7 +634,7 @@ async fn race_manager_dials_parked_connecting_dial_survives_manager_teardown() {
 /// Finding manager_dials-2 (confirmed): incoming-handshake variant of
 /// manager_dials-1.
 ///
-/// Mechanism: TelepathyCore::accept_incoming_session selects on
+/// Mechanism: Sessions::accept_incoming_session selects on
 /// stop_manager / iteration_cancellation only while the QUIC handshake is
 /// in flight. Once accepting resolves it awaits self.callbacks.get_contact
 /// (a platform-channel call in production, so arbitrarily slow) and then calls
@@ -734,7 +734,7 @@ async fn race_manager_dials_parked_incoming_accept_survives_manager_teardown() {
     client_a.start_session(&contact_b).await;
     client_b.lookup_park.wait_parked().await;
     assert!(
-        client_b.telepathy.inner.session(&peer_a).await.is_none(),
+        client_b.telepathy.session(&peer_a).await.is_none(),
         "precondition: the parked accept has not installed a session yet"
     );
 

@@ -84,14 +84,8 @@ async fn stale_incoming_prompt_transport_stop_releases_slot_before_room_join() {
         .expect("caller should start direct call");
     accept_probe_b.wait_opened().await;
 
-    let callee_session = client_b.telepathy.inner.session_id(&peer_a).await.unwrap();
-    let pending = client_b
-        .telepathy
-        .inner
-        .core_state
-        .call_slot
-        .snapshot()
-        .unwrap();
+    let callee_session = client_b.telepathy.session_id(&peer_a).await.unwrap();
+    let pending = client_b.telepathy.call_slot().snapshot().unwrap();
     assert_eq!(pending.state, CallSlotState::PendingIncoming);
     assert_eq!(pending.direct_peer, Some(peer_a));
 
@@ -111,7 +105,7 @@ async fn stale_incoming_prompt_transport_stop_releases_slot_before_room_join() {
         "the original callee transport must finish after the caller shuts down",
     )
     .await;
-    assert_eq!(client_b.telepathy.inner.session_id(&peer_a).await, None);
+    assert_eq!(client_b.telepathy.session_id(&peer_a).await, None);
     assert_eq!(accept_probe_b.opened.load(Relaxed), 1);
 
     client_b.telepathy.end_call().await;
@@ -334,7 +328,6 @@ async fn aborted_room_admission_discards_latched_start_call_permit() {
 
     let b_session_for_a = client_b
         .telepathy
-        .inner
         .session(&contact_a.get_peer_id())
         .await
         .expect("bob should have a session for alice while in the room");
@@ -344,9 +337,7 @@ async fn aborted_room_admission_discards_latched_start_call_permit() {
     // the slot, even for a stray dial too brief for the state sampler to see.
     let room_slot_b = client_b
         .telepathy
-        .inner
-        .core_state
-        .call_slot
+        .call_slot()
         .snapshot()
         .expect("call slot snapshot should succeed");
     assert_eq!(room_slot_b.state, CallSlotState::RoomCall);
@@ -363,9 +354,7 @@ async fn aborted_room_admission_discards_latched_start_call_permit() {
     .await;
     let idle_slot_b = client_b
         .telepathy
-        .inner
-        .core_state
-        .call_slot
+        .call_slot()
         .snapshot()
         .expect("call slot snapshot should succeed");
     assert_eq!(
@@ -481,17 +470,10 @@ async fn cancelled_room_join_after_acquisition_does_not_publish_or_promote_room(
         .expect("setup cancellation task should finish");
 
     let states = call_state_snapshot(&call_states);
-    let published_room = client
-        .telepathy
-        .inner
-        .current_room_generation()
-        .await
-        .is_some();
+    let published_room = client.telepathy.current_room_generation().await.is_some();
     let cancelled_slot = client
         .telepathy
-        .inner
-        .core_state
-        .call_slot
+        .call_slot()
         .snapshot()
         .expect("cancelled room slot snapshot should succeed");
     let promoted = states
@@ -525,12 +507,7 @@ async fn cancelled_room_join_after_acquisition_does_not_publish_or_promote_room(
         .expect("fresh room join should acquire ownership after cancellation cleanup");
     wait_for_slot_room_call(&client, "fresh room join after cancelled setup").await;
     assert!(
-        client
-            .telepathy
-            .inner
-            .current_room_generation()
-            .await
-            .is_some(),
+        client.telepathy.current_room_generation().await.is_some(),
         "fresh room join should publish a new room_state"
     );
 
@@ -585,12 +562,7 @@ async fn cancelled_room_join_while_queuing_members_resolves_and_tears_down() {
             .session_status_probe
             .wait_for(member.as_bytes(), SessionStatus::Connecting)
             .await;
-        let generation = client
-            .telepathy
-            .inner
-            .current_room_generation()
-            .await
-            .unwrap();
+        let generation = client.telepathy.current_room_generation().await.unwrap();
         operation.cancel();
         wait_for_slot_idle(&client, &member.to_string()).await;
         generation
@@ -600,7 +572,7 @@ async fn cancelled_room_join_while_queuing_members_resolves_and_tears_down() {
     waiting.release();
     client.session_status_probe.release_connecting();
 
-    assert_eq!(client.telepathy.inner.current_room_generation().await, None);
+    assert_eq!(client.telepathy.current_room_generation().await, None);
     assert_call_slot_idle(
         &client,
         "cancelling the published room must release the slot",
@@ -622,12 +594,7 @@ async fn cancelled_room_join_while_queuing_members_resolves_and_tears_down() {
         .join_room(vec![])
         .await
         .expect("slot should accept a new room");
-    let retry_generation = client
-        .telepathy
-        .inner
-        .current_room_generation()
-        .await
-        .unwrap();
+    let retry_generation = client.telepathy.current_room_generation().await.unwrap();
     assert_ne!(retry_generation, cancelled_generation);
     client.telepathy.end_call().await;
     wait_for_slot_idle(&client, &member.to_string()).await;
@@ -653,7 +620,7 @@ async fn cancelled_room_interrupts_gated_peer_output_setup() {
     let room_members = sorted_room_members(&contact_a, &contact_b);
 
     // Gate A's `setup_output` at the host's `open_output` call (the production
-    // path through `AudioOutputBuilder::build`). `CoreState::output_device` is
+    // path through `AudioOutputBuilder::build`). `AudioControls::output_device` is
     // `pub(crate)`, so the test must drive the gate via host behavior.
     let device_probe = DeviceSelectionProbe::default();
     let output_gate = OutputOpenGate::default();
@@ -738,12 +705,7 @@ async fn cancelled_room_interrupts_gated_peer_output_setup() {
 
     wait_for_slot_idle(&client_a, &peer_a).await;
     assert!(
-        client_a
-            .telepathy
-            .inner
-            .current_room_generation()
-            .await
-            .is_none(),
+        client_a.telepathy.current_room_generation().await.is_none(),
         "A's room_state must be cleared after cancelling gated peer output setup"
     );
 
@@ -784,14 +746,7 @@ async fn room_input_task_panic_clears_ownership_and_notifies_once() {
     )
     .await;
     wait_for_slot_idle(&client, "room input task panic should release its slot").await;
-    assert!(
-        client
-            .telepathy
-            .inner
-            .current_room_generation()
-            .await
-            .is_none()
-    );
+    assert!(client.telepathy.current_room_generation().await.is_none());
     assert_call_slot_idle(&client, "room input task panic should leave slot idle");
     assert_eq!(
         call_state_snapshot(&call_states)
@@ -1467,13 +1422,11 @@ async fn two_client_room_join_connects_and_reports_join() {
     // a matching value in `RoomState`.
     let generation_a = client_a
         .telepathy
-        .inner
         .current_room_generation()
         .await
         .expect("client_a should have an installed RoomState after wait_for_slot_room_call");
     let generation_b = client_b
         .telepathy
-        .inner
         .current_room_generation()
         .await
         .expect("client_b should have an installed RoomState after wait_for_slot_room_call");
@@ -1599,13 +1552,11 @@ async fn room_end_releases_slot_and_allows_rejoin() {
     wait_for_room_join_count(&call_states_b, &peer_a, 1).await;
     let first_generation_a = client_a
         .telepathy
-        .inner
         .current_room_generation()
         .await
         .expect("client_a should have RoomState after first join");
     let first_generation_b = client_b
         .telepathy
-        .inner
         .current_room_generation()
         .await
         .expect("client_b should have RoomState after first join");
@@ -1615,14 +1566,12 @@ async fn room_end_releases_slot_and_allows_rejoin() {
     // either session returns to idle and could initiate a direct call.
     let a_session_for_b = client_a
         .telepathy
-        .inner
         .session(&contact_b.get_peer_id())
         .await
         .expect("client_a should have a session for contact_b while in the room");
     a_session_for_b.start_call.notify_one();
     let b_session_for_a = client_b
         .telepathy
-        .inner
         .session(&contact_a.get_peer_id())
         .await
         .expect("client_b should have a session for contact_a while in the room");
@@ -1637,18 +1586,8 @@ async fn room_end_releases_slot_and_allows_rejoin() {
     client_b.telepathy.end_call().await;
     wait_for_slot_idle(&client_a, &peer_a).await;
     wait_for_slot_idle(&client_b, &peer_b).await;
-    let after_end_a = client_a
-        .telepathy
-        .inner
-        .current_room_generation()
-        .await
-        .is_none();
-    let after_end_b = client_b
-        .telepathy
-        .inner
-        .current_room_generation()
-        .await
-        .is_none();
+    let after_end_a = client_a.telepathy.current_room_generation().await.is_none();
+    let after_end_b = client_b.telepathy.current_room_generation().await.is_none();
     assert!(
         after_end_a,
         "client_a room_state should be cleared after end_call; a stale controller would still be holding the entry"
@@ -1690,13 +1629,11 @@ async fn room_end_releases_slot_and_allows_rejoin() {
     wait_for_room_join_count(&call_states_b, &peer_a, 2).await;
     let second_generation_a = client_a
         .telepathy
-        .inner
         .current_room_generation()
         .await
         .expect("client_a should have RoomState after re-join");
     let second_generation_b = client_b
         .telepathy
-        .inner
         .current_room_generation()
         .await
         .expect("client_b should have RoomState after re-join");
@@ -2305,7 +2242,6 @@ async fn room_duplicate_join_is_busy_then_idempotent() {
     wait_for_slot_room_call(&client_a, "after post-end_call join").await;
     let second_generation = client_a
         .telepathy
-        .inner
         .current_room_generation()
         .await
         .expect("client_a should have RoomState after post-end_call join");
@@ -2355,7 +2291,6 @@ async fn room_end_call_during_parked_waiting_callback_tears_down() {
     // Sanity: RoomState is published and the slot is held while Waiting parks.
     let generation = client
         .telepathy
-        .inner
         .current_room_generation()
         .await
         .expect("RoomState should be installed while Waiting is parked");
@@ -2375,12 +2310,7 @@ async fn room_end_call_during_parked_waiting_callback_tears_down() {
 
     // Teardown proof #1: room_state was cleared by cleanup_room_controller.
     assert!(
-        client
-            .telepathy
-            .inner
-            .current_room_generation()
-            .await
-            .is_none(),
+        client.telepathy.current_room_generation().await.is_none(),
         "room_state must be cleared after end_call tore down the parked controller"
     );
 
@@ -2486,16 +2416,13 @@ async fn parked_call_ended_callback_does_not_wedge_room_slot_ownership() {
     wait_for_room_join_count(&call_states_b, &peer_a, 1).await;
     let first_generation_a = client_a
         .telepathy
-        .inner
         .current_room_generation()
         .await
         .expect("client_a should have RoomState after first join");
 
     let slot_in_room = client_a
         .telepathy
-        .inner
-        .core_state
-        .call_slot
+        .call_slot()
         .snapshot()
         .expect("room slot snapshot should succeed while room is active");
     assert_eq!(
@@ -2523,7 +2450,7 @@ async fn parked_call_ended_callback_does_not_wedge_room_slot_ownership() {
     // ordering would have kept room_state installed and the slot at RoomCall.
     let room_generation_after_panic = tokio::time::timeout(
         Duration::from_secs(15),
-        client_a.telepathy.inner.current_room_generation(),
+        client_a.telepathy.current_room_generation(),
     )
     .await
     .expect("current_room_generation must resolve within 15s");
@@ -2559,7 +2486,6 @@ async fn parked_call_ended_callback_does_not_wedge_room_slot_ownership() {
     wait_for_room_join_count(&call_states_b, &peer_a, 2).await;
     let second_generation_a = client_a
         .telepathy
-        .inner
         .current_room_generation()
         .await
         .expect("client_a should have RoomState after re-join");
@@ -2650,7 +2576,8 @@ async fn cold_room_join_admits_member_before_room_state_publication() {
         .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
         .await;
 
-    let core_b = client_b.telepathy.inner.clone();
+    // B's join runs on its own task; share the client to observe B meanwhile.
+    let client_b = Arc::new(client_b);
     let contact_lookup_b = client_b.contact_lookup_probe.clone();
 
     // Start B's room join in a spawned task. B acquires the RoomCall slot
@@ -2660,10 +2587,8 @@ async fn cold_room_join_admits_member_before_room_state_publication() {
     // join must run on a dedicated worker thread.
     let b_join_handle = {
         let members = room_members.clone();
-        tokio::spawn(async move {
-            let result = client_b.telepathy.join_room(members).await;
-            (client_b, result)
-        })
+        let client_b = Arc::clone(&client_b);
+        tokio::spawn(async move { client_b.telepathy.join_room(members).await })
     };
 
     // Deterministically confirm B is parked inside `setup_call` before A
@@ -2684,7 +2609,7 @@ async fn cold_room_join_admits_member_before_room_state_publication() {
 
     contact_lookup_b.wait_for(&peer_a.to_vec(), 2).await;
     assert!(
-        core_b.current_room_generation().await.is_none(),
+        client_b.telepathy.current_room_generation().await.is_none(),
         "B must admit A before publishing RoomState"
     );
 
@@ -2693,7 +2618,7 @@ async fn cold_room_join_admits_member_before_room_state_publication() {
     // Await B's join before asserting so the blocking gate/task can never be
     // stranded by an earlier assertion failure.
     input_gate_b.release();
-    let (client_b, b_join_result) = b_join_handle
+    let b_join_result = b_join_handle
         .await
         .expect("b join task should complete after gate release");
     b_join_result.expect("client b should join room after gate release");
@@ -2811,10 +2736,8 @@ async fn room_session_collision_handoff_keeps_membership_until_replacement_is_ad
 
     let old_session_id = client_a
         .telepathy
-        .inner
-        .session(&peer_b)
+        .session_id(&peer_b)
         .await
-        .map(|state| state.id())
         .expect("client a should have the admitted room session");
 
     // A same-identity client creates a collision-winning incoming replacement
@@ -2856,12 +2779,7 @@ async fn room_session_collision_handoff_keeps_membership_until_replacement_is_ad
 
     wait_for_stable_session_pair(&client_a, &peer_b, &client_b, &peer_a, None).await;
     assert_eq!(
-        client_a
-            .telepathy
-            .inner
-            .session(&peer_b)
-            .await
-            .map(|state| state.id()),
+        client_a.telepathy.session_id(&peer_b).await,
         Some(old_session_id),
         "a cancelled replacement must restore the admitted old room session"
     );
@@ -2983,10 +2901,8 @@ async fn active_room_retains_same_identity_candidate_until_predecessor_finishes(
 
     let predecessor_id = client_a
         .telepathy
-        .inner
-        .session(&peer_b)
+        .session_id(&peer_b)
         .await
-        .map(|state| state.id())
         .expect("client_a should register the admitted predecessor");
 
     let replacement_client_b = build_client_with_lookup_contacts(
@@ -3019,12 +2935,7 @@ async fn active_room_retains_same_identity_candidate_until_predecessor_finishes(
         .await;
 
     assert_eq!(
-        client_a
-            .telepathy
-            .inner
-            .session(&peer_b)
-            .await
-            .map(|state| state.id()),
+        client_a.telepathy.session_id(&peer_b).await,
         Some(predecessor_id),
         "the active-room candidate must wait while the admitted predecessor remains live"
     );
@@ -3036,12 +2947,7 @@ async fn active_room_retains_same_identity_candidate_until_predecessor_finishes(
     // candidate's promotion by an unbounded wait, so it cannot gate this assert.
     let promoted = async {
         loop {
-            let current = client_a
-                .telepathy
-                .inner
-                .session(&peer_b)
-                .await
-                .map(|state| state.id());
+            let current = client_a.telepathy.session_id(&peer_b).await;
             if current != Some(predecessor_id) {
                 return;
             }
@@ -3142,7 +3048,6 @@ async fn room_replacement_map_mismatch_tears_down_deferred_predecessor() {
 
     let predecessor = client_a
         .telepathy
-        .inner
         .session(&peer_b)
         .await
         .expect("client a should have the admitted predecessor session");
@@ -3175,7 +3080,6 @@ async fn room_replacement_map_mismatch_tears_down_deferred_predecessor() {
 
     let replacement = client_a
         .telepathy
-        .inner
         .session(&peer_b)
         .await
         .expect("client a should install the collision-winning replacement");
@@ -3208,14 +3112,14 @@ async fn room_replacement_map_mismatch_tears_down_deferred_predecessor() {
         Some(replacement_id),
     )
     .await;
-    let newest_id = client_a.telepathy.inner.session_id(&peer_b).await.unwrap();
+    let newest_id = client_a.telepathy.session_id(&peer_b).await.unwrap();
     assert_ne!(newest_id, predecessor_id);
 
     assert_eq!(
         room_leave_count(&call_state_snapshot(&call_states_a), &peer_b_str),
         0
     );
-    let remote_predecessor = client_b.telepathy.inner.session_id(&peer_a).await.unwrap();
+    let remote_predecessor = client_b.telepathy.session_id(&peer_a).await.unwrap();
     assert!(predecessor_weak.upgrade().is_some());
 
     // Keep the original room member from reconnecting while we check its old leg.
@@ -3231,9 +3135,9 @@ async fn room_replacement_map_mismatch_tears_down_deferred_predecessor() {
         "the displaced middle session must tear down the original room transport",
     )
     .await;
-    assert_eq!(client_b.telepathy.inner.session_id(&peer_a).await, None);
+    assert_eq!(client_b.telepathy.session_id(&peer_a).await, None);
     assert_eq!(
-        client_a.telepathy.inner.session_id(&peer_b).await,
+        client_a.telepathy.session_id(&peer_b).await,
         Some(newest_id)
     );
 
@@ -3252,7 +3156,7 @@ async fn room_replacement_map_mismatch_tears_down_deferred_predecessor() {
     .await
     .expect("both displaced sessions should be released after admission");
     assert_eq!(
-        client_a.telepathy.inner.session_id(&peer_b).await,
+        client_a.telepathy.session_id(&peer_b).await,
         Some(newest_id)
     );
 
@@ -3500,11 +3404,11 @@ async fn room_teardown_cancels_a_pending_canonical_reconnect() {
     let stability_deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
     loop {
         assert!(
-            client_a.telepathy.inner.session(&peer_b).await.is_none(),
+            client_a.telepathy.session(&peer_b).await.is_none(),
             "client a must not reconnect after room teardown"
         );
         assert!(
-            client_b.telepathy.inner.session(&peer_a).await.is_none(),
+            client_b.telepathy.session(&peer_a).await.is_none(),
             "client b must not receive a late room reconnection"
         );
         if tokio::time::Instant::now() >= stability_deadline {
@@ -3764,7 +3668,7 @@ async fn room_goodbye_rearms_a_persistent_session_for_peer_rejoin() {
     wait_for_slot_idle(&client_b, &peer_b_str).await;
     wait_for_room_leave_count(&call_states_a, &peer_b_str, 1).await;
     assert!(
-        client_a.telepathy.inner.session(&peer_b).await.is_some(),
+        client_a.telepathy.session(&peer_b).await.is_some(),
         "client a should retain the direct session after room goodbye"
     );
 
@@ -3866,14 +3770,9 @@ async fn room_reconcile_discards_stale_generation_after_teardown() {
     wait_for_room_join_count(&call_states_b, &peer_a_str, 1).await;
 
     wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
-    let old_generation = client_a
-        .telepathy
-        .inner
-        .current_room_generation()
-        .await
-        .unwrap();
-    let old_a_session = client_a.telepathy.inner.session_id(&peer_b).await.unwrap();
-    let old_b_session = client_b.telepathy.inner.session_id(&peer_a).await.unwrap();
+    let old_generation = client_a.telepathy.current_room_generation().await.unwrap();
+    let old_a_session = client_a.telepathy.session_id(&peer_b).await.unwrap();
+    let old_b_session = client_b.telepathy.session_id(&peer_a).await.unwrap();
     let successful_dials = ["room_connect_succeeded", &peer_b_str];
     let initial_dials = log_lines_containing(&successful_dials).len();
 
@@ -3896,17 +3795,14 @@ async fn room_reconcile_discards_stale_generation_after_teardown() {
     .await;
     client_a.telepathy.end_call().await;
     wait_for_slot_idle(&client_a, &peer_a_str).await;
-    assert_eq!(
-        client_a.telepathy.inner.current_room_generation().await,
-        None
-    );
+    assert_eq!(client_a.telepathy.current_room_generation().await, None);
 
     client_a.session_status_probe.release_connecting();
     // The obsolete dial must neither reach QUIC connection success nor install a session.
     sleep(Duration::from_millis(500)).await;
     assert_eq!(log_lines_containing(&successful_dials).len(), initial_dials);
-    assert_eq!(client_a.telepathy.inner.session_id(&peer_b).await, None);
-    assert_eq!(client_b.telepathy.inner.session_id(&peer_a).await, None);
+    assert_eq!(client_a.telepathy.session_id(&peer_b).await, None);
+    assert_eq!(client_b.telepathy.session_id(&peer_a).await, None);
 
     let (rejoin_a, rejoin_b) = tokio::join!(
         client_a.telepathy.join_room(members.clone()),
@@ -3920,16 +3816,11 @@ async fn room_reconcile_discards_stale_generation_after_teardown() {
     wait_for_slot_room_call(&client_b, "client b after gated reconcile rejoin").await;
 
     assert_ne!(
-        client_a
-            .telepathy
-            .inner
-            .current_room_generation()
-            .await
-            .unwrap(),
+        client_a.telepathy.current_room_generation().await.unwrap(),
         old_generation
     );
     assert_ne!(
-        client_a.telepathy.inner.session_id(&peer_b).await.unwrap(),
+        client_a.telepathy.session_id(&peer_b).await.unwrap(),
         old_a_session
     );
 
@@ -4019,7 +3910,7 @@ async fn six_peer_room_builds_the_canonical_mesh() {
         }
         for (other_index, peer) in peers.iter().enumerate() {
             assert_eq!(
-                client.telepathy.inner.session_id(peer).await.is_some(),
+                client.telepathy.session_id(peer).await.is_some(),
                 index != other_index,
                 "each six-peer member should retain exactly the other canonical sessions"
             );

@@ -292,7 +292,7 @@ async fn repeated_readiness_waits_follow_identity_changes_without_duplicate_star
 
 /// Finding `state_lifecycle-1` (docs/findings/2026-12-01-core-race-hunt/state_lifecycle.md#state_lifecycle-1).
 ///
-/// Mechanism: `TelepathyCore::session_manager` tears the manager down in this order:
+/// Mechanism: `Manager::session_manager` tears the manager down in this order:
 /// `manager_state(Stopped).await` **first**, then `cancel_outbound_connections`,
 /// `outbound_attempts.clear()`, `reset_sessions()`, room teardown, session-handle
 /// joins and `endpoint.close()`. Unlike `Starting` (`setup_endpoint`) and `Active`

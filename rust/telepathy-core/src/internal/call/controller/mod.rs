@@ -1,34 +1,98 @@
 //! The active direct call. A negotiated session hands its control stream to
-//! [`TelepathyCore::call_handshake`], which activates the call slot, runs the
+//! [`DirectCalls::call_handshake`], which activates the call slot, runs the
 //! controller, tears down video and audio, releases its exact slot and only
 //! then reports how the call ended.
 
 use crate::internal::Result;
 use crate::internal::call::port::{CallInbox, OutgoingChat};
-use crate::internal::call::slot::CallSlotSnapshot;
+use crate::internal::call::slot::{CallSlot, CallSlotSnapshot};
 use crate::internal::callbacks::{CoreCallbacks, deliver_callback_against_teardown_with};
 use crate::internal::directory::{DirectoryHandle, SessionRelation};
 use crate::internal::error::{AudioStreamError, CallEndMessage, ErrorKind};
 use crate::internal::media::EarlyCallState;
+use crate::internal::media::audio::AudioDevices;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage};
-use crate::internal::runtime::TelepathyCore;
+use crate::internal::room::RoomRegistry;
+use crate::internal::runtime::RuntimeIntent;
 use crate::internal::session::{SessionIo, SessionState, read_message, write_message};
 use crate::internal::video::call::CallVideo;
-use crate::overlay::CONNECTED;
-use crate::types::{CallState, ChatMessage};
+use crate::overlay::{CONNECTED, Overlay};
+use crate::types::{CallState, ChatMessage, ScreenshareConfig};
 use chrono::Local;
 use iroh::PublicKey;
+use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver};
 use tracing::{debug, error, info, instrument, warn};
 
-impl<C, H> TelepathyCore<C, H>
+/// What a direct call needs from outside its session: the call slot it
+/// activates and releases, the local identity for incoming chat, the audio
+/// devices, the overlay, the screenshare configuration for video and the
+/// frontend callbacks. The session task that negotiated the call runs it.
+pub(crate) struct DirectCalls<C, H>
 where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
+    call_slot: CallSlot,
+    runtime: Arc<RuntimeIntent>,
+    callbacks: Arc<C>,
+    devices: AudioDevices<H>,
+    overlay: Overlay,
+    screenshare_config: ScreenshareConfig,
+}
+
+impl<C, H> Clone for DirectCalls<C, H>
+where
+    C: CoreCallbacks + Send + Sync + 'static,
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    fn clone(&self) -> Self {
+        Self {
+            call_slot: self.call_slot.clone(),
+            runtime: Arc::clone(&self.runtime),
+            callbacks: Arc::clone(&self.callbacks),
+            devices: self.devices.clone(),
+            overlay: self.overlay.clone(),
+            screenshare_config: self.screenshare_config.clone(),
+        }
+    }
+}
+
+impl<C, H> DirectCalls<C, H>
+where
+    C: CoreCallbacks + Send + Sync + 'static,
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    pub(crate) fn new(
+        call_slot: CallSlot,
+        runtime: Arc<RuntimeIntent>,
+        callbacks: Arc<C>,
+        devices: AudioDevices<H>,
+        overlay: Overlay,
+        screenshare_config: ScreenshareConfig,
+    ) -> Self {
+        Self {
+            call_slot,
+            runtime,
+            callbacks,
+            devices,
+            overlay,
+            screenshare_config,
+        }
+    }
+
+    /// The early state a negotiation offers for a call with `peer`.
+    pub(crate) async fn setup(
+        &self,
+        rooms: &RoomRegistry,
+        peer: PublicKey,
+    ) -> Result<EarlyCallState> {
+        self.devices.setup_direct_call(rooms, peer).await
+    }
+
     /// Gets everything ready for the call
     #[instrument(
         name = "call.handshake",
@@ -41,7 +105,7 @@ where
         call_state: EarlyCallState,
     ) -> Result<()> {
         let state = io.state;
-        let call_slot = &self.core_state.call_slot;
+        let call_slot = &self.call_slot;
         let Some(expected_active) = call_slot.activate_direct_call(call_state.peer)? else {
             if state.stop_session.is_cancelled() {
                 info!(
@@ -149,7 +213,7 @@ where
         } = state.open_call_port(owner);
         let mut video = CallVideo::new(
             &state.video,
-            &self.core_state.screenshare_config,
+            &self.screenshare_config,
             io.connection,
             video_commands,
         );
@@ -218,7 +282,7 @@ where
     ) -> Result<CallControllerOutcome> {
         let state = io.state;
         let directory = io.directory;
-        let identity = self.core_state.runtime.peer_id().await;
+        let identity = self.runtime.peer_id().await;
         let mut stream_errors_open = true;
 
         CONNECTED.store(true, Relaxed);
@@ -228,7 +292,7 @@ where
         // emit the same best-effort goodbye the in-loop `end_call` branch does
         // and proceed to release the slot: a local hang-up ends silently, a
         // session teardown reports the end of the call.
-        let call_slot = &self.core_state.call_slot;
+        let call_slot = &self.call_slot;
         let connected_delivered = deliver_callback_against_teardown_with(
             state.end_call_requested(call_slot),
             &[&state.stop_session],

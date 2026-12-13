@@ -1,25 +1,71 @@
 //! Caller-owned room setup and the handoff to a tracked controller.
-use super::RoomController;
+use super::{RoomController, RoomRegistry};
 use crate::internal::Result;
 use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::runtime::{JoinHandle, TelepathyCore, spawn_task};
+use crate::internal::directory::RoomSessions;
+use crate::internal::media::audio::AudioDevices;
+use crate::internal::runtime::{JoinHandle, spawn_task};
 use iroh::SecretKey;
 use std::sync::Arc;
 use telepathy_audio::devices::AudioHost;
 use tokio::sync::{Mutex, Notify, mpsc::channel, oneshot};
 use tokio_util::sync::CancellationToken;
-use tracing::Instrument;
+use tracing::{Instrument, error};
 
-impl<C, H> TelepathyCore<C, H>
+/// Runs each room join on its caller's task until the controller takes over,
+/// and keeps every controller it spawned so shutdown can join them.
+pub(crate) struct RoomJoins<C, H>
 where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    pub(crate) async fn join_room(
+    rooms: Arc<RoomRegistry>,
+    sessions: RoomSessions,
+    devices: AudioDevices<H>,
+    callbacks: Arc<C>,
+    /// The handle's shutdown signal. A join that starts after shutdown has
+    /// cancelled unpublished joins cancels itself.
+    stopped: CancellationToken,
+    controllers: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl<C, H> RoomJoins<C, H>
+where
+    C: CoreCallbacks + Send + Sync + 'static,
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    pub(crate) fn new(
+        rooms: Arc<RoomRegistry>,
+        sessions: RoomSessions,
+        devices: AudioDevices<H>,
+        callbacks: Arc<C>,
+        stopped: CancellationToken,
+    ) -> Self {
+        Self {
+            rooms,
+            sessions,
+            devices,
+            callbacks,
+            stopped,
+            controllers: Mutex::default(),
+        }
+    }
+
+    /// Joins every room controller spawned so far. Shutdown calls this after
+    /// sealing registration, so no controller can be added behind it.
+    pub(crate) async fn join_controllers(&self) {
+        let handles: Vec<_> = self.controllers.lock().await.drain(..).collect();
+        for handle in handles {
+            if let Err(error) = handle.await {
+                error!(event = "shutdown_task_join_failed", error = %error);
+            }
+        }
+    }
+
+    pub(crate) async fn join(
         &self,
         member_strings: Vec<String>,
         operation: &CancellationToken,
-        handles: &Mutex<Vec<JoinHandle<()>>>,
     ) -> Result<()> {
         // Parse the exact authorized member set before claiming RoomCall ownership.
         let members: Vec<_> = member_strings
@@ -32,7 +78,7 @@ where
         let join_cancel = join.cancellation();
         // `shutdown` cancels `stop_manager` before it cancels the pending join, so a join
         // installed after that sweep sees the stopped manager here.
-        if self.core_state.runtime.stop_manager.is_cancelled() {
+        if self.stopped.is_cancelled() {
             join_cancel.cancel();
         }
         let operation = &join_cancel;
@@ -72,7 +118,7 @@ where
         let (ready_sender, ready_receiver) = oneshot::channel();
         let (publication_sender, publication_receiver) = oneshot::channel();
         let (controller_completion_sender, mut controller_completion_receiver) = oneshot::channel();
-        let sessions = self.room_sessions();
+        let sessions = self.sessions.clone();
         let controller = RoomController {
             rooms: self.rooms.clone(),
             sessions: sessions.clone(),
@@ -91,7 +137,7 @@ where
             controller_completion_sender,
         )
         .in_current_span();
-        if !register_controller(handles, operation, controller).await {
+        if !register_controller(&self.controllers, operation, controller).await {
             return Ok(());
         }
         join.controller_spawned();

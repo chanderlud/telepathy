@@ -432,7 +432,7 @@ impl InputSampleRateGate {
 
 /// Blocks `open_output` after recording its device selection. Tests use this
 /// to gate the production `setup_output` path through the host instead of
-/// locking `CoreState::output_device`, which is `pub(crate)`.
+/// locking `AudioControls::output_device`, which is `pub(crate)`.
 #[derive(Clone, Default)]
 pub(super) struct OutputOpenGate {
     state: Arc<(Mutex<OutputOpenGateState>, Condvar)>,
@@ -1895,9 +1895,7 @@ where
 {
     let snapshot = client
         .telepathy
-        .inner
-        .core_state
-        .call_slot
+        .call_slot()
         .snapshot()
         .expect("call slot snapshot should succeed");
     assert_eq!(snapshot.state, CallSlotState::Idle, "{message}");
@@ -2167,13 +2165,11 @@ pub(super) async fn wait_for_sessions<HA, HB>(
 
         let a_id = a
             .telepathy
-            .inner
             .session(&a_peer.get_peer_id())
             .await
             .map(|s| s.id());
         let b_id = b
             .telepathy
-            .inner
             .session(&b_peer.get_peer_id())
             .await
             .map(|s| s.id());
@@ -2226,8 +2222,8 @@ pub(super) async fn wait_for_stable_session_pair<HA, HB>(
     loop {
         poll.tick().await;
 
-        let a_id = a.telepathy.inner.session(a_peer).await.map(|s| s.id());
-        let b_id = b.telepathy.inner.session(b_peer).await.map(|s| s.id());
+        let a_id = a.telepathy.session(a_peer).await.map(|s| s.id());
+        let b_id = b.telepathy.session(b_peer).await.map(|s| s.id());
 
         if !both_present && a_id.is_some() && b_id.is_some() {
             both_present = true;
@@ -2278,9 +2274,7 @@ where
         poll.tick().await;
         let snapshot = client
             .telepathy
-            .inner
-            .core_state
-            .call_slot
+            .call_slot()
             .snapshot()
             .expect("call slot snapshot should succeed");
         if snapshot.state == CallSlotState::Idle {
@@ -2311,9 +2305,7 @@ pub(super) async fn assert_slot_remains_outside_direct_call_states<H>(
         poll.tick().await;
         let snapshot = client
             .telepathy
-            .inner
-            .core_state
-            .call_slot
+            .call_slot()
             .snapshot()
             .expect("call slot snapshot should succeed");
         assert!(
@@ -2345,9 +2337,7 @@ where
         poll.tick().await;
         let snapshot = client
             .telepathy
-            .inner
-            .core_state
-            .call_slot
+            .call_slot()
             .snapshot()
             .expect("call slot snapshot should succeed");
         if snapshot.state == CallSlotState::RoomCall {
@@ -2375,9 +2365,7 @@ where
         poll.tick().await;
         let snapshot = client
             .telepathy
-            .inner
-            .core_state
-            .call_slot
+            .call_slot()
             .snapshot()
             .expect("call slot snapshot should succeed");
         if snapshot.direct_peer == Some(*peer)

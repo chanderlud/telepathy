@@ -8,7 +8,7 @@ use crate::internal::directory::{AcceptPromptGuard, IncomingReservation};
 use crate::internal::error::CallEndMessage;
 use crate::internal::messages::{AudioHeader, GoodbyeReason, ProtocolMessage};
 use crate::internal::room::RoomIdentity;
-use crate::internal::runtime::TelepathyCore;
+use crate::internal::session::Sessions;
 use crate::internal::session::idle::{SessionIo, read_session_message};
 use crate::internal::session::write_message;
 use crate::internal::{HELLO_TIMEOUT, Result};
@@ -26,7 +26,7 @@ use tracing::{error, info, warn};
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::{sleep, timeout};
 
-impl<C, H> TelepathyCore<C, H>
+impl<C, H> Sessions<C, H>
 where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
@@ -42,7 +42,7 @@ where
         let send = &mut *io.send;
         let connection = io.connection;
         let session_id = io.state.id;
-        let call_slot = &self.core_state.call_slot;
+        let call_slot = &self.call_slot;
         // Three cases: matching room call (peer already in our room) -> room handshake;
         // mismatched room call -> reject; direct call -> try to acquire the direct call slot.
         if room
@@ -114,7 +114,7 @@ where
         args: IncomingCallArgs<'_>,
     ) -> Result<IncomingNegotiationOutcome> {
         let peer = args.contact.peer_id;
-        let call_slot = &self.core_state.call_slot;
+        let call_slot = &self.call_slot;
         let mut pending_slot = None;
         let mut cancel_prompt = None;
         let mut accept_handle = None;
@@ -164,7 +164,7 @@ where
                 let transferred = io
                     .directory
                     .prompts()
-                    .take_valid(peer, self.core_state.call_slot.snapshot().ok());
+                    .take_valid(peer, self.call_slot.snapshot().ok());
                 prompt_generation = slot.release_snapshot();
                 pending_slot = Some(slot);
                 if let Some(transfer) = transferred {
@@ -195,7 +195,7 @@ where
         let mut prompt_guard = accept_handle.map(|handle| {
             AcceptPromptGuard::new(
                 io.directory.prompts().clone(),
-                self.core_state.call_slot.clone(),
+                self.call_slot.clone(),
                 Arc::clone(io.state),
                 peer,
                 prompt_generation,
@@ -333,7 +333,7 @@ where
                             io.directory.answers().record(peer, args.offer_id);
                         }
 
-                        match self.setup_call(peer).await {
+                        match self.calls.setup(&self.rooms, peer).await {
                             Ok(mut call_state) => {
                                 call_state.remote_configuration = args.remote_audio_header;
                                 // The accept prompt can span a session collision; answering on a
@@ -488,7 +488,7 @@ where
     }
 }
 
-/// Per-call inputs for [`TelepathyCore::negotiate_incoming_call`].
+/// Per-call inputs for [`Sessions::negotiate_incoming_call`].
 pub(in crate::internal::session) struct IncomingCallArgs<'a> {
     pub(in crate::internal::session) contact: &'a Contact,
     pub(in crate::internal::session) remote_audio_header: AudioHeader,
@@ -500,13 +500,13 @@ pub(in crate::internal::session) struct IncomingCallArgs<'a> {
     pub(in crate::internal::session) offer_id: u64,
 }
 
-/// Room-decision inputs to [`TelepathyCore::acquire_incoming_call_slot`].
+/// Room-decision inputs to [`Sessions::acquire_incoming_call_slot`].
 struct IncomingRoomDecision {
     local: Option<RoomIdentity>,
     pub(in crate::internal::session) peer_room_hash: Option<u64>,
 }
 
-/// Outcome of [`TelepathyCore::negotiate_incoming_call`], mapped by [`TelepathyCore::session_inner`].
+/// Outcome of [`Sessions::negotiate_incoming_call`], mapped by [`Sessions::session_inner`].
 pub(in crate::internal::session) enum IncomingNegotiationOutcome {
     /// Handshake finished; session loop continues (`Ok(true)`).
     HandshakeComplete,

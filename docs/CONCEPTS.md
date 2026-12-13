@@ -5,7 +5,7 @@ Shared domain vocabulary for this project — entities, named processes, and sta
 ## Identity Switching
 
 ### Prepared Identity Switch
-A one-use capability representing a validated target identity and contact snapshot whose commit is bound to the origin CoreState that prepared it.
+A one-use capability representing a validated target identity and contact snapshot whose commit is bound to the origin runtime intent that prepared it.
 
 It holds the exclusive session and call-slot resources required during preparation; dropping it abandons the prepared operation without releasing a later owner's resources.
 

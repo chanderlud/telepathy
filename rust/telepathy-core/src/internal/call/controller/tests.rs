@@ -87,25 +87,24 @@ impl DirectCall {
             .set_identity(&server.secret_key().to_bytes())
             .await
             .unwrap();
-        let core = handle.inner.clone();
-        let (directory, task) = DirectoryHandle::new(
-            core.core_state.call_slot.clone(),
-            Arc::clone(&core.core_state.audio),
-        );
+        let sessions = handle.sessions.clone();
+        let (directory, task) =
+            DirectoryHandle::new(handle.call_slot.clone(), Arc::clone(&handle.audio));
         tokio::spawn(task.run());
-        core.directories.install(&directory);
+        handle.directories.install(&directory);
         let peer = client.id();
         let session = tokio::spawn(async move {
-            core.initialize_session(
-                peer,
-                inbound,
-                None,
-                None,
-                None,
-                &CancellationToken::new(),
-                &directory,
-            )
-            .await
+            sessions
+                .initialize_session(
+                    peer,
+                    inbound,
+                    None,
+                    None,
+                    None,
+                    &CancellationToken::new(),
+                    &directory,
+                )
+                .await
         });
         let (send, recv) = outbound.open_bi().await.unwrap();
         let frame = LengthDelimitedCodec::builder()
@@ -278,8 +277,8 @@ async fn hang_up_answers_a_blocked_video_start_and_closes_chat() {
     let call = DirectCall::connect(None).await;
     let port = call
         .handle
-        .inner
-        .call_port(call.client.id())
+        .call_ports
+        .open_port(call.client.id())
         .await
         .expect("the live call has a port");
     let (_prepared, preparing) = oneshot::channel::<
@@ -296,7 +295,7 @@ async fn hang_up_answers_a_blocked_video_start_and_closes_chat() {
         "the port closes before the call releases its slot"
     );
     assert_eq!(
-        call.handle.inner.core_state.call_slot.current(),
+        call.handle.call_slot.current(),
         CallSlotState::Idle,
         "end_call returns once the call released its slot"
     );

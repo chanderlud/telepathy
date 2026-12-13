@@ -13,11 +13,11 @@ This skill lists the rules that keep those designs intact.
 ## Map
 
 - `internal/video/mod.rs`: `VideoSessions` (per-peer session table), wire types, `VideoEnvelope`.
-- `internal/video/call/mod.rs`: `CallVideo`, the per-call coordinator driven by the direct call controller.
-- `internal/call/port.rs`: the call's port. Video requests reach `CallVideo` only through the port of the call that owns the slot.
+- `internal/video/call/mod.rs`: `CallVideo`, the per-call coordinator driven by the direct call controller, the per-session `session_video` table, and the video start and stop requests on `CallPorts`.
+- `internal/call/port.rs`: the call's port and `CallPorts`, which public requests use to find it. Video requests reach `CallVideo` only through the port of the call that owns the slot.
 - `internal/video/transport/mod.rs`: media streams, preambles, and `InboundStreams` routing.
 - `internal/video/platform/mod.rs` + `desktop_ffmpeg.rs` / `unsupported.rs`: the compile-time adapter, `CapabilityCache`, decoder preference.
-- `internal/call/controller/tests.rs` covers native direct calls that need private session setup.
+- `internal/call/controller/tests.rs` covers native direct calls that need private session setup. It builds a real `TelepathyHandle` and runs one session through the handle's `Sessions`.
 - Flutter: `StateController.videoLifecycle` and `CallControls`.
 
 ## Invariants

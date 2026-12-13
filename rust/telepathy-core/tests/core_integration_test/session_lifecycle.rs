@@ -152,10 +152,8 @@ async fn stale_predecessor_promotes_same_identity_replacement_and_allows_call() 
 
     let predecessor_id = client_a
         .telepathy
-        .inner
-        .session(&peer_b)
+        .session_id(&peer_b)
         .await
-        .map(|state| state.id())
         .expect("client_a should register the predecessor");
 
     let replacement_client_b = build_client_with_lookup_contacts(
@@ -188,12 +186,7 @@ async fn stale_predecessor_promotes_same_identity_replacement_and_allows_call() 
         .await;
 
     assert_eq!(
-        client_a
-            .telepathy
-            .inner
-            .session(&peer_b)
-            .await
-            .map(|state| state.id()),
+        client_a.telepathy.session_id(&peer_b).await,
         Some(predecessor_id),
         "the retained candidate must wait while the predecessor remains live"
     );
@@ -205,12 +198,7 @@ async fn stale_predecessor_promotes_same_identity_replacement_and_allows_call() 
     let promoted_id = {
         let promoted = async {
             loop {
-                let current = client_a
-                    .telepathy
-                    .inner
-                    .session(&peer_b)
-                    .await
-                    .map(|state| state.id());
+                let current = client_a.telepathy.session_id(&peer_b).await;
                 if current != Some(predecessor_id) {
                     return current.expect("client_a should promote the retained candidate");
                 }
@@ -306,10 +294,8 @@ async fn buffered_candidate_hello_is_negotiated_after_predecessor_finishes() {
     wait_for_initial_sessions(&client_a, &contact_b, &old_client_b, &contact_a).await;
     let predecessor_id = client_a
         .telepathy
-        .inner
-        .session(&peer_b)
+        .session_id(&peer_b)
         .await
-        .map(|state| state.id())
         .expect("client_a should register the predecessor");
     let peer_b_id = peer_b.to_string();
     let predecessor_log_id = predecessor_id.to_string();
@@ -344,12 +330,7 @@ async fn buffered_candidate_hello_is_negotiated_after_predecessor_finishes() {
         .await;
 
     assert_eq!(
-        client_a
-            .telepathy
-            .inner
-            .session(&peer_b)
-            .await
-            .map(|state| state.id()),
+        client_a.telepathy.session_id(&peer_b).await,
         Some(predecessor_id),
         "the replacement must remain deferred behind its live predecessor"
     );
@@ -388,10 +369,8 @@ async fn buffered_candidate_hello_is_negotiated_after_predecessor_finishes() {
     .await;
     let promoted_id = client_a
         .telepathy
-        .inner
-        .session(&peer_b)
+        .session_id(&peer_b)
         .await
-        .map(|state| state.id())
         .expect("client_a should promote the deferred candidate");
     assert_ne!(
         promoted_id, predecessor_id,
@@ -505,10 +484,8 @@ async fn prompt_cancellation_then_manager_restart_promotes_replacement_and_conne
 
     let predecessor_id = client_b
         .telepathy
-        .inner
-        .session(&peer_a)
+        .session_id(&peer_a)
         .await
-        .map(|state| state.id())
         .expect("bob should retain Alice's predecessor before restart");
     let connected_before_restart = client_a
         .session_status_probe
@@ -528,10 +505,9 @@ async fn prompt_cancellation_then_manager_restart_promotes_replacement_and_conne
             // replacement must connect either way.
             predecessor_current_at_redial = client_b
                 .telepathy
-                .inner
-                .session(&peer_a)
+                .session_id(&peer_a)
                 .await
-                .is_some_and(|state| state.id() == predecessor_id);
+                .is_some_and(|id| id == predecessor_id);
             client_a.session_status_probe.release_connecting();
         });
         restart_result.expect("Alice's restart should succeed after prompt cancellation");
@@ -725,7 +701,7 @@ async fn stale_session_with_fresh_replacement_does_not_send_busy() {
 
     client_a.telepathy.start_session(&contact_b).await;
     wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
-    let stale_id = client_b.telepathy.inner.session_id(&peer_a).await.unwrap();
+    let stale_id = client_b.telepathy.session_id(&peer_a).await.unwrap();
 
     // Room handoff keeps the displaced transport alive until the winner joins.
     // The room occupies B's slot, so bypassing session validation would send Busy.
@@ -750,7 +726,7 @@ async fn stale_session_with_fresh_replacement_does_not_send_busy() {
     .await;
     replacement_a.telepathy.start_session(&contact_b).await;
     wait_for_stable_session_pair(&client_b, &peer_a, &replacement_a, &peer_b, Some(stale_id)).await;
-    let fresh_id = client_b.telepathy.inner.session_id(&peer_a).await.unwrap();
+    let fresh_id = client_b.telepathy.session_id(&peer_a).await.unwrap();
 
     client_a
         .telepathy
@@ -773,10 +749,7 @@ async fn stale_session_with_fresh_replacement_does_not_send_busy() {
             .any(|state| matches!(state, CallState::CallEnded(reason, true) if reason == &busy)),
         "the displaced session must never answer Busy; states={states:?}"
     );
-    assert_eq!(
-        client_b.telepathy.inner.session_id(&peer_a).await,
-        Some(fresh_id)
-    );
+    assert_eq!(client_b.telepathy.session_id(&peer_a).await, Some(fresh_id));
 
     shutdown_guard.disarm();
     client_a.telepathy.shutdown().await;
@@ -845,7 +818,7 @@ async fn stale_session_with_no_replacement_closes_connection_promptly() {
     // A alone dials, so stopping B's inbound session leaves its manager running.
     client_a.telepathy.start_session(&contact_b).await;
     wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
-    let caller_session = client_a.telepathy.inner.session_id(&peer_b).await.unwrap();
+    let caller_session = client_a.telepathy.session_id(&peer_b).await.unwrap();
     client_a
         .telepathy
         .start_call(&contact_b)
@@ -866,8 +839,8 @@ async fn stale_session_with_no_replacement_closes_connection_promptly() {
     .await
     .expect("stopping the callee session should promptly close the pending call's transport");
 
-    assert_eq!(client_b.telepathy.inner.session_id(&peer_a).await, None);
-    assert_eq!(client_a.telepathy.inner.session_id(&peer_b).await, None);
+    assert_eq!(client_b.telepathy.session_id(&peer_a).await, None);
+    assert_eq!(client_a.telepathy.session_id(&peer_b).await, None);
     let states = call_state_snapshot(&call_states_a);
     let busy = format!("{} is busy", contact_b.nickname());
     let no_response = format!("{} did not respond to the call", contact_b.nickname());
@@ -1103,10 +1076,8 @@ async fn call_on_deferred_same_identity_candidate_starves_without_reader() {
     wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
     let predecessor_id = client_b
         .telepathy
-        .inner
-        .session(&peer_a)
+        .session_id(&peer_a)
         .await
-        .map(|state| state.id())
         .expect("bob should register Alice's listener predecessor session");
 
     // Establish the active call on the session Bob will keep.
@@ -1121,9 +1092,7 @@ async fn call_on_deferred_same_identity_candidate_starves_without_reader() {
     wait_for_connected(&call_states_b, "bob original call").await;
     let active_predecessor_slot = client_b
         .telepathy
-        .inner
-        .core_state
-        .call_slot
+        .call_slot()
         .snapshot()
         .expect("bob active predecessor slot snapshot should succeed");
     assert_eq!(active_predecessor_slot.state, CallSlotState::ActiveDirect);
@@ -1159,17 +1128,10 @@ async fn call_on_deferred_same_identity_candidate_starves_without_reader() {
             },
         )
         .await;
-    let replacement_predecessor_id = client_b
-        .telepathy
-        .inner
-        .session(&peer_a)
-        .await
-        .map(|state| state.id());
+    let replacement_predecessor_id = client_b.telepathy.session_id(&peer_a).await;
     let replacement_slot = client_b
         .telepathy
-        .inner
-        .core_state
-        .call_slot
+        .call_slot()
         .snapshot()
         .expect("bob replacement slot snapshot should succeed");
     assert_eq!(
@@ -1334,13 +1296,11 @@ async fn shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap() 
     );
     assert!(cleanup_a.is_ok(), "target cleanup shutdown must complete");
     assert!(cleanup_b.is_ok(), "remote cleanup shutdown must complete");
-    assert_eq!(client_a.telepathy.inner.session_id(&peer_b).await, None);
+    assert_eq!(client_a.telepathy.session_id(&peer_b).await, None);
     assert_eq!(
         client_a
             .telepathy
-            .inner
-            .core_state
-            .call_slot
+            .call_slot()
             .snapshot()
             .expect("target call slot snapshot should succeed")
             .state,

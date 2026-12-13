@@ -17,7 +17,7 @@ use crate::internal::error::{
 use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage};
 use crate::internal::room::RoomIdentity;
-use crate::internal::runtime::TelepathyCore;
+use crate::internal::session::Sessions;
 use crate::internal::session::idle::{SessionIo, read_session_message};
 use crate::internal::session::write_message;
 use crate::types::{CallState, Contact};
@@ -32,7 +32,7 @@ use wasmtimer::std::Instant;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::{sleep_until, timeout};
 
-impl<C, H> TelepathyCore<C, H>
+impl<C, H> Sessions<C, H>
 where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
@@ -70,7 +70,7 @@ where
                     let hung_up = select! {
                         _ = self.wait_for_winning_dial(io.directory, peer) => false,
                         _ = io.state.stop_session.cancelled() => false,
-                        _ = io.state.end_call_requested(&self.core_state.call_slot) => true,
+                        _ = io.state.end_call_requested(&self.call_slot) => true,
                     };
                     let replaced = io.state.stop_session.is_cancelled()
                         || !io.directory.is_current(peer, io.state.id).await;
@@ -126,7 +126,7 @@ where
                                                 io.state.id,
                                                 deadline,
                                             ) => wait,
-                                            _ = io.state.end_call_requested(&self.core_state.call_slot) => {
+                                            _ = io.state.end_call_requested(&self.call_slot) => {
                                                 info!(event = "end_call_notified_waiting_replacement");
                                                 return Ok(HelloResponse::EndedSilently);
                                             }
@@ -184,7 +184,7 @@ where
                 // We are the lower peer -> we lose the tiebreaker -> accept their Hello here
                 // (mirrors negotiate_incoming_call's HelloAck path). Otherwise, we win and keep
                 // waiting for their HelloAck.
-                if self.core_state.runtime.peer_id().await < args.contact.peer_id {
+                if self.runtime.peer_id().await < args.contact.peer_id {
                     info!(event = "simultaneous_dial_detected_yielding");
                     if !audio_header.is_valid() {
                         warn!(event = "invalid_audio_header_rejected");
@@ -244,7 +244,7 @@ where
         args: OutgoingCallArgs<'_>,
     ) -> Result<OutgoingNegotiationOutcome> {
         let peer = args.contact.peer_id;
-        let call_slot = &self.core_state.call_slot;
+        let call_slot = &self.call_slot;
         let is_in_room = args.room.is_some();
         let mut pending_slot = None;
 
@@ -299,7 +299,7 @@ where
             }
         }
 
-        let other_ringtone = self.core_state.audio.load_ringtone().await;
+        let other_ringtone = self.audio.load_ringtone().await;
         let offer_id = io.directory.offers().offer_for(
             pending_slot
                 .as_ref()
@@ -308,7 +308,7 @@ where
         );
         // a new offer supersedes any earlier one we withdrew from this peer
         io.directory.withdrawn().clear(peer);
-        let mut call_state = match self.setup_call(peer).await {
+        let mut call_state = match self.calls.setup(&self.rooms, peer).await {
             Ok(state) => state,
             Err(error) => {
                 let message = CallEndMessage::from_error(&error);
@@ -522,7 +522,7 @@ where
     }
 }
 
-/// Per-call inputs for [`TelepathyCore::negotiate_outgoing_call`].
+/// Per-call inputs for [`Sessions::negotiate_outgoing_call`].
 pub(in crate::internal::session) struct OutgoingCallArgs<'a> {
     pub(in crate::internal::session) contact: &'a Contact,
     pub(in crate::internal::session) room: Option<RoomIdentity>,
@@ -539,7 +539,7 @@ enum HelloResponse {
     Continue,
 }
 
-/// Outcome of [`TelepathyCore::negotiate_outgoing_call`], mapped by [`TelepathyCore::session_inner`].
+/// Outcome of [`Sessions::negotiate_outgoing_call`], mapped by [`Sessions::session_inner`].
 pub(in crate::internal::session) enum OutgoingNegotiationOutcome {
     /// Handshake finished; session loop continues (`Ok(true)`).
     HandshakeComplete,

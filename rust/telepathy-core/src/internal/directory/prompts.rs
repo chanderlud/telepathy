@@ -305,7 +305,7 @@ mod tests {
         let call_slot = CallSlot::default();
         let peer = SecretKey::generate().public();
         call_slot
-            .try_acquire_or_match(CallSlotState::PendingIncoming, peer)
+            .try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)
             .unwrap();
         let owner = call_slot.snapshot().unwrap();
         let (handle, _cancel) = parked_prompt();
@@ -331,7 +331,7 @@ mod tests {
         let call_slot = CallSlot::default();
         let peer = SecretKey::generate().public();
         call_slot
-            .try_acquire_or_match(CallSlotState::PendingIncoming, peer)
+            .try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)
             .unwrap();
         let stale = call_slot.snapshot().unwrap();
         let (handle, cancel) = parked_prompt();
@@ -339,7 +339,7 @@ mod tests {
 
         call_slot.release_if_match(stale).unwrap();
         call_slot
-            .try_acquire_or_match(CallSlotState::PendingIncoming, peer)
+            .try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)
             .unwrap();
 
         let adopted = registry.take_valid(peer, call_slot.snapshot().ok());
@@ -358,7 +358,7 @@ mod tests {
         let call_slot = CallSlot::default();
         let peer = SecretKey::generate().public();
         call_slot
-            .try_acquire_or_match(CallSlotState::PendingIncoming, peer)
+            .try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)
             .unwrap();
         let released = call_slot.snapshot().unwrap();
         let (handle, cancel) = parked_prompt();
@@ -386,7 +386,7 @@ mod tests {
         registry.park(peer, None, handle, cancel, &call_slot);
 
         call_slot
-            .try_acquire_or_match(CallSlotState::PendingOutgoing, other)
+            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, other)
             .unwrap();
         let adopted = registry.take_valid(peer, call_slot.snapshot().ok());
         assert!(
@@ -400,7 +400,7 @@ mod tests {
             .release_if_match(call_slot.snapshot().unwrap())
             .unwrap();
         call_slot
-            .try_acquire_or_match(CallSlotState::PendingOutgoing, peer)
+            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
             .unwrap();
         let adopted = registry.take_valid(peer, call_slot.snapshot().ok());
         assert!(

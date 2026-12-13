@@ -1,18 +1,17 @@
 mod controller;
 mod join;
 mod registry;
+pub(crate) use join::RoomJoins;
 pub(crate) use registry::{RoomIdentity, RoomRegistry};
 
 use crate::internal::Result;
 use crate::internal::call::slot::CallSlotSnapshot;
-use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::RoomSessions;
 use crate::internal::error::Error;
 use crate::internal::media::audio::AudioDevices;
-use crate::internal::runtime::{JoinHandle, TelepathyCore};
+use crate::internal::runtime::JoinHandle;
 use std::sync::Arc;
 use std::time::Duration;
-use telepathy_audio::devices::AudioHost;
 use tokio::sync::Notify;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::timeout;
@@ -22,16 +21,6 @@ use tracing::warn;
 use wasmtimer::tokio::timeout;
 
 const ROOM_TASK_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
-
-impl<C, H> TelepathyCore<C, H>
-where
-    C: CoreCallbacks + Send + Sync + 'static,
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
-    pub async fn current_room_generation(&self) -> Option<u64> {
-        self.rooms.current_generation().await
-    }
-}
 
 struct RoomController<C, H> {
     rooms: Arc<RoomRegistry>,
