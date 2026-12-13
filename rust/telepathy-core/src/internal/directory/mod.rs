@@ -49,6 +49,21 @@ where
         RoomSessions(Arc::clone(&self.session_states))
     }
 
+    /// The current session with `peer`. The handle observes that session;
+    /// it never authorizes a change to the directory.
+    pub async fn session(&self, peer: &PublicKey) -> Option<Arc<SessionState>> {
+        self.session_states.read().await.get(peer).cloned()
+    }
+
+    /// The UUID of the current session with `peer`.
+    pub async fn session_id(&self, peer: &PublicKey) -> Option<Uuid> {
+        self.session_states
+            .read()
+            .await
+            .get(peer)
+            .map(|session| session.id)
+    }
+
     /// Inserts a new outbound attempt
     pub(crate) async fn begin_outbound_attempt(&self, peer: PublicKey) -> u64 {
         let mut attempts = self.outbound_attempts.write().await;

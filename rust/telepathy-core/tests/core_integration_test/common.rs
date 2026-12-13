@@ -2168,18 +2168,14 @@ pub(super) async fn wait_for_sessions<HA, HB>(
         let a_id = a
             .telepathy
             .inner
-            .session_states
-            .read()
+            .session(&a_peer.get_peer_id())
             .await
-            .get(&a_peer.get_peer_id())
             .map(|s| s.id());
         let b_id = b
             .telepathy
             .inner
-            .session_states
-            .read()
+            .session(&b_peer.get_peer_id())
             .await
-            .get(&b_peer.get_peer_id())
             .map(|s| s.id());
 
         if !both_present && a_id.is_some() && b_id.is_some() {
@@ -2230,22 +2226,8 @@ pub(super) async fn wait_for_stable_session_pair<HA, HB>(
     loop {
         poll.tick().await;
 
-        let a_id = a
-            .telepathy
-            .inner
-            .session_states
-            .read()
-            .await
-            .get(a_peer)
-            .map(|s| s.id());
-        let b_id = b
-            .telepathy
-            .inner
-            .session_states
-            .read()
-            .await
-            .get(b_peer)
-            .map(|s| s.id());
+        let a_id = a.telepathy.inner.session(a_peer).await.map(|s| s.id());
+        let b_id = b.telepathy.inner.session(b_peer).await.map(|s| s.id());
 
         if !both_present && a_id.is_some() && b_id.is_some() {
             both_present = true;

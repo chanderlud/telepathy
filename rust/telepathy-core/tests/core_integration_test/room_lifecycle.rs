@@ -9,9 +9,9 @@ use super::common::{
     build_client_with_options_and_initial_contacts, build_client_with_waiting_gate,
     call_state_snapshot, init_test_tracing, log_lines_containing, room_join_count,
     room_leave_count, shared_relay_map, sorted_room_members, wait_for_call_ended_contains,
-    wait_for_connected, wait_for_log_line, wait_for_log_line_count, wait_for_no_extra_room_leave,
-    wait_for_room_join_count, wait_for_room_leave_count, wait_for_sessions, wait_for_slot_idle,
-    wait_for_slot_room_call, wait_for_stable_session_pair,
+    wait_for_connected, wait_for_initial_sessions, wait_for_log_line, wait_for_log_line_count,
+    wait_for_no_extra_room_leave, wait_for_room_join_count, wait_for_room_leave_count,
+    wait_for_sessions, wait_for_slot_idle, wait_for_slot_room_call, wait_for_stable_session_pair,
 };
 
 use iroh::SecretKey;
@@ -22,7 +22,6 @@ use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::call::slot::CallSlotState;
 use telepathy_core::types::{CallState, CodecConfig, Contact, SessionStatus};
-use tokio::sync::Notify;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
@@ -39,7 +38,7 @@ async fn stale_incoming_prompt_transport_stop_releases_slot_before_room_join() {
         .expect("contact b invalid");
     let peer_a = contact_a.get_peer_id();
     let accept_probe_b = PendingAcceptProbe::default();
-    let client_a = build_client(
+    let client_a = build_client_with_lookup_contacts(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -53,10 +52,11 @@ async fn stale_incoming_prompt_transport_stop_releases_slot_before_room_join() {
         Arc::new(Mutex::new(Vec::new())),
     )
     .await;
-    let client_b = build_client_with_accept_probe(
+    let client_b = build_client_with_options_and_initial_contacts(
         relay_map,
         key_b,
         vec![contact_a.clone()],
+        vec![],
         &codec_config,
         MockAudioHost::new(
             MockAudioInput::default(),
@@ -65,7 +65,8 @@ async fn stale_incoming_prompt_transport_stop_releases_slot_before_room_join() {
             DEFAULT_SAMPLE_RATE,
         ),
         Arc::new(Mutex::new(Vec::new())),
-        accept_probe_b.clone(),
+        Some(accept_probe_b.clone()),
+        ManagerLifecycle::Single,
     )
     .await;
     let shutdown_guard = TwoClientShutdownGuard {
@@ -75,8 +76,7 @@ async fn stale_incoming_prompt_transport_stop_releases_slot_before_room_join() {
     };
 
     client_a.telepathy.start_session(&contact_b).await;
-    client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
     client_a
         .telepathy
         .start_call(&contact_b)
@@ -84,17 +84,18 @@ async fn stale_incoming_prompt_transport_stop_releases_slot_before_room_join() {
         .expect("caller should start direct call");
     accept_probe_b.wait_opened().await;
 
-    let removed = client_b
+    let callee_session = client_b.telepathy.inner.session_id(&peer_a).await.unwrap();
+    let pending = client_b
         .telepathy
         .inner
-        .session_states
-        .write()
-        .await
-        .remove(&peer_a);
-    assert!(
-        removed.is_some(),
-        "callee session should still be registered"
-    );
+        .core_state
+        .call_slot
+        .snapshot()
+        .unwrap();
+    assert_eq!(pending.state, CallSlotState::PendingIncoming);
+    assert_eq!(pending.direct_peer, Some(peer_a));
+
+    // Shut down the caller while its offer is still in the platform prompt.
     client_a.telepathy.shutdown().await;
     accept_probe_b.wait_cancelled().await;
 
@@ -104,6 +105,14 @@ async fn stale_incoming_prompt_transport_stop_releases_slot_before_room_join() {
         .await
         .expect("callee should immediately enter a room after stale incoming call stops");
     wait_for_slot_room_call(&client_b, "callee after stale incoming stop").await;
+
+    wait_for_log_line(
+        &["session_cleaned_up", &callee_session.to_string()],
+        "the original callee transport must finish after the caller shuts down",
+    )
+    .await;
+    assert_eq!(client_b.telepathy.inner.session_id(&peer_a).await, None);
+    assert_eq!(accept_probe_b.opened.load(Relaxed), 1);
 
     client_b.telepathy.end_call().await;
     wait_for_slot_idle(&client_b, &peer_a.to_string()).await;
@@ -326,11 +335,8 @@ async fn aborted_room_admission_discards_latched_start_call_permit() {
     let b_session_for_a = client_b
         .telepathy
         .inner
-        .session_states
-        .read()
+        .session(&contact_a.get_peer_id())
         .await
-        .get(&contact_a.get_peer_id())
-        .cloned()
         .expect("bob should have a session for alice while in the room");
     b_session_for_a.start_call.notify_one();
     // Every slot acquisition bumps the ownership generation and releases keep
@@ -540,9 +546,17 @@ async fn cancelled_room_join_after_acquisition_does_not_publish_or_promote_room(
 async fn cancelled_room_join_while_queuing_members_resolves_and_tears_down() {
     init_test_tracing();
     let call_states = Arc::new(Mutex::new(Vec::new()));
-    let client = build_client(
+    let waiting = WaitingCallbackGate::new();
+    let (identity, member) = loop {
+        let member = SecretKey::generate().public();
+        let identity = SecretKey::generate();
+        if identity.public() < member {
+            break (identity, member);
+        }
+    };
+    let client = build_client_with_waiting_gate(
         shared_relay_map(),
-        SecretKey::generate(),
+        identity,
         vec![],
         &CodecConfig::new(true, true, 5.0),
         MockAudioHost::new(
@@ -552,103 +566,71 @@ async fn cancelled_room_join_while_queuing_members_resolves_and_tears_down() {
             DEFAULT_SAMPLE_RATE,
         ),
         call_states.clone(),
+        waiting.clone(),
     )
     .await;
 
-    // Block RoomSessions::notify_members after publication. The controller
-    // can start and tear down without the session map until it receives a Join.
-    let (held_tx, held_rx) = tokio::sync::oneshot::channel::<()>();
-    let release_lock = Arc::new(Notify::new());
-    let session_states = client.telepathy.inner.session_states.clone();
-    let release_clone = release_lock.clone();
-    let hold_task = tokio::spawn(async move {
-        let _guard = session_states.write().await;
-        let _ = held_tx.send(());
-        release_clone.notified().await;
-    });
-    held_rx
-        .await
-        .expect("session_states write lock should be acquired");
-
-    // A nonempty membership requires a lookup even without a live session.
-    let member = SecretKey::generate().public().to_string();
+    // Park a real member dial while the published controller is delivering
+    // Waiting. Cancellation must clear ownership while both callbacks are parked.
+    client.session_status_probe.park_connecting();
     let operation = CancellationToken::new();
-    let join_future = client
+    let join = client
         .telepathy
-        .join_room_with_operation(vec![member], &operation);
-    tokio::pin!(join_future);
-
-    // Cancel while the published join is waiting for the session map.
-    let wait_for_publish = async {
-        loop {
-            if client
-                .telepathy
-                .inner
-                .current_room_generation()
-                .await
-                .is_some()
-            {
-                return;
-            }
-            sleep(Duration::from_millis(5)).await;
-        }
-    };
-    tokio::select! {
-        _ = &mut join_future => {
-            panic!("join_room must block on the held session_states lock until cancelled");
-        }
-        _ = wait_for_publish => {
-            operation.cancel();
-        }
-    }
-    join_future
-        .await
-        .expect("cancelled room join while queuing members must resolve cleanly");
-
-    release_lock.notify_one();
-    hold_task
-        .await
-        .expect("session_states lock-hold task should finish");
-
-    let states_before_window = call_state_snapshot(&call_states);
-    assert!(
-        !states_before_window
-            .iter()
-            .any(|state| matches!(state, CallState::Connected)),
-        "cancelled room join must never reach Connected; states={states_before_window:?}"
-    );
-
-    // Cancellation must have torn this generation down: room_state cleared, slot idle.
-    assert!(
+        .join_room_with_operation(vec![member.to_string()], &operation);
+    let cancel = async {
+        tokio::time::timeout(Duration::from_secs(10), waiting.wait_for_waiting())
+            .await
+            .expect("room controller must reach Waiting");
         client
+            .session_status_probe
+            .wait_for(member.as_bytes(), SessionStatus::Connecting)
+            .await;
+        let generation = client
             .telepathy
             .inner
             .current_room_generation()
             .await
-            .is_none(),
-        "cancelled room join must clear room_state"
-    );
+            .unwrap();
+        operation.cancel();
+        wait_for_slot_idle(&client, &member.to_string()).await;
+        generation
+    };
+    let (joined, cancelled_generation) = tokio::join!(join, cancel);
+    joined.expect("cancelled room join should resolve cleanly");
+    waiting.release();
+    client.session_status_probe.release_connecting();
+
+    assert_eq!(client.telepathy.inner.current_room_generation().await, None);
     assert_call_slot_idle(
         &client,
-        "cancelled room join while queuing members must release the slot",
+        "cancelling the published room must release the slot",
     );
 
-    // Stability window: no late Waiting/Connected arrives after teardown.
+    // Neither the released Waiting callback nor the obsolete member dial
+    // should deliver a late promotion after the controller has torn down.
     sleep(Duration::from_millis(500)).await;
-    let states_after_window = call_state_snapshot(&call_states);
-    let promotions = |states: &[CallState]| {
-        states
+    let states = call_state_snapshot(&call_states);
+    assert!(
+        !states
             .iter()
-            .filter(|state| matches!(state, CallState::Waiting | CallState::Connected))
-            .count()
-    };
-    assert_eq!(
-        promotions(&states_after_window),
-        promotions(&states_before_window),
-        "no late Waiting/Connected expected after cancelled room join; \
-         before={states_before_window:?} after={states_after_window:?}"
+            .any(|state| matches!(state, CallState::Waiting | CallState::Connected)),
+        "cancelled room must never deliver Waiting or Connected; states={states:?}"
     );
 
+    client
+        .telepathy
+        .join_room(vec![])
+        .await
+        .expect("slot should accept a new room");
+    let retry_generation = client
+        .telepathy
+        .inner
+        .current_room_generation()
+        .await
+        .unwrap();
+    assert_ne!(retry_generation, cancelled_generation);
+    client.telepathy.end_call().await;
+    wait_for_slot_idle(&client, &member.to_string()).await;
     client.telepathy.shutdown().await;
 }
 
@@ -1634,21 +1616,15 @@ async fn room_end_releases_slot_and_allows_rejoin() {
     let a_session_for_b = client_a
         .telepathy
         .inner
-        .session_states
-        .read()
+        .session(&contact_b.get_peer_id())
         .await
-        .get(&contact_b.get_peer_id())
-        .cloned()
         .expect("client_a should have a session for contact_b while in the room");
     a_session_for_b.start_call.notify_one();
     let b_session_for_a = client_b
         .telepathy
         .inner
-        .session_states
-        .read()
+        .session(&contact_a.get_peer_id())
         .await
-        .get(&contact_a.get_peer_id())
-        .cloned()
         .expect("client_b should have a session for contact_a while in the room");
     b_session_for_a.start_call.notify_one();
 
@@ -2836,10 +2812,8 @@ async fn room_session_collision_handoff_keeps_membership_until_replacement_is_ad
     let old_session_id = client_a
         .telepathy
         .inner
-        .session_states
-        .read()
+        .session(&peer_b)
         .await
-        .get(&peer_b)
         .map(|state| state.id())
         .expect("client a should have the admitted room session");
 
@@ -2885,10 +2859,8 @@ async fn room_session_collision_handoff_keeps_membership_until_replacement_is_ad
         client_a
             .telepathy
             .inner
-            .session_states
-            .read()
+            .session(&peer_b)
             .await
-            .get(&peer_b)
             .map(|state| state.id()),
         Some(old_session_id),
         "a cancelled replacement must restore the admitted old room session"
@@ -3012,10 +2984,8 @@ async fn active_room_retains_same_identity_candidate_until_predecessor_finishes(
     let predecessor_id = client_a
         .telepathy
         .inner
-        .session_states
-        .read()
+        .session(&peer_b)
         .await
-        .get(&peer_b)
         .map(|state| state.id())
         .expect("client_a should register the admitted predecessor");
 
@@ -3052,10 +3022,8 @@ async fn active_room_retains_same_identity_candidate_until_predecessor_finishes(
         client_a
             .telepathy
             .inner
-            .session_states
-            .read()
+            .session(&peer_b)
             .await
-            .get(&peer_b)
             .map(|state| state.id()),
         Some(predecessor_id),
         "the active-room candidate must wait while the admitted predecessor remains live"
@@ -3071,10 +3039,8 @@ async fn active_room_retains_same_identity_candidate_until_predecessor_finishes(
             let current = client_a
                 .telepathy
                 .inner
-                .session_states
-                .read()
+                .session(&peer_b)
                 .await
-                .get(&peer_b)
                 .map(|state| state.id());
             if current != Some(predecessor_id) {
                 return;
@@ -3118,6 +3084,7 @@ async fn room_replacement_map_mismatch_tears_down_deferred_predecessor() {
         }
     };
     let replacement_key = key_b.clone();
+    let newest_key = key_b.clone();
     let contact_a = Contact::new(
         "predecessor-teardown-a".to_string(),
         key_a.public().to_string(),
@@ -3134,7 +3101,7 @@ async fn room_replacement_map_mismatch_tears_down_deferred_predecessor() {
     let peer_b_str = peer_b.to_string();
     let room_members = sorted_room_members(&contact_a, &contact_b);
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
-    let client_a = build_client(
+    let client_a = build_client_with_lookup_contacts(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -3148,7 +3115,7 @@ async fn room_replacement_map_mismatch_tears_down_deferred_predecessor() {
         call_states_a.clone(),
     )
     .await;
-    let client_b = build_client(
+    let client_b = build_client_with_lookup_contacts(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -3163,12 +3130,11 @@ async fn room_replacement_map_mismatch_tears_down_deferred_predecessor() {
     )
     .await;
 
-    client_a.telepathy.start_session(&contact_b).await;
     client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
     let (join_a, join_b) = tokio::join!(
         client_a.telepathy.join_room(room_members.clone()),
-        client_b.telepathy.join_room(room_members),
+        client_b.telepathy.join_room(room_members.clone()),
     );
     join_a.expect("client a should join the room");
     join_b.expect("client b should join the room");
@@ -3177,11 +3143,8 @@ async fn room_replacement_map_mismatch_tears_down_deferred_predecessor() {
     let predecessor = client_a
         .telepathy
         .inner
-        .session_states
-        .read()
+        .session(&peer_b)
         .await
-        .get(&peer_b)
-        .cloned()
         .expect("client a should have the admitted predecessor session");
     let predecessor_id = predecessor.id();
 
@@ -3213,82 +3176,93 @@ async fn room_replacement_map_mismatch_tears_down_deferred_predecessor() {
     let replacement = client_a
         .telepathy
         .inner
-        .session_states
-        .read()
+        .session(&peer_b)
         .await
-        .get(&peer_b)
-        .cloned()
         .expect("client a should install the collision-winning replacement");
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if Arc::strong_count(&predecessor) >= 4 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("replacement should defer the admitted predecessor");
-
+    let replacement_id = replacement.id();
     let predecessor_weak = Arc::downgrade(&predecessor);
     let replacement_weak = Arc::downgrade(&replacement);
-
-    // When: a third session state takes the map entry before the replacement exits.
-    let displaced = client_a
-        .telepathy
-        .inner
-        .session_states
-        .write()
-        .await
-        .insert(
-            peer_b,
-            Arc::new(telepathy_core::internal::session::SessionState::new_for_test()),
-        )
-        .expect("the replacement should still own the map entry");
-    assert_eq!(displaced.id(), replacement.id());
-    drop(displaced);
     drop(replacement);
     drop(predecessor);
 
+    let newest_client = build_client_with_lookup_contacts(
+        relay_map,
+        newest_key,
+        vec![contact_a.clone()],
+        &codec_config,
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await;
+    newest_client.telepathy.start_session(&contact_a).await;
+    wait_for_stable_session_pair(
+        &client_a,
+        &peer_b,
+        &newest_client,
+        &peer_a,
+        Some(replacement_id),
+    )
+    .await;
+    let newest_id = client_a.telepathy.inner.session_id(&peer_b).await.unwrap();
+    assert_ne!(newest_id, predecessor_id);
+
+    assert_eq!(
+        room_leave_count(&call_state_snapshot(&call_states_a), &peer_b_str),
+        0
+    );
+    let remote_predecessor = client_b.telepathy.inner.session_id(&peer_a).await.unwrap();
+    assert!(predecessor_weak.upgrade().is_some());
+
+    // Keep the original room member from reconnecting while we check its old leg.
+    client_b.session_status_probe.park_connecting();
     replacement_client.telepathy.shutdown().await;
+    wait_for_log_line(
+        &["session_cleaned_up", &replacement_id.to_string()],
+        "the middle session must exit while the third session owns the directory",
+    )
+    .await;
+    wait_for_log_line(
+        &["session_cleaned_up", &remote_predecessor.to_string()],
+        "the displaced middle session must tear down the original room transport",
+    )
+    .await;
+    assert_eq!(client_b.telepathy.inner.session_id(&peer_a).await, None);
+    assert_eq!(
+        client_a.telepathy.inner.session_id(&peer_b).await,
+        Some(newest_id)
+    );
 
-    // Then: restore cannot run, so teardown must release both session tasks and the connection.
+    newest_client
+        .telepathy
+        .join_room(room_members)
+        .await
+        .expect("third transport should admit the same room member");
+    wait_for_room_join_count(&call_states_a, &peer_b_str, 2).await;
     tokio::time::timeout(Duration::from_secs(10), async {
-        while replacement_weak.upgrade().is_some() {
-            tokio::task::yield_now().await;
+        let mut poll = tokio::time::interval(Duration::from_millis(25));
+        while predecessor_weak.upgrade().is_some() || replacement_weak.upgrade().is_some() {
+            poll.tick().await;
         }
     })
     .await
-    .expect("the aborted replacement session should finish");
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while predecessor_weak.upgrade().is_some() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the deferred predecessor should be torn down rather than orphaned");
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if !client_b
-                .telepathy
-                .inner
-                .session_states
-                .read()
-                .await
-                .contains_key(&peer_a)
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the predecessor connection should close on the remote client");
+    .expect("both displaced sessions should be released after admission");
+    assert_eq!(
+        client_a.telepathy.inner.session_id(&peer_b).await,
+        Some(newest_id)
+    );
 
+    newest_client.telepathy.end_call().await;
     client_a.telepathy.end_call().await;
     client_b.telepathy.end_call().await;
+    client_b.session_status_probe.release_connecting();
     wait_for_slot_idle(&client_a, &peer_a_str).await;
     wait_for_slot_idle(&client_b, &peer_b_str).await;
+    newest_client.telepathy.shutdown().await;
     client_a.telepathy.shutdown().await;
     client_b.telepathy.shutdown().await;
 }
@@ -3526,25 +3500,11 @@ async fn room_teardown_cancels_a_pending_canonical_reconnect() {
     let stability_deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
     loop {
         assert!(
-            client_a
-                .telepathy
-                .inner
-                .session_states
-                .read()
-                .await
-                .get(&peer_b)
-                .is_none(),
+            client_a.telepathy.inner.session(&peer_b).await.is_none(),
             "client a must not reconnect after room teardown"
         );
         assert!(
-            client_b
-                .telepathy
-                .inner
-                .session_states
-                .read()
-                .await
-                .get(&peer_a)
-                .is_none(),
+            client_b.telepathy.inner.session(&peer_a).await.is_none(),
             "client b must not receive a late room reconnection"
         );
         if tokio::time::Instant::now() >= stability_deadline {
@@ -3804,13 +3764,7 @@ async fn room_goodbye_rearms_a_persistent_session_for_peer_rejoin() {
     wait_for_slot_idle(&client_b, &peer_b_str).await;
     wait_for_room_leave_count(&call_states_a, &peer_b_str, 1).await;
     assert!(
-        client_a
-            .telepathy
-            .inner
-            .session_states
-            .read()
-            .await
-            .contains_key(&peer_b),
+        client_a.telepathy.inner.session(&peer_b).await.is_some(),
         "client a should retain the direct session after room goodbye"
     );
 
@@ -3870,7 +3824,7 @@ async fn room_reconcile_discards_stale_generation_after_teardown() {
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
     let accept_probe_b = PendingAcceptProbe::default();
-    let client_a = build_client(
+    let client_a = build_client_with_lookup_contacts(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -3884,10 +3838,11 @@ async fn room_reconcile_discards_stale_generation_after_teardown() {
         call_states_a.clone(),
     )
     .await;
-    let client_b = build_client_with_accept_probe(
+    let client_b = build_client_with_options_and_initial_contacts(
         relay_map,
         key_b,
         vec![contact_a.clone()],
+        vec![],
         &codec_config,
         MockAudioHost::new(
             MockAudioInput::default(),
@@ -3896,13 +3851,11 @@ async fn room_reconcile_discards_stale_generation_after_teardown() {
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_b.clone(),
-        accept_probe_b.clone(),
+        Some(accept_probe_b.clone()),
+        ManagerLifecycle::Single,
     )
     .await;
 
-    client_a.telepathy.start_session(&contact_b).await;
-    client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
     let (join_a, join_b) = tokio::join!(
         client_a.telepathy.join_room(members.clone()),
         client_b.telepathy.join_room(members.clone()),
@@ -3912,37 +3865,48 @@ async fn room_reconcile_discards_stale_generation_after_teardown() {
     wait_for_room_join_count(&call_states_a, &peer_b_str, 1).await;
     wait_for_room_join_count(&call_states_b, &peer_a_str, 1).await;
 
-    let session_states = client_a.telepathy.inner.session_states.clone();
-    let session_guard = session_states.write().await;
-    assert!(
-        session_guard.contains_key(&peer_b),
-        "client a should retain its session for client b"
-    );
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    let old_generation = client_a
+        .telepathy
+        .inner
+        .current_room_generation()
+        .await
+        .unwrap();
+    let old_a_session = client_a.telepathy.inner.session_id(&peer_b).await.unwrap();
+    let old_b_session = client_b.telepathy.inner.session_id(&peer_a).await.unwrap();
+    let successful_dials = ["room_connect_succeeded", &peer_b_str];
+    let initial_dials = log_lines_containing(&successful_dials).len();
 
     client_b.telepathy.end_call().await;
     wait_for_slot_idle(&client_b, &peer_b_str).await;
     wait_for_room_leave_count(&call_states_a, &peer_b_str, 1).await;
 
-    // `room_handshake` requests reconciliation before delivering RoomLeave. The
-    // held writer therefore parks the manager at reconcile's session-state read;
-    // yielding covers the remaining scheduler handoff because the harness has no
-    // probe between the preceding room-state snapshot and that read acquisition.
-    tokio::task::yield_now().await;
+    // Removing the retained session makes reconciliation launch a real dial
+    // for the old generation. Hold it before it can connect, then leave.
+    client_a.session_status_probe.park_connecting();
+    client_a.telepathy.stop_session(&contact_b).await;
+    client_a
+        .session_status_probe
+        .wait_for(peer_b.as_bytes(), SessionStatus::Connecting)
+        .await;
+    wait_for_log_line(
+        &["session_cleaned_up", &old_b_session.to_string()],
+        "the original room transport must finish on the remote",
+    )
+    .await;
     client_a.telepathy.end_call().await;
     wait_for_slot_idle(&client_a, &peer_a_str).await;
-    assert!(
-        client_a
-            .telepathy
-            .inner
-            .current_room_generation()
-            .await
-            .is_none(),
-        "client a room must be torn down while reconcile is gated"
+    assert_eq!(
+        client_a.telepathy.inner.current_room_generation().await,
+        None
     );
 
-    drop(session_guard);
-    tokio::task::yield_now().await;
-    tokio::task::yield_now().await;
+    client_a.session_status_probe.release_connecting();
+    // The obsolete dial must neither reach QUIC connection success nor install a session.
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(log_lines_containing(&successful_dials).len(), initial_dials);
+    assert_eq!(client_a.telepathy.inner.session_id(&peer_b).await, None);
+    assert_eq!(client_b.telepathy.inner.session_id(&peer_a).await, None);
 
     let (rejoin_a, rejoin_b) = tokio::join!(
         client_a.telepathy.join_room(members.clone()),
@@ -3954,6 +3918,20 @@ async fn room_reconcile_discards_stale_generation_after_teardown() {
     wait_for_room_join_count(&call_states_b, &peer_a_str, 2).await;
     wait_for_slot_room_call(&client_a, "client a after gated reconcile rejoin").await;
     wait_for_slot_room_call(&client_b, "client b after gated reconcile rejoin").await;
+
+    assert_ne!(
+        client_a
+            .telepathy
+            .inner
+            .current_room_generation()
+            .await
+            .unwrap(),
+        old_generation
+    );
+    assert_ne!(
+        client_a.telepathy.inner.session_id(&peer_b).await.unwrap(),
+        old_a_session
+    );
 
     assert_eq!(
         accept_probe_b.opened.load(Relaxed),
@@ -4039,11 +4017,13 @@ async fn six_peer_room_builds_the_canonical_mesh() {
                 wait_for_room_join_count(&call_states[index], peer, 1).await;
             }
         }
-        assert_eq!(
-            client.telepathy.inner.session_states.read().await.len(),
-            contacts.len() - 1,
-            "each six-peer member should retain every other canonical session"
-        );
+        for (other_index, peer) in peers.iter().enumerate() {
+            assert_eq!(
+                client.telepathy.inner.session_id(peer).await.is_some(),
+                index != other_index,
+                "each six-peer member should retain exactly the other canonical sessions"
+            );
+        }
     }
     wait_for_no_extra_room_leave(
         &call_states[0],

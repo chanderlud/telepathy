@@ -122,10 +122,8 @@ async fn race_session_collision_incoming_accept_publishes_ghost_session_after_it
     let b_session_on_a = client_a
         .telepathy
         .inner
-        .session_states
-        .read()
+        .session(&peer_b)
         .await
-        .get(&peer_b)
         .map(|state| state.id())
         .expect("client_a should hold the session for client_b");
 
@@ -135,14 +133,7 @@ async fn race_session_collision_incoming_accept_publishes_ghost_session_after_it
     client_c.telepathy.start_session(&contact_a).await;
     client_a.contact_lookup_probe.wait_parked().await;
     assert!(
-        client_a
-            .telepathy
-            .inner
-            .session_states
-            .read()
-            .await
-            .get(&peer_c)
-            .is_none(),
+        client_a.telepathy.inner.session(&peer_c).await.is_none(),
         "precondition: the parked accept must not have published a session yet"
     );
 
@@ -170,10 +161,8 @@ async fn race_session_collision_incoming_accept_publishes_ghost_session_after_it
     let ghost_session_on_a = client_a
         .telepathy
         .inner
-        .session_states
-        .read()
+        .session(&peer_c)
         .await
-        .get(&peer_c)
         .map(|state| state.id());
 
     // Cleanup before asserting so the mocks' lifecycle expectations are met even on
@@ -291,23 +280,14 @@ async fn race_session_collision_stop_session_lets_parked_incoming_session_surviv
     wait_for_sessions(&client_a, &contact_d, &client_d, &contact_a).await;
     wait_for_active_transport(&client_a, "client_a before stop_session").await;
     assert!(
-        client_a
-            .telepathy
-            .inner
-            .session_states
-            .read()
-            .await
-            .get(&peer_c)
-            .is_none(),
+        client_a.telepathy.inner.session(&peer_c).await.is_none(),
         "precondition: client_a must not hold a session for client_c"
     );
     let d_session_on_a = client_a
         .telepathy
         .inner
-        .session_states
-        .read()
+        .session(&peer_d)
         .await
-        .get(&peer_d)
         .map(|state| state.id())
         .expect("client_a should hold the session for client_d");
 
@@ -342,10 +322,8 @@ async fn race_session_collision_stop_session_lets_parked_incoming_session_surviv
     let ghost_session_on_a = client_a
         .telepathy
         .inner
-        .session_states
-        .read()
+        .session(&peer_c)
         .await
-        .get(&peer_c)
         .map(|state| state.id());
 
     let _ = tokio::time::timeout(CLEANUP_BUDGET, client_c.telepathy.shutdown()).await;

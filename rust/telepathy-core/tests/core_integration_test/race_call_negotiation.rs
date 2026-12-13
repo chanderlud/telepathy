@@ -3,10 +3,12 @@
 
 use super::common;
 use super::common::{
-    ClientHarness, DEFAULT_SAMPLE_RATE, PendingAcceptProbe, TwoClientShutdownGuard,
-    assert_call_slot_idle, build_client, build_client_with_accept_probe, call_state_snapshot,
-    init_test_tracing, log_lines_containing, shared_relay_map, start_ready_manager,
-    wait_for_connected, wait_for_log_line, wait_for_log_line_count, wait_for_sessions,
+    ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, PendingAcceptProbe,
+    TwoClientShutdownGuard, assert_call_slot_idle, build_client, build_client_with_accept_probe,
+    build_client_with_lookup_contacts, build_client_with_options_and_initial_contacts,
+    call_state_snapshot, init_test_tracing, log_lines_containing, shared_relay_map,
+    start_ready_manager, wait_for_connected, wait_for_initial_sessions, wait_for_log_line,
+    wait_for_log_line_count, wait_for_sessions, wait_for_stable_session_pair,
 };
 use iroh::{RelayMap, SecretKey};
 use std::sync::atomic::Ordering::Relaxed;
@@ -17,10 +19,11 @@ use telepathy_audio::devices::{AudioHost, MockAudioHost, MockAudioInput, MockAud
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::call::slot::CallSlotState;
 use telepathy_core::internal::callbacks::{MockCoreCallbacks, MockCoreStatisticsCallback};
-use telepathy_core::internal::session::SessionState;
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::Contact;
-use telepathy_core::types::{CallState, CodecConfig, NetworkConfig, ScreenshareConfig};
+use telepathy_core::types::{
+    CallState, CodecConfig, NetworkConfig, ScreenshareConfig, SessionStatus,
+};
 use tokio::sync::Notify;
 
 /// Parks a callback observation once armed (statistics `post` or chat `message_received`).
@@ -674,37 +677,32 @@ async fn race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_
 /// Finding `call_negotiation-4`
 /// (docs/findings/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-4).
 ///
-/// Mechanism: `start_call` acquires the `PendingOutgoing` slot and notifies the session
-/// that is current under the map read lock. When a dial collision installs a replacement
-/// before that session polls the permit, the replaced session still runs
-/// `negotiate_outgoing_call`, `acquire_outgoing_call_slot` answers `StaleSession`, and the
-/// stale session reported `CallEnded("A call is already active")` even though the
-/// replacement re-arms the same pending call (`session_rearmed_pending_outgoing`) and
-/// connects it.
-///
-/// The collision install is synchronous, so the test reproduces the state it leaves
-/// behind directly: it swaps Alice's map entry for Bob to a fresh `SessionState` (the
-/// replacement, as `session_lifecycle` does for stale-Hello coverage), holds the
-/// pending outgoing slot the way `start_call` does, and hands the `start_call` permit to
-/// the replaced session. Once that session has skipped the call, the real session is
-/// restored as the replacement and re-armed exactly like `session_outer` does, and the call
-/// must connect with no `CallEnded` before it.
+/// A pending outgoing offer crosses a real connection replacement. The
+/// winner must re-drive that generation without a terminal event from the loser.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_call_negotiation_stale_session_start_call_reports_spurious_already_active() {
     init_test_tracing();
     let relay_map = shared_relay_map();
     let codec_config = CodecConfig::new(true, true, 5.0);
-    let key_a = SecretKey::generate();
-    let key_b = SecretKey::generate();
+    let (key_a, key_b) = loop {
+        let key_a = SecretKey::generate();
+        let key_b = SecretKey::generate();
+        if key_a.public() < key_b.public() {
+            break (key_a, key_b);
+        }
+    };
     let contact_a = Contact::new("Amélie Durand".to_string(), key_a.public().to_string())
         .expect("contact a invalid");
     let contact_b = Contact::new("Bartholomew Okafor".to_string(), key_b.public().to_string())
         .expect("contact b invalid");
+    let peer_a = contact_a.get_peer_id();
     let peer_b = contact_b.get_peer_id();
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
 
-    let client_a = build_client(
+    let accept_probe_b = PendingAcceptProbe::default();
+
+    let client_a = build_client_with_lookup_contacts(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -713,13 +711,16 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
         call_states_a.clone(),
     )
     .await;
-    let client_b = build_client(
+    let client_b = build_client_with_options_and_initial_contacts(
         relay_map,
         key_b,
         vec![contact_a.clone()],
+        vec![],
         &codec_config,
         mock_host(),
         call_states_b.clone(),
+        Some(accept_probe_b.clone()),
+        ManagerLifecycle::Single,
     )
     .await;
     let shutdown_guard = TwoClientShutdownGuard {
@@ -728,53 +729,44 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
         dropped: AtomicBool::new(false),
     };
 
+    // The lower peer's outbound dial will win on both sides. Park it until
+    // the higher peer's dial is carrying an accepted offer.
+    client_a.session_status_probe.park_connecting();
     client_a.telepathy.start_session(&contact_b).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    client_a
+        .session_status_probe
+        .wait_for(peer_b.as_bytes(), SessionStatus::Connecting)
+        .await;
+    client_b.telepathy.start_session(&contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    let predecessor = client_a.telepathy.inner.session_id(&peer_b).await.unwrap();
 
-    // A collision winner has been installed for Bob; the session it replaces has not
-    // been torn down yet.
-    let replaced = {
-        let mut states = client_a.telepathy.inner.session_states.write().await;
-        let replaced = states
-            .get(&peer_b)
-            .cloned()
-            .expect("alice has a session for bob");
-        states.insert(peer_b, Arc::new(SessionState::new_for_test()));
-        replaced
-    };
-
-    // `start_call` acquired the pending outgoing slot and notified the session that was
-    // current a moment earlier.
-    let call_slot = &client_a.telepathy.inner.core_state.call_slot;
-    assert!(
-        call_slot
-            .try_acquire(CallSlotState::PendingOutgoing, Some(peer_b))
-            .expect("call slot acquire"),
-        "precondition: alice's slot is idle before the call"
-    );
-    replaced.start_call.notify_one();
-
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while log_lines_containing(&["outgoing_call_left_to_replacement"]).is_empty()
-        && log_lines_containing(&["outgoing_call_skipped_stale_session"]).is_empty()
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the replaced session never consumed the start_call permit"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-
-    // The replacement takes over: it is the current session and re-arms the pending
-    // outgoing call, as `session_outer` does on start.
     client_a
         .telepathy
-        .inner
-        .session_states
-        .write()
+        .start_call(&contact_b)
         .await
-        .insert(peer_b, Arc::clone(&replaced));
-    replaced.start_call.notify_one();
+        .expect("caller should reserve the outgoing offer");
+    accept_probe_b.wait_opened().await;
+    let call_slot = &client_a.telepathy.inner.core_state.call_slot;
+    let pending = call_slot.snapshot().unwrap();
+    assert_eq!(pending.state, CallSlotState::PendingOutgoing);
+    assert_eq!(pending.direct_peer, Some(peer_b));
+    accept_probe_b.accept();
+    wait_for_log_line(
+        &["hello_ack_held_for_winning_dial", &predecessor.to_string()],
+        "the losing session must hold the answer for the in-flight winning dial",
+    )
+    .await;
+
+    assert_eq!(call_slot.snapshot().unwrap(), pending);
+    client_a.session_status_probe.release_connecting();
+    wait_for_stable_session_pair(&client_a, &peer_b, &client_b, &peer_a, Some(predecessor)).await;
+    let winner = client_a.telepathy.inner.session_id(&peer_b).await.unwrap();
+    wait_for_log_line(
+        &["session_rearmed_pending_outgoing", &winner.to_string()],
+        "the new session must re-arm the caller's pending intent",
+    )
+    .await;
 
     let connected = wait_for_call_state_after(
         &call_states_a,
@@ -789,6 +781,16 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
         !before_connected.iter().any(is_call_ended),
         "the replaced session reported the call it handed to its replacement as ended: \
          {before_connected:?}"
+    );
+
+    let active = call_slot.snapshot().unwrap();
+    assert_eq!(active.state, CallSlotState::ActiveDirect);
+    assert_eq!(active.direct_peer, Some(peer_b));
+    assert_eq!(active.generation, pending.generation);
+    assert_eq!(
+        accept_probe_b.opened.load(Relaxed),
+        1,
+        "redrive must reuse the original answer"
     );
 
     shutdown_guard.disarm();

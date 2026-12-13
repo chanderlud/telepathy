@@ -2,9 +2,10 @@ use super::common::{
     DEFAULT_SAMPLE_RATE, ManagerLifecycle, PendingAcceptProbe, TwoClientShutdownGuard,
     assert_no_busy_end, assert_no_call_ended_before_connected, build_client,
     build_client_with_accept_probe, build_client_with_lookup_contacts, build_client_with_options,
-    call_state_snapshot, init_test_tracing, shared_address_lookup, shared_relay_map,
-    wait_for_active_transport, wait_for_connected, wait_for_initial_sessions, wait_for_log_line,
-    wait_for_sessions, wait_for_stable_session_pair,
+    build_client_with_options_and_initial_contacts, call_state_snapshot, init_test_tracing,
+    shared_address_lookup, shared_relay_map, wait_for_active_transport, wait_for_connected,
+    wait_for_initial_sessions, wait_for_log_line, wait_for_sessions, wait_for_slot_idle,
+    wait_for_stable_session_pair,
 };
 
 use iroh::SecretKey;
@@ -14,7 +15,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::call::slot::CallSlotState;
-use telepathy_core::internal::session::SessionState;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig, SessionStatus};
 use tokio::time::sleep;
@@ -153,10 +153,8 @@ async fn stale_predecessor_promotes_same_identity_replacement_and_allows_call() 
     let predecessor_id = client_a
         .telepathy
         .inner
-        .session_states
-        .read()
+        .session(&peer_b)
         .await
-        .get(&peer_b)
         .map(|state| state.id())
         .expect("client_a should register the predecessor");
 
@@ -193,10 +191,8 @@ async fn stale_predecessor_promotes_same_identity_replacement_and_allows_call() 
         client_a
             .telepathy
             .inner
-            .session_states
-            .read()
+            .session(&peer_b)
             .await
-            .get(&peer_b)
             .map(|state| state.id()),
         Some(predecessor_id),
         "the retained candidate must wait while the predecessor remains live"
@@ -212,10 +208,8 @@ async fn stale_predecessor_promotes_same_identity_replacement_and_allows_call() 
                 let current = client_a
                     .telepathy
                     .inner
-                    .session_states
-                    .read()
+                    .session(&peer_b)
                     .await
-                    .get(&peer_b)
                     .map(|state| state.id());
                 if current != Some(predecessor_id) {
                     return current.expect("client_a should promote the retained candidate");
@@ -313,10 +307,8 @@ async fn buffered_candidate_hello_is_negotiated_after_predecessor_finishes() {
     let predecessor_id = client_a
         .telepathy
         .inner
-        .session_states
-        .read()
+        .session(&peer_b)
         .await
-        .get(&peer_b)
         .map(|state| state.id())
         .expect("client_a should register the predecessor");
     let peer_b_id = peer_b.to_string();
@@ -355,10 +347,8 @@ async fn buffered_candidate_hello_is_negotiated_after_predecessor_finishes() {
         client_a
             .telepathy
             .inner
-            .session_states
-            .read()
+            .session(&peer_b)
             .await
-            .get(&peer_b)
             .map(|state| state.id()),
         Some(predecessor_id),
         "the replacement must remain deferred behind its live predecessor"
@@ -399,10 +389,8 @@ async fn buffered_candidate_hello_is_negotiated_after_predecessor_finishes() {
     let promoted_id = client_a
         .telepathy
         .inner
-        .session_states
-        .read()
+        .session(&peer_b)
         .await
-        .get(&peer_b)
         .map(|state| state.id())
         .expect("client_a should promote the deferred candidate");
     assert_ne!(
@@ -518,10 +506,8 @@ async fn prompt_cancellation_then_manager_restart_promotes_replacement_and_conne
     let predecessor_id = client_b
         .telepathy
         .inner
-        .session_states
-        .read()
+        .session(&peer_a)
         .await
-        .get(&peer_a)
         .map(|state| state.id())
         .expect("bob should retain Alice's predecessor before restart");
     let connected_before_restart = client_a
@@ -543,10 +529,8 @@ async fn prompt_cancellation_then_manager_restart_promotes_replacement_and_conne
             predecessor_current_at_redial = client_b
                 .telepathy
                 .inner
-                .session_states
-                .read()
+                .session(&peer_a)
                 .await
-                .get(&peer_a)
                 .is_some_and(|state| state.id() == predecessor_id);
             client_a.session_status_probe.release_connecting();
         });
@@ -686,18 +670,24 @@ async fn stale_session_with_fresh_replacement_does_not_send_busy() {
 
     let codec_config = CodecConfig::new(true, true, 5.0);
 
-    let key_a = SecretKey::generate();
-    let key_b = SecretKey::generate();
-    let contact_a = Contact::new("client-a".to_string(), key_a.public().to_string())
+    let (key_a, key_b) = loop {
+        let key_a = SecretKey::generate();
+        let key_b = SecretKey::generate();
+        if key_a.public() < key_b.public() {
+            break (key_a, key_b);
+        }
+    };
+    let replacement_key = key_a.clone();
+    let contact_a = Contact::new("Amélie Durand".to_string(), key_a.public().to_string())
         .expect("contact a invalid");
-    let contact_b = Contact::new("client-b".to_string(), key_b.public().to_string())
+    let contact_b = Contact::new("Björk Jónsdóttir".to_string(), key_b.public().to_string())
         .expect("contact b invalid");
-    let peer_id_a = contact_a.get_peer_id();
+    let peer_a = contact_a.get_peer_id();
+    let peer_b = contact_b.get_peer_id();
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
-    let call_states_b = Arc::new(Mutex::new(Vec::new()));
 
-    let client_a = build_client(
+    let client_a = build_client_with_lookup_contacts(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -712,7 +702,7 @@ async fn stale_session_with_fresh_replacement_does_not_send_busy() {
     )
     .await;
 
-    let client_b = build_client(
+    let client_b = build_client_with_lookup_contacts(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -723,7 +713,7 @@ async fn stale_session_with_fresh_replacement_does_not_send_busy() {
             MockAudioOutput,
             DEFAULT_SAMPLE_RATE,
         ),
-        call_states_b.clone(),
+        Arc::new(Mutex::new(Vec::new())),
     )
     .await;
 
@@ -734,115 +724,64 @@ async fn stale_session_with_fresh_replacement_does_not_send_busy() {
     };
 
     client_a.telepathy.start_session(&contact_b).await;
-    client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    let stale_id = client_b.telepathy.inner.session_id(&peer_a).await.unwrap();
 
-    // Warm the transport before mutating Bob's map so post-dial timing
-    // measures the stale-Hello round trip, not first-packet warmup.
-    wait_for_active_transport(&client_a, "client_a").await;
-    wait_for_active_transport(&client_b, "client_b").await;
-
-    let stale_b_id = client_b
+    // Room handoff keeps the displaced transport alive until the winner joins.
+    // The room occupies B's slot, so bypassing session validation would send Busy.
+    client_b
         .telepathy
-        .inner
-        .session_states
-        .read()
+        .join_room(vec![peer_a.to_string(), peer_b.to_string()])
         .await
-        .get(&peer_id_a)
-        .map(|s| s.id())
-        .expect("client_b should have a session for contact_a");
+        .expect("callee should join a room containing the caller");
+    let replacement_a = build_client_with_lookup_contacts(
+        relay_map,
+        replacement_key,
+        vec![contact_b.clone()],
+        &codec_config,
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await;
+    replacement_a.telepathy.start_session(&contact_b).await;
+    wait_for_stable_session_pair(&client_b, &peer_a, &replacement_a, &peer_b, Some(stale_id)).await;
+    let fresh_id = client_b.telepathy.inner.session_id(&peer_a).await.unwrap();
 
-    // Replace Bob's map entry with a fresh `SessionState` (no live task).
-    // The original session task is stale — still listening on its connection.
-    {
-        let mut states = client_b.telepathy.inner.session_states.write().await;
-        let fresh: Arc<SessionState> = Arc::new(SessionState::new_for_test());
-        states.insert(peer_id_a, fresh);
-    }
-
-    let fresh_id = client_b
-        .telepathy
-        .inner
-        .session_states
-        .read()
-        .await
-        .get(&peer_id_a)
-        .map(|s| s.id())
-        .expect("client_b should have a fresh session after insert");
-    assert_ne!(
-        fresh_id, stale_b_id,
-        "fresh entry id should differ from the captured stale id; \
-         fresh={fresh_id:?}, stale={stale_b_id:?}"
-    );
-
-    // Alice's session sends `Hello` to Bob's stale connection. The stale
-    // session task sees the fresh map entry has a different id and must
-    // NOT send `Busy` and must NOT close the connection.
-    let dial_started_at = std::time::Instant::now();
     client_a
         .telepathy
         .start_call(&contact_b)
         .await
-        .expect("alice should start the outgoing call");
+        .expect("the original caller should send Hello on its live transport");
+    wait_for_log_line(
+        &["incoming_call_skipped_stale_session", &stale_id.to_string()],
+        "the displaced callee must validate the original caller's direct Hello",
+    )
+    .await;
 
-    // 8s budget (well below the 10s `HELLO_TIMEOUT`) absorbs relay-contention
-    // jitter. We assert NO `is busy`; the post-dial `did not respond` outcome
-    // would only fire after `HELLO_TIMEOUT` and is outside the window.
-    let busy_message = format!("{} is busy", contact_b.nickname());
-    let observe_window = Duration::from_secs(8);
-    let observe_deadline = tokio::time::Instant::now() + observe_window;
-    while tokio::time::Instant::now() < observe_deadline {
-        let states = call_state_snapshot(&call_states_a);
-        assert!(
-            !states.iter().any(|state| {
-                matches!(state, CallState::CallEnded(reason, true) if reason == &busy_message)
-            }),
-            "Alice must NOT observe an 'is busy' CallEnded; the stale session must not lie. \
-             elapsed since dial = {:?}; states = {:?}",
-            dial_started_at.elapsed(),
-            states
-        );
-        sleep(Duration::from_millis(100)).await;
-    }
-
-    let current_b_id_after = client_b
-        .telepathy
-        .inner
-        .session_states
-        .read()
-        .await
-        .get(&peer_id_a)
-        .map(|s| s.id());
-    let states_a = call_state_snapshot(&call_states_a);
-    let observed_busy = states_a.iter().any(
-        |state| matches!(state, CallState::CallEnded(reason, true) if reason == &busy_message),
-    );
-
-    // Disarm guard, shut down before assertions to satisfy mock
-    // `Stopped` lifecycle even on downstream panic.
-    shutdown_guard.disarm();
-    drop(shutdown_guard);
-    client_a.telepathy.shutdown().await;
-    client_b.telepathy.shutdown().await;
-
+    // Allow an incorrect Busy reply to make the round trip on the original transport.
+    let busy = format!("{} is busy", contact_b.nickname());
+    sleep(Duration::from_millis(500)).await;
+    let states = call_state_snapshot(&call_states_a);
     assert!(
-        !observed_busy,
-        "Alice must not observe an 'is busy' CallEnded; \
-         the stale session with a fresh replacement must not send Busy. \
-         states = {states_a:?}"
+        !states
+            .iter()
+            .any(|state| matches!(state, CallState::CallEnded(reason, true) if reason == &busy)),
+        "the displaced session must never answer Busy; states={states:?}"
+    );
+    assert_eq!(
+        client_b.telepathy.inner.session_id(&peer_a).await,
+        Some(fresh_id)
     );
 
-    assert_eq!(
-        current_b_id_after,
-        Some(fresh_id),
-        "fresh entry should still be the current map entry on Bob; \
-         after={current_b_id_after:?}, expected_fresh={fresh_id:?}"
-    );
-    assert_ne!(
-        current_b_id_after,
-        Some(stale_b_id),
-        "stale id should not have re-asserted itself as the current map entry"
-    );
+    shutdown_guard.disarm();
+    client_a.telepathy.shutdown().await;
+    replacement_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -854,16 +793,17 @@ async fn stale_session_with_no_replacement_closes_connection_promptly() {
 
     let key_a = SecretKey::generate();
     let key_b = SecretKey::generate();
-    let contact_a = Contact::new("client-a".to_string(), key_a.public().to_string())
+    let contact_a = Contact::new("Amélie Durand".to_string(), key_a.public().to_string())
         .expect("contact a invalid");
-    let contact_b = Contact::new("client-b".to_string(), key_b.public().to_string())
+    let contact_b = Contact::new("Björk Jónsdóttir".to_string(), key_b.public().to_string())
         .expect("contact b invalid");
-    let peer_id_a = contact_a.get_peer_id();
+    let peer_a = contact_a.get_peer_id();
+    let peer_b = contact_b.get_peer_id();
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
-    let call_states_b = Arc::new(Mutex::new(Vec::new()));
+    let accept_probe_b = PendingAcceptProbe::default();
 
-    let client_a = build_client(
+    let client_a = build_client_with_lookup_contacts(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -878,10 +818,11 @@ async fn stale_session_with_no_replacement_closes_connection_promptly() {
     )
     .await;
 
-    let client_b = build_client(
+    let client_b = build_client_with_options_and_initial_contacts(
         relay_map,
         key_b,
         vec![contact_a.clone()],
+        vec![],
         &codec_config,
         MockAudioHost::new(
             MockAudioInput::default(),
@@ -889,7 +830,9 @@ async fn stale_session_with_no_replacement_closes_connection_promptly() {
             MockAudioOutput,
             DEFAULT_SAMPLE_RATE,
         ),
-        call_states_b.clone(),
+        Arc::new(Mutex::new(Vec::new())),
+        Some(accept_probe_b.clone()),
+        ManagerLifecycle::Single,
     )
     .await;
 
@@ -899,108 +842,46 @@ async fn stale_session_with_no_replacement_closes_connection_promptly() {
         dropped: AtomicBool::new(false),
     };
 
+    // A alone dials, so stopping B's inbound session leaves its manager running.
     client_a.telepathy.start_session(&contact_b).await;
-    client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
-
-    wait_for_active_transport(&client_a, "client_a").await;
-    wait_for_active_transport(&client_b, "client_b").await;
-
-    // Drain Bob's current session entry. The live session task remains running
-    // on its connection with no fresh session in the map; the "no fresh session"
-    // branch should close the stale connection. We do NOT call
-    // `stop_session.cancel()` so the map-check branch is exercised in
-    // isolation, without the concurrent `SessionStopped` path.
-    {
-        let mut states = client_b.telepathy.inner.session_states.write().await;
-        states.remove(&peer_id_a);
-    }
-
-    // Alice's session sends `Hello` to Bob's stale connection. The stale
-    // session task sees no entry and must close the connection instead of
-    // sending `Busy`. Alice's read returns a transport error and the session
-    // loop breaks — no `CallEnded` is fired (slot is `PendingOutgoing`,
-    // not `ActiveDirect`).
-    let dial_started_at = std::time::Instant::now();
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    let caller_session = client_a.telepathy.inner.session_id(&peer_b).await.unwrap();
     client_a
         .telepathy
         .start_call(&contact_b)
         .await
-        .expect("alice should start the outgoing call");
+        .expect("caller should start the outgoing call");
+    accept_probe_b.wait_opened().await;
 
-    // Within the 8s window (well below the 10s `HELLO_TIMEOUT`), Alice must
-    // NOT observe `is busy` or `did not respond` CallEnded emissions.
-    let busy_message = format!("{} is busy", contact_b.nickname());
-    let did_not_respond_message = format!("{} did not respond to the call", contact_b.nickname());
-    let observe_window = Duration::from_secs(8);
-    let observe_deadline = tokio::time::Instant::now() + observe_window;
-    while tokio::time::Instant::now() < observe_deadline {
-        let states = call_state_snapshot(&call_states_a);
-        assert!(
-            !states.iter().any(|state| {
-                matches!(state, CallState::CallEnded(reason, true) if reason == &busy_message)
-            }),
-            "Alice must NOT observe an 'is busy' CallEnded; the stale session must not lie. \
-             elapsed since dial = {:?}; states = {:?}",
-            dial_started_at.elapsed(),
-            states
-        );
-        assert!(
-            !states.iter().any(|state| {
-                matches!(state, CallState::CallEnded(reason, true) if reason == &did_not_respond_message)
-            }),
-            "Alice must NOT observe a 'did not respond' CallEnded within 8s; \
-             the stale session with no replacement must close the connection \
-             promptly (well before the 10s HELLO_TIMEOUT). \
-             elapsed since dial = {:?}; states = {:?}",
-            dial_started_at.elapsed(),
-            states
-        );
-        sleep(Duration::from_millis(100)).await;
-    }
-
-    let current_b_id_after = client_b
-        .telepathy
-        .inner
-        .session_states
-        .read()
-        .await
-        .get(&peer_id_a)
-        .map(|s| s.id());
-    let states_a = call_state_snapshot(&call_states_a);
-    let observed_busy = states_a.iter().any(
-        |state| matches!(state, CallState::CallEnded(reason, true) if reason == &busy_message),
-    );
-    let observed_did_not_respond = states_a.iter().any(|state| {
-        matches!(
-            state,
-            CallState::CallEnded(reason, true) if reason == &did_not_respond_message
+    tokio::time::timeout(Duration::from_secs(5), async {
+        client_b.telepathy.stop_session(&contact_a).await;
+        accept_probe_b.wait_cancelled().await;
+        wait_for_log_line(
+            &["session_cleaned_up", &caller_session.to_string()],
+            "the caller's transport must close before the Hello timeout",
         )
-    });
+        .await;
+        wait_for_slot_idle(&client_a, &peer_b.to_string()).await;
+    })
+    .await
+    .expect("stopping the callee session should promptly close the pending call's transport");
+
+    assert_eq!(client_b.telepathy.inner.session_id(&peer_a).await, None);
+    assert_eq!(client_a.telepathy.inner.session_id(&peer_b).await, None);
+    let states = call_state_snapshot(&call_states_a);
+    let busy = format!("{} is busy", contact_b.nickname());
+    let no_response = format!("{} did not respond to the call", contact_b.nickname());
+    assert!(
+        !states.iter().any(|state| matches!(
+            state,
+            CallState::CallEnded(reason, true) if reason == &busy || reason == &no_response
+        )),
+        "the pending offer should end through transport loss; states={states:?}"
+    );
 
     shutdown_guard.disarm();
-    drop(shutdown_guard);
     client_a.telepathy.shutdown().await;
     client_b.telepathy.shutdown().await;
-
-    assert!(
-        !observed_busy,
-        "Alice must not observe an 'is busy' CallEnded; \
-         the stale session with no replacement must not send Busy. \
-         states = {states_a:?}"
-    );
-    assert!(
-        !observed_did_not_respond,
-        "Alice must not observe a 'did not respond' CallEnded within 8s; \
-         the stale session with no replacement must close the connection \
-         promptly so the dialer does not fall through to the HELLO_TIMEOUT branch. \
-         states = {states_a:?}"
-    );
-
-    assert!(
-        current_b_id_after.is_none(),
-        "drain should have removed Bob's session entry; after={current_b_id_after:?}"
-    );
 }
 
 /// Reproduces the system-test failure
@@ -1223,10 +1104,8 @@ async fn call_on_deferred_same_identity_candidate_starves_without_reader() {
     let predecessor_id = client_b
         .telepathy
         .inner
-        .session_states
-        .read()
+        .session(&peer_a)
         .await
-        .get(&peer_a)
         .map(|state| state.id())
         .expect("bob should register Alice's listener predecessor session");
 
@@ -1283,10 +1162,8 @@ async fn call_on_deferred_same_identity_candidate_starves_without_reader() {
     let replacement_predecessor_id = client_b
         .telepathy
         .inner
-        .session_states
-        .read()
+        .session(&peer_a)
         .await
-        .get(&peer_a)
         .map(|state| state.id());
     let replacement_slot = client_b
         .telepathy
@@ -1381,7 +1258,7 @@ async fn shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap() 
     let peer_a = contact_a.get_peer_id();
     let peer_b = contact_b.get_peer_id();
 
-    let client_a = build_client(
+    let client_a = build_client_with_lookup_contacts(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -1395,7 +1272,7 @@ async fn shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap() 
         Arc::new(Mutex::new(Vec::new())),
     )
     .await;
-    let client_b = build_client(
+    let client_b = build_client_with_lookup_contacts(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -1425,8 +1302,11 @@ async fn shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap() 
     client_a.telepathy.start_session(&contact_b).await;
     wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    let remote_session_lock = client_b.telepathy.inner.session_states.write().await;
+    // Outbound initialization looks up the contact after QUIC connects and
+    // before opening the stream that the deferred listener is waiting for.
+    client_b.contact_lookup_probe.park_next(peer_a.as_bytes());
     client_b.session_status_probe.release_connecting();
+    client_b.contact_lookup_probe.wait_parked().await;
     wait_for_log_line(
         &[
             "session_collision_deferred_candidate",
@@ -1440,7 +1320,7 @@ async fn shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap() 
     let target_shutdown =
         tokio::time::timeout(Duration::from_secs(5), client_a.telepathy.shutdown()).await;
 
-    drop(remote_session_lock);
+    client_b.contact_lookup_probe.release_parked();
     let (cleanup_a, cleanup_b) = tokio::join!(
         tokio::time::timeout(Duration::from_secs(15), client_a.telepathy.shutdown()),
         tokio::time::timeout(Duration::from_secs(15), client_b.telepathy.shutdown()),
@@ -1454,6 +1334,7 @@ async fn shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap() 
     );
     assert!(cleanup_a.is_ok(), "target cleanup shutdown must complete");
     assert!(cleanup_b.is_ok(), "remote cleanup shutdown must complete");
+    assert_eq!(client_a.telepathy.inner.session_id(&peer_b).await, None);
     assert_eq!(
         client_a
             .telepathy

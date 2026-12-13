@@ -205,7 +205,12 @@ async fn incoming_share_and_queued_chat_both_progress_in_a_direct_call() {
         .unwrap();
 
     // Queue ordinary app sends while the frontend's Connected callback is pending.
-    let capacity = call.handle.inner.session_states.read().await[&call.client.id()]
+    let capacity = call
+        .handle
+        .inner
+        .session(&call.client.id())
+        .await
+        .expect("the direct call has a session")
         .message_sender
         .max_capacity();
     for index in 0..capacity {

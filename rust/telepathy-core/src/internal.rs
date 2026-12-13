@@ -239,13 +239,7 @@ where
 
         loop {
             let availability = self.inner.session_availability_snapshot(contact.peer_id);
-            if self
-                .inner
-                .session_states
-                .read()
-                .await
-                .contains_key(&contact.peer_id)
-            {
+            if self.inner.session_id(&contact.peer_id).await.is_some() {
                 break;
             }
             if !availability.waiting_for_session {
@@ -383,7 +377,7 @@ where
         } else if owner.state == CallSlotState::RoomCall && self.inner.rooms.end_call(owner).await {
             debug!("ending room");
         } else if let Some(peer) = owner.direct_peer
-            && let Some(session_state) = self.inner.session_states.read().await.get(&peer)
+            && let Some(session_state) = self.inner.session(&peer).await
         {
             debug!("ending call");
             session_state.request_end_call(owner);
@@ -630,12 +624,7 @@ where
         let state = if owner.state == CallSlotState::ActiveDirect
             && owner.direct_peer == Some(message.receiver)
         {
-            self.inner
-                .session_states
-                .read()
-                .await
-                .get(&message.receiver)
-                .cloned()
+            self.inner.session(&message.receiver).await
         } else {
             None
         };

@@ -162,7 +162,7 @@ where
         }
         if peer == self.endpoint.id() {
             debug!(event = "dial_ignored_self", peer.id = %peer);
-        } else if self.core.session_states.read().await.contains_key(&peer) {
+        } else if self.core.session_id(&peer).await.is_some() {
             warn!(event = "ignored_redundant_outgoing", peer.id = %peer);
         } else if self.room_dials.is_in_flight(peer) {
             debug!(event = "dial_coalesced_room_in_flight", peer.id = %peer);

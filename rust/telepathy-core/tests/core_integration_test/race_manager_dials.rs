@@ -395,13 +395,7 @@ async fn build_peer_client(
 /// Polls the authoritative session map until `peer` has a session.
 async fn wait_until_session_installed(telepathy: &MockHandle, peer: &PublicKey) {
     loop {
-        if telepathy
-            .inner
-            .session_states
-            .read()
-            .await
-            .contains_key(peer)
-        {
+        if telepathy.inner.session(peer).await.is_some() {
             return;
         }
         sleep(Duration::from_millis(20)).await;
@@ -472,14 +466,7 @@ async fn wait_until_session_drained(telepathy: &MockHandle, peer: &PublicKey) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
         poll.tick().await;
-        if telepathy
-            .inner
-            .session_states
-            .read()
-            .await
-            .get(peer)
-            .is_none()
-        {
+        if telepathy.inner.session(peer).await.is_none() {
             return;
         }
         assert!(
@@ -615,14 +602,7 @@ async fn race_manager_dials_parked_connecting_dial_survives_manager_teardown() {
         .wait_for(peer_b.as_bytes(), SessionStatus::Connecting)
         .await;
     assert!(
-        client_a
-            .telepathy
-            .inner
-            .session_states
-            .read()
-            .await
-            .get(&peer_b)
-            .is_none(),
+        client_a.telepathy.inner.session(&peer_b).await.is_none(),
         "precondition: the parked dial has not installed a session yet"
     );
 
@@ -754,14 +734,7 @@ async fn race_manager_dials_parked_incoming_accept_survives_manager_teardown() {
     client_a.start_session(&contact_b).await;
     client_b.lookup_park.wait_parked().await;
     assert!(
-        client_b
-            .telepathy
-            .inner
-            .session_states
-            .read()
-            .await
-            .get(&peer_a)
-            .is_none(),
+        client_b.telepathy.inner.session(&peer_a).await.is_none(),
         "precondition: the parked accept has not installed a session yet"
     );
 
