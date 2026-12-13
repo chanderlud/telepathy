@@ -1,5 +1,7 @@
 //! Handle-scoped manager startup, revision waits and endpoint supervision.
 mod iteration;
+#[cfg(all(test, feature = "native"))]
+mod tests;
 
 use super::{
     CoreState, JoinHandle, RuntimeIntent, RuntimeSnapshot, TelepathyCore,
@@ -122,7 +124,8 @@ impl ManagerHandle {
         let submit = async {
             let (_gate, permit) = loop {
                 let permit = queue
-                    .reserve()
+                    .clone()
+                    .reserve_owned()
                     .await
                     .map_err(|_| ErrorKind::RuntimeNotReady)?;
                 if let Ok(gate) = runtime.identity_session_gate.try_lock() {
@@ -133,14 +136,19 @@ impl ManagerHandle {
                 // immediately so concurrent waiters don't keep overtaking us.
                 drop(permit);
                 let gate = runtime.identity_session_gate.lock().await;
-                if let Ok(permit) = queue.try_reserve() {
+                if let Ok(permit) = queue.clone().try_reserve_owned() {
                     break (gate, permit);
                 }
             };
-            runtime.submit_if_current(revision, &queue, || {
-                let id = core.begin_direct_attempt(contact.peer_id);
-                permit.send((contact.peer_id, id));
-            })
+            core.directory
+                .submit_start(
+                    Arc::clone(runtime),
+                    revision,
+                    queue.clone(),
+                    permit,
+                    contact.peer_id,
+                )
+                .await
         };
         select! {
             biased;

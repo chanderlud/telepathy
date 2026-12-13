@@ -47,7 +47,7 @@ pub(crate) struct RuntimeSnapshot {
     pub(crate) cancellation: CancellationToken,
 }
 
-pub(super) type DialQueue = Sender<(PublicKey, u64)>;
+pub(crate) type DialQueue = Sender<(PublicKey, u64)>;
 
 /// The queue itself identifies an iteration. Retrying the same revision
 /// publishes a different queue, so a blocked submission cannot follow it.
@@ -246,7 +246,7 @@ impl RuntimeIntent {
 
     /// Keep the revision lock through attempt registration and permit use.
     /// A concurrent stop, contact removal or retry cannot drain between them.
-    pub(super) fn submit_if_current(
+    pub(crate) fn submit_if_current(
         &self,
         revision: u64,
         queue: &DialQueue,

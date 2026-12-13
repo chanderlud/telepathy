@@ -11,8 +11,9 @@ pub mod session;
 pub(crate) mod video;
 
 use crate::AudioDevice;
-use crate::internal::call::slot::{CallSlotAcquireResult, CallSlotState};
+use crate::internal::call::slot::CallSlotState;
 use crate::internal::callbacks::CoreCallbacks;
+use crate::internal::directory::CallReservation;
 use crate::internal::error::{Error, ErrorKind};
 use crate::internal::messages::{Attachment, ProtocolMessage};
 use crate::internal::runtime::TelepathyCore;
@@ -237,106 +238,57 @@ where
             return Ok(());
         }
 
-        loop {
-            let availability = self.inner.session_availability_snapshot(contact.peer_id);
-            if self.inner.session_id(&contact.peer_id).await.is_some() {
-                break;
-            }
-            if !availability.waiting_for_session {
-                if operation.is_cancelled() {
-                    return Ok(());
+        // The directory validates the current session and acquires or matches the
+        // slot in one turn, capturing the exact owner this request established. Only
+        // an acquisition owns a release: a match leaves the original owner in charge.
+        let directory = &self.inner.directory;
+        let owner = loop {
+            match directory.reserve_call(contact.peer_id).await? {
+                CallReservation::NoSession => {
+                    if operation.is_cancelled() {
+                        return Ok(());
+                    }
+                    return Err(ErrorKind::NoSessionForContact.into());
                 }
-                return Err(ErrorKind::NoSessionForContact.into());
+                // An attempt can still publish a session. The view was subscribed in
+                // the same turn as this decision, so no publication is missed.
+                CallReservation::Wait(mut changes) => {
+                    tokio::select! {
+                        biased;
+                        _ = operation.cancelled() => return Ok(()),
+                        _ = changes.changed() => {}
+                    }
+                }
+                CallReservation::Busy => return Err(ErrorKind::CallAlreadyActive.into()),
+                // The session task has already consumed the original notification and is
+                // negotiating this outgoing call. No additional notification is needed.
+                CallReservation::InProgress => return Ok(()),
+                CallReservation::Reserved { owner } => break owner,
             }
-            tokio::select! {
-                biased;
-                _ = operation.cancelled() => return Ok(()),
-                _ = self.inner.wait_for_session_availability_change(contact.peer_id, availability.generation) => {}
-            }
-        }
-
-        // Acquire the slot and capture its ownership snapshot atomically: both
-        // happen under a single mutex hold inside `try_acquire_or_match_with_owner`,
-        // so the snapshot reflects exactly the ownership this call established.
-        // Deriving the snapshot from a later `snapshot()` call would re-acquire the
-        // slot mutex and could observe a state that was transitioned or replaced
-        // after acquisition (e.g. a concurrent handshake moving the slot to
-        // `ActiveDirect`); releasing against that later snapshot would then release
-        // a call this operation never owned.
-        //
-        // `Matched*` results are explicitly non-owning: the original acquirer owns
-        // the slot and is responsible for its lifecycle, so `direct_owner` is `Some`
-        // only on `Acquired`.
-        let (slot_result, direct_owner) = {
-            let state_lock = self.inner.session_states.read().await;
-            if state_lock.get(&contact.peer_id).is_none() {
-                return Err(ErrorKind::NoSessionForContact.into());
-            }
-            self.inner
-                .core_state
-                .call_slot
-                .try_acquire_or_match_with_owner(CallSlotState::PendingOutgoing, contact.peer_id)?
         };
 
-        if slot_result == CallSlotAcquireResult::Failed {
-            return Err(ErrorKind::CallAlreadyActive.into());
-        }
-
         if operation.is_cancelled() {
-            if let Some(owner) = direct_owner {
-                let _ = self.inner.core_state.call_slot.release_if_match(owner)?;
-            }
-            return Ok(());
-        }
-
-        // The slot is already `PendingOutgoing` for this peer, meaning the session task
-        // has already consumed the original `notify_one` and is currently negotiating the
-        // outgoing call. No additional notification is needed — the negotiation is already
-        // in progress.
-        if matches!(slot_result, CallSlotAcquireResult::MatchedPendingOutgoing) {
+            directory.cancel_call(owner).await?;
             return Ok(());
         }
 
         #[cfg(target_family = "wasm")]
         {
             if let Err(error) = self.inner.devices.init_web_audio().await {
-                if let Some(owner) = direct_owner {
-                    let _ = self.inner.core_state.call_slot.release_if_match(owner)?;
-                }
+                directory.cancel_call(owner).await?;
                 return Err(error);
             }
             if operation.is_cancelled() {
-                if let Some(owner) = direct_owner {
-                    let _ = self.inner.core_state.call_slot.release_if_match(owner)?;
-                }
+                directory.cancel_call(owner).await?;
                 return Ok(());
             }
         }
 
-        let state_lock = self.inner.session_states.read().await;
-        if operation.is_cancelled() {
-            if let Some(owner) = direct_owner {
-                let _ = self.inner.core_state.call_slot.release_if_match(owner)?;
-            }
-            return Ok(());
-        }
-        if let Some(state) = state_lock.get(&contact.peer_id) {
-            if operation.is_cancelled() {
-                if let Some(owner) = direct_owner {
-                    let _ = self.inner.core_state.call_slot.release_if_match(owner)?;
-                }
-                return Ok(());
-            }
-            state.start_call.notify_one();
+        // Revalidate at handoff: notify the current session, or release this
+        // request's own acquisition when none remains.
+        if directory.hand_off_call(contact.peer_id, owner).await? {
             Ok(())
         } else {
-            warn!(
-                event = "start_call_no_current_session_releasing_slot",
-                peer.id = %contact.peer_id,
-            );
-            if let Some(owner) = direct_owner {
-                let _ = self.inner.core_state.call_slot.release_if_match(owner)?;
-            }
             Err(ErrorKind::NoSessionForContact.into())
         }
     }
@@ -498,24 +450,9 @@ where
         {
             error!("reset_peer_output_volume failed: {}", error);
         }
-        // remove the session entry from the map under the write lock before releasing
-        // the call slot, so a replacement session that has already entered the map
-        // cannot be clobbered by the slot release.
-        let removed_state = self
-            .inner
-            .session_states
-            .write()
-            .await
-            .remove(&contact.peer_id);
-        if let Err(error) = self
-            .inner
-            .core_state
-            .call_slot
-            .release_if_pending_for_peer(contact.peer_id)
-        {
-            error!("release_if_pending_for_peer failed: {}", error);
-        }
-        if let Some(state) = removed_state {
+        // The directory removes the entry and releases its pending call in one turn,
+        // so a replacement that has already been published keeps its slot.
+        if let Some(state) = self.inner.directory.stop_peer(contact.peer_id).await {
             state.teardown().await;
         }
         self.inner.rooms.request_reconcile();

@@ -1,0 +1,1155 @@
+//! The directory's private state and its synchronous transitions.
+//!
+//! Every decision that reads the current session for a peer and then changes
+//! ownership happens in one call here. No transition awaits; callers run the
+//! returned effects (teardown, callbacks, network writes) afterwards.
+use super::availability::Availability;
+use super::candidates::{
+    PendingSessionCandidateLease, PendingSessionCandidateRegistry,
+    PendingSessionCandidateResolution, PendingSessionCandidateResolutionOutcome,
+};
+use super::continuity::{InFlightDials, OutgoingOffers, WithdrawnOffers};
+use super::prompts::{AcceptedAnswerRegistry, PendingAcceptTransferRegistry};
+use crate::internal::Result;
+use crate::internal::call::slot::{
+    CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState, OutgoingSlotDecision,
+    PendingDirectCallSlot,
+};
+use crate::internal::media::AudioControls;
+use crate::internal::session::SessionState;
+use iroh::PublicKey;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::watch;
+use tracing::{debug, warn};
+use uuid::Uuid;
+
+/// How a session relates to the current entry for its peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionRelation {
+    Current,
+    Absent,
+    Replaced,
+}
+
+/// Result of offering a new connection's session to the directory.
+pub(crate) enum Admission {
+    /// The iteration stopped; the connection must close unpublished.
+    Stopped,
+    /// The session is current. A displaced predecessor, if any, is returned
+    /// for the caller to signal after publication.
+    Published {
+        predecessor: Option<Arc<SessionState>>,
+    },
+    /// The live predecessor keeps the peer; the new connection waits behind it.
+    Deferred {
+        predecessor: Arc<SessionState>,
+        candidate: PendingSessionCandidateLease,
+    },
+    /// The live predecessor keeps the peer and no candidate can wait.
+    KeptExisting { predecessor: Arc<SessionState> },
+}
+
+/// One step of retiring a finished session.
+pub(crate) enum Retirement {
+    /// A deferred candidate behind this session has not resolved yet.
+    WaitForCandidate(PendingSessionCandidateResolution),
+    Done {
+        still_current: bool,
+        /// The candidate that inherited a pending outgoing call aborted, and
+        /// this retirement released that call's slot.
+        pending_call_ended: bool,
+    },
+}
+
+/// Slot decision for an incoming direct `Hello`.
+pub(crate) enum IncomingReservation {
+    /// This session is not current. `absent` means no session replaced it.
+    Stale {
+        absent: bool,
+    },
+    Acquired(PendingDirectCallSlot),
+    Busy(CallSlotSnapshot),
+}
+
+/// Slot decision for a public `start_call`.
+pub(crate) enum CallReservation {
+    /// No session, and nothing in flight can publish one.
+    NoSession,
+    /// No session yet, but an attempt can still publish one. The receiver was
+    /// subscribed in the same turn as this decision.
+    Wait(watch::Receiver<u64>),
+    Busy,
+    /// An outgoing negotiation already owns this call.
+    InProgress,
+    /// The slot is reserved for the handoff. `owner` is set only when this
+    /// request acquired it and therefore owns its release.
+    Reserved {
+        owner: Option<CallSlotSnapshot>,
+    },
+}
+
+/// Which pending or active call a session error ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SessionErrorEnd {
+    Active,
+    PendingOutgoing,
+}
+
+/// How a pending outgoing call waiting on a collision can continue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReplacementProgress {
+    Replaced,
+    CandidateRegistered,
+    None,
+}
+
+/// Outcome of re-driving a pending outgoing call on a new session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rearm {
+    NotPending,
+    NotCurrent,
+    Notified,
+}
+
+/// Whether a session status may reach the frontend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StatusDecision {
+    Emit,
+    Stale,
+    SuppressedActiveSession,
+}
+
+pub(crate) struct DirectoryState {
+    call_slot: CallSlot,
+    audio: Arc<AudioControls>,
+    sessions: HashMap<PublicKey, Arc<SessionState>>,
+    /// Monotonic outbound dial generation per peer; stale attempts emit no status.
+    outbound: HashMap<PublicKey, u64>,
+    availability: Availability,
+    changes: watch::Sender<u64>,
+    pub(super) candidates: PendingSessionCandidateRegistry,
+    pub(super) prompts: PendingAcceptTransferRegistry,
+    pub(super) answers: AcceptedAnswerRegistry,
+    pub(super) offers: OutgoingOffers,
+    pub(super) withdrawn: WithdrawnOffers,
+    pub(super) dials: InFlightDials,
+    /// A public start that reserved the slot but has not handed it to a
+    /// session. A replacement session must not re-drive it.
+    provisional_start: Option<CallSlotSnapshot>,
+}
+
+impl DirectoryState {
+    pub(crate) fn new(call_slot: CallSlot, audio: Arc<AudioControls>) -> Self {
+        Self {
+            call_slot,
+            audio,
+            sessions: HashMap::new(),
+            outbound: HashMap::new(),
+            availability: Availability::default(),
+            changes: watch::channel(0).0,
+            candidates: Default::default(),
+            prompts: Default::default(),
+            answers: Default::default(),
+            offers: Default::default(),
+            withdrawn: Default::default(),
+            dials: Default::default(),
+            provisional_start: None,
+        }
+    }
+
+    fn changed(&self, changed: bool) {
+        if changed {
+            self.changes
+                .send_modify(|version| *version = version.wrapping_add(1));
+        }
+    }
+
+    // Observations. A returned handle never authorizes a later write.
+
+    pub(crate) fn session(&self, peer: &PublicKey) -> Option<Arc<SessionState>> {
+        self.sessions.get(peer).cloned()
+    }
+
+    pub(crate) fn relation(&self, peer: PublicKey, session_id: Uuid) -> SessionRelation {
+        match self.sessions.get(&peer) {
+            Some(session) if session.id == session_id => SessionRelation::Current,
+            Some(_) => SessionRelation::Replaced,
+            None => SessionRelation::Absent,
+        }
+    }
+
+    pub(crate) fn sessions(&self) -> Vec<(PublicKey, Arc<SessionState>)> {
+        self.sessions
+            .iter()
+            .map(|(peer, session)| (*peer, Arc::clone(session)))
+            .collect()
+    }
+
+    pub(crate) fn notify_members(&self, members: &[PublicKey], generation: u64) {
+        for member in members {
+            if let Some(session) = self.sessions.get(member) {
+                session.notify_room_reconcile(generation);
+            }
+        }
+    }
+
+    pub(crate) fn replacement_progress(
+        &self,
+        peer: PublicKey,
+        session_id: Uuid,
+    ) -> ReplacementProgress {
+        if self.relation(peer, session_id) == SessionRelation::Replaced {
+            ReplacementProgress::Replaced
+        } else if self.candidates.resolution_for(peer, session_id).is_some() {
+            ReplacementProgress::CandidateRegistered
+        } else {
+            ReplacementProgress::None
+        }
+    }
+
+    pub(crate) fn has_candidate(&self, peer: PublicKey, predecessor: Uuid) -> bool {
+        self.candidates.resolution_for(peer, predecessor).is_some()
+    }
+
+    pub(crate) fn claim_terminal_resolution(&self, peer: PublicKey, predecessor: Uuid) -> bool {
+        self.candidates
+            .claim_terminal_resolution(peer, predecessor)
+            .is_some()
+    }
+
+    // Outbound status generations.
+
+    pub(crate) fn begin_outbound_attempt(&mut self, peer: PublicKey) -> u64 {
+        let generation = self.outbound.entry(peer).or_insert(0);
+        *generation += 1;
+        *generation
+    }
+
+    pub(crate) fn outbound_generation(&self, peer: PublicKey) -> u64 {
+        self.outbound.get(&peer).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn outbound_status(
+        &self,
+        peer: PublicKey,
+        generation: u64,
+        inactive: bool,
+    ) -> StatusDecision {
+        if self.outbound.get(&peer) != Some(&generation) {
+            StatusDecision::Stale
+        } else if inactive && self.sessions.contains_key(&peer) {
+            StatusDecision::SuppressedActiveSession
+        } else {
+            StatusDecision::Emit
+        }
+    }
+
+    pub(crate) fn inactive_status(
+        &self,
+        peer: PublicKey,
+        session_generation: u64,
+    ) -> StatusDecision {
+        if self.outbound_generation(peer) > session_generation {
+            StatusDecision::Stale
+        } else if self.sessions.contains_key(&peer) {
+            StatusDecision::SuppressedActiveSession
+        } else {
+            StatusDecision::Emit
+        }
+    }
+
+    // Direct attempts and availability.
+
+    pub(crate) fn begin_direct_attempt(&mut self, peer: PublicKey) -> u64 {
+        let (id, changed) = self.availability.begin_direct_attempt(peer);
+        self.changed(changed.0);
+        id
+    }
+
+    pub(crate) fn complete_direct_attempt(&mut self, peer: PublicKey, attempt_id: u64) {
+        let changed = self.availability.complete_direct_attempt(peer, attempt_id);
+        self.changed(changed.0);
+    }
+
+    pub(crate) fn is_current_direct_attempt(&self, peer: PublicKey, attempt_id: u64) -> bool {
+        self.availability
+            .is_current_direct_attempt(peer, attempt_id)
+    }
+
+    pub(crate) fn hand_off_incoming_candidate(&mut self, peer: PublicKey) -> Option<u64> {
+        let attempt = self.availability.hand_off_incoming_candidate(peer);
+        self.changed(attempt.is_some());
+        attempt
+    }
+
+    pub(crate) fn release_incoming_candidate(&mut self, peer: PublicKey, attempt_id: u64) {
+        let changed = self
+            .availability
+            .release_incoming_candidate(peer, attempt_id);
+        self.changed(changed.0);
+    }
+
+    // Publication, promotion and retirement.
+
+    /// Publishes `session` or defers it behind the live predecessor. The lower
+    /// public key keeps its client connection (`keep_new`).
+    pub(crate) fn admit(
+        &mut self,
+        peer: PublicKey,
+        session: &Arc<SessionState>,
+        keep_new: bool,
+        stopped: bool,
+    ) -> Admission {
+        if stopped {
+            return Admission::Stopped;
+        }
+        let Some(predecessor) = self.sessions.get(&peer).cloned() else {
+            self.publish(peer, session);
+            return Admission::Published { predecessor: None };
+        };
+        if keep_new {
+            self.publish(peer, session);
+            Admission::Published {
+                predecessor: Some(predecessor),
+            }
+        } else {
+            match self.candidates.try_install(peer, predecessor.id) {
+                Some(candidate) => Admission::Deferred {
+                    predecessor,
+                    candidate,
+                },
+                None => Admission::KeptExisting { predecessor },
+            }
+        }
+    }
+
+    fn publish(&mut self, peer: PublicKey, session: &Arc<SessionState>) {
+        self.sessions.insert(peer, Arc::clone(session));
+        self.changed(true);
+    }
+
+    /// Promotes a deferred candidate once its predecessor has finished, unless
+    /// the candidate was cancelled or another session replaced the predecessor.
+    pub(crate) fn promote(
+        &mut self,
+        peer: PublicKey,
+        session: &Arc<SessionState>,
+        predecessor: Uuid,
+        candidate: Uuid,
+    ) -> bool {
+        if self.candidates.is_cancelled(peer, candidate)
+            || self.relation(peer, predecessor) != SessionRelation::Current
+        {
+            return false;
+        }
+        self.publish(peer, session);
+        self.candidates.promote(peer, candidate);
+        true
+    }
+
+    /// Restores a room predecessor after its replacement aborted admission,
+    /// only while the predecessor is viable and the replacement still owns
+    /// the entry.
+    pub(crate) fn restore_room_predecessor(
+        &mut self,
+        peer: PublicKey,
+        replacement: Uuid,
+        predecessor: &Arc<SessionState>,
+    ) -> bool {
+        if predecessor.can_restore_room_predecessor()
+            && self.relation(peer, replacement) == SessionRelation::Current
+        {
+            self.publish(peer, predecessor);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Retires a finished session. While a deferred candidate behind it is
+    /// unresolved, the caller waits and retries with that resolution's ID.
+    /// A session still current when it retires owns its connection, which the
+    /// caller closes.
+    pub(crate) fn retire(
+        &mut self,
+        peer: PublicKey,
+        session_id: Uuid,
+        awaited: Option<Uuid>,
+    ) -> Result<Retirement> {
+        if self.relation(peer, session_id) != SessionRelation::Current {
+            return Ok(Retirement::Done {
+                still_current: false,
+                pending_call_ended: false,
+            });
+        }
+        let mut aborted_with_terminal = false;
+        let unresolved = match awaited {
+            None => self.candidates.resolution_for(peer, session_id),
+            Some(resolution) => {
+                match self
+                    .candidates
+                    .resolve_completed(peer, session_id, resolution)
+                {
+                    PendingSessionCandidateResolutionOutcome::Final {
+                        aborted_with_terminal: aborted,
+                    } => {
+                        aborted_with_terminal = aborted;
+                        None
+                    }
+                    PendingSessionCandidateResolutionOutcome::Superseded(next) => Some(next),
+                }
+            }
+        };
+        if let Some(resolution) = unresolved {
+            return Ok(Retirement::WaitForCandidate(resolution));
+        }
+
+        let mut pending_call_ended = false;
+        if aborted_with_terminal {
+            let snapshot = self.call_slot.snapshot()?;
+            pending_call_ended = snapshot.state == CallSlotState::PendingOutgoing
+                && snapshot.direct_peer == Some(peer)
+                && self.call_slot.release_if_match(snapshot)?;
+        }
+        // A parked accept prompt owns the pending generation until the caller's
+        // replacement adopts it or the park expires.
+        if !self.prompts.holds(peer) {
+            self.call_slot.release_if_pending_for_peer(peer)?;
+        }
+        self.sessions.remove(&peer);
+        self.audio.reset_peer_output_volume(&peer)?;
+        Ok(Retirement::Done {
+            still_current: true,
+            pending_call_ended,
+        })
+    }
+
+    /// Removes the session for a deleted contact and releases its pending call.
+    pub(crate) fn stop_peer(&mut self, peer: PublicKey) -> Option<Arc<SessionState>> {
+        let removed = self.sessions.remove(&peer);
+        if let Err(error) = self.call_slot.release_if_pending_for_peer(peer) {
+            warn!(event = "stop_peer_pending_release_failed", error = %error);
+        }
+        removed
+    }
+
+    /// Detaches and signals every session, cancels parked prompts and
+    /// candidates, terminalizes attempts and clears any pending direct call.
+    /// Active, room, test and switch owners keep their leases. The caller
+    /// finishes each returned session's asynchronous teardown.
+    pub(crate) fn drain(&mut self) -> Vec<Arc<SessionState>> {
+        let sessions: Vec<_> = self.sessions.drain().map(|(_, session)| session).collect();
+        for session in &sessions {
+            session.stop_session.cancel();
+        }
+        self.candidates.cancel_all();
+        self.prompts.cancel_all();
+        self.answers.clear();
+        self.withdrawn.clear_all();
+        self.provisional_start = None;
+        if let Err(error) = self.call_slot.clear_pending_direct() {
+            warn!(event = "reset_sessions_pending_clear_failed", error = %error);
+        }
+        self.outbound.clear();
+        let changed = self.availability.terminalize_all();
+        self.changed(changed.0);
+        sessions
+    }
+
+    // Pending direct-call ownership.
+
+    pub(crate) fn reserve_outgoing(
+        &self,
+        peer: PublicKey,
+        session_id: Uuid,
+        stopped: bool,
+    ) -> Result<OutgoingSlotDecision> {
+        if stopped {
+            return Ok(OutgoingSlotDecision::SessionStopped);
+        }
+        if self.relation(peer, session_id) != SessionRelation::Current {
+            return Ok(OutgoingSlotDecision::StaleSession);
+        }
+        Ok(
+            match PendingDirectCallSlot::try_acquire_outgoing(&self.call_slot, peer)? {
+                Some(slot) => OutgoingSlotDecision::Acquired(slot),
+                None => OutgoingSlotDecision::Busy,
+            },
+        )
+    }
+
+    pub(crate) fn reserve_incoming(
+        &self,
+        peer: PublicKey,
+        session_id: Uuid,
+    ) -> Result<IncomingReservation> {
+        match self.relation(peer, session_id) {
+            SessionRelation::Current => {}
+            relation => {
+                return Ok(IncomingReservation::Stale {
+                    absent: relation == SessionRelation::Absent,
+                });
+            }
+        }
+        Ok(
+            match PendingDirectCallSlot::try_acquire_incoming(&self.call_slot, peer)? {
+                Some(slot) => IncomingReservation::Acquired(slot),
+                None => IncomingReservation::Busy(self.call_slot.snapshot()?),
+            },
+        )
+    }
+
+    /// Releases the exact pending generation a negotiation captured, if its
+    /// session may still do so. Returns the slot when the release is not this
+    /// session's to make.
+    pub(crate) fn release_pending(
+        &self,
+        peer: PublicKey,
+        session_id: Uuid,
+        slot: PendingDirectCallSlot,
+    ) -> Result<Option<PendingDirectCallSlot>> {
+        let release = match self.relation(peer, session_id) {
+            SessionRelation::Current => true,
+            SessionRelation::Absent => slot.can_release_if_session_absent(),
+            SessionRelation::Replaced => false,
+        };
+        if release {
+            slot.release()?;
+            Ok(None)
+        } else {
+            Ok(Some(slot))
+        }
+    }
+
+    /// Releases the peer's pending call only while `session_id` is current.
+    pub(crate) fn release_pending_if_current(
+        &self,
+        peer: PublicKey,
+        session_id: Uuid,
+    ) -> Result<()> {
+        if self.relation(peer, session_id) == SessionRelation::Current {
+            self.call_slot.release_if_pending_for_peer(peer)?;
+        }
+        Ok(())
+    }
+
+    /// Ends the call a session error interrupted, when this session still owns
+    /// it. A critical error with a pending outgoing call defers to a candidate
+    /// that can still re-drive it.
+    pub(crate) fn end_call_on_session_error(
+        &self,
+        peer: PublicKey,
+        session_id: Uuid,
+        critical: bool,
+        room: bool,
+    ) -> Result<Option<SessionErrorEnd>> {
+        let snapshot = self.call_slot.snapshot()?;
+        let replacement_pending = snapshot.state == CallSlotState::PendingOutgoing
+            && critical
+            && self
+                .candidates
+                .claim_terminal_resolution(peer, session_id)
+                .is_some();
+        if self.relation(peer, session_id) != SessionRelation::Current
+            || room
+            || snapshot.direct_peer != Some(peer)
+        {
+            return Ok(None);
+        }
+        let end = match snapshot.state {
+            CallSlotState::ActiveDirect => SessionErrorEnd::Active,
+            CallSlotState::PendingOutgoing if critical && !replacement_pending => {
+                SessionErrorEnd::PendingOutgoing
+            }
+            _ => return Ok(None),
+        };
+        Ok(self.call_slot.release_if_match(snapshot)?.then_some(end))
+    }
+
+    /// Re-drives the user's pending outgoing call on a replacement session.
+    /// A public start that has not handed off yet is not eligible.
+    pub(crate) fn rearm_pending_outgoing(
+        &self,
+        peer: PublicKey,
+        session_id: Uuid,
+    ) -> Result<Rearm> {
+        let snapshot = self.call_slot.snapshot()?;
+        if snapshot.state != CallSlotState::PendingOutgoing
+            || snapshot.direct_peer != Some(peer)
+            || self.provisional_start == Some(snapshot)
+        {
+            return Ok(Rearm::NotPending);
+        }
+        Ok(match self.sessions.get(&peer) {
+            Some(session) if session.id == session_id => {
+                session.start_call.notify_one();
+                Rearm::Notified
+            }
+            _ => Rearm::NotCurrent,
+        })
+    }
+
+    // Public starts.
+
+    /// Validates the current session and reserves or matches the slot in the
+    /// same turn.
+    pub(crate) fn reserve_call(&mut self, peer: PublicKey) -> Result<CallReservation> {
+        if !self.sessions.contains_key(&peer) {
+            return Ok(if self.availability.is_waiting(peer) {
+                CallReservation::Wait(self.changes.subscribe())
+            } else {
+                CallReservation::NoSession
+            });
+        }
+        let (result, owner) = self
+            .call_slot
+            .try_acquire_or_match_with_owner(CallSlotState::PendingOutgoing, peer)?;
+        Ok(match result {
+            CallSlotAcquireResult::Failed => CallReservation::Busy,
+            CallSlotAcquireResult::MatchedPendingOutgoing => CallReservation::InProgress,
+            CallSlotAcquireResult::MatchedPendingIncoming => CallReservation::Reserved { owner },
+            CallSlotAcquireResult::Acquired => {
+                self.provisional_start = owner;
+                CallReservation::Reserved { owner }
+            }
+        })
+    }
+
+    /// Hands a reserved start to the current session. Without one, releases
+    /// the reservation and reports false.
+    pub(crate) fn hand_off_call(
+        &mut self,
+        peer: PublicKey,
+        owner: Option<CallSlotSnapshot>,
+    ) -> Result<bool> {
+        self.clear_provisional(owner);
+        if let Some(session) = self.sessions.get(&peer) {
+            session.start_call.notify_one();
+            return Ok(true);
+        }
+        warn!(event = "start_call_no_current_session_releasing_slot", peer.id = %peer);
+        if let Some(owner) = owner {
+            self.call_slot.release_if_match(owner)?;
+        }
+        Ok(false)
+    }
+
+    /// Abandons a reservation before handoff. Only the acquiring request owns
+    /// a release; a matched retry cannot undo the original.
+    pub(crate) fn cancel_call(&mut self, owner: Option<CallSlotSnapshot>) -> Result<()> {
+        self.clear_provisional(owner);
+        if let Some(owner) = owner {
+            debug!(
+                event = "start_call_reservation_cancelled",
+                generation = owner.generation
+            );
+            self.call_slot.release_if_match(owner)?;
+        }
+        Ok(())
+    }
+
+    fn clear_provisional(&mut self, owner: Option<CallSlotSnapshot>) {
+        if owner.is_some() && self.provisional_start == owner {
+            self.provisional_start = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::internal::video::VideoSessions;
+    use iroh::SecretKey;
+    use tokio::sync::Notify;
+    use tokio::sync::mpsc::{channel, unbounded_channel};
+
+    fn session() -> Arc<SessionState> {
+        let (messages, _receiver) = channel(1);
+        Arc::new(SessionState::new(
+            &messages,
+            VideoSessions::new(String::new(), unbounded_channel().0),
+        ))
+    }
+
+    fn directory() -> (DirectoryState, CallSlot) {
+        let slot = CallSlot::default();
+        let state = DirectoryState::new(slot.clone(), Arc::new(AudioControls::default()));
+        (state, slot)
+    }
+
+    fn publish(directory: &mut DirectoryState, peer: PublicKey) -> Arc<SessionState> {
+        let session = session();
+        assert!(matches!(
+            directory.admit(peer, &session, true, false),
+            Admission::Published { .. }
+        ));
+        session
+    }
+
+    fn defer(
+        directory: &mut DirectoryState,
+        peer: PublicKey,
+    ) -> (Arc<SessionState>, PendingSessionCandidateLease) {
+        let session = session();
+        match directory.admit(peer, &session, false, false) {
+            Admission::Deferred { candidate, .. } => (session, candidate),
+            _ => panic!("a losing connection must wait behind the live predecessor"),
+        }
+    }
+
+    fn incoming(directory: &DirectoryState, peer: PublicKey, id: Uuid) -> PendingDirectCallSlot {
+        match directory.reserve_incoming(peer, id).unwrap() {
+            IncomingReservation::Acquired(slot) => slot,
+            _ => panic!("the current session must acquire the idle slot"),
+        }
+    }
+
+    fn outgoing(directory: &DirectoryState, peer: PublicKey, id: Uuid) -> PendingDirectCallSlot {
+        match directory.reserve_outgoing(peer, id, false).unwrap() {
+            OutgoingSlotDecision::Acquired(slot) => slot,
+            _ => panic!("the current session must acquire the idle slot"),
+        }
+    }
+
+    fn parked_prompt() -> (crate::internal::runtime::JoinHandle<bool>, Arc<Notify>) {
+        let cancel = Arc::new(Notify::new());
+        let waiter = Arc::clone(&cancel);
+        let handle = tokio::spawn(async move {
+            waiter.notified().await;
+            false
+        });
+        (handle, cancel)
+    }
+
+    #[test]
+    fn current_session_releases_exactly_its_own_generation() {
+        let (mut directory, slot) = directory();
+        let peer = SecretKey::generate().public();
+        let current = publish(&mut directory, peer);
+
+        let first = outgoing(&directory, peer, current.id);
+        let first_owner = slot.snapshot().unwrap();
+        assert!(slot.release_if_match(first_owner).unwrap());
+        let _second = outgoing(&directory, peer, current.id);
+        let second_owner = slot.snapshot().unwrap();
+        assert_ne!(first_owner.generation, second_owner.generation);
+
+        assert!(
+            directory
+                .release_pending(peer, current.id, first)
+                .unwrap()
+                .is_none(),
+            "a current session settles its own negotiation"
+        );
+        assert_eq!(
+            slot.snapshot().unwrap(),
+            second_owner,
+            "a stale completion after the peer reacquired the slot must leave the new generation"
+        );
+    }
+
+    #[test]
+    fn replaced_session_never_releases_its_successors_pending_call() {
+        let (mut directory, slot) = directory();
+        let peer = SecretKey::generate().public();
+        let predecessor = publish(&mut directory, peer);
+        let pending = incoming(&directory, peer, predecessor.id);
+        let owner = slot.snapshot().unwrap();
+
+        let replacement = publish(&mut directory, peer);
+        assert_eq!(
+            directory.relation(peer, predecessor.id),
+            SessionRelation::Replaced
+        );
+        let retained = directory
+            .release_pending(peer, predecessor.id, pending)
+            .unwrap();
+        assert!(
+            retained.is_some(),
+            "the replaced session keeps no release right"
+        );
+        assert_eq!(slot.snapshot().unwrap(), owner);
+
+        // A hang-up on the old prompt releases only the captured generation, so a
+        // newer call for the same peer survives it.
+        assert!(slot.release_if_match(owner).unwrap());
+        let _newer = incoming(&directory, peer, replacement.id);
+        let newer = slot.snapshot().unwrap();
+        retained.unwrap().release().unwrap();
+        assert_eq!(slot.snapshot().unwrap(), newer);
+    }
+
+    #[tokio::test]
+    async fn absent_session_releases_incoming_but_not_outgoing_ownership() {
+        let (mut directory, slot) = directory();
+        let peer = SecretKey::generate().public();
+        let accepted = publish(&mut directory, peer);
+        let pending = incoming(&directory, peer, accepted.id);
+        let owner = slot.snapshot().unwrap();
+
+        // A parked prompt owns the pending generation, so retirement removes the
+        // entry and leaves the slot. The accepted negotiation is now absent.
+        let (handle, cancel) = parked_prompt();
+        directory
+            .prompts
+            .park(peer, Some(owner), handle, cancel, &slot);
+        assert!(matches!(
+            directory.retire(peer, accepted.id, None).unwrap(),
+            Retirement::Done {
+                still_current: true,
+                ..
+            }
+        ));
+        assert_eq!(slot.snapshot().unwrap(), owner);
+        assert_eq!(
+            directory.relation(peer, accepted.id),
+            SessionRelation::Absent
+        );
+        assert!(
+            directory
+                .release_pending(peer, accepted.id, pending)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(slot.current(), CallSlotState::Idle);
+
+        let caller = publish(&mut directory, peer);
+        let pending_outgoing = outgoing(&directory, peer, caller.id);
+        let outgoing_owner = slot.snapshot().unwrap();
+        let (handle, cancel) = parked_prompt();
+        directory
+            .prompts
+            .park(peer, Some(outgoing_owner), handle, cancel, &slot);
+        let _ = directory.retire(peer, caller.id, None).unwrap();
+        assert!(
+            directory
+                .release_pending(peer, caller.id, pending_outgoing)
+                .unwrap()
+                .is_some(),
+            "an outgoing negotiation may release only while its session is current"
+        );
+        assert_eq!(slot.snapshot().unwrap(), outgoing_owner);
+    }
+
+    #[test]
+    fn stale_session_neither_acquires_nor_answers_busy() {
+        let (mut directory, slot) = directory();
+        let peer = SecretKey::generate().public();
+        let stale = publish(&mut directory, peer);
+        let replacement = publish(&mut directory, peer);
+
+        assert!(matches!(
+            directory.reserve_incoming(peer, stale.id).unwrap(),
+            IncomingReservation::Stale { absent: false }
+        ));
+        assert!(matches!(
+            directory.reserve_outgoing(peer, stale.id, false).unwrap(),
+            OutgoingSlotDecision::StaleSession
+        ));
+        assert_eq!(slot.current(), CallSlotState::Idle);
+
+        assert!(
+            directory
+                .stop_peer(peer)
+                .is_some_and(|s| s.id == replacement.id)
+        );
+        assert!(matches!(
+            directory.reserve_incoming(peer, stale.id).unwrap(),
+            IncomingReservation::Stale { absent: true }
+        ));
+        assert!(matches!(
+            directory.reserve_outgoing(peer, stale.id, true).unwrap(),
+            OutgoingSlotDecision::SessionStopped
+        ));
+    }
+
+    #[test]
+    fn displaced_start_is_left_to_the_replacement_to_redrive() {
+        let (mut directory, slot) = directory();
+        let peer = SecretKey::generate().public();
+        let predecessor = publish(&mut directory, peer);
+
+        let CallReservation::Reserved { owner } = directory.reserve_call(peer).unwrap() else {
+            panic!("an idle slot must be reserved for the start");
+        };
+        assert!(owner.is_some());
+        assert_eq!(
+            directory
+                .rearm_pending_outgoing(peer, predecessor.id)
+                .unwrap(),
+            Rearm::NotPending,
+            "a reservation that has not been handed off is not eligible for re-drive"
+        );
+        assert!(directory.hand_off_call(peer, owner).unwrap());
+
+        let replacement = publish(&mut directory, peer);
+        assert!(matches!(
+            directory
+                .reserve_outgoing(peer, predecessor.id, false)
+                .unwrap(),
+            OutgoingSlotDecision::StaleSession
+        ));
+        assert_eq!(
+            directory.relation(peer, predecessor.id),
+            SessionRelation::Replaced
+        );
+        assert_eq!(
+            directory
+                .rearm_pending_outgoing(peer, predecessor.id)
+                .unwrap(),
+            Rearm::NotCurrent
+        );
+        assert_eq!(
+            directory
+                .rearm_pending_outgoing(peer, replacement.id)
+                .unwrap(),
+            Rearm::Notified
+        );
+        assert_eq!(slot.snapshot().unwrap(), owner.unwrap());
+    }
+
+    #[test]
+    fn cancelled_retry_leaves_the_original_offer_live() {
+        let (mut directory, slot) = directory();
+        let peer = SecretKey::generate().public();
+        let session = publish(&mut directory, peer);
+        let CallReservation::Reserved { owner } = directory.reserve_call(peer).unwrap() else {
+            panic!("the first start must reserve the slot");
+        };
+        assert!(directory.hand_off_call(peer, owner).unwrap());
+        assert!(matches!(
+            directory.reserve_call(peer).unwrap(),
+            CallReservation::InProgress
+        ));
+
+        assert!(slot.release_if_match(owner.unwrap()).unwrap());
+        let _offer = incoming(&directory, peer, session.id);
+        let offer = slot.snapshot().unwrap();
+        let CallReservation::Reserved { owner: matched } = directory.reserve_call(peer).unwrap()
+        else {
+            panic!("a start must match the open offer from the same peer");
+        };
+        assert!(matched.is_none(), "a match carries no release right");
+        directory.cancel_call(matched).unwrap();
+        assert_eq!(slot.snapshot().unwrap(), offer);
+
+        assert!(slot.release_if_match(offer).unwrap());
+        let CallReservation::Reserved { owner } = directory.reserve_call(peer).unwrap() else {
+            panic!("an idle slot must be reserved");
+        };
+        directory.cancel_call(owner).unwrap();
+        assert_eq!(slot.current(), CallSlotState::Idle);
+    }
+
+    #[test]
+    fn waiting_start_is_woken_by_publication() {
+        let (mut directory, _slot) = directory();
+        let peer = SecretKey::generate().public();
+        assert!(matches!(
+            directory.reserve_call(peer).unwrap(),
+            CallReservation::NoSession
+        ));
+        directory.begin_direct_attempt(peer);
+        let CallReservation::Wait(changes) = directory.reserve_call(peer).unwrap() else {
+            panic!("a live direct attempt can still publish a session");
+        };
+        assert!(!changes.has_changed().unwrap());
+        publish(&mut directory, peer);
+        assert!(changes.has_changed().unwrap());
+        assert!(matches!(
+            directory.reserve_call(peer).unwrap(),
+            CallReservation::Reserved { .. }
+        ));
+    }
+
+    #[test]
+    fn candidate_promotes_only_behind_its_current_predecessor() {
+        let (mut directory, _slot) = directory();
+        let peer = SecretKey::generate().public();
+        let predecessor = publish(&mut directory, peer);
+        let (superseded, superseded_lease) = defer(&mut directory, peer);
+        let (candidate, lease) = defer(&mut directory, peer);
+        assert!(
+            !directory.promote(peer, &superseded, predecessor.id, superseded_lease.id()),
+            "a newer connection supersedes the parked candidate"
+        );
+        assert!(directory.promote(peer, &candidate, predecessor.id, lease.id()));
+        assert_eq!(
+            directory.relation(peer, candidate.id),
+            SessionRelation::Current
+        );
+
+        let (late, late_lease) = defer(&mut directory, peer);
+        let third = publish(&mut directory, peer);
+        assert!(
+            !directory.promote(peer, &late, candidate.id, late_lease.id()),
+            "a third winner replaced the predecessor"
+        );
+        assert_eq!(directory.relation(peer, third.id), SessionRelation::Current);
+    }
+
+    #[test]
+    fn room_predecessor_is_restored_only_while_its_replacement_is_current() {
+        let (mut directory, _slot) = directory();
+        let peer = SecretKey::generate().public();
+        let predecessor = publish(&mut directory, peer);
+        let replacement = publish(&mut directory, peer);
+        assert!(directory.restore_room_predecessor(peer, replacement.id, &predecessor));
+        assert_eq!(
+            directory.relation(peer, predecessor.id),
+            SessionRelation::Current
+        );
+
+        let replacement = publish(&mut directory, peer);
+        let third = publish(&mut directory, peer);
+        assert!(!directory.restore_room_predecessor(peer, replacement.id, &predecessor));
+        assert_eq!(directory.relation(peer, third.id), SessionRelation::Current);
+
+        let replacement = publish(&mut directory, peer);
+        let finished = third;
+        finished.mark_finished();
+        assert!(!directory.restore_room_predecessor(peer, replacement.id, &finished));
+    }
+
+    #[tokio::test]
+    async fn retirement_waits_for_an_aborted_candidate_and_ends_its_call_once() {
+        let (mut directory, slot) = directory();
+        let peer = SecretKey::generate().public();
+        let predecessor = publish(&mut directory, peer);
+        let _pending = outgoing(&directory, peer, predecessor.id);
+        let (_candidate, lease) = defer(&mut directory, peer);
+        assert!(directory.claim_terminal_resolution(peer, predecessor.id));
+
+        let Retirement::WaitForCandidate(resolution) =
+            directory.retire(peer, predecessor.id, None).unwrap()
+        else {
+            panic!("the predecessor must wait for its candidate");
+        };
+        drop(lease);
+        resolution.completed().await;
+        assert!(matches!(
+            directory
+                .retire(peer, predecessor.id, Some(resolution.id()))
+                .unwrap(),
+            Retirement::Done {
+                still_current: true,
+                pending_call_ended: true
+            }
+        ));
+        assert_eq!(slot.current(), CallSlotState::Idle);
+        assert!(matches!(
+            directory.retire(peer, predecessor.id, None).unwrap(),
+            Retirement::Done {
+                still_current: false,
+                pending_call_ended: false
+            }
+        ));
+    }
+
+    #[test]
+    fn stale_retirement_leaves_the_replacement_untouched() {
+        let (mut directory, slot) = directory();
+        let peer = SecretKey::generate().public();
+        let stale = publish(&mut directory, peer);
+        let replacement = publish(&mut directory, peer);
+        let _pending = incoming(&directory, peer, replacement.id);
+        let owner = slot.snapshot().unwrap();
+
+        assert!(matches!(
+            directory.retire(peer, stale.id, None).unwrap(),
+            Retirement::Done {
+                still_current: false,
+                pending_call_ended: false
+            }
+        ));
+        assert_eq!(slot.snapshot().unwrap(), owner);
+        assert_eq!(
+            directory.relation(peer, replacement.id),
+            SessionRelation::Current
+        );
+    }
+
+    #[tokio::test]
+    async fn drain_signals_sessions_wakes_predecessors_and_clears_pending_ownership() {
+        let (mut directory, slot) = directory();
+        let peer = SecretKey::generate().public();
+        let other = SecretKey::generate().public();
+        let predecessor = publish(&mut directory, peer);
+        let bystander = publish(&mut directory, other);
+        let (_candidate, lease) = defer(&mut directory, peer);
+        let resolution = match directory.retire(peer, predecessor.id, None).unwrap() {
+            Retirement::WaitForCandidate(resolution) => resolution,
+            _ => panic!("the predecessor must wait for its candidate"),
+        };
+        let _pending = outgoing(&directory, peer, predecessor.id);
+        directory.begin_direct_attempt(other);
+
+        let drained = directory.drain();
+        assert_eq!(drained.len(), 2);
+        assert!(predecessor.stop_session.is_cancelled());
+        assert!(bystander.stop_session.is_cancelled());
+        assert_eq!(slot.current(), CallSlotState::Idle);
+        assert!(directory.candidates.is_cancelled(peer, lease.id()));
+        // The waiting predecessor wakes without the lease being dropped.
+        resolution.completed().await;
+        assert!(matches!(
+            directory
+                .retire(peer, predecessor.id, Some(resolution.id()))
+                .unwrap(),
+            Retirement::Done {
+                still_current: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            directory.reserve_call(other).unwrap(),
+            CallReservation::NoSession
+        ));
+
+        let active = slot
+            .try_acquire(CallSlotState::ActiveDirect, Some(peer))
+            .unwrap();
+        assert!(active);
+        directory.drain();
+        assert_eq!(
+            slot.current(),
+            CallSlotState::ActiveDirect,
+            "the active call's controller keeps its own lease"
+        );
+    }
+
+    #[test]
+    fn session_error_defers_a_pending_call_to_a_candidate_that_can_redrive_it() {
+        let (mut directory, slot) = directory();
+        let peer = SecretKey::generate().public();
+        let session = publish(&mut directory, peer);
+        let _pending = outgoing(&directory, peer, session.id);
+        let (_candidate, lease) = defer(&mut directory, peer);
+        assert_eq!(
+            directory
+                .end_call_on_session_error(peer, session.id, true, false)
+                .unwrap(),
+            None
+        );
+        assert_eq!(slot.current(), CallSlotState::PendingOutgoing);
+
+        drop(lease);
+        let stale = session;
+        let session = publish(&mut directory, peer);
+        assert_eq!(
+            directory
+                .end_call_on_session_error(peer, stale.id, true, false)
+                .unwrap(),
+            None,
+            "a replaced session never ends its successor's call"
+        );
+        assert_eq!(
+            directory
+                .end_call_on_session_error(peer, session.id, true, false)
+                .unwrap(),
+            Some(SessionErrorEnd::PendingOutgoing)
+        );
+        assert_eq!(slot.current(), CallSlotState::Idle);
+    }
+}

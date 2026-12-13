@@ -9,7 +9,7 @@ use crate::internal::{Result, callbacks::CoreCallbacks};
 use crate::types::ManagerState;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use iroh::{Endpoint, PublicKey};
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{collections::HashSet, time::Duration};
 use telepathy_audio::devices::AudioHost;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, interval};
@@ -120,7 +120,7 @@ where
                         WorkerExit::Incoming => continue,
                         WorkerExit::Direct(peer, id) => {
                             self.direct_dials.remove(&peer);
-                            self.core.complete_direct_attempt(peer, id);
+                            self.core.directory.complete_direct_attempt(peer, id).await;
                         }
                         WorkerExit::Room(event) => self.room_dials.complete(event, Instant::now()),
                     }
@@ -155,7 +155,11 @@ where
     /// possibly the same one a running worker is responsible for completing.
     async fn dial(&mut self, peer: PublicKey, submitted: Option<u64>) {
         if let Some(id) = submitted
-            && !self.core.is_current_direct_attempt(peer, id)
+            && !self
+                .core
+                .directory
+                .is_current_direct_attempt(peer, id)
+                .await
         {
             debug!(event = "dial_ignored_stale_attempt", peer.id = %peer, attempt_id = id);
             return;
@@ -176,12 +180,15 @@ where
                 return;
             }
             debug!(event = "dial_initial", peer.id = %peer);
-            let id = submitted.unwrap_or_else(|| self.core.begin_direct_attempt(peer));
+            let id = match submitted {
+                Some(id) => id,
+                None => self.core.directory.begin_direct_attempt(peer).await,
+            };
             self.spawn_direct(peer, id);
             return;
         }
         if let Some(id) = submitted {
-            self.core.complete_direct_attempt(peer, id);
+            self.core.directory.complete_direct_attempt(peer, id).await;
         }
     }
 
@@ -206,14 +213,7 @@ where
             self.room_dials.cancel_all();
             return;
         };
-        let sessions: Vec<_> = self
-            .core
-            .session_states
-            .read()
-            .await
-            .iter()
-            .map(|(peer, state)| (*peer, Arc::clone(state)))
-            .collect();
+        let sessions = self.core.directory.sessions().await;
         let active_sessions: HashSet<_> = sessions.iter().map(|(peer, _)| *peer).collect();
         let admitted_sessions: HashSet<_> = sessions
             .iter()
@@ -243,7 +243,11 @@ where
             .room_dials
             .take_ready(Instant::now(), &self.direct_dials)
         {
-            let outbound_generation = self.core.begin_outbound_attempt(launch.peer).await;
+            let outbound_generation = self
+                .core
+                .directory
+                .begin_outbound_attempt(launch.peer)
+                .await;
             // The scheduler stops charging capacity once a session is visible.
             // The worker join still carries the exact launch for retry accounting.
             let event = RoomDialEvent {
@@ -268,7 +272,6 @@ where
         self.room_dials.cancel_all();
         self.core.rooms.revoke_admission();
         states.emit(ManagerState::Stopped);
-        self.core.outbound_attempts.write().await.clear();
         self.core.reset_sessions().await;
         self.core.rooms.reset_active().await;
         let mut result = Ok(());
