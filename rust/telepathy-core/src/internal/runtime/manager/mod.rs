@@ -1,0 +1,249 @@
+//! Handle-scoped manager startup, revision waits and endpoint supervision.
+mod iteration;
+
+use super::{
+    CoreState, JoinHandle, RuntimeIntent, RuntimeSnapshot, TelepathyCore,
+    manager_states::ManagerStates, retry::manager_retry_delay_ms, spawn_task,
+};
+use crate::internal::{
+    Result, call::slot::CallSlotState, callbacks::CoreCallbacks, error::ErrorKind,
+};
+use crate::types::{Contact, ManagerState};
+use iroh::PublicKey;
+use iteration::Iteration;
+use std::sync::Arc;
+use std::time::Duration;
+use telepathy_audio::devices::AudioHost;
+use tokio::select;
+use tokio::sync::{
+    Mutex,
+    mpsc::{Receiver, Sender, channel},
+};
+#[cfg(not(target_family = "wasm"))]
+use tokio::time::{Instant, sleep_until, timeout};
+use tokio_util::sync::CancellationToken;
+use tracing::{Instrument, Span, error, field, info, instrument};
+use uuid::Uuid;
+#[cfg(target_family = "wasm")]
+use wasmtimer::std::Instant;
+#[cfg(target_family = "wasm")]
+use wasmtimer::tokio::{sleep_until, timeout};
+
+const START_QUEUE_CAPACITY: usize = 8;
+
+/// Upper bound on how long `try_start_session` will wait for the manager to
+/// apply the runtime before returning `RuntimeNotReady`. Bounds the damage of
+/// a stalled or panicked manager task that never calls `mark_runtime_applied`.
+const START_SESSION_RUNTIME_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+pub(crate) struct ManagerHandle {
+    starts: Option<Sender<(PublicKey, u64)>>,
+    task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl ManagerHandle {
+    #[instrument(name = "manager.spawn", skip_all)]
+    pub(crate) fn start<C, H>(&mut self, core: &TelepathyCore<C, H>)
+    where
+        C: CoreCallbacks + Send + Sync + 'static,
+        H: AudioHost + Send + Sync + Clone + 'static,
+    {
+        if self.starts.is_some() || core.core_state.runtime.stop_manager.is_cancelled() {
+            return;
+        }
+        let (sender, receiver) = channel(START_QUEUE_CAPACITY);
+        self.starts = Some(sender);
+        *self.task.get_mut() = Some(spawn_task(
+            Manager {
+                core: core.clone(),
+                states: ManagerStates::spawn(Arc::clone(&core.callbacks)),
+            }
+            .run(receiver)
+            .in_current_span(),
+        ));
+    }
+
+    pub(crate) async fn start_and_wait<C, H>(&mut self, core: &TelepathyCore<C, H>) -> Result<()>
+    where
+        C: CoreCallbacks + Send + Sync + 'static,
+        H: AudioHost + Send + Sync + Clone + 'static,
+    {
+        self.start(core);
+        let runtime = &core.core_state.runtime;
+        runtime
+            .wait_for_runtime_applied(runtime.desired_runtime()?.revision)
+            .await
+    }
+
+    pub(crate) async fn join(&self) {
+        // Keep the task registered even if this waiter is dropped mid-join.
+        let mut task = self.task.lock().await;
+        if let Some(handle) = task.as_mut() {
+            if let Err(error) = handle.await {
+                error!(event = "manager_join_failed", error = %error);
+            }
+            *task = None;
+        }
+    }
+
+    pub(crate) async fn restart(&self, state: &CoreState) -> Result<()> {
+        if state.call_slot.current() != CallSlotState::Idle {
+            return Err(ErrorKind::ManagerRestartDuringCall.into());
+        }
+        let revision = state.runtime.restart_desired_runtime_infallible();
+        state.runtime.wait_for_runtime_applied(revision).await
+    }
+
+    pub(crate) async fn start_session<C, H>(
+        &self,
+        core: &TelepathyCore<C, H>,
+        contact: &Contact,
+    ) -> Result<()>
+    where
+        C: CoreCallbacks + Send + Sync + 'static,
+        H: AudioHost + Send + Sync + Clone + 'static,
+    {
+        let runtime = &core.core_state.runtime;
+        let _gate = runtime.identity_session_gate.lock().await;
+        runtime.add_desired_contact_infallible(contact.clone());
+        self.await_runtime_applied(runtime, &CancellationToken::new())
+            .await?;
+        let sender = self.starts.as_ref().ok_or(ErrorKind::RuntimeNotReady)?;
+        let attempt_id = core.begin_direct_attempt(contact.peer_id);
+        if sender.send((contact.peer_id, attempt_id)).await.is_err() {
+            core.complete_direct_attempt(contact.peer_id, attempt_id);
+            return Err(ErrorKind::RuntimeNotReady.into());
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn await_runtime_applied(
+        &self,
+        runtime: &RuntimeIntent,
+        operation: &CancellationToken,
+    ) -> Result<()> {
+        if self.starts.is_none() {
+            return Err(ErrorKind::RuntimeNotReady.into());
+        }
+        let revision = runtime.desired_runtime()?.revision;
+        let wait = async {
+            select! {
+                biased;
+                _ = operation.cancelled() => Ok(()),
+                result = runtime.wait_for_runtime_applied(revision) => result,
+            }
+        };
+        timeout(START_SESSION_RUNTIME_TIMEOUT, wait)
+            .await
+            .unwrap_or_else(|_| Err(ErrorKind::RuntimeNotReady.into()))
+    }
+}
+
+/// Supervises successive endpoint lifetimes. Only the supervisor survives a retry.
+struct Manager<C, H>
+where
+    C: CoreCallbacks + Send + Sync + 'static,
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    core: TelepathyCore<C, H>,
+    states: ManagerStates,
+}
+
+impl<C, H> Manager<C, H>
+where
+    C: CoreCallbacks + Send + Sync + 'static,
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    async fn run(self, mut receive_session: Receiver<(PublicKey, u64)>) {
+        let mut retries = 0;
+        loop {
+            if self.core.core_state.runtime.stop_manager.is_cancelled() {
+                break;
+            }
+
+            let last_launch = Instant::now();
+            let runtime = match self.core.core_state.runtime.desired_runtime() {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    error!(event = "desired_runtime_read_failed", error = %error);
+                    break;
+                }
+            };
+            let result = self.session_manager(&mut receive_session, &runtime).await;
+
+            match result {
+                Ok(()) => {
+                    Span::current().record("restart_count", retries);
+                    info!(event = "session_manager_exited");
+                    retries = 0;
+                }
+                Err(error) => {
+                    if let Err(mark_error) = self
+                        .core
+                        .core_state
+                        .runtime
+                        .mark_runtime_setup_failed(runtime.revision)
+                    {
+                        error!(
+                            event = "runtime_setup_failure_mark_failed",
+                            error = %mark_error
+                        );
+                    }
+                    self.states.emit(ManagerState::Failed);
+                    Span::current().record("restart_count", retries);
+                    error!(
+                        event = "session_manager_failed",
+                        retries,
+                        error = %error
+                    );
+                    retries += 1;
+                    let next_launch =
+                        last_launch + Duration::from_millis(manager_retry_delay_ms(retries));
+                    if next_launch > Instant::now() {
+                        select! {
+                            biased;
+                            _ = self.core.core_state.runtime.stop_manager.cancelled() => break,
+                            _ = runtime.cancellation.cancelled() => (),
+                            _ = sleep_until(next_launch) => (),
+                        }
+                    }
+                }
+            }
+        }
+        // The manager's last state (normally the final `Stopped`) has been
+        // handed to the frontend before the manager handle completes. This
+        // does not wait for the frontend to answer it.
+        self.states.flush_invocations().await;
+    }
+
+    #[instrument(name = "manager.run", skip_all, fields(manager.id = %Uuid::new_v4(), restart_count = field::Empty))]
+    async fn session_manager(
+        &self,
+        starts: &mut Receiver<(PublicKey, u64)>,
+        target: &RuntimeSnapshot,
+    ) -> Result<()> {
+        let setup_started = Instant::now();
+        let identity = target
+            .identity
+            .as_ref()
+            .ok_or(ErrorKind::NoIdentityAvailable)?;
+        let runtime = &self.core.core_state.runtime;
+        let scope = target.cancellation.child_token();
+        let Some(endpoint) = runtime
+            .setup_endpoint(identity, &scope, &self.states)
+            .await?
+        else {
+            self.states.emit(ManagerState::Stopped);
+            return Ok(());
+        };
+        info!(
+            event = "manager_endpoint_setup",
+            elapsed_ms = setup_started.elapsed().as_millis() as u64
+        );
+        runtime.set_current_identity(identity.clone()).await;
+        Iteration::new(&self.core, endpoint, scope)
+            .run(starts, target, &self.states)
+            .await
+    }
+}

@@ -462,8 +462,10 @@ where
 
     /// shuts down the entire rust backend
     pub async fn shutdown(&self) {
-        // stops sessions & manager
-        self.inner.shutdown().await;
+        // Seal room registration before draining the controllers. The manager
+        // owns the session drain and must signal Stopped before starting it.
+        self.inner.core_state.runtime.stop_manager.cancel();
+        self.inner.rooms.cancel_unpublished();
         self.wait_for_manager_exit().await;
         let handles: Vec<_> = self.room_controllers.lock().await.drain(..).collect();
         for handle in handles {

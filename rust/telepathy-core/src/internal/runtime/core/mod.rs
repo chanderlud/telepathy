@@ -7,12 +7,7 @@
 #[cfg(all(test, feature = "native"))]
 mod video_tests;
 
-use super::{
-    JoinHandle, RuntimeIntent,
-    manager::ManagerDialEvent,
-    room_dials::{RoomDialEvent, RoomDialLaunch},
-    spawn_task,
-};
+use super::{JoinHandle, RuntimeIntent, room_dials::RoomDialLaunch, spawn_task};
 use crate::internal::call::slot::{
     CallSlot, CallSlotSnapshot, CallSlotState, IncomingSlotDecision, OutgoingSlotDecision,
     PendingDirectCallSlot,
@@ -58,9 +53,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
-use tokio::sync::mpsc::{
-    Receiver, Sender, UnboundedReceiver, UnboundedSender, channel, unbounded_channel,
-};
+use tokio::sync::mpsc::{Receiver, Sender, UnboundedReceiver, channel, unbounded_channel};
 use tokio::sync::{Notify, RwLock, oneshot};
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, Interval, interval, sleep, sleep_until, timeout};
@@ -139,8 +132,6 @@ where
     /// Keeps track of and controls the sessions
     pub session_states: Arc<RwLock<HashMap<PublicKey, Arc<SessionState>>>>,
 
-    pub(crate) cancel_outbound_connections: Arc<Notify>,
-
     /// Monotonic outbound dial generation per peer; stale attempts must not emit UI status.
     pub(crate) outbound_attempts: Arc<RwLock<HashMap<PublicKey, u64>>>,
 
@@ -158,14 +149,6 @@ where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    pub async fn shutdown(&self) {
-        self.core_state.runtime.stop_manager.cancel();
-        // A room join that has not published RoomState is invisible to the manager
-        // teardown and to the handle list, so cancel it directly.
-        self.rooms.cancel_unpublished();
-        self.reset_sessions().await;
-    }
-
     pub fn new(
         host: H,
         network_config: &NetworkConfig,
@@ -186,7 +169,6 @@ where
             outgoing_offers: Default::default(),
             withdrawn_offers: Default::default(),
             session_states: Default::default(),
-            cancel_outbound_connections: Default::default(),
             outbound_attempts: Default::default(),
             session_availability: Default::default(),
             overlay: overlay.clone(),
@@ -217,6 +199,12 @@ where
 
         let peer_id = connection.remote_id();
         let contact = self.callbacks.get_contact(peer_id.to_vec()).await;
+        if iteration_cancellation.is_cancelled()
+            || self.core_state.runtime.stop_manager.is_cancelled()
+        {
+            connection.close(VarInt::from_u32(0), b"manager stopped");
+            return;
+        }
         if contact.is_none() {
             match self.rooms.admits(&peer_id).await {
                 Ok(true) => {}
@@ -254,7 +242,6 @@ where
         launch: RoomDialLaunch,
         outbound_generation: u64,
         endpoint: Endpoint,
-        events: UnboundedSender<ManagerDialEvent>,
         iteration_scope: CancellationToken,
     ) {
         let peer = launch.peer;
@@ -262,10 +249,11 @@ where
             .await;
 
         select! {
+            biased;
             _ = launch.cancel.cancelled() => {
                 debug!(event = "room_outbound_connection_canceled", peer.id = %peer);
             }
-            _ = self.cancel_outbound_connections.notified() => {
+            _ = iteration_scope.cancelled() => {
                 debug!(event = "room_outbound_connection_manager_canceled", peer.id = %peer);
             }
             result = endpoint.connect(peer, ALPN) => {
@@ -298,12 +286,6 @@ where
                 }
             }
         }
-
-        let _ = events.send(ManagerDialEvent::Room(RoomDialEvent {
-            peer,
-            room_generation: launch.room_generation,
-            attempt_id: launch.attempt_id,
-        }));
     }
 
     /// Called by the dialer to open a connection and initialize a session
@@ -409,6 +391,10 @@ where
         };
 
         let contact_option = self.callbacks.get_contact(peer.to_vec()).await;
+        if iteration_scope.is_cancelled() || self.core_state.runtime.stop_manager.is_cancelled() {
+            connection.close(VarInt::from_u32(0), b"manager stopped");
+            return Ok(());
+        }
         let contact = contact_option.unwrap_or_else(|| {
             // there may be no contact for members of a group
             debug!(event = "group_contact_created", peer.id = %peer);
@@ -2751,7 +2737,6 @@ where
             outgoing_offers: self.outgoing_offers.clone(),
             withdrawn_offers: self.withdrawn_offers.clone(),
             session_states: Arc::clone(&self.session_states),
-            cancel_outbound_connections: Arc::clone(&self.cancel_outbound_connections),
             outbound_attempts: Arc::clone(&self.outbound_attempts),
             session_availability: Arc::clone(&self.session_availability),
             overlay: self.overlay.clone(),
