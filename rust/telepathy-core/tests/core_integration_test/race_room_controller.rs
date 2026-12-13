@@ -515,8 +515,7 @@ async fn race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot() {
 ///    InputOpenGate. The test waits for that entry as a positive condition,
 ///    with the slot owned and no RoomState published.
 /// 4. The user calls shutdown() on a second task while the controller is
-///    parked. The test waits until the manager task has exited (its
-///    start_session receiver is dropped), i.e. until the manager teardown has
+///    parked. The test waits until the manager task has exited, so teardown has
 ///    taken room_state (None) and shutdown is blocked on the controller, and
 ///    only then releases the input gate.
 ///
@@ -590,22 +589,16 @@ async fn race_room_controller_shutdown_never_returns_while_join_controller_is_in
 
     // Step 4: the user shuts down while the controller is parked, then the
     // input open completes.
-    let start_sender = client
-        .telepathy
-        .inner
-        .start_session
-        .clone()
-        .expect("precondition: the manager must be running");
     let shutdown_task = {
         let client = Arc::clone(&client);
         tokio::spawn(async move { client.telepathy.shutdown().await })
     };
     // Positive signal that the manager part of the shutdown has finished:
-    // the manager task drops its start_session receiver when it exits, which
+    // the manager task exits only after closing the endpoint, which
     // is after the teardown took room_state (still None here). Only then may
     // the input open complete; otherwise the controller can publish before
     // the teardown runs and the result depends on scheduling.
-    timeout(ORPHAN_STEP_BOUND, start_sender.closed())
+    timeout(ORPHAN_STEP_BOUND, client.telepathy.wait_for_manager_exit())
         .await
         .expect("the manager must exit before the input gate opens");
     input_open_gate.release();
