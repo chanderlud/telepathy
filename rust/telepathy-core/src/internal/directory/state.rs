@@ -3,7 +3,7 @@
 //! Every decision that reads the current session for a peer and then changes
 //! ownership happens in one call here. No transition awaits; callers run the
 //! returned effects (teardown, callbacks, network writes) afterwards.
-use super::availability::Availability;
+use super::availability::{Availability, IncomingCandidateLease};
 use super::candidates::{
     PendingSessionCandidateLease, PendingSessionCandidateRegistry,
     PendingSessionCandidateResolution, PendingSessionCandidateResolutionOutcome,
@@ -17,10 +17,12 @@ use crate::internal::call::slot::{
 };
 use crate::internal::media::AudioControls;
 use crate::internal::session::SessionState;
+use futures_util::future::BoxFuture;
+use futures_util::stream::FuturesUnordered;
 use iroh::PublicKey;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -112,6 +114,11 @@ pub(crate) enum Rearm {
     Notified,
 }
 
+/// Worker lifetimes the directory observes alongside its turns.
+pub(crate) enum Completion {
+    IncomingCandidate { peer: PublicKey, attempt_id: u64 },
+}
+
 /// Whether a session status may reach the frontend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StatusDecision {
@@ -137,6 +144,10 @@ pub(crate) struct DirectoryState {
     /// A public start that reserved the slot but has not handed it to a
     /// session. A replacement session must not re-drive it.
     provisional_start: Option<CallSlotSnapshot>,
+    /// Set by the drain: cleanup continues, new admissions and starts do not.
+    draining: bool,
+    closed: bool,
+    pub(super) completions: FuturesUnordered<BoxFuture<'static, Completion>>,
 }
 
 impl DirectoryState {
@@ -155,6 +166,36 @@ impl DirectoryState {
             withdrawn: Default::default(),
             dials: Default::default(),
             provisional_start: None,
+            draining: false,
+            closed: false,
+            completions: FuturesUnordered::new(),
+        }
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    /// Whether new admissions, starts and reservations are still accepted.
+    pub(crate) fn is_accepting(&self) -> bool {
+        !self.draining && !self.closed
+    }
+
+    /// Stops the task after this turn. Anything still waiting on a candidate
+    /// or an attempt wakes now.
+    pub(crate) fn close(&mut self) {
+        self.closed = true;
+        self.draining = true;
+        self.candidates.cancel_all();
+        let changed = self.availability.terminalize_all();
+        self.changed(changed.0);
+    }
+
+    pub(crate) fn complete(&mut self, completion: Completion) {
+        match completion {
+            Completion::IncomingCandidate { peer, attempt_id } => {
+                self.release_incoming_candidate(peer, attempt_id)
+            }
         }
     }
 
@@ -277,10 +318,20 @@ impl DirectoryState {
             .is_current_direct_attempt(peer, attempt_id)
     }
 
-    pub(crate) fn hand_off_incoming_candidate(&mut self, peer: PublicKey) -> Option<u64> {
-        let attempt = self.availability.hand_off_incoming_candidate(peer);
-        self.changed(attempt.is_some());
-        attempt
+    /// Counts an inbound connection against the peer's live attempt until the
+    /// returned lease drops.
+    pub(crate) fn hand_off_incoming_candidate(
+        &mut self,
+        peer: PublicKey,
+    ) -> Option<IncomingCandidateLease> {
+        let attempt_id = self.availability.hand_off_incoming_candidate(peer)?;
+        self.changed(true);
+        let (held, released) = oneshot::channel::<()>();
+        self.completions.push(Box::pin(async move {
+            _ = released.await;
+            Completion::IncomingCandidate { peer, attempt_id }
+        }));
+        Some(IncomingCandidateLease { _held: held })
     }
 
     pub(crate) fn release_incoming_candidate(&mut self, peer: PublicKey, attempt_id: u64) {
@@ -301,7 +352,7 @@ impl DirectoryState {
         keep_new: bool,
         stopped: bool,
     ) -> Admission {
-        if stopped {
+        if stopped || !self.is_accepting() {
             return Admission::Stopped;
         }
         let Some(predecessor) = self.sessions.get(&peer).cloned() else {
@@ -439,6 +490,7 @@ impl DirectoryState {
     /// Active, room, test and switch owners keep their leases. The caller
     /// finishes each returned session's asynchronous teardown.
     pub(crate) fn drain(&mut self) -> Vec<Arc<SessionState>> {
+        self.draining = true;
         let sessions: Vec<_> = self.sessions.drain().map(|(_, session)| session).collect();
         for session in &sessions {
             session.stop_session.cancel();
@@ -595,6 +647,9 @@ impl DirectoryState {
     /// Validates the current session and reserves or matches the slot in the
     /// same turn.
     pub(crate) fn reserve_call(&mut self, peer: PublicKey) -> Result<CallReservation> {
+        if !self.is_accepting() {
+            return Ok(CallReservation::NoSession);
+        }
         if !self.sessions.contains_key(&peer) {
             return Ok(if self.availability.is_waiting(peer) {
                 CallReservation::Wait(self.changes.subscribe())

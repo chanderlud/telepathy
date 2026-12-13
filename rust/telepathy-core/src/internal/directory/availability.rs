@@ -1,6 +1,14 @@
 //! Direct attempts and the inbound candidates that can still publish a session.
 use iroh::PublicKey;
 use std::collections::HashMap;
+use tokio::sync::oneshot;
+
+/// Counts one inbound connection against a peer's direct attempt until
+/// dropped. The directory registered a completion when it issued the lease and
+/// observes the drop there, without the lease sending anything.
+pub(crate) struct IncomingCandidateLease {
+    pub(super) _held: oneshot::Sender<()>,
+}
 
 /// Per-peer attempt bookkeeping. A call waits for a session only while the
 /// peer's current direct attempt, or an inbound candidate handed off from it,

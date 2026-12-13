@@ -15,8 +15,9 @@ use crate::internal::call::slot::{
 use crate::internal::callbacks::{CoreCallbacks, deliver_callback_against_teardown_with};
 use crate::internal::directory::collision::should_keep_new_session;
 use crate::internal::directory::{
-    AcceptPromptGuard, Admission, DirectoryHandle, InFlightDial, IncomingCandidateLease,
-    IncomingReservation, Rearm, ReplacementProgress, Retirement, SessionErrorEnd, SessionRelation,
+    AcceptPromptGuard, Admission, CurrentDirectory, DirectoryHandle, InFlightDial,
+    IncomingCandidateLease, IncomingReservation, Rearm, ReplacementProgress, Retirement,
+    SessionErrorEnd, SessionRelation,
 };
 use crate::internal::error::{
     AudioStreamError, CALL_END_ALREADY_ACTIVE, CallEndMessage, ErrorKind, peer_busy_message,
@@ -109,8 +110,9 @@ where
 
     pub(crate) rooms: Arc<RoomRegistry>,
 
-    /// Owns the current session for each peer and pending direct-call ownership.
-    pub(crate) directory: DirectoryHandle,
+    /// The live iteration's directory, for public operations. Session work
+    /// carries its own iteration's handle instead.
+    pub(crate) directories: Arc<CurrentDirectory>,
 
     /// A reference to the object that controls the call overlay
     pub(crate) overlay: Overlay,
@@ -136,10 +138,7 @@ where
         Self {
             devices: AudioDevices::new(host, Arc::clone(&core_state.audio)),
             rooms: Arc::new(RoomRegistry::new(&core_state.call_slot)),
-            directory: DirectoryHandle::new(
-                core_state.call_slot.clone(),
-                Arc::clone(&core_state.audio),
-            ),
+            directories: Default::default(),
             core_state,
             overlay: overlay.clone(),
             callbacks: Arc::new(callbacks),
@@ -153,6 +152,7 @@ where
         &self,
         accepting: Accepting,
         iteration_cancellation: CancellationToken,
+        directory: DirectoryHandle,
     ) {
         let connection = select! {
             biased;
@@ -191,7 +191,7 @@ where
             }
         }
 
-        let candidate_attempt = self.directory.hand_off_incoming_candidate(peer_id).await;
+        let candidate_attempt = directory.hand_off_incoming_candidate(peer_id).await;
         if let Err(error) = self
             .initialize_session(
                 peer_id,
@@ -200,6 +200,7 @@ where
                 candidate_attempt,
                 None,
                 &iteration_cancellation,
+                &directory,
             )
             .await
         {
@@ -213,10 +214,16 @@ where
         outbound_generation: u64,
         endpoint: Endpoint,
         iteration_scope: CancellationToken,
+        directory: DirectoryHandle,
     ) {
         let peer = launch.peer;
-        self.emit_outbound_status(peer, outbound_generation, SessionStatus::Connecting)
-            .await;
+        self.emit_outbound_status(
+            &directory,
+            peer,
+            outbound_generation,
+            SessionStatus::Connecting,
+        )
+        .await;
 
         select! {
             biased;
@@ -242,7 +249,8 @@ where
                                 None,
                                 None,
                                 &iteration_scope,
-                            )
+                            &directory,
+                        )
                             .await
                         {
                             error!(event = "room_session_init_failed", error = %error);
@@ -250,7 +258,7 @@ where
                     }
                     Err(error) => {
                         warn!(event = "room_connect_failed", peer.id = %peer, error = %error);
-                        self.emit_outbound_status(peer, outbound_generation, SessionStatus::Inactive)
+                        self.emit_outbound_status(&directory, peer, outbound_generation, SessionStatus::Inactive)
                             .await;
                     }
                 }
@@ -269,11 +277,12 @@ where
         peer: PublicKey,
         endpoint: Endpoint,
         iteration_scope: CancellationToken,
+        directory: DirectoryHandle,
     ) {
         // Held until the dial fails or its session has resolved any collision.
-        let in_flight = self.directory.dials().begin(peer);
-        let generation = self.directory.begin_outbound_attempt(peer).await;
-        self.emit_outbound_status(peer, generation, SessionStatus::Connecting)
+        let in_flight = directory.dials().begin(peer);
+        let generation = directory.begin_outbound_attempt(peer).await;
+        self.emit_outbound_status(&directory, peer, generation, SessionStatus::Connecting)
             .await;
 
         let connect_future = async {
@@ -326,7 +335,8 @@ where
                             None,
                             Some(in_flight),
                             &iteration_scope,
-                        )
+                        &directory,
+                    )
                         .await
                     {
                         error!(event = "session_init_failed", error = %error);
@@ -334,7 +344,7 @@ where
                 } else {
                     warn!(event = "connect_abandoned", peer.id = %peer);
                     self.emit_outbound_status(
-                        peer,
+                        &directory, peer,
                         generation,
                         SessionStatus::Inactive,
                     )
@@ -346,6 +356,7 @@ where
 
     /// Entry point to a session that sets up state and spawns session outer
     #[instrument(name = "session.init", skip_all, fields(peer.id = %peer, session.id = field::Empty))]
+    #[allow(clippy::too_many_arguments)]
     async fn initialize_session(
         &self,
         peer: PublicKey,
@@ -354,10 +365,11 @@ where
         incoming_candidate: Option<IncomingCandidateLease>,
         mut dial_landing: Option<InFlightDial>,
         iteration_scope: &CancellationToken,
+        directory: &DirectoryHandle,
     ) -> Result<()> {
         let session_generation = match outbound_generation {
             Some(generation) => generation,
-            None => self.directory.outbound_generation(peer).await,
+            None => directory.outbound_generation(peer).await,
         };
 
         let contact_option = self.callbacks.get_contact(peer.to_vec()).await;
@@ -391,8 +403,7 @@ where
         let is_room = self.rooms.contains(&peer).await;
         let keep_new_session =
             should_keep_new_session(&local_peer, &peer, connection.side().is_client());
-        let admission = self
-            .directory
+        let admission = directory
             .admit(
                 peer,
                 Arc::clone(&state),
@@ -527,7 +538,7 @@ where
                             ) {
                                 let slot_after_read = self.core_state.call_slot.snapshot()?;
                                 let predecessor_current =
-                                    self.directory.is_current(peer, old_state.id).await;
+                                    directory.is_current(peer, old_state.id).await;
                                 !candidate.is_cancelled()
                                     && !old_state.is_finished()
                                     && predecessor_current
@@ -574,8 +585,7 @@ where
                     _ = old_state.finished() => {}
                 }
 
-                if !self
-                    .directory
+                if !directory
                     .promote(peer, Arc::clone(&state), old_state.id, candidate.id())
                     .await
                 {
@@ -630,14 +640,14 @@ where
                 &contact,
                 message_channel,
                 retained_transport,
+                directory,
             )
             .await;
         state.mark_finished();
 
         let restored_room_predecessor =
             if let Some(predecessor) = state.take_deferred_room_predecessor().await {
-                if self
-                    .directory
+                if directory
                     .restore_room_predecessor(peer, state.id, Arc::clone(&predecessor))
                     .await
                 {
@@ -661,7 +671,7 @@ where
         // candidate behind this session has resolved.
         let mut awaited = None;
         let (still_current, pending_call_ended) = loop {
-            match self.directory.retire(peer, state.id, awaited).await? {
+            match directory.retire(peer, state.id, awaited).await? {
                 Retirement::WaitForCandidate(resolution) => {
                     if awaited.is_none() {
                         info!(
@@ -703,7 +713,8 @@ where
 
         // avoid sending session statuses for dummy contacts
         if still_current && !contact.is_room_only {
-            self.emit_inactive(peer, session_generation).await;
+            self.emit_inactive(directory, peer, session_generation)
+                .await;
         }
         if still_current {
             self.rooms.request_reconcile();
@@ -724,6 +735,7 @@ where
             session.role = field::Empty
         )
     )]
+    #[allow(clippy::too_many_arguments)]
     async fn session_outer(
         &self,
         peer: PublicKey,
@@ -732,6 +744,7 @@ where
         contact: &Contact,
         mut message_channel: (Sender<ProtocolMessage>, Receiver<ProtocolMessage>),
         retained_transport: Option<SessionTransport>,
+        directory: &DirectoryHandle,
     ) -> Result<()> {
         let uses_retained_transport = retained_transport.is_some();
         let transport = match retained_transport {
@@ -769,7 +782,7 @@ where
         // The user hung up on an offer to this peer while a collision was replacing the
         // session that carried it, so the hang-up may never have reached the peer, whose
         // prompt is then parked waiting for a re-drive. Withdraw the offer first thing.
-        if self.directory.withdrawn().take(peer) {
+        if directory.withdrawn().take(peer) {
             info!(event = "withdrawn_offer_goodbye_sent", peer.id = %peer, session.id = %state.id);
             if let Err(error) = write_message(&mut send, &ProtocolMessage::goodbye()).await {
                 warn!(event = "withdrawn_offer_goodbye_failed", ?error, peer.id = %peer);
@@ -785,12 +798,7 @@ where
             // Re-arm a pending outgoing call intent that may have been notified to a stale
             // session for this peer. Without this, a session-collision replacement loses the
             // user's start_call intent
-            if self
-                .directory
-                .rearm_pending_outgoing(peer, state.id)
-                .await?
-                != Rearm::NotPending
-            {
+            if directory.rearm_pending_outgoing(peer, state.id).await? != Rearm::NotPending {
                 info!(
                     event = "session_rearmed_pending_outgoing",
                     peer.id = %peer,
@@ -807,6 +815,7 @@ where
             message_channel: &mut message_channel,
             keep_alive: &mut keep_alive,
             buffered_message,
+            directory,
         };
 
         loop {
@@ -838,9 +847,10 @@ where
                     // resolution owns preservation and must not be delayed.
                     if matches!(call_slot.current(), CallSlotState::PendingOutgoing)
                         && error.is_session_critical()
-                        && !self.directory.has_candidate(peer, state.id).await
+                        && !directory.has_candidate(peer, state.id).await
                     {
                         self.wait_for_pending_outgoing_replacement(
+                            directory,
                             peer,
                             state.id,
                             Instant::now() + PENDING_OUTGOING_REPLACEMENT_GRACE,
@@ -850,8 +860,7 @@ where
                     // The directory reads the slot owner and the current session in one
                     // turn; a split read could observe a newer call's slot between the two
                     // checks and release it.
-                    let call_ended = match self
-                        .directory
+                    let call_ended = match directory
                         .end_call_on_session_error(
                             peer,
                             state.id,
@@ -917,17 +926,7 @@ where
             .await?;
             Ok(HandshakeDispatch::Completed)
         } else if let Some(_slot) = pending_slot.take() {
-            match self
-                .call_handshake(
-                    io.send,
-                    io.recv,
-                    io.connection,
-                    &mut io.message_channel.1,
-                    io.state,
-                    call_state,
-                )
-                .await
-            {
+            match self.call_handshake(io, call_state).await {
                 Ok(()) => Ok(HandshakeDispatch::Completed),
                 Err(error) if error.is_session_stopped() => Ok(HandshakeDispatch::SessionStopped),
                 Err(error) => Err(error),
@@ -940,13 +939,15 @@ where
     /// Decides how to claim the call slot for an incoming `Hello` before accept/reject negotiation.
     async fn acquire_incoming_call_slot(
         &self,
-        send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
-        connection: &Connection,
-        call_slot: &CallSlot,
+        io: &mut SessionIo<'_>,
         peer: PublicKey,
-        session_id: Uuid,
         room: IncomingRoomDecision,
     ) -> Result<IncomingSlotDecision> {
+        let directory = io.directory;
+        let send = &mut *io.send;
+        let connection = io.connection;
+        let session_id = io.state.id;
+        let call_slot = &self.core_state.call_slot;
         // Three cases: matching room call (peer already in our room) -> room handshake;
         // mismatched room call -> reject; direct call -> try to acquire the direct call slot.
         if room
@@ -962,7 +963,7 @@ where
             // The directory validates this session and acquires the slot in one turn, so
             // a replacement cannot become current between validation and taking over a
             // matching pending generation.
-            let owner = match self.directory.reserve_incoming(peer, session_id).await? {
+            let owner = match directory.reserve_incoming(peer, session_id).await? {
                 IncomingReservation::Acquired(slot) => {
                     return Ok(IncomingSlotDecision::Acquired(slot));
                 }
@@ -987,7 +988,7 @@ where
                     call_slot.wait_for_release(owner),
                 )
                 .await;
-                match self.directory.reserve_incoming(peer, session_id).await? {
+                match directory.reserve_incoming(peer, session_id).await? {
                     IncomingReservation::Acquired(slot) => {
                         return Ok(IncomingSlotDecision::Acquired(slot));
                     }
@@ -1027,19 +1028,23 @@ where
                 // tiebreaker. Starting the call here would end it with the session, so
                 // hold the answer until the dial lands (the offer is then re-driven on
                 // the replacement, where the callee's answer carries over) or fails.
-                if !is_in_room && self.winning_dial_in_flight(args.contact.peer_id).await {
+                if !is_in_room
+                    && self
+                        .winning_dial_in_flight(io.directory, args.contact.peer_id)
+                        .await
+                {
                     let peer = args.contact.peer_id;
                     info!(event = "hello_ack_held_for_winning_dial", peer.id = %peer);
                     let hung_up = select! {
-                        _ = self.wait_for_winning_dial(peer) => false,
+                        _ = self.wait_for_winning_dial(io.directory, peer) => false,
                         _ = io.state.stop_session.cancelled() => false,
                         _ = io.state.end_call_requested(&self.core_state.call_slot) => true,
                     };
                     let replaced = io.state.stop_session.is_cancelled()
-                        || !self.directory.is_current(peer, io.state.id).await;
+                        || !io.directory.is_current(peer, io.state.id).await;
                     if replaced {
                         send_session_stopped_goodbye(io.send, io.state).await;
-                        self.directory
+                        io.directory
                             .release_pending(peer, io.state.id, pending_slot)
                             .await?;
                         return Ok(HelloResponse::SessionStopped);
@@ -1084,25 +1089,25 @@ where
                 };
                 if let Some(deadline) = replacement_deadline {
                     let wait = select! {
-                        wait = self.wait_for_pending_outgoing_replacement(
-                            args.contact.peer_id,
-                            io.state.id,
-                            deadline,
-                        ) => wait,
-                        _ = io.state.end_call_requested(&self.core_state.call_slot) => {
-                            info!(event = "end_call_notified_waiting_replacement");
-                            return Ok(HelloResponse::EndedSilently);
-                        }
-                        _ = io.state.stop_session.cancelled() => {
-                            info!(event = "session_stopped_waiting_replacement");
-                            self.directory.release_pending(args.contact.peer_id,
-                                io.state.id,
-                                pending_slot,
-                            )
-                            .await?;
-                            return Ok(HelloResponse::SessionStopped);
-                        }
-                    };
+                                            wait = self.wait_for_pending_outgoing_replacement(
+                    io.directory, args.contact.peer_id,
+                                                io.state.id,
+                                                deadline,
+                                            ) => wait,
+                                            _ = io.state.end_call_requested(&self.core_state.call_slot) => {
+                                                info!(event = "end_call_notified_waiting_replacement");
+                                                return Ok(HelloResponse::EndedSilently);
+                                            }
+                                            _ = io.state.stop_session.cancelled() => {
+                                                info!(event = "session_stopped_waiting_replacement");
+                                                io.directory.release_pending(args.contact.peer_id,
+                                                    io.state.id,
+                                                    pending_slot,
+                                                )
+                                                .await?;
+                                                return Ok(HelloResponse::SessionStopped);
+                                            }
+                                        };
                     match wait {
                         PendingOutgoingWait::Replaced => {
                             info!(event = "goodbye_superseded_by_replacement", peer.id = %args.contact.peer_id);
@@ -1110,7 +1115,7 @@ where
                         }
                         PendingOutgoingWait::CandidateRegistered => {
                             info!(event = "goodbye_preserved_for_candidate", peer.id = %args.contact.peer_id);
-                            self.directory
+                            io.directory
                                 .claim_terminal_resolution(args.contact.peer_id, io.state.id)
                                 .await;
                             return Ok(HelloResponse::SessionStopped);
@@ -1226,11 +1231,8 @@ where
 
         match self
             .acquire_incoming_call_slot(
-                io.send,
-                io.connection,
-                call_slot,
+                io,
                 peer,
-                io.state.id,
                 IncomingRoomDecision {
                     local: args.room,
                     peer_room_hash: args.peer_room_hash,
@@ -1261,7 +1263,7 @@ where
                 // adopt it so the user's open prompt continues on this session. Validate
                 // against the live slot snapshot: a matched generation carries no snapshot
                 // on the slot guard even though the generation was preserved.
-                let transferred = self
+                let transferred = io
                     .directory
                     .prompts()
                     .take_valid(peer, self.core_state.call_slot.snapshot().ok());
@@ -1272,7 +1274,7 @@ where
                     let (handle, cancel) = transfer.into_prompt();
                     cancel_prompt = Some(cancel);
                     accept_handle = Some(handle);
-                } else if self.directory.answers().take_matching(peer, args.offer_id) {
+                } else if io.directory.answers().take_matching(peer, args.offer_id) {
                     // The user already accepted this same offer on a session that a dial
                     // collision replaced; answer the caller's re-driven offer instead of
                     // prompting again.
@@ -1294,7 +1296,7 @@ where
         let cancel_prompt_clone = cancel_prompt.clone();
         let mut prompt_guard = accept_handle.map(|handle| {
             AcceptPromptGuard::new(
-                self.directory.prompts().clone(),
+                io.directory.prompts().clone(),
                 self.core_state.call_slot.clone(),
                 Arc::clone(io.state),
                 peer,
@@ -1332,7 +1334,7 @@ where
                         // replacement.
                         drop(prompt_guard);
                         abort_negotiation_session_stopped(
-        &self.directory,
+        io.directory,
                             peer,
                             io.state,
                             io.send,
@@ -1348,7 +1350,7 @@ where
                         if let Some(guard) = prompt_guard.as_mut() {
                             guard.disarm();
                         }
-                        self.directory.release_pending(peer,
+                        io.directory.release_pending(peer,
                             io.state.id,
                             &mut pending_slot,
                         )
@@ -1375,7 +1377,7 @@ where
                         if let Some(guard) = prompt_guard.as_mut() {
                             guard.disarm();
                         }
-                        self.directory.release_pending(peer,
+                        io.directory.release_pending(peer,
                             io.state.id,
                             &mut pending_slot,
                         )
@@ -1393,7 +1395,7 @@ where
                                 // pending generation and decline before reporting the failure;
                                 // nothing else owns it once this negotiation returns.
                                 error!(event = "accept_prompt_task_failed", ?error);
-                                self.directory.release_pending(peer,
+                                io.directory.release_pending(peer,
                                     io.state.id,
                                     &mut pending_slot,
                                 )
@@ -1408,7 +1410,7 @@ where
                         if !accepted {
                             if io.state.stop_session.is_cancelled() {
                                 abort_negotiation_session_stopped(
-        &self.directory,
+        io.directory,
                                     peer,
                                     io.state,
                                     io.send,
@@ -1418,7 +1420,7 @@ where
                                 return Ok(IncomingNegotiationOutcome::SessionStopped);
                             }
                             write_message(io.send, &ProtocolMessage::Reject).await?;
-                            self.directory.release_pending(peer,
+                            io.directory.release_pending(peer,
                                 io.state.id,
                                 &mut pending_slot,
                             )
@@ -1430,7 +1432,7 @@ where
                         // session, the caller re-drives the same offer on the replacement, which
                         // applies this answer.
                         if prompt_guard.is_some() || answer_transferred {
-                            self.directory.answers().record(peer, args.offer_id);
+                            io.directory.answers().record(peer, args.offer_id);
                         }
 
                         match self.setup_call(peer).await {
@@ -1443,12 +1445,12 @@ where
                                 // informs the caller through its critical-error path, and an
                                 // explicit session-stopped goodbye is re-driven as "superseded"
                                 // forever while collisions keep replacing sessions.
-                                if !self.directory.is_current(peer,
+                                if !io.directory.is_current(peer,
                                     io.state.id,
                                 )
                                 .await
                                 {
-                                    self.directory.release_pending(peer,
+                                    io.directory.release_pending(peer,
                                         io.state.id,
                                         &mut pending_slot,
                                     )
@@ -1460,21 +1462,21 @@ where
                                 // session that ends with it, so hold it until the dial lands (the
                                 // caller then re-drives the offer on the replacement, which applies
                                 // the recorded answer) or fails.
-                                if args.peer_room_hash.is_none() && self.winning_dial_in_flight(peer).await
+                                if args.peer_room_hash.is_none() && self.winning_dial_in_flight(io.directory, peer).await
                                 {
                                     info!(event = "hello_ack_held_for_winning_dial", peer.id = %peer);
                                     select! {
-                                        _ = self.wait_for_winning_dial(peer) => {}
+                                        _ = self.wait_for_winning_dial(io.directory, peer) => {}
                                         _ = io.state.stop_session.cancelled() => {}
                                     }
                                     if io.state.stop_session.is_cancelled()
-                                        || !self.directory.is_current(peer,
+                                        || !io.directory.is_current(peer,
                                             io.state.id,
                                         )
                                         .await
                                     {
                                         abort_negotiation_session_stopped(
-        &self.directory,
+        io.directory,
                                             peer,
                                             io.state,
                                             io.send,
@@ -1515,7 +1517,7 @@ where
                                 let message = CallEndMessage::from_error(&error);
                                 // Release local ownership before the best-effort peer notification.
                                 // A closed control stream must not leave the direct-call slot pending.
-                                self.directory.release_pending(peer,
+                                io.directory.release_pending(peer,
                                     io.state.id,
                                     &mut pending_slot,
                                 )
@@ -1554,7 +1556,7 @@ where
                         }
                         // Receiving any message during the accept prompt means the caller hung up (Goodbye)
                         // or sent something out-of-protocol; abort negotiation but keep the session alive.
-                        self.directory.release_pending(peer,
+                        io.directory.release_pending(peer,
                             io.state.id,
                             &mut pending_slot,
                         )
@@ -1611,7 +1613,7 @@ where
                 return Ok(OutgoingNegotiationOutcome::CallEnded);
             }
         } else {
-            match self
+            match io
                 .directory
                 .reserve_outgoing(peer, io.state.id, io.state.stop_session.clone())
                 .await?
@@ -1627,7 +1629,7 @@ where
                     let snapshot = call_slot.snapshot()?;
                     if snapshot.state == CallSlotState::PendingOutgoing
                         && snapshot.direct_peer == Some(peer)
-                        && self.directory.relation(peer, io.state.id).await
+                        && io.directory.relation(peer, io.state.id).await
                             == SessionRelation::Replaced
                     {
                         info!(event = "outgoing_call_left_to_replacement", peer.id = %peer);
@@ -1653,14 +1655,14 @@ where
         }
 
         let other_ringtone = self.core_state.audio.load_ringtone().await;
-        let offer_id = self.directory.offers().offer_for(
+        let offer_id = io.directory.offers().offer_for(
             pending_slot
                 .as_ref()
                 .and_then(|slot| slot.release_snapshot())
                 .map(|snapshot| snapshot.generation),
         );
         // a new offer supersedes any earlier one we withdrew from this peer
-        self.directory.withdrawn().clear(peer);
+        io.directory.withdrawn().clear(peer);
         let mut call_state = match self.setup_call(peer).await {
             Ok(state) => state,
             Err(error) => {
@@ -1668,7 +1670,7 @@ where
                 self.callbacks
                     .call_state(CallState::CallEnded(message.into_string(), false))
                     .await;
-                self.directory
+                io.directory
                     .release_pending(peer, io.state.id, &mut pending_slot)
                     .await?;
                 return Err(error);
@@ -1713,7 +1715,7 @@ where
                     if io.state.was_replaced_by_outbound() {
                         send_session_stopped_goodbye(io.send, io.state).await;
                     }
-                    self.directory.release_pending(peer,
+                    io.directory.release_pending(peer,
                         io.state.id,
                         &mut pending_slot,
                     )
@@ -1730,7 +1732,7 @@ where
                     // genuinely absent from this room, so end the leg silently exactly
                     // as an immediate goodbye did before.
                     info!(event = "room_goodbye_grace_elapsed", peer.id = %peer);
-                    self.directory.release_pending(peer,
+                    io.directory.release_pending(peer,
                         io.state.id,
                         &mut pending_slot,
                     )
@@ -1746,7 +1748,7 @@ where
                     } else {
                         write_message(io.send, &ProtocolMessage::goodbye()).await?;
                     }
-                    self.directory.release_pending(peer,
+                    io.directory.release_pending(peer,
                         io.state.id,
                         &mut pending_slot,
                     )
@@ -1764,7 +1766,7 @@ where
                                 hello_timeout_ms = hello_timeout.as_millis() as u64,
                                 peer.id = %args.contact.peer_id
                             );
-                            self.directory.release_pending(peer,
+                            io.directory.release_pending(peer,
                                 io.state.id,
                                 &mut pending_slot,
                             )
@@ -1785,7 +1787,7 @@ where
                             // call (or skips it when a collision replacement has
                             // installed); releasing here would race ahead of both
                             if !error.is_session_critical() {
-                                self.directory.release_pending(peer,
+                                io.directory.release_pending(peer,
                                     io.state.id,
                                     &mut pending_slot,
                                 )
@@ -1847,7 +1849,7 @@ where
                                     return Ok(OutgoingNegotiationOutcome::SessionStopped);
                                 }
                                 HelloResponse::EndedWith(message) => {
-                                    self.directory.release_pending(peer,
+                                    io.directory.release_pending(peer,
                                         io.state.id,
                                         &mut pending_slot,
                                     )
@@ -1858,7 +1860,7 @@ where
                                     return Ok(OutgoingNegotiationOutcome::CallEnded);
                                 }
                                 HelloResponse::EndedSilently => {
-                                    self.directory.release_pending(peer,
+                                    io.directory.release_pending(peer,
                                         io.state.id,
                                         &mut pending_slot,
                                     )
@@ -1926,7 +1928,7 @@ where
                     // A goodbye outside any negotiation withdraws an offer whose hang-up
                     // was sent after a collision replaced the session carrying it.
                     ProtocolMessage::Goodbye { .. }
-                        if self.directory
+                        if io.directory
                             .prompts()
                             .withdraw(contact.peer_id, &self.core_state.call_slot) =>
                     {
@@ -2021,13 +2023,15 @@ where
     )]
     async fn call_handshake(
         &self,
-        send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
-        recv: &mut FramedRead<RecvStream, LengthDelimitedCodec>,
-        connection: &Connection,
-        message_receiver: &mut Receiver<ProtocolMessage>,
-        state: &Arc<SessionState>,
+        io: &mut SessionIo<'_>,
         call_state: EarlyCallState,
     ) -> Result<()> {
+        let send = &mut *io.send;
+        let recv = &mut *io.recv;
+        let connection = io.connection;
+        let message_receiver = &mut io.message_channel.1;
+        let state = io.state;
+        let directory = io.directory;
         // stop_io must always cancel, even when the call fails
         let stop_io = CancellationToken::new();
         let call_slot = &self.core_state.call_slot;
@@ -2052,7 +2056,7 @@ where
             );
             // Release only if this session is still the current map entry for the peer;
             // a collision-loser cleanup must not clobber the replacement session's slot.
-            self.directory
+            directory
                 .release_pending_if_current(call_state.peer, state.id)
                 .await?;
             return Err(ErrorKind::CallAlreadyActive.into());
@@ -2072,6 +2076,7 @@ where
                     control_recv: recv,
                     message_receiver,
                     state,
+                    directory,
                 }),
             )
             .await;
@@ -2319,7 +2324,7 @@ where
             );
             _ = write_message(o.control_send, &ProtocolMessage::goodbye()).await;
             o.state.expect_crossing_goodbye();
-            return Ok(session_teardown_outcome(&self.directory, peer, o.state).await);
+            return Ok(session_teardown_outcome(o.directory, peer, o.state).await);
         }
 
         loop {
@@ -2353,7 +2358,7 @@ where
                     // ask for this, so it must still learn that the call is over.
                     info!(event = "call_controller_session_stopped", peer.id = %peer);
                     _ = write_message(o.control_send, &ProtocolMessage::goodbye()).await;
-                    break Ok(session_teardown_outcome(&self.directory, peer, o.state).await);
+                    break Ok(session_teardown_outcome(o.directory, peer, o.state).await);
                 }
                 action = video.next_action() => {
                     if self.core_state.call_slot.snapshot()? == o.owner {
@@ -2578,7 +2583,7 @@ where
             devices: self.devices.clone(),
             core_state: self.core_state.clone(),
             rooms: Arc::clone(&self.rooms),
-            directory: self.directory.clone(),
+            directories: Arc::clone(&self.directories),
             overlay: self.overlay.clone(),
             callbacks: Arc::clone(&self.callbacks),
         }
@@ -2619,6 +2624,7 @@ pub(crate) struct OptionalCallArgs<'a> {
     control_recv: &'a mut FramedRead<RecvStream, LengthDelimitedCodec>,
     message_receiver: &'a mut Receiver<ProtocolMessage>,
     state: &'a Arc<SessionState>,
+    directory: &'a DirectoryHandle,
 }
 
 struct SessionTransport {
@@ -2652,6 +2658,8 @@ pub(crate) struct SessionIo<'a> {
     pub(crate) message_channel: &'a mut (Sender<ProtocolMessage>, Receiver<ProtocolMessage>),
     pub(crate) keep_alive: &'a mut Interval,
     buffered_message: Option<ProtocolMessage>,
+    /// The directory of the iteration this session belongs to.
+    pub(crate) directory: &'a DirectoryHandle,
 }
 
 /// Drains a `SessionState::start_call` permit latched while a room handshake
@@ -2790,19 +2798,21 @@ where
 {
     /// Records that the user hung up on the pending outgoing call to `peer`.
     pub(crate) fn record_withdrawn_offer(&self, peer: PublicKey) {
-        self.directory.withdrawn().record(peer);
+        if let Some(directory) = self.directory() {
+            directory.withdrawn().record(peer);
+        }
     }
 
     /// Whether our own dial to `peer` is still connecting and will replace the current
     /// session through the collision tiebreaker once it lands.
-    async fn winning_dial_in_flight(&self, peer: PublicKey) -> bool {
-        self.directory.dials().in_flight(peer)
+    async fn winning_dial_in_flight(&self, directory: &DirectoryHandle, peer: PublicKey) -> bool {
+        directory.dials().in_flight(peer)
             && should_keep_new_session(&self.core_state.runtime.peer_id().await, &peer, true)
     }
 
     /// Waits, bounded, for our in-flight dials to `peer` to land or fail.
-    async fn wait_for_winning_dial(&self, peer: PublicKey) {
-        _ = timeout(WINNING_DIAL_WAIT, self.directory.dials().wait_landed(peer)).await;
+    async fn wait_for_winning_dial(&self, directory: &DirectoryHandle, peer: PublicKey) {
+        _ = timeout(WINNING_DIAL_WAIT, directory.dials().wait_landed(peer)).await;
     }
 
     /// Briefly waits for a collision replacement for `peer` to materialize while a
@@ -2811,6 +2821,7 @@ where
     /// (`CandidateRegistered`) both stop the wait promptly.
     async fn wait_for_pending_outgoing_replacement(
         &self,
+        directory: &DirectoryHandle,
         peer: PublicKey,
         session_id: Uuid,
         deadline: Instant,
@@ -2818,7 +2829,7 @@ where
         let mut poll = interval(PENDING_OUTGOING_REPLACEMENT_POLL);
         loop {
             poll.tick().await;
-            match self.directory.replacement_progress(peer, session_id).await {
+            match directory.replacement_progress(peer, session_id).await {
                 ReplacementProgress::Replaced => return PendingOutgoingWait::Replaced,
                 ReplacementProgress::CandidateRegistered => {
                     return PendingOutgoingWait::CandidateRegistered;

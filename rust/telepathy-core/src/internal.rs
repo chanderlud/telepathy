@@ -231,9 +231,13 @@ where
         if self.inner.core_state.runtime.stop_manager.is_cancelled() {
             return Err(ErrorKind::NoSessionForContact.into());
         }
-        self.manager
+        let Some(directory) = self
+            .manager
             .await_runtime_applied(&self.inner.core_state.runtime, operation)
-            .await?;
+            .await?
+        else {
+            return Ok(());
+        };
         if operation.is_cancelled() {
             return Ok(());
         }
@@ -241,7 +245,7 @@ where
         // The directory validates the current session and acquires or matches the
         // slot in one turn, capturing the exact owner this request established. Only
         // an acquisition owns a release: a match leaves the original owner in charge.
-        let directory = &self.inner.directory;
+        let call_slot = &self.inner.core_state.call_slot;
         let owner = loop {
             match directory.reserve_call(contact.peer_id).await? {
                 CallReservation::NoSession => {
@@ -268,25 +272,28 @@ where
         };
 
         if operation.is_cancelled() {
-            directory.cancel_call(owner).await?;
+            directory.cancel_call(owner, call_slot).await?;
             return Ok(());
         }
 
         #[cfg(target_family = "wasm")]
         {
             if let Err(error) = self.inner.devices.init_web_audio().await {
-                directory.cancel_call(owner).await?;
+                directory.cancel_call(owner, call_slot).await?;
                 return Err(error);
             }
             if operation.is_cancelled() {
-                directory.cancel_call(owner).await?;
+                directory.cancel_call(owner, call_slot).await?;
                 return Ok(());
             }
         }
 
         // Revalidate at handoff: notify the current session, or release this
         // request's own acquisition when none remains.
-        if directory.hand_off_call(contact.peer_id, owner).await? {
+        if directory
+            .hand_off_call(contact.peer_id, owner, call_slot)
+            .await?
+        {
             Ok(())
         } else {
             Err(ErrorKind::NoSessionForContact.into())
@@ -452,7 +459,9 @@ where
         }
         // The directory removes the entry and releases its pending call in one turn,
         // so a replacement that has already been published keeps its slot.
-        if let Some(state) = self.inner.directory.stop_peer(contact.peer_id).await {
+        if let Some(directory) = self.inner.directory()
+            && let Some(state) = directory.stop_peer(contact.peer_id).await
+        {
             state.teardown().await;
         }
         self.inner.rooms.request_reconcile();

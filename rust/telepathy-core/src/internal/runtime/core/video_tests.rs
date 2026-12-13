@@ -74,10 +74,24 @@ impl DirectCall {
             .await
             .unwrap();
         let core = handle.inner.clone();
+        let (directory, task) = DirectoryHandle::new(
+            core.core_state.call_slot.clone(),
+            Arc::clone(&core.core_state.audio),
+        );
+        tokio::spawn(task.run());
+        core.directories.install(&directory);
         let peer = client.id();
         let session = tokio::spawn(async move {
-            core.initialize_session(peer, inbound, None, None, None, &CancellationToken::new())
-                .await
+            core.initialize_session(
+                peer,
+                inbound,
+                None,
+                None,
+                None,
+                &CancellationToken::new(),
+                &directory,
+            )
+            .await
         });
         let (send, recv) = outbound.open_bi().await.unwrap();
         let frame = LengthDelimitedCodec::builder()

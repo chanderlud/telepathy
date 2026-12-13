@@ -68,6 +68,7 @@ pub enum ErrorKind {
     RuntimeSuperseded,
     RuntimeSetupFailed,
     RuntimeManagerStopped,
+    SessionDirectoryStopped,
     AttachmentsTooLarge,
     MpscSend,
     InvalidModel,
@@ -264,6 +265,8 @@ impl Display for Error {
                 ErrorKind::RuntimeManagerStopped =>
                     "Session manager stopped before the runtime configuration was applied"
                         .to_string(),
+                ErrorKind::SessionDirectoryStopped =>
+                    "Session directory stopped unexpectedly".to_string(),
                 ErrorKind::AttachmentsTooLarge => "Attachments too large".to_string(),
                 ErrorKind::MpscSend => "Channel closed (mpsc send failed)".to_string(),
                 ErrorKind::InvalidModel => "Invalid RNN model".to_string(),

@@ -1,6 +1,7 @@
 //! Start submission against a bounded dial queue the test owns, so a full
 //! queue stays full exactly as long as the test decides.
 use super::{ManagerHandle, START_QUEUE_CAPACITY};
+use crate::internal::directory::DirectoryHandle;
 use crate::internal::error::ErrorKind;
 use crate::internal::runtime::TelepathyCore;
 use crate::native::NativeCallbacks;
@@ -9,6 +10,7 @@ use crate::types::{CodecConfig, Contact, NetworkConfig, ScreenshareConfig};
 use iroh::{PublicKey, SecretKey};
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 use telepathy_audio::devices::CpalAudioHost;
@@ -54,16 +56,26 @@ fn contact(nickname: &str) -> Contact {
 
 /// Publishes readiness for the current revision with a queue nobody drains
 /// until the test receives from it, as a manager blocked after a dequeue.
-async fn ready(core: &Core) -> Receiver<(PublicKey, u64)> {
+async fn ready(core: &Core) -> (Receiver<(PublicKey, u64)>, DirectoryHandle) {
     let runtime = &core.core_state.runtime;
     runtime.set_identity(SecretKey::generate()).await;
     let (queue, starts) = channel(START_QUEUE_CAPACITY);
+    let directory = directory(core);
     assert!(
         runtime
-            .mark_runtime_applied(runtime.revision().unwrap(), queue)
+            .mark_runtime_applied(runtime.revision().unwrap(), queue, directory.clone())
             .unwrap()
     );
-    starts
+    (starts, directory)
+}
+
+fn directory(core: &Core) -> DirectoryHandle {
+    let (directory, task) = DirectoryHandle::new(
+        core.core_state.call_slot.clone(),
+        Arc::clone(&core.core_state.audio),
+    );
+    tokio::spawn(task.run());
+    directory
 }
 
 async fn fill(manager: &ManagerHandle, core: &Core) -> Vec<Contact> {
@@ -91,7 +103,7 @@ async fn assert_pending(mut future: Pin<&mut impl Future>, reason: &str) {
 async fn dropping_prepare_resumes_a_start_stalled_on_a_full_queue() {
     let core = core();
     let manager = started();
-    let mut starts = ready(&core).await;
+    let (mut starts, directory) = ready(&core).await;
     let queued = fill(&manager, &core).await;
 
     let late = contact("Noor Haddad");
@@ -132,7 +144,7 @@ async fn dropping_prepare_resumes_a_start_stalled_on_a_full_queue() {
     let (peer, attempt) = starts.recv().await.expect("the resumed start");
     assert_eq!(peer, late.peer_id);
     assert!(
-        core.directory
+        directory
             .is_current_direct_attempt(late.peer_id, attempt)
             .await,
         "the submitted attempt must be the peer's live attempt"
@@ -144,7 +156,7 @@ async fn committing_prepare_supersedes_a_start_stalled_on_a_full_queue() {
     let core = core();
     let manager = started();
     let runtime = &core.core_state.runtime;
-    let _starts = ready(&core).await;
+    let _ready = ready(&core).await;
     fill(&manager, &core).await;
 
     let late = contact("Noor Haddad");
@@ -177,7 +189,7 @@ async fn committing_prepare_supersedes_a_start_stalled_on_a_full_queue() {
     let (queue, _replacement_starts) = channel(START_QUEUE_CAPACITY);
     assert!(
         runtime
-            .mark_runtime_applied(runtime.revision().unwrap(), queue)
+            .mark_runtime_applied(runtime.revision().unwrap(), queue, directory(&core))
             .unwrap()
     );
     timeout(TEST_TIMEOUT, commit)

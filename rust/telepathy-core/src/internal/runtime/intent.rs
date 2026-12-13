@@ -1,5 +1,6 @@
 use crate::internal::Result;
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
+use crate::internal::directory::DirectoryHandle;
 use crate::internal::error::ErrorKind;
 use crate::types::{Contact, NetworkConfig};
 use iroh::{PublicKey, SecretKey};
@@ -49,11 +50,18 @@ pub(crate) struct RuntimeSnapshot {
 
 pub(crate) type DialQueue = Sender<(PublicKey, u64)>;
 
-/// The queue itself identifies an iteration. Retrying the same revision
-/// publishes a different queue, so a blocked submission cannot follow it.
+/// A ready iteration's dial queue and session directory. The queue itself
+/// identifies the iteration: retrying the same revision publishes a different
+/// queue, so a blocked submission cannot follow it.
+#[derive(Clone)]
+pub(crate) struct ReadyRuntime {
+    pub(crate) queue: DialQueue,
+    pub(crate) directory: DirectoryHandle,
+}
+
 enum Readiness {
     Pending,
-    Ready(DialQueue),
+    Ready(ReadyRuntime),
     Failed,
 }
 
@@ -64,11 +72,15 @@ struct DesiredRuntime {
 }
 
 impl DesiredRuntime {
-    fn queue(&self) -> Option<&DialQueue> {
+    fn ready(&self) -> Option<&ReadyRuntime> {
         match &self.readiness {
-            Readiness::Ready(queue) => Some(queue),
+            Readiness::Ready(ready) => Some(ready),
             _ => None,
         }
+    }
+
+    fn queue(&self) -> Option<&DialQueue> {
+        self.ready().map(|ready| &ready.queue)
     }
 
     fn check_queue(&self, queue: &DialQueue) -> Result<()> {
@@ -159,7 +171,7 @@ impl RuntimeIntent {
     pub(super) async fn record_start(
         &self,
         contact: &Contact,
-    ) -> Result<(u64, CancellationToken, Option<DialQueue>)> {
+    ) -> Result<(u64, CancellationToken, Option<ReadyRuntime>)> {
         // A request already waiting behind a prepared switch must not add
         // the old identity's contact to the replacement when the gate opens.
         let (expected, superseded, original_queue) = {
@@ -167,7 +179,7 @@ impl RuntimeIntent {
             (
                 runtime.snapshot.revision,
                 runtime.snapshot.cancellation.clone(),
-                runtime.queue().cloned(),
+                runtime.ready().cloned(),
             )
         };
         let _gate = select! {
@@ -180,8 +192,8 @@ impl RuntimeIntent {
         if runtime.snapshot.revision != expected {
             return Err(ErrorKind::RuntimeSuperseded.into());
         }
-        if let Some(queue) = original_queue.as_ref() {
-            runtime.check_queue(queue)?;
+        if let Some(original) = original_queue.as_ref() {
+            runtime.check_queue(&original.queue)?;
         }
         let contacts = &mut runtime.snapshot.contacts;
         if !contacts
@@ -190,15 +202,20 @@ impl RuntimeIntent {
         {
             contacts.push(contact.clone());
         }
-        Ok((expected, superseded, runtime.queue().cloned()))
+        Ok((expected, superseded, runtime.ready().cloned()))
     }
 
-    pub(super) fn mark_runtime_applied(&self, revision: u64, queue: DialQueue) -> Result<bool> {
+    pub(super) fn mark_runtime_applied(
+        &self,
+        revision: u64,
+        queue: DialQueue,
+        directory: DirectoryHandle,
+    ) -> Result<bool> {
         let mut runtime = self.desired()?;
         if runtime.snapshot.revision != revision || self.stop_manager.is_cancelled() {
             return Ok(false);
         }
-        runtime.readiness = Readiness::Ready(queue);
+        runtime.readiness = Readiness::Ready(ReadyRuntime { queue, directory });
         self.runtime_applied.notify_waiters();
         Ok(true)
     }
@@ -217,7 +234,7 @@ impl RuntimeIntent {
         Ok(())
     }
 
-    pub(super) async fn wait_for_runtime_applied(&self, revision: u64) -> Result<DialQueue> {
+    pub(super) async fn wait_for_runtime_applied(&self, revision: u64) -> Result<ReadyRuntime> {
         loop {
             let notified = self.runtime_applied.notified();
             tokio::pin!(notified);
@@ -231,7 +248,7 @@ impl RuntimeIntent {
                     return Err(ErrorKind::RuntimeManagerStopped.into());
                 }
                 match &runtime.readiness {
-                    Readiness::Ready(queue) => return Ok(queue.clone()),
+                    Readiness::Ready(ready) => return Ok(ready.clone()),
                     Readiness::Failed => return Err(ErrorKind::RuntimeSetupFailed.into()),
                     Readiness::Pending => {}
                 }
@@ -380,11 +397,22 @@ mod prepared_switch_tests {
     #[tokio::test]
     async fn readiness_rejects_stale_revisions_and_queues_from_same_revision_retries() {
         let state = RuntimeIntent::new(&Default::default());
+        let directory = || {
+            crate::internal::directory::DirectoryHandle::new(
+                CallSlot::default(),
+                Default::default(),
+            )
+            .0
+        };
         let first = state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new());
         let (old, _old_receiver) = tokio::sync::mpsc::channel(8);
-        assert!(state.mark_runtime_applied(first, old.clone()).unwrap());
+        assert!(
+            state
+                .mark_runtime_applied(first, old.clone(), directory())
+                .unwrap()
+        );
         let captured = state.wait_for_runtime_applied(first).await.unwrap();
-        assert!(captured.same_channel(&old));
+        assert!(captured.queue.same_channel(&old));
 
         // A prepared switch can keep the gate busy through a worker failure
         // and retry. Even an open sender from the retired iteration is stale.
@@ -402,16 +430,20 @@ mod prepared_switch_tests {
         }
         state.withdraw();
         let (retry, _receiver) = tokio::sync::mpsc::channel(8);
-        assert!(state.mark_runtime_applied(first, retry.clone()).unwrap());
+        assert!(
+            state
+                .mark_runtime_applied(first, retry.clone(), directory())
+                .unwrap()
+        );
         drop(gate);
         assert!(matches!(
-            start.await.unwrap_err().kind,
+            start.await.err().expect("a stale start must fail").kind,
             super::ErrorKind::RuntimeNotReady
         ));
         assert!(state.desired_runtime().unwrap().contacts.is_empty());
 
         let mut submissions = 0;
-        let stale = state.submit_if_current(first, &captured, || submissions += 1);
+        let stale = state.submit_if_current(first, &captured.queue, || submissions += 1);
         assert!(matches!(
             stale.unwrap_err().kind,
             super::ErrorKind::RuntimeNotReady
@@ -423,16 +455,25 @@ mod prepared_switch_tests {
 
         let next = state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new());
         assert_ne!(first, next);
-        assert!(!state.mark_runtime_applied(first, old).unwrap());
-        let stale = state.wait_for_runtime_applied(first).await.unwrap_err();
+        assert!(!state.mark_runtime_applied(first, old, directory()).unwrap());
+        let stale = state
+            .wait_for_runtime_applied(first)
+            .await
+            .err()
+            .expect("stale readiness must fail");
         assert!(matches!(stale.kind, super::ErrorKind::RuntimeSuperseded));
         let (current, _receiver) = tokio::sync::mpsc::channel(8);
-        assert!(state.mark_runtime_applied(next, current.clone()).unwrap());
+        assert!(
+            state
+                .mark_runtime_applied(next, current.clone(), directory())
+                .unwrap()
+        );
         assert!(
             state
                 .wait_for_runtime_applied(next)
                 .await
                 .unwrap()
+                .queue
                 .same_channel(&current)
         );
     }

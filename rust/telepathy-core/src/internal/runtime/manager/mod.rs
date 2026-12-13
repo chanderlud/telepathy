@@ -4,9 +4,10 @@ mod iteration;
 mod tests;
 
 use super::{
-    CoreState, JoinHandle, RuntimeIntent, RuntimeSnapshot, TelepathyCore,
+    CoreState, JoinHandle, ReadyRuntime, RuntimeIntent, RuntimeSnapshot, TelepathyCore,
     manager_states::ManagerStates, retry::manager_retry_delay_ms, spawn_task,
 };
+use crate::internal::directory::DirectoryHandle;
 use crate::internal::{
     Result, call::slot::CallSlotState, callbacks::CoreCallbacks, error::ErrorKind,
 };
@@ -107,12 +108,12 @@ impl ManagerHandle {
         H: AudioHost + Send + Sync + Clone + 'static,
     {
         let runtime = &core.core_state.runtime;
-        let (revision, superseded, queue) = runtime.record_start(contact).await?;
+        let (revision, superseded, ready) = runtime.record_start(contact).await?;
         if !self.started {
             return Err(ErrorKind::RuntimeNotReady.into());
         }
-        let queue = match queue {
-            Some(queue) => queue,
+        let ReadyRuntime { queue, directory } = match ready {
+            Some(ready) => ready,
             None => timeout(
                 START_SESSION_RUNTIME_TIMEOUT,
                 runtime.wait_for_runtime_applied(revision),
@@ -140,7 +141,7 @@ impl ManagerHandle {
                     break (gate, permit);
                 }
             };
-            core.directory
+            directory
                 .submit_start(
                     Arc::clone(runtime),
                     revision,
@@ -159,11 +160,13 @@ impl ManagerHandle {
         }
     }
 
+    /// Waits for the current revision and returns its directory, or `None`
+    /// when `operation` is cancelled first.
     pub(crate) async fn await_runtime_applied(
         &self,
         runtime: &RuntimeIntent,
         operation: &CancellationToken,
-    ) -> Result<()> {
+    ) -> Result<Option<DirectoryHandle>> {
         if !self.started {
             return Err(ErrorKind::RuntimeNotReady.into());
         }
@@ -171,8 +174,10 @@ impl ManagerHandle {
         let wait = async {
             select! {
                 biased;
-                _ = operation.cancelled() => Ok(()),
-                result = runtime.wait_for_runtime_applied(revision) => result.map(drop),
+                _ = operation.cancelled() => Ok(None),
+                result = runtime.wait_for_runtime_applied(revision) => {
+                    result.map(|ready| Some(ready.directory))
+                }
             }
         };
         timeout(START_SESSION_RUNTIME_TIMEOUT, wait)
