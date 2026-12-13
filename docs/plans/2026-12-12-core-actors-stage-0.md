@@ -67,7 +67,7 @@ Use the [module layout from stage 1 onward](2026-12-12-001-refactor-telepathy-co
 
 Keep the tests below running until a production transition can reproduce the same ordering. Land the replacement before removing its lock or channel. Retain real competing connections alongside owner-level tests for exact UUID and generation decisions.
 
-Direct counts changed from 60 to 52 session reads, 20 to 18 writes and 56 to 50 slot accesses. The 33 room generation reads, two map clones, one core clone and one start sender access remain. The following checklist includes uses through aliases and notifications on captured sessions.
+Direct counts changed from 60 to 52 session reads, 20 to 18 writes and 56 to 50 slot accesses. At stage 0, 33 room generation reads, two map clones, one core clone and one start sender access remained. The following checklist includes uses through aliases and notifications on captured sessions.
 
 | Stage | Test or group | Required ordering and assertion |
 | --- | --- | --- |
@@ -76,7 +76,8 @@ Direct counts changed from 60 to 52 session reads, 20 to 18 writes and 56 to 50 
 | 2a–2b | `cancelled_room_join_while_queuing_members_resolves_and_tears_down` | Hold the cloned map during member lookup after publication. Cancel and verify that teardown completes and clears the generation. |
 | 2b, 3b | `room_reconcile_discards_stale_generation_after_teardown` | Block reconciliation through the cloned map. An old snapshot cannot dial after teardown and rejoin. |
 | 2b, 5a | `aborted_room_admission_discards_latched_start_call_permit`, `room_end_releases_slot_and_allows_rejoin` | Inject latched starts during admission and live room legs. Abort or leave without a phantom direct call or stale leave on rejoin. |
-| 3b | `race_room_controller_shutdown_never_returns_while_join_controller_is_in_setup` | Await `start_sender.closed()` before opening the input gate. The manager must have passed room drain. The earlier Stopped callback alone cannot prove this. |
+| 3b | `race_room_controller_shutdown_never_returns_while_join_controller_is_in_setup` | Stage 3 replaced `start_sender.closed()` with `wait_for_manager_exit()` before opening the input gate. The manager must have passed room drain. The earlier Stopped callback alone cannot prove this. |
+| 3c–4c | [Readiness tests](../../rust/telepathy-core/tests/core_integration_test/runtime_readiness.rs) for starts stalled on a full queue | A held map writer parks the first dequeued dial. Fill all eight remaining entries, then prepare a switch while a tenth start waits. Preserve drop, commit and contact isolation checks when the directory replaces the map barrier. |
 | 4a–4c | Session reads in `common`, manager dials, session collisions, calls and rooms | Preserve exact replacement UUIDs, absence after drain, single winner, buffered delivery and mesh cardinality. A historical Connected callback cannot identify the current owner. |
 | 4b–4c | `cancelled_idempotent_retry_preserves_original_pending_call_generation` | Cancel a retry between validation and reservation. The original generation and offer remain live. |
 | 4b | `stale_collision_loser_cleanup_preserves_replacement_pending_outgoing` | Publish the winner before predecessor cleanup. Keep the pending outgoing intent on the winner. |

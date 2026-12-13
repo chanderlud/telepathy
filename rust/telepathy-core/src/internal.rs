@@ -15,9 +15,9 @@ use crate::internal::call::slot::{CallSlotAcquireResult, CallSlotState};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::error::{Error, ErrorKind};
 use crate::internal::messages::{Attachment, ProtocolMessage};
-use crate::internal::runtime::PreparedIdentitySwitch;
 use crate::internal::runtime::TelepathyCore;
 pub(crate) use crate::internal::runtime::{JoinHandle, spawn_task};
+use crate::internal::runtime::{ManagerHandle, PreparedIdentitySwitch};
 use crate::overlay::Overlay;
 use crate::types::{
     ChatMessage, CodecConfig, Contact, NetworkConfig, ScreenshareConfig, VideoCapabilities,
@@ -43,11 +43,6 @@ use tracing::{debug, error, info, info_span, warn};
 use wasmtimer::tokio::timeout;
 
 type Result<T> = std::result::Result<T, Error>;
-
-/// Upper bound on how long `try_start_session` will wait for the manager to
-/// apply the runtime before returning `RuntimeNotReady`. Bounds the damage of
-/// a stalled or panicked manager task that never calls `mark_runtime_applied`.
-const START_SESSION_RUNTIME_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Upper bound on how long `TelepathyHandle::end_call` will wait for the call
 /// slot to be released before returning. Long enough to absorb controller
@@ -150,8 +145,8 @@ where
 {
     pub inner: TelepathyCore<C, H>,
 
-    /// contains handles to the manager thread & room managers
-    handles: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    manager: ManagerHandle,
+    room_controllers: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl<C, H> TelepathyHandle<C, H>
@@ -177,14 +172,18 @@ where
                 codec_config,
                 callbacks,
             ),
-            handles: Default::default(),
+            manager: Default::default(),
+            room_controllers: Default::default(),
         }
     }
 
     pub async fn start_manager(&mut self) {
-        if let Some(handle) = self.inner.start_manager().await {
-            self.handles.lock().await.push(handle);
-        }
+        self.manager.start(&self.inner);
+    }
+
+    /// Wait for endpoint and session teardown, independently of room controllers.
+    pub async fn wait_for_manager_exit(&self) {
+        self.manager.join().await;
     }
 
     /// Spawns the manager (if needed) and blocks until the runtime revision is
@@ -192,13 +191,7 @@ where
     /// observe `ManagerState::Active` via callbacks; this is retained for
     /// callers that need the synchronous readiness guarantee.
     pub async fn start_manager_and_wait(&mut self) -> Result<()> {
-        self.start_manager().await;
-        let revision = self.inner.core_state.runtime.desired_runtime()?.revision;
-        self.inner
-            .core_state
-            .runtime
-            .wait_for_runtime_applied(revision)
-            .await
+        self.manager.start_and_wait(&self.inner).await
     }
 
     /// Tries to start a session for a contact
@@ -209,61 +202,7 @@ where
     }
 
     pub async fn try_start_session(&self, contact: &Contact) -> Result<()> {
-        let _session_gate = self
-            .inner
-            .core_state
-            .runtime
-            .identity_session_gate
-            .lock()
-            .await;
-        self.inner
-            .core_state
-            .runtime
-            .add_desired_contact_infallible(contact.clone());
-        self.await_runtime_applied(&CancellationToken::new())
-            .await?;
-        let attempt_id = self.inner.begin_direct_attempt(contact.peer_id);
-        self.dial_session(contact, attempt_id).await?;
-        Ok(())
-    }
-
-    async fn dial_session(&self, contact: &Contact, attempt_id: u64) -> Result<()> {
-        if let Some(ref sender) = self.inner.start_session
-            && sender.send((contact.peer_id, attempt_id)).await.is_err()
-        {
-            error!("start_session channel is closed");
-            self.inner
-                .complete_direct_attempt(contact.peer_id, attempt_id);
-            return Err(ErrorKind::RuntimeNotReady.into());
-        }
-        if self.inner.start_session.is_none() {
-            self.inner
-                .complete_direct_attempt(contact.peer_id, attempt_id);
-            return Err(ErrorKind::RuntimeNotReady.into());
-        }
-        Ok(())
-    }
-
-    /// Waits for the manager to apply the current runtime revision, bounded by
-    /// `START_SESSION_RUNTIME_TIMEOUT`. Returns `RuntimeNotReady` immediately
-    /// if no manager has been started, or on timeout. Selects against
-    /// `operation` so a cancelled start_call / join_room does not block on a
-    /// stalled manager.
-    async fn await_runtime_applied(&self, operation: &CancellationToken) -> Result<()> {
-        if self.inner.start_session.is_none() {
-            return Err(ErrorKind::RuntimeNotReady.into());
-        }
-        let revision = self.inner.core_state.runtime.desired_runtime()?.revision;
-        let wait = async {
-            tokio::select! {
-                biased;
-                _ = operation.cancelled() => Ok(()),
-                result = self.inner.core_state.runtime.wait_for_runtime_applied(revision) => result,
-            }
-        };
-        timeout(START_SESSION_RUNTIME_TIMEOUT, wait)
-            .await
-            .unwrap_or_else(|_| Err(ErrorKind::RuntimeNotReady.into()))
+        self.manager.start_session(&self.inner, contact).await
     }
 
     /// Attempts to start a call through an existing session.
@@ -285,7 +224,15 @@ where
         if operation.is_cancelled() {
             return Ok(());
         }
-        self.await_runtime_applied(operation).await?;
+        // After shutdown no session or pending attempt can still become
+        // callable. A readiness wait interrupted in progress retains its
+        // distinct RuntimeManagerStopped outcome.
+        if self.inner.core_state.runtime.stop_manager.is_cancelled() {
+            return Err(ErrorKind::NoSessionForContact.into());
+        }
+        self.manager
+            .await_runtime_applied(&self.inner.core_state.runtime, operation)
+            .await?;
         if operation.is_cancelled() {
             return Ok(());
         }
@@ -491,29 +438,18 @@ where
         if operation.is_cancelled() {
             return Ok(());
         }
-        self.await_runtime_applied(operation).await?;
+        self.manager
+            .await_runtime_applied(&self.inner.core_state.runtime, operation)
+            .await?;
 
         self.inner
-            .join_room(member_strings, operation, &self.handles)
+            .join_room(member_strings, operation, &self.room_controllers)
             .await
     }
 
     /// Restarts the session manager
     pub async fn restart_manager(&self) -> Result<()> {
-        if self.inner.core_state.call_slot.current() != CallSlotState::Idle {
-            return Err(ErrorKind::ManagerRestartDuringCall.into());
-        }
-        let revision = self
-            .inner
-            .core_state
-            .runtime
-            .restart_desired_runtime_infallible();
-        self.inner
-            .core_state
-            .runtime
-            .wait_for_runtime_applied(revision)
-            .await?;
-        Ok(())
+        self.manager.restart(&self.inner.core_state).await
     }
 
     pub async fn prepare_identity_switch(
@@ -532,10 +468,12 @@ where
 
     /// shuts down the entire rust backend
     pub async fn shutdown(&self) {
-        // stops sessions & manager
-        self.inner.shutdown().await;
-        // wait for manager & any room controllers to join
-        let handles: Vec<_> = self.handles.lock().await.drain(..).collect();
+        // Seal room registration before draining the controllers. The manager
+        // owns the session drain and must signal Stopped before starting it.
+        self.inner.core_state.runtime.stop_manager.cancel();
+        self.inner.rooms.cancel_unpublished();
+        self.wait_for_manager_exit().await;
+        let handles: Vec<_> = self.room_controllers.lock().await.drain(..).collect();
         for handle in handles {
             if let Err(error) = handle.await {
                 error!(event = "shutdown_task_join_failed", error = %error);
@@ -591,7 +529,8 @@ where
 
     /// Blocks while an audio test is running
     pub async fn audio_test(&self) -> Result<()> {
-        self.await_runtime_applied(&CancellationToken::new())
+        self.manager
+            .await_runtime_applied(&self.inner.core_state.runtime, &CancellationToken::new())
             .await?;
         if !self
             .inner

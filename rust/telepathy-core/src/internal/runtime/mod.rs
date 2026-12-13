@@ -1,6 +1,7 @@
 mod core;
 mod endpoint;
 mod intent;
+mod manager;
 mod manager_states;
 mod peer_crypto;
 pub(crate) mod retry;
@@ -9,6 +10,7 @@ pub(crate) mod room_dials;
 pub use core::{CoreState, TelepathyCore};
 pub use intent::PreparedIdentitySwitch;
 pub(crate) use intent::{RuntimeIntent, RuntimeSnapshot};
+pub(crate) use manager::ManagerHandle;
 
 #[cfg(feature = "flutter")]
 pub(crate) use flutter_rust_bridge::JoinHandle;

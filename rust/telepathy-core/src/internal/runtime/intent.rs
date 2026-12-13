@@ -3,10 +3,9 @@ use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
 use crate::internal::error::ErrorKind;
 use crate::types::{Contact, NetworkConfig};
 use iroh::{PublicKey, SecretKey};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use tokio::select;
-use tokio::sync::{Mutex, Notify, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock, mpsc::Sender};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
@@ -21,11 +20,6 @@ pub(crate) struct RuntimeIntent {
     /// Runtime configuration the manager is converging toward.
     desired_runtime: StdMutex<DesiredRuntime>,
 
-    /// Revision last published by an active manager using the matching desired runtime.
-    applied_runtime_revision: AtomicU64,
-
-    failed_runtime_revision: AtomicU64,
-
     runtime_applied: Notify,
 
     /// Serializes public session starts with identity-switch installation.
@@ -39,8 +33,6 @@ impl RuntimeIntent {
     pub(crate) fn new(network_config: &NetworkConfig) -> Self {
         Self {
             network_config: network_config.clone(),
-            applied_runtime_revision: AtomicU64::new(u64::MAX),
-            failed_runtime_revision: AtomicU64::new(u64::MAX),
             ..Self::default()
         }
     }
@@ -55,14 +47,42 @@ pub(crate) struct RuntimeSnapshot {
     pub(crate) cancellation: CancellationToken,
 }
 
+pub(super) type DialQueue = Sender<(PublicKey, u64)>;
+
+/// The queue itself identifies an iteration. Retrying the same revision
+/// publishes a different queue, so a blocked submission cannot follow it.
+enum Readiness {
+    Pending,
+    Ready(DialQueue),
+    Failed,
+}
+
 /// Latest requested runtime. Replacing it cancels obsolete manager setup.
 struct DesiredRuntime {
     snapshot: RuntimeSnapshot,
+    readiness: Readiness,
+}
+
+impl DesiredRuntime {
+    fn queue(&self) -> Option<&DialQueue> {
+        match &self.readiness {
+            Readiness::Ready(queue) => Some(queue),
+            _ => None,
+        }
+    }
+
+    fn check_queue(&self, queue: &DialQueue) -> Result<()> {
+        if queue.is_closed() || !self.queue().is_some_and(|live| live.same_channel(queue)) {
+            return Err(ErrorKind::RuntimeNotReady.into());
+        }
+        Ok(())
+    }
 }
 
 impl Default for DesiredRuntime {
     fn default() -> Self {
         Self {
+            readiness: Readiness::Pending,
             snapshot: RuntimeSnapshot {
                 identity: None,
                 contacts: Vec::new(),
@@ -74,127 +94,147 @@ impl Default for DesiredRuntime {
 }
 
 impl RuntimeIntent {
-    pub(crate) fn desired_runtime(&self) -> Result<RuntimeSnapshot> {
+    fn desired(&self) -> Result<MutexGuard<'_, DesiredRuntime>> {
         self.desired_runtime
             .lock()
-            .map(|runtime| runtime.snapshot.clone())
             .map_err(|_| ErrorKind::Poison("desired runtime mutex poisoned").into())
     }
 
-    pub(crate) fn replace_desired_runtime_infallible(
+    fn desired_infallible(&self) -> MutexGuard<'_, DesiredRuntime> {
+        self.desired_runtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(super) fn desired_runtime(&self) -> Result<RuntimeSnapshot> {
+        Ok(self.desired()?.snapshot.clone())
+    }
+
+    pub(super) fn revision(&self) -> Result<u64> {
+        Ok(self.desired()?.snapshot.revision)
+    }
+
+    // Replacing a revision and invalidating its queue are one transition.
+    // Restart and removal must not write back a stale copy of the contacts.
+    fn advance(&self, runtime: &mut DesiredRuntime) -> u64 {
+        runtime.snapshot.cancellation.cancel();
+        runtime.snapshot.cancellation = CancellationToken::new();
+        runtime.snapshot.revision = runtime.snapshot.revision.wrapping_add(1);
+        runtime.readiness = Readiness::Pending;
+        self.runtime_applied.notify_waiters();
+        runtime.snapshot.revision
+    }
+
+    fn replace_desired_runtime_infallible(
         &self,
         identity: SecretKey,
         contacts: Vec<Contact>,
     ) -> u64 {
-        let mut runtime = match self.desired_runtime.lock() {
-            Ok(runtime) => runtime,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        runtime.snapshot.cancellation.cancel();
-        let revision = runtime.snapshot.revision.wrapping_add(1);
-        runtime.snapshot = RuntimeSnapshot {
-            identity: Some(identity),
-            contacts,
-            revision,
-            cancellation: CancellationToken::new(),
-        };
-        self.failed_runtime_revision.store(u64::MAX, Relaxed);
-        self.runtime_applied.notify_waiters();
-        revision
+        let mut runtime = self.desired_infallible();
+        runtime.snapshot.identity = Some(identity);
+        runtime.snapshot.contacts = contacts;
+        self.advance(&mut runtime)
     }
 
-    pub(crate) fn replace_desired_identity_infallible(&self, identity: SecretKey) -> u64 {
-        let contacts = match self.desired_runtime.lock() {
-            Ok(runtime) => runtime.snapshot.contacts.clone(),
-            Err(poisoned) => poisoned.into_inner().snapshot.contacts.clone(),
-        };
-        self.replace_desired_runtime_infallible(identity, contacts)
-    }
-
-    pub(crate) fn restart_desired_runtime_infallible(&self) -> u64 {
-        let runtime = match self.desired_runtime.lock() {
-            Ok(runtime) => runtime.snapshot.clone(),
-            Err(poisoned) => poisoned.into_inner().snapshot.clone(),
-        };
-        match runtime.identity {
-            Some(identity) => self.replace_desired_runtime_infallible(identity, runtime.contacts),
-            None => runtime.revision,
+    pub(super) fn restart_desired_runtime_infallible(&self) -> u64 {
+        let mut runtime = self.desired_infallible();
+        if runtime.snapshot.identity.is_some() {
+            self.advance(&mut runtime);
         }
+        runtime.snapshot.revision
     }
 
     pub(crate) fn remove_desired_contact_infallible(&self, peer: PublicKey) {
-        let runtime = match self.desired_runtime.lock() {
-            Ok(runtime) => runtime.snapshot.clone(),
-            Err(poisoned) => poisoned.into_inner().snapshot.clone(),
+        let mut runtime = self.desired_infallible();
+        if runtime.snapshot.identity.is_some() {
+            let contacts = &mut runtime.snapshot.contacts;
+            let previous = contacts.len();
+            contacts.retain(|contact| contact.peer_id != peer);
+            if contacts.len() != previous {
+                self.advance(&mut runtime);
+            }
+        }
+    }
+
+    pub(super) async fn record_start(
+        &self,
+        contact: &Contact,
+    ) -> Result<(u64, CancellationToken, Option<DialQueue>)> {
+        // A request already waiting behind a prepared switch must not add
+        // the old identity's contact to the replacement when the gate opens.
+        let (expected, superseded, original_queue) = {
+            let runtime = self.desired()?;
+            (
+                runtime.snapshot.revision,
+                runtime.snapshot.cancellation.clone(),
+                runtime.queue().cloned(),
+            )
         };
-        let contacts: Vec<_> = runtime
-            .contacts
-            .iter()
-            .filter(|contact| contact.peer_id != peer)
-            .cloned()
-            .collect();
-        if contacts.len() != runtime.contacts.len()
-            && let Some(identity) = runtime.identity
-        {
-            self.replace_desired_runtime_infallible(identity, contacts);
-        }
-    }
-
-    pub(crate) fn add_desired_contact_infallible(&self, contact: Contact) {
-        let mut runtime = match self.desired_runtime.lock() {
-            Ok(runtime) => runtime,
-            Err(poisoned) => poisoned.into_inner(),
+        let _gate = select! {
+            biased;
+            _ = superseded.cancelled() => return Err(ErrorKind::RuntimeSuperseded.into()),
+            _ = self.stop_manager.cancelled() => return Err(ErrorKind::RuntimeNotReady.into()),
+            gate = self.identity_session_gate.lock() => gate,
         };
-        if runtime
-            .snapshot
-            .contacts
+        let mut runtime = self.desired()?;
+        if runtime.snapshot.revision != expected {
+            return Err(ErrorKind::RuntimeSuperseded.into());
+        }
+        if let Some(queue) = original_queue.as_ref() {
+            runtime.check_queue(queue)?;
+        }
+        let contacts = &mut runtime.snapshot.contacts;
+        if !contacts
             .iter()
-            .all(|existing| existing.peer_id != contact.peer_id)
+            .any(|existing| existing.peer_id == contact.peer_id)
         {
-            runtime.snapshot.contacts.push(contact);
+            contacts.push(contact.clone());
         }
+        Ok((expected, superseded, runtime.queue().cloned()))
     }
 
-    pub(crate) fn is_runtime_applied(&self) -> Result<bool> {
-        Ok(self.desired_runtime()?.revision == self.applied_runtime_revision.load(Relaxed))
+    pub(super) fn mark_runtime_applied(&self, revision: u64, queue: DialQueue) -> Result<bool> {
+        let mut runtime = self.desired()?;
+        if runtime.snapshot.revision != revision || self.stop_manager.is_cancelled() {
+            return Ok(false);
+        }
+        runtime.readiness = Readiness::Ready(queue);
+        self.runtime_applied.notify_waiters();
+        Ok(true)
     }
 
-    pub(crate) fn mark_runtime_applied(&self, revision: u64) -> Result<bool> {
-        if self.desired_runtime()?.revision == revision {
-            self.applied_runtime_revision.store(revision, Relaxed);
+    pub(super) fn withdraw(&self) {
+        // Iterations run serially. A replacement revision is already pending.
+        self.desired_infallible().readiness = Readiness::Pending;
+    }
+
+    pub(super) fn mark_runtime_setup_failed(&self, revision: u64) -> Result<()> {
+        let mut runtime = self.desired()?;
+        if runtime.snapshot.revision == revision {
+            runtime.readiness = Readiness::Failed;
             self.runtime_applied.notify_waiters();
-            Ok(true)
-        } else {
-            Ok(false)
         }
+        Ok(())
     }
 
-    pub(crate) fn mark_runtime_setup_failed(&self, revision: u64) -> Result<bool> {
-        if self.desired_runtime()?.revision == revision {
-            self.failed_runtime_revision.store(revision, Relaxed);
-            self.runtime_applied.notify_waiters();
-            Ok(true)
-        } else {
-            Ok(false)
-        }
-    }
-
-    pub(crate) async fn wait_for_runtime_applied(&self, revision: u64) -> Result<()> {
+    pub(super) async fn wait_for_runtime_applied(&self, revision: u64) -> Result<DialQueue> {
         loop {
             let notified = self.runtime_applied.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            if self.desired_runtime()?.revision != revision {
-                return Err(ErrorKind::RuntimeSuperseded.into());
-            }
-            if self.applied_runtime_revision.load(Relaxed) == revision {
-                return Ok(());
-            }
-            if self.failed_runtime_revision.load(Relaxed) == revision {
-                return Err(ErrorKind::RuntimeSetupFailed.into());
-            }
-            if self.stop_manager.is_cancelled() {
-                return Err(ErrorKind::RuntimeManagerStopped.into());
+            {
+                let runtime = self.desired()?;
+                if runtime.snapshot.revision != revision {
+                    return Err(ErrorKind::RuntimeSuperseded.into());
+                }
+                if self.stop_manager.is_cancelled() {
+                    return Err(ErrorKind::RuntimeManagerStopped.into());
+                }
+                match &runtime.readiness {
+                    Readiness::Ready(queue) => return Ok(queue.clone()),
+                    Readiness::Failed => return Err(ErrorKind::RuntimeSetupFailed.into()),
+                    Readiness::Pending => {}
+                }
             }
             select! {
                 biased;
@@ -202,6 +242,26 @@ impl RuntimeIntent {
                 _ = notified => (),
             }
         }
+    }
+
+    /// Keep the revision lock through attempt registration and permit use.
+    /// A concurrent stop, contact removal or retry cannot drain between them.
+    pub(super) fn submit_if_current(
+        &self,
+        revision: u64,
+        queue: &DialQueue,
+        submit: impl FnOnce(),
+    ) -> Result<()> {
+        let runtime = self.desired()?;
+        if runtime.snapshot.revision != revision {
+            return Err(ErrorKind::RuntimeSuperseded.into());
+        }
+        if self.stop_manager.is_cancelled() {
+            return Err(ErrorKind::RuntimeNotReady.into());
+        }
+        runtime.check_queue(queue)?;
+        submit();
+        Ok(())
     }
 }
 
@@ -251,7 +311,9 @@ impl RuntimeIntent {
 
     pub(crate) async fn set_identity(&self, identity: SecretKey) {
         self.set_current_identity(identity.clone()).await;
-        self.replace_desired_identity_infallible(identity);
+        let mut runtime = self.desired_infallible();
+        runtime.snapshot.identity = Some(identity);
+        self.advance(&mut runtime);
     }
 
     pub(crate) async fn set_current_identity(&self, identity: SecretKey) {
@@ -281,7 +343,10 @@ impl PreparedIdentitySwitch {
         let revision = self
             .runtime
             .replace_desired_runtime_infallible(self.identity, self.contacts);
-        self.runtime.wait_for_runtime_applied(revision).await
+        self.runtime
+            .wait_for_runtime_applied(revision)
+            .await
+            .map(drop)
     }
 }
 
@@ -312,32 +377,63 @@ mod prepared_switch_tests {
         assert_eq!(slot.current(), CallSlotState::AudioTest);
     }
 
-    #[test]
-    fn only_matching_desired_revision_becomes_applied() {
+    #[tokio::test]
+    async fn readiness_rejects_stale_revisions_and_queues_from_same_revision_retries() {
         let state = RuntimeIntent::new(&Default::default());
-        let first_revision =
-            state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new());
-        assert!(state.is_runtime_applied().is_ok_and(|applied| !applied));
-        assert!(
-            state
-                .mark_runtime_applied(first_revision)
-                .is_ok_and(|published| published)
-        );
+        let first = state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new());
+        let (old, _old_receiver) = tokio::sync::mpsc::channel(8);
+        assert!(state.mark_runtime_applied(first, old.clone()).unwrap());
+        let captured = state.wait_for_runtime_applied(first).await.unwrap();
+        assert!(captured.same_channel(&old));
 
-        let second_revision =
-            state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new());
-        assert_ne!(first_revision, second_revision);
+        // A prepared switch can keep the gate busy through a worker failure
+        // and retry. Even an open sender from the retired iteration is stale.
+        let gate = state.identity_session_gate.lock().await;
+        let contact = crate::types::Contact::new(
+            "Rosa Park".into(),
+            SecretKey::generate().public().to_string(),
+        )
+        .unwrap();
+        let mut start = std::pin::pin!(state.record_start(&contact));
+        tokio::select! {
+            biased;
+            _ = &mut start => panic!("a prepared switch must exclude contact registration"),
+            _ = std::future::ready(()) => {}
+        }
+        state.withdraw();
+        let (retry, _receiver) = tokio::sync::mpsc::channel(8);
+        assert!(state.mark_runtime_applied(first, retry.clone()).unwrap());
+        drop(gate);
+        assert!(matches!(
+            start.await.unwrap_err().kind,
+            super::ErrorKind::RuntimeNotReady
+        ));
+        assert!(state.desired_runtime().unwrap().contacts.is_empty());
+
+        let mut submissions = 0;
+        let stale = state.submit_if_current(first, &captured, || submissions += 1);
+        assert!(matches!(
+            stale.unwrap_err().kind,
+            super::ErrorKind::RuntimeNotReady
+        ));
+        state
+            .submit_if_current(first, &retry, || submissions += 1)
+            .unwrap();
+        assert_eq!(submissions, 1);
+
+        let next = state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new());
+        assert_ne!(first, next);
+        assert!(!state.mark_runtime_applied(first, old).unwrap());
+        let stale = state.wait_for_runtime_applied(first).await.unwrap_err();
+        assert!(matches!(stale.kind, super::ErrorKind::RuntimeSuperseded));
+        let (current, _receiver) = tokio::sync::mpsc::channel(8);
+        assert!(state.mark_runtime_applied(next, current.clone()).unwrap());
         assert!(
             state
-                .mark_runtime_applied(first_revision)
-                .is_ok_and(|published| !published)
+                .wait_for_runtime_applied(next)
+                .await
+                .unwrap()
+                .same_channel(&current)
         );
-        assert!(state.is_runtime_applied().is_ok_and(|applied| !applied));
-        assert!(
-            state
-                .mark_runtime_applied(second_revision)
-                .is_ok_and(|published| published)
-        );
-        assert!(state.is_runtime_applied().is_ok_and(|applied| applied));
     }
 }
