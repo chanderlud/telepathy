@@ -250,19 +250,10 @@ async fn stale_room_goodbye_during_rejoin_negotiation_survives_until_peer_affirm
     client_b.telepathy.shutdown().await;
 }
 
-/// A room handshake that ends before admission must still discard the
-/// `start_call` permit `join_room` latched on the session. `join_room`
-/// notifies every member session; a session that answers the peer's room
-/// `Hello` instead of dialing never consumes that permit. When the local
-/// `end_call` abandons the admission, a surviving permit wakes the idle
-/// session with no room installed, so it dials the former room peer as a
-/// direct call: the slot flips to `PendingOutgoing` (an immediate
-/// `join_room` fails with `CallAlreadyActive`) and the peer, still in its
-/// room, answers `Busy`.
-///
-/// Bob's `Connected` delivery is parked, so his handshake is deterministically
-/// waiting on admission when he ends the room. The permit is seeded so the
-/// test does not depend on which side's session dialed the room leg.
+/// Keep the unscoped start regression separate from generation-tagged
+/// room notifications. Bob's parked Connected callback holds the handshake
+/// at admission. A start left there must not dial Alice as a direct call
+/// after hang-up, even briefly, or block the next join.
 #[tokio::test(flavor = "multi_thread")]
 async fn aborted_room_admission_discards_latched_start_call_permit() {
     init_test_tracing();
@@ -564,11 +555,8 @@ async fn cancelled_room_join_while_queuing_members_resolves_and_tears_down() {
     )
     .await;
 
-    // Hold the session_states write lock so the member-queue loop's
-    // `session_states.read()` (and any subsequent `start_session.send`) inside
-    // `join_room_with_operation` blocks deterministically. The room controller
-    // never touches session_states before it receives a Join, so this neither
-    // stalls its startup nor its cleanup.
+    // Block RoomSessions::notify_members after publication. The controller
+    // can start and tear down without the session map until it receives a Join.
     let (held_tx, held_rx) = tokio::sync::oneshot::channel::<()>();
     let release_lock = Arc::new(Notify::new());
     let session_states = client.telepathy.inner.session_states.clone();
@@ -582,8 +570,7 @@ async fn cancelled_room_join_while_queuing_members_resolves_and_tears_down() {
         .await
         .expect("session_states write lock should be acquired");
 
-    // A member with no live session forces the member-queue loop onto the
-    // start_session path; the read() that gates that path blocks on the held lock.
+    // A nonempty membership requires a lookup even without a live session.
     let member = SecretKey::generate().public().to_string();
     let operation = CancellationToken::new();
     let join_future = client
@@ -591,8 +578,7 @@ async fn cancelled_room_join_while_queuing_members_resolves_and_tears_down() {
         .join_room_with_operation(vec![member], &operation);
     tokio::pin!(join_future);
 
-    // Wait until join_room has published the RoomState (it sits immediately before
-    // the member-queue loop), then cancel while its session_states.read() is pending.
+    // Cancel while the published join is waiting for the session map.
     let wait_for_publish = async {
         loop {
             if client
@@ -1642,12 +1628,9 @@ async fn room_end_releases_slot_and_allows_rejoin() {
         .await
         .expect("client_b should have RoomState after first join");
 
-    // Force the stale-permit race: in production an incoming room `Hello`
-    // can win `session_inner`'s `select!` while a queued room-start
-    // `start_call.notify_one()` stays latched. Without `room_handshake`'s
-    // terminal cleanup the permit survives into the next `session_inner`
-    // iteration and the session task treats it as a fresh direct-call
-    // intent, flipping the slot to `PendingOutgoing`/`ActiveDirect`.
+    // Inject an unscoped start on both legs. Even though room notifications
+    // now carry a generation, a pending start must still be drained before
+    // either session returns to idle and could initiate a direct call.
     let a_session_for_b = client_a
         .telepathy
         .inner

@@ -32,11 +32,35 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, error::TryRecvError}
 use tokio_util::sync::CancellationToken;
 use tracing::{error, warn};
 
-impl<C, H> TelepathyCore<C, H>
-where
-    C: CoreCallbacks + Send + Sync + 'static,
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
+/// Device access for a call or room. Workers share live controls without
+/// retaining the runtime, session directory or call slot.
+#[derive(Clone)]
+pub(crate) struct AudioDevices<H> {
+    host: H,
+    pub(crate) controls: Arc<AudioControls>,
+    #[cfg(target_family = "wasm")]
+    web_input: Arc<tokio::sync::Mutex<Option<WebAudioWrapper>>>,
+}
+
+impl<H: AudioHost> AudioDevices<H> {
+    pub(crate) fn new(host: H, controls: Arc<AudioControls>) -> Self {
+        Self {
+            host,
+            controls,
+            #[cfg(target_family = "wasm")]
+            web_input: Default::default(),
+        }
+    }
+
+    pub(crate) fn list(&self) -> Result<telepathy_audio::devices::AudioDeviceList> {
+        Ok(self.host.list_all_devices()?)
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(crate) async fn clear_web_input(&self) {
+        *self.web_input.lock().await = None;
+    }
+
     /// helper method to set up audio input stack using the telepathy-audio library
     pub(crate) async fn setup_input(
         &self,
@@ -45,7 +69,7 @@ where
         end_call: &Arc<Notify>,
         stream_error: UnboundedSender<AudioStreamError>,
     ) -> Result<InputHelper<H::InputStream>> {
-        let audio = &self.core_state.audio;
+        let audio = &self.controls;
         let (codec_enabled, vbr, residual_bits) = codec_options;
         // Channel for receiving processed audio data
         let (sender, receiver) = kanal::unbounded_async();
@@ -117,7 +141,7 @@ where
         end_call: Arc<Notify>,
         stream_error: UnboundedSender<AudioStreamError>,
     ) -> Result<OutputHelper<H::OutputStream>> {
-        let audio = &self.core_state.audio;
+        let audio = &self.controls;
         let device_id = audio.output_device.lock().await.clone();
         // Create the input channel
         let (sender, receiver) = kanal::unbounded();
@@ -152,13 +176,7 @@ where
 
     /// helper method to set up EarlyCallState
     pub(crate) async fn setup_call(&self, peer: PublicKey) -> Result<EarlyCallState> {
-        // if there is an early room state, use it w/ the real peer id
-        if let Some(mut state) = self.rooms.early_state().await {
-            state.peer = peer;
-            return Ok(state);
-        }
-
-        let audio = &self.core_state.audio;
+        let audio = &self.controls;
         // rnnoise requires a 48kHz sample rate
         let sample_rate = if audio.denoise.load(Relaxed) {
             48_000
@@ -196,6 +214,20 @@ where
         let wrapper = WebAudioWrapper::new().await?;
         *self.web_input.lock().await = Some(wrapper);
         Ok(())
+    }
+}
+
+impl<C, H> TelepathyCore<C, H>
+where
+    C: CoreCallbacks + Send + Sync + 'static,
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    pub(crate) async fn setup_call(&self, peer: PublicKey) -> Result<EarlyCallState> {
+        if let Some(mut state) = self.rooms.early_state().await {
+            state.peer = peer;
+            return Ok(state);
+        }
+        self.devices.setup_call(peer).await
     }
 }
 

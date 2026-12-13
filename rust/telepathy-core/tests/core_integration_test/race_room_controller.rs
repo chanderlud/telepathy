@@ -747,3 +747,148 @@ async fn race_room_controller_shutdown_during_pre_spawn_join_publishes_no_room()
         "no Waiting/Connected may be delivered for a join interrupted by shutdown: {states:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dropped_join_after_spawn_keeps_slot_until_controller_finishes_input_setup() {
+    init_test_tracing();
+    let gate = InputOpenGate::default();
+    let states = Arc::new(Mutex::new(Vec::new()));
+    let client = build_client(
+        shared_relay_map(),
+        SecretKey::generate(),
+        vec![],
+        &CodecConfig::new(true, true, 5.0),
+        InputOpenGatedHost {
+            inner: CallbackCapturingAudioHost::new(
+                StreamErrorProbe::new(),
+                StreamErrorProbe::new(),
+            ),
+            input_open_gate: gate.clone(),
+        },
+        states.clone(),
+    )
+    .await;
+
+    // Drop the actual join future while its controller is blocked in open_input.
+    // The controller alone can release this owner once the device returns.
+    tokio::select! {
+        result = client.telepathy.join_room(vec![]) => panic!("join finished before input opened: {result:?}"),
+        result = timeout(ORPHAN_STEP_BOUND, gate.entered_notify.notified()) => result.unwrap(),
+    }
+    let owner = call_slot(&client);
+    let restart = client.telepathy.restart_manager().await;
+    gate.release();
+    assert_eq!(owner.state, CallSlotState::RoomCall);
+    assert_eq!(
+        restart.unwrap_err().to_string(),
+        telepathy_core::internal::error::Error::from(
+            telepathy_core::internal::error::ErrorKind::ManagerRestartDuringCall
+        )
+        .to_string()
+    );
+    timeout(
+        ORPHAN_STEP_BOUND,
+        client
+            .telepathy
+            .inner
+            .core_state
+            .call_slot
+            .wait_for_release(owner),
+    )
+    .await
+    .expect("controller should relinquish the dropped join")
+    .unwrap();
+    assert!(
+        client
+            .telepathy
+            .inner
+            .current_room_generation()
+            .await
+            .is_none()
+    );
+    assert!(call_state_snapshot(&states).is_empty());
+
+    client.telepathy.join_room(vec![]).await.unwrap();
+    assert_ne!(call_slot(&client), owner);
+    assert!(
+        client
+            .telepathy
+            .inner
+            .current_room_generation()
+            .await
+            .is_some()
+    );
+    client.telepathy.end_call().await;
+    client.telepathy.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn manager_iteration_change_during_input_setup_preserves_hangup() {
+    use super::common::{ManagerLifecycle, build_client_with_options};
+    use telepathy_core::internal::error::{Error, ErrorKind};
+
+    init_test_tracing();
+    let key = SecretKey::generate();
+    let gate = InputOpenGate::default();
+    let states = Arc::new(Mutex::new(Vec::new()));
+    let client = build_client_with_options(
+        shared_relay_map(),
+        key.clone(),
+        vec![],
+        &CodecConfig::new(true, true, 5.0),
+        InputOpenGatedHost {
+            inner: CallbackCapturingAudioHost::new(
+                StreamErrorProbe::new(),
+                StreamErrorProbe::new(),
+            ),
+            input_open_gate: gate.clone(),
+        },
+        states.clone(),
+        None,
+        ManagerLifecycle::RevisionCycles(2),
+    )
+    .await;
+
+    let mut join = std::pin::pin!(client.telepathy.join_room(vec![]));
+    tokio::select! {
+        result = &mut join => panic!("join finished before input opened: {result:?}"),
+        result = timeout(ORPHAN_STEP_BOUND, gate.entered_notify.notified()) => result.unwrap(),
+    }
+    // Reapplying the identity cancels the old iteration. A second join must
+    // cross readiness for the replacement before it can observe the busy slot.
+    let replacement = timeout(ORPHAN_STEP_BOUND, async {
+        client
+            .telepathy
+            .set_identity(&key.to_bytes())
+            .await
+            .unwrap();
+        client.telepathy.join_room(vec![]).await
+    })
+    .await;
+    let mut hangup = std::pin::pin!(client.telepathy.end_call());
+    let waiting_for_controller = futures_util::poll!(&mut hangup).is_pending();
+    gate.release();
+    assert_eq!(
+        replacement.unwrap().unwrap_err().to_string(),
+        Error::from(ErrorKind::CallAlreadyActive).to_string()
+    );
+    assert!(
+        waiting_for_controller,
+        "iteration teardown lost the unpublished join"
+    );
+    let (result, ()) = timeout(ORPHAN_STEP_BOUND, async { tokio::join!(join, hangup) })
+        .await
+        .unwrap();
+    result.unwrap();
+    assert_slot_idle_after(&call_slot(&client));
+    assert!(
+        client
+            .telepathy
+            .inner
+            .current_room_generation()
+            .await
+            .is_none()
+    );
+    assert!(call_state_snapshot(&states).is_empty());
+    client.telepathy.shutdown().await;
+}

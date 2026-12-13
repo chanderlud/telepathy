@@ -686,8 +686,10 @@ async fn normal_call_stream_diagnostic_keeps_call_connected(
     )
     .await;
 
+    // Use one transport for the diagnostic. Reciprocal dials can replace a
+    // session before both monitors report Connected, stranding this fixture
+    // before either audio stream opens. Collision tests exercise that race.
     client_a.telepathy.start_session(&contact_b).await;
-    client_b.telepathy.start_session(&contact_a).await;
     wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     client_a

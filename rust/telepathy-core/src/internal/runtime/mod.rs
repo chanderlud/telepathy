@@ -7,7 +7,6 @@ pub(crate) mod retry;
 pub(crate) mod room_dials;
 
 pub use core::{CoreState, TelepathyCore};
-pub(crate) use core::{RoomControllerCleanup, RoomControllerOutcome, RoomControllerStart};
 pub use intent::PreparedIdentitySwitch;
 pub(crate) use intent::{RuntimeIntent, RuntimeSnapshot};
 

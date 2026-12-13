@@ -1,4 +1,4 @@
-//! Temporary home for the shared core while stages 2–5 move each lifecycle to its owner.
+//! Temporary home for the shared core while stages 3–5 move each lifecycle to its owner.
 //!
 //! `TelepathyCore` lifecycle: session manager spawns per-peer sessions, each session
 //! negotiates incoming or outgoing calls, then transitions into direct [`call_handshake`]
@@ -18,29 +18,24 @@ use crate::internal::call::slot::{
     CallSlot, CallSlotSnapshot, CallSlotState, IncomingSlotDecision, OutgoingSlotDecision,
     PendingDirectCallSlot,
 };
-use crate::internal::callbacks::{
-    CoreCallbacks, deliver_callback_against_teardown, deliver_callback_against_teardown_with,
-};
+use crate::internal::callbacks::{CoreCallbacks, deliver_callback_against_teardown_with};
 use crate::internal::directory::collision::should_keep_new_session;
 use crate::internal::error::{
-    AudioStreamError, CALL_END_ALREADY_ACTIVE, CALL_END_GENERIC, CallEndMessage, Error, ErrorKind,
-    peer_busy_message, peer_goodbye_reason_message, peer_no_response_message,
-    peer_not_accepted_message, peer_unexpected_message,
+    AudioStreamError, CALL_END_ALREADY_ACTIVE, CallEndMessage, ErrorKind, peer_busy_message,
+    peer_goodbye_reason_message, peer_no_response_message, peer_not_accepted_message,
+    peer_unexpected_message,
 };
-use crate::internal::media::audio::loopback;
+use crate::internal::media::audio::{AudioDevices, loopback};
 #[cfg(target_os = "ios")]
 use crate::internal::media::audio::{configure_audio_session, deactivate_audio_session};
-use crate::internal::media::connections::{
-    ConstConnection, DynamicConnection, SharedConnections, audio_input, audio_output,
-};
+use crate::internal::media::connections::{ConstConnection, audio_input, audio_output};
 use crate::internal::media::{
-    AudioControls, EarlyCallState, StatisticsCollectorState, audio::OutputHelper,
-    statistics::statistics_collector,
+    AudioControls, EarlyCallState, StatisticsCollectorState, statistics::statistics_collector,
 };
 use crate::internal::messages::{
     AudioHeader, GoodbyeReason, ProtocolMessage, RoomControl, RoomJoinAdmission, RoomMessage,
 };
-use crate::internal::room::{RoomRegistry, RoomTaskOutcome, join_room_task_bounded};
+use crate::internal::room::{RoomIdentity, RoomRegistry};
 use crate::internal::session::{SessionState, read_message, write_message};
 use crate::internal::video::call::CallVideo;
 use crate::internal::{
@@ -59,16 +54,11 @@ use iroh::endpoint::{
 };
 use iroh::{Endpoint, PublicKey};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-#[cfg(target_family = "wasm")]
-use telepathy_audio::WebAudioWrapper;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
-#[cfg(target_family = "wasm")]
-use tokio::sync::Mutex;
 use tokio::sync::mpsc::{
     Receiver, Sender, UnboundedReceiver, UnboundedSender, channel, unbounded_channel,
 };
@@ -119,8 +109,7 @@ where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    /// The audio host
-    pub(crate) host: H,
+    pub(crate) devices: AudioDevices<H>,
 
     /// Core state for telepathy
     pub core_state: CoreState,
@@ -166,10 +155,6 @@ where
     /// A reference to the object that controls the call overlay
     pub(crate) overlay: Overlay,
 
-    /// A wrapper to provide audio input on the web
-    #[cfg(target_family = "wasm")]
-    pub(crate) web_input: Arc<Mutex<Option<WebAudioWrapper>>>,
-
     /// callback methods provided by the flutter frontend
     pub(crate) callbacks: Arc<C>,
 }
@@ -197,7 +182,7 @@ where
     ) -> TelepathyCore<C, H> {
         let core_state = CoreState::new(network_config, screenshare_config, codec_config);
         Self {
-            host,
+            devices: AudioDevices::new(host, Arc::clone(&core_state.audio)),
             rooms: Arc::new(RoomRegistry::new(&core_state.call_slot)),
             core_state,
             pending_session_candidates: Default::default(),
@@ -212,8 +197,6 @@ where
             outbound_attempts: Default::default(),
             session_availability: Default::default(),
             overlay: overlay.clone(),
-            #[cfg(target_family = "wasm")]
-            web_input: Default::default(),
             callbacks: Arc::new(callbacks),
         }
     }
@@ -1323,8 +1306,10 @@ where
         }
 
         // the dialer for room sessions always starts a call
-        if self.rooms.contains(&peer).await && connection.side().is_client() {
-            state.start_call.notify_one();
+        if connection.side().is_client()
+            && let Some(room) = self.rooms.active_for(&peer).await
+        {
+            state.notify_room_reconcile(room.generation);
         } else {
             // Re-arm a pending outgoing call intent that may have been notified to a stale
             // session for this peer. Without this, a session-collision replacement loses the
@@ -1474,16 +1459,16 @@ where
         io: &mut SessionIo<'_>,
         pending_slot: &mut Option<PendingDirectCallSlot<'_>>,
         call_state: EarlyCallState,
-        expected_room_hash: Option<u64>,
+        expected_room: Option<RoomIdentity>,
     ) -> Result<HandshakeDispatch> {
-        if let Some(expected_room_hash) = expected_room_hash {
+        if let Some(expected_room) = expected_room {
             self.room_handshake(
                 io.send,
                 io.recv,
                 io.connection,
                 call_state,
                 io.state,
-                expected_room_hash,
+                expected_room,
             )
             .await?;
             Ok(HandshakeDispatch::Completed)
@@ -1520,7 +1505,10 @@ where
     ) -> Result<IncomingSlotDecision<'a>> {
         // Three cases: matching room call (peer already in our room) -> room handshake;
         // mismatched room call -> reject; direct call -> try to acquire the direct call slot.
-        if room.is_in_room && room.peer_room_hash == room.local_room_hash {
+        if room
+            .local
+            .is_some_and(|local| Some(local.hash) == room.peer_room_hash)
+        {
             Ok(IncomingSlotDecision::RoomMatch)
         } else if room.peer_room_hash.is_some() {
             info!(event = "room_call_rejected_not_in_room");
@@ -1588,7 +1576,7 @@ where
         message: ProtocolMessage,
         hello_deadline: Instant,
     ) -> Result<HelloResponse> {
-        let is_in_room = args.room_hash.is_some();
+        let is_in_room = args.room.is_some();
         match message {
             ProtocolMessage::HelloAck { audio_header } => {
                 if !audio_header.is_valid() {
@@ -1629,7 +1617,7 @@ where
                         io,
                         pending_slot,
                         call_state.clone(),
-                        args.room_hash,
+                        args.room,
                     )
                     .await?
                 {
@@ -1742,7 +1730,7 @@ where
                                 io,
                                 pending_slot,
                                 call_state.clone(),
-                                args.room_hash,
+                                args.room,
                             )
                             .await?
                         {
@@ -1806,9 +1794,8 @@ where
                 peer,
                 io.state.id,
                 IncomingRoomDecision {
-                    is_in_room: args.is_in_room,
+                    local: args.room,
                     peer_room_hash: args.peer_room_hash,
-                    local_room_hash: args.local_room_hash,
                 },
             )
             .await?
@@ -2084,7 +2071,7 @@ where
                                 io,
                                 &mut pending_slot,
                                 call_state,
-                                args.peer_room_hash,
+                                args.room,
                             )
                             .await?
                         {
@@ -2189,7 +2176,7 @@ where
     ) -> Result<OutgoingNegotiationOutcome> {
         let peer = args.contact.peer_id;
         let call_slot = &self.core_state.call_slot;
-        let is_in_room = args.room_hash.is_some();
+        let is_in_room = args.room.is_some();
         let mut pending_slot = None;
 
         // Honor cancellation before acquiring any pending direct-call slot
@@ -2275,7 +2262,7 @@ where
             &ProtocolMessage::Hello {
                 ringtone: other_ringtone,
                 audio_header: call_state.local_configuration.clone(),
-                room_hash: args.room_hash,
+                room_hash: args.room.map(|room| room.hash),
                 offer_id,
             },
         )
@@ -2541,16 +2528,15 @@ where
                     }
                 }
 
-                let room_snapshot = self.rooms.snapshot_for_peer(&contact.peer_id).await;
-                let (is_in_room, local_room_hash) = match room_snapshot.local_room_hash {
-                    Some(hash) => (room_snapshot.is_in_room, Some(hash)),
-                    None if peer_room_hash.is_some() => self.rooms.pending_hash(&contact.peer_id)?
-                        .map(|hash| (true, Some(hash)))
-                        .unwrap_or((false, None)),
-                    None => (false, None),
+                let room = if peer_room_hash.is_some() {
+                    self.rooms.incoming_for(&contact.peer_id).await?
+                } else {
+                    None
                 };
-                Span::current().record("room.hash", field::debug(local_room_hash));
-                Span::current().record("room.generation", room_snapshot.room_generation);
+                if let Some(room) = room {
+                    Span::current().record("room.hash", room.hash);
+                    Span::current().record("room.generation", room.generation);
+                }
                 let outcome = self
                     .negotiate_incoming_call(
                         io,
@@ -2559,8 +2545,7 @@ where
                             remote_audio_header,
                             peer_room_hash,
                             other_ringtone,
-                            is_in_room,
-                            local_room_hash,
+                            room,
                             offer_id,
                         },
                     )
@@ -2568,15 +2553,17 @@ where
                 Ok(outcome.to_outcome())
             }
             _ = io.state.start_call.notified() => {
-                let room_snapshot = self.rooms.snapshot_for_peer(&contact.peer_id).await;
-                Span::current().record("room.hash", field::debug(room_snapshot.local_room_hash));
-                Span::current().record("room.generation", room_snapshot.room_generation);
+                let room = self.rooms.active_for(&contact.peer_id).await;
+                if let Some(room) = room {
+                    Span::current().record("room.hash", room.hash);
+                    Span::current().record("room.generation", room.generation);
+                }
                 let outcome = self
                     .negotiate_outgoing_call(
                         io,
                         OutgoingCallArgs {
                             contact,
-                            room_hash: room_snapshot.local_room_hash,
+                            room,
                         },
                     )
                     .await?;
@@ -2587,26 +2574,21 @@ where
                     debug!(event = "room_reconcile_call_discarded_missing_generation");
                     return Ok(true);
                 };
-                let room_snapshot = self.rooms.snapshot_for_peer(&contact.peer_id).await;
-                if room_snapshot.room_generation != expected_generation
-                    || !self.rooms.is_current_dial(&contact.peer_id, expected_generation)
-                        .await
-                {
-                    debug!(
-                        event = "room_reconcile_call_discarded_stale_generation",
-                        expected_room_generation = expected_generation,
-                        actual_room_generation = room_snapshot.room_generation
-                    );
+                let Some(room) = self.rooms.active_for(&contact.peer_id).await
+                    .filter(|room| room.generation == expected_generation)
+                else {
+                    debug!(event = "room_reconcile_call_discarded_stale_generation",
+                        expected_room_generation = expected_generation);
                     return Ok(true);
-                }
-                Span::current().record("room.hash", field::debug(room_snapshot.local_room_hash));
-                Span::current().record("room.generation", room_snapshot.room_generation);
+                };
+                Span::current().record("room.hash", room.hash);
+                Span::current().record("room.generation", room.generation);
                 let outcome = self
                     .negotiate_outgoing_call(
                         io,
                         OutgoingCallArgs {
                             contact,
-                            room_hash: room_snapshot.local_room_hash,
+                            room: Some(room),
                         },
                     )
                     .await?;
@@ -2757,6 +2739,7 @@ where
 
         // Setup input (stream is managed internally)
         let mut input_helper = self
+            .devices
             .setup_input(
                 codec_config,
                 &statistics_state,
@@ -2767,6 +2750,7 @@ where
 
         // Setup output (stream is managed internally)
         let mut output_helper = self
+            .devices
             .setup_output(
                 call_state.peer,
                 call_state.remote_configuration.sample_rate as f64,
@@ -2872,7 +2856,7 @@ where
         // cleanup web input on WASM
         #[cfg(target_family = "wasm")]
         {
-            *self.web_input.lock().await = None;
+            self.devices.clear_web_input().await;
         }
         // join background tasks
         statistics_handle.await?;
@@ -3024,13 +3008,13 @@ where
         connection: &Connection,
         call_state: EarlyCallState,
         session: &Arc<SessionState>,
-        expected_room_hash: u64,
+        expected_room: RoomIdentity,
     ) -> Result<()> {
         let peer_id = call_state.peer;
         let connection_id = connection.stable_id();
         let Some((sender, cancel)) = self
             .rooms
-            .await_handshake(&session.stop_session, &peer_id, expected_room_hash)
+            .await_handshake(&session.stop_session, &peer_id, expected_room)
             .await?
         else {
             self.abandon_room_handshake(send, session, &peer_id).await;
@@ -3068,14 +3052,11 @@ where
             return Ok(());
         }
         session.complete_room_replacement().await;
-        let Some(room_generation) = self
-            .rooms
-            .generation_for_peer(&peer_id, expected_room_hash)
-            .await
-        else {
+        if self.rooms.active_for(&peer_id).await != Some(expected_room) {
             self.abandon_room_handshake(send, session, &peer_id).await;
             return Ok(());
-        };
+        }
+        let room_generation = expected_room.generation;
         session.admit_to_room(room_generation);
 
         loop {
@@ -3160,14 +3141,10 @@ where
 
     /// Ends a room handshake that never reached the admitted control loop.
     ///
-    /// These exits (room gone, Join not delivered, admission aborted or lost to
-    /// teardown) must discard a latched `start_call` permit exactly like the
-    /// admitted exit does: `join_room` notifies every member session, and the
-    /// side that answered the room `Hello` instead of dialing still holds that
-    /// permit. Left in place, `session_inner` consumes it after the room ends and
-    /// dials the former room peer as a direct call, claiming the slot. The
-    /// reconcile request re-dials any peer a live room still needs, since the
-    /// discarded permit may belong to a newer generation.
+    /// Room notifications carry their generation. Also drain a latched
+    /// unscoped start, as on an admitted exit, so the idle session cannot
+    /// interpret it as a direct call after teardown. Reconciliation handles
+    /// any room that still needs this peer.
     async fn abandon_room_handshake(
         &self,
         send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
@@ -3178,674 +3155,6 @@ where
         discard_stale_room_start_call(session, peer_id).await;
         self.rooms.request_reconcile();
     }
-
-    /// The controller for rooms
-    #[instrument(
-        name = "room.controller",
-        skip_all,
-        fields(room.hash = field::Empty, room.generation = start.room_generation)
-    )]
-    pub(crate) async fn room_controller(
-        &self,
-        receiver: Receiver<RoomMessage>,
-        stop_io: &CancellationToken,
-        start: RoomControllerStart,
-    ) -> RoomControllerOutcome {
-        let RoomControllerStart {
-            end_sessions,
-            end_call,
-            operation,
-            room_owner,
-            room_generation,
-            ready_sender,
-            publication_receiver,
-        } = start;
-        let mut receiver = PendingRoomJoinGuard::new(receiver);
-        let room_hash = self.rooms.room_hash().await;
-        Span::current().record("room.hash", field::debug(room_hash));
-        if end_sessions.is_cancelled() || operation.is_cancelled() {
-            drop(ready_sender);
-            return self
-                .cleanup_room_controller(
-                    stop_io,
-                    RoomControllerCleanup {
-                        end_sessions,
-                        room_owner,
-                        room_generation,
-                        input_handle: None,
-                        connections: HashMap::new(),
-                        statistics_handle: None,
-                        terminal_error: None,
-                        outcome: RoomControllerOutcome::Silent,
-                    },
-                )
-                .await;
-        }
-        // on ios the audio session must be configured
-        #[cfg(target_os = "ios")]
-        configure_audio_session();
-
-        // moves sockets to audio_input
-        let connection_sender = SharedConnections::default();
-        // shared statistics
-        let statistics_state = StatisticsCollectorState::new(None);
-        // tracks connection state for peers keyed by transport stable id
-        let mut connections: HashMap<usize, RoomConnection<H::OutputStream>> = HashMap::new();
-        let mut peer_connections: HashMap<PublicKey, usize> = HashMap::new();
-        let (stream_error_sender, mut stream_error_receiver) = unbounded_channel();
-        let mut stream_errors_open = true;
-        let mut terminal_error = None;
-        // Completion channel for per-peer output tasks. Each spawned
-        // `audio_output` signals its `connection_id` here on return so the
-        // controller can remove the entry promptly instead of leaving the
-        // handle dormant in the map.
-        let (output_completion_tx, mut output_completion_rx) =
-            unbounded_channel::<(usize, Result<()>)>();
-        // Input task completion channel. The spawned input wrapper reports its
-        // outcome here; a dropped sender (task panic before send) surfaces as
-        // `RecvError`, letting the controller react to panics as well as clean
-        // returns without polling the `JoinHandle` directly.
-        let (input_done_tx, mut input_done_rx) = oneshot::channel::<Result<()>>();
-
-        let mut input_helper = match select! {
-            _ = end_sessions.cancelled() => {
-                drop(ready_sender);
-                return self
-                    .cleanup_room_controller(
-                        stop_io,
-                        RoomControllerCleanup {
-                            end_sessions,
-                            room_owner,
-                            room_generation,
-                            input_handle: None,
-                            connections: HashMap::new(),
-                            statistics_handle: None,
-                            terminal_error: None,
-                            outcome: RoomControllerOutcome::Silent,
-                        },
-                    )
-                    .await;
-            }
-            _ = operation.cancelled() => {
-                drop(ready_sender);
-                return self
-                    .cleanup_room_controller(
-                        stop_io,
-                        RoomControllerCleanup {
-                            end_sessions,
-                            room_owner,
-                            room_generation,
-                            input_handle: None,
-                            connections: HashMap::new(),
-                            statistics_handle: None,
-                            terminal_error: None,
-                            outcome: RoomControllerOutcome::Silent,
-                        },
-                    )
-                    .await;
-            }
-            result = self.setup_input(
-                (true, true, 5_f32), // hard coded room codec options
-                &statistics_state,
-                &end_call,
-                stream_error_sender.clone(),
-            ) => result,
-        } {
-            Ok(helper) => helper,
-            Err(error) => {
-                drop(ready_sender);
-                // Terminal observation is delivered from the outer controller task
-                // after `cleanup_room_controller` releases `room_state` and the
-                // slot, so a stalled Dart callback cannot wedge backend ownership.
-                let message = CallEndMessage::from_error(&error).into_string();
-                return self
-                    .cleanup_room_controller(
-                        stop_io,
-                        RoomControllerCleanup {
-                            end_sessions,
-                            room_owner,
-                            room_generation,
-                            input_handle: None,
-                            connections: HashMap::new(),
-                            statistics_handle: None,
-                            terminal_error: Some(error),
-                            outcome: RoomControllerOutcome::Notify { message },
-                        },
-                    )
-                    .await;
-            }
-        };
-
-        // An input callback can fail synchronously from `open_input`. Preserve
-        // that error until RoomState publication has completed.
-        let pending_stream_error = stream_error_receiver.try_recv().ok();
-        if ready_sender.send(pending_stream_error.is_some()).is_err() {
-            return self
-                .cleanup_room_controller(
-                    stop_io,
-                    RoomControllerCleanup {
-                        end_sessions,
-                        room_owner,
-                        room_generation,
-                        input_handle: None,
-                        connections: HashMap::new(),
-                        statistics_handle: None,
-                        terminal_error: None,
-                        outcome: RoomControllerOutcome::Silent,
-                    },
-                )
-                .await;
-        }
-        let publication_received = select! {
-            _ = end_sessions.cancelled() => false,
-            _ = operation.cancelled() => false,
-            result = publication_receiver => result.is_ok(),
-        };
-        if !publication_received {
-            return self
-                .cleanup_room_controller(
-                    stop_io,
-                    RoomControllerCleanup {
-                        end_sessions,
-                        room_owner,
-                        room_generation,
-                        input_handle: None,
-                        connections: HashMap::new(),
-                        statistics_handle: None,
-                        terminal_error: None,
-                        outcome: RoomControllerOutcome::Silent,
-                    },
-                )
-                .await;
-        }
-
-        if let Some(error) = pending_stream_error {
-            let message = CallEndMessage::from_stream_error(&error).into_string();
-            return self
-                .cleanup_room_controller(
-                    stop_io,
-                    RoomControllerCleanup {
-                        end_sessions,
-                        room_owner,
-                        room_generation,
-                        input_handle: None,
-                        connections: HashMap::new(),
-                        statistics_handle: None,
-                        terminal_error: Some(error.into_error_kind().into()),
-                        outcome: RoomControllerOutcome::Notify { message },
-                    },
-                )
-                .await;
-        }
-
-        // Keep the input handle in an `Option` so that any completion branch
-        // which does not consume it (e.g. peer-local breaks, end_call, end_sessions)
-        // can hand the still-running task to `cleanup_room_controller` for
-        // bounded cancellation. The spawned wrapper reports its outcome via
-        // `input_done_rx`; the `JoinHandle` itself still resolves to `Ok(())`
-        // so centralized cleanup can timeout+abort a hung task.
-        let input_connection_sender = connection_sender.clone();
-        let input_audio_sequence = self.core_state.audio.audio_sequence.clone();
-        let input_stop_io = stop_io.clone();
-        let input_receiver = input_helper.receiver();
-        let mut input_handle: Option<JoinHandle<Result<()>>> = Some(spawn_task(async move {
-            let result = audio_input(
-                input_receiver,
-                DynamicConnection::new(input_connection_sender, input_audio_sequence),
-                input_stop_io,
-            )
-            .await;
-            // Report completion to the controller loop. If the loop has already
-            // moved on (receiver dropped during teardown), this send fails
-            // silently; the JoinHandle still resolves for cleanup to classify.
-            let _ = input_done_tx.send(result);
-            Ok(())
-        }));
-
-        let statistics_handle = spawn_task(statistics_collector(
-            statistics_state.clone(),
-            self.callbacks.statistics_callback(),
-            stop_io.clone(),
-            self.core_state.audio.efficiency_mode.load(Relaxed),
-            self.core_state.audio.statistics_paused.clone(),
-        ));
-
-        // kick the UI out of connecting mode
-        if end_sessions.is_cancelled() || operation.is_cancelled() {
-            return self
-                .cleanup_room_controller(
-                    stop_io,
-                    RoomControllerCleanup {
-                        end_sessions,
-                        room_owner,
-                        room_generation,
-                        input_handle: input_handle.take(),
-                        connections,
-                        statistics_handle: Some(statistics_handle),
-                        terminal_error: None,
-                        outcome: RoomControllerOutcome::Silent,
-                    },
-                )
-                .await;
-        }
-        // Frontend callback delivery must not block authoritative teardown.
-        // If teardown is signaled while the Waiting observation is pending,
-        // abandon it and proceed straight to clean up so the call slot and
-        // room_state are released; otherwise the local hangup is consumed
-        // here and the controller never exits.
-        if !deliver_callback_against_teardown(
-            &end_call,
-            &[&end_sessions, &operation],
-            self.callbacks.call_state(CallState::Waiting),
-        )
-        .await
-        {
-            return self
-                .cleanup_room_controller(
-                    stop_io,
-                    RoomControllerCleanup {
-                        end_sessions,
-                        room_owner,
-                        room_generation,
-                        input_handle: input_handle.take(),
-                        connections,
-                        statistics_handle: Some(statistics_handle),
-                        terminal_error: None,
-                        outcome: RoomControllerOutcome::Silent,
-                    },
-                )
-                .await;
-        }
-        let mut outcome = RoomControllerOutcome::Silent;
-
-        loop {
-            select! {
-                biased;
-
-                _ = end_sessions.cancelled() => {
-                    break;
-                }
-                _ = operation.cancelled() => {
-                    break;
-                }
-                error = stream_error_receiver.recv(), if stream_errors_open => {
-                    if let Some(error) = error {
-                        let message = CallEndMessage::from_stream_error(&error).into_string();
-                        let remote_reason = error.remote_reason();
-                        // Each installed handshake owns the framed control writer, so terminal
-                        // commands preserve control-stream ordering without opening a new stream.
-                        for (connection_id, room_connection) in connections.iter() {
-                            if room_connection
-                                .terminal_sender
-                                .send(RoomControl::Goodbye(remote_reason))
-                                .is_err()
-                            {
-                                warn!(
-                                    event = "room_audio_error_goodbye_signal_failed",
-                                    connection.id = connection_id
-                                );
-                            }
-                        }
-                        outcome = RoomControllerOutcome::Notify { message };
-                        break;
-                    }
-                    stream_errors_open = false;
-                }
-                message = receiver.recv() => {
-                    match message {
-                        Some(RoomMessage::Join {
-                            connection,
-                            state,
-                            session_id,
-                            terminal_sender,
-                            admission_sender,
-                        }) => {
-                            if let Some(session) = self.session_states.read().await.get(&state.peer) {
-                                if session.id != session_id {
-                                    warn!(event = "room_join_stale_session", peer.id = %state.peer);
-                                    let _ = admission_sender.send(RoomJoinAdmission::Aborted);
-                                    continue;
-                                }
-                            } else {
-                                warn!(event = "room_join_missing_session", peer.id = %state.peer);
-                                let _ = admission_sender.send(RoomJoinAdmission::Aborted);
-                                continue;
-                            }
-
-                            let connection_id = connection.stable_id();
-                            info!(
-                                event = "room_join_received",
-                                peer.id = %state.peer,
-                                connection.id = connection_id,
-                            );
-
-                            if connections.contains_key(&connection_id) {
-                                warn!(
-                                    event = "room_duplicate_join_same_connection",
-                                    peer.id = %state.peer,
-                                    connection.id = connection_id
-                                );
-                                let _ = admission_sender.send(RoomJoinAdmission::Aborted);
-                                continue;
-                            }
-
-                            let setup_output_result = select! {
-                                result = self.setup_output(
-                                    state.peer,
-                                    state.remote_configuration.sample_rate as f64,
-                                    true,
-                                    &statistics_state,
-                                    end_call.clone(),
-                                    stream_error_sender.clone(),
-                                ) => result,
-                                _ = end_sessions.cancelled() => {
-                                    info!(event = "room_setup_output_interrupted_end_sessions", peer.id = %state.peer);
-                                    let _ = admission_sender.send(RoomJoinAdmission::Aborted);
-                                    break;
-                                }
-                                _ = operation.cancelled() => {
-                                    info!(event = "room_setup_output_interrupted_operation", peer.id = %state.peer);
-                                    let _ = admission_sender.send(RoomJoinAdmission::Aborted);
-                                    break;
-                                }
-                            };
-                            let mut helper = match setup_output_result {
-                                Ok(helper) => helper,
-                                Err(error) => {
-                                    let _ = admission_sender.send(RoomJoinAdmission::Aborted);
-                                    let reason = GoodbyeReason::AudioDeviceError;
-                                    if terminal_sender.send(RoomControl::Goodbye(reason)).is_err() {
-                                        warn!(
-                                            event = "room_audio_error_goodbye_signal_failed",
-                                            connection.id = connection_id
-                                        );
-                                    }
-                                    for (installed_connection_id, room_connection) in &connections {
-                                        if room_connection
-                                            .terminal_sender
-                                            .send(RoomControl::Goodbye(reason))
-                                            .is_err()
-                                        {
-                                            warn!(
-                                                event = "room_audio_error_goodbye_signal_failed",
-                                                connection.id = installed_connection_id
-                                            );
-                                        }
-                                    }
-                                    let message = CallEndMessage::from_error(&error).into_string();
-                                    terminal_error = Some(error);
-                                    outcome = RoomControllerOutcome::Notify { message };
-                                    break;
-                                }
-                            };
-                            if connections.is_empty() {
-                                CONNECTED.store(true, Relaxed);
-                                // Frontend callback delivery must not block authoritative
-                                // teardown; abandon Connected and break to cleanup.
-                                if !deliver_callback_against_teardown(
-                                    &end_call,
-                                    &[&end_sessions, &operation],
-                                    self.callbacks.call_state(CallState::Connected),
-                                )
-                                .await
-                                {
-                                    let _ = admission_sender.send(RoomJoinAdmission::Aborted);
-                                    break;
-                                }
-                            }
-                            connection_sender.push(connection.clone());
-                            // begin sending. The wrapper reports completion to
-                            // `output_completion_rx` so the controller can
-                            // retire the entry instead of leaving the handle
-                            // dormant in the map. If the receiver was dropped
-                            // (room tearing down), the send fails silently;
-                            // the JoinHandle still resolves for cleanup.
-                            let completion_tx = output_completion_tx.clone();
-                            let output_sender = helper.sender();
-                            let output_connection = connection.clone();
-                            let output_stop_io = stop_io.child_token();
-                            let output_cancel = output_stop_io.clone();
-                            let output_loss = statistics_state.loss.clone();
-                            let output_sample_rate = state.remote_configuration.sample_rate;
-                            let handle = spawn_task(async move {
-                                let result = audio_output(
-                                    output_sender,
-                                    output_connection,
-                                    output_stop_io,
-                                    output_loss,
-                                    output_sample_rate,
-                                )
-                                .await;
-                                let _ = completion_tx.send((connection_id, result));
-                                Ok(())
-                            });
-
-                            connections.insert(
-                                connection_id,
-                                RoomConnection {
-                                    connection,
-                                    _output: helper,
-                                    handle,
-                                    cancel: output_cancel,
-                                    terminal_sender,
-                                },
-                            );
-                            let previous_connection_id = peer_connections.insert(state.peer, connection_id);
-                            if admission_sender
-                                .send(RoomJoinAdmission::Admitted)
-                                .is_err()
-                            {
-                                if let Some(previous_connection_id) = previous_connection_id {
-                                    peer_connections.insert(state.peer, previous_connection_id);
-                                } else {
-                                    peer_connections.remove(&state.peer);
-                                }
-                                if let Some(mut installed) = connections.remove(&connection_id) {
-                                    connection_sender.remove(&installed.connection);
-                                    installed.cancel.cancel();
-                                    installed
-                                        .connection
-                                        .close(VarInt::from_u32(0), b"admission canceled");
-                                    match join_room_task_bounded(
-                                        &mut installed.handle,
-                                        "room_output",
-                                        "admission",
-                                    )
-                                    .await
-                                    {
-                                        RoomTaskOutcome::PeerLocal => {}
-                                        RoomTaskOutcome::Terminal(error) => {
-                                            terminal_error = Some(error);
-                                            outcome = RoomControllerOutcome::generic_terminal();
-                                            break;
-                                        }
-                                    }
-                                }
-                                continue;
-                            }
-                            if let Some(old_connection_id) = previous_connection_id
-                                && old_connection_id != connection_id
-                                && let Some(old_connection) = connections.remove(&old_connection_id)
-                            {
-                                info!(
-                                    event = "room_duplicate_join_replacing_connection",
-                                    peer.id = %state.peer,
-                                    old.connection.id = old_connection_id,
-                                    new.connection.id = connection_id
-                                );
-                                connection_sender.remove(&old_connection.connection);
-                                old_connection.cancel.cancel();
-                                old_connection
-                                    .connection
-                                    .close(VarInt::from_u32(0), b"replaced");
-                                let mut old_handle = old_connection.handle;
-                                match join_room_task_bounded(
-                                    &mut old_handle,
-                                    "room_output",
-                                    "replacement",
-                                )
-                                .await
-                                {
-                                    RoomTaskOutcome::PeerLocal => {}
-                                    RoomTaskOutcome::Terminal(error) => {
-                                        terminal_error = Some(error);
-                                        outcome = RoomControllerOutcome::generic_terminal();
-                                        break;
-                                    }
-                                }
-                            }
-                            // Frontend callback delivery must not block authoritative
-                            // teardown; abandon RoomJoin and break to cleanup.
-                            if !deliver_callback_against_teardown(
-                                &end_call,
-                                &[&end_sessions, &operation],
-                                self.callbacks
-                                    .call_state(CallState::RoomJoin(state.peer.to_string())),
-                            )
-                            .await
-                            {
-                                break;
-                            }
-                        }
-                        Some(RoomMessage::Leave {
-                            peer,
-                            connection_id,
-                        }) => {
-                            match peer_connections.get(&peer).copied() {
-                                Some(active_connection_id)
-                                    if active_connection_id == connection_id =>
-                                {
-                                    // Frontend callback delivery must not block authoritative
-                                    // teardown; abandon RoomLeave and break to cleanup.
-                                    if !deliver_callback_against_teardown(
-                                        &end_call,
-                                        &[&end_sessions, &operation],
-                                        self.callbacks
-                                            .call_state(CallState::RoomLeave(peer.to_string())),
-                                    )
-                                    .await
-                                    {
-                                        break;
-                                    }
-                                    peer_connections.remove(&peer);
-                                    if let Some(connection) = connections.remove(&connection_id) {
-                                        connection_sender.remove(&connection.connection);
-                                        connection.cancel.cancel();
-                                        let mut handle = connection.handle;
-                                        match join_room_task_bounded(
-                                            &mut handle,
-                                            "room_output",
-                                            "leave",
-                                        )
-                                        .await
-                                        {
-                                            RoomTaskOutcome::PeerLocal => {}
-                                            RoomTaskOutcome::Terminal(error) => {
-                                                terminal_error = Some(error);
-                                                outcome = RoomControllerOutcome::generic_terminal();
-                                                break;
-                                            }
-                                        }
-                                        info!(
-                                            event = "room_connection_cleaned_up",
-                                            peer.id = %peer,
-                                            connection.id = connection_id
-                                        );
-                                    }
-                                }
-                                Some(active_connection_id) => {
-                                    warn!(
-                                        event = "room_leave_stale_connection",
-                                        peer.id = %peer,
-                                        leave.connection.id = connection_id,
-                                        active.connection.id = active_connection_id
-                                    );
-                                }
-                                None => {
-                                    warn!(
-                                        event = "room_leave_without_connection",
-                                        peer.id = %peer,
-                                        connection.id = connection_id
-                                    );
-                                }
-                            }
-                        }
-                        None => {
-                            warn!(event = "room_controller_channel_closed_unexpectedly");
-                            outcome = RoomControllerOutcome::generic_terminal();
-                            break;
-                        }
-                    }
-                }
-                _ = end_call.notified() => {
-                    info!(event = "room_call_ended_signal");
-                    break;
-                }
-                completion = output_completion_rx.recv() => {
-                    if let Some((connection_id, result)) = completion
-                        && let Some(connection) = connections.remove(&connection_id)
-                    {
-                        connection_sender.remove(&connection.connection);
-                        let mut handle = connection.handle;
-                        match join_room_task_bounded(
-                            &mut handle,
-                            "room_output",
-                            "completion",
-                        )
-                        .await
-                        {
-                            RoomTaskOutcome::PeerLocal => {
-                                let classification = match &result {
-                                    Ok(()) => "clean",
-                                    Err(_) => "error",
-                                };
-                                info!(
-                                    event = "room_output_completed",
-                                    connection.id = connection_id,
-                                    completion.classification = classification,
-                                );
-                            }
-                            RoomTaskOutcome::Terminal(error) => {
-                                terminal_error = Some(error);
-                                outcome = RoomControllerOutcome::generic_terminal();
-                                break;
-                            }
-                        }
-                    }
-                }
-                result = &mut input_done_rx => {
-                    // Input task reported completion (or panicked before
-                    // sending, surfacing as `RecvError`). Take the handle so
-                    // centralized cleanup does not double-await it.
-                    input_handle = None;
-                    match result {
-                        Ok(Ok(())) => warn!(event = "room_input_stopped_unexpectedly"),
-                        Ok(Err(error)) => {
-                            warn!(event = "room_input_closed_unexpectedly", ?error);
-                        }
-                        Err(_) => warn!(event = "room_input_join_failed_unexpectedly"),
-                    }
-                    outcome = RoomControllerOutcome::generic_terminal();
-                    break;
-                }
-            }
-        }
-
-        self.cleanup_room_controller(
-            stop_io,
-            RoomControllerCleanup {
-                end_sessions,
-                room_owner,
-                room_generation,
-                input_handle: input_handle.take(),
-                connections,
-                statistics_handle: Some(statistics_handle),
-                terminal_error,
-                outcome,
-            },
-        )
-        .await
-    }
 }
 
 impl<C, H> Clone for TelepathyCore<C, H>
@@ -3855,7 +3164,7 @@ where
 {
     fn clone(&self) -> Self {
         Self {
-            host: self.host.clone(),
+            devices: self.devices.clone(),
             core_state: self.core_state.clone(),
             rooms: Arc::clone(&self.rooms),
             pending_session_candidates: self.pending_session_candidates.clone(),
@@ -3870,65 +3179,7 @@ where
             outbound_attempts: Arc::clone(&self.outbound_attempts),
             session_availability: Arc::clone(&self.session_availability),
             overlay: self.overlay.clone(),
-            #[cfg(target_family = "wasm")]
-            web_input: Arc::clone(&self.web_input),
             callbacks: Arc::clone(&self.callbacks),
-        }
-    }
-}
-
-pub(crate) struct RoomConnection<O> {
-    pub(crate) connection: Connection,
-    _output: OutputHelper<O>,
-    pub(crate) handle: JoinHandle<Result<()>>,
-    cancel: CancellationToken,
-    terminal_sender: UnboundedSender<RoomControl>,
-}
-
-pub(crate) struct RoomControllerStart {
-    pub(crate) end_sessions: CancellationToken,
-    pub(crate) end_call: Arc<Notify>,
-    pub(crate) operation: CancellationToken,
-    pub(crate) room_owner: CallSlotSnapshot,
-    pub(crate) room_generation: u64,
-    pub(crate) ready_sender: oneshot::Sender<bool>,
-    pub(crate) publication_receiver: oneshot::Receiver<()>,
-}
-
-pub(crate) struct RoomControllerCleanup<O> {
-    pub(crate) end_sessions: CancellationToken,
-    pub(crate) room_owner: CallSlotSnapshot,
-    pub(crate) room_generation: u64,
-    pub(crate) input_handle: Option<JoinHandle<Result<()>>>,
-    pub(crate) connections: HashMap<usize, RoomConnection<O>>,
-    pub(crate) statistics_handle: Option<JoinHandle<()>>,
-    pub(crate) terminal_error: Option<Error>,
-    pub(crate) outcome: RoomControllerOutcome,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) enum RoomControllerOutcome {
-    Silent,
-    /// Terminal room observation. The `message` is delivered to the frontend
-    /// from the outer controller task AFTER `cleanup_room_controller` has
-    /// released `room_state` and the call slot, so a stalled Dart callback
-    /// cannot wedge backend ownership.
-    Notify {
-        message: String,
-    },
-}
-
-impl RoomControllerOutcome {
-    fn generic_terminal() -> Self {
-        Self::Notify {
-            message: CALL_END_GENERIC.to_string(),
-        }
-    }
-
-    pub(crate) fn into_message(self) -> Option<String> {
-        match self {
-            RoomControllerOutcome::Silent => None,
-            RoomControllerOutcome::Notify { message } => Some(message),
         }
     }
 }
@@ -4035,29 +3286,21 @@ struct IncomingCallArgs<'a> {
     /// Room hash advertised by the peer in their `Hello`; `Some` means they intend a room call.
     peer_room_hash: Option<u64>,
     other_ringtone: Option<Vec<u8>>,
-    is_in_room: bool,
-    /// Our current room hash from local state; compared against [`IncomingCallArgs::peer_room_hash`].
-    local_room_hash: Option<u64>,
+    room: Option<RoomIdentity>,
     /// The offer id from the peer's `Hello`.
     offer_id: u64,
 }
 
 /// Room-decision inputs to [`TelepathyCore::acquire_incoming_call_slot`].
-///
-/// Bundles the three values that decide whether the incoming `Hello` matches our
-/// current room (room handshake) or a direct call. Kept separate from
-/// [`IncomingCallArgs`] so the slot-acquisition signature stays compact.
 struct IncomingRoomDecision {
-    is_in_room: bool,
+    local: Option<RoomIdentity>,
     peer_room_hash: Option<u64>,
-    local_room_hash: Option<u64>,
 }
 
 /// Per-call inputs for [`TelepathyCore::negotiate_outgoing_call`].
 struct OutgoingCallArgs<'a> {
     contact: &'a Contact,
-    /// Our current room hash, sent to the peer in `Hello`; `Some` means a room call.
-    room_hash: Option<u64>,
+    room: Option<RoomIdentity>,
 }
 
 /// Result of routing a negotiated call into room or direct handshake.
@@ -4109,44 +3352,6 @@ impl OutgoingNegotiationOutcome {
     }
 }
 
-fn abort_pending_room_joins(receiver: &mut Receiver<RoomMessage>) {
-    while let Ok(message) = receiver.try_recv() {
-        if let RoomMessage::Join {
-            admission_sender, ..
-        } = message
-        {
-            let _ = admission_sender.send(RoomJoinAdmission::Aborted);
-        }
-    }
-}
-
-struct PendingRoomJoinGuard(Receiver<RoomMessage>);
-
-impl PendingRoomJoinGuard {
-    fn new(receiver: Receiver<RoomMessage>) -> Self {
-        Self(receiver)
-    }
-}
-
-impl Drop for PendingRoomJoinGuard {
-    fn drop(&mut self) {
-        abort_pending_room_joins(&mut self.0);
-    }
-}
-
-impl Deref for PendingRoomJoinGuard {
-    type Target = Receiver<RoomMessage>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl DerefMut for PendingRoomJoinGuard {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
 enum ManagerDialEvent {
     Room(RoomDialEvent),
     DirectCompleted(PublicKey, u64),

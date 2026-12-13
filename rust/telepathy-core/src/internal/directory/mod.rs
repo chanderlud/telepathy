@@ -4,18 +4,51 @@ use crate::internal::Result;
 use crate::internal::call::slot::{CallSlot, OutgoingSlotDecision, PendingDirectCallSlot};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::runtime::TelepathyCore;
+use crate::internal::session::SessionState;
 use crate::types::SessionStatus;
 use iroh::PublicKey;
+use std::collections::HashMap;
+use std::sync::Arc;
 use telepathy_audio::devices::AudioHost;
+use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 use uuid::Uuid;
+
+/// The room can signal the current sessions and validate a joining transport.
+/// Neither operation exposes a session handle or keeps the lock across I/O.
+#[derive(Clone)]
+pub(crate) struct RoomSessions(Arc<RwLock<HashMap<PublicKey, Arc<SessionState>>>>);
+
+impl RoomSessions {
+    pub(crate) async fn notify_members(&self, members: &[PublicKey], generation: u64) {
+        let sessions = self.0.read().await;
+        for member in members {
+            if let Some(session) = sessions.get(member) {
+                session.notify_room_reconcile(generation);
+            }
+        }
+    }
+
+    pub(crate) async fn is_current(&self, peer: PublicKey, id: Uuid) -> bool {
+        match self.0.read().await.get(&peer) {
+            Some(session) if session.id == id => return true,
+            Some(_) => warn!(event = "room_join_stale_session", peer.id = %peer),
+            None => warn!(event = "room_join_missing_session", peer.id = %peer),
+        }
+        false
+    }
+}
 
 impl<C, H> TelepathyCore<C, H>
 where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
+    pub(crate) fn room_sessions(&self) -> RoomSessions {
+        RoomSessions(Arc::clone(&self.session_states))
+    }
+
     /// Inserts a new outbound attempt
     pub(crate) async fn begin_outbound_attempt(&self, peer: PublicKey) -> u64 {
         let mut attempts = self.outbound_attempts.write().await;
