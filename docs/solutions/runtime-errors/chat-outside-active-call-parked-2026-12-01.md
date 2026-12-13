@@ -43,34 +43,35 @@ Findings: [protocol_transport-1 and protocol_transport-2](../../findings/2026-12
 
 ## Solution
 
-Chat is accepted only while the call controller that will read it is running, and it
-belongs to that call:
+Chat is accepted only while the call that will write it is running, and it belongs to
+that call. Since stage 5 of the [actor plan](../../plans/2026-12-12-001-refactor-telepathy-core-actors-plan.md)
+each direct call has its own port:
 
-1. `send_chat` snapshots the call slot and requires `ActiveDirect` for the receiver,
-   then requires `SessionState::video_commands(owner)`. That per-call registration is
-   opened by `CallVideo::new` inside `call_controller`, keyed by the slot owner
-   (including its generation), and closes when the controller returns. Without it the
-   call returns `ErrorKind::NoActiveCall` ("No active call with this contact").
-2. The channel send is raced, `biased`, against that registration's `closed()`. A
-   send waiting for capacity when the call ends fails with `NoActiveCall` instead of
-   landing in the next call.
-3. `call_controller` drains the session channel with `try_recv` before
-   `CallVideo::new` opens the registration. Anything still in the channel at that point
-   was accepted for an earlier call that ended before writing it.
+1. The controller opens a fresh [call port](../../../rust/telepathy-core/src/internal/call/port.rs)
+   on its session before the Connected callback. The port holds bounded chat and video
+   queues of eight entries each and is keyed by the slot owner, including its generation.
+2. `send_chat` checks the frame size, then requires the slot to hold `ActiveDirect` for
+   the receiver and the receiver's current session to hold an open port for that owner.
+   Otherwise it returns `ErrorKind::NoActiveCall` ("No active call with this contact")
+   before taking the attachment bytes.
+3. The send is raced, `biased`, against the port's `closed()`. When the controller
+   exits it closes the port before any teardown, so a send waiting for capacity fails
+   with `NoActiveCall`, and chat still queued is dropped with the call's queue.
 
 ## Why This Works
 
-The registration is the only signal that both proves "a controller for this exact call
-is reading" and fires when that stops. Because the drain runs before the registration
-opens, a message accepted for the new call can never be drained, and a message accepted
-for an old call can never survive into the new one: its send either completed before
-the old controller exited (drained at the next start) or observes `closed()` first.
-The slot generation in the owner snapshot stops a hang-up and immediate re-dial from
-reusing a stale registration.
+The port is created and destroyed with the call, so nothing queued for one call can be
+read by another. Its closure is the signal that the call's controller has stopped
+reading, and it fires before the slot is released. The slot generation in the owner
+stops a hang-up and immediate re-dial from reusing the previous call's port.
 
 Messages accepted in the last moment of a call and not yet written when it ends are
 dropped. That matches a message in flight when a connection closes; delivering them into
 a different call was the bug.
+
+Before stage 5 the session owned one long-lived chat channel. The controller drained it
+on start and the video command registration served as the gate. The per-call port
+removes both.
 
 ## Contract Change
 
@@ -83,9 +84,9 @@ binding regeneration is needed.
 
 ## Prevention
 
-- A channel that only one task reads must not be fed while that task is absent. Gate the
-  producer on a token the consumer owns and drops (here the per-call command
-  registration), and never await capacity without racing that token.
+- A channel that only one task reads must not be fed while that task is absent. Give the
+  consumer the channel and close it when the consumer stops (here the per-call port),
+  and never await capacity without racing that closure.
 - `race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_next_call` parks
   A's `message_received` callback to hold the controller, fills the channel, hangs up, and
   checks both the blocked send and the next call.

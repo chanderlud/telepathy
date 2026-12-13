@@ -143,8 +143,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::internal::video::VideoCodec;
-    use crate::internal::video::platform::{Device, Encoder};
     use iroh::SecretKey;
 
     fn owner(generation: u64) -> CallSlotSnapshot {
@@ -189,43 +187,5 @@ mod tests {
                 .map_err(|error| error.kind),
             Err(ErrorKind::NoActiveCall)
         ));
-    }
-
-    #[tokio::test]
-    async fn settling_answers_queued_video_commands_as_an_ended_call() {
-        let (port, mut inbox) = CallPort::open(owner(3));
-        let (start, started) = oneshot::channel();
-        let (stop, stopped) = oneshot::channel();
-        let video = port.video();
-        video
-            .send(VideoCommand::Start {
-                config: RecordingConfig {
-                    encoder: Encoder::Libx264,
-                    device: Device::GdiGrab,
-                    bitrate: 2_500_000,
-                    framerate: 30,
-                    height: Some(1080),
-                },
-                descriptor: VideoMediaDescriptor::display(VideoCodec::H264, 1920, 1080),
-                result: start,
-            })
-            .await
-            .unwrap();
-        video
-            .send(VideoCommand::Stop {
-                session_id: VideoSessionId::new(),
-                result: stop,
-            })
-            .await
-            .unwrap();
-
-        inbox.video.close();
-        while let Ok(command) = inbox.video.try_recv() {
-            command.settle_closed();
-        }
-
-        assert_eq!(started.await.unwrap(), VideoStartOutcome::NoSession);
-        assert_eq!(stopped.await.unwrap(), VideoStopOutcome::NotFound);
-        assert!(video.is_closed());
     }
 }

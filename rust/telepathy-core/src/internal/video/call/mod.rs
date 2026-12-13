@@ -33,7 +33,7 @@ use tokio::{
     },
 };
 use tokio_util::codec::{FramedWrite, LengthDelimitedCodec};
-use tracing::instrument;
+use tracing::{debug, instrument};
 #[cfg(target_family = "wasm")]
 use wasmtimer::{std::Instant, tokio::sleep_until};
 
@@ -95,7 +95,7 @@ where
     }
 }
 
-async fn prepare_video_start(
+pub(in crate::internal) async fn prepare_video_start(
     commands: Sender<VideoCommand>,
     preparation: impl Future<
         Output = std::result::Result<(RecordingConfig, VideoMediaDescriptor), VideoUnavailable>,
@@ -205,6 +205,26 @@ impl<'a> CallVideo<'a> {
         while let Ok(command) = self.commands.try_recv() {
             command.settle_closed();
         }
+    }
+
+    /// Ends video for a call whose controller has exited. Abandons playback
+    /// preparation still in progress and ends local offers the peer has not
+    /// answered, then stops every session and waits for its worker. Each session
+    /// reports one terminal event, including one a concurrent stop also claimed.
+    pub(in crate::internal) async fn shut_down(mut self) {
+        // Dropping the admission drops its preparation future.
+        if let Some(admission) = self.admission.take() {
+            debug!(
+                event = "video_preparation_abandoned_at_call_end",
+                video.session = ?admission.session_id
+            );
+        }
+        for session_id in std::mem::take(&mut self.offers).into_keys() {
+            self.sessions
+                .stop(session_id, VideoTerminalReason::Teardown)
+                .await;
+        }
+        self.sessions.stop_all(VideoTerminalReason::Teardown).await;
     }
 
     pub(in crate::internal) async fn next_action(&mut self) -> VideoAction {

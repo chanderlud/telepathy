@@ -15,7 +15,7 @@ use crate::internal::runtime::TelepathyCore;
 use crate::internal::session::{SessionIo, SessionState, read_message, write_message};
 use crate::internal::video::call::CallVideo;
 use crate::overlay::CONNECTED;
-use crate::types::{CallState, ChatMessage, VideoTerminalReason};
+use crate::types::{CallState, ChatMessage};
 use chrono::Local;
 use iroh::PublicKey;
 use std::sync::atomic::Ordering::Relaxed;
@@ -195,7 +195,9 @@ where
             _ => None,
         };
 
-        io.state.video.stop_all(VideoTerminalReason::Teardown).await;
+        // Video before audio: its workers share the connection, and every video
+        // session reports its terminal event before the slot is released.
+        video.shut_down().await;
 
         info!(event = "call_controller_done_notifying_stop_io");
         audio.stop().await?;
