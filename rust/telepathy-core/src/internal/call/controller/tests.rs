@@ -1,16 +1,30 @@
 use super::*;
 use crate::internal::TelepathyHandle;
+use crate::internal::call::port::CALL_CHAT_CAPACITY;
+use crate::internal::call::slot::CallSlotState;
+use crate::internal::directory::DirectoryHandle;
+use crate::internal::error::ErrorKind;
 use crate::internal::messages::AudioHeader;
+use crate::internal::video::VideoMediaDescriptor;
+use crate::internal::video::call::prepare_video_start;
 use crate::internal::video::call::tests::{display, from_newer_peer, iroh_pair};
 use crate::internal::video::{VideoControl, VideoMessage, VideoRejectReason, VideoSessionId};
 use crate::native::NativeCallbacks;
 use crate::overlay::Overlay;
-use crate::types::{CallState, CodecConfig, Contact, NetworkConfig};
+use crate::types::{
+    CodecConfig, Contact, NetworkConfig, RecordingConfig, ScreenshareConfig, VideoStartOutcome,
+    VideoUnavailable,
+};
 use bytes::Bytes;
 use futures_util::SinkExt;
-use iroh::endpoint::VarInt;
+use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
+use std::sync::Arc;
+use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
+use tokio::time::timeout;
+use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
+use tokio_util::sync::CancellationToken;
 
 type TestHandle = TelepathyHandle<NativeCallbacks, MockAudioHost<MockAudioInput, MockAudioOutput>>;
 
@@ -219,14 +233,7 @@ async fn incoming_share_and_queued_chat_both_progress_in_a_direct_call() {
         .unwrap();
 
     // Queue ordinary app sends while the frontend's Connected callback is pending.
-    let capacity = call
-        .handle
-        .inner
-        .session(&call.client.id())
-        .await
-        .expect("the direct call has a session")
-        .message_sender
-        .max_capacity();
+    let capacity = CALL_CHAT_CAPACITY;
     for index in 0..capacity {
         call.send_chat(&format!("Page {index} of the score")).await;
     }
@@ -260,6 +267,60 @@ async fn incoming_share_and_queued_chat_both_progress_in_a_direct_call() {
         (0..capacity)
             .map(|index| format!("Page {index} of the score"))
             .collect::<Vec<_>>()
+    );
+    call.finish().await;
+}
+
+/// Hanging up closes the call's port before the slot is released: a video
+/// start still preparing its source and any later chat see an ended call.
+#[tokio::test(flavor = "multi_thread")]
+async fn hang_up_answers_a_blocked_video_start_and_closes_chat() {
+    let call = DirectCall::connect(None).await;
+    let port = call
+        .handle
+        .inner
+        .call_port(call.client.id())
+        .await
+        .expect("the live call has a port");
+    let (_prepared, preparing) = oneshot::channel::<
+        std::result::Result<(RecordingConfig, VideoMediaDescriptor), VideoUnavailable>,
+    >();
+    let starting = tokio::spawn(prepare_video_start(port.video(), async move {
+        preparing.await.expect("preparation stays pending")
+    }));
+
+    call.handle.end_call().await;
+
+    assert!(
+        !port.is_open(),
+        "the port closes before the call releases its slot"
+    );
+    assert_eq!(
+        call.handle.inner.core_state.call_slot.current(),
+        CallSlotState::Idle,
+        "end_call returns once the call released its slot"
+    );
+    assert_eq!(
+        timeout(Duration::from_secs(5), starting)
+            .await
+            .expect("the blocked start is answered")
+            .unwrap(),
+        VideoStartOutcome::NoSession
+    );
+    let mut late = call.handle.build_chat(
+        &call.contact,
+        "Bist du noch da? 📞".to_string(),
+        vec![("noten.pdf".to_string(), vec![0x25, 0x50, 0x44, 0x46])],
+    );
+    let refused = call.handle.send_chat(&mut late).await;
+    assert!(matches!(
+        refused.map_err(|error| error.kind),
+        Err(ErrorKind::NoActiveCall)
+    ));
+    assert_eq!(
+        late.attachments[0].data,
+        vec![0x25, 0x50, 0x44, 0x46],
+        "a refused message keeps its attachment bytes"
     );
     call.finish().await;
 }

@@ -1,6 +1,6 @@
 ---
 name: video-sessions
-description: Work on Telepathy video sessions (screenshare today; camera, mobile, and web later) in telepathy-core and Flutter. Covers the session table and joined teardown, the versioned control envelope and wire-evolution rules, media stream routing, FFmpeg capability probing, module conventions, and the tests to run. Use before changing anything under rust/telepathy-core/src/internal/video/, rust/telepathy-core/src/internal/runtime/core/video_tests.rs, or Flutter video state.
+description: Work on Telepathy video sessions (screenshare today; camera, mobile, and web later) in telepathy-core and Flutter. Covers the session table and joined teardown, the versioned control envelope and wire-evolution rules, media stream routing, FFmpeg capability probing, module conventions, and the tests to run. Use before changing anything under rust/telepathy-core/src/internal/video/, rust/telepathy-core/src/internal/call/controller/tests.rs, or Flutter video state.
 ---
 
 # Video Sessions
@@ -14,9 +14,10 @@ This skill lists the rules that keep those designs intact.
 
 - `internal/video/mod.rs`: `VideoSessions` (per-peer session table), wire types, `VideoEnvelope`.
 - `internal/video/call/mod.rs`: `CallVideo`, the per-call coordinator driven by the direct call controller.
+- `internal/call/port.rs`: the call's port. Video requests reach `CallVideo` only through the port of the call that owns the slot.
 - `internal/video/transport/mod.rs`: media streams, preambles, and `InboundStreams` routing.
 - `internal/video/platform/mod.rs` + `desktop_ffmpeg.rs` / `unsupported.rs`: the compile-time adapter, `CapabilityCache`, decoder preference.
-- `internal/runtime/core/video_tests.rs` covers native direct calls that need private session setup.
+- `internal/call/controller/tests.rs` covers native direct calls that need private session setup.
 - Flutter: `StateController.videoLifecycle` and `CallControls`.
 
 ## Invariants
@@ -27,6 +28,7 @@ This skill lists the rules that keep those designs intact.
 - The session deadline in `CallVideo::launch` is the only startup timer. Do not add timeouts inside workers or adapters.
 - Every incoming uni stream goes through `InboundStreams`. Register a receiver with `expect` before sending Ready.
 - A worker that ends without a local stop sends Stop to the peer through `VideoAction::Ended`.
+- At call end the controller closes the port and answers queued commands (`CallVideo::close_commands`), then `CallVideo::shut_down` drops playback preparation, ends unanswered offers and joins every worker before audio stops.
 - Flutter state comes only from lifecycle events. Do not add polling or snapshot APIs.
 
 ## Changing the wire

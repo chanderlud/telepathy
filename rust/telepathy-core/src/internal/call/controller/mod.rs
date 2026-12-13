@@ -1,0 +1,352 @@
+//! The active direct call. A negotiated session hands its control stream to
+//! [`TelepathyCore::call_handshake`], which activates the call slot, runs the
+//! controller, tears down video and audio, releases its exact slot and only
+//! then reports how the call ended.
+
+use crate::internal::Result;
+use crate::internal::call::port::{CallInbox, OutgoingChat};
+use crate::internal::call::slot::CallSlotSnapshot;
+use crate::internal::callbacks::{CoreCallbacks, deliver_callback_against_teardown_with};
+use crate::internal::directory::{DirectoryHandle, SessionRelation};
+use crate::internal::error::{AudioStreamError, CallEndMessage, ErrorKind};
+use crate::internal::media::EarlyCallState;
+use crate::internal::messages::{GoodbyeReason, ProtocolMessage};
+use crate::internal::runtime::TelepathyCore;
+use crate::internal::session::{SessionIo, SessionState, read_message, write_message};
+use crate::internal::video::call::CallVideo;
+use crate::overlay::CONNECTED;
+use crate::types::{CallState, ChatMessage};
+use chrono::Local;
+use iroh::PublicKey;
+use std::sync::atomic::Ordering::Relaxed;
+use telepathy_audio::devices::AudioHost;
+use tokio::select;
+use tokio::sync::mpsc::{Receiver, UnboundedReceiver};
+use tracing::{debug, error, info, instrument, warn};
+
+impl<C, H> TelepathyCore<C, H>
+where
+    C: CoreCallbacks + Send + Sync + 'static,
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    /// Gets everything ready for the call
+    #[instrument(
+        name = "call.handshake",
+        skip_all,
+        fields(peer.id = %call_state.peer, call.kind = "direct")
+    )]
+    pub(in crate::internal) async fn call_handshake(
+        &self,
+        io: &mut SessionIo<'_>,
+        call_state: EarlyCallState,
+    ) -> Result<()> {
+        let state = io.state;
+        let call_slot = &self.core_state.call_slot;
+        let Some(expected_active) = call_slot.activate_direct_call(call_state.peer)? else {
+            if state.stop_session.is_cancelled() {
+                info!(
+                    event = "call_handshake_slot_released_session_stopped",
+                    peer.id = %call_state.peer
+                );
+                write_message(
+                    io.send,
+                    &ProtocolMessage::Goodbye {
+                        reason: GoodbyeReason::SessionStopped,
+                    },
+                )
+                .await?;
+                return Err(ErrorKind::SessionStopped.into());
+            }
+            error!(
+                event = "call_handshake_slot_transition_failed",
+                peer.id = %call_state.peer
+            );
+            // Release only if this session is still the current map entry for the peer;
+            // a collision-loser cleanup must not clobber the replacement session's slot.
+            io.directory
+                .release_pending_if_current(call_state.peer, state.id)
+                .await?;
+            return Err(ErrorKind::CallAlreadyActive.into());
+        };
+        // show the overlay
+        self.overlay.show();
+
+        let result = self.run_direct_call(io, call_state, expected_active).await;
+
+        info!(event = "call_handshake_ended");
+        // the call has ended; release only against the snapshot captured before the call ran.
+        let slot_released = call_slot.release_if_match(expected_active)?;
+        if slot_released {
+            // hide the overlay
+            self.overlay.hide();
+        }
+        // Terminal `CallEnded` delivery happens AFTER authoritative teardown: by
+        // this point I/O is joined and the call slot has been released (when this
+        // session still owns it), so a stalled Dart callback cannot wedge backend
+        // ownership. The session-stopped path stays silent (handled upstream as
+        // `HandshakeDispatch::SessionStopped`); every other error path emits the
+        // user-facing copy here.
+        let terminal_payload = match result.as_ref() {
+            Ok(Some((message, remote))) => Some((message.clone(), *remote)),
+            Ok(None) => None,
+            Err(error) if !error.is_session_stopped() => {
+                let message = CallEndMessage::from_error(error);
+                Some((message.into_string(), false))
+            }
+            Err(_) => None,
+        };
+        if let Some((message, remote)) = terminal_payload {
+            self.callbacks
+                .call_state(CallState::CallEnded(message, remote))
+                .await;
+        }
+        // send a goodbye message on errors and notify the frontend so the caller
+        // exits the connecting state. Session-stopped is intentionally silent
+        // (handled as `HandshakeDispatch::SessionStopped` upstream).
+        if let Err(error) = result.as_ref() {
+            warn!(event = "call_handshake_sending_error_goodbye", ?error);
+            let message = ProtocolMessage::error_goodbye(error);
+            write_message(io.send, &message).await?;
+        }
+
+        result.map(|_| ())
+    }
+
+    /// Runs the call's audio and controller, then stops video and audio. Returns
+    /// the terminal callback to deliver once the slot is released.
+    #[instrument(
+        name = "call.run",
+        skip_all,
+        fields(
+            peer.id = %call_state.peer,
+            codec.enabled = call_state.codec_config().0,
+            sample_rate = call_state.remote_configuration.sample_rate
+        )
+    )]
+    async fn run_direct_call(
+        &self,
+        io: &mut SessionIo<'_>,
+        call_state: EarlyCallState,
+        owner: CallSlotSnapshot,
+    ) -> Result<Option<(String, bool)>> {
+        let mut audio = self
+            .devices
+            .start_call_audio(
+                &call_state,
+                Some(io.state),
+                &io.state.end_call,
+                self.callbacks.statistics_callback(),
+            )
+            .await?;
+        audio.connect(io.connection);
+
+        // A fresh port admits this call's chat and video. Opening it before the
+        // Connected callback lets the frontend send as soon as it learns of the call.
+        let state = io.state;
+        let CallInbox {
+            chat: mut chat_queue,
+            video: video_commands,
+        } = state.open_call_port(owner);
+        let mut video = CallVideo::new(
+            &state.video,
+            &self.core_state.screenshare_config,
+            io.connection,
+            video_commands,
+        );
+
+        info!(event = "call_controller_starting");
+        let outcome = self
+            .call_controller(
+                io,
+                owner,
+                call_state.peer,
+                audio.stream_errors(),
+                &mut chat_queue,
+                &mut video,
+            )
+            .await;
+
+        // Close admission before any teardown, so a request waiting on this call
+        // fails at once and nothing it queued can reach a later call.
+        state.close_call_port(owner);
+        chat_queue.close();
+        let mut dropped_chat = 0;
+        while chat_queue.try_recv().is_ok() {
+            dropped_chat += 1;
+        }
+        video.close_commands();
+        if dropped_chat > 0 {
+            info!(
+                event = "call_chat_dropped_at_call_end",
+                count = dropped_chat
+            );
+        }
+
+        let call_ended = match outcome {
+            Ok(CallControllerOutcome::Notify { message, remote }) => {
+                info!(event = "call_controller_result", remote, message = %message);
+                Some((message, remote))
+            }
+            Err(error) => {
+                error!(event = "call_controller_error", error = %error);
+                let message = CallEndMessage::from_error(&error);
+                Some((message.into_string(), false))
+            }
+            _ => None,
+        };
+
+        // Video before audio: its workers share the connection, and every video
+        // session reports its terminal event before the slot is released.
+        video.shut_down().await;
+
+        info!(event = "call_controller_done_notifying_stop_io");
+        audio.stop().await?;
+        info!(event = "call_controller_returned");
+        Ok(call_ended)
+    }
+
+    /// Controller for normal calls
+    #[instrument(name = "call.controller", skip_all)]
+    async fn call_controller(
+        &self,
+        io: &mut SessionIo<'_>,
+        owner: CallSlotSnapshot,
+        peer: PublicKey,
+        stream_errors: &mut UnboundedReceiver<AudioStreamError>,
+        chat_queue: &mut Receiver<OutgoingChat>,
+        video: &mut CallVideo<'_>,
+    ) -> Result<CallControllerOutcome> {
+        let state = io.state;
+        let directory = io.directory;
+        let identity = self.core_state.runtime.peer_id().await;
+        let mut stream_errors_open = true;
+
+        CONNECTED.store(true, Relaxed);
+        // Race Connected delivery against the two authoritative teardown signals
+        // so a parked frontend observation cannot keep the controller (and thus
+        // `TelepathyHandle::end_call`) blocked indefinitely. If teardown wins,
+        // emit the same best-effort goodbye the in-loop `end_call` branch does
+        // and proceed to release the slot: a local hang-up ends silently, a
+        // session teardown reports the end of the call.
+        let call_slot = &self.core_state.call_slot;
+        let connected_delivered = deliver_callback_against_teardown_with(
+            state.end_call_requested(call_slot),
+            &[&state.stop_session],
+            self.callbacks.call_state(CallState::Connected),
+        )
+        .await;
+        if !connected_delivered {
+            info!(
+                event = "call_controller_teardown_during_connected",
+                peer.id = %peer
+            );
+            _ = write_message(io.send, &ProtocolMessage::goodbye()).await;
+            state.expect_crossing_goodbye();
+            return Ok(session_teardown_outcome(directory, peer, state).await);
+        }
+
+        loop {
+            select! {
+                biased;
+
+                error = stream_errors.recv(), if stream_errors_open => {
+                    if let Some(error) = error {
+                        let message = CallEndMessage::from_stream_error(&error).into_string();
+                        _ = write_message(
+                            io.send,
+                            &ProtocolMessage::Goodbye {
+                                reason: error.remote_reason(),
+                            },
+                        )
+                        .await;
+                        state.expect_crossing_goodbye();
+                        break Ok(CallControllerOutcome::Notify { message, remote: false });
+                    }
+                    stream_errors_open = false;
+                }
+                // ends the call
+                _ = state.end_call_requested(call_slot) => {
+                    write_message(io.send, &ProtocolMessage::goodbye()).await?;
+                    state.expect_crossing_goodbye();
+                    break Ok(CallControllerOutcome::Silent);
+                },
+                _ = state.stop_session.cancelled() => {
+                    // The backend tore the session down under the call (`stop_session`,
+                    // identity switch, manager restart or shutdown); the frontend did not
+                    // ask for this, so it must still learn that the call is over.
+                    info!(event = "call_controller_session_stopped", peer.id = %peer);
+                    _ = write_message(io.send, &ProtocolMessage::goodbye()).await;
+                    break Ok(session_teardown_outcome(directory, peer, state).await);
+                }
+                action = video.next_action() => {
+                    if call_slot.snapshot()? == owner {
+                        video.apply(action, peer, io.send).await?;
+                    }
+                }
+                // receives and handles messages from the callee
+                result = read_message(io.recv) => {
+                    let message: ProtocolMessage = result?;
+
+                    match message {
+                        ProtocolMessage::Goodbye { reason } => {
+                            debug!(event = "call_goodbye_received", ?reason);
+                            let message = CallEndMessage::from_goodbye_reason(reason).into_string();
+                            break Ok(CallControllerOutcome::Notify {
+                                message,
+                                remote: true,
+                            });
+                        },
+                        ProtocolMessage::Chat { text, attachments } => {
+                            self.callbacks.message_received(ChatMessage {
+                                text,
+                                receiver: identity,
+                                timestamp: Local::now(),
+                                attachments,
+                            }).await;
+                        }
+                        ProtocolMessage::Video { envelope } => {
+                            if let Some(reply) = video.receive(&envelope).await {
+                                write_message(io.send, &ProtocolMessage::video(reply)).await?;
+                            }
+                        }
+                        _ => error!(event = "call_controller_unexpected_message", ?message),
+                    }
+                },
+                // sends this call's chat to the peer
+                Some(chat) = chat_queue.recv() => {
+                    write_message(io.send, &chat.into_message()).await?;
+                },
+            }
+        }
+    }
+}
+
+enum CallControllerOutcome {
+    Silent,
+    Notify { message: String, remote: bool },
+}
+
+/// How a direct call ends when a teardown signal won over the controller. A call whose
+/// session the backend removed (`stop_session`, `reset_sessions`) reports `CallEnded`: the
+/// frontend did not ask for it. A local hang-up stays silent because the frontend
+/// initiated it, and so does a session replaced by a collision winner, whose call the
+/// caller re-drives on the replacement.
+async fn session_teardown_outcome(
+    directory: &DirectoryHandle,
+    peer: PublicKey,
+    state: &SessionState,
+) -> CallControllerOutcome {
+    if state.stop_session.is_cancelled()
+        && directory.relation(peer, state.id).await != SessionRelation::Replaced
+    {
+        CallControllerOutcome::Notify {
+            message: CallEndMessage::from_error(&ErrorKind::SessionStopped.into()).into_string(),
+            remote: false,
+        }
+    } else {
+        CallControllerOutcome::Silent
+    }
+}
+
+#[cfg(all(test, feature = "native"))]
+mod tests;

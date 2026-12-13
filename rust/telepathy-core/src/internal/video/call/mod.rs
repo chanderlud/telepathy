@@ -1,10 +1,10 @@
 //! Video negotiation and media workers for a single direct call.
 use crate::internal::Result;
-use crate::internal::call::slot::{CallSlotSnapshot, CallSlotState};
+use crate::internal::call::port::VideoCommand;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::messages::ProtocolMessage;
 use crate::internal::runtime::{TelepathyCore, spawn_task};
-use crate::internal::session::{SessionState, VideoCommand, write_message};
+use crate::internal::session::write_message;
 use crate::internal::video::platform::PlaybackConfig;
 use crate::internal::video::transport::{InboundStream, InboundStreams, run_receiver, run_sender};
 use crate::internal::video::{
@@ -33,7 +33,7 @@ use tokio::{
     },
 };
 use tokio_util::codec::{FramedWrite, LengthDelimitedCodec};
-use tracing::instrument;
+use tracing::{debug, instrument};
 #[cfg(target_family = "wasm")]
 use wasmtimer::{std::Instant, tokio::sleep_until};
 
@@ -54,12 +54,7 @@ where
     }
 
     async fn direct_video_commands(&self, peer: PublicKey) -> Option<Sender<VideoCommand>> {
-        let owner = self.core_state.call_slot.snapshot().ok()?;
-        if owner.state != CallSlotState::ActiveDirect || owner.direct_peer != Some(peer) {
-            return None;
-        }
-        let state = self.session(&peer).await?;
-        state.video_commands(owner).await
+        Some(self.call_port(peer).await?.video())
     }
 
     #[instrument(name = "video", skip_all)]
@@ -100,7 +95,7 @@ where
     }
 }
 
-async fn prepare_video_start(
+pub(in crate::internal) async fn prepare_video_start(
     commands: Sender<VideoCommand>,
     preparation: impl Future<
         Output = std::result::Result<(RecordingConfig, VideoMediaDescriptor), VideoUnavailable>,
@@ -181,16 +176,17 @@ pub(in crate::internal) struct CallVideo<'a> {
 }
 
 impl<'a> CallVideo<'a> {
-    pub(in crate::internal) async fn new(
-        state: &'a SessionState,
+    /// Coordinates video for a call whose port delivers `commands`.
+    pub(in crate::internal) fn new(
+        sessions: &'a Arc<VideoSessions>,
         config: &'a ScreenshareConfig,
         connection: &'a Connection,
-        owner: CallSlotSnapshot,
+        commands: Receiver<VideoCommand>,
     ) -> Self {
         let (ended, ended_receiver) = unbounded_channel();
         Self {
-            commands: state.open_video_commands(owner).await,
-            sessions: &state.video,
+            commands,
+            sessions,
             config,
             connection,
             offers: HashMap::new(),
@@ -200,6 +196,35 @@ impl<'a> CallVideo<'a> {
             ended,
             ended_receiver,
         }
+    }
+
+    /// Stops admitting video commands and answers the ones already queued as a
+    /// call that has ended.
+    pub(in crate::internal) fn close_commands(&mut self) {
+        self.commands.close();
+        while let Ok(command) = self.commands.try_recv() {
+            command.settle_closed();
+        }
+    }
+
+    /// Ends video for a call whose controller has exited. Abandons playback
+    /// preparation still in progress and ends local offers the peer has not
+    /// answered, then stops every session and waits for its worker. Each session
+    /// reports one terminal event, including one a concurrent stop also claimed.
+    pub(in crate::internal) async fn shut_down(mut self) {
+        // Dropping the admission drops its preparation future.
+        if let Some(admission) = self.admission.take() {
+            debug!(
+                event = "video_preparation_abandoned_at_call_end",
+                video.session = ?admission.session_id
+            );
+        }
+        for session_id in std::mem::take(&mut self.offers).into_keys() {
+            self.sessions
+                .stop(session_id, VideoTerminalReason::Teardown)
+                .await;
+        }
+        self.sessions.stop_all(VideoTerminalReason::Teardown).await;
     }
 
     pub(in crate::internal) async fn next_action(&mut self) -> VideoAction {

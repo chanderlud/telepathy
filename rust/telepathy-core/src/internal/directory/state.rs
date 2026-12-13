@@ -732,14 +732,13 @@ mod tests {
     use crate::internal::video::VideoSessions;
     use iroh::SecretKey;
     use tokio::sync::Notify;
-    use tokio::sync::mpsc::{channel, unbounded_channel};
+    use tokio::sync::mpsc::unbounded_channel;
 
     fn session() -> Arc<SessionState> {
-        let (messages, _receiver) = channel(1);
-        Arc::new(SessionState::new(
-            &messages,
-            VideoSessions::new(String::new(), unbounded_channel().0),
-        ))
+        Arc::new(SessionState::new(VideoSessions::new(
+            String::new(),
+            unbounded_channel().0,
+        )))
     }
 
     fn directory() -> (DirectoryState, CallSlot) {

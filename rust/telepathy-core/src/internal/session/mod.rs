@@ -1,12 +1,18 @@
+mod bootstrap;
+mod connect;
+mod idle;
+mod negotiation;
+mod room_handshake;
+
+pub(crate) use idle::SessionIo;
+
+use crate::internal::call::port::{CallInbox, CallPort};
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::messages::ProtocolMessage;
-use crate::internal::video::{VideoMediaDescriptor, VideoSessions};
+use crate::internal::video::VideoSessions;
 use crate::internal::{Result, error::ErrorKind};
-use crate::types::{
-    RecordingConfig, SessionStatus, VideoSessionId, VideoStartOutcome, VideoStopOutcome,
-    VideoTerminalReason,
-};
+use crate::types::{SessionStatus, VideoTerminalReason};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use iroh::endpoint::{Connection, Path, RecvStream, SendStream};
@@ -17,8 +23,7 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use std::time::Duration;
 use tokio::select;
-use tokio::sync::mpsc::Sender;
-use tokio::sync::{Mutex, Notify, RwLock};
+use tokio::sync::{Mutex, Notify};
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::interval;
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
@@ -27,19 +32,6 @@ use tracing::{debug, info};
 use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::interval;
-
-#[derive(Debug)]
-pub(crate) enum VideoCommand {
-    Start {
-        config: RecordingConfig,
-        descriptor: VideoMediaDescriptor,
-        result: tokio::sync::oneshot::Sender<VideoStartOutcome>,
-    },
-    Stop {
-        session_id: VideoSessionId,
-        result: tokio::sync::oneshot::Sender<VideoStopOutcome>,
-    },
-}
 
 /// shared values for a single session
 #[derive(Debug)]
@@ -54,9 +46,6 @@ pub struct SessionState {
 
     /// notifies during shutdown & manager restarts
     pub(crate) stop_session: CancellationToken,
-
-    /// a reusable sender for messages while a call is active
-    pub(crate) message_sender: Sender<ProtocolMessage>,
 
     /// a shared latency value for the session from iroh rtt
     pub(crate) latency: Arc<AtomicUsize>,
@@ -75,7 +64,9 @@ pub struct SessionState {
     end_call_generation: AtomicU64,
 
     pub(crate) video: Arc<VideoSessions>,
-    video_commands: RwLock<Option<(CallSlotSnapshot, Sender<VideoCommand>)>>,
+    /// The command port of the direct call running on this session, keyed by
+    /// that call's slot owner. Only the call's controller opens and closes it.
+    call_port: std::sync::Mutex<Option<CallPort>>,
 
     finished: CancellationToken,
 
@@ -98,20 +89,19 @@ pub struct SessionState {
 }
 
 impl SessionState {
-    pub(crate) fn new(message_sender: &Sender<ProtocolMessage>, video: VideoSessions) -> Self {
+    pub(crate) fn new(video: VideoSessions) -> Self {
         Self {
             id: Uuid::new_v4(),
             start_call: Notify::new(),
             reconcile_room_call: Notify::new(),
             stop_session: Default::default(),
-            message_sender: message_sender.clone(),
             latency: Default::default(),
             upload_bandwidth: Default::default(),
             download_bandwidth: Default::default(),
             end_call: Default::default(),
             end_call_generation: AtomicU64::new(0),
             video: Arc::new(video),
-            video_commands: RwLock::new(None),
+            call_port: Default::default(),
             finished: Default::default(),
             replaced_by_outbound: AtomicBool::new(false),
             crossing_goodbye_possible: AtomicBool::new(false),
@@ -121,27 +111,34 @@ impl SessionState {
         }
     }
 
-    pub(crate) async fn open_video_commands(
-        &self,
-        owner: CallSlotSnapshot,
-    ) -> tokio::sync::mpsc::Receiver<VideoCommand> {
-        let (sender, receiver) = tokio::sync::mpsc::channel(8);
-        *self.video_commands.write().await = Some((owner, sender));
-        receiver
+    /// Opens a fresh command port for the direct call that owns `owner`. The
+    /// registration is what admits chat and video requests for that call.
+    pub(crate) fn open_call_port(&self, owner: CallSlotSnapshot) -> CallInbox {
+        let (port, inbox) = CallPort::open(owner);
+        *self.call_port.lock().expect("call port lock poisoned") = Some(port);
+        inbox
     }
 
-    pub(crate) async fn video_commands(
-        &self,
-        owner: CallSlotSnapshot,
-    ) -> Option<Sender<VideoCommand>> {
-        self.video_commands
-            .read()
-            .await
+    /// The open port of the call that owns `owner` while this session is live.
+    pub(crate) fn call_port(&self, owner: CallSlotSnapshot) -> Option<CallPort> {
+        if self.stop_session.is_cancelled() {
+            return None;
+        }
+        self.call_port
+            .lock()
+            .expect("call port lock poisoned")
             .as_ref()
-            .filter(|(registered, sender)| {
-                *registered == owner && !sender.is_closed() && !self.stop_session.is_cancelled()
-            })
-            .map(|(_, sender)| sender.clone())
+            .filter(|port| port.owner() == owner && port.is_open())
+            .cloned()
+    }
+
+    /// Withdraws the port of the call that owns `owner`. A newer call's port
+    /// stays registered.
+    pub(crate) fn close_call_port(&self, owner: CallSlotSnapshot) {
+        let mut port = self.call_port.lock().expect("call port lock poisoned");
+        if port.as_ref().is_some_and(|port| port.owner() == owner) {
+            *port = None;
+        }
     }
 
     pub(crate) fn mark_finished(&self) {
@@ -434,5 +431,31 @@ mod relay_tests {
             .expect("valid local relay URL");
 
         assert_eq!(relay_identifier(&local), "127.0.0.1:3340");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    #[tokio::test]
+    async fn finished_room_predecessor_cannot_be_restored_after_replacement_aborts() {
+        let session = || {
+            SessionState::new(crate::internal::video::VideoSessions::new(
+                String::new(),
+                unbounded_channel().0,
+            ))
+        };
+        let predecessor = Arc::new(session());
+        let replacement = session();
+
+        replacement
+            .defer_room_predecessor(Arc::clone(&predecessor))
+            .await;
+        predecessor.mark_finished();
+
+        let predecessor = replacement.take_deferred_room_predecessor().await.unwrap();
+        assert!(!predecessor.can_restore_room_predecessor());
     }
 }

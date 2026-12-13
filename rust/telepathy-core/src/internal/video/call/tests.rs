@@ -1,4 +1,7 @@
 use super::*;
+use crate::internal::call::port::CALL_VIDEO_CAPACITY;
+use crate::internal::call::slot::CallSlotState;
+use crate::internal::session::SessionState;
 use crate::internal::session::read_message;
 use crate::internal::video::platform::{Decoder, Device, Encoder};
 use crate::internal::video::{VIDEO_PROTOCOL_REVISION, VideoCodec};
@@ -78,9 +81,8 @@ impl Coordinator {
     async fn connect() -> Self {
         let (client, server, remote, local) = iroh_pair().await;
         let peer = client.id();
-        let (messages, _chat) = channel(8);
         let (events, lifecycle) = unbounded_channel();
-        let state = SessionState::new(&messages, VideoSessions::new(peer.to_string(), events));
+        let state = SessionState::new(VideoSessions::new(peer.to_string(), events));
         let control =
             FramedWrite::new(local.open_uni().await.unwrap(), LengthDelimitedCodec::new());
         Self {
@@ -94,14 +96,6 @@ impl Coordinator {
             lifecycle,
             control,
             peer_reads: None,
-        }
-    }
-
-    fn owner(&self) -> CallSlotSnapshot {
-        CallSlotSnapshot {
-            state: CallSlotState::ActiveDirect,
-            direct_peer: Some(self.peer),
-            generation: 1,
         }
     }
 
@@ -135,6 +129,11 @@ impl Coordinator {
         self.client.close().await;
         self.server.close().await;
     }
+}
+
+/// A port with no senders. Tests drive a coordinator's commands directly.
+fn idle_port() -> Receiver<VideoCommand> {
+    channel(CALL_VIDEO_CAPACITY).1
 }
 
 async fn start(
@@ -196,8 +195,7 @@ async fn terminal(
 #[tokio::test(flavor = "multi_thread")]
 async fn peer_can_share_its_display_while_receiving_one() {
     let mut call = Coordinator::connect().await;
-    let owner = call.owner();
-    let mut video = CallVideo::new(&call.state, &call.config, &call.local, owner).await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
     let local = start(&mut video, call.peer, &mut call.control).await;
     assert_eq!(
         Coordinator::peer_receives(&call.remote, &mut call.peer_reads).await,
@@ -239,8 +237,7 @@ async fn peer_can_share_its_display_while_receiving_one() {
 #[tokio::test(flavor = "multi_thread")]
 async fn unanswered_offer_expires_and_tells_the_peer() {
     let mut call = Coordinator::connect().await;
-    let owner = call.owner();
-    let mut video = CallVideo::new(&call.state, &call.config, &call.local, owner).await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
     let session_id = start(&mut video, call.peer, &mut call.control).await;
     Coordinator::peer_receives(&call.remote, &mut call.peer_reads).await;
     video.offers.get_mut(&session_id).unwrap().deadline = Instant::now();
@@ -268,8 +265,7 @@ async fn unanswered_offer_expires_and_tells_the_peer() {
 async fn worker_that_ends_on_its_own_tells_the_peer() {
     use crate::internal::video::transport::write_preamble;
     let mut call = Coordinator::connect().await;
-    let owner = call.owner();
-    let mut video = CallVideo::new(&call.state, &call.config, &call.local, owner).await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
     let session_id = VideoSessionId::new();
     let deadline = Instant::now() + VIDEO_NEGOTIATION_TIMEOUT;
     assert_eq!(
@@ -324,8 +320,7 @@ async fn worker_that_ends_on_its_own_tells_the_peer() {
 #[tokio::test(flavor = "multi_thread")]
 async fn call_end_reports_teardown_for_a_receiver_still_waiting_for_media() {
     let mut call = Coordinator::connect().await;
-    let owner = call.owner();
-    let mut video = CallVideo::new(&call.state, &call.config, &call.local, owner).await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
     let session_id = VideoSessionId::new();
     let deadline = Instant::now() + VIDEO_NEGOTIATION_TIMEOUT;
     assert_eq!(
@@ -361,8 +356,7 @@ async fn call_end_reports_teardown_for_a_receiver_still_waiting_for_media() {
 #[tokio::test(flavor = "multi_thread")]
 async fn unreadable_controls_only_affect_their_own_session() {
     let mut call = Coordinator::connect().await;
-    let owner = call.owner();
-    let mut video = CallVideo::new(&call.state, &call.config, &call.local, owner).await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
     let live = VideoSessionId::new();
     let deadline = Instant::now() + VIDEO_NEGOTIATION_TIMEOUT;
     assert_eq!(
@@ -410,8 +404,7 @@ async fn unreadable_controls_only_affect_their_own_session() {
 async fn routed_stream_without_media_obeys_the_session_deadline_or_a_remote_stop() {
     use crate::internal::video::transport::write_preamble;
     let mut call = Coordinator::connect().await;
-    let owner = call.owner();
-    let mut video = CallVideo::new(&call.state, &call.config, &call.local, owner).await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
 
     for reason in [VideoTerminalReason::Failed, VideoTerminalReason::Stopped] {
         let session_id = VideoSessionId::new();
@@ -456,6 +449,141 @@ async fn routed_stream_without_media_obeys_the_session_deadline_or_a_remote_stop
     call.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn call_end_abandons_playback_preparation_and_ends_unanswered_offers() {
+    let mut call = Coordinator::connect().await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
+    let offered = start(&mut video, call.peer, &mut call.control).await;
+    let remote = VideoSessionId::new();
+    let offer = VideoEnvelope::seal(VideoControl::offer(remote, display(1280, 720)));
+    assert_eq!(
+        video.receive(&offer).await,
+        None,
+        "playback preparation begins"
+    );
+    // Hold preparation open, as a platform still probing for a decoder would.
+    let (held, abandoned) = oneshot::channel::<()>();
+    video
+        .admission
+        .as_mut()
+        .expect("the offer is preparing")
+        .prepare = Box::pin(async move {
+        let _held = held;
+        std::future::pending().await
+    });
+
+    timeout(Duration::from_secs(5), video.shut_down())
+        .await
+        .expect("call end does not wait for playback preparation");
+
+    assert!(
+        abandoned.await.is_err(),
+        "the preparation future was dropped"
+    );
+    assert_eq!(
+        terminal(&mut call.lifecycle, offered).await.terminal_reason,
+        Some(VideoTerminalReason::Teardown)
+    );
+    let later: Vec<_> = std::iter::from_fn(|| call.lifecycle.try_recv().ok()).collect();
+    assert!(
+        later.is_empty(),
+        "the remote offer never became a session: {later:?}"
+    );
+    call.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn queued_video_commands_are_answered_when_the_call_closes() {
+    let mut call = Coordinator::connect().await;
+    let (commands, receiver) = channel(CALL_VIDEO_CAPACITY);
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, receiver);
+    let (start_result, started) = oneshot::channel();
+    commands
+        .send(VideoCommand::Start {
+            config: recording(),
+            descriptor: display(1920, 1080),
+            result: start_result,
+        })
+        .await
+        .unwrap();
+    let (stop_result, stopped) = oneshot::channel();
+    commands
+        .send(VideoCommand::Stop {
+            session_id: VideoSessionId::new(),
+            result: stop_result,
+        })
+        .await
+        .unwrap();
+
+    video.close_commands();
+
+    // Bounded so a command left unanswered fails here instead of hanging.
+    let answered = Duration::from_millis(500);
+    assert_eq!(
+        timeout(answered, started).await.unwrap().unwrap(),
+        VideoStartOutcome::NoSession
+    );
+    assert_eq!(
+        timeout(answered, stopped).await.unwrap().unwrap(),
+        VideoStopOutcome::NotFound
+    );
+    assert!(commands.is_closed());
+    let (late_result, _late) = oneshot::channel();
+    assert!(
+        commands
+            .send(VideoCommand::Stop {
+                session_id: VideoSessionId::new(),
+                result: late_result,
+            })
+            .await
+            .is_err(),
+        "a closed call admits no further commands"
+    );
+    video.shut_down().await;
+    assert!(
+        call.lifecycle.try_recv().is_err(),
+        "a settled start never offered a session"
+    );
+    call.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_stop_during_call_end_reports_one_terminal_event() {
+    let mut call = Coordinator::connect().await;
+    let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
+    let session_id = VideoSessionId::new();
+    let deadline = Instant::now() + VIDEO_NEGOTIATION_TIMEOUT;
+    assert_eq!(
+        admit(&mut video, session_id, deadline).await,
+        VideoControl::ready(session_id)
+    );
+
+    // The receiver's worker is installed and waiting for media. The call ends
+    // while the frontend stops the same session and the session is torn down.
+    let sessions = Arc::clone(&call.state.video);
+    timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            video.shut_down(),
+            sessions.stop(session_id, VideoTerminalReason::Stopped),
+            call.state.teardown(),
+        )
+    })
+    .await
+    .expect("every stop waits for the same worker join");
+
+    let terminals: Vec<_> = std::iter::from_fn(|| call.lifecycle.try_recv().ok())
+        .filter(|event| {
+            event.identity.session_id == session_id && event.phase == VideoPhase::Terminal
+        })
+        .collect();
+    assert_eq!(terminals.len(), 1, "{terminals:?}");
+    assert!(matches!(
+        terminals[0].terminal_reason,
+        Some(VideoTerminalReason::Teardown | VideoTerminalReason::Stopped)
+    ));
+    call.close().await;
+}
+
 #[cfg(feature = "native")]
 mod direct_call {
     use super::*;
@@ -488,8 +616,7 @@ mod direct_call {
             ),
         );
         let peer = SecretKey::generate().public();
-        let (messages, _receiver) = channel(8);
-        let state = Arc::new(SessionState::new(&messages, core.session_video(peer)));
+        let state = Arc::new(SessionState::new(core.session_video(peer)));
         let (directory, task) = crate::internal::directory::DirectoryHandle::new(
             core.core_state.call_slot.clone(),
             Arc::clone(&core.core_state.audio),
@@ -518,22 +645,22 @@ mod direct_call {
         // Poll an actual start until preparation yields, then hang up and redial the same peer.
         let slot = &core.core_state.call_slot;
         let first = slot.snapshot().unwrap();
-        let first_controller = state.open_video_commands(first).await;
+        let first_call = state.open_call_port(first);
         let commands = core.direct_video_commands(peer).await.unwrap();
         let (_prepared, preparing) = oneshot::channel();
         let starting = prepare_video_start(commands, async { preparing.await.unwrap() });
         tokio::pin!(starting);
         assert!(futures_util::poll!(&mut starting).is_pending());
-        drop(first_controller);
+        drop(first_call);
         assert!(slot.release_if_match(first).unwrap());
         assert!(
             slot.try_acquire(CallSlotState::ActiveDirect, Some(peer))
                 .unwrap()
         );
-        let mut replacement = state.open_video_commands(slot.snapshot().unwrap()).await;
+        let mut replacement = state.open_call_port(slot.snapshot().unwrap());
         assert_eq!(starting.await, VideoStartOutcome::NoSession);
         assert!(matches!(
-            replacement.try_recv(),
+            replacement.video.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)
         ));
     }
