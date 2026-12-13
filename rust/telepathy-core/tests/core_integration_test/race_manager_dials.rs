@@ -417,13 +417,11 @@ fn spawn_restart(client: &Arc<GatedClient>) -> JoinHandle<Result<(), String>> {
 ///
 /// The gated client holds a live session with a helper peer before the dial or
 /// accept task under test is parked. The manager teardown is then run up to its
-/// manager_state(Stopped) delivery - the statement directly before
-/// cancel_outbound_connections.notify_waiters() - and released. The notify
-/// itself has no observable effect, but reset_sessions() runs right after it
-/// and drains session_states under the write lock, so the disappearance of the
+/// manager_state(Stopped) delivery and released. The iteration cancels its
+/// scope before it drains its directory, so the disappearance of the
 /// pre-existing session for drained_peer is a positive, bounded signal that
-/// the notify has already happened. Only then does release let the parked
-/// task continue, so the task can no longer register on the notify in time.
+/// the cancellation has already happened. Only then does release let the
+/// parked task continue, so it resumes on a cancelled iteration.
 ///
 /// Returns Ok(()) when restart completed before any session for peer
 /// appeared (the task observed the teardown), Err(()) when a session was
@@ -458,9 +456,8 @@ async fn restart_with_parked_task_released_after_teardown(
     })
 }
 
-/// Polls the authoritative session map (the same idiom as
-/// common::wait_for_sessions) until the pre-existing session for peer has
-/// been drained by reset_sessions().
+/// Polls the live directory (the same idiom as common::wait_for_sessions)
+/// until the iteration's drain has removed the pre-existing session for peer.
 async fn wait_until_session_drained(telepathy: &MockHandle, peer: &PublicKey) {
     let mut poll = tokio::time::interval(Duration::from_millis(20));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);

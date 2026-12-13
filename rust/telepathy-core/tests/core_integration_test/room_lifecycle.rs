@@ -2607,7 +2607,7 @@ async fn cold_room_join_admits_member_before_room_state_publication() {
         .await
         .expect("client a should join room");
 
-    contact_lookup_b.wait_for(&peer_a.to_vec(), 2).await;
+    contact_lookup_b.wait_for(peer_a.as_ref(), 2).await;
     assert!(
         client_b.telepathy.current_room_generation().await.is_none(),
         "B must admit A before publishing RoomState"

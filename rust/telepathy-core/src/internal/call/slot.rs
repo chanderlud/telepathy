@@ -446,8 +446,8 @@ pub(crate) enum IncomingSlotDecision {
     RejectedNotInRoom,
     /// Direct-call slot is busy; `Busy` already sent.
     Busy,
-    /// Session is no longer the current map entry for the peer (collision-replacement
-    /// loser or drained by `reset_sessions`); NO wire response is sent. The dialer is
+    /// Session is no longer the directory's current entry for the peer (collision-replacement
+    /// loser or drained with its iteration); NO wire response is sent. The dialer is
     /// informed via connection teardown: a fresh replacement session (if any) owns
     /// its own connection and serves the dialer there; if no fresh session exists,
     /// the connection was closed in `acquire_incoming_call_slot` so the dialer

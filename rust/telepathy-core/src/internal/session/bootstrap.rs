@@ -85,9 +85,9 @@ where
             .await;
         let mut retained_transport = None;
         match admission {
-            // Decided in the same turn `reset_sessions()` drains in: the session either
-            // lands before the drain and is torn down with the rest, or sees the
-            // cancelled iteration here and is never published.
+            // Decided in a directory turn, which the iteration's drain also takes: the
+            // session either lands before the drain and is torn down with the rest, or
+            // sees the cancelled iteration here and is never published.
             Admission::Stopped => {
                 info!(event = "session_init_manager_stopped", peer.id = %peer);
                 connection.close(VarInt::from_u32(0), b"manager stopped");

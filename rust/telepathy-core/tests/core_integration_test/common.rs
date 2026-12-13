@@ -313,10 +313,10 @@ impl SessionStatusProbe {
                 let changed = self.changed.notified();
                 tokio::pin!(changed);
                 changed.as_mut().enable();
-                if let Some(status) = self.statuses.lock().unwrap().get(peer_id) {
-                    if std::mem::discriminant(status) == std::mem::discriminant(&expected) {
-                        return;
-                    }
+                if let Some(status) = self.statuses.lock().unwrap().get(peer_id)
+                    && std::mem::discriminant(status) == std::mem::discriminant(&expected)
+                {
+                    return;
                 }
                 changed.await;
             }
