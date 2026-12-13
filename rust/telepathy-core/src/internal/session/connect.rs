@@ -1,0 +1,230 @@
+//! Connection workers. Each accepts or dials one connection for the manager
+//! iteration that spawned it and hands the connection to session bootstrap.
+
+use crate::internal::ALPN;
+use crate::internal::callbacks::CoreCallbacks;
+use crate::internal::directory::DirectoryHandle;
+use crate::internal::runtime::TelepathyCore;
+use crate::internal::runtime::room_dials::RoomDialLaunch;
+use crate::types::SessionStatus;
+use iroh::endpoint::{Accepting, ConnectError, ConnectingError, ConnectionError, VarInt};
+use iroh::{Endpoint, PublicKey};
+use telepathy_audio::devices::AudioHost;
+use tokio::select;
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, error, info, instrument, warn};
+
+impl<C, H> TelepathyCore<C, H>
+where
+    C: CoreCallbacks + Send + Sync + 'static,
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    /// Completes one incoming handshake and starts its session. `iteration_cancellation`
+    /// is the manager iteration's scope; `initialize_session` re-checks it before
+    /// publishing, because the contact lookup below can outlast the iteration.
+    pub(in crate::internal) async fn accept_incoming_session(
+        &self,
+        accepting: Accepting,
+        iteration_cancellation: CancellationToken,
+        directory: DirectoryHandle,
+    ) {
+        let connection = select! {
+            biased;
+            _ = self.core_state.runtime.stop_manager.cancelled() => return,
+            _ = iteration_cancellation.cancelled() => return,
+            result = accepting => match result {
+                Ok(connection) => connection,
+                Err(error) => {
+                    warn!(event = "incoming_connection_failed", error = %error);
+                    return;
+                }
+            },
+        };
+
+        let peer_id = connection.remote_id();
+        let contact = self.callbacks.get_contact(peer_id.to_vec()).await;
+        if iteration_cancellation.is_cancelled()
+            || self.core_state.runtime.stop_manager.is_cancelled()
+        {
+            connection.close(VarInt::from_u32(0), b"manager stopped");
+            return;
+        }
+        if contact.is_none() {
+            match self.rooms.admits(&peer_id).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    warn!(event = "unknown_peer_connected", peer.id = %peer_id);
+                    connection.close(VarInt::from_u32(1), b"unknown peer");
+                    return;
+                }
+                Err(error) => {
+                    error!(event = "incoming_admission_check_failed", peer.id = %peer_id, error = %error);
+                    connection.close(VarInt::from_u32(1), b"admission check failed");
+                    return;
+                }
+            }
+        }
+
+        let candidate_attempt = directory.hand_off_incoming_candidate(peer_id).await;
+        if let Err(error) = self
+            .initialize_session(
+                peer_id,
+                connection,
+                None,
+                candidate_attempt,
+                None,
+                &iteration_cancellation,
+                &directory,
+            )
+            .await
+        {
+            error!(event = "session_init_failed", error = %error);
+        }
+    }
+
+    pub(in crate::internal) async fn open_room_session(
+        &self,
+        launch: RoomDialLaunch,
+        outbound_generation: u64,
+        endpoint: Endpoint,
+        iteration_scope: CancellationToken,
+        directory: DirectoryHandle,
+    ) {
+        let peer = launch.peer;
+        self.emit_outbound_status(
+            &directory,
+            peer,
+            outbound_generation,
+            SessionStatus::Connecting,
+        )
+        .await;
+
+        select! {
+            biased;
+            _ = launch.cancel.cancelled() => {
+                debug!(event = "room_outbound_connection_canceled", peer.id = %peer);
+            }
+            _ = iteration_scope.cancelled() => {
+                debug!(event = "room_outbound_connection_manager_canceled", peer.id = %peer);
+            }
+            result = endpoint.connect(peer, ALPN) => {
+                match result {
+                    Ok(connection) => {
+                        info!(event = "room_connect_succeeded", peer.id = %peer);
+                        if launch.cancel.is_cancelled()
+                            || !self.rooms.is_current_dial(&peer, launch.room_generation).await
+                        {
+                            connection.close(VarInt::from_u32(0), b"room dial canceled");
+                        } else if let Err(error) = self
+                            .initialize_session(
+                                peer,
+                                connection,
+                                Some(outbound_generation),
+                                None,
+                                None,
+                                &iteration_scope,
+                            &directory,
+                        )
+                            .await
+                        {
+                            error!(event = "room_session_init_failed", error = %error);
+                        }
+                    }
+                    Err(error) => {
+                        warn!(event = "room_connect_failed", peer.id = %peer, error = %error);
+                        self.emit_outbound_status(&directory, peer, outbound_generation, SessionStatus::Inactive)
+                            .await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Called by the dialer to open a connection and initialize a session
+    #[instrument(
+        name = "session.open",
+        skip_all,
+        fields(peer.id = %peer)
+    )]
+    pub(in crate::internal) async fn open_session(
+        &self,
+        peer: PublicKey,
+        endpoint: Endpoint,
+        iteration_scope: CancellationToken,
+        directory: DirectoryHandle,
+    ) {
+        // Held until the dial fails or its session has resolved any collision.
+        let in_flight = directory.dials().begin(peer);
+        let generation = directory.begin_outbound_attempt(peer).await;
+        self.emit_outbound_status(&directory, peer, generation, SessionStatus::Connecting)
+            .await;
+
+        let connect_future = async {
+            let mut retries = 0;
+            loop {
+                match endpoint.connect(peer, ALPN).await {
+                    Ok(connection) => {
+                        break Some(connection);
+                    }
+                    Err(error) => {
+                        if let ConnectError::Connecting {
+                            source:
+                                ConnectingError::LocallyRejected { .. }
+                                | ConnectingError::ConnectionError {
+                                    source: ConnectionError::TimedOut,
+                                    ..
+                                },
+                            ..
+                        } = error
+                        {
+                            break None;
+                        }
+
+                        if retries > 3 {
+                            break None;
+                        } else {
+                            retries += 1;
+                            warn!(event = "connect_failed", peer.id = %peer, error = %error, retries = retries);
+                        }
+                    }
+                }
+            }
+        };
+
+        select! {
+            biased;
+            // A token, unlike `notify_waiters()`, is still observed by a dial that
+            // was inside its Connecting callback when the teardown started.
+            _ = iteration_scope.cancelled() => {
+                warn!(event = "outbound_connection_canceled", peer = %peer);
+            }
+            result = connect_future => {
+                if let Some(connection) = result {
+                    info!(event = "connect_succeeded", peer.id = %peer);
+                    if let Err(error) = self
+                        .initialize_session(
+                            peer,
+                            connection,
+                            Some(generation),
+                            None,
+                            Some(in_flight),
+                            &iteration_scope,
+                        &directory,
+                    )
+                        .await
+                    {
+                        error!(event = "session_init_failed", error = %error);
+                    }
+                } else {
+                    warn!(event = "connect_abandoned", peer.id = %peer);
+                    self.emit_outbound_status(
+                        &directory, peer,
+                        generation,
+                        SessionStatus::Inactive,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+}

@@ -499,7 +499,6 @@ where
         let result = match self.inner.setup_call(peer_id).await {
             Ok(mut audio_config) => {
                 audio_config.remote_configuration = audio_config.local_configuration.clone();
-                let stop_io = CancellationToken::new();
                 let call_span = info_span!(
                     "call.run",
                     call.kind = "audio_test",
@@ -507,13 +506,23 @@ where
                     codec.enabled = audio_config.codec_config().0,
                     sample_rate = audio_config.remote_configuration.sample_rate
                 );
-                let result = self
-                    .inner
-                    .call(&stop_io, audio_config, &end_call, None)
-                    .instrument(call_span)
-                    .await;
-                stop_io.cancel();
-                result.map(|_| ())
+                async {
+                    let mut audio = self
+                        .inner
+                        .devices
+                        .start_call_audio(
+                            &audio_config,
+                            None,
+                            &end_call,
+                            self.inner.callbacks.statistics_callback(),
+                        )
+                        .await?;
+                    let result = audio.loopback(&end_call).await;
+                    audio.stop().await?;
+                    result
+                }
+                .instrument(call_span)
+                .await
             }
             Err(error) => Err(error),
         };

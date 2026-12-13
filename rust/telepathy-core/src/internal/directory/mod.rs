@@ -695,6 +695,13 @@ where
         RoomSessions(Arc::clone(&self.directories))
     }
 
+    /// Records that the user hung up on the pending outgoing call to `peer`.
+    pub(crate) fn record_withdrawn_offer(&self, peer: PublicKey) {
+        if let Some(directory) = self.directory() {
+            directory.withdrawn().record(peer);
+        }
+    }
+
     /// The live iteration's directory, if the manager is running one.
     pub(crate) fn directory(&self) -> Option<DirectoryHandle> {
         self.directories.get()

@@ -1,0 +1,527 @@
+//! Negotiates an offer the peer sent: slot reservation, the accept prompt
+//! and its continuity across collisions, and the answer.
+
+use super::{HandshakeDispatch, abort_negotiation_session_stopped};
+use crate::internal::call::slot::{CallSlotState, IncomingSlotDecision};
+use crate::internal::callbacks::CoreCallbacks;
+use crate::internal::directory::{AcceptPromptGuard, IncomingReservation};
+use crate::internal::error::CallEndMessage;
+use crate::internal::messages::{AudioHeader, GoodbyeReason, ProtocolMessage};
+use crate::internal::room::RoomIdentity;
+use crate::internal::runtime::TelepathyCore;
+use crate::internal::session::idle::{SessionIo, read_session_message};
+use crate::internal::session::write_message;
+use crate::internal::{HELLO_TIMEOUT, Result};
+use crate::types::{CallState, Contact};
+use iroh::PublicKey;
+use iroh::endpoint::VarInt;
+use std::sync::Arc;
+use std::time::Duration;
+use telepathy_audio::devices::AudioHost;
+use tokio::select;
+use tokio::sync::Notify;
+#[cfg(not(target_family = "wasm"))]
+use tokio::time::{sleep, timeout};
+use tracing::{error, info, warn};
+#[cfg(target_family = "wasm")]
+use wasmtimer::tokio::{sleep, timeout};
+
+impl<C, H> TelepathyCore<C, H>
+where
+    C: CoreCallbacks + Send + Sync + 'static,
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    /// Decides how to claim the call slot for an incoming `Hello` before accept/reject negotiation.
+    async fn acquire_incoming_call_slot(
+        &self,
+        io: &mut SessionIo<'_>,
+        peer: PublicKey,
+        room: IncomingRoomDecision,
+    ) -> Result<IncomingSlotDecision> {
+        let directory = io.directory;
+        let send = &mut *io.send;
+        let connection = io.connection;
+        let session_id = io.state.id;
+        let call_slot = &self.core_state.call_slot;
+        // Three cases: matching room call (peer already in our room) -> room handshake;
+        // mismatched room call -> reject; direct call -> try to acquire the direct call slot.
+        if room
+            .local
+            .is_some_and(|local| Some(local.hash) == room.peer_room_hash)
+        {
+            Ok(IncomingSlotDecision::RoomMatch)
+        } else if room.peer_room_hash.is_some() {
+            info!(event = "room_call_rejected_not_in_room");
+            write_message(send, &ProtocolMessage::Reject).await?;
+            Ok(IncomingSlotDecision::RejectedNotInRoom)
+        } else {
+            // The directory validates this session and acquires the slot in one turn, so
+            // a replacement cannot become current between validation and taking over a
+            // matching pending generation.
+            let owner = match directory.reserve_incoming(peer, session_id).await? {
+                IncomingReservation::Acquired(slot) => {
+                    return Ok(IncomingSlotDecision::Acquired(slot));
+                }
+                IncomingReservation::Stale { absent } => {
+                    // see IncomingSlotDecision::StaleSession
+                    info!(event = "incoming_call_skipped_stale_session", peer.id = %peer);
+                    if absent {
+                        connection.close(VarInt::from_u32(0), &[]);
+                    }
+                    return Ok(IncomingSlotDecision::StaleSession);
+                }
+                IncomingReservation::Busy(owner) => owner,
+            };
+            // A direct call with this same peer can only hold the slot from a session this
+            // one replaced, since this session is here negotiating. That call is ending
+            // with its session, so wait for it rather than answering the caller's
+            // re-driven offer with Busy.
+            if owner.state == CallSlotState::ActiveDirect && owner.direct_peer == Some(peer) {
+                info!(event = "incoming_call_waiting_for_superseded_call", peer.id = %peer);
+                _ = timeout(
+                    SUPERSEDED_CALL_RELEASE_TIMEOUT,
+                    call_slot.wait_for_release(owner),
+                )
+                .await;
+                match directory.reserve_incoming(peer, session_id).await? {
+                    IncomingReservation::Acquired(slot) => {
+                        return Ok(IncomingSlotDecision::Acquired(slot));
+                    }
+                    IncomingReservation::Stale { .. } => {
+                        info!(event = "incoming_call_skipped_stale_session", peer.id = %peer);
+                        return Ok(IncomingSlotDecision::StaleSession);
+                    }
+                    IncomingReservation::Busy(_) => {}
+                }
+            }
+            info!(event = "call_busy_sent_call_already_active");
+            write_message(send, &ProtocolMessage::Busy).await?;
+            Ok(IncomingSlotDecision::Busy)
+        }
+    }
+
+    /// Negotiates an incoming call after `session_inner` has parsed and validated a peer `Hello`.
+    ///
+    /// Handles room vs direct routing, the accept prompt for direct calls, accept/reject/busy
+    /// responses, and on success transitions into [`room_handshake`] or [`call_handshake`].
+    ///
+    /// Pre-condition: the peer `Hello` is already validated by the caller.
+    /// Post-condition: on all returns except [`IncomingNegotiationOutcome::HandshakeComplete`],
+    /// the global call slot is idle or in [`CallSlotState::RoomCall`].
+    pub(in crate::internal::session) async fn negotiate_incoming_call(
+        &self,
+        io: &mut SessionIo<'_>,
+        args: IncomingCallArgs<'_>,
+    ) -> Result<IncomingNegotiationOutcome> {
+        let peer = args.contact.peer_id;
+        let call_slot = &self.core_state.call_slot;
+        let mut pending_slot = None;
+        let mut cancel_prompt = None;
+        let mut accept_handle = None;
+        let mut prompt_generation = None;
+        let mut answer_transferred = false;
+
+        // Honor cancellation before acquiring any pending direct-call slot
+        if io.state.stop_session.is_cancelled() {
+            info!(event = "incoming_call_cancelled_before_acquire");
+            return Ok(IncomingNegotiationOutcome::SessionStopped);
+        }
+
+        match self
+            .acquire_incoming_call_slot(
+                io,
+                peer,
+                IncomingRoomDecision {
+                    local: args.room,
+                    peer_room_hash: args.peer_room_hash,
+                },
+            )
+            .await?
+        {
+            IncomingSlotDecision::RoomMatch => {}
+            IncomingSlotDecision::RejectedNotInRoom | IncomingSlotDecision::Busy => {
+                return Ok(IncomingNegotiationOutcome::ContinueSession);
+            }
+            // `StaleSession` is terminal for the session task: this session is no longer the
+            // current map entry for the peer (replaced by a collision winner or drained by
+            // `reset_sessions`), so processing further messages on it is pointless and risks
+            // acting on stale state. Unlike `Busy` — a transient state for a still-valid
+            // session that may legitimately receive more traffic — a stale session exits
+            // the session loop without writing a wire response. The dialer is informed via
+            // connection teardown: if a fresh session exists for the peer it owns/closes
+            // the relevant connection and serves the dialer on its own connection; if no
+            // fresh session exists, `acquire_incoming_call_slot` already closed this
+            // connection so the dialer sees a transport close instead of waiting the
+            // full `HELLO_TIMEOUT` for a `HelloAck` that will never come.
+            IncomingSlotDecision::StaleSession => {
+                return Ok(IncomingNegotiationOutcome::SessionStopped);
+            }
+            IncomingSlotDecision::Acquired(slot) => {
+                // An outbound collision winner may have displaced a prompt for this peer;
+                // adopt it so the user's open prompt continues on this session. Validate
+                // against the live slot snapshot: a matched generation carries no snapshot
+                // on the slot guard even though the generation was preserved.
+                let transferred = io
+                    .directory
+                    .prompts()
+                    .take_valid(peer, self.core_state.call_slot.snapshot().ok());
+                prompt_generation = slot.release_snapshot();
+                pending_slot = Some(slot);
+                if let Some(transfer) = transferred {
+                    info!(event = "accept_prompt_transferred", peer.id = %peer);
+                    let (handle, cancel) = transfer.into_prompt();
+                    cancel_prompt = Some(cancel);
+                    accept_handle = Some(handle);
+                } else if io.directory.answers().take_matching(peer, args.offer_id) {
+                    // The user already accepted this same offer on a session that a dial
+                    // collision replaced; answer the caller's re-driven offer instead of
+                    // prompting again.
+                    info!(event = "accepted_answer_transferred", peer.id = %peer);
+                    answer_transferred = true;
+                } else {
+                    // Only direct calls show an accept prompt; room calls auto-accept.
+                    let cancel = Arc::new(Notify::new());
+                    accept_handle = Some(self.callbacks.get_accept_handle(
+                        &args.contact.id,
+                        args.other_ringtone,
+                        &cancel,
+                    ));
+                    cancel_prompt = Some(cancel);
+                }
+            }
+        }
+
+        let cancel_prompt_clone = cancel_prompt.clone();
+        let mut prompt_guard = accept_handle.map(|handle| {
+            AcceptPromptGuard::new(
+                io.directory.prompts().clone(),
+                self.core_state.call_slot.clone(),
+                Arc::clone(io.state),
+                peer,
+                prompt_generation,
+                handle,
+                cancel_prompt_clone.clone().expect("prompt cancel missing"),
+            )
+        });
+        let has_prompt = prompt_guard.is_some();
+        let accept_future = async {
+            if let Some(guard) = prompt_guard.as_mut() {
+                select! {
+                    accept_result = guard.handle_mut() => accept_result,
+                    _ = io.state.start_call.notified() => {
+                        // Local user pressed "accept" via start_call before the platform prompt resolved;
+                        // cancel the prompt and proceed.
+                        info!(event = "call_started_while_prompting");
+                        if let Some(cancel) = cancel_prompt_clone {
+                            cancel.notify_one();
+                        }
+                        Ok(true)
+                    },
+                }
+            } else {
+                Ok(true)
+            }
+        };
+
+        select! {
+                    _ = io.state.stop_session.cancelled() => {
+                        info!(event = "session_stopped_during_accept_prompt");
+                        // dropping `prompt_guard` parks the prompt for adoption when this session
+                        // was displaced by an outbound collision winner, and cancels it otherwise.
+                        // Park before telling the caller, whose offer is then re-driven on the
+                        // replacement.
+                        drop(prompt_guard);
+                        abort_negotiation_session_stopped(
+        io.directory,
+                            peer,
+                            io.state,
+                            io.send,
+                            &mut pending_slot,
+                        )
+                        .await?;
+                        Ok(IncomingNegotiationOutcome::SessionStopped)
+                    }
+                    _ = io.state.end_call_requested(call_slot), if has_prompt => {
+                        // The local user hung up on the ringing offer: decline it so the caller
+                        // hears back at once and the pending slot is free when `end_call` returns.
+                        info!(event = "accept_prompt_declined_by_end_call", peer.id = %peer);
+                        if let Some(guard) = prompt_guard.as_mut() {
+                            guard.disarm();
+                        }
+                        io.directory.release_pending(peer,
+                            io.state.id,
+                            &mut pending_slot,
+                        )
+                        .await?;
+                        // A hang-up ends this offer even when our own dial replaced the session
+                        // meanwhile; the release only matches this negotiation's generation.
+                        if let Some(slot) = pending_slot.take() {
+                            slot.release()?;
+                        }
+                        if let Some(cancel) = cancel_prompt.as_ref() {
+                            cancel.notify_one();
+                        }
+                        write_message(io.send, &ProtocolMessage::Reject).await?;
+                        Ok(IncomingNegotiationOutcome::ContinueSession)
+                    }
+                    _ = sleep(HELLO_TIMEOUT) => {
+                        // An open offer cannot outlive the caller's own negotiation timeout;
+                        // without this, a prompt whose caller died after a collision transfer
+                        // would wait on user input forever.
+                        info!(event = "accept_prompt_offer_expired", peer.id = %peer);
+                        if let Some(cancel) = cancel_prompt.as_ref() {
+                            cancel.notify_one();
+                        }
+                        if let Some(guard) = prompt_guard.as_mut() {
+                            guard.disarm();
+                        }
+                        io.directory.release_pending(peer,
+                            io.state.id,
+                            &mut pending_slot,
+                        )
+                        .await?;
+                        Ok(IncomingNegotiationOutcome::ContinueSession)
+                    }
+                    accept_result = accept_future => {
+                        if let Some(guard) = prompt_guard.as_mut() {
+                            guard.disarm();
+                        }
+                        let accepted = match accept_result {
+                            Ok(accepted) => accepted,
+                            Err(error) => {
+                                // The platform prompt task died without answering. Give up the
+                                // pending generation and decline before reporting the failure;
+                                // nothing else owns it once this negotiation returns.
+                                error!(event = "accept_prompt_task_failed", ?error);
+                                io.directory.release_pending(peer,
+                                    io.state.id,
+                                    &mut pending_slot,
+                                )
+                                .await?;
+                                if let Some(cancel) = cancel_prompt.as_ref() {
+                                    cancel.notify_one();
+                                }
+                                _ = write_message(io.send, &ProtocolMessage::Reject).await;
+                                return Err(error.into());
+                            }
+                        };
+                        if !accepted {
+                            if io.state.stop_session.is_cancelled() {
+                                abort_negotiation_session_stopped(
+        io.directory,
+                                    peer,
+                                    io.state,
+                                    io.send,
+                                    &mut pending_slot,
+                                )
+                                .await?;
+                                return Ok(IncomingNegotiationOutcome::SessionStopped);
+                            }
+                            write_message(io.send, &ProtocolMessage::Reject).await?;
+                            io.directory.release_pending(peer,
+                                io.state.id,
+                                &mut pending_slot,
+                            )
+                            .await?;
+                            return Ok(IncomingNegotiationOutcome::ContinueSession);
+                        }
+
+                        // Keep the user's answer to this offer: if a dial collision replaces this
+                        // session, the caller re-drives the same offer on the replacement, which
+                        // applies this answer.
+                        if prompt_guard.is_some() || answer_transferred {
+                            io.directory.answers().record(peer, args.offer_id);
+                        }
+
+                        match self.setup_call(peer).await {
+                            Ok(mut call_state) => {
+                                call_state.remote_configuration = args.remote_audio_header;
+                                // The accept prompt can span a session collision; answering on a
+                                // replaced session strands the caller (its re-driven Hello lands on
+                                // the replacement, which no longer owns this negotiation). Release
+                                // without a goodbye: the stale session's connection teardown already
+                                // informs the caller through its critical-error path, and an
+                                // explicit session-stopped goodbye is re-driven as "superseded"
+                                // forever while collisions keep replacing sessions.
+                                if !io.directory.is_current(peer,
+                                    io.state.id,
+                                )
+                                .await
+                                {
+                                    io.directory.release_pending(peer,
+                                        io.state.id,
+                                        &mut pending_slot,
+                                    )
+                                    .await?;
+                                    return Ok(IncomingNegotiationOutcome::SessionStopped);
+                                }
+                                // Our own dial is about to replace this session through the
+                                // collision tiebreaker. A HelloAck here would start the call on a
+                                // session that ends with it, so hold it until the dial lands (the
+                                // caller then re-drives the offer on the replacement, which applies
+                                // the recorded answer) or fails.
+                                if args.peer_room_hash.is_none() && self.winning_dial_in_flight(io.directory, peer).await
+                                {
+                                    info!(event = "hello_ack_held_for_winning_dial", peer.id = %peer);
+                                    select! {
+                                        _ = self.wait_for_winning_dial(io.directory, peer) => {}
+                                        _ = io.state.stop_session.cancelled() => {}
+                                    }
+                                    if io.state.stop_session.is_cancelled()
+                                        || !io.directory.is_current(peer,
+                                            io.state.id,
+                                        )
+                                        .await
+                                    {
+                                        abort_negotiation_session_stopped(
+        io.directory,
+                                            peer,
+                                            io.state,
+                                            io.send,
+                                            &mut pending_slot,
+                                        )
+                                        .await?;
+                                        return Ok(IncomingNegotiationOutcome::SessionStopped);
+                                    }
+                                }
+                                write_message(
+                                    io.send,
+                                    &ProtocolMessage::HelloAck {
+                                        audio_header: call_state.local_configuration.clone(),
+                                    },
+                                )
+                                .await?;
+
+                                match self
+                                    .perform_call_handshake_dispatch(
+                                        io,
+                                        &mut pending_slot,
+                                        call_state,
+                                        args.room,
+                                    )
+                                    .await?
+                                {
+                                    HandshakeDispatch::Completed => {
+                                        io.keep_alive.reset();
+                                        Ok(IncomingNegotiationOutcome::HandshakeComplete)
+                                    }
+                                    HandshakeDispatch::SessionStopped => {
+                                        Ok(IncomingNegotiationOutcome::SessionStopped)
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                error!(event = "setup_call_failed", ?error);
+                                let message = CallEndMessage::from_error(&error);
+                                // Release local ownership before the best-effort peer notification.
+                                // A closed control stream must not leave the direct-call slot pending.
+                                io.directory.release_pending(peer,
+                                    io.state.id,
+                                    &mut pending_slot,
+                                )
+                                .await?;
+                                self.callbacks
+                                    .call_state(CallState::CallEnded(message.into_string(), false))
+                                    .await;
+                                _ = write_message(
+                                    io.send,
+                                    &ProtocolMessage::Goodbye {
+                                        reason: GoodbyeReason::AudioDeviceError,
+                                    },
+                                )
+                                .await;
+                                Err(error)
+                            }
+                        }
+                    }
+                    result = read_session_message(&mut io.buffered_message, io.recv) => {
+                        // The caller's session was replaced by its own collision winner, which
+                        // re-drives this call on the replacement. Keep the prompt and its pending
+                        // generation parked for that session instead of treating it as a hang-up.
+                        if matches!(
+                            result,
+                            Ok(ProtocolMessage::Goodbye {
+                                reason: GoodbyeReason::SessionStopped | GoodbyeReason::SessionReplaced
+                            })
+                        ) && pending_slot.is_some()
+                            && let Some(guard) = prompt_guard.as_mut()
+                        {
+                            info!(event = "accept_prompt_parked_for_caller_replacement", peer.id = %peer);
+                            guard.park_for_replacement();
+                            // Returning without `release_pending` leaves the pending generation to the
+                            // parked prompt.
+                            return Ok(IncomingNegotiationOutcome::ContinueSession);
+                        }
+                        // Receiving any message during the accept prompt means the caller hung up (Goodbye)
+                        // or sent something out-of-protocol; abort negotiation but keep the session alive.
+                        io.directory.release_pending(peer,
+                            io.state.id,
+                            &mut pending_slot,
+                        )
+                        .await?;
+                        // A plain goodbye is the caller hanging up on this offer. When our own dial
+                        // replaced this session meanwhile, `release_pending` keeps the generation for
+                        // the replacement, but no re-drive is coming: drop the prompt instead of
+                        // parking it, and release the generation (a newer call keeps its slot, as
+                        // the release only matches this negotiation's snapshot).
+                        if matches!(
+                            result,
+                            Ok(ProtocolMessage::Goodbye {
+                                reason: GoodbyeReason::None
+                            })
+                        ) {
+                            if let Some(guard) = prompt_guard.as_mut() {
+                                guard.disarm();
+                            }
+                            if let Some(slot) = pending_slot.take() {
+                                slot.release()?;
+                            }
+                        }
+                        if let Some(cancel) = cancel_prompt {
+                            cancel.notify_one();
+                        }
+                        let message = result?;
+                        warn!(event = "accept_prompt_interrupted_by_message", ?message);
+                        Ok(IncomingNegotiationOutcome::ContinueSession)
+                    }
+                }
+    }
+}
+
+/// Per-call inputs for [`TelepathyCore::negotiate_incoming_call`].
+pub(in crate::internal::session) struct IncomingCallArgs<'a> {
+    pub(in crate::internal::session) contact: &'a Contact,
+    pub(in crate::internal::session) remote_audio_header: AudioHeader,
+    /// Room hash advertised by the peer in their `Hello`; `Some` means they intend a room call.
+    pub(in crate::internal::session) peer_room_hash: Option<u64>,
+    pub(in crate::internal::session) other_ringtone: Option<Vec<u8>>,
+    pub(in crate::internal::session) room: Option<RoomIdentity>,
+    /// The offer id from the peer's `Hello`.
+    pub(in crate::internal::session) offer_id: u64,
+}
+
+/// Room-decision inputs to [`TelepathyCore::acquire_incoming_call_slot`].
+struct IncomingRoomDecision {
+    local: Option<RoomIdentity>,
+    pub(in crate::internal::session) peer_room_hash: Option<u64>,
+}
+
+/// Outcome of [`TelepathyCore::negotiate_incoming_call`], mapped by [`TelepathyCore::session_inner`].
+pub(in crate::internal::session) enum IncomingNegotiationOutcome {
+    /// Handshake finished; session loop continues (`Ok(true)`).
+    HandshakeComplete,
+    /// Negotiation ended without handshake; session loop continues (`Ok(true)`).
+    ContinueSession,
+    /// Session was stopped during negotiation; exit session loop (`Ok(false)`).
+    SessionStopped,
+}
+
+impl IncomingNegotiationOutcome {
+    pub(in crate::internal::session) fn to_outcome(&self) -> bool {
+        !matches!(self, Self::SessionStopped)
+    }
+}
+
+/// How long a call offer waits for the active call with the same peer on a replaced
+/// session to end before answering Busy.
+const SUPERSEDED_CALL_RELEASE_TIMEOUT: Duration = Duration::from_secs(2);

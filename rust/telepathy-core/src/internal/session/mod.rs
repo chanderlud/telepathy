@@ -1,3 +1,11 @@
+mod bootstrap;
+mod connect;
+mod idle;
+mod negotiation;
+mod room_handshake;
+
+pub(crate) use idle::SessionIo;
+
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::messages::ProtocolMessage;
@@ -434,5 +442,32 @@ mod relay_tests {
             .expect("valid local relay URL");
 
         assert_eq!(relay_identifier(&local), "127.0.0.1:3340");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc::{channel, unbounded_channel};
+
+    #[tokio::test]
+    async fn finished_room_predecessor_cannot_be_restored_after_replacement_aborts() {
+        let (messages, _receiver) = channel(1);
+        let session = || {
+            SessionState::new(
+                &messages,
+                crate::internal::video::VideoSessions::new(String::new(), unbounded_channel().0),
+            )
+        };
+        let predecessor = Arc::new(session());
+        let replacement = session();
+
+        replacement
+            .defer_room_predecessor(Arc::clone(&predecessor))
+            .await;
+        predecessor.mark_finished();
+
+        let predecessor = replacement.take_deferred_room_predecessor().await.unwrap();
+        assert!(!predecessor.can_restore_room_predecessor());
     }
 }

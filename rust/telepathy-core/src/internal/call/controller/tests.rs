@@ -1,16 +1,22 @@
 use super::*;
 use crate::internal::TelepathyHandle;
+use crate::internal::directory::DirectoryHandle;
 use crate::internal::messages::AudioHeader;
 use crate::internal::video::call::tests::{display, from_newer_peer, iroh_pair};
 use crate::internal::video::{VideoControl, VideoMessage, VideoRejectReason, VideoSessionId};
 use crate::native::NativeCallbacks;
 use crate::overlay::Overlay;
-use crate::types::{CallState, CodecConfig, Contact, NetworkConfig};
+use crate::types::{CodecConfig, Contact, NetworkConfig, ScreenshareConfig};
 use bytes::Bytes;
 use futures_util::SinkExt;
-use iroh::endpoint::VarInt;
+use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
+use std::sync::Arc;
+use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use tokio::sync::Notify;
+use tokio::time::timeout;
+use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
+use tokio_util::sync::CancellationToken;
 
 type TestHandle = TelepathyHandle<NativeCallbacks, MockAudioHost<MockAudioInput, MockAudioOutput>>;
 
