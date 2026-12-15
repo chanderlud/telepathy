@@ -143,8 +143,8 @@ where
                 return Ok(IncomingNegotiationOutcome::ContinueSession);
             }
             // `StaleSession` is terminal for the session task: this session is no longer the
-            // current map entry for the peer (replaced by a collision winner or drained by
-            // `reset_sessions`), so processing further messages on it is pointless and risks
+            // directory's current entry for the peer (replaced by a collision winner or drained
+            // with its iteration), so processing further messages on it is pointless and risks
             // acting on stale state. Unlike `Busy` — a transient state for a still-valid
             // session that may legitimately receive more traffic — a stale session exits
             // the session loop without writing a wire response. The dialer is informed via

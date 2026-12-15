@@ -25,14 +25,17 @@ Profile switching crosses a persistence boundary in Flutter and an asynchronous 
 
 ## Guidance
 
-Represent a prepared identity switch as an opaque, consuming capability token. It owns the validated identity and contact snapshot, origin `CoreState`, session gate, and exact call-slot lease. The token is the only object allowed to commit its prepared operation.
+Represent a prepared identity switch as an opaque, consuming capability token. It owns the validated identity and contact snapshot, origin `RuntimeIntent`, session gate, and exact call-slot lease. The token is the only object allowed to commit its prepared operation.
 
 ```rust
 pub async fn commit(self) -> Result<()> {
     let revision = self
-        .core_state
+        .runtime
         .replace_desired_runtime_infallible(self.identity, self.contacts);
-    self.core_state.wait_for_runtime_applied(revision).await
+    self.runtime
+        .wait_for_runtime_applied(revision)
+        .await
+        .map(drop)
 }
 ```
 
@@ -56,7 +59,7 @@ Revision-specific readiness prevents stale requests from succeeding and prevents
 
 ## Examples
 
-`CoreState::wait_for_runtime_applied` checks whether its revision is still desired, is applied, failed setup, or has been stopped before waiting for another notification. See `rust/telepathy-core/src/internal/state.rs`.
+`RuntimeIntent::wait_for_runtime_applied` checks whether its revision is still desired, is applied, failed setup, or has been stopped before waiting for another notification. See `rust/telepathy-core/src/internal/runtime/intent.rs`.
 
 `ProfilesController` keeps its pending flag set through `await prepared.commit()`, so competing profile actions remain blocked until a successful runtime application or terminal failure. See `lib/controllers/profiles_controller.dart`.
 

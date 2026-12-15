@@ -1,6 +1,5 @@
 use super::*;
 use crate::internal::call::port::CALL_VIDEO_CAPACITY;
-use crate::internal::call::slot::CallSlotState;
 use crate::internal::session::SessionState;
 use crate::internal::session::read_message;
 use crate::internal::video::platform::{Decoder, Device, Encoder};
@@ -587,6 +586,7 @@ async fn concurrent_stop_during_call_end_reports_one_terminal_event() {
 #[cfg(feature = "native")]
 mod direct_call {
     use super::*;
+    use crate::internal::call::slot::CallSlotState;
     use crate::internal::directory::Admission;
     use crate::native::NativeCallbacks;
     use crate::overlay::Overlay;

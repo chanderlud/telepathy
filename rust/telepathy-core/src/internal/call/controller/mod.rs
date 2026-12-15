@@ -391,7 +391,7 @@ enum CallControllerOutcome {
 }
 
 /// How a direct call ends when a teardown signal won over the controller. A call whose
-/// session the backend removed (`stop_session`, `reset_sessions`) reports `CallEnded`: the
+/// session the backend removed (`stop_session` or the iteration's drain) reports `CallEnded`: the
 /// frontend did not ask for it. A local hang-up stays silent because the frontend
 /// initiated it, and so does a session replaced by a collision winner, whose call the
 /// caller re-drives on the replacement.
