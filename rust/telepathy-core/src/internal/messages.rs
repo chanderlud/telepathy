@@ -1,4 +1,4 @@
-use crate::internal::error::Error;
+use crate::internal::error::{Error, ErrorKind};
 use crate::internal::media::EarlyCallState;
 use crate::internal::video::{VideoControl, VideoEnvelope};
 use iroh::PublicKey;
@@ -21,6 +21,9 @@ pub enum GoodbyeReason {
     /// dial. The replacement connection is already established on the sender's side,
     /// so a pending call offer is re-driven on it rather than ended.
     SessionReplaced,
+    /// The sender's frontend stopped answering the call's observations, so the
+    /// sender ended the call. Added last so earlier reasons keep their encoding.
+    FrontendUnresponsive,
 }
 
 impl std::fmt::Display for GoodbyeReason {
@@ -35,6 +38,8 @@ impl From<&Error> for GoodbyeReason {
             Self::SessionStopped
         } else if error.is_audio_error() {
             Self::AudioDeviceError
+        } else if matches!(error.kind, ErrorKind::FrontendUnresponsive) {
+            Self::FrontendUnresponsive
         } else {
             Self::Error
         }

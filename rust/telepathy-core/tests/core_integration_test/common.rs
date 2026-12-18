@@ -481,10 +481,10 @@ impl OutputOpenGate {
     }
 }
 
-/// Parks the `Waiting` call-state observation inside the room controller's
-/// `deliver_room_observation` so a test can drive teardown while the
-/// controller is still mid-callback. Tests observe `wait_for_waiting` before
-/// triggering `end_call`, then `release` only after teardown has settled.
+/// Parks the frontend's answer to the room's `Waiting` observation so a test
+/// can drive teardown while the frontend has not answered it. Tests observe
+/// `wait_for_waiting` before triggering `end_call`, then `release` only after
+/// teardown has settled.
 #[derive(Clone, Default)]
 pub(super) struct WaitingCallbackGate {
     released: Arc<AtomicBool>,
@@ -523,10 +523,10 @@ impl WaitingCallbackGate {
     }
 }
 
-/// Parks the `Connected` call-state observation inside `call_controller`'s
-/// `deliver_callback_against_teardown` so a test can drive `end_call` while the
-/// controller is still mid-callback. Tests observe `wait_for_connected` before
-/// triggering `end_call`, then `release` only after teardown has settled.
+/// Parks the frontend's answer to a `Connected` observation so a test can
+/// drive `end_call` while the frontend has not answered it. Tests observe
+/// `wait_for_connected` before triggering `end_call`, then `release` only
+/// after teardown has settled.
 #[derive(Clone, Default)]
 pub(super) struct ConnectedCallbackGate {
     released: Arc<AtomicBool>,
@@ -682,6 +682,7 @@ pub(super) struct CallbackCapturingAudioHost {
     pub(super) panic_input: Arc<AtomicBool>,
     input_sample_rate_gate: Option<InputSampleRateGate>,
     output_open_gate: Option<OutputOpenGate>,
+    input_close_gate: Option<OutputOpenGate>,
 }
 
 impl CallbackCapturingAudioHost {
@@ -699,6 +700,7 @@ impl CallbackCapturingAudioHost {
             panic_input: Arc::new(AtomicBool::new(false)),
             input_sample_rate_gate: None,
             output_open_gate: None,
+            input_close_gate: None,
         }
     }
 
@@ -715,6 +717,29 @@ impl CallbackCapturingAudioHost {
     pub(super) fn with_output_open_gate(mut self, gate: OutputOpenGate) -> Self {
         self.output_open_gate = Some(gate);
         self
+    }
+
+    /// Blocks every input stream close on `gate` until it is released, as a
+    /// platform device whose close is slow does. A call drops its streams in
+    /// teardown after the controller has exited and before it releases the call
+    /// slot, so this holds that window open.
+    pub(super) fn with_input_close_gate(mut self, gate: OutputOpenGate) -> Self {
+        self.input_close_gate = Some(gate);
+        self
+    }
+}
+
+/// The input stream of a `CallbackCapturingAudioHost`. Dropping it closes the
+/// device, which waits on the close gate when one is set.
+pub(super) struct GatedInputStream {
+    close_gate: Option<OutputOpenGate>,
+}
+
+impl Drop for GatedInputStream {
+    fn drop(&mut self) {
+        if let Some(gate) = &self.close_gate {
+            gate.wait();
+        }
     }
 }
 
@@ -788,7 +813,7 @@ impl DeviceSelectionProbe {
 }
 
 impl AudioHost for CallbackCapturingAudioHost {
-    type InputStream = ();
+    type InputStream = GatedInputStream;
     type OutputStream = ();
 
     fn list_input_devices(
@@ -873,7 +898,9 @@ impl AudioHost for CallbackCapturingAudioHost {
                 panic_on_read: self.panic_input.clone(),
             },
             DEFAULT_SAMPLE_RATE,
-            (),
+            GatedInputStream {
+                close_gate: self.input_close_gate.clone(),
+            },
         ))
     }
 
@@ -1260,8 +1287,8 @@ where
 
 /// Like `build_client`, but parks the `Waiting` call-state observation on
 /// `waiting_gate` until the test releases it. Used to reproduce the local
-/// hangup race where `end_call` arrives while the controller is still
-/// mid-Waiting.
+/// hangup race where `end_call` arrives while the frontend has not answered
+/// Waiting.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn build_client_with_waiting_gate<H>(
     relay_map: &RelayMap,
@@ -1322,8 +1349,8 @@ where
 
 /// Like `build_client`, but parks the `Connected` call-state observation on
 /// `connected_gate` until the test releases it. Used to reproduce the
-/// direct-call deadlock where `end_call` arrives while the controller is still
-/// mid-`Connected` delivery.
+/// direct-call deadlock where `end_call` arrives while the frontend has not
+/// answered `Connected`.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn build_client_with_connected_gate<H>(
     relay_map: &RelayMap,

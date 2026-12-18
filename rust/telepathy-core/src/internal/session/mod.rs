@@ -10,6 +10,7 @@ use crate::internal::call::DirectCalls;
 use crate::internal::call::port::{CallInbox, CallPort};
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
 use crate::internal::callbacks::CoreCallbacks;
+use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::media::AudioControls;
 use crate::internal::messages::ProtocolMessage;
 use crate::internal::room::RoomRegistry;
@@ -52,6 +53,7 @@ where
     pub(crate) audio: Arc<AudioControls>,
     pub(crate) rooms: Arc<RoomRegistry>,
     pub(crate) callbacks: Arc<C>,
+    pub(crate) events: FrontendEvents,
     calls: DirectCalls<C, H>,
 }
 
@@ -66,6 +68,7 @@ where
         audio: Arc<AudioControls>,
         rooms: Arc<RoomRegistry>,
         callbacks: Arc<C>,
+        events: FrontendEvents,
         calls: DirectCalls<C, H>,
     ) -> Self {
         Self {
@@ -74,6 +77,7 @@ where
             audio,
             rooms,
             callbacks,
+            events,
             calls,
         }
     }
@@ -91,6 +95,7 @@ where
             audio: Arc::clone(&self.audio),
             rooms: Arc::clone(&self.rooms),
             callbacks: Arc::clone(&self.callbacks),
+            events: self.events.clone(),
             calls: self.calls.clone(),
         }
     }
@@ -338,14 +343,12 @@ impl SessionState {
     }
 
     /// monitors the session connection to update bandwidth, latency, and push session statuses
-    pub(crate) async fn connection_monitor<C>(
+    pub(crate) async fn connection_monitor(
         &self,
         connection: Connection,
-        callbacks: Arc<C>,
+        events: FrontendEvents,
         peer: PublicKey,
-    ) where
-        C: CoreCallbacks + Send + Sync + 'static,
-    {
+    ) {
         let mut interval = interval(Duration::from_secs(1));
         interval.tick().await;
 
@@ -389,20 +392,18 @@ impl SessionState {
                     if let Some(primary_connection) = primary_connection {
                         self.latency.store(primary_connection.rtt().as_millis() as usize, Relaxed);
 
-                        callbacks
-                            .session_status(
-                                SessionStatus::Connected {
-                                    relayed: primary_connection.is_relay(),
-                                    remote_address: match primary_connection.remote_addr() {
-                                        TransportAddr::Ip(socket) => socket.ip().to_string(),
-                                        TransportAddr::Relay(relay_url) => relay_identifier(relay_url),
-                                        TransportAddr::Custom(_) => "custom".to_string(),
-                                        _ => "unknown".to_string(),
-                                    },
+                        events.session_status(
+                            SessionStatus::Connected {
+                                relayed: primary_connection.is_relay(),
+                                remote_address: match primary_connection.remote_addr() {
+                                    TransportAddr::Ip(socket) => socket.ip().to_string(),
+                                    TransportAddr::Relay(relay_url) => relay_identifier(relay_url),
+                                    TransportAddr::Custom(_) => "custom".to_string(),
+                                    _ => "unknown".to_string(),
                                 },
-                                peer,
-                            )
-                            .await;
+                            },
+                            peer,
+                        );
                     } else {
                         info!(event = "no_primary_connection", peer.id = %peer)
                     }

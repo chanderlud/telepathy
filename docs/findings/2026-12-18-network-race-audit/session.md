@@ -349,3 +349,9 @@ cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core \
 Every failure above is the documented assertion except the one session-2 try
 noted in the table; no try failed on a timeout, a panic elsewhere or a
 precondition (other than that one).
+
+## Resolution: session-3
+
+Fixed by phase 1 of the [fix plan](../../plans/2026-12-18-002-fix-network-race-audit-findings-plan.md#phase-1-no-resource-owner-awaits-the-frontend): every frontend observation goes through one dispatcher owned by the handle (`FrontendEvents`, `internal/frontend_events.rs`), which invokes callbacks in emission order and never makes the emitting task wait for the answer. `shutdown()` flushes the invocations last and never waits for the frontend. See [frontend-callbacks-pin-resource-owners](../../solutions/runtime-errors/frontend-callbacks-pin-resource-owners-2026-12-18.md). The session worker now emits the terminal `CallEnded`, the session-error `CallEnded` and `Inactive` without awaiting them, so the manager drain joins it at once.
+
+Regression tests: `race_audit_session_shutdown_waits_for_parked_call_ended_callback` and the system test `test_race_audit_shutdown_acked_while_call_ended_callback_is_parked` (both pass unchanged), plus `frontend_events_parked_frontend_holds_no_call_room_or_shutdown`, which parks every observation kind at once.

@@ -282,18 +282,16 @@ where
                     }
                     info!(event = "outgoing_call_skipped_stale_session", peer.id = %peer);
                     let message = CallEndMessage::from_text(CALL_END_ALREADY_ACTIVE);
-                    self.callbacks
-                        .call_state(CallState::CallEnded(message.into_string(), true))
-                        .await;
+                    self.events
+                        .call_state(CallState::CallEnded(message.into_string(), true));
                     return Ok(OutgoingNegotiationOutcome::CallEnded);
                 }
                 OutgoingSlotDecision::Acquired(slot) => pending_slot = Some(slot),
                 OutgoingSlotDecision::Busy => {
                     warn!(event = "call_slot_busy_outgoing", peer.id = %peer);
                     let message = CallEndMessage::from_text(CALL_END_ALREADY_ACTIVE);
-                    self.callbacks
-                        .call_state(CallState::CallEnded(message.into_string(), true))
-                        .await;
+                    self.events
+                        .call_state(CallState::CallEnded(message.into_string(), true));
                     return Ok(OutgoingNegotiationOutcome::CallEnded);
                 }
             }
@@ -311,13 +309,14 @@ where
         let mut call_state = match self.calls.setup(&self.rooms, peer).await {
             Ok(state) => state,
             Err(error) => {
-                let message = CallEndMessage::from_error(&error);
-                self.callbacks
-                    .call_state(CallState::CallEnded(message.into_string(), false))
-                    .await;
                 io.directory
                     .release_pending(peer, io.state.id, &mut pending_slot)
                     .await?;
+                // Terminal state only after the slot is released, so a frontend that
+                // reacts to it can place the next call.
+                let message = CallEndMessage::from_error(&error);
+                self.events
+                    .call_state(CallState::CallEnded(message.into_string(), false));
                 return Err(error);
             }
         };
@@ -420,9 +419,7 @@ where
                                 let message = CallEndMessage::from_text(peer_no_response_message(
                                     &args.contact.nickname,
                                 ));
-                                self.callbacks
-                                    .call_state(CallState::CallEnded(message.into_string(), true))
-                                    .await;
+                                self.events.call_state(CallState::CallEnded(message.into_string(), true));
                             }
                             return Ok(OutgoingNegotiationOutcome::CallEnded);
                         }
@@ -499,9 +496,7 @@ where
                                         &mut pending_slot,
                                     )
                                     .await?;
-                                    self.callbacks
-                                        .call_state(CallState::CallEnded(message, true))
-                                        .await;
+                                    self.events.call_state(CallState::CallEnded(message, true));
                                     return Ok(OutgoingNegotiationOutcome::CallEnded);
                                 }
                                 HelloResponse::EndedSilently => {

@@ -169,3 +169,9 @@ shutdown guard can still finish both clients after a failed assertion.
   unknown id is `NotFound`, so coordinator-level interleavings (Stop awaiting the
   worker join inside the controller loop, Terminal ordering against `CallEnded`)
   cannot be driven from the integration crate; `internal::video` is `pub(crate)`.
+
+## Resolution: call-video-1
+
+Fixed by phase 1 of the [fix plan](../../plans/2026-12-18-002-fix-network-race-audit-findings-plan.md#phase-1-no-resource-owner-awaits-the-frontend): every frontend observation goes through one dispatcher owned by the handle (`FrontendEvents`, `internal/frontend_events.rs`), which invokes callbacks in emission order and never makes the emitting task wait for the answer. `shutdown()` flushes the invocations last and never waits for the frontend. See [frontend-callbacks-pin-resource-owners](../../solutions/runtime-errors/frontend-callbacks-pin-resource-owners-2026-12-18.md). Statistics are a level: the collector publishes each sample to a `watch` slot read by one detached forwarder, so a parked `post` skips stale samples and never holds the collector that `CallAudio::stop` joins.
+
+Regression tests: `race_audit_call_video_parked_statistics_post_pins_call_teardown` and the system test `test_race_audit_call_teardown_not_pinned_by_parked_statistics_post` (both pass unchanged), plus `frontend_events_parked_frontend_holds_no_call_room_or_shutdown`.

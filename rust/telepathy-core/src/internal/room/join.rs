@@ -3,6 +3,7 @@ use super::{RoomController, RoomRegistry};
 use crate::internal::Result;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::RoomSessions;
+use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::media::audio::AudioDevices;
 use crate::internal::runtime::{JoinHandle, spawn_task};
 use iroh::SecretKey;
@@ -23,6 +24,7 @@ where
     sessions: RoomSessions,
     devices: AudioDevices<H>,
     callbacks: Arc<C>,
+    events: FrontendEvents,
     /// The handle's shutdown signal. A join that starts after shutdown has
     /// cancelled unpublished joins cancels itself.
     stopped: CancellationToken,
@@ -39,6 +41,7 @@ where
         sessions: RoomSessions,
         devices: AudioDevices<H>,
         callbacks: Arc<C>,
+        events: FrontendEvents,
         stopped: CancellationToken,
     ) -> Self {
         Self {
@@ -46,13 +49,15 @@ where
             sessions,
             devices,
             callbacks,
+            events,
             stopped,
             controllers: Mutex::default(),
         }
     }
 
     /// Joins every room controller spawned so far. Shutdown calls this after
-    /// sealing registration, so no controller can be added behind it.
+    /// sealing registration, so no controller can be added behind it. A
+    /// controller never waits for the frontend, so this waits only for teardown.
     pub(crate) async fn join_controllers(&self) {
         let handles: Vec<_> = self.controllers.lock().await.drain(..).collect();
         for handle in handles {
@@ -124,6 +129,7 @@ where
             sessions: sessions.clone(),
             devices: self.devices.clone(),
             callbacks: self.callbacks.clone(),
+            events: self.events.clone(),
             end_sessions: cancel.clone(),
             end_call: end_call.clone(),
             operation: operation.clone(),

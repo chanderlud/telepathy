@@ -18,6 +18,8 @@ pub const CALL_END_AUDIO_OUTPUT_FAILURE: &str = "Speaker error";
 pub const CALL_END_GENERIC: &str = "The call ended unexpectedly";
 pub const CALL_END_SESSION_STOPPED: &str = "The session was stopped";
 pub const CALL_END_TIMEOUT: &str = "The connection timed out";
+pub const CALL_END_FRONTEND_UNRESPONSIVE: &str = "The app stopped responding";
+pub const CALL_END_PEER_FRONTEND_UNRESPONSIVE: &str = "The other app stopped responding";
 
 /// generic error type for Telepathy
 #[derive(Debug)]
@@ -72,6 +74,9 @@ pub enum ErrorKind {
     AttachmentsTooLarge,
     MpscSend,
     InvalidModel,
+    /// The frontend fell too far behind on a call's observations (unanswered
+    /// chat deliveries), so the call was ended.
+    FrontendUnresponsive,
 }
 
 impl From<std::io::Error> for Error {
@@ -270,6 +275,8 @@ impl Display for Error {
                 ErrorKind::AttachmentsTooLarge => "Attachments too large".to_string(),
                 ErrorKind::MpscSend => "Channel closed (mpsc send failed)".to_string(),
                 ErrorKind::InvalidModel => "Invalid RNN model".to_string(),
+                ErrorKind::FrontendUnresponsive =>
+                    "The frontend stopped answering call observations".to_string(),
             }
         )
     }
@@ -364,6 +371,7 @@ impl CallEndMessage {
             ErrorKind::Timeout(_) => CALL_END_TIMEOUT.to_string(),
             #[cfg(target_family = "wasm")]
             ErrorKind::WasmTimeout(_) => CALL_END_TIMEOUT.to_string(),
+            ErrorKind::FrontendUnresponsive => CALL_END_FRONTEND_UNRESPONSIVE.to_string(),
             _ => CALL_END_GENERIC.to_string(),
         };
         Self { text }
@@ -393,6 +401,7 @@ impl CallEndMessage {
             }
             GoodbyeReason::AudioDeviceError => CALL_END_AUDIO_DEVICE_FAILURE.to_string(),
             GoodbyeReason::Error => CALL_END_GENERIC.to_string(),
+            GoodbyeReason::FrontendUnresponsive => CALL_END_PEER_FRONTEND_UNRESPONSIVE.to_string(),
         };
         Self { text }
     }
@@ -430,6 +439,9 @@ pub fn peer_goodbye_reason_message(nickname: &str, reason: GoodbyeReason) -> Str
         }
         GoodbyeReason::Error => {
             format!("{nickname} did not accept the call because of an unexpected problem")
+        }
+        GoodbyeReason::FrontendUnresponsive => {
+            format!("{nickname} did not accept the call because their app stopped responding")
         }
         GoodbyeReason::None => format!("{nickname} did not accept the call"),
     }

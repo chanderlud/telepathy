@@ -56,7 +56,9 @@ Bind every hang-up to the call-slot generation it targeted:
   instead of `end_call.notified()`. It loops over permits and returns only when
   the recorded generation still owns the (non-idle) slot; anything else is logged as
   `stale_end_call_discarded` and dropped. `call_controller` uses it both in its loop
-  and for the `Connected` delivery race (`deliver_callback_against_teardown_with`).
+  and, polled once, for the synchronous check that suppresses `Connected` after a
+  hang-up during device setup (the earlier `deliver_callback_against_teardown_with`
+  race was removed on 2026-12-18, when frontend observations stopped being awaited).
 - `SessionState::teardown` no longer notifies `end_call`; teardown is `stop_session`,
   which every consumer already selects on.
 - The accept prompt in `negotiate_incoming_call` now polls `end_call_requested`: a

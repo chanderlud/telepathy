@@ -206,3 +206,9 @@ failed assertion still lets the harness finish.
   `ended_receiver.recv`, `accept_uni`, the admission `prepare` borrow and
   `next_identified` all tolerate being dropped without losing a command, a
   stream or the preparation future.
+
+## Resolution: call-video-2-1
+
+Fixed by phase 1 of the [fix plan](../../plans/2026-12-18-002-fix-network-race-audit-findings-plan.md#phase-1-no-resource-owner-awaits-the-frontend): every frontend observation goes through one dispatcher owned by the handle (`FrontendEvents`, `internal/frontend_events.rs`), which invokes callbacks in emission order and never makes the emitting task wait for the answer. `shutdown()` flushes the invocations last and never waits for the frontend. See [frontend-callbacks-pin-resource-owners](../../solutions/runtime-errors/frontend-callbacks-pin-resource-owners-2026-12-18.md). Chat is emitted without waiting and counted against a per-call backlog (100 unanswered messages or four maximum-size frames). Past either bound the call ends like a hang-up with `ErrorKind::FrontendUnresponsive`, the peer gets `GoodbyeReason::FrontendUnresponsive`, and both sides get a `CallEnded` that says so.
+
+Regression tests: `race_audit_call_video_parked_message_received_pins_call_controller`, `race_audit_call_video_parked_message_received_pins_end_call` and the system test `test_race_audit_call_controller_not_pinned_by_parked_chat_delivery` (all pass unchanged), plus `frontend_events_chat_flood_ends_call_as_frontend_unresponsive`.

@@ -1,7 +1,6 @@
 mod endpoint;
 mod intent;
 mod manager;
-mod manager_states;
 mod peer_crypto;
 pub(crate) mod retry;
 pub(crate) mod room_dials;

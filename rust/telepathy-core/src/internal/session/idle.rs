@@ -193,9 +193,8 @@ where
                     };
                     if let Some((message, remote, event)) = call_ended {
                         warn!(event, ?error);
-                        self.callbacks
-                            .call_state(CallState::CallEnded(message.into_string(), remote))
-                            .await;
+                        self.events
+                            .call_state(CallState::CallEnded(message.into_string(), remote));
                     }
 
                     if room_only || error.is_session_critical() {
