@@ -338,6 +338,29 @@ fn audio_test_acks_dispatch_and_reports_completion() {
     );
 }
 
+/// SIGINT with no command running still shuts the manager down before the
+/// CLI exits, so peers get a goodbye instead of a dropped connection.
+#[test]
+fn sigint_while_idle_stops_the_manager_before_exiting() {
+    let mut cli = Cli::spawn();
+    cli.bring_to_active();
+
+    let pid = cli.child.id().to_string();
+    let sent = Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .expect("send SIGINT to telepathy-cli");
+    assert!(sent.success(), "harness: kill -INT {pid} failed");
+    let (status, lines) = cli.collect_until_exit(EXIT_BOUND);
+    let stopped = lines
+        .iter()
+        .any(|value| value["type"] == "manager_active" && value.get("Stopped").is_some());
+    assert!(
+        status.as_ref().is_some_and(ExitStatus::success) && stopped,
+        "SIGINT while idle must stop the manager and exit; exit={status:?} manager stopped={stopped}"
+    );
+}
+
 /// C21: shutdown joins a room controller whose audio input callback is parked.
 #[test]
 fn sigint_interrupts_shutdown_while_audio_input_is_parked() {
