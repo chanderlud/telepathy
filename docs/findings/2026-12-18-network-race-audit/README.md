@@ -59,6 +59,31 @@ never reached its assertion and is not kept. Details, fix
 directions and the lists of what each scope investigated and ruled out are in
 the scope docs.
 
+## Suggested order of fixes
+
+Ordered by what a user loses, and by how much one change buys.
+
+1. **Group A** (session-3, room-media-1, call-video-1, call-video-2-1). Four
+   paths with one shape: a frontend callback awaited inline by a task that owns
+   or gates resources. Together they can wedge a call for good and hang the
+   app on exit.
+2. **ux-2 / facade-1.** Decide the layer first: the UI lock is a few lines and
+   ends the symptom today; the core change keeps the call alive but must also
+   keep the parked-accept guarantee of
+   `race_session_collision_stop_session_lets_parked_incoming_session_survive`.
+3. **runtime-3.** A long room call silently loses a member whose connection
+   keeps dropping; the fix is one line in the scheduler.
+4. **cli-1.** The CLI stops answering anything once `audio_test` runs; trivial for anyone
+   driving it by hand, and it blocks every scenario that wants an audio test.
+5. **session-1 and session-2.** Prompts for calls that no longer exist, and ten
+   seconds of ringing after the callee's prompt closed.
+6. **directory-1 to directory-3.** Wrong calls out of the provisional window of
+   a public start. Microseconds on native; the whole `init_web_audio().await` on the
+   web build.
+7. **The rest.** runtime-1 and runtime-2 (unbounded or wrong outcomes at the
+   facade), ux-1, ux-3 and ux-4 (errors dropped, stale rows, lagging mute),
+   cli-2-1 and sys-1 to sys-2-2 (CLI protocol and harness).
+
 ## How to run the reproductions
 
 From the repository root. The repo nextest profile (`rust/.config/nextest.toml`)
@@ -253,7 +278,7 @@ main suite                404 tests run: 398 passed, 6 failed, 2 skipped  (the 6
 telepathy-cli crate        22 tests run:  18 passed,  4 failed            (the 4 are race_audit_cli and race_audit_cli_2, 5/5 each)
 flutter test (audit file + architecture)                    +29 -7        (the 7 are the audit tests)
 system suite, final run   10 audit tests failed 3/3; the control test test_call_stop_session_during_active_call passed
-race_audit_ integration tests with 20 busy loops on every core   12 tests run: 0 passed, 12 failed (5/5 each; before the second wave)
+race_audit_ integration tests with 20 busy loops on every core   14 tests run: 0 passed, 14 failed (5/5 each)
 ```
 
 Every test that passed before the audit still passes.
