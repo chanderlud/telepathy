@@ -107,6 +107,43 @@ Changes the plan makes to them:
 - **The branch is red by design.** Do not merge the reproductions to `master` ahead of
   their fixes. Land each test in the same PR as its fix.
 
+### Coverage the fixes must add
+
+The audit's reproductions cover what it confirmed. The review and the three reviewers
+found behavior no test guards: sites the audit did not test, contracts the fixes change,
+and guarantees the old design gave for free. Each row below is part of the phase that
+owns it, and that phase is not done until its rows exist and pass. "Fails first" rows
+must be shown failing on the parent commit before the fix, as the audit's tests were. A
+"guard" row protects a guarantee the new design must keep; it passes today and must fail
+against the naive version of the fix the plan warns about.
+
+| # | Test | Phase | Guards | Kind |
+|---|---|---|---|---|
+| C1 | Every frontend observation parked at once (call state, session status, chat, statistics, contact lookup) through a direct call, a room and teardown; the slot releases and `shutdown()` completes | 1 | The group A class at every site, including the eleven the audit did not test | Fails first |
+| C2 | A `get_contact` parked in an accept worker during `shutdown()` (core, with `ContactLookupProbe`; system, with the CLI's `get_contact` stall) | 1 | The lookup risk found in review | Fails first |
+| C3 | A hang-up during device setup never emits `Connected` | 1 | The suppression that removing `deliver_callback_against_teardown` could lose | Guard (keep an existing test if one covers it) |
+| C4 | A setup failure in outgoing negotiation releases the slot before `CallEnded` (`outgoing.rs:315`) | 1 | Terminal state after release | Fails first |
+| C5 | A peer floods chat while the frontend is parked: the call ends with `FrontendUnresponsive`, the peer gets the matching goodbye, the slot is idle, and later calls work | 1 | Chat overflow as a graceful error | Fails first (today the controller blocks) |
+| C6 | `DirectoryState` unit tests for the merged start turn: acquire, match pending outgoing, match pending incoming, no session, closed directory | 2 | The new turn | New code |
+| C7 | A start that matches a prompt already answered does not place a second call after the hang-up | 2 | The stale start permit class | Fails first |
+| C8 | Replaces directory-3: A starts a call while B's offer arrives, then A cancels; exactly one call connects or both sides end cleanly, and no prompt stays open on an idle slot | 2 | The user story behind directory-3 | Fails first |
+| C9 | A start that records, loses to a contact removal, then submits does not dial the removed contact | 3 | The revision's protection against a start racing a removal | Guard |
+| C10 | Removing a contact with a dial in flight, then adding it back, connects | 3 | The coalesced-dial hazard | Guard |
+| C11 | The removed contact's own accept, parked at `get_contact`, is refused at `admit` | 3 | Peer-scoped admission | Guard |
+| C12 | `race_session_collision_stop_session_lets_parked_incoming_session_survive` rewritten around `restart_manager` | 3 | The bystander guarantee it actually tests | Guard |
+| C13 | A re-driven offer and a transferred prompt keep the original deadline | 4 | One deadline per offer | Fails first |
+| C14 | A late `HelloAck`, `Reject` or `Busy` for an earlier offer (scripted peer) does not affect the caller's current offer | 4 | Offer-scoped answers | Fails first |
+| C15 | A caller that gives up sends `Withdraw`; the callee's prompt closes at once, including when the `Hello` was delayed or buffered on a candidate | 4 | Prompts for abandoned offers | New protocol |
+| C16 | A `telepathy/session/2` peer is refused at connection setup and both sides report it as unreachable without a crash or a tight retry loop | 4 | The version change | New protocol |
+| C17 | facade-2 tightened: `Err(RuntimeNotReady)`, desired runtime unchanged, gate and slot released | 5 | Refusal before mutation | Fails first |
+| C18 | `start_manager_and_wait` with setup stalled by `ManagerStartingGate` returns `RuntimeNotReady` at the bound | 5 | The fifth unbounded wait | Fails first; runs at the real 30 s bound, no test-only knob |
+| C19 | runtime-3 loop fixed so a regression reports the finding, plus a unit test that the reset fires once per live transition | 6 | Retry accounting | Fails first (loop); new code (edge) |
+| C20 | audio-1 plus a case for the fixed drop order (abandon, then notify); the `wasm_sync` variant builds for the web target | 7 | Lost end of stream | Fails first |
+| C21 | SIGINT while `shutdown()` is pinned by a parked callback exits the CLI | 8 | Ctrl-C around the whole command arm | Fails first |
+| C22 | Harness: `terminate()` keeps trailing stdout lines; a cancelled sender frees its id; a duplicate id is rejected | 8 | The EOF-driven exit path | Fails first (first case); new code (others) |
+| C23 | Add-contact reports a rejected `startSession` after the dialog closes | 9 | ux-1 without holding the dialog open | Fails first |
+| C24 | `flutter analyze` with `discarded_futures` and `unawaited_futures` enabled is clean | 9 | The dropped-future class | Lint, enforced in CI |
+
 ## Plan
 
 Each phase is one PR whose reproductions flip green. Phase 3 depends on phase 1; the
@@ -155,9 +192,17 @@ fire-and-forget, abandon on a token, and wait for the answer.
 4. Fix the one ordering violation: `outgoing.rs:315` emits `CallEnded` before
    `release_pending`. Release first, as `terminal-call-state-before-slot-release`
    requires.
-5. Chat goes through a bounded per-call queue. When the frontend falls that far behind,
-   drop the message with a warning rather than block the controller. A remote peer
-   controls chat volume and attachment size, and the actor plan requires bounded queues.
+5. A frontend that falls far behind is an error, handled by ending the call cleanly.
+   `FrontendEvents` counts the live call's unanswered chat deliveries and their bytes. A
+   remote peer controls both, and the actor plan requires bounded queues. When either
+   passes its bound, the dispatcher cancels the call's end token with a new
+   `ErrorKind::FrontendUnresponsive`. The controller sees it like a hang-up and runs the
+   normal teardown: port closed, audio and video joined, slot released, a goodbye with a
+   new `GoodbyeReason::FrontendUnresponsive` to the peer (phase 4's protocol version
+   carries it), then the terminal `CallEnded` with that error. Log it at error level.
+   Nothing is dropped silently, and the manager keeps running. The bounds are generous
+   (on the order of a hundred messages or the frame limit's worth of attachments), so a
+   healthy frontend never reaches them.
 6. Statistics are a level. Deliver them through a `watch` slot read by one forwarder, so
    a parked `post` drops stale samples instead of blocking the collector.
 7. Race both `get_contact` lookups against the iteration scope. They return a value, so
@@ -176,10 +221,10 @@ no longer waits on it. A flush proves invocation, not delivery.
 hang-up is handled by the controller loop's `biased` select first, and reports
 `Notify { remote: false }` instead of the silent outcome.
 
-**Tests.** Keep the group A reproductions. Add the all-callbacks-parked test and a
-`get_contact` shutdown test. Re-run the full core integration suite (the
-`park_connecting` users span `call_lifecycle`, `room_lifecycle`, `session_lifecycle`,
-`race_manager_dials` and `race_call_negotiation`) and the Flutter call-state tests.
+**Tests.** Keep the group A reproductions and add C1 to C5. Re-run the full core
+integration suite (the `park_connecting` users span `call_lifecycle`, `room_lifecycle`,
+`session_lifecycle`, `race_manager_dials` and `race_call_negotiation`) and the Flutter
+call-state tests.
 
 ### Phase 2: start a call in one directory turn, with a generation-tagged permit
 
@@ -218,13 +263,9 @@ by another route.
    ("Until handoff, keep a new public start reservation provisional") to describe the
    single turn.
 
-**Tests.** Add `DirectoryState` unit tests for the merged turn (acquire, match a pending
-outgoing, match a pending incoming, no session) and for the generation-tagged permit (a
-permit from an answered prompt is discarded). Keep directory-1 and directory-2. Replace
-directory-3 with an outcome test: A starts a call while B's offer arrives, then A
-cancels; exactly one call connects or both sides end cleanly, and no prompt is left open
-on an idle slot. Run `call_lifecycle`, `race_call_negotiation`, `race_state_lifecycle`
-and the directory unit tests.
+**Tests.** Add C6 to C8; C8 replaces directory-3. Keep directory-1 and directory-2. Run
+`call_lifecycle`, `race_call_negotiation`, `race_state_lifecycle` and the directory unit
+tests.
 
 ### Phase 3: removing a contact retires only that contact
 
@@ -263,17 +304,16 @@ answers `Wait` indefinitely.
 6. Update rule 1 of the actor plan ("Removing an existing one can replace the runtime").
 
 **Tests.** Keep `race_audit_facade_removing_bystander_contact_ends_active_call` and the
-system scenario; delete the Flutter ux-2 test. Rewrite
-`race_session_collision_stop_session_lets_parked_incoming_session_survive` around a real
-revision bump (`restart_manager`), which is the guarantee it actually tests. Add tests for
-the two races above: a start that loses to a removal does not dial, and a re-add after a
-removal with a dial in flight connects. Budget the rework of the helpers that assume a
+system scenario; delete the Flutter ux-2 test. Add C9 to C12; C12 rewrites the
+collision test around a real revision bump, which is the guarantee it actually tests.
+C9 and C10 must fail against a version of this phase that only skips `advance`. Budget
+the rework of the helpers that assume a
 removal restarts the runtime: `stop_session_and_wait_for_runtime` (about ten call sites
 in `room_lifecycle`, `video_sessions`, `race_state_lifecycle` and
 `race_room_controller`), six direct `.stop_session(` waits, and the `RevisionCycles(n)`
 mocks in `common.rs`.
 
-### Phase 4: one deadline per offer
+### Phase 4: one deadline per offer, and offer-scoped answers in `telepathy/session/3`
 
 Resolves session-1 and session-2.
 
@@ -285,30 +325,48 @@ the offer is re-driven, each side starts a fresh timer: `outgoing.rs:345`, and t
 reapers at `directory/prompts.rs:84` and `:191`. A `Hello` buffered on a parked
 candidate has no deadline at all.
 
+Underneath both findings, only the `Hello` names its offer (`offer_id`,
+`messages.rs:52`). `HelloAck`, `Reject` and `Busy` do not, so the caller accepts any of
+them as an answer to its current offer (`outgoing.rs:168`). A caller that gives up writes
+nothing, so the callee learns of it only from its own timer.
+
 **Change.**
 
-1. Each side keeps one deadline per `offer_id`: the caller from its first write, the
+1. Move the session protocol to `telepathy/session/3` (the `ALPN` constant in
+   `internal.rs:64`). Every message that answers or abandons an offer names it:
+   `HelloAck { offer_id, .. }`, `Reject { offer_id }`, `Busy { offer_id }`, and a new
+   `Withdraw { offer_id }` that the caller sends when it times out or hangs up before an
+   answer. `Withdraw` replaces the plain `Goodbye` the withdrawn-offer record writes
+   today, and that record becomes a set of withdrawn offer ids. The new goodbye reason
+   from phase 1 (`FrontendUnresponsive`) ships in the same version.
+2. The caller ignores, and logs, an answer whose `offer_id` is not its live offer. The
+   callee closes the prompt for a matching `Withdraw` from any session of that peer, so
+   collision transfers need no special case.
+3. Each side keeps one deadline per `offer_id`: the caller from its first write, the
    callee from its first receipt. Store it with the offer, and reuse it on re-drive,
    prompt transfer and in the parked-prompt reaper.
-2. Keep the callee's window at `HELLO_TIMEOUT` from receipt, and keep the caller's
+4. Keep the callee's window at `HELLO_TIMEOUT` from receipt, and keep the caller's
    window strictly longer: `HELLO_TIMEOUT` plus a margin, plus the ringtone extension.
    Expiry is then normally decided by the callee.
-3. On prompt expiry the callee cancels the prompt, releases the exact pending
-   generation, and then writes a best-effort `Reject` while its session is still current
-   (session-2). Releasing first keeps the slot from waiting on network I/O.
-4. A deferred candidate stamps its buffered `Hello` at receipt and drops it on promotion
-   once that offer's deadline has passed (session-1).
+5. On prompt expiry the callee cancels the prompt, releases the exact pending
+   generation, and then writes a best-effort `Reject { offer_id }` (session-2).
+   Releasing first keeps the slot from waiting on network I/O.
+6. A deferred candidate stamps its buffered `Hello` at receipt and drops it on promotion
+   once that offer's deadline has passed, or when a `Withdraw` for it is already queued
+   behind it (session-1).
 
-**Limits.** Deadlines are measured locally, so a `Hello` delayed in transit beyond the
-caller's timeout still gets a fresh callee window. `Reject` carries no `offer_id`
-(`messages.rs:57`), so a `Reject` delayed past the caller's own timeout could land on the
-caller's next offer on the same stream. The margin in step 2 makes that rare. Closing it
-fully needs an offer-scoped reject in a new session protocol version (see open
-decisions).
+Deadlines stay local to each side, so the two clocks never need to agree. A `Hello`
+delayed in transit past the caller's timeout is still followed on the same stream by the
+caller's `Withdraw`, which closes the callee's prompt as soon as it is read.
+
+**Compatibility.** A `session/2` peer cannot connect to a `session/3` peer, which shows
+up as unreachable, as with the earlier move to `session/2`. Ship the app and the CLI
+together, and update the protocol references in `docs/`.
 
 **Tests.** Keep both reproductions; session-2's precondition (callee cancelled within
-15 s) holds because the callee's window is unchanged. Add a test that a re-driven offer
-keeps its original deadline.
+15 s) holds because the callee's window is unchanged. Add C13 to C16. Update the
+scripted peers in `race_audit_session.rs` and `race_protocol_transport.rs` for the new
+messages.
 
 ### Phase 5: one bounded readiness wait at the facade
 
@@ -328,7 +386,8 @@ Resolves runtime-1 / facade-2 and runtime-2.
    queue, not only the directory, and a caller cannot then ignore cancellation the way
    `join_room_with_operation` does today.
 
-**Tests.** Keep the four reproductions, with the facade-2 commit test tightened as above.
+**Tests.** Keep the four reproductions, with the facade-2 commit test tightened (C17),
+and add C18.
 This phase, not phase 8, flips `race_audit_cli_restart_manager_before_first_start_never_answers`.
 `runtime_readiness` and `identity_switch` must stay green.
 
@@ -343,7 +402,7 @@ existing-session path like any first drop. Only dials that never publish a sessi
 toward `ROOM_DIAL_MAX_RETRIES`.
 
 **Tests.** Fix the loop in `keeps_redialing_a_member_whose_every_dial_published_a_session`;
-`stops_redialing_a_peer_after_the_retry_bound` must stay green.
+add the edge test (C19). `stops_redialing_a_peer_after_the_retry_bound` must stay green.
 
 ### Phase 7: the audio input reader cannot miss end of stream
 
@@ -357,8 +416,7 @@ has to protect itself. Also drop the producer before notifying, in
 `RingBufferSender::drop` and in `WebAudioWrapper::drop` (`web_audio.rs:292`), so the
 common case needs no poll. Fix audio-3's fade divisor in the same PR.
 
-**Tests.** The existing test stays as it is and passes with the bounded wait. Add a case
-for the fixed drop order (abandon, then notify).
+**Tests.** The existing test stays as it is and passes with the bounded wait. Add C20.
 
 ### Phase 8: CLI and harness
 
@@ -386,7 +444,8 @@ Resolves cli-1, cli-2-1, sys-1, sys-2-1 and sys-2-2.
    collection. Use `timeout_method = signal`, and size the bound knowing that reruns
    (`flaky(reruns=2)`) and `--test-iterations` multiply it.
 
-**Tests.** Keep all of them. The two system tests for cli-2-1 overlap; keep one.
+**Tests.** Keep all of them and add C21 and C22. The two system tests for cli-2-1
+overlap; keep one.
 
 ### Phase 9: Flutter
 
@@ -408,30 +467,33 @@ Resolves ux-1, ux-3 and ux-4.
 4. **ux-4.** Apply the state change and the backend call before any await, choose the
    sound from the captured state, and fix the swapped deafen sounds.
 
-**Tests.** Keep the ux-1, ux-3 and ux-4 tests. Run `flutter analyze --fatal-infos
+**Tests.** Keep the ux-1, ux-3 and ux-4 tests and add C23 and C24. Run `flutter analyze --fatal-infos
 --fatal-warnings` and the full `flutter test test`, and check the call controls and
 contact list in `lib/mock_main.dart` with screenshots, per `AGENTS.md`.
 
 ## Verification for every phase
 
 - The phase's reproductions fail on the parent commit and pass with the change.
+- The phase's coverage rows exist and pass; "fails first" rows were shown failing on
+  the parent commit.
 - `cargo fmt`, `cargo clippy -p <package>`, and the full core integration and unit
   suites under the repository nextest profile.
-- System tests for phases 1, 3 and 8 through the system-tests skill.
+- System tests through the system-tests skill for phases 1, 3, 4 and 8, using
+  `run-privileged.sh` on Coder workspaces, where the unprivileged runner cannot map user
+  namespaces. Phase 4 also runs the full system suite, since every scenario crosses the
+  new protocol version.
 - A `docs/solutions/` entry per root cause, as earlier hunts did.
 
 ## Open decisions
 
-- **Phase 2 and phase 3 change two rules of the actor plan** (rule 4, the provisional
-  start; rule 1, removal replaces the runtime). The owner of that plan should agree.
-- **Offer-scoped reject.** Phase 4 narrows session-2's stale `Reject` to rare cases but
-  does not close it. Closing it needs a `Reject { offer_id }` in a new session protocol
-  version, which the actor plan currently rules out.
-- **Chat overflow.** Phase 1 drops chat messages once a frontend falls a full queue
-  behind. The alternative, ending the call, is stricter; either is better than blocking
-  the controller.
 - **A stopgap for ux-2.** If phase 3 cannot ship soon, the UI lock is a safe interim
   fix, with facade-1's core and system tests marked ignored and pointing here.
+
+Decided on 2026-12-18 by the engineer: the actor plan's flawed rules are reversed (that
+plan is updated to match, with each change marked as landing with its phase here); a new
+protocol version is acceptable, so phase 4 closes the stale-answer gap fully; and a
+frontend that falls far behind is a rare error that ends the call cleanly, never a
+warning.
 
 ## Review record
 

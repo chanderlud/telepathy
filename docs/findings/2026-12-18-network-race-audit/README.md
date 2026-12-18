@@ -64,6 +64,12 @@ the scope docs.
 
 ## Suggested order of fixes
 
+> **Superseded (2026-12-18).** The [fix plan](../../plans/2026-12-18-002-fix-network-race-audit-findings-plan.md) reviews every finding, corrects
+> some test assessments, and replaces the order and fix directions below with nine
+> phases that remove the underlying designs (one frontend event dispatcher, a
+> single-turn call start, peer-scoped contact removal, offer-scoped answers in
+> `telepathy/session/3`). The directions below are kept as the audit wrote them.
+
 Ordered by what a user loses, and by how much one change buys.
 
 1. **Group A** (session-3, room-media-1, call-video-1, call-video-2-1). Four

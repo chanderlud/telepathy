@@ -99,6 +99,13 @@ The bug lives between two layers and either can carry the fix.
   contact, so the directory would need to remember retired peers. The core and
   system tests above are the recreations for this contract.
 
+  **Correction (2026-12-18 review).** That collision test parks a *bystander's*
+  accept (contact C), not the removed contact's, and waits for the drain of a third
+  session that only the revision bump triggers. It guards the bystander during a
+  runtime replacement, so it must be rewritten around `restart_manager` if removal
+  stops replacing the runtime. The [fix plan](../../plans/2026-12-18-002-fix-network-race-audit-findings-plan.md) (phase 3) chooses the core fix
+  and keeps removal's guarantees with a per-peer revision and token.
+
 After fixing one layer, mark the other layer's recreations as ignored with a
 note, since they assert the alternative contract.
 

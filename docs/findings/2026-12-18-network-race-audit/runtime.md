@@ -192,6 +192,13 @@ call silently loses a member whose leg keeps dropping
 
 Failed 5 of 5 attempts (about 30 ms each).
 
+**Correction (2026-12-18 review).** The member is lost after **nine** drops, not ten:
+when the session ends, `reconcile` charges a retry through the existing-session path
+(`room_dials.rs:82`) before the worker's `complete` charges another (`:162`). The test
+therefore fails earlier than its assertion, on the `take_ready(..).pop().unwrap()` at
+`room_dials.rs:434`, not with the message above. It still fails before a fix and passes
+after one; the [fix plan](../../plans/2026-12-18-002-fix-network-race-audit-findings-plan.md) (phase 6) corrects the loop.
+
 ### Fix direction
 
 Reset `retries` (and `next_attempt_at`) when a dial publishes a session that is
