@@ -21,4 +21,5 @@ blocked the reproduction so the next attempt can start there.
 | Folder | Subject | State |
 |---|---|---|
 | [`2026-12-01-core-race-hunt/`](2026-12-01-core-race-hunt/README.md) | Race conditions and other concurrency bugs in the `telepathy-core` networking code | 14 confirmed and fixed; 4 suspected confirmed and fixed; room_controller-4 and video_transport-1…4 open; reproductions kept as green regression tests |
+| [`2026-12-18-network-race-audit/`](2026-12-18-network-race-audit/README.md) | Networking races and other bugs in the core, the Flutter app, `telepathy-cli` and the system-test harness, found the day the core actors refactor merged | 15 root causes confirmed (19 IDs), all open; each has a deterministic failing test (Rust integration, unit, CLI process, Flutter widget or system); 4 suspected |
 

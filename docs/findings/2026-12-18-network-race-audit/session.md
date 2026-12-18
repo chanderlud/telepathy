@@ -259,6 +259,16 @@ runs, one with every core busy). The trailing `Some(true)` in every try shows
 the hang is the parked callback and nothing else: the same shutdown future
 completed within the cleanup bound once the callback was released.
 
+End to end:
+`system-tests/tests/test_race_audit_scenarios.py::test_race_audit_shutdown_acked_while_call_ended_callback_is_parked`
+runs `race_audit_shutdown_acked_while_call_ended_callback_is_parked.yaml`: two
+CLIs in network namespaces, with Alice parking the terminal `CallEnded` through
+the `call_ended` stall this audit added to `telepathy-cli`. Bob hangs up,
+Alice's `callback_stalled` event confirms the delivery is parked, and the
+`shutdown` sent then must be acknowledged. It failed 3/3 attempts on
+`cbbe3e6e` (`send command timed out for actor 'alice' after 15.0s`) and passes
+with the candidate fix below.
+
 ### Fix direction
 
 Deliver session-worker callbacks the way manager states are delivered: spawn

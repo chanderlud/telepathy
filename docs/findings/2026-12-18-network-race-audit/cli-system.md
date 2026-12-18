@@ -156,6 +156,21 @@ a hung await fails inside the run whatever its cause.
 Candidate: at EOF, `set_exception(RuntimeError("CLI process exited before
 answering"))` on each pending sender. The test passes in 0.3 s. Reverted.
 
+## Stall kinds added for this audit
+
+Two findings of other scopes could not be reached from the system suite because
+the CLI could not park their callbacks. `telepathy-cli` gained two stall kinds
+for that purpose (`rust/telepathy-cli/src/stalls.rs`, `docs/CLI.md`); nothing
+is stalled unless a scenario arms one.
+
+| Kind | Parks | Used by |
+|---|---|---|
+| `call_ended` | the terminal `call_state` `CallEnded` delivery only; every other call state is delivered at once | `test_race_audit_shutdown_acked_while_call_ended_callback_is_parked` (session-3, room-media-1) |
+| `statistics` | the statistics callback | `test_race_audit_call_teardown_not_pinned_by_parked_statistics_post` (call-video-1) |
+
+Both scenarios failed 3/3 attempts on `cbbe3e6e` and pass with the candidate
+fixes recorded in [session.md](session.md) and [call-video.md](call-video.md).
+
 ## Investigated and ruled out
 
 - `cancel_join` sends no `join_room_result` for the aborted join: documented

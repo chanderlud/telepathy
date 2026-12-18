@@ -1,0 +1,236 @@
+---
+title: Network race audit — 2026-12-18
+date: 2026-12-18
+module: telepathy
+tags: [race-hunt, networking, core-actors, flutter, cli, system-tests]
+problem_type: race-condition
+---
+
+# Network race audit — 2026-12-18
+
+Four-hour hunt for networking races and other bugs, run on the day the core
+actors refactor (PRs #134 to #136) merged. Audited `master` @ `cbbe3e6e`.
+Seven parallel subagent scopes plus one orchestrator scope; every confirmed
+finding has a deterministic test that **fails on the audited code** and passes
+with the candidate fix recorded in its scope doc. No production change is
+committed: the candidate fixes were applied only to validate the tests.
+
+Branch: `codex/network-race-audit`.
+
+## Status: findings open, reproductions red by design
+
+| ID | Layer | Status | One line | Reproduction |
+|---|---|---|---|---|
+| directory-1 | core, directory | Confirmed | the hand-off of a public start notifies the current session without revalidating the reservation, so a displaced reservation leaves a stale `start_call` permit that places a new call after the peer hung up | `race_audit_directory_hand_off_after_matched_offer_connects_places_a_stale_start` |
+| directory-2 | core, directory | Confirmed | a second start that matches a still provisional reservation is answered `InProgress`, so `start_call` returns `Ok(())` and no call exists once the first start is cancelled | `race_audit_directory_concurrent_start_matches_a_provisional_reservation_and_never_calls` |
+| directory-3 | core, directory | Confirmed | a cancelled start releases the generation an incoming offer already matched, orphaning the user's prompt: accepting it fails with no `Connected` and no `CallEnded` | `race_audit_directory_cancelled_provisional_start_orphans_the_matched_offer_prompt` |
+| runtime-1 | core, manager | Confirmed (three surfaces) | `restart_manager` and the prepared identity switch `commit` wait for readiness with no bound; with no manager running they never return, and in the CLI every later command queues behind the stuck restart | `race_audit_runtime_restart_manager_never_returns_without_a_started_manager`; `race_audit_facade_identity_switch_commit_before_first_start_never_returns`; `race_audit_cli_restart_manager_before_first_start_never_answers` |
+| runtime-2 | core, facade | Confirmed | a room join whose operation is cancelled during its readiness wait still enters `begin_join` and reports `CallAlreadyActive` instead of the promised no-op | `race_audit_runtime_cancelled_join_reports_call_already_active_after_readiness_wait` |
+| runtime-3 | core, room dials | Confirmed (pre-existing) | the room dial retry bound counts dials that connected; a member whose leg drops ten times in one room generation is never dialled again | `internal::runtime::room_dials::tests::keeps_redialing_a_member_whose_every_dial_published_a_session` |
+| session-1 | core, session | Confirmed | a `Hello` that reaches a parked collision candidate is buffered for as long as the predecessor lives and negotiated as fresh on promotion, so the user is prompted for an offer the caller abandoned | `race_audit_session_promoted_candidate_prompts_for_offer_abandoned_while_parked` |
+| session-2 | core, session | Confirmed | the callee's accept prompt expires silently at 10 s while a ringtone-sending caller waits 20 s, so the caller keeps ringing ten seconds after the prompt closed | `race_audit_session_caller_keeps_ringing_after_callee_prompt_expired` |
+| session-3 | core, session | Confirmed | session workers deliver frontend callbacks inline and the manager drain joins them, so a frontend that stops answering `CallEnded` pins `shutdown()` forever | `race_audit_session_shutdown_waits_for_parked_call_ended_callback`; system `test_race_audit_shutdown_acked_while_call_ended_callback_is_parked` |
+| room-media-1 | core, room | Confirmed | the room controller awaits its terminal `CallEnded` inline and `shutdown()` joins that task: same invariant as session-3 on the room path | `race_audit_room_media_shutdown_pinned_by_parked_room_call_ended` |
+| call-video-1 | core, call | Confirmed | the statistics collector awaits the frontend's `post` without racing cancellation and `CallAudio::stop` joins it: a parked post leaves the slot held, no `CallEnded`, device streams open, later calls `CallAlreadyActive`, and `shutdown()` stuck | `race_audit_call_video_parked_statistics_post_pins_call_teardown`; system `test_race_audit_call_teardown_not_pinned_by_parked_statistics_post` |
+| ux-1 | Flutter | Confirmed | `startSession` and `restartManager` futures are discarded at three call sites, so the backend's error escapes unhandled and the button looks dead | three tests in `test/network_race_audit_test.dart` |
+| ux-2 (= facade-1) | Flutter and core | Confirmed | the contact delete lock only covers the call's own contact, and `stopSession` on any contact replaces the whole runtime, which ends a call with a different peer | `ux-2: deleting a contact while on a call with someone else is refused`; `race_audit_facade_removing_bystander_contact_ends_active_call`; system `test_race_audit_removing_bystander_contact_keeps_active_call` |
+| ux-3 | Flutter | Confirmed | session statuses outlive the manager iteration that created them: after any restart, contacts stay "connected" with call buttons that cannot work | `ux-3: a manager restart retires the session statuses the rows show` |
+| ux-4 | Flutter | Confirmed | mute and deafen reach the state and the backend only after their sound asset loads, so a second press cancels the first and the mic stays open meanwhile | two tests in `test/network_race_audit_test.dart` |
+| cli-1 | `telepathy-cli` | Confirmed (two surfaces) | `audio_test` runs inside the sequential command loop until an `end_call` reaches the backend, so the `end_call`, `shutdown` and Ctrl-C sent while it runs are never handled | `race_audit_cli_audio_test_blocks_end_call_and_shutdown`; `race_audit_cli_sigint_is_ignored_while_audio_test_runs`; system `test_race_audit_end_call_stops_audio_test_and_shutdown_exits` |
+| sys-1 | system-test harness | Confirmed | a CLI that exits with a command outstanding leaves that command's sender pending forever, so a test awaiting `send()` hangs until the job timeout | `test_race_audit_command_unanswered_when_cli_exits_settles` |
+
+Fifteen root causes, nineteen IDs (`facade-2` is `runtime-1`, `facade-1` is
+`ux-2`). Suspected and not reproduced: room-media-2 (a contact's saved output
+volume is dropped when its session is retired), ux-S1 to ux-S3 (wired only in
+`main.dart`'s local callback closures). Details, fix directions and the lists
+of what each scope investigated and ruled out are in the scope docs.
+
+## How to run the reproductions
+
+From the repository root. The repo nextest profile (`rust/.config/nextest.toml`)
+sets `retries = 4`, so a test must fail five consecutive attempts to be reported
+FAILED: that is the determinism bar every test below meets.
+
+```sh
+# every Rust integration reproduction (12 tests)
+cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core --test core_integration_test \
+  --features integration-testing -E 'test(race_audit_)' --no-fail-fast
+
+# the scheduler reproduction, with an injected clock (runtime-3)
+cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core -E 'test(keeps_redialing_a_member)'
+
+# the CLI process reproductions (3 tests)
+cargo nextest run --manifest-path rust/Cargo.toml -p telepathy-cli --test race_audit_cli --no-fail-fast
+
+# the Flutter widget reproductions (7 tests)
+flutter test test/network_race_audit_test.dart
+
+# the system recreations (5 tests), through the system-tests skill
+bash system-tests/build.sh
+SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/audit \
+  system-tests/run-in-user-namespace.sh <venv>/bin/python -m pytest \
+  system-tests/tests/test_race_audit_scenarios.py --test-iterations 1 --save-artifacts failures
+```
+
+Expected on `master` @ `cbbe3e6e`: every one of them fails. Once a finding is
+fixed its reproduction turns green and stays as the regression test.
+
+`ux-2` and `facade-1` are one bug with two possible fix layers; read
+[facade.md](facade.md) before fixing either, because each layer's recreation
+asserts its own contract.
+
+## Test files
+
+| Scope | Tests | Findings |
+|---|---|---|
+| directory: the peer-map actor, reservations, availability, drain | `race_audit_directory.rs` | [directory.md](directory.md) |
+| runtime: manager handle, intent and readiness, room dial scheduler | `race_audit_runtime.rs`; unit test in `runtime/room_dials.rs` | [runtime.md](runtime.md) |
+| session: bootstrap, deferred candidates, negotiation, room handshake | `race_audit_session.rs` | [session.md](session.md) |
+| room-media: room registry, join, controller; audio controls | `race_audit_room-media.rs` | [room-media.md](room-media.md) |
+| call-video: call slot, controller, ports; video sessions | `race_audit_call-video.rs` | [call-video.md](call-video.md) |
+| facade: operations that cross owners through `TelepathyHandle` | `race_audit_facade.rs` | [facade.md](facade.md) |
+| flutter-ux: controllers, screens, widgets | `test/network_race_audit_test.dart` | [flutter-ux.md](flutter-ux.md) |
+| cli-system: the CLI protocol and the system-test harness | `telepathy-cli/tests/race_audit_cli.rs`; `test_race_audit_scenarios.py` and four `race_audit_*.yaml` scenarios | [cli-system.md](cli-system.md) |
+
+Integration test files live in `rust/telepathy-core/tests/core_integration_test/`.
+
+## Consolidated findings
+
+Several findings share one root cause; they are grouped so a fix agent can fix
+the cause once and flip every test in the group.
+
+### A. A frontend that stops answering a callback pins teardown
+
+The December 1 hunt fixed this for `manager_state(Stopped)`
+(`manager-stopped-callback-pins-teardown`). Three paths still await a
+frontend callback inline from a task that shutdown joins.
+
+| ID | Where | What the user sees | Tests |
+|---|---|---|---|
+| session-3 | `call/controller/mod.rs` `call_handshake`, `session/bootstrap.rs` `emit_inactive` | `shutdown()` never returns after a call while the app is frozen | core, system |
+| room-media-1 | `room/controller.rs` `RoomController::run` | `shutdown()` never returns after a room call | core |
+| call-video-1 | `media/statistics.rs` `statistics_collector`, `media/call_audio.rs` `stop` | the call never ends on one side: no `CallEnded`, microphone open, every later call fails with `CallAlreadyActive` | core, system |
+
+Fix direction: deliver those observations from a task no teardown joins, after
+the resources are released, the way manager states already are; make the
+statistics collector's `post` abandonable on cancellation.
+
+### B. The provisional window of a public call start
+
+`start_call` reserves the slot in one directory turn and hands off in a later
+one. The plan requires the reservation to stay provisional until handoff. Three
+interleavings in that window produce a wrong call.
+
+| ID | Interleaving | Outcome | Test |
+|---|---|---|---|
+| directory-1 | the peer's matched offer connects, then the displaced start hands off | a stale `start_call` permit places a new call after the peer hung up | `race_audit_directory_hand_off_after_matched_offer_connects_places_a_stale_start` |
+| directory-2 | a second start matches the provisional generation | `start_call` returns `Ok(())`; the first start is cancelled; no call exists | `race_audit_directory_concurrent_start_matches_a_provisional_reservation_and_never_calls` |
+| directory-3 | the first start is cancelled after an incoming offer matched it | the user's prompt is orphaned; accepting fails silently | `race_audit_directory_cancelled_provisional_start_orphans_the_matched_offer_prompt` |
+
+The window is microseconds on native and an `init_web_audio().await` on the
+web build. Fix direction: revalidate the slot at hand-off, answer `Busy` for a
+match against a provisional reservation, and let a cancelled start release only
+a marker it still owns.
+
+### C. Readiness and cancellation at the facade
+
+| ID | What happens | Fix direction |
+|---|---|---|
+| runtime-1 | `restart_manager` and identity switch `commit` wait with no bound and never return when no manager applies the revision; `commit` holds the session gate and the call slot while it waits | reject with `RuntimeNotReady` like `start_session`, or bound the wait |
+| runtime-2 | a cancelled room join still enters `begin_join` and reports `CallAlreadyActive` | treat the `None` from `await_runtime_applied` as the no-op it is |
+| runtime-3 | room dial retries never reset on success, so a long room call silently loses a member whose leg keeps dropping | reset `retries` when a dial's session is admitted |
+
+### D. Session negotiation timing
+
+| ID | What happens | Fix direction |
+|---|---|---|
+| session-1 | a buffered `Hello` is negotiated as fresh after a parked candidate is promoted, prompting for an offer the caller abandoned | stamp the buffered offer and discard it once the caller's deadline passed |
+| session-2 | the callee's prompt expires silently at 10 s; a ringtone-sending caller waits 20 s | send a `Reject` on expiry and align the two windows |
+
+### E. The CLI and its harness
+
+| ID | What happens | Fix direction |
+|---|---|---|
+| cli-1 | `audio_test` blocks the sequential command loop; `end_call`, `shutdown` and Ctrl-C are never handled | dispatch it like `join_room` with `wait: false`, or answer `end_call` and `shutdown` in the dispatcher |
+| sys-1 | a command the CLI exits without answering leaves its sender pending forever | fail pending senders at EOF and add a per-test timeout |
+
+To recreate group A end to end, `telepathy-cli` gained two stall kinds,
+`call_ended` and `statistics` (`docs/CLI.md`). Nothing is stalled unless a
+scenario arms one.
+
+### F. The app
+
+| ID | What the user sees | Fix direction |
+|---|---|---|
+| ux-1 | Retry, Add Contact and the header's restart button do nothing when the backend rejects the request | await the futures and show the error where the user is looking |
+| ux-2 / facade-1 | deleting any contact hangs up the call | lock deletion during a call (UI), or stop only the removed peer's session (core) |
+| ux-3 | after a restart every contact still shows as connected; the call button then fails after a 30 s wait | retire session statuses when the manager leaves `Active` |
+| ux-4 | mute and deafen lag behind their sound effect | apply the state and the backend call before loading the sound |
+
+## Determinism evidence
+
+Every test below failed on every attempt on `cbbe3e6e`. "Under load" means the
+run was made with every core busy.
+
+| Test | Attempts failed | Notes |
+|---|---|---|
+| `race_audit_directory_hand_off_after_matched_offer_connects_places_a_stale_start` | 15/15, 5/5 under load | |
+| `race_audit_directory_concurrent_start_matches_a_provisional_reservation_and_never_calls` | 15/15, 5/5 under load | |
+| `race_audit_directory_cancelled_provisional_start_orphans_the_matched_offer_prompt` | 15/15, 5/5 under load | |
+| `race_audit_runtime_restart_manager_never_returns_without_a_started_manager` | 15/15, 5/5 under load | |
+| `race_audit_runtime_cancelled_join_reports_call_already_active_after_readiness_wait` | 15/15, 5/5 under load | |
+| `keeps_redialing_a_member_whose_every_dial_published_a_session` | 5/5 | 30 ms per attempt, injected clock |
+| `race_audit_session_promoted_candidate_prompts_for_offer_abandoned_while_parked` | 19/19, one run under load | |
+| `race_audit_session_caller_keeps_ringing_after_callee_prompt_expired` | 22/22, two runs under load | |
+| `race_audit_session_shutdown_waits_for_parked_call_ended_callback` | 20/20, one run under load | |
+| `race_audit_room_media_shutdown_pinned_by_parked_room_call_ended` | 20/20, one run under load | |
+| `race_audit_call_video_parked_statistics_post_pins_call_teardown` | 20/20, one run under load | |
+| `race_audit_facade_removing_bystander_contact_ends_active_call` | 15/15 | |
+| `race_audit_facade_identity_switch_commit_before_first_start_never_returns` | 10/10 | |
+| `race_audit_cli_audio_test_blocks_end_call_and_shutdown` | see final run | |
+| `race_audit_cli_sigint_is_ignored_while_audio_test_runs` | see final run | |
+| `race_audit_cli_restart_manager_before_first_start_never_answers` | 5/5 | |
+| `test_race_audit_removing_bystander_contact_keeps_active_call` (system) | 3/3 | passed with the candidate fix |
+| `test_race_audit_end_call_stops_audio_test_and_shutdown_exits` (system) | 3/3 | passed with the candidate fix |
+| `test_race_audit_command_unanswered_when_cli_exits_settles` (system) | 3/3 | passed with the candidate fix |
+| `test_race_audit_shutdown_acked_while_call_ended_callback_is_parked` (system) | 3/3 | |
+| `test_race_audit_call_teardown_not_pinned_by_parked_statistics_post` (system) | 3/3 | |
+| `test/network_race_audit_test.dart` (7 tests) | 7/7 each, one run under load | one test per surface |
+
+The system suite reruns a failed attempt twice (`SYSTEM_TEST_RERUNS = 2`), so
+3/3 there is every attempt of the run.
+
+## Method
+
+- Each scope read all of its production code against the December 1 checklist
+  (state read then await then act, lost wakeups, stale generation and revision
+  tokens, cancellation-unsafe `select!` arms, guards held across awaits,
+  unjoined tasks, maps outliving their session, acquire/release on error paths,
+  bounded channel saturation) plus the actor plan's boundary rules: no await
+  inside a directory turn, revision and iteration re-checked after every wait,
+  provisional reservations, who may release a pending call, and the shutdown
+  ordering.
+- A candidate became a finding only when its interleaving could be forced
+  through the public API with the harness gates and probes, without sleep as
+  positive synchronization. The one exception is runtime-3, whose scheduler
+  takes every timestamp as an argument, so its reproduction is a unit test on
+  an injected clock.
+- Every test was checked against a minimal candidate fix, confirmed green,
+  and the fix reverted.
+- Previously fixed bugs (`docs/solutions/runtime-errors/*`) and the open items
+  of the December 1 hunt were treated as background and not re-reported.
+
+## Environment notes
+
+- The unprivileged system-test runner cannot start in a Coder workspace on this
+  host: the kernel refuses every uid mapping for a nested user namespace
+  (`unshare --map-root-user` fails with `EPERM`), so
+  `system-tests/run-in-user-namespace.sh` stops before pytest. Compose itself
+  starts. The system recreations were run through
+  `system-tests/run-privileged.sh`, which the engineer authorized for this
+  workspace.
+- `cargo clippy -p telepathy-cli --tests -- -D warnings` fails on this
+  toolchain (1.100) before reaching the CLI's own code:
+  `clippy::manual_clear` at `telepathy-core/src/types.rs:196`, pre-existing
+  and unrelated to this audit.
+

@@ -105,6 +105,15 @@ before that join as well so the microphone closes promptly.
 in `select! { biased; _ = cancel.cancelled() => {}, _ = callback.post(..) => {} }`
 turns the test green; reverted with `git checkout -- rust/telepathy-core/src/internal/media/statistics.rs`.
 
+End to end:
+`system-tests/tests/test_race_audit_scenarios.py::test_race_audit_call_teardown_not_pinned_by_parked_statistics_post`
+runs `race_audit_call_teardown_not_pinned_by_parked_statistics_post.yaml`: two
+CLIs in network namespaces, with Alice parking her statistics callback through
+the `statistics` stall this audit added to `telepathy-cli`. Bob hangs up and
+Alice must then observe `CallEnded` and get her `shutdown` acknowledged with
+the post still parked. It failed 3/3 attempts on `cbbe3e6e` (no `CallEnded`
+within 10 s) and passes with the candidate fix.
+
 ### Test runs
 
 From the worktree root, default nextest profile (`retries = 4`):
