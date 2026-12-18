@@ -17,13 +17,13 @@ See the [domain glossary](../CONCEPTS.md) for current terms. [New concepts](#new
 
 ## Decisions
 
-These were settled with the project owner during planning, except the account-state backup noted under recovery.
+These were settled with the project owner during planning.
 
 | Topic | Decision |
 | --- | --- |
 | Account and device keys | The account root key certifies keys that each device generates itself. Only the main device holds the account secret. A lost or stolen linked device is revoked without rotating the account. |
 | Device authority | Only the main device links, revokes and renews devices, as in Signal. There is no transfer flow. Restoring the recovery phrase on a new device makes that device the main device. |
-| Account recovery | A 24-word recovery phrase encodes the 256-bit account seed. It restores signing power over the account, not history. Whether it also restores an encrypted backup of account state is open; see [Recovery](#recovery). |
+| Account recovery | A 24-word recovery phrase encodes the 256-bit account seed. It restores signing power over the account and an encrypted backup of account state (contacts, rooms, grants and settings), but not message history. |
 | Hosted services | Accepted, built on Cloudflare Workers and Durable Objects, designed for low cost, high reliability and global distribution. The free plan is the target for a pilot. |
 | Offline delivery | A store-and-forward mailbox on Cloudflare, one per device. |
 | Accounts per install | Several accounts per install, one active at a time, replacing today's profiles. |
@@ -47,7 +47,7 @@ The plan must deliver:
 
 The design accepts these limits and states them in the product:
 
-- **The seed is the account.** Whoever holds the account seed, through the main device or the phrase, has the same power as the owner. Recovery after loss works. After suspected theft or exposure of the seed, the user creates a new account and contacts re-verify. Devices alert when a roster appears that the main device did not announce (see [Recovery](#recovery)), which makes misuse visible without preventing it.
+- **The seed is the account.** Whoever holds the account seed, through the main device or the phrase, has the same power as the owner and can read the account-state backup with its contact list. Recovery after loss works. After suspected theft or exposure of the seed, the user creates a new account and contacts re-verify. Devices alert when a roster appears that the main device did not announce (see [Recovery](#recovery)), which makes misuse visible without preventing it.
 - **The directory can withhold updates.** It cannot forge a roster, but it can serve an older one until its freshness statement expires. The freshness lifetime bounds how long a revocation can be hidden from a contact who learns nothing newer from any other source.
 - **The main device is a single point of authority.** A main device offline for 60 days makes the whole account unreachable for new sessions, and a stolen linked device cannot be revoked until the main device is available. Linked devices and contacts warn before this happens.
 - **Hybrid signatures are transferable.** A signed handshake or initial message proves who sent it. Signal-style deniability would need a different protocol and is not a goal.
@@ -227,17 +227,17 @@ The main device removes a device by signing a roster that lists it under `revoke
 
 ### Recovery
 
-The recovery phrase restores signing power over the account. It cannot restore message history or the old devices' keys.
+The recovery phrase restores signing power over the account and the account-state backup. It cannot restore message history or the old devices' keys.
 
-1. The new device rebuilds the account root from the phrase and fetches the roster chain.
+**Account-state backup.** The main device keeps an encrypted backup of the account's contacts with their pinned root keys and roster heads, the room list with rejoin keys, the grants it has issued to contacts, and settings. Messages are never included. The backup is encrypted with ChaCha20-Poly1305 under a key derived from the seed with the label `telepathy/account-backup/v1`, so only a holder of the seed can read it, and is stored in `AccountDirectory` with a version number. Changes made on linked devices reach the main device through account sync. The main device uploads a new backup at most once an hour after a change, signed with the account root, and the directory keeps only the latest, up to 1 MiB.
+
+1. The new device rebuilds the account root from the phrase, fetches the roster chain, and downloads and decrypts the backup with a request signed by the account root.
 2. The user chooses which linked devices to keep. The old main device is always revoked.
 3. The new device signs a membership roster with `authority_epoch + 1`, the next version, itself as `Main`, and every revoked device listed, together with a freshness statement. It publishes them with compare-and-swap against the exact current head. The root signature is the only authorization the directory needs, so recovery works even if the old freshness statement has expired. Contacts discard any later roster from the old main device, since its epoch is lower.
-4. It sends a new account sync key to the kept devices, which re-sync contacts and rooms to it. The new device rejoins each room through an external commit, using rejoin keys from those devices. A former device that wants back in enrolls again with a new device ID and keys.
+4. It restores contacts, settings and the room list from the backup and sends a new account sync key to the kept devices, which sync anything newer. It rejoins each room through an external commit, using rejoin keys from the backup or from the kept devices. A room whose rejoin key changed after the last backup, with no kept device to supply the new one, needs a fresh invite.
+5. It sends each contact a fresh grant and its new mailbox handle, through a session when the contact is online and through the contact's mailbox otherwise, using the contact's grant stored in the backup. A former device that wants back in enrolls again with a new device ID and keys.
 
-**When no linked device is kept** (*open decision*). The new device has no contacts, rooms, rejoin keys or grants. For 30 days after recovery, it treats handshakes from unknown accounts as contact requests instead of rejecting them, at most ten a day and one at a time, so existing contacts can reach it and be accepted again. Beyond that, two outcomes are possible:
-
-- **With an account-state backup**, the main device keeps an encrypted backup of contacts, the room list with rejoin keys, grants and settings (never messages) in `AccountDirectory`, under a key derived from the seed with its own label, and updates it after each change. Recovery restores it, re-issues grants and rejoins rooms.
-- **Without one**, a recovered account starts empty, contacts re-add it, and room admins re-invite it.
+**Missing or stale backup.** If the backup is missing, for example because the main device was lost before its first upload, or is missing contacts added since, contacts may be unknown to the recovered device. For 30 days after recovery, it treats handshakes from unknown accounts as contact requests instead of rejecting them, at most ten a day and one at a time, so those contacts can reach it and be accepted again.
 
 **Visible misuse.** The main device announces every roster it publishes to its own devices through account sync. A device that sees a roster its main device did not announce, including one with a higher epoch, warns the user that the account key was used elsewhere, unless the user confirms that they performed the recovery. The intended response to misuse is a new account.
 
@@ -247,7 +247,7 @@ One Worker serves a versioned HTTPS API and routes to three SQLite-backed Durabl
 
 | Durable Object | One per | Holds |
 | --- | --- | --- |
-| `AccountDirectory` | Account | The roster chain and current freshness statement, device records with their last sync day, signed prekey bundles, MLS key packages and claims, and the grant generation. |
+| `AccountDirectory` | Account | The roster chain and current freshness statement, device records with their last sync day, signed prekey bundles, MLS key packages and claims, the grant generation, and the encrypted account-state backup. |
 | `DeviceMailbox` | Device | Encrypted envelopes until acknowledged or expired, the grant generation and denied grants, a pending-wake flag, push token, pending call invitations, and a hibernating WebSocket that also answers presence. |
 | `RoomLog` | Room | The ordered log of MLS handshake and application messages, the latest GroupInfo encrypted under the room's rejoin key, room access tokens and wake registrations. See [Rooms](#rooms). |
 
@@ -260,6 +260,7 @@ Every decision that must be atomic (roster compare-and-swap, prekey and key pack
 | `PUT /v1/accounts/{account}/roster` | Main device or recovery. Accepts a membership roster chain suffix and freshness statement only if they verify and extend the stored head. The first roster needs a proof-of-work creation stamp. |
 | `GET /v1/accounts/{account}/roster` | Anyone who knows the account ID. Returns the head and freshness statement, cached at the edge for five minutes so repeated lookups skip the Durable Object. |
 | `GET /v1/accounts/{account}/roster/chain?after={version}` | Anyone who knows the account ID. Returns the links after a version. |
+| `PUT`, `GET /v1/accounts/{account}/backup` | Requests signed by the account root. The main device replaces the encrypted account-state backup if the version is higher; a recovering device downloads it. |
 | `PUT /v1/accounts/{account}/devices/{device}/prekeys` | That device. Signed prekey bundle, idempotent by key ID. |
 | `POST /v1/accounts/{account}/grants` | A device of the account. Mints delivery grants and introduction tokens, or bumps the grant generation to void them all. |
 | `POST /v1/accounts/{account}/prekey-claims` | A sender with a grant. Atomically claims one one-time prekey for each active device, or returns the last-resort key, together with each device's mailbox handle. |
@@ -438,6 +439,7 @@ A newly linked device reaches a contact whose cached roster predates it, with th
 
 - Build `telepathy/link/1`, QR linking in both display directions, account confirmation on the new device, enrollment with the possession signature, the link bundle and resumption.
 - Add unlinking, self-unlink, revocation with retried mailbox shutdown, account sync key rotation, and full recovery with the authority epoch and the alert for unannounced rosters. Kept devices ask the user once to confirm a recovery they performed.
+- Add the account-state backup: hourly coalesced uploads from the main device, restore during recovery, grant re-issue to restored contacts, and the contact-request window when the backup is missing or stale.
 - Add cross-device account glare and the delivery dial policy for messages.
 - Add linked device management to settings, and the web client's linked-only setup.
 - Add a browser harness to the system tests: Chromium driven by Playwright against the Flutter web build, linked to a native CLI main device through a relay.
@@ -449,6 +451,8 @@ A newly linked device reaches a contact whose cached roster predates it, with th
 - Two accounts calling each other from different device pairs and converging on one call.
 - Revoking the linked device and observing its sessions closing.
 - Recovering the account on a new device and seeing the old main device's later rosters ignored.
+- Recovering with no linked device kept: contacts, settings and rooms return from the backup, a contact who sends a message reaches the recovered account, and a contact added after the last backup reaches it through a contact request.
+- Rejecting a backup upload with a lower version or no root signature.
 - The main device staying offline until expiry, with warnings shown on the linked device.
 - Rejecting a reused or expired link secret, a reflected MAC, a link code opened from outside the linking screen, and a new device declining an unexpected account.
 - A web client reloading with its IndexedDB state, and two open tabs sharing one runtime.
@@ -544,7 +548,7 @@ Measured requests, rows and duration per room message stay within the budget for
 
 ## New concepts
 
-Added to [CONCEPTS.md](../CONCEPTS.md) as each phase lands: Account, Account ID, Recovery Phrase, Main Device, Linked Device, Device Certificate, Roster, Authority Epoch, Contact Card, Safety Number, Session Authentication, Session Privileges, Dial Plan, Presence Hint, Delivery Grant, Introduction, Mailbox, Outbox, Conversation, Account Sync, Freshness Statement, Call Key, Room ID, Room Log, Room Access Token, Rejoin Key, Telepathy Credential. Room is redefined as a persistent group with its own identity when phase 8 lands. Peer ID and Room Details are removed when their phases land.
+Added to [CONCEPTS.md](../CONCEPTS.md) as each phase lands: Account, Account ID, Recovery Phrase, Main Device, Linked Device, Device Certificate, Roster, Authority Epoch, Contact Card, Safety Number, Session Authentication, Session Privileges, Dial Plan, Presence Hint, Delivery Grant, Introduction, Mailbox, Outbox, Conversation, Account Sync, Account Backup, Freshness Statement, Call Key, Room ID, Room Log, Room Access Token, Rejoin Key, Telepathy Credential. Room is redefined as a persistent group with its own identity when phase 8 lands. Peer ID and Room Details are removed when their phases land.
 
 ## Risks
 
