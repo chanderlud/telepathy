@@ -18,6 +18,8 @@ mod peer_crypto;
 mod race_audit_facade;
 #[path = "core_integration_test/race_audit_runtime.rs"]
 mod race_audit_runtime;
+#[path = "core_integration_test/race_audit_session.rs"]
+mod race_audit_session;
 #[path = "core_integration_test/race_call_negotiation.rs"]
 mod race_call_negotiation;
 #[path = "core_integration_test/race_manager_dials.rs"]
