@@ -196,6 +196,11 @@ All variants:
 
 `Active` means the iroh endpoint is online (relay reachable). Wait for this state before starting sessions or calls.
 
+`restart_manager` before `start_manager` returns an error ack immediately.
+After startup, a command's wait for runtime readiness is capped at 30 seconds.
+An elapsed readiness wait returns an error indicating the session manager has
+yet to apply the runtime configuration.
+
 #### `session_status`
 
 Emitted when a peer's connection state changes.

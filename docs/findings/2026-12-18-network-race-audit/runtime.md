@@ -86,6 +86,14 @@ wait with the existing 30 s `START_SESSION_RUNTIME_TIMEOUT` as well.
 **Validated against a candidate fix:** adding `if !self.started { return
 Err(RuntimeNotReady) }` before the revision bump turns the test green.
 
+### Resolution
+
+`RuntimeIntent` owns the manager start latch and a single 30-second readiness
+wait. Restart refuses an unstarted manager before advancing the revision.
+`race_audit_runtime_restart_manager_never_returns_without_a_started_manager`
+guards the refusal. `race_audit_runtime_start_manager_and_wait_times_out_during_setup`
+holds `ManagerStartingGate` through the real 30-second deadline (C18).
+
 ## runtime-2: a cancelled room join reports `CallAlreadyActive` after its readiness wait
 
 **Status: Confirmed.**
@@ -143,6 +151,13 @@ Treat the `None` from `await_runtime_applied` as `return Ok(())` in
 
 **Validated against a candidate fix:** matching `let Some(_directory) =
 ...await_runtime_applied(..).await? else { return Ok(()) }` turns the test green.
+
+### Resolution
+
+The shared readiness wait returns `Cancelled` when the operation is cancelled.
+Room join returns `Ok(())` before entering the room registry in this case.
+`race_audit_runtime_cancelled_join_reports_call_already_active_after_readiness_wait`
+guards the path with an occupied call slot.
 
 ## runtime-3: room-dial retry exhaustion counts sessions that succeeded
 

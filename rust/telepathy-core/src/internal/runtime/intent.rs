@@ -4,11 +4,21 @@ use crate::internal::directory::DirectoryHandle;
 use crate::internal::error::ErrorKind;
 use crate::types::{Contact, NetworkConfig};
 use iroh::{PublicKey, SecretKey};
+use std::future::pending;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
+use std::time::Duration;
 use tokio::select;
 use tokio::sync::{Mutex, Notify, RwLock, mpsc::Sender};
+#[cfg(not(target_family = "wasm"))]
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
+#[cfg(target_family = "wasm")]
+use wasmtimer::tokio::timeout;
+
+/// Maximum facade wait for the manager to apply a requested runtime revision.
+const START_SESSION_RUNTIME_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Desired runtime and the manager's revision-specific readiness, shared by one handle.
 #[derive(Default)]
@@ -17,6 +27,7 @@ pub(crate) struct RuntimeIntent {
     identity: RwLock<Option<SecretKey>>,
 
     pub(crate) stop_manager: CancellationToken,
+    manager_started: AtomicBool,
 
     /// Runtime configuration the manager is converging toward.
     desired_runtime: StdMutex<DesiredRuntime>,
@@ -57,6 +68,11 @@ pub(crate) type DialQueue = Sender<(PublicKey, u64)>;
 pub(crate) struct ReadyRuntime {
     pub(crate) queue: DialQueue,
     pub(crate) directory: DirectoryHandle,
+}
+
+pub(crate) enum RuntimeReadiness {
+    Ready(ReadyRuntime),
+    Cancelled,
 }
 
 enum Readiness {
@@ -106,6 +122,19 @@ impl Default for DesiredRuntime {
 }
 
 impl RuntimeIntent {
+    /// Claims the one manager spawn for this handle.
+    pub(super) fn mark_manager_started(&self) -> bool {
+        !self.manager_started.swap(true, Ordering::Relaxed)
+    }
+
+    pub(super) fn require_manager_started(&self) -> Result<()> {
+        if self.manager_started.load(Ordering::Relaxed) {
+            Ok(())
+        } else {
+            Err(ErrorKind::RuntimeNotReady.into())
+        }
+    }
+
     fn desired(&self) -> Result<MutexGuard<'_, DesiredRuntime>> {
         self.desired_runtime
             .lock()
@@ -234,7 +263,38 @@ impl RuntimeIntent {
         Ok(())
     }
 
-    pub(super) async fn wait_for_runtime_applied(&self, revision: u64) -> Result<ReadyRuntime> {
+    /// Waits for the specified revision, or the current revision if omitted.
+    pub(crate) async fn await_runtime_applied(
+        &self,
+        revision: Option<u64>,
+        operation: Option<&CancellationToken>,
+    ) -> Result<RuntimeReadiness> {
+        self.require_manager_started()?;
+        let revision = match revision {
+            Some(revision) => revision,
+            None => self.revision()?,
+        };
+        let cancelled = async {
+            match operation {
+                Some(operation) => operation.cancelled().await,
+                None => pending::<()>().await,
+            }
+        };
+        let wait = async {
+            select! {
+                biased;
+                _ = cancelled => Ok(RuntimeReadiness::Cancelled),
+                result = self.wait_for_runtime_applied(revision) => {
+                    result.map(RuntimeReadiness::Ready)
+                }
+            }
+        };
+        timeout(START_SESSION_RUNTIME_TIMEOUT, wait)
+            .await
+            .map_err(|_| ErrorKind::RuntimeNotReady)?
+    }
+
+    async fn wait_for_runtime_applied(&self, revision: u64) -> Result<ReadyRuntime> {
         loop {
             let notified = self.runtime_applied.notified();
             tokio::pin!(notified);
@@ -357,11 +417,12 @@ impl RuntimeIntent {
 
 impl PreparedIdentitySwitch {
     pub async fn commit(self) -> Result<()> {
+        self.runtime.require_manager_started()?;
         let revision = self
             .runtime
             .replace_desired_runtime_infallible(self.identity, self.contacts);
         self.runtime
-            .wait_for_runtime_applied(revision)
+            .await_runtime_applied(Some(revision), None)
             .await
             .map(drop)
     }
@@ -370,7 +431,48 @@ impl PreparedIdentitySwitch {
 #[cfg(test)]
 mod prepared_switch_tests {
     use super::{CallSlot, CallSlotState, PreparedSwitchLease, RuntimeIntent};
+    use crate::internal::error::ErrorKind;
+    use crate::types::Contact;
     use iroh::SecretKey;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn refused_switch_before_first_start_preserves_desired_runtime() {
+        let runtime = Arc::new(RuntimeIntent::default());
+        let slot = CallSlot::default();
+        let origin = SecretKey::generate();
+        let saved_contact = Contact::new(
+            "Rosa Park".into(),
+            SecretKey::generate().public().to_string(),
+        )
+        .unwrap();
+        let revision =
+            runtime.replace_desired_runtime_infallible(origin.clone(), vec![saved_contact.clone()]);
+        let new_contact = Contact::new(
+            "Marisol Díaz".into(),
+            SecretKey::generate().public().to_string(),
+        )
+        .unwrap();
+        let prepared = runtime
+            .prepare_switch(&slot, SecretKey::generate(), vec![new_contact])
+            .await
+            .unwrap();
+
+        let outcome = tokio::time::timeout(Duration::from_secs(2), prepared.commit()).await;
+        let desired = runtime.desired_runtime().unwrap();
+        assert_eq!(
+            desired.revision, revision,
+            "BUG facade-2: commit advanced the desired revision before refusing"
+        );
+        assert_eq!(desired.identity.unwrap().public(), origin.public());
+        assert_eq!(desired.contacts.len(), 1);
+        assert_eq!(desired.contacts[0].peer_id, saved_contact.peer_id);
+        assert!(matches!(
+            outcome.expect("commit must return promptly"),
+            Err(error) if matches!(error.kind, ErrorKind::RuntimeNotReady)
+        ));
+    }
 
     #[test]
     fn dropped_lease_releases_only_its_exact_slot_generation() {

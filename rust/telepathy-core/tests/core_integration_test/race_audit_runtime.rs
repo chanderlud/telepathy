@@ -18,7 +18,7 @@ use telepathy_core::internal::error::{Error, ErrorKind};
 use telepathy_core::internal::runtime::PreparedIdentitySwitch;
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::{CallState, CodecConfig, NetworkConfig, ScreenshareConfig};
-use tokio::time::{Duration, timeout};
+use tokio::time::{Duration, Instant, timeout};
 use tokio_util::sync::CancellationToken;
 
 type MockHost = MockAudioHost<MockAudioInput, MockAudioOutput>;
@@ -109,6 +109,41 @@ async fn race_audit_runtime_restart_manager_never_returns_without_a_started_mana
         ),
     }
     handle.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn race_audit_runtime_start_manager_and_wait_times_out_during_setup() {
+    init_test_tracing();
+    let gate = ManagerStartingGate::new();
+    let mut handle = mock_handle(ManagerLifecycle::StartingGate(gate.clone()));
+    handle
+        .set_identity(&SecretKey::generate().to_bytes())
+        .await
+        .expect("install identity");
+
+    let started_at = Instant::now();
+    let mut start = Box::pin(handle.start_manager_and_wait());
+    assert_pending(start.as_mut(), "start must wait for manager setup").await;
+    timeout(TEST_TIMEOUT, gate.wait_started())
+        .await
+        .expect("manager did not enter Starting");
+
+    let readiness_bound = Duration::from_secs(30);
+    let outcome = tokio::time::timeout_at(started_at + readiness_bound + HANG_BOUND, start).await;
+    let elapsed = started_at.elapsed();
+    handle.shutdown().await;
+
+    let error = outcome
+        .expect("BUG runtime-1: start_manager_and_wait exceeded its 30 s readiness bound")
+        .expect_err("start_manager_and_wait must refuse while setup is still parked");
+    assert_eq!(
+        error.to_string(),
+        Error::from(ErrorKind::RuntimeNotReady).to_string()
+    );
+    assert!(
+        elapsed >= readiness_bound,
+        "start returned after {elapsed:?}"
+    );
 }
 
 /// runtime-2: a room join whose operation is cancelled while it waits for the

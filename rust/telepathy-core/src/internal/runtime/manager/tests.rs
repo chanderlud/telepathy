@@ -34,13 +34,6 @@ fn core() -> Core {
     }
 }
 
-fn started() -> ManagerHandle {
-    ManagerHandle {
-        started: true,
-        task: Default::default(),
-    }
-}
-
 fn contact(nickname: &str) -> Contact {
     Contact::new(nickname.into(), SecretKey::generate().public().to_string())
         .unwrap_or_else(|error| panic!("contact construction failed: {}", error.message))
@@ -50,6 +43,7 @@ fn contact(nickname: &str) -> Contact {
 /// until the test receives from it, as a manager blocked after a dequeue.
 async fn ready(core: &Core) -> (Receiver<(PublicKey, u64)>, DirectoryHandle) {
     let runtime = &core.runtime;
+    assert!(runtime.mark_manager_started());
     runtime.set_identity(SecretKey::generate()).await;
     let (queue, starts) = channel(START_QUEUE_CAPACITY);
     let directory = directory(core);
@@ -91,7 +85,7 @@ async fn assert_pending(mut future: Pin<&mut impl Future>, reason: &str) {
 #[tokio::test(flavor = "multi_thread")]
 async fn dropping_prepare_resumes_a_start_stalled_on_a_full_queue() {
     let core = core();
-    let manager = started();
+    let manager = ManagerHandle::default();
     let (mut starts, directory) = ready(&core).await;
     let queued = fill(&manager, &core).await;
 
@@ -140,7 +134,7 @@ async fn dropping_prepare_resumes_a_start_stalled_on_a_full_queue() {
 #[tokio::test(flavor = "multi_thread")]
 async fn committing_prepare_supersedes_a_start_stalled_on_a_full_queue() {
     let core = core();
-    let manager = started();
+    let manager = ManagerHandle::default();
     let runtime = &core.runtime;
     let _ready = ready(&core).await;
     fill(&manager, &core).await;
