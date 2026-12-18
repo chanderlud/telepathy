@@ -687,16 +687,44 @@ pub enum CodecBitrateMode {
 
 /// Lock free sender for native targets
 ///
-/// Crucially, when the sender is dropped, the input processor is woken up
+/// Crucially, when the sender is dropped, the input processor is woken up.
+/// The drop abandons the producer before it notifies, so the woken reader
+/// always observes end-of-stream on its first re-check.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) struct RingBufferSender {
-    pub(crate) producer: rtrb::Producer<f32>,
-    pub(crate) notify: Arc<Condvar>,
+    producer: Option<rtrb::Producer<f32>>,
+    notify: Arc<Condvar>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl RingBufferSender {
+    pub(crate) fn new(producer: rtrb::Producer<f32>, notify: Arc<Condvar>) -> Self {
+        Self {
+            producer: Some(producer),
+            notify,
+        }
+    }
+
+    /// Writes the samples as one chunk and wakes the reader. A chunk that does
+    /// not fit in the ring is dropped whole.
+    pub(crate) fn write(&mut self, len: usize, samples: impl Iterator<Item = f32>) {
+        let Some(producer) = self.producer.as_mut() else {
+            return;
+        };
+        let Ok(chunk) = producer.write_chunk_uninit(len) else {
+            return;
+        };
+        chunk.fill_from_iter(samples);
+        self.notify.notify_one();
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl Drop for RingBufferSender {
     fn drop(&mut self) {
+        // Abandon first, then notify: a reader woken in between would
+        // otherwise see a live producer and park again (audio-1).
+        drop(self.producer.take());
         self.notify.notify_one();
     }
 }
