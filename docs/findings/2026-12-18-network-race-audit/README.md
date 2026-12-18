@@ -52,7 +52,7 @@ Branch: `codex/network-race-audit`.
 Nineteen root causes, twenty-four IDs (`facade-2` is `runtime-1`, `facade-1` is
 `ux-2`). Suspected and not reproduced: room-media-2 (a contact's saved output
 volume is dropped when its session is retired), ux-S1 to ux-S3 (wired only in
-`main.dart`'s local callback closures), audio-2 and audio-3, the unbiased
+`main.dart`'s local callback closures), audio-3, the unbiased
 accept-handle select recorded in cli-system-2.md, room-2-1 and room-2-2, and
 flutter-2-S1 to S3. The third wave confirmed nothing: its one attempt at a test
 never reached its assertion and is not kept. Details, fix
@@ -200,7 +200,7 @@ is stalled unless a scenario arms one.
 | ID | What happens | Fix direction |
 |---|---|---|
 | audio-1 | `RingBufferInput::read_into` can miss the end of its stream and wait forever, so the call's processor thread (with its denoise state, encoder and buffer pool) is never joined | re-check abandonment after every wake, for example with a bounded wait |
-| audio-2 (suspected) | the Windows overlay's `CONNECTED` flag is set only by the direct call controller, so a room call shows "Disconnected" beside live statistics | set it from the room path too |
+| audio-2 | withdrawn: the room controller does set the overlay's `CONNECTED` once every member leg is up | nothing |
 | audio-3 (suspected) | the ringtone cancel fade barely attenuates before the hard cut to silence, and a volume change never reaches a sound that is already playing | fade over a fixed duration and read the volume per buffer |
 
 ## Determinism evidence

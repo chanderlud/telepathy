@@ -17,7 +17,7 @@ scope audited the audio crate.
 | ID | Status | Where | Mechanism | Test |
 |---|---|---|---|---|
 | audio-1 | Confirmed (crate-local) | `internal/traits.rs` `RingBufferInput::read_into` × `io/input.rs` `Drop for RingBufferSender` | the input stream's drop notifies the parked processor *before* its producer is abandoned, so a reader that re-checks in between parks again and is never woken: one leaked processor thread (with its denoise state and buffer pool) per affected call teardown | `internal::traits::tests::ring_buffer_input_reader_woken_before_abandon_still_reaches_eof` |
-| audio-2 | Suspected | `overlay/windows.rs` + `internal/call/controller/mod.rs` | the overlay's `CONNECTED` flag is set only by the direct call controller, so a room call shows "Disconnected" next to live latency and loss for its whole duration | — (Windows-only surface, `pub(crate)` static) |
+| audio-2 | Withdrawn on review | `overlay/windows.rs` + `internal/call/controller/mod.rs` | the overlay's `CONNECTED` flag is set only by the direct call controller, so a room call shows "Disconnected" next to live latency and loss for its whole duration | — (Windows-only surface, `pub(crate)` static) |
 | audio-3 | Suspected | `player.rs` `play_sound_with_device` cancel fade | the fade-out multiplies the last samples by `1 - i / sample_rate` over `FADE_FRAMES` (60) frames, i.e. by 0.99875 at the last step, then fills zeros: a hard cut, so every ringtone stop (connect, hang-up, prompt answered) produces the click the fade exists to prevent | — (closure inside `build_output_stream`, no host seam) |
 
 The reproduction for audio-1 is a crate-local `#[cfg(test)]` test: the race is
@@ -125,7 +125,16 @@ cargo nextest run --manifest-path rust/Cargo.toml -p telepathy-audio --lib \
 | 5 (after the clippy cleanup of the closure) | `TRY 5 FAIL [ 3.224s]` — 5/5 |
 | with the candidate fix (`--retries 0`) | `PASS [ 0.228s]` |
 
-## audio-2 (suspected): the overlay reports "Disconnected" for every room call
+## audio-2 (withdrawn): the overlay reports "Disconnected" for every room call
+
+**Status: withdrawn on review.** The claim below that the room controller never
+sets `CONNECTED` is wrong: `room/controller.rs` stores it `true` once
+every member leg is up (`if connections.is_empty() { CONNECTED.store(true, ..) }`),
+so an ordinary room call does show as connected. What remains is narrower and
+not worth a finding on its own: the flag flips only when the last member leg is
+established, so a room with a member who never connects keeps showing
+`Disconnected` beside live latency and loss.
+
 
 **Where.** `overlay.rs` `CONNECTED` is stored `true` only in
 `internal/call/controller/mod.rs` `call_controller` (direct calls) and `false`
