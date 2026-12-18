@@ -299,3 +299,16 @@ on this host, and 2 were call failures whose reruns were not observed. The
 artifacts are in `/tmp/telepathy-system-tests-artifacts/baseline/run-zSMwX7`.
 A wrapper killed with SIGTERM leaves the CLI processes of the running tests
 alive as root; they were terminated by hand afterwards.
+
+Two smaller slices of the existing suite did finish on this tree, with eight or
+fewer workers, and show the CLI's new stall kinds disturb nothing:
+
+```
+-k "call_end_while_ringing or call_hello_ack_timeout or session_simultaneous_dial or chat_without_call or stop_session or glare or call_repeated_without_restart or room_end_releases" -n 6
+  16 passed in 25 s
+every existing test file except room_twenty and the two audit files, -n 8
+  104 passed, 1 skipped, 2 rerun in 2 min
+```
+
+Both reruns were " + T + "TimeoutError" + T + " in topology setup during the first
+minute of parallel start-up, and both passed on their rerun.
