@@ -22,6 +22,9 @@ kinds so scenarios can park the callbacks behind group A.
 
 Branch: `codex/network-race-audit`.
 
+Fix plan and an independent review of these findings, with corrections to some test
+assessments below: [2026-12-18-002-fix-network-race-audit-findings-plan.md](../../plans/2026-12-18-002-fix-network-race-audit-findings-plan.md).
+
 ## Status: findings open, reproductions red by design
 
 | ID | Layer | Status | One line | Reproduction |
