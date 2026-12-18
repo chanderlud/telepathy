@@ -411,4 +411,51 @@ mod tests {
 
         assert!(scheduler.take_ready(now, &HashSet::new()).is_empty());
     }
+
+    /// Finding `runtime-3`
+    /// (docs/findings/2026-12-18-network-race-audit/runtime.md): the retry
+    /// bound is fed by every room-dial worker exit, including dials that
+    /// published a session and ran until that session ended. A member whose leg
+    /// drops `ROOM_DIAL_MAX_RETRIES` times in one room generation is therefore
+    /// never dialled again by this side, however long each connection lasted.
+    ///
+    /// Every transition below is driven with injected timestamps, so the hour
+    /// long sessions cost no wall-clock time.
+    #[test]
+    fn keeps_redialing_a_member_whose_every_dial_published_a_session() {
+        let peer = peers(1)[0];
+        let mut scheduler = RoomDialScheduler::default();
+        let mut now = Instant::now();
+        let desired = Some((1, HashSet::from([peer])));
+
+        scheduler.reconcile(desired.clone(), &HashSet::new(), &HashSet::new(), now);
+
+        for _ in 0..ROOM_DIAL_MAX_RETRIES {
+            let launch = scheduler.take_ready(now, &HashSet::new()).pop().unwrap();
+            // The dial publishes a session and the member stays connected.
+            now += Duration::from_secs(1);
+            let member = HashSet::from([peer]);
+            scheduler.reconcile(desired.clone(), &member, &member, now);
+            now += Duration::from_secs(3600);
+            // The leg drops. The worker reports the dial only now, when the
+            // session it published has ended.
+            scheduler.reconcile(desired.clone(), &HashSet::new(), &HashSet::new(), now);
+            scheduler.complete(
+                RoomDialEvent {
+                    peer,
+                    room_generation: launch.room_generation,
+                    attempt_id: launch.attempt_id,
+                },
+                now,
+            );
+            now += room_dial_backoff(ROOM_DIAL_MAX_RETRIES);
+        }
+
+        let again = scheduler.take_ready(now, &HashSet::new());
+        assert_eq!(
+            again.len(),
+            1,
+            "BUG runtime-3: after {ROOM_DIAL_MAX_RETRIES} dials that each published an hour-long session the scheduler no longer dials the member; the retry bound counts dials that succeeded, so a long room call silently loses a member whose leg keeps dropping"
+        );
+    }
 }

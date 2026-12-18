@@ -15,6 +15,8 @@ mod identity_switch;
 #[cfg(not(target_family = "wasm"))]
 #[path = "core_integration_test/peer_crypto.rs"]
 mod peer_crypto;
+#[path = "core_integration_test/race_audit_facade.rs"]
+mod race_audit_facade;
 #[path = "core_integration_test/race_call_negotiation.rs"]
 mod race_call_negotiation;
 #[path = "core_integration_test/race_manager_dials.rs"]
