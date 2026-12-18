@@ -14,6 +14,8 @@ mod device_failures;
 mod identity_switch;
 #[path = "core_integration_test/peer_crypto.rs"]
 mod peer_crypto;
+#[path = "core_integration_test/race_audit_call-video.rs"]
+mod race_audit_call_video;
 #[path = "core_integration_test/race_audit_facade.rs"]
 mod race_audit_facade;
 #[path = "core_integration_test/race_audit_room-media.rs"]
