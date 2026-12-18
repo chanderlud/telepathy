@@ -1,0 +1,202 @@
+//! A scripted session peer: the control protocol is crate-private, so tests
+//! that need exact control over what a peer sends (and when) speak it directly
+//! over the same Iroh ALPN and length-delimited stream as a real peer.
+//!
+//! [ScriptedControl] mirrors the wire layout of `ProtocolMessage` for the
+//! control messages these tests exchange. Speedy encodes an enum as a `u32`
+//! tag followed by the variant's fields in order, and a nested struct such as
+//! `AudioHeader` as its fields in order, so the flattened variants below
+//! encode and decode exactly as the real ones do.
+
+use super::common;
+use futures_util::{SinkExt, StreamExt};
+use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
+use iroh::{Endpoint, PublicKey, RelayMap, RelayMode, SecretKey};
+use speedy::{Readable, Writable};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
+
+/// The session protocol identifier (`ALPN` in `internal.rs`).
+pub(super) const SESSION_ALPN: &[u8] = b"telepathy/session/3";
+
+/// The `KeepAlive` tag, which every reader below skips.
+const CONTROL_KEEP_ALIVE: u32 = 6;
+
+/// Why a callee rejected an offer (`RejectReason`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Readable, Writable)]
+pub(super) enum ScriptedRejectReason {
+    #[speedy(tag = 0)]
+    Declined,
+    #[speedy(tag = 1)]
+    Unanswered,
+}
+
+#[derive(Clone, Debug, PartialEq, Readable, Writable)]
+pub(super) enum ScriptedControl {
+    #[speedy(tag = 0)]
+    Hello {
+        ringtone: Option<Vec<u8>>,
+        sample_rate: u32,
+        codec_enabled: bool,
+        vbr: bool,
+        residual_bits: f64,
+        room_hash: Option<u64>,
+        offer_id: u64,
+    },
+    #[speedy(tag = 1)]
+    HelloAck {
+        sample_rate: u32,
+        codec_enabled: bool,
+        vbr: bool,
+        residual_bits: f64,
+        offer_id: u64,
+    },
+    #[speedy(tag = 2)]
+    Reject {
+        offer_id: u64,
+        reason: ScriptedRejectReason,
+    },
+    #[speedy(tag = 3)]
+    Busy { offer_id: u64 },
+    /// `reason` is the `GoodbyeReason` tag.
+    #[speedy(tag = 4)]
+    Goodbye { reason: u32 },
+    #[speedy(tag = 6)]
+    KeepAlive,
+    #[speedy(tag = 8)]
+    Withdraw { offer_id: u64 },
+}
+
+impl ScriptedControl {
+    /// A valid direct-call offer with no ringtone.
+    pub(super) fn hello(offer_id: u64) -> Self {
+        Self::Hello {
+            ringtone: None,
+            sample_rate: 48_000,
+            codec_enabled: true,
+            vbr: true,
+            residual_bits: 5.0,
+            room_hash: None,
+            offer_id,
+        }
+    }
+
+    /// A valid acceptance of `offer_id`.
+    pub(super) fn hello_ack(offer_id: u64) -> Self {
+        Self::HelloAck {
+            sample_rate: 48_000,
+            codec_enabled: true,
+            vbr: true,
+            residual_bits: 5.0,
+            offer_id,
+        }
+    }
+}
+
+pub(super) type ScriptedSend = FramedWrite<SendStream, LengthDelimitedCodec>;
+pub(super) type ScriptedRecv = FramedRead<RecvStream, LengthDelimitedCodec>;
+
+fn codec() -> LengthDelimitedCodec {
+    LengthDelimitedCodec::builder()
+        .length_field_type::<u64>()
+        .new_codec()
+}
+
+/// Binds a scripted peer endpoint that speaks `alpn`.
+pub(super) async fn bind_scripted_peer_with_alpn(
+    relays: &RelayMap,
+    key: SecretKey,
+    alpn: &[u8],
+) -> Endpoint {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![
+        rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+        rustls::crypto::aws_lc_rs::kx_group::X25519,
+    ];
+    Endpoint::builder(presets::Empty)
+        .secret_key(key)
+        .crypto_provider(Arc::new(provider))
+        .alpns(vec![alpn.to_vec()])
+        .relay_mode(RelayMode::Custom(relays.clone()))
+        .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
+        .address_lookup(common::shared_address_lookup().clone())
+        .bind()
+        .await
+        .expect("bind the scripted peer")
+}
+
+pub(super) async fn bind_scripted_peer(relays: &RelayMap, key: SecretKey) -> Endpoint {
+    bind_scripted_peer_with_alpn(relays, key, SESSION_ALPN).await
+}
+
+/// Opens a control stream to `peer` as the dialer and sends the `KeepAlive`
+/// a real session starts with.
+pub(super) async fn open_scripted_session(
+    endpoint: &Endpoint,
+    peer: PublicKey,
+) -> (Connection, ScriptedSend, ScriptedRecv) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let connection = endpoint.connect(peer, SESSION_ALPN).await.unwrap();
+        let (send, recv) = connection.open_bi().await.unwrap();
+        let mut send = FramedWrite::new(send, codec());
+        send_scripted_control(&mut send, ScriptedControl::KeepAlive).await;
+        (connection, send, FramedRead::new(recv, codec()))
+    })
+    .await
+    .expect("open a scripted control stream")
+}
+
+/// Accepts the control stream a real dialer opens on `connection`.
+pub(super) async fn accept_scripted_stream(
+    connection: &Connection,
+) -> (ScriptedSend, ScriptedRecv) {
+    let (send, recv) = tokio::time::timeout(Duration::from_secs(5), connection.accept_bi())
+        .await
+        .expect("the dialer must open its session stream")
+        .expect("accept the dialer's session stream");
+    (
+        FramedWrite::new(send, codec()),
+        FramedRead::new(recv, codec()),
+    )
+}
+
+pub(super) async fn send_scripted_control(send: &mut ScriptedSend, message: ScriptedControl) {
+    send.send(tokio_util::bytes::Bytes::from(
+        message.write_to_vec().unwrap(),
+    ))
+    .await
+    .expect("send a scripted control message");
+}
+
+/// Reads the next control message other than `KeepAlive`, within `within`.
+pub(super) async fn read_scripted_control_within(
+    recv: &mut ScriptedRecv,
+    within: Duration,
+) -> Option<ScriptedControl> {
+    tokio::time::timeout(within, async {
+        loop {
+            let frame = recv
+                .next()
+                .await
+                .expect("control frame")
+                .expect("read control frame");
+            let tag = u32::from_le_bytes(frame[..4].try_into().unwrap());
+            if tag == CONTROL_KEEP_ALIVE {
+                continue;
+            }
+            return ScriptedControl::read_from_buffer(&frame[..]).unwrap_or_else(|error| {
+                panic!("decode a control message with tag {tag}: {error}")
+            });
+        }
+    })
+    .await
+    .ok()
+}
+
+/// Reads the next control message other than `KeepAlive`.
+pub(super) async fn read_scripted_control(recv: &mut ScriptedRecv) -> ScriptedControl {
+    read_scripted_control_within(recv, Duration::from_secs(5))
+        .await
+        .expect("receive a control message other than KeepAlive")
+}

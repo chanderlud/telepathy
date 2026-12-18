@@ -12,6 +12,8 @@ mod common;
 mod device_failures;
 #[path = "core_integration_test/identity_switch.rs"]
 mod identity_switch;
+#[path = "core_integration_test/offer_protocol.rs"]
+mod offer_protocol;
 #[path = "core_integration_test/peer_crypto.rs"]
 mod peer_crypto;
 #[path = "core_integration_test/race_audit_call-video.rs"]
@@ -46,6 +48,8 @@ mod race_video_transport;
 mod room_lifecycle;
 #[path = "core_integration_test/runtime_readiness.rs"]
 mod runtime_readiness;
+#[path = "core_integration_test/scripted_peer.rs"]
+mod scripted_peer;
 #[path = "core_integration_test/session_lifecycle.rs"]
 mod session_lifecycle;
 #[path = "core_integration_test/video_sessions.rs"]
