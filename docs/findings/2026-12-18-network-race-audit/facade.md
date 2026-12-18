@@ -200,6 +200,18 @@ Candidates: `restart` returns `RuntimeNotReady` when `!self.started`;
 `RuntimeNotReady`. The commit test and the CLI test pass (the `restart`
 surface is validated in [runtime.md](runtime.md)). Reverted.
 
+### Resolution
+
+A prepared switch checks the manager start latch before replacing the desired
+identity and contacts. Commit and restart use the shared 30-second readiness
+wait. C17 tightens
+`race_audit_facade_identity_switch_commit_before_first_start_never_returns` to
+require `RuntimeNotReady` and prove the gate and call slot are released.
+`refused_switch_before_first_start_preserves_desired_runtime` checks the
+desired revision, identity and contact list. The unchanged
+`race_audit_cli_restart_manager_before_first_start_never_answers` checks the
+error acknowledgement and that shutdown can follow it.
+
 ## Investigated and ruled out
 
 - `restart_manager` checks the call slot before advancing: a call that starts

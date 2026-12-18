@@ -21,7 +21,9 @@ use crate::internal::media::audio::AudioDevices;
 use crate::internal::messages::Attachment;
 use crate::internal::room::{RoomJoins, RoomRegistry};
 pub(crate) use crate::internal::runtime::{JoinHandle, spawn_task};
-use crate::internal::runtime::{ManagerHandle, PreparedIdentitySwitch, RuntimeIntent};
+use crate::internal::runtime::{
+    ManagerHandle, PreparedIdentitySwitch, ReadyRuntime, RuntimeIntent, RuntimeReadiness,
+};
 use crate::internal::session::{SessionState, Sessions};
 use crate::overlay::Overlay;
 use crate::types::{
@@ -227,9 +229,9 @@ where
         if self.runtime.stop_manager.is_cancelled() {
             return Err(ErrorKind::NoSessionForContact.into());
         }
-        let Some(directory) = self
-            .manager
-            .await_runtime_applied(&self.runtime, operation)
+        let RuntimeReadiness::Ready(ReadyRuntime { directory, .. }) = self
+            .runtime
+            .await_runtime_applied(None, Some(operation))
             .await?
         else {
             return Ok(());
@@ -375,9 +377,15 @@ where
         if operation.is_cancelled() {
             return Ok(());
         }
-        self.manager
-            .await_runtime_applied(&self.runtime, operation)
-            .await?;
+        if matches!(
+            self.runtime
+                .await_runtime_applied(None, Some(operation))
+                .await?,
+            RuntimeReadiness::Cancelled
+        ) || operation.is_cancelled()
+        {
+            return Ok(());
+        }
 
         self.room_joins.join(member_strings, operation).await
     }
@@ -437,9 +445,7 @@ where
 
     /// Blocks while an audio test is running
     pub async fn audio_test(&self) -> Result<()> {
-        self.manager
-            .await_runtime_applied(&self.runtime, &CancellationToken::new())
-            .await?;
+        self.runtime.await_runtime_applied(None, None).await?;
         if !self.call_slot.try_acquire(CallSlotState::AudioTest, None)? {
             return Err(ErrorKind::CallAlreadyActive.into());
         }

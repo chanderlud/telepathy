@@ -17,6 +17,7 @@ use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::call::slot::CallSlotState;
 use telepathy_core::internal::callbacks::MockCoreCallbacks;
+use telepathy_core::internal::error::{Error, ErrorKind};
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::{CallState, CodecConfig, Contact, NetworkConfig, ScreenshareConfig};
 use tokio::time::{sleep, timeout};
@@ -172,7 +173,7 @@ async fn race_audit_facade_removing_bystander_contact_ends_active_call() {
 ///
 /// Interleaving forced by the test:
 /// 1. A fresh handle gets an identity; its manager is never started.
-/// 2. A prepared switch is committed and given 5 s to return with any result.
+/// 2. Commit must refuse promptly and release the call slot and session gate.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_audit_facade_identity_switch_commit_before_first_start_never_returns() {
     init_test_tracing();
@@ -208,11 +209,33 @@ async fn race_audit_facade_identity_switch_commit_before_first_start_never_retur
         .await
         .expect("prepare the identity switch");
 
-    let outcome = timeout(Duration::from_secs(5), prepared.commit()).await;
+    let not_ready = Error::from(ErrorKind::RuntimeNotReady).to_string();
+    let error = timeout(Duration::from_secs(5), prepared.commit())
+        .await
+        .expect("BUG facade-2: commit before first start did not return within 5 s")
+        .expect_err("BUG facade-2: commit before first start must refuse the switch");
+    assert_eq!(error.to_string(), not_ready);
+    assert_eq!(handle.call_slot().current(), CallSlotState::Idle);
 
+    let contact = Contact::new(
+        "Clara Ito".into(),
+        SecretKey::generate().public().to_string(),
+    )
+    .expect("valid contact");
+    let error = timeout(Duration::from_secs(2), handle.try_start_session(&contact))
+        .await
+        .expect("session start must fail promptly after the refused switch")
+        .expect_err("session start requires a running manager");
+    assert_eq!(error.to_string(), not_ready);
+
+    // Preparing again acquires the same session gate and slot.
+    let prepared = timeout(
+        Duration::from_secs(2),
+        handle.prepare_identity_switch(SecretKey::generate().to_bytes(), vec![contact]),
+    )
+    .await
+    .expect("the refused switch must release the session gate")
+    .expect("the refused switch must release the call slot");
+    drop(prepared);
     handle.shutdown().await;
-    assert!(
-        outcome.is_ok(),
-        "BUG facade-2: committing a prepared identity switch on a handle whose manager was never started did not return within 5 s; it waits for a revision nobody applies while holding the session gate and the call slot"
-    );
 }
