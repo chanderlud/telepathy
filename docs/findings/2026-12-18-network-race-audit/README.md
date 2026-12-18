@@ -291,3 +291,11 @@ Every test that passed before the audit still passes.
 - `cargo clippy -p telepathy-cli --tests -- -D warnings` fails on this
   toolchain (1.100) before reaching the CLI's own code, and `cargo clippy -p telepathy-audio --tests -- -D warnings` fails in the audio crate's existing integration tests. Both are pre-existing lints unrelated to this audit: `clippy::manual_clear` at `telepathy-core/src/types.rs:196`, and `clippy::chunks_exact_to_as_chunks` and `clippy::type_complexity` in `telepathy-audio/tests/`. With those allowed, every test added by this audit is lint-clean.
 
+A baseline run of the pre-existing system suite (102 tests, one iteration) was
+started on this tree and cut off at 36 minutes without finishing, so it says
+nothing about pass or fail. Its first 41 seconds recorded 17 failed attempts:
+10 were setup failures with `EAGAIN` on thread creation under 16 xdist workers
+on this host, and 2 were call failures whose reruns were not observed. The
+artifacts are in `/tmp/telepathy-system-tests-artifacts/baseline/run-zSMwX7`.
+A wrapper killed with SIGTERM leaves the CLI processes of the running tests
+alive as root; they were terminated by hand afterwards.
