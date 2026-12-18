@@ -1,6 +1,8 @@
 //! The directory task: mailbox saturation, closure, drain and late completions.
 use super::*;
 use crate::internal::call::slot::CallSlotState;
+use crate::internal::media::audio::StagedCallInput;
+use crate::internal::session::StartPermitUse;
 use crate::internal::video::VideoSessions;
 use iroh::SecretKey;
 use std::future::{Future, poll_fn};
@@ -39,22 +41,40 @@ fn poll_once<F: Future>(future: std::pin::Pin<&mut F>) -> bool {
         .is_pending()
 }
 
+/// A public start on `peer` that is not cancelled.
+async fn start(directory: &DirectoryHandle, peer: PublicKey) -> CallStart {
+    directory
+        .start_call(peer, CancellationToken::new(), StagedCallInput::default())
+        .await
+        .unwrap()
+}
+
+/// Whether `session` holds a start permit the idle loop would act on. A stale
+/// permit is consumed and discarded by the check.
+fn dial_permit_ready(session: &SessionState, slot: &CallSlot) -> bool {
+    let mut requested = pin!(session.start_call_requested(slot, StartPermitUse::Dial));
+    requested
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        .is_ready()
+}
+
 #[tokio::test]
-async fn dropped_reservation_reply_releases_only_that_acquisition_under_a_full_mailbox() {
+async fn start_dropped_before_its_turn_ran_under_a_full_mailbox_places_no_call() {
     let slot = CallSlot::default();
     let directory = spawn_directory(&slot);
     let peer = SecretKey::generate().public();
-    publish(&directory, peer).await;
+    let session = publish(&directory, peer).await;
 
     // The task runs only when this test yields, so the mailbox fills here.
     for _ in 0..DIRECTORY_QUEUE_CAPACITY - 1 {
         assert!(directory.turns.try_send(Box::new(|_| {})).is_ok());
     }
     {
-        let mut reservation = pin!(directory.reserve_call(peer));
+        let mut start = pin!(start(&directory, peer));
         assert!(
-            poll_once(reservation.as_mut()),
-            "the reservation is queued and waits for its reply"
+            poll_once(start.as_mut()),
+            "the start is queued and waits for its reply"
         );
         let mut saturated = pin!(directory.relation(peer, Uuid::new_v4()));
         assert!(
@@ -63,52 +83,60 @@ async fn dropped_reservation_reply_releases_only_that_acquisition_under_a_full_m
         );
     }
 
-    // Let the task run every queued turn, including the abandoned reservation.
+    // Let the task run every queued turn, including the abandoned start. The
+    // start went away before its turn ran, so it must leave nothing behind.
     let _ = directory.sessions().await;
     assert_eq!(
         slot.current(),
         CallSlotState::Idle,
-        "a reservation whose requester has gone must be released in its own turn"
+        "a start whose requester went before its turn ran must not acquire the slot"
     );
-    let CallReservation::Reserved { owner } = directory.reserve_call(peer).await.unwrap() else {
-        panic!("the abandoned reservation must not block a new start");
-    };
-    assert!(owner.is_some());
-    assert!(directory.hand_off_call(peer, owner).await.unwrap());
+    assert!(
+        !dial_permit_ready(&session, &slot),
+        "no session may have been notified for the abandoned start"
+    );
+    assert!(matches!(start(&directory, peer).await, CallStart::Started));
+    assert_eq!(slot.current(), CallSlotState::PendingOutgoing);
 }
 
 #[tokio::test]
-async fn start_dropped_after_its_reply_arrives_releases_the_reservation() {
+async fn start_dropped_after_its_turn_ran_still_hands_the_call_to_the_session() {
     let slot = CallSlot::default();
     let directory = spawn_directory(&slot);
     let peer = SecretKey::generate().public();
-    publish(&directory, peer).await;
+    let session = publish(&directory, peer).await;
 
     {
-        let mut reservation = pin!(directory.reserve_call(peer));
+        let mut start = pin!(start(&directory, peer));
         assert!(
-            poll_once(reservation.as_mut()),
-            "the reservation is queued and waits for its reply"
+            poll_once(start.as_mut()),
+            "the start is queued and waits for its reply"
         );
-        // Turns run in order, so the reservation's turn has replied once this returns.
+        // Turns run in order, so the start's turn has replied once this returns.
         let _ = directory.sessions().await;
         assert_eq!(
             slot.current(),
             CallSlotState::PendingOutgoing,
-            "the turn reserved the slot and delivered its reply"
+            "the turn acquired the slot, notified the session and delivered its reply"
         );
     }
 
+    // The reply was never read, but the session was notified inside the turn:
+    // there is nothing left for the requester to undo, so the call goes on and
+    // the user ends it with `end_call`.
     assert_eq!(
         slot.current(),
-        CallSlotState::Idle,
-        "a delivered reservation nobody read must be released"
+        CallSlotState::PendingOutgoing,
+        "a start whose requester went after its turn ran keeps its call"
     );
-    let CallReservation::Reserved { owner } = directory.reserve_call(peer).await.unwrap() else {
-        panic!("a retry must not see the abandoned start as in progress");
-    };
-    assert!(owner.is_some(), "the retry owns a fresh acquisition");
-    assert!(directory.hand_off_call(peer, owner).await.unwrap());
+    assert!(
+        dial_permit_ready(&session, &slot),
+        "the session must still hold the start the turn issued"
+    );
+    assert!(
+        matches!(start(&directory, peer).await, CallStart::InProgress),
+        "a second start finds the session's own call and places no other"
+    );
 }
 
 #[tokio::test]
@@ -150,8 +178,8 @@ async fn closed_directory_answers_as_if_every_session_were_absent() {
         SessionRelation::Absent
     );
     assert!(matches!(
-        directory.reserve_call(peer).await.unwrap(),
-        CallReservation::NoSession
+        start(&directory, peer).await,
+        CallStart::NoSession
     ));
     assert!(matches!(
         directory
@@ -170,13 +198,6 @@ async fn closed_directory_answers_as_if_every_session_were_absent() {
         CallSlotState::Idle,
         "incoming ownership is released when no session remains"
     );
-
-    let owner = slot
-        .try_acquire_with_snapshot(CallSlotState::PendingOutgoing)
-        .unwrap()
-        .unwrap();
-    assert!(!directory.hand_off_call(peer, Some(owner)).await.unwrap());
-    assert_eq!(slot.current(), CallSlotState::Idle);
 }
 
 #[tokio::test]
@@ -221,8 +242,8 @@ async fn drain_rejects_new_work_and_keeps_serving_cleanup() {
     ));
     directory.begin_direct_attempt(peer).await;
     assert!(matches!(
-        directory.reserve_call(peer).await.unwrap(),
-        CallReservation::NoSession
+        start(&directory, peer).await,
+        CallStart::NoSession
     ));
 
     // Cleanup from a drained session still gets an answer.
@@ -284,7 +305,7 @@ async fn unexpected_exit_wakes_waiting_starts_and_reports_closure() {
     let directory = spawn_directory(&slot);
     let peer = SecretKey::generate().public();
     directory.begin_direct_attempt(peer).await;
-    let CallReservation::Wait(mut changes) = directory.reserve_call(peer).await.unwrap() else {
+    let CallStart::Wait(mut changes) = start(&directory, peer).await else {
         panic!("a live attempt can still publish a session");
     };
 
@@ -304,8 +325,8 @@ async fn unexpected_exit_wakes_waiting_starts_and_reports_closure() {
         "a start waiting on availability must wake"
     );
     assert!(matches!(
-        directory.reserve_call(peer).await.unwrap(),
-        CallReservation::NoSession
+        start(&directory, peer).await,
+        CallStart::NoSession
     ));
 }
 

@@ -632,7 +632,7 @@ where
         deactivate_audio_session();
         #[cfg(target_family = "wasm")]
         {
-            self.devices.clear_web_input().await;
+            self.devices.clear_web_input();
         }
         stop_io.cancel();
         let mut terminal_error = terminal_error;
