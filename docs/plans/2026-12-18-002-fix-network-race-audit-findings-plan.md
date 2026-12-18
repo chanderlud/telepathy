@@ -486,16 +486,17 @@ contact list in `lib/mock_main.dart` with screenshots, per `AGENTS.md`.
   new protocol version.
 - A `docs/solutions/` entry per root cause, as earlier hunts did.
 
-## Open decisions
+## Decisions
 
-- **A stopgap for ux-2.** If phase 3 cannot ship soon, the UI lock is a safe interim
-  fix, with facade-1's core and system tests marked ignored and pointing here.
+Decided on 2026-12-18 by the engineer:
 
-Decided on 2026-12-18 by the engineer: the actor plan's flawed rules are reversed (that
-plan is updated to match, with each change marked as landing with its phase here); a new
-protocol version is acceptable, so phase 4 closes the stale-answer gap fully; and a
-frontend that falls far behind is a rare error that ends the call cleanly, never a
-warning.
+- The actor plan's flawed rules are reversed. That plan is updated to match, with each
+  change marked as landing with its phase here.
+- A new protocol version is acceptable, so phase 4 closes the stale-answer gap fully.
+- A frontend that falls far behind is a rare error that ends the call cleanly, never a
+  warning.
+- Nothing temporary ships. ux-2 is fixed only by phase 3; there is no interim UI lock and
+  no ignored tests.
 
 ## Review record
 
