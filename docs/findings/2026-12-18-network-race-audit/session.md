@@ -349,3 +349,36 @@ cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core \
 Every failure above is the documented assertion except the one session-2 try
 noted in the table; no try failed on a timeout, a panic elsewhere or a
 precondition (other than that one).
+
+## Resolution
+
+session-1 and session-2 are fixed by phase 4 of the
+[fix plan](../../plans/2026-12-18-002-fix-network-race-audit-findings-plan.md) (branch
+`codex/network-race-fix-session-3`); session-3 is phase 1's.
+
+- **One deadline per offer (session-1).** The callee records each peer's offers
+  (`IncomingOffers`) and fixes an offer's deadline at its first receipt on any session,
+  a deferred candidate's buffered `Hello` included. A `Hello` past its deadline, or
+  one whose withdrawal is already known, is discarded before it prompts. The prompt, a
+  transferred prompt and the parked-prompt reaper all wait for that same deadline; the
+  caller stores its deadline with the offer and keeps it on re-drive. Solution:
+  [offer-deadline-restarted-per-session](../../solutions/runtime-errors/offer-deadline-restarted-per-session-2026-12-18.md).
+- **Offer-scoped answers in `telepathy/session/3` (session-2).** `HelloAck`, `Reject`
+  and `Busy` carry the `offer_id` they answer, and the caller ignores any other; a
+  caller that hangs up or times out sends `Withdraw { offer_id }`. On prompt expiry the
+  callee releases the slot, then sends `Reject { reason: Unanswered }`, so the caller
+  ends at once with "did not respond". The callee's window stays `HELLO_TIMEOUT` from
+  receipt; the caller's is 2 s longer (plus 10 s with a ringtone). Solution:
+  [offer-answers-not-scoped-to-their-offer](../../solutions/runtime-errors/offer-answers-not-scoped-to-their-offer-2026-12-18.md).
+
+Both reproductions in `race_audit_session.rs` now pass unchanged apart from sharing
+the scripted peer (`scripted_peer.rs`). Regression tests in `offer_protocol.rs`:
+`offer_protocol_redriven_offer_keeps_the_callers_first_deadline`,
+`offer_protocol_transferred_prompt_keeps_the_callees_first_deadline`,
+`offer_protocol_parked_prompt_expires_at_the_offers_first_deadline` (C13);
+`offer_protocol_late_answers_for_an_earlier_offer_leave_the_current_offer_ringing`
+(C14); `offer_protocol_caller_hang_up_withdraws_its_offer_by_id`,
+`offer_protocol_withdraw_closes_only_the_prompt_for_its_offer`,
+`offer_protocol_withdrawn_offer_buffered_on_a_candidate_never_prompts` (C15);
+`offer_protocol_session_2_peer_is_refused_in_both_directions` (C16); and
+`offer_protocol_unanswered_prompt_ends_the_callers_offer_as_not_answered`.

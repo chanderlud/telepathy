@@ -48,7 +48,9 @@ the complete logs.
 
 ## Event Vocabulary (stderr, `event="..."`)
 
-Session/collision: `session_collision_kept_new`, `session_collision_kept_existing`, `session_collision_deferred_candidate`, `session_collision_candidate_promoted`, `session_stopped`, `session_cleaned_up`, `session_error_critical` (with `error=Error { kind: TransportRecv }` etc.), `session_message_received` (`Ok(Hello…)`, `Ok(HelloAck…)`, `Ok(KeepAlive)`), `session_message_unexpected`, `session_rearmed_pending_outgoing`.
+Session/collision: `session_collision_kept_new`, `session_collision_kept_existing`, `session_collision_deferred_candidate`, `session_collision_candidate_promoted`, `session_stopped`, `session_cleaned_up`
+
+Offers: `accept_prompt_offer_expired`, `accept_prompt_offer_withdrawn`, `incoming_offer_expired_discarded`, `incoming_offer_withdrawn_discarded`, `session_candidate_offer_withdrawn`, `stale_offer_answer_ignored`, `call_offer_unanswered`, `hello_ack_timeout`, `withdrawn_offer_sent` (each carries `offer.id`), `session_error_critical` (with `error=Error { kind: TransportRecv }` etc.), `session_message_received` (`Ok(Hello…)`, `Ok(HelloAck…)`, `Ok(KeepAlive)`), `session_message_unexpected`, `session_rearmed_pending_outgoing`.
 
 Negotiation: `outgoing_negotiation_waiting_hello_ack`, `hello_ack_timeout`, `session_candidate_resolution_wait`, `accept_prompt_offer_expired`, `accept_prompt_transferred`, `room_goodbye_during_negotiation_grace`, `simultaneous_dial_detected_winning|_yielding`, `room_join_received`, `room_duplicate_join_replacing_connection`, `room_cancelled_sending_goodbye`, `room_handshake_unexpected_message`.
 
@@ -98,9 +100,14 @@ for actor, data in doc['cli_pair'].items():
   that window treat the zombie as live (`kept_existing` kills fresh dials).
   Do not assume close propagation is instant, and do not assume in-process
   tests can reproduce it.
-- **Timeout arithmetic:** caller `HELLO_TIMEOUT` is 10s; room-goodbye and
-  replacement graces are 500ms; offer expiry is 10s. A missing terminal event
-  at +10s means the negotiation never reached its read loop — look upstream.
+- **Timeout arithmetic:** the callee's offer expiry is 10s (`HELLO_TIMEOUT`)
+  from when it first received the `Hello`, and it then sends `Reject`
+  (`Unanswered`), so the caller ends at about +10s with "did not respond". The
+  caller's own deadline is 12s from its first `Hello` write (22s with a
+  ringtone) and fires only when the callee's `Reject` never arrived. Re-drives,
+  prompt transfers and parked prompts keep the original deadlines. Room-goodbye
+  and replacement graces are 500ms. A missing terminal event at +12s means the
+  negotiation never reached its read loop — look upstream.
 - **Scenario DSL ordering:** `restart_actor` requires `start_manager` and a
   `manager_active Active` wait before further commands; `accept_call` captures
   `request_id` from the last prompt event, and churn can cancel it before the

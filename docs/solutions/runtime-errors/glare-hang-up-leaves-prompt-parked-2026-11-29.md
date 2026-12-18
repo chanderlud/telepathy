@@ -39,6 +39,12 @@ call on Bob's side fails with `CallAlreadyActive` until then.
 
 ## Fix
 
+> **Updated 2026-12-18.** In `telepathy/session/3` the withdrawal names its offer. The
+> record holds withdrawn offer ids, the replacement session sends `Withdraw { offer_id }`
+> for each instead of a plain `Goodbye`, a new offer no longer clears the record, and
+> the callee closes a parked prompt only when the withdrawal names its offer. See
+> [Offer Answers Were Not Scoped to Their Offer](offer-answers-not-scoped-to-their-offer-2026-12-18.md).
+
 - `Telepathy::end_call` records a **withdrawn offer** for the peer when it ends
   a pending outgoing call (`WithdrawnOffers` in `core.rs`).
 - When the next session to that peer starts, it sends `Goodbye` first if a

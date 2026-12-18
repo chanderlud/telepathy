@@ -51,8 +51,14 @@ The single global call ownership token. States: `Idle`, `PendingOutgoing`, `Pend
 ### Call-Slot Generation
 A monotonic token bumped on every idle-to-non-idle transition and preserved across a simultaneous-dial match. Exact-generation release ensures a stale holder can never release a re-acquired slot.
 
+### Call Offer
+One attempt to start a direct or room call, named by the `offer_id` in its `Hello`. Every answer (`HelloAck`, `Reject`, `Busy`) and the caller's `Withdraw` names the offer it belongs to, so either side ignores a message for an offer it has moved past. A call re-driven on a collision replacement keeps its offer id.
+
+### Offer Deadline
+Each side keeps one deadline per offer and never restarts it. The callee's runs `HELLO_TIMEOUT` from when any session of the peer first received the `Hello` (a deferred candidate's buffered `Hello` included), and covers the prompt, its transfer and its parked reaper; on expiry the callee releases the slot and sends `Reject` with reason `Unanswered`. The caller's runs from its first `Hello` write and is strictly longer (`HELLO_TIMEOUT` plus a margin, plus ten seconds when it sent a ringtone), so expiry is normally decided and reported by the callee.
+
 ### Parked Accept Prompt
-A pending incoming-call prompt displaced when the callee's own outbound dial wins a collision mid-prompt. The platform prompt stays open in the transfer registry; the replacement session's re-driven negotiation adopts it. Expires after the caller's offer window (`HELLO_TIMEOUT`) if never adopted.
+A pending incoming-call prompt displaced when the callee's own outbound dial wins a collision mid-prompt. The platform prompt stays open in the transfer registry; the replacement session's re-driven negotiation for the same offer adopts it. Expires at its offer's deadline if never adopted, and closes at once on a `Withdraw` for that offer from any session of the peer.
 
 ## Room Lifecycle
 
