@@ -299,6 +299,28 @@ Candidate: `mute()`/`setMuted` (and `deafen()`/`setDeafened`/`setMuted`)
 moved above the awaits, sound chosen from the captured pre-toggle state.
 Both ux-4 tests passed; fix reverted.
 
+## Resolution
+
+- **ux-1.** Contact retry, add-contact and manager restart share a helper
+  that reports backend errors. Add Contact pops its route before requesting
+  the session and reports a rejection through the navigator. The three
+  existing ux-1 widget tests and
+  `C23: add contact closes before reporting a rejected session start`
+  cover immediate and delayed errors. CI's fatal Flutter analysis enforces
+  `discarded_futures` and `unawaited_futures` (C24).
+- **ux-3.** The state controller clears cached session statuses before
+  notifying listeners of any non-active manager state. The Rust and Dart
+  `ManagerState` documentation describes when the manager ends its sessions.
+  The existing ux-3 widget test checks that a restart removes the stale call
+  button and shows the contact as offline.
+- **ux-4.** Mute and deafen update the state and backend before loading
+  their sounds. Each action uses the sound for the state it just applied.
+  The existing ux-4 widget tests hold the audio asset open and verify
+  immediate updates. The deafen test also checks both sound choices and
+  a second press while the first sound is loading.
+
+The regression tests are in [network_race_audit_test.dart](../../../test/network_race_audit_test.dart).
+
 ## Suspected
 
 | ID | Where | Mechanism | What blocked confirmation |

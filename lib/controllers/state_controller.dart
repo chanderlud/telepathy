@@ -291,9 +291,12 @@ class StateController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// called when the session manager state changes
+  /// Retires the session statuses when their manager iteration ends.
   void setSessionManager(ManagerState state) {
     _sessionManagerState = state;
+    if (state != ManagerState.active) {
+      sessions.clear();
+    }
     notifyListeners();
   }
 

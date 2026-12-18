@@ -1017,6 +1017,9 @@ impl From<String> for DartError {
 /// so the user-facing wording stays in sync.
 pub const IDENTITY_KEY_LENGTH_MESSAGE: &str = "Key must be 32 bytes";
 
+/// Lifecycle state of the session manager.
+///
+/// Leaving `Active` ends every session from that manager iteration.
 #[derive(Debug, Clone, Serialize)]
 pub enum ManagerState {
     Stopped,

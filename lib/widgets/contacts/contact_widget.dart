@@ -260,10 +260,11 @@ class ContactWidgetState extends State<ContactWidget> {
               ),
               if (inactive) ...[
                 TpIconButton(
-                    onPressed: () {
-                      unawaited(
-                          telepathy.startSession(contact: widget.contact));
-                    },
+                    onPressed: () => reportBackendError(
+                          context,
+                          'Session failed',
+                          () => telepathy.startSession(contact: widget.contact),
+                        ),
                     icon: const TpIcon(TpIcons.restart,
                         semanticLabel: 'Retry the session initiation')),
                 const SizedBox(width: 4)

@@ -26,6 +26,21 @@ void showErrorDialog(BuildContext context, String title, String errorMessage) {
   ));
 }
 
+/// Reports an error from [call] if the caller's context is still mounted.
+Future<void> reportBackendError(
+  BuildContext context,
+  String title,
+  Future<void> Function() call,
+) async {
+  try {
+    await call();
+  } on DartError catch (error) {
+    if (context.mounted) {
+      showErrorDialog(context, title, error.message);
+    }
+  }
+}
+
 /// Tells the user that secure storage was unavailable at startup, so the
 /// profiles, contacts, and rooms of this session will not be saved.
 Future<void> showSessionOnlyProfilesDialog(BuildContext context) {

@@ -252,6 +252,9 @@ class DartError implements FrbException {
           message == other.message;
 }
 
+/// Lifecycle state of the session manager.
+///
+/// Leaving `Active` ends every session from that manager iteration.
 enum ManagerState {
   stopped,
   starting,

@@ -268,7 +268,12 @@ Future<void> main(List<String> args) async {
 
   // attempt to open sessions with all contacts
   for (Contact contact in profilesController.contacts.values) {
-    unawaited(telepathy.startSession(contact: contact));
+    unawaited(telepathy.startSession(contact: contact).onError(
+      (DartError error, _) {
+        DebugConsole.warn(
+            'Could not start session with ${contact.nickname()}: ${error.message}');
+      },
+    ));
   }
 
   final audioDevices = AudioDevices(telepathy: telepathy);

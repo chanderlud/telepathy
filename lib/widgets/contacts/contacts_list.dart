@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
@@ -143,9 +141,11 @@ class ContactsList extends StatelessWidget {
                                 SizedBox.square(
                                   dimension: 28,
                                   child: TpIconButton(
-                                    onPressed: () {
-                                      unawaited(telepathy.restartManager());
-                                    },
+                                    onPressed: () => reportBackendError(
+                                      context,
+                                      'Session manager restart failed',
+                                      telepathy.restartManager,
+                                    ),
                                     constraints: const BoxConstraints.tightFor(
                                       width: 28,
                                       height: 28,

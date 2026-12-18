@@ -105,6 +105,7 @@ class _FakeStartOperation implements StartOperation {
 /// test can assert what reached the backend; the start/restart entry points
 /// can be scripted to fail with the backend's own error text.
 class _ScriptedTelepathy implements Telepathy {
+  Completer<void>? startSessionResponse;
   DartError? startSessionError;
   int startSessionCalls = 0;
 
@@ -123,6 +124,10 @@ class _ScriptedTelepathy implements Telepathy {
   @override
   Future<void> startSession({required Contact contact}) async {
     startSessionCalls += 1;
+    final Completer<void>? response = startSessionResponse;
+    if (response != null) {
+      await response.future;
+    }
     final DartError? error = startSessionError;
     if (error != null) {
       throw error;
@@ -276,6 +281,33 @@ String _describeErrors(List<Object> escaped) => escaped
     .map((Object e) => e is DartError ? 'DartError(${e.message})' : '$e')
     .join(', ');
 
+Future<void> _fillAddContactForm(
+  WidgetTester tester, {
+  required List<SingleChildWidget> providers,
+  required String peerId,
+}) async {
+  await pumpPageInShell(
+    tester,
+    const Center(
+      child: SizedBox(
+        width: 600,
+        height: 400,
+        child: ContactsList(contacts: <Contact>[], rooms: <Room>[]),
+      ),
+    ),
+    providers: providers,
+    bundle: _SvgAwareAssetBundle(_emptyAsset),
+  );
+
+  await tester.tap(find.bySemanticsLabel('Add contact or room'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Contact'));
+  await tester.pumpAndSettle();
+  await tester.enterText(textFieldLabelled('Nickname'), 'Alice Ng');
+  await tester.enterText(textFieldLabelled('Peer ID'), peerId);
+  await tester.pump();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -315,11 +347,11 @@ void main() {
     testWidgets(
         'the retry-session button shows the backend error instead of '
         'dropping it', (WidgetTester tester) async {
-      // An inactive contact is the one state that offers a retry. The
-      // manager is not ready, so the backend rejects the retry.
+      // An inactive session in a live iteration offers retry. The backend can
+      // reject it if the iteration ends before the frontend gets that update.
+      stateController.setSessionManager(ManagerState.active);
       stateController
           .updateSession((alice.peerId(), const SessionStatus.inactive()));
-      stateController.setSessionManager(ManagerState.failed);
       telepathy.startSessionError = const DartError(message: runtimeNotReady);
 
       await pumpPageInShell(
@@ -357,31 +389,17 @@ void main() {
         'closing silently', (WidgetTester tester) async {
       telepathy.startSessionError = const DartError(message: runtimeNotReady);
 
-      await pumpPageInShell(
+      await _fillAddContactForm(
         tester,
-        const Center(
-          child: SizedBox(
-            width: 600,
-            height: 400,
-            child: ContactsList(contacts: <Contact>[], rooms: <Room>[]),
-          ),
-        ),
         providers: _providers(
           state: stateController,
           profiles: profilesController,
           telepathy: telepathy,
           player: player,
         ),
-        bundle: _SvgAwareAssetBundle(_emptyAsset),
+        peerId: 'peer-alice',
       );
 
-      await tester.tap(find.bySemanticsLabel('Add contact or room'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Contact'));
-      await tester.pumpAndSettle();
-      await tester.enterText(textFieldLabelled('Nickname'), 'Alice Ng');
-      await tester.enterText(textFieldLabelled('Peer ID'), 'peer-alice');
-      await tester.pump();
       final List<Object> escaped = await _collectUnhandled(() async {
         await tester.tap(buttonOf(find.text('Add Contact')));
         await _flush(tester);
@@ -399,6 +417,47 @@ void main() {
             'contact was left with no status and no retry: '
             '${_describeErrors(escaped)}',
       );
+    });
+
+    testWidgets(
+        'C23: add contact closes before reporting a rejected session start',
+        (WidgetTester tester) async {
+      const String peerId =
+          'd51fd0c05f26fa8c107bd70ca8c530a20bf549350a4c214776e8cc941d194fba';
+      await _fillAddContactForm(
+        tester,
+        providers: _providers(
+          state: stateController,
+          profiles: profilesController,
+          telepathy: telepathy,
+          player: player,
+        ),
+        peerId: peerId,
+      );
+
+      final escaped = await _collectUnhandled(() async {
+        final response = Completer<void>();
+        telepathy.startSessionResponse = response;
+        telepathy.startSessionError = const DartError(message: runtimeNotReady);
+        await tester.tap(buttonOf(find.text('Add Contact')));
+        await tester.pumpAndSettle();
+
+        expect(telepathy.startSessionCalls, 1);
+        expect(profilesController.getContact(peerId)?.nickname(), 'Alice Ng');
+        expect(textFieldLabelled('Nickname'), findsNothing,
+            reason: 'Adding the contact must close the form while the '
+                'session start is still pending');
+        expect(find.textContaining(runtimeNotReady), findsNothing);
+
+        response.complete();
+        await tester.pumpAndSettle();
+      });
+
+      expect(find.textContaining(runtimeNotReady), findsOneWidget,
+          reason: 'C23: a rejection after the add-contact form unmounts '
+              'must be reported from the remaining screen. Escaped errors: '
+              '${_describeErrors(escaped)}');
+      expect(escaped, isEmpty);
     });
 
     testWidgets(
@@ -627,15 +686,15 @@ void main() {
     await audio.init();
     addTearDown(audio.dispose);
 
+    final List<String> requestedSounds = [];
     final Completer<ByteData?> deafenAsset = Completer<ByteData?>();
-    _stubRootBundle(
-      // The handler picks its asset from the pre-toggle state, so both deafen
-      // sounds are held open here (it also loads `undeafen` when deafening).
-      (String key) => key == 'assets/sounds/deafen.sea' ||
+    _stubRootBundle((String key) {
+      if (key.startsWith('assets/sounds/')) requestedSounds.add(key);
+      return key == 'assets/sounds/deafen.sea' ||
               key == 'assets/sounds/undeafen.sea'
           ? deafenAsset.future
-          : _emptyAsset(key),
-    );
+          : _emptyAsset(key);
+    });
 
     await pumpPageInShell(
       tester,
@@ -669,10 +728,23 @@ void main() {
             'optional sound plays');
     expect(find.bySemanticsLabel('Undeafen'), findsOneWidget,
         reason: 'ux-4: the control must reflect the new state at once');
+    expect(requestedSounds, ['assets/sounds/deafen.sea']);
+
+    await tester.tap(find.bySemanticsLabel('Undeafen'));
+    await _flush(tester);
+    expect(stateController.isDeafened, isFalse);
+    expect(telepathy.deafenedValues, <bool>[true, false]);
+    expect(telepathy.mutedValues, <bool>[true, false]);
+    expect(requestedSounds, [
+      'assets/sounds/deafen.sea',
+      'assets/sounds/undeafen.sea',
+    ]);
 
     deafenAsset.complete(ByteData(0));
     await _flush(tester);
-    expect(player.playCalls, 1,
-        reason: 'the deafen sound is still best-effort played afterwards');
+    expect(player.playCalls, 2);
+    expect(stateController.isDeafened, isFalse,
+        reason: 'Late sound playback must leave the latest state in place');
+    expect(telepathy.deafenedValues, <bool>[true, false]);
   });
 }
