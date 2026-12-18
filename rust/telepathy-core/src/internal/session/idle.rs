@@ -10,7 +10,7 @@ use crate::internal::directory::{DirectoryHandle, Rearm, SessionErrorEnd};
 use crate::internal::error::{CallEndMessage, peer_goodbye_reason_message};
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage};
 use crate::internal::session::Sessions;
-use crate::internal::session::{SessionState, read_message, write_message};
+use crate::internal::session::{SessionState, StartPermitUse, read_message, write_message};
 use crate::internal::{KEEP_ALIVE, MAX_RINGTONE_LENGTH, Result};
 use crate::types::{CallState, Contact};
 use iroh::PublicKey;
@@ -300,7 +300,7 @@ where
                     .await?;
                 Ok(outcome.to_outcome())
             }
-            _ = io.state.start_call.notified() => {
+            _ = io.state.start_call_requested(&self.call_slot, StartPermitUse::Dial) => {
                 let room = self.rooms.active_for(&contact.peer_id).await;
                 if let Some(room) = room {
                     Span::current().record("room.hash", room.hash);

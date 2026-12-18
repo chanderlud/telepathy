@@ -38,7 +38,45 @@ pub(crate) struct AudioDevices<H> {
     host: H,
     pub(crate) controls: Arc<AudioControls>,
     #[cfg(target_family = "wasm")]
-    web_input: Arc<tokio::sync::Mutex<Option<WebAudioWrapper>>>,
+    web_input: WebInput,
+}
+
+/// The web build's microphone input for the next call. Directory turns install
+/// into it, so it is locked synchronously and never across an await.
+#[cfg(target_family = "wasm")]
+type WebInput = Arc<std::sync::Mutex<Option<WebAudioWrapper>>>;
+
+#[cfg(target_family = "wasm")]
+fn lock_web_input(
+    input: &std::sync::Mutex<Option<WebAudioWrapper>>,
+) -> std::sync::MutexGuard<'_, Option<WebAudioWrapper>> {
+    input
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Audio input a public start opened before its directory turn. The turn
+/// installs it just before it notifies the session, so the session never sets
+/// up a call without it, and an input that was never installed closes when the
+/// start drops it. Native builds open their input during call setup and stage
+/// nothing.
+#[derive(Clone, Default)]
+pub(crate) struct StagedCallInput {
+    #[cfg(target_family = "wasm")]
+    staged: Option<(Arc<std::sync::Mutex<Option<WebAudioWrapper>>>, WebInput)>,
+}
+
+impl StagedCallInput {
+    /// Installs the staged input as the next call's input. Runs inside a
+    /// directory turn, so it never waits.
+    pub(crate) fn install(&self) {
+        #[cfg(target_family = "wasm")]
+        if let Some((staged, target)) = &self.staged
+            && let Some(wrapper) = lock_web_input(staged).take()
+        {
+            *lock_web_input(target) = Some(wrapper);
+        }
+    }
 }
 
 impl<H: AudioHost> AudioDevices<H> {
@@ -56,8 +94,8 @@ impl<H: AudioHost> AudioDevices<H> {
     }
 
     #[cfg(target_family = "wasm")]
-    pub(crate) async fn clear_web_input(&self) {
-        *self.web_input.lock().await = None;
+    pub(crate) fn clear_web_input(&self) {
+        *lock_web_input(&self.web_input) = None;
     }
 
     /// helper method to set up audio input stack using the telepathy-audio library
@@ -117,10 +155,7 @@ impl<H: AudioHost> AudioDevices<H> {
 
         #[cfg(target_family = "wasm")]
         {
-            let wrapper = self
-                .web_input
-                .lock()
-                .await
+            let wrapper = lock_web_input(&self.web_input)
                 .take()
                 .expect("web audio wrapper was not initialized");
 
@@ -182,10 +217,7 @@ impl<H: AudioHost> AudioDevices<H> {
         } else {
             cfg_if::cfg_if! {
                 if #[cfg(target_family = "wasm")] {
-                     self
-                        .web_input
-                        .lock()
-                        .await
+                    lock_web_input(&self.web_input)
                         .as_ref()
                         .expect("web audio wrapper was not initialized")
                         .sample_rate as u32
@@ -211,8 +243,26 @@ impl<H: AudioHost> AudioDevices<H> {
     #[cfg(target_family = "wasm")]
     pub(crate) async fn init_web_audio(&self) -> Result<()> {
         let wrapper = WebAudioWrapper::new().await?;
-        *self.web_input.lock().await = Some(wrapper);
+        *lock_web_input(&self.web_input) = Some(wrapper);
         Ok(())
+    }
+
+    /// Opens the input a public start needs before its directory turn, which
+    /// installs it (see [`StagedCallInput`]).
+    pub(crate) async fn stage_call_input(&self) -> Result<StagedCallInput> {
+        cfg_if::cfg_if! {
+            if #[cfg(target_family = "wasm")] {
+                let wrapper = WebAudioWrapper::new().await?;
+                Ok(StagedCallInput {
+                    staged: Some((
+                        Arc::new(std::sync::Mutex::new(Some(wrapper))),
+                        Arc::clone(&self.web_input),
+                    )),
+                })
+            } else {
+                Ok(StagedCallInput::default())
+            }
+        }
     }
 }
 

@@ -8,9 +8,9 @@ use crate::internal::directory::{AcceptPromptGuard, IncomingReservation};
 use crate::internal::error::CallEndMessage;
 use crate::internal::messages::{AudioHeader, GoodbyeReason, ProtocolMessage};
 use crate::internal::room::RoomIdentity;
-use crate::internal::session::Sessions;
 use crate::internal::session::idle::{SessionIo, read_session_message};
 use crate::internal::session::write_message;
+use crate::internal::session::{Sessions, StartPermitUse};
 use crate::internal::{HELLO_TIMEOUT, Result};
 use crate::types::{CallState, Contact};
 use iroh::PublicKey;
@@ -208,7 +208,7 @@ where
             if let Some(guard) = prompt_guard.as_mut() {
                 select! {
                     accept_result = guard.handle_mut() => accept_result,
-                    _ = io.state.start_call.notified() => {
+                    _ = io.state.start_call_requested(call_slot, StartPermitUse::Accept) => {
                         // Local user pressed "accept" via start_call before the platform prompt resolved;
                         // cancel the prompt and proceed.
                         info!(event = "call_started_while_prompting");

@@ -14,7 +14,7 @@ use crate::AudioDevice;
 use crate::internal::call::slot::{CallSlot, CallSlotState};
 use crate::internal::call::{CallPorts, DirectCalls};
 use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::directory::{CallReservation, CurrentDirectory, RoomSessions};
+use crate::internal::directory::{CallStart, CurrentDirectory, RoomSessions};
 use crate::internal::error::{Error, ErrorKind};
 use crate::internal::media::AudioControls;
 use crate::internal::media::audio::AudioDevices;
@@ -207,8 +207,9 @@ where
     /// Attempts to start a call through an existing session.
     ///
     /// [operation] is scoped to this request: a cancellation observed before
-    /// the session task is notified releases its pending slot without affecting
-    /// a later call attempt.
+    /// the directory turn that starts the call is a successful no-op. After
+    /// that turn the session owns the call, and the user ends it with
+    /// [`Self::end_call`].
     pub async fn start_call(&self, contact: &Contact) -> Result<()> {
         self.start_call_with_operation(contact, &CancellationToken::new())
             .await
@@ -240,12 +241,32 @@ where
             return Ok(());
         }
 
-        // The directory validates the current session and acquires or matches the
-        // slot in one turn, capturing the exact owner this request established. Only
-        // an acquisition owns a release: a match leaves the original owner in charge.
-        let owner = loop {
-            match directory.reserve_call(contact.peer_id).await? {
-                CallReservation::NoSession => {
+        // The web build opens the microphone before the turn, which installs it,
+        // so the session never sets up a call without it. A start the slot
+        // obviously refuses never opens it.
+        #[cfg(target_family = "wasm")]
+        {
+            let snapshot = self.call_slot.snapshot()?;
+            let compatible = snapshot.state == CallSlotState::Idle
+                || (matches!(
+                    snapshot.state,
+                    CallSlotState::PendingIncoming | CallSlotState::PendingOutgoing
+                ) && snapshot.direct_peer == Some(contact.peer_id));
+            if !compatible {
+                return Err(ErrorKind::CallAlreadyActive.into());
+            }
+        }
+        let input = self.devices.stage_call_input().await?;
+
+        // One directory turn validates the current session, acquires or matches
+        // the slot and notifies the session with that slot generation.
+        loop {
+            match directory
+                .start_call(contact.peer_id, operation.clone(), input.clone())
+                .await?
+            {
+                CallStart::Cancelled => return Ok(()),
+                CallStart::NoSession => {
                     if operation.is_cancelled() {
                         return Ok(());
                     }
@@ -253,44 +274,17 @@ where
                 }
                 // An attempt can still publish a session. The view was subscribed in
                 // the same turn as this decision, so no publication is missed.
-                CallReservation::Wait(mut changes) => {
+                CallStart::Wait(mut changes) => {
                     tokio::select! {
                         biased;
                         _ = operation.cancelled() => return Ok(()),
                         _ = changes.changed() => {}
                     }
                 }
-                CallReservation::Busy => return Err(ErrorKind::CallAlreadyActive.into()),
-                // The session task has already consumed the original notification and is
-                // negotiating this outgoing call. No additional notification is needed.
-                CallReservation::InProgress => return Ok(()),
-                CallReservation::Reserved { owner } => break owner,
+                CallStart::Busy => return Err(ErrorKind::CallAlreadyActive.into()),
+                // A session already owns an outgoing call to this peer.
+                CallStart::InProgress | CallStart::Started => return Ok(()),
             }
-        };
-
-        if operation.is_cancelled() {
-            directory.cancel_call(owner).await?;
-            return Ok(());
-        }
-
-        #[cfg(target_family = "wasm")]
-        {
-            if let Err(error) = self.devices.init_web_audio().await {
-                directory.cancel_call(owner).await?;
-                return Err(error);
-            }
-            if operation.is_cancelled() {
-                directory.cancel_call(owner).await?;
-                return Ok(());
-            }
-        }
-
-        // Revalidate at handoff: notify the current session, or release this
-        // request's own acquisition when none remains.
-        if directory.hand_off_call(contact.peer_id, owner).await? {
-            Ok(())
-        } else {
-            Err(ErrorKind::NoSessionForContact.into())
         }
     }
 

@@ -1,11 +1,16 @@
-//! Network race audit, directory scope: a public start's reservation between
-//! reserve_call and hand_off_call (the directory's provisional window).
+//! Network race audit, directory scope: the public start's directory turn.
+//!
+//! directory-1 and directory-2 were found in the provisional window of a
+//! two-turn start, which no longer exists: a start now acquires the slot and
+//! notifies the session in one turn. They stay as end-to-end guards of that
+//! turn, and C7 and C8 cover the generation tag on the start permit.
 //! See docs/findings/2026-12-18-network-race-audit/directory.md
 
 use super::common::{
-    DEFAULT_SAMPLE_RATE, PendingAcceptProbe, build_client, build_client_with_accept_probe,
-    call_state_snapshot, init_test_tracing, shared_relay_map, wait_for_connected,
-    wait_for_sessions,
+    CallbackCapturingAudioHost, DEFAULT_SAMPLE_RATE, DeviceSelectionOperation,
+    DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID, PendingAcceptProbe,
+    StreamErrorProbe, build_client, build_client_with_accept_probe, call_state_snapshot,
+    init_test_tracing, shared_relay_map, wait_for_connected, wait_for_sessions,
 };
 use iroh::SecretKey;
 use std::future::Future;
@@ -17,12 +22,16 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 use telepathy_audio::devices::{AudioHost, MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::call::slot::{CallSlotSnapshot, CallSlotState};
-use telepathy_core::types::{CodecConfig, Contact};
+use telepathy_core::types::{CallState, CodecConfig, Contact};
 use tokio_util::sync::CancellationToken;
 
 /// How long a symptom the current code produces within milliseconds may take
 /// before the test accepts that it does not happen at all.
 const SYMPTOM_WINDOW: Duration = Duration::from_secs(4);
+
+/// The negotiation deadline (`HELLO_TIMEOUT` in `internal.rs`), after which
+/// an offer nobody answered resolves on its own.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn mock_host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
     MockAudioHost::new(
@@ -147,6 +156,12 @@ async fn finish_polled<F: Future>(mut future: Pin<&mut F>) -> F::Output {
 /// Expected: after the peer hangs up, the caller stays idle. Observed: the
 /// caller's idle loop consumes the stale permit and the peer receives a fresh
 /// incoming call prompt.
+///
+/// A start now acquires the slot and notifies the session in one turn, so the
+/// interleaving cannot be set up: by the time B calls, A's session already
+/// owns the start and is dialing B. The test stays as an end-to-end guard that
+/// crossing offers on a public start leave no stale start behind after the
+/// hang-up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn race_audit_directory_hand_off_after_matched_offer_connects_places_a_stale_start() {
     init_test_tracing();
@@ -184,8 +199,9 @@ async fn race_audit_directory_hand_off_after_matched_offer_connects_places_a_sta
     client_a.telepathy.start_session(&contact_b).await;
     wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    // 1. A taps call. The reservation turn has run (the slot is pending for B),
-    //    but A's start is held before its hand-off turn.
+    // 1. A taps call. Its directory turn has run (the slot is pending for B and
+    //    A's session holds the start), but A's start is held before it reads the
+    //    reply.
     let operation = CancellationToken::new();
     let mut first = Box::pin(
         client_a
@@ -194,12 +210,12 @@ async fn race_audit_directory_hand_off_after_matched_offer_connects_places_a_sta
     );
     assert!(
         poll_once_parked(first.as_mut()).await,
-        "directory-1: the public start must park on its reservation reply"
+        "directory-1: the public start must park on its directory reply"
     );
     wait_for_slot_state(&client_a, CallSlotState::PendingOutgoing).await;
 
-    // 2. B calls A. B's Hello matches A's provisional generation; A's prompt
-    //    auto-accepts and the call connects on that same generation.
+    // 2. B calls A while A is dialing B. The crossing offers resolve into one
+    //    call on the pending generation A's start acquired.
     client_b
         .telepathy
         .start_call(&contact_a)
@@ -208,10 +224,10 @@ async fn race_audit_directory_hand_off_after_matched_offer_connects_places_a_sta
     wait_for_connected(&states_a, "directory-1 A (callee)").await;
     wait_for_connected(&states_b, "directory-1 B (caller)").await;
 
-    // 3. A's start resumes and hands its reservation to the current session.
+    // 3. A's start resumes and reads its reply.
     finish_polled(first.as_mut())
         .await
-        .expect("directory-1: A's start must succeed once a call with B is up");
+        .expect("directory-1: A's start must succeed once its turn ran");
 
     // 4. B hangs up. A's call must end, then A must stay idle and B must not
     //    be prompted again. A stale permit fires as soon as A's idle loop
@@ -274,6 +290,12 @@ async fn race_audit_directory_hand_off_after_matched_offer_connects_places_a_sta
 ///
 /// Expected: the second start either fails with contention or results in a
 /// call. Observed: the second start returns Ok(()) and the slot is Idle.
+///
+/// A start now hands the call to the session inside its only turn, so by the
+/// time the operation is cancelled the session owns the call and nothing is
+/// provisional. The second start finds that call (`InProgress`), and the
+/// cancellation changes nothing. The test stays as an end-to-end guard that a
+/// start answered on a pending generation describes a call the session owns.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn race_audit_directory_concurrent_start_matches_a_provisional_reservation_and_never_calls() {
     init_test_tracing();
@@ -311,35 +333,38 @@ async fn race_audit_directory_concurrent_start_matches_a_provisional_reservation
     client_a.telepathy.start_session(&contact_b).await;
     wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    // 1. A's first start reserves the slot and is held before its hand-off.
+    // 1. A's first start runs its turn (the slot is pending for B and A's
+    //    session holds the start) and is held before it reads the reply.
     let operation = CancellationToken::new();
     let mut first = Box::pin(
         client_a
             .telepathy
             .start_call_with_operation(&contact_b, &operation),
     );
-    assert!(poll_once_parked(first.as_mut()).await);
+    assert!(
+        poll_once_parked(first.as_mut()).await,
+        "directory-2: the public start must park on its directory reply"
+    );
     wait_for_slot_state(&client_a, CallSlotState::PendingOutgoing).await;
 
     // 2. A's operation is cancelled while the caller is still parked. A second
-    //    start for the same contact queues its reservation behind the first's;
-    //    the mailbox is FIFO, so its turn runs before the first's cancellation.
+    //    start for the same contact queues its turn right behind the first's.
     operation.cancel();
     let mut second = Box::pin(client_a.telepathy.start_call(&contact_b));
     assert!(
         poll_once_parked(second.as_mut()).await,
-        "directory-2: the second start must park on its reservation reply"
+        "directory-2: the second start must park on its directory reply"
     );
 
-    // 3. The first start observes the cancellation and releases its acquisition.
+    // 3. The first start resumes. Its turn already ran, so the cancellation
+    //    changes nothing and the session keeps the call.
     first
         .as_mut()
         .await
-        .expect("a start cancelled before hand-off is a successful no-op");
+        .expect("a start cancelled after its turn is a successful no-op");
     let after_cancel = slot(&client_a).await;
 
-    // 4. The second start's answer was decided while the first was still
-    //    provisional. Whatever it reports must describe a real call.
+    // 4. Whatever the second start reports must describe a real call.
     let second_result = finish_polled(second.as_mut()).await;
     let settled = tokio::time::timeout(SYMPTOM_WINDOW, async {
         loop {
@@ -364,30 +389,36 @@ async fn race_audit_directory_concurrent_start_matches_a_provisional_reservation
     );
 }
 
-/// Finding directory-3: a cancelled public start releases the exact pending
-/// generation it acquired even after the peer's incoming offer has matched that
-/// generation and opened the user's accept prompt. The prompt stays open on a
-/// slot nobody holds; when the user accepts, the handshake finds the slot idle
-/// and the call fails without a single call-state callback.
+/// Coverage C8 (replaces directory-3): A taps call on B while B's own call to
+/// A is arriving, then backs out the way the app does: it cancels the start
+/// operation and then hangs up (contact_widget.dart calls endCall() after
+/// cancelCurrentStartOperation()). Whatever the interleaving of the two
+/// offers, at most one call connects on each side, B is told that its connected
+/// call ended (a local hang-up is silent on A), both slots return to idle, and
+/// neither side keeps an accept prompt open once its slot is idle.
 ///
-/// Expected: the open prompt keeps its pending generation and accepting
-/// connects the call. Observed: cancel_call leaves the slot Idle; accepting
-/// produces neither Connected nor CallEnded on the callee, while the caller
-/// has already been told HelloAck.
+/// directory-3 showed the failure when a start took two directory turns: B's
+/// offer matched the start's provisional generation and opened A's prompt, and
+/// the cancellation then released that generation, so the prompt stayed open
+/// on an idle slot that end_call could no longer reach. With one turn the
+/// provisional window is gone: A's start has reached A's session before B
+/// calls, so B's offer either crosses A's dial or matches it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn race_audit_directory_cancelled_provisional_start_orphans_the_matched_offer_prompt() {
+async fn race_audit_directory_start_cancelled_while_the_peer_calls_leaves_no_prompt_on_an_idle_slot()
+ {
     init_test_tracing();
     let relay_map = shared_relay_map();
     let codec = CodecConfig::new(true, true, 5.0);
     let key_a = SecretKey::generate();
     let key_b = SecretKey::generate();
-    let contact_a = Contact::new("audit-directory-3-a".into(), key_a.public().to_string())
+    let contact_a = Contact::new("Ingrid Bergström".into(), key_a.public().to_string())
         .expect("contact a should be valid");
-    let contact_b = Contact::new("audit-directory-3-b".into(), key_b.public().to_string())
+    let contact_b = Contact::new("Mateus Conceição".into(), key_b.public().to_string())
         .expect("contact b should be valid");
     let states_a = Arc::new(Mutex::new(Vec::new()));
     let states_b = Arc::new(Mutex::new(Vec::new()));
     let accept_probe_a = PendingAcceptProbe::default();
+    let accept_probe_b = PendingAcceptProbe::default();
 
     let client_a = build_client_with_accept_probe(
         relay_map,
@@ -399,67 +430,339 @@ async fn race_audit_directory_cancelled_provisional_start_orphans_the_matched_of
         accept_probe_a.clone(),
     )
     .await;
-    let client_b = build_client(
+    let client_b = build_client_with_accept_probe(
         relay_map,
         key_b,
         vec![contact_a.clone()],
         &codec,
         mock_host(),
         states_b.clone(),
+        accept_probe_b.clone(),
     )
     .await;
     client_a.telepathy.start_session(&contact_b).await;
     wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    // 1. A taps call and is held before its hand-off: the slot is pending for B.
+    // 1. A taps call. The start is polled once while the runtime is parked, so
+    //    it sits on its directory reply; the turn then runs and the slot names
+    //    B: pending while A dials, or already active once B's side accepted.
     let operation = CancellationToken::new();
     let mut first = Box::pin(
         client_a
             .telepathy
             .start_call_with_operation(&contact_b, &operation),
     );
-    assert!(poll_once_parked(first.as_mut()).await);
-    wait_for_slot_state(&client_a, CallSlotState::PendingOutgoing).await;
+    assert!(
+        poll_once_parked(first.as_mut()).await,
+        "C8: the public start must wait on its directory reply"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let snapshot = slot(&client_a).await;
+        if snapshot.direct_peer == Some(contact_b.peer_id) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "C8 precondition: A's start never acquired the slot; last snapshot={snapshot:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let after_start = slot(&client_a).await;
 
-    // 2. B calls A. B's Hello matches A's provisional generation and opens A's
-    //    accept prompt; the incoming side owns no release right.
+    // 2. B calls A while A's start is outstanding. B's offer crosses A's dial
+    //    or matches it; any answer is acceptable here.
+    let b_start = client_b.telepathy.start_call(&contact_a).await;
+
+    // 3. Wait until the two offers have produced a call on A (or its end), or
+    //    A's prompt for B's offer.
+    let reacted = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let states = call_state_snapshot(&states_a);
+            if accept_probe_a.opened.load(Relaxed) > 0
+                || states
+                    .iter()
+                    .any(|state| matches!(state, CallState::Connected | CallState::CallEnded(..)))
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .is_ok();
+    assert!(
+        reacted,
+        "C8 precondition: A never reacted to B's offer; A slot={:?}, B slot={:?}, B start={b_start:?}",
+        slot(&client_a).await,
+        slot(&client_b).await
+    );
+
+    // 4. A backs out: the start operation is cancelled, then the user hangs up.
+    operation.cancel();
+    finish_polled(first.as_mut())
+        .await
+        .expect("C8: a start the user cancelled reports success");
+    client_a.telepathy.end_call().await;
+
+    // 5. Both sides must settle, and a prompt may stay open only while its
+    //    slot is pending for that peer. The orphan of directory-3 is a prompt
+    //    open on an idle slot, which is visible at once. B's own offer may
+    //    legitimately take its HELLO_TIMEOUT to resolve when the two offers
+    //    crossed and the transport stalls, so settling gets that long.
+    let open_prompts = |probe: &PendingAcceptProbe| {
+        probe.opened.load(Relaxed) - probe.cancelled.load(Relaxed) - probe.accepted.load(Relaxed)
+    };
+    let deadline = tokio::time::Instant::now() + HELLO_TIMEOUT + Duration::from_secs(5);
+    let mut failure = None;
+    loop {
+        let (snapshot_a, snapshot_b) = (slot(&client_a).await, slot(&client_b).await);
+        let (open_a, open_b) = (open_prompts(&accept_probe_a), open_prompts(&accept_probe_b));
+        for (side, snapshot, open) in [("A", snapshot_a, open_a), ("B", snapshot_b, open_b)] {
+            if snapshot.state == CallSlotState::Idle && open > 0 {
+                failure = Some(format!(
+                    "{side}'s accept prompt stayed open on an idle slot after A cancelled and \
+                     hung up: {side} slot={snapshot:?}, prompts open: A={open_a}, B={open_b}"
+                ));
+            }
+        }
+        if failure.is_some() {
+            break;
+        }
+        if snapshot_a.state == CallSlotState::Idle
+            && snapshot_b.state == CallSlotState::Idle
+            && open_a == 0
+            && open_b == 0
+        {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            failure = Some(format!(
+                "the calls did not settle after A cancelled and hung up: A slot={snapshot_a:?}, \
+                 B slot={snapshot_b:?}, prompts still open: A={open_a}, B={open_b}"
+            ));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 6. Once settled, nothing may start again on its own.
+    if failure.is_none() {
+        let prompts_before = (
+            accept_probe_a.opened.load(Relaxed),
+            accept_probe_b.opened.load(Relaxed),
+        );
+        let deadline = tokio::time::Instant::now() + SYMPTOM_WINDOW;
+        while failure.is_none() && tokio::time::Instant::now() < deadline {
+            let (snapshot_a, snapshot_b) = (slot(&client_a).await, slot(&client_b).await);
+            if snapshot_a.state != CallSlotState::Idle
+                || snapshot_b.state != CallSlotState::Idle
+                || (
+                    accept_probe_a.opened.load(Relaxed),
+                    accept_probe_b.opened.load(Relaxed),
+                ) != prompts_before
+            {
+                failure = Some(format!(
+                    "a call started again after both sides settled: A slot={snapshot_a:?}, \
+                     B slot={snapshot_b:?}"
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    let (calls_a, calls_b) = (
+        call_state_snapshot(&states_a),
+        call_state_snapshot(&states_b),
+    );
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
+    assert!(
+        failure.is_none(),
+        "C8: {}; A slot after its start={after_start:?}, B start={b_start:?}, A states={calls_a:?}, \
+         B states={calls_b:?}",
+        failure.as_deref().unwrap_or_default()
+    );
+    let connected = |calls: &[CallState]| {
+        calls
+            .iter()
+            .filter(|state| matches!(state, CallState::Connected))
+            .count()
+    };
+    let (connected_a, connected_b) = (connected(&calls_a), connected(&calls_b));
+    assert!(
+        connected_a <= 1 && connected_b <= 1,
+        "C8: crossing offers must connect at most one call: A saw {connected_a} in {calls_a:?}, \
+         B saw {connected_b} in {calls_b:?}"
+    );
+    assert_eq!(
+        connected_a, connected_b,
+        "C8: a direct call connects on both sides or neither: A={calls_a:?}, B={calls_b:?}"
+    );
+    // A hung up itself, which is silent on the hanging-up side; the peer must
+    // learn that its connected call ended.
+    if connected_b == 1 {
+        assert!(
+            matches!(calls_b.last(), Some(CallState::CallEnded(..))),
+            "C8: B's connected call must end with CallEnded after A hung up: {calls_b:?}"
+        );
+        assert!(
+            matches!(
+                calls_a.last(),
+                Some(CallState::Connected | CallState::CallEnded(..))
+            ),
+            "C8: A's connected call must be over after A hung up: {calls_a:?}"
+        );
+    }
+}
+
+/// Coverage C7: a public start that matches the peer's offer after the user
+/// already answered its prompt must not leave a start permit behind. A's
+/// accepted negotiation is held in call setup by the InputSampleRateGate,
+/// where the slot is still pending for B but no prompt consumes a start any
+/// more. A permit stored there outlives the call, and A's idle loop places a
+/// new call to B once B hangs up.
+///
+/// Expected: after B hangs up, A stays idle and B is not prompted again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn race_audit_directory_start_matching_an_answered_prompt_places_no_call_after_hang_up() {
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+    let codec = CodecConfig::new(true, true, 5.0);
+    let key_a = SecretKey::generate();
+    let key_b = SecretKey::generate();
+    let contact_a = Contact::new("Aoife Ní Bhriain".into(), key_a.public().to_string())
+        .expect("contact a should be valid");
+    let contact_b = Contact::new("Dmitri Sokolov".into(), key_b.public().to_string())
+        .expect("contact b should be valid");
+    let states_a = Arc::new(Mutex::new(Vec::new()));
+    let states_b = Arc::new(Mutex::new(Vec::new()));
+    let accept_probe_a = PendingAcceptProbe::default();
+    let accept_probe_b = PendingAcceptProbe::default();
+    let device_probe_a = DeviceSelectionProbe::default();
+    let setup_gate_a = InputSampleRateGate::default();
+    let host_a = CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
+        .with_device_selection_probe(device_probe_a.clone())
+        .with_input_sample_rate_gate(setup_gate_a.clone());
+    let input_rate_reads = || {
+        device_probe_a
+            .snapshot()
+            .iter()
+            .filter(|(operation, _)| *operation == DeviceSelectionOperation::InputSampleRate)
+            .count()
+    };
+
+    let client_a = build_client_with_accept_probe(
+        relay_map,
+        key_a,
+        vec![contact_b.clone()],
+        &codec,
+        host_a,
+        states_a.clone(),
+        accept_probe_a.clone(),
+    )
+    .await;
+    let client_b = build_client_with_accept_probe(
+        relay_map,
+        key_b,
+        vec![contact_a.clone()],
+        &codec,
+        mock_host(),
+        states_b.clone(),
+        accept_probe_b.clone(),
+    )
+    .await;
+    client_a
+        .telepathy
+        .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
+        .await;
+    client_a.telepathy.start_session(&contact_b).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+
+    // 1. B calls A and A answers. A's accepted negotiation parks in call setup
+    //    with the slot still pending for B.
     client_b
         .telepathy
         .start_call(&contact_a)
         .await
         .expect("B's outgoing call must start");
     accept_probe_a.wait_opened().await;
+    let reads_before_answer = input_rate_reads();
+    accept_probe_a.accept();
+    device_probe_a
+        .wait_for(
+            DeviceSelectionOperation::InputSampleRate,
+            MOCK_DEVICE_ID,
+            reads_before_answer + 1,
+        )
+        .await;
+    let answered = slot(&client_a).await;
     assert_eq!(
-        slot(&client_a).await.state,
-        CallSlotState::PendingOutgoing,
-        "directory-3 precondition: the open prompt is backed by A's pending generation"
+        answered.state,
+        CallSlotState::PendingIncoming,
+        "C7 precondition: the answered offer is still pending while A sets up the call"
     );
 
-    // 3. A's start is cancelled before hand-off. It owns the acquisition, but
-    //    the open prompt now depends on that generation.
-    operation.cancel();
-    first
-        .as_mut()
+    // 2. A taps call on B while the answer is being set up. The start matches
+    //    the pending offer, which is already on its way to a call.
+    client_a
+        .telepathy
+        .start_call(&contact_b)
         .await
-        .expect("a start cancelled before hand-off is a successful no-op");
-    let after_cancel = slot(&client_a).await;
+        .expect("C7: a start that matches B's answered offer must not fail");
 
-    // 4. The user accepts B's offer.
-    accept_probe_a.accept();
-    let connected = tokio::time::timeout(
-        SYMPTOM_WINDOW,
-        wait_for_connected(&states_a, "directory-3 A"),
-    )
-    .await
-    .is_ok();
+    // 3. Setup completes and the call connects.
+    setup_gate_a.release();
+    wait_for_connected(&states_a, "C7 A (callee)").await;
+    wait_for_connected(&states_b, "C7 B (caller)").await;
+
+    // 4. B hangs up. A's call must end, then A must stay idle and B must not be
+    //    prompted again. A stale permit fires as soon as A's idle loop resumes,
+    //    so B's prompt count is checked on every poll.
+    let prompts_before = accept_probe_b.opened.load(Relaxed);
+    client_b.telepathy.end_call().await;
+    let mut symptom = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while slot(&client_a).await.state != CallSlotState::Idle {
+        let prompts = accept_probe_b.opened.load(Relaxed);
+        if prompts != prompts_before {
+            symptom = Some(format!(
+                "after B hung up, A placed a new call while its own call was still ending \
+                 (A slot={:?}, incoming prompts B saw={prompts})",
+                slot(&client_a).await
+            ));
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "C7: A's call with B never ended; last snapshot={:?}",
+            slot(&client_a).await
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let deadline = tokio::time::Instant::now() + SYMPTOM_WINDOW;
+    while symptom.is_none() && tokio::time::Instant::now() < deadline {
+        let snapshot_a = slot(&client_a).await;
+        let prompts = accept_probe_b.opened.load(Relaxed);
+        if snapshot_a.state != CallSlotState::Idle || prompts != prompts_before {
+            symptom = Some(format!(
+                "after B hung up, A placed a new call (A slot={snapshot_a:?}, incoming \
+                 prompts B saw={prompts})"
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let evidence = format!(
+        "{}; answered offer={answered:?}, A states={:?}, B states={:?}",
+        symptom.as_deref().unwrap_or_default(),
+        call_state_snapshot(&states_a),
+        call_state_snapshot(&states_b)
+    );
     client_a.telepathy.shutdown().await;
     client_b.telepathy.shutdown().await;
     assert!(
-        connected,
-        "directory-3: a cancelled start must not release the pending generation an open offer \
-         prompt depends on: A slot after the cancellation={after_cancel:?}, A never reached \
-         Connected after accepting; A states={:?}, B states={:?}",
-        call_state_snapshot(&states_a),
-        call_state_snapshot(&states_b)
+        symptom.is_none(),
+        "C7: a start that matched an offer the user already answered must not place a call \
+         after that call ends: {evidence}"
     );
 }

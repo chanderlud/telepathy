@@ -21,15 +21,14 @@ pub(crate) use prompts::{
     AcceptPromptGuard, AcceptedAnswerRegistry, PendingAcceptTransferRegistry,
 };
 pub(crate) use state::{
-    Admission, CallReservation, DirectoryState, IncomingReservation, Rearm, ReplacementProgress,
+    Admission, CallStart, DirectoryState, IncomingReservation, Rearm, ReplacementProgress,
     Retirement, SessionErrorEnd, SessionRelation, StatusDecision,
 };
 
 use crate::internal::Result;
-use crate::internal::call::slot::{
-    CallSlot, CallSlotSnapshot, OutgoingSlotDecision, PendingDirectCallSlot,
-};
+use crate::internal::call::slot::{CallSlot, OutgoingSlotDecision, PendingDirectCallSlot};
 use crate::internal::media::AudioControls;
+use crate::internal::media::audio::StagedCallInput;
 use crate::internal::runtime::{DialQueue, RuntimeIntent};
 use crate::internal::session::SessionState;
 use futures_util::StreamExt;
@@ -58,7 +57,6 @@ pub(crate) struct DirectoryClosed;
 pub(crate) struct DirectoryHandle {
     turns: mpsc::Sender<Turn>,
     exited: CancellationToken,
-    call_slot: CallSlot,
     prompts: PendingAcceptTransferRegistry,
     answers: AcceptedAnswerRegistry,
     offers: OutgoingOffers,
@@ -76,13 +74,12 @@ pub(crate) struct DirectoryTask {
 
 impl DirectoryHandle {
     pub(crate) fn new(call_slot: CallSlot, audio: Arc<AudioControls>) -> (Self, DirectoryTask) {
-        let state = DirectoryState::new(call_slot.clone(), audio);
+        let state = DirectoryState::new(call_slot, audio);
         let (turns, receiver) = mpsc::channel(DIRECTORY_QUEUE_CAPACITY);
         let exited = CancellationToken::new();
         let handle = Self {
             turns,
             exited: exited.clone(),
-            call_slot,
             prompts: state.prompts.clone(),
             answers: state.answers.clone(),
             offers: state.offers.clone(),
@@ -494,61 +491,32 @@ impl DirectoryHandle {
 
     // Public starts.
 
-    /// Validates the current session and reserves or matches the slot in one
-    /// turn. A reservation whose requester has gone is released at once.
-    /// Releasing the exact generation is enough: the directory's provisional
-    /// marker for it can never match a later call.
-    pub(crate) async fn reserve_call(&self, peer: PublicKey) -> Result<CallReservation> {
-        let call_slot = self.call_slot.clone();
-        self.turn_or_undo(
-            move |state| state.reserve_call(peer),
-            move |reservation| {
-                if let Ok(CallReservation::Reserved { owner: Some(owner) }) = reservation {
-                    debug!(
-                        event = "start_call_reservation_abandoned",
-                        generation = owner.generation
-                    );
-                    if let Err(error) = call_slot.release_if_match(owner) {
-                        warn!(event = "start_call_abandoned_release_failed", error = %error);
-                    }
-                }
-            },
-        )
-        .await
-        .unwrap_or(Ok(CallReservation::NoSession))
-    }
-
-    /// Hands a reserved start to the current session, or releases the
-    /// reservation when there is none. A closed directory has no session.
-    pub(crate) async fn hand_off_call(
+    /// Starts a public call in one turn (see [`DirectoryState::start_call`]).
+    /// A cancellation or a requester that went away before the turn ran
+    /// changes nothing. Once the turn ran, the session owns the call, so a
+    /// requester dropped after it leaves nothing to undo. A closed directory
+    /// has no session.
+    pub(crate) async fn start_call(
         &self,
         peer: PublicKey,
-        owner: Option<CallSlotSnapshot>,
-    ) -> Result<bool> {
-        match self
-            .turn(move |state| state.hand_off_call(peer, owner))
-            .await
-        {
-            Ok(result) => result,
-            Err(DirectoryClosed) => {
-                if let Some(owner) = owner {
-                    self.call_slot.release_if_match(owner)?;
+        operation: CancellationToken,
+        input: StagedCallInput,
+    ) -> Result<CallStart> {
+        let (reply, response) = oneshot::channel();
+        let sent = self
+            .turns
+            .send(Box::new(move |state| {
+                if reply.is_closed() {
+                    debug!(event = "start_call_abandoned_before_turn", peer.id = %peer);
+                    return;
                 }
-                Ok(false)
-            }
+                _ = reply.send(state.start_call(peer, operation.is_cancelled(), &input));
+            }))
+            .await;
+        if sent.is_err() {
+            return Ok(CallStart::NoSession);
         }
-    }
-
-    pub(crate) async fn cancel_call(&self, owner: Option<CallSlotSnapshot>) -> Result<()> {
-        match self.turn(move |state| state.cancel_call(owner)).await {
-            Ok(result) => result,
-            Err(DirectoryClosed) => {
-                if let Some(owner) = owner {
-                    self.call_slot.release_if_match(owner)?;
-                }
-                Ok(())
-            }
-        }
+        response.await.unwrap_or(Ok(CallStart::NoSession))
     }
 }
 

@@ -8,7 +8,6 @@ use crate::internal::messages::{ProtocolMessage, RoomControl, RoomJoinAdmission,
 use crate::internal::room::RoomIdentity;
 use crate::internal::session::Sessions;
 use crate::internal::session::{SessionState, read_message, write_message};
-use iroh::PublicKey;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,7 +49,7 @@ where
             .await_handshake(&session.stop_session, &peer_id, expected_room)
             .await?
         else {
-            self.abandon_room_handshake(send, session, &peer_id).await;
+            self.abandon_room_handshake(send).await;
             return Ok(());
         };
         let (terminal_sender, mut terminal_receiver) = unbounded_channel();
@@ -70,7 +69,7 @@ where
             }) => result.is_ok(),
         };
         if !join_sent {
-            self.abandon_room_handshake(send, session, &peer_id).await;
+            self.abandon_room_handshake(send).await;
             return Ok(());
         }
 
@@ -81,12 +80,12 @@ where
             result = admission_receiver => matches!(result, Ok(RoomJoinAdmission::Admitted)),
         };
         if !admitted {
-            self.abandon_room_handshake(send, session, &peer_id).await;
+            self.abandon_room_handshake(send).await;
             return Ok(());
         }
         session.complete_room_replacement().await;
         if self.rooms.active_for(&peer_id).await != Some(expected_room) {
-            self.abandon_room_handshake(send, session, &peer_id).await;
+            self.abandon_room_handshake(send).await;
             return Ok(());
         }
         let room_generation = expected_room.generation;
@@ -140,9 +139,6 @@ where
             }
         }
 
-        // Discard the start_call permit before releasing the room slot, so it
-        // cannot start a direct call against the former room peer.
-        discard_stale_room_start_call(session, &peer_id).await;
         // Discard any `reconcile_room_call` permit latched on this session
         // during the handshake. Without this drain, `session_inner` re-launches
         // `negotiate_outgoing_call` against a peer that has already moved on,
@@ -174,33 +170,15 @@ where
 
     /// Ends a room handshake that never reached the admitted control loop.
     ///
-    /// Room notifications carry their generation. Also drain a latched
-    /// unscoped start, as on an admitted exit, so the idle session cannot
-    /// interpret it as a direct call after teardown. Reconciliation handles
-    /// any room that still needs this peer.
+    /// Room notifications carry their generation, and a start permit carries
+    /// the slot generation it was issued for, so the idle session discards any
+    /// permit the room's acquisition made stale. Reconciliation handles any
+    /// room that still needs this peer.
     async fn abandon_room_handshake(
         &self,
         send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
-        session: &SessionState,
-        peer_id: &PublicKey,
     ) {
         _ = write_message(send, &ProtocolMessage::goodbye()).await;
-        discard_stale_room_start_call(session, peer_id).await;
         self.rooms.request_reconcile();
-    }
-}
-
-/// Drains a `SessionState::start_call` permit latched while a room handshake
-/// ran. `timeout(Duration::ZERO, ...)` resolves immediately when a permit is
-/// stored and is a no-op otherwise.
-async fn discard_stale_room_start_call(session: &SessionState, peer_id: &PublicKey) {
-    if timeout(Duration::ZERO, session.start_call.notified())
-        .await
-        .is_ok()
-    {
-        debug!(
-            event = "room_handshake_discarded_stale_start_call",
-            peer.id = %peer_id
-        );
     }
 }

@@ -51,7 +51,10 @@ Candidate cancellation must interrupt every parked network wait so manager reset
 The single global call ownership token. States: `Idle`, `PendingOutgoing`, `PendingIncoming`, `ActiveDirect`, `RoomCall`, `AudioTest`.
 
 ### Call-Slot Generation
-A monotonic token bumped on every idle-to-non-idle transition and preserved across a simultaneous-dial match. Exact-generation release ensures a stale holder can never release a re-acquired slot.
+A monotonic token bumped on every idle-to-non-idle transition and preserved across a simultaneous-dial match. Exact-generation release ensures a stale holder can never release a re-acquired slot. The hang-up and start permits a session carries name it, so one that outlives its call is discarded when the session reads it.
+
+### Start Permit
+The signal a public call start leaves on the peer's session inside the same directory turn that acquired or matched the call slot. It names the call-slot generation it was issued for, and the session honours it only while that generation still holds the slot pending for the reader's use (the idle loop dialing, an open accept prompt answering). A start cancelled before its turn changes nothing; after the turn the session owns the call and the user ends it with `end_call`.
 
 ### Parked Accept Prompt
 A pending incoming-call prompt displaced when the callee's own outbound dial wins a collision mid-prompt. The platform prompt stays open in the transfer registry; the replacement session's re-driven negotiation adopts it. Expires after the caller's offer window (`HELLO_TIMEOUT`) if never adopted.
