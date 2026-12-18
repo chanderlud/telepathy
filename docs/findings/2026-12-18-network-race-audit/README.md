@@ -310,5 +310,5 @@ every existing test file except room_twenty and the two audit files, -n 8
   104 passed, 1 skipped, 2 rerun in 2 min
 ```
 
-Both reruns were " + T + "TimeoutError" + T + " in topology setup during the first
+Both reruns were `TimeoutError` in topology setup during the first
 minute of parallel start-up, and both passed on their rerun.
