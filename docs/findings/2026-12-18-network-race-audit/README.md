@@ -306,7 +306,11 @@ timeout or through a harness error.
 - The orchestrator repeated that check independently for runtime-2, runtime-3,
   session-1, session-2, audio-1, facade-1, facade-2, cli-1 and sys-1, and for
   session-3, call-video-1 and call-video-2-1 through their system recreations.
-  The directory and Flutter candidates were validated by their own scopes only.
+  The directory scope validated directory-1 to directory-3 together with one
+  combined candidate (it also re-ran 92 existing tests with it); the
+  orchestrator repeated only directory-2 on its own, and a one-line hand-off
+  change without the rest of that candidate did not turn directory-1 green.
+  The Flutter candidates were validated by their own scope only.
 - Previously fixed bugs (`docs/solutions/runtime-errors/*`) and the open items
   of the December 1 hunt were treated as background and not re-reported.
 
