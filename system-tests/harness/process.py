@@ -58,7 +58,8 @@ class CliProcess:
         self._stderr_log: list[str] = []
         self._stdout_log: list[dict] = []
         self._pending: dict[str, asyncio.Future[dict]] = {}
-        self._events: asyncio.Queue[dict] = asyncio.Queue()
+        self._events: asyncio.Queue[dict | None] = asyncio.Queue()
+        self._stdout_closed = False
         self.identity: object | None = None
 
     async def start(self) -> None:
@@ -90,6 +91,8 @@ class CliProcess:
     async def send(self, command: dict) -> dict:
         if self._proc is None or self._proc.stdin is None:
             raise RuntimeError("CLI process is not started")
+        if self._stdout_closed:
+            raise self._stdout_closed_error()
 
         request = _normalize_command_payload(command)
         request_id = request.get("id")
@@ -99,25 +102,34 @@ class CliProcess:
 
         if "cmd" not in request:
             raise ValueError("command payload requires 'cmd'")
-
-        fut: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
-        self._pending[request_id] = fut
+        if request_id in self._pending:
+            raise ValueError(f"CLI request id {request_id!r} is already pending")
 
         payload = json.dumps(request, separators=(",", ":")) + "\n"
-        self._proc.stdin.write(payload.encode())
-        await self._proc.stdin.drain()
-        return await fut
+        fut: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
+        self._pending[request_id] = fut
+        try:
+            self._proc.stdin.write(payload.encode())
+            await self._proc.stdin.drain()
+            return await fut
+        finally:
+            if self._pending.get(request_id) is fut:
+                self._pending.pop(request_id)
+            if fut.done() and not fut.cancelled():
+                # EOF may have failed the future while drain() was still pending.
+                fut.exception()
 
     async def expect_event(
         self, predicate: Callable[[dict], bool], timeout: float
     ) -> dict:
+        events = self._events
+
         async def _next_match() -> dict:
             while True:
-                if self._proc is not None and self._proc.returncode is not None:
-                    raise RuntimeError(
-                        f"CLI process exited with code {self._proc.returncode}"
-                    )
-                event = await self._events.get()
+                event = await events.get()
+                if event is None:
+                    events.put_nowait(None)
+                    raise self._stdout_closed_error()
                 if predicate(event):
                     return event
 
@@ -129,15 +141,27 @@ class CliProcess:
     def stdout_lines(self) -> list[dict]:
         return list(self._stdout_log)
 
-    async def wait_exit(self, timeout: float) -> int:
-        """Waits for the CLI to exit on its own and returns its exit code.
+    def _stdout_closed_error(self) -> RuntimeError:
+        code = self._proc.returncode if self._proc is not None else None
+        status = "" if code is None else f" (exit code {code})"
+        return RuntimeError(f"CLI stdout closed{status}")
 
-        Raises asyncio.TimeoutError if the process is still running after
-        timeout seconds; the process is left running for fixture teardown.
+    async def wait_exit(self, timeout: float) -> int:
+        """Waits for the CLI to exit and drains its output before returning.
+
+        On timeout, fixture teardown can still use the process and its readers.
         """
         if self._proc is None:
             raise RuntimeError("CLI process is not started")
-        return await asyncio.wait_for(self._proc.wait(), timeout=timeout)
+        async with asyncio.timeout(timeout):
+            code = await self._proc.wait()
+            await self._wait_for_output()
+            return code
+
+    async def _wait_for_output(self) -> None:
+        for task in (self._stdout_task, self._stderr_task):
+            if task is not None:
+                await asyncio.shield(task)
 
     async def _drain_stderr(self) -> None:
         assert self._proc is not None
@@ -173,16 +197,25 @@ class CliProcess:
             except json.JSONDecodeError:
                 self._stderr_log.append(f"invalid stdout json: {text}")
                 continue
+            if not isinstance(msg, dict):
+                self._stderr_log.append(f"stdout JSON is not an object: {text}")
+                continue
             self._stdout_log.append(msg)
 
             kind = msg.get("kind")
             if kind in {"ack", "result"}:
                 request_id = msg.get("id")
-                if request_id in self._pending and not self._pending[request_id].done():
-                    self._pending[request_id].set_result(msg)
-                    del self._pending[request_id]
+                pending = self._pending.get(request_id) if isinstance(request_id, str) else None
+                if pending is not None and not pending.done():
+                    pending.set_result(msg)
             elif kind == "event":
-                await self._events.put(msg)
+                self._events.put_nowait(msg)
+
+        self._stdout_closed = True
+        for pending in self._pending.values():
+            if not pending.done():
+                pending.set_exception(self._stdout_closed_error())
+        self._events.put_nowait(None)
 
     async def terminate(self) -> None:
         if self._proc is None:
@@ -202,19 +235,7 @@ class CliProcess:
                 with suppress(Exception):
                     await self._proc.wait()
 
-        for pending in self._pending.values():
-            if not pending.done():
-                pending.set_exception(RuntimeError("CLI process terminated"))
-        self._pending.clear()
-
-        if self._stdout_task is not None:
-            self._stdout_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._stdout_task
-        if self._stderr_task is not None:
-            self._stderr_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._stderr_task
+        await self._wait_for_output()
 
     async def crash(self) -> None:
         if self._proc is None:
@@ -225,19 +246,7 @@ class CliProcess:
             with suppress(Exception):
                 await self._proc.wait()
 
-        for pending in self._pending.values():
-            if not pending.done():
-                pending.set_exception(RuntimeError("CLI process crashed"))
-        self._pending.clear()
-
-        if self._stdout_task is not None:
-            self._stdout_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._stdout_task
-        if self._stderr_task is not None:
-            self._stderr_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._stderr_task
+        await self._wait_for_output()
 
     async def restart(self) -> None:
         await self.terminate()
@@ -245,11 +254,8 @@ class CliProcess:
         self._stdout_log.clear()
         self._stderr_log.clear()
         self._pending.clear()
-        while True:
-            try:
-                self._events.get_nowait()
-            except asyncio.QueueEmpty:
-                break
+        self._events = asyncio.Queue()
+        self._stdout_closed = False
         self.identity_peer_id = None
 
         await self.start()

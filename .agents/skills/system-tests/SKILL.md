@@ -175,6 +175,12 @@ SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/replay-nodeid \
 
 ## Validation Guidance
 
+Install `system-tests/requirements.txt` before collection. It includes
+`pytest-timeout`, which gives each test attempt 240 seconds for setup, the
+test body, and teardown using the signal method. Two automatic reruns can
+consume up to 12 minutes of timeouts per iteration, plus rerun delays.
+`--test-iterations` repeats that budget, so use one iteration for targeted runs.
+
 Regular local validation is one run with one test iteration and retained failure
 artifacts. For optional ten-pass validation, list each seed, artifact root, pass
 or failure result, skips, and interruptions. Keep retained-failure evidence with

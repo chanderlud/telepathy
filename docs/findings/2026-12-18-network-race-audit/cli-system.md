@@ -156,6 +156,20 @@ a hung await fails inside the run whatever its cause.
 Candidate: at EOF, `set_exception(RuntimeError("CLI process exited before
 answering"))` on each pending sender. The test passes in 0.3 s. Reverted.
 
+## Resolution
+
+Phase 8 dispatches `audio_test` in the background and reports its completion as
+`audio_test_result`. The sequential loop stays available for `end_call` and
+`shutdown`, and SIGINT can interrupt any command. The two cli-1 reproductions
+in `race_audit_cli.rs` and `test_race_audit_end_call_stops_audio_test_and_shutdown_exits`
+cover the original failures. `audio_test_acks_dispatch_and_reports_completion`
+checks the reply contract and `sigint_interrupts_shutdown_while_audio_input_is_parked`
+covers interruption during the shutdown arm (C21).
+
+For sys-1, stdout EOF fails unanswered commands in `CliProcess`.
+`test_race_audit_command_unanswered_when_cli_exits_settles` checks that the sender
+settles. Each pytest attempt also has a 240-second signal timeout.
+
 ## Stall kinds added for this audit
 
 Findings of other scopes could not be reached from the system suite because

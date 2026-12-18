@@ -42,43 +42,6 @@ async def _start_host_cli(
 
 
 @pytest.mark.asyncio
-async def test_race_audit_malformed_command_is_answered_by_id(
-    binaries: dict[str, str],
-) -> None:
-    """cli-2-1: a command that fails to deserialize must be answered by its id."""
-    cli = await _start_host_cli(binaries)
-    try:
-        # Required `attachments` field missing: the envelope carries the id, the
-        # command does not deserialize.
-        try:
-            response = await asyncio.wait_for(
-                cli.send(
-                    {
-                        "id": "chat-1",
-                        "cmd": "send_chat",
-                        "args": {"contact_id": "bob", "text": "hello"},
-                    }
-                ),
-                timeout=REPLY_BOUND_SECONDS,
-            )
-        except asyncio.TimeoutError:
-            response = None
-        errors = [
-            line
-            for line in cli.stdout_lines()
-            if line.get("type") == "error" and line.get("id") is None
-        ]
-        assert isinstance(response, dict) and response.get("id") == "chat-1", (
-            "BUG cli-2-1: a malformed command (send_chat without attachments) was never "
-            f"answered by its request id within {REPLY_BOUND_SECONDS:.0f}s, so a frontend "
-            "awaiting send() hangs; expected an ack with id chat-1 and ok false, observed "
-            f"only uncorrelated error events: {errors}"
-        )
-    finally:
-        await cli.terminate()
-
-
-@pytest.mark.asyncio
 async def test_race_audit_scenario_malformed_command_is_answered_by_id(
     binaries: dict[str, str],
 ) -> None:

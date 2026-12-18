@@ -57,7 +57,7 @@ For unit variants, `args` may be `{}` or may be omitted.
 | `accept_call` | `request_id: string`, `accept: bool` |
 | `join_room` | `members: [string]` (array of peer ID strings), `wait?: bool` (default `true`; `false` acks on dispatch and reports the outcome as a `join_room_result` event) |
 | `send_chat` | `contact_id: string`, `text: string`, `attachments: [{name: string, data_b64: string}]` |
-| `audio_test` | _(none)_ |
+| `audio_test` | _(none; acks on dispatch and reports the outcome as an `audio_test_result` event)_ |
 | `set_muted` | `value: bool` |
 | `set_deafened` | `value: bool` |
 | `set_input_volume_db` | `value: f32` |
@@ -79,8 +79,9 @@ Commands run one at a time in arrival order, except `stall_callback`,
 `release_callback` and `crash_accept_prompt`, which are answered as soon as
 they are read, even while another command (for example a blocked
 `restart_manager`) is still running.
-A `join_room` dispatched with `wait: false` holds a read lock on the client,
-so a later `start_manager` waits for it.
+A `join_room` dispatched with `wait: false` and an `audio_test` each hold a read
+lock on the client for the duration of the operation. A later `start_manager`
+waits for them. Use `end_call` to stop a running audio test.
 
 ### Frontend stalls
 
@@ -138,6 +139,8 @@ Notes:
 - `error` is omitted on successful `ack` lines.
 - `id` is the request id from the input envelope.
 - Most commands emit an `ack` line.
+- A valid JSON line with a string `id` that fails command validation receives
+  a failed `ack` carrying that id.
 - `list_devices` emits only a `result` line (no `ack`).
 - `drain_audio_frame_indices` emits a `result` when audio frame capture is enabled; otherwise it
   emits a failed `ack` explaining that `--capture-audio-frame-indices` is required. Basic mock
@@ -296,10 +299,22 @@ the command's `id`; `error` is present only when `ok` is `false`:
 {"kind":"event","type":"join_room_result","request_id":"7","ok":false,"error":"A call is already active"}
 ```
 
+#### `audio_test_result`
+
+`audio_test` acknowledges dispatch before starting the loopback in the
+background. The completion event carries the command's `id` as `request_id`
+and includes `error` when `ok` is `false`. An audio test still in progress
+when the CLI exits is aborted and may have no completion event.
+
+```json
+{"kind":"event","type":"audio_test_result","request_id":"audio-1","ok":true}
+{"kind":"event","type":"audio_test_result","request_id":"audio-2","ok":false,"error":"A call is already active"}
+```
+
 #### `error`
 
-Emitted for parse errors, stdin errors, and startup failures.
-`id` is `null` for protocol-level errors:
+Emitted for invalid JSON, invalid envelopes without a string request id,
+stdin errors, and startup failures. These events carry `id: null`.
 
 ```json
 {"kind":"event","type":"error","id":null,"message":"<string>"}
@@ -315,6 +330,9 @@ Expected high-level interaction:
 4. CLI emits an `ack` for most requests; `list_devices` and enabled test-audio capture emit `result`.
 5. CLI emits asynchronous `event` lines at any time.
 6. On fatal startup failure, CLI emits one `error` event and exits.
+
+SIGINT interrupts command execution, including an in-progress `shutdown`.
+An interrupted command may have no reply.
 
 ```mermaid
 sequenceDiagram
