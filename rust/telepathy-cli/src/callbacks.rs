@@ -3,7 +3,7 @@ use crate::stalls::{StallKind, StallTarget, Stalls};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 use telepathy_core::native::NativeCallbacks;
-use telepathy_core::types::{Contact, ManagerState, SessionStatus};
+use telepathy_core::types::{CallState, Contact, ManagerState, SessionStatus};
 use tokio::sync::{Mutex, RwLock, oneshot, watch};
 use tokio::task::AbortHandle;
 use uuid::Uuid;
@@ -48,6 +48,8 @@ impl Hub {
         let tx_for_video = self.event_tx.clone();
         let stalls_for_get_contact = self.stalls.clone();
         let stalls_for_session_status = self.stalls.clone();
+        let stalls_for_call_state = self.stalls.clone();
+        let stalls_for_statistics = self.stalls.clone();
         let stalls_for_manager = self.stalls.clone();
         let stalls_for_accept = self.stalls.clone();
 
@@ -111,7 +113,11 @@ impl Hub {
             },
             move |state| {
                 let tx = tx_for_call_state.clone();
+                let stalls = stalls_for_call_state.clone();
                 Box::pin(async move {
+                    if matches!(state, CallState::CallEnded(..)) {
+                        stalls.hold(StallKind::CallEnded, StallTarget::Any).await;
+                    }
                     let _ = tx.send(Event::CallState { state });
                 })
             },
@@ -136,7 +142,9 @@ impl Hub {
             },
             move |stats| {
                 let tx = tx_for_statistics.clone();
+                let stalls = stalls_for_statistics.clone();
                 Box::pin(async move {
+                    stalls.hold(StallKind::Statistics, StallTarget::Any).await;
                     let _ = tx.send(Event::from(stats));
                 })
             },

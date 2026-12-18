@@ -1,0 +1,135 @@
+name: race_audit_call_teardown_not_pinned_by_parked_statistics_post
+# Covers call-video-1 (docs/findings/2026-12-18-network-race-audit/call-video.md).
+# A frontend that stops answering statistics posts must not hold the call's
+# teardown. The statistics collector awaits the post without racing its
+# cancellation and CallAudio::stop joins that task, so today alice never learns
+# that the call ended, the call slot stays hers and shutdown never completes.
+steps:
+  - actor: alice
+    expect_event:
+      type: ready
+      timeout: 10.0
+      match:
+        version: "*"
+  - actor: bob
+    expect_event:
+      type: ready
+      timeout: 10.0
+      match:
+        version: "*"
+  - concurrent:
+      - actor: alice
+        send:
+          cmd: add_contact
+          args:
+            contact_id: bob
+            peer_id: ${bob.peer_id}
+        expect_ack:
+          ok: true
+      - actor: bob
+        send:
+          cmd: add_contact
+          args:
+            contact_id: alice
+            peer_id: ${alice.peer_id}
+        expect_ack:
+          ok: true
+  - concurrent:
+      - actor: alice
+        send:
+          cmd: start_session
+          args:
+            contact_id: bob
+        expect_ack:
+          ok: true
+      - actor: bob
+        send:
+          cmd: start_session
+          args:
+            contact_id: alice
+        expect_ack:
+          ok: true
+  - actor: alice
+    expect_event:
+      type: session_status
+      timeout: 45.0
+      match:
+        status: Connected
+        peer: ${bob.peer_id}
+  - actor: bob
+    expect_event:
+      type: session_status
+      timeout: 45.0
+      match:
+        status: Connected
+        peer: ${alice.peer_id}
+
+  # --- active call ---
+  - actor: alice
+    send:
+      cmd: start_call
+      args:
+        contact_id: bob
+    expect_ack:
+      ok: true
+  - actor: bob
+    expect_event:
+      type: accept_call_prompt
+      timeout: 20.0
+      match:
+        contact_id: alice
+  - actor: bob
+    send:
+      cmd: accept_call
+      args:
+        request_id: ${bob.request_id}
+        accept: true
+    expect_ack:
+      ok: true
+  - actor: alice
+    expect_event:
+      type: call_state
+      timeout: 20.0
+      match:
+        state: Connected
+  - actor: bob
+    expect_event:
+      type: call_state
+      timeout: 20.0
+      match:
+        state: Connected
+
+  # --- alice's frontend stops answering statistics; bob hangs up ---
+  - actor: alice
+    send:
+      cmd: stall_callback
+      args:
+        kind: statistics
+    expect_ack:
+      ok: true
+  - actor: alice
+    expect_event:
+      type: callback_stalled
+      timeout: 20.0
+      match:
+        callback: statistics
+  - actor: bob
+    send:
+      cmd: end_call
+    expect_ack:
+      ok: true
+  # The parked post must not hold the teardown: alice learns the call ended...
+  - actor: alice
+    expect_event:
+      type: call_state
+      timeout: 10.0
+      match:
+        state: CallEnded
+  # ...and shutdown is acknowledged with the post still parked.
+  - actor: alice
+    send:
+      cmd: shutdown
+    send_timeout: 15.0
+    expect_ack:
+      ok: true
+

@@ -36,6 +36,11 @@ pub enum StallKind {
     AudioInputSampleRate,
     /// The audio host's open_input (call and room controller setup).
     AudioInputOpen,
+    /// The terminal `call_state(CallEnded)` delivery. Every other call state
+    /// is delivered at once, so a call still connects while this is armed.
+    CallEnded,
+    /// The statistics `post`.
+    Statistics,
 }
 
 impl StallKind {

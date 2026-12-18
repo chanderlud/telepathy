@@ -21,10 +21,61 @@ from .test_scenarios import (
 )
 
 __all__ = [
+    "test_race_audit_call_teardown_not_pinned_by_parked_statistics_post",
     "test_race_audit_command_unanswered_when_cli_exits_settles",
     "test_race_audit_end_call_stops_audio_test_and_shutdown_exits",
     "test_race_audit_removing_bystander_contact_keeps_active_call",
+    "test_race_audit_shutdown_acked_while_call_ended_callback_is_parked",
 ]
+
+async def _run_scenario_or_fail(
+    scenario: str,
+    actors: dict[str, CliProcess],
+    finding: str,
+    expectation: str,
+) -> None:
+    """Runs a scenario, naming the finding when it fails at its final step."""
+    try:
+        await _run_scenario_file(scenario, actors, {})
+    except AssertionError as error:
+        pytest.fail(f"BUG {finding}: {expectation}: {error}", pytrace=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_race_audit_shutdown_acked_while_call_ended_callback_is_parked(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+) -> None:
+    """session-3 (room-media-1 on the room path): a parked CallEnded pins shutdown."""
+    _ = topology, profile
+    await _run_scenario_or_fail(
+        "race_audit_shutdown_acked_while_call_ended_callback_is_parked.yaml",
+        cli_pair,
+        "session-3",
+        "shutdown() was not acknowledged while the terminal CallEnded delivery was "
+        "parked; the manager drain joins the session worker that awaits the callback",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_race_audit_call_teardown_not_pinned_by_parked_statistics_post(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+) -> None:
+    """call-video-1: a parked statistics post holds the whole call teardown."""
+    _ = topology, profile
+    await _run_scenario_or_fail(
+        "race_audit_call_teardown_not_pinned_by_parked_statistics_post.yaml",
+        cli_pair,
+        "call-video-1",
+        "the call's teardown waited on a parked statistics post, so CallEnded and the "
+        "shutdown ack did not arrive",
+    )
+
 
 SCENARIOS_ROOT = Path(__file__).resolve().parents[1] / "scenarios"
 # How long a correct CLI needs to acknowledge `end_call` and `shutdown`.

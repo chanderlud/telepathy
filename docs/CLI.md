@@ -98,6 +98,8 @@ frontend.
 | `get_contact` | the contact lookup; the answer is taken when the call arrives | optional filter |
 | `audio_input_sample_rate` | the audio host's input format query (call and room setup) | not allowed |
 | `audio_input_open` | the audio host's input open (call and room controller setup) | not allowed |
+| `call_ended` | the terminal `call_state` `CallEnded` delivery; every other call state is delivered at once | not allowed |
+| `statistics` | the statistics callback | not allowed |
 
 A parked callback is delivered when it is released, so its own event (for
 example `manager_active`) appears after the release.
