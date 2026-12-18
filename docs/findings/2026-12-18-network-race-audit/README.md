@@ -303,6 +303,11 @@ timeout or through a harness error.
   an injected clock.
 - Every test was checked against a minimal candidate fix, confirmed green,
   and the fix reverted.
+- The orchestrator repeated that check independently for runtime-2, runtime-3,
+  session-2, facade-1, facade-2, cli-1 and sys-1, and for session-3,
+  call-video-1 and call-video-2-1 through their system recreations. The
+  directory, session-1, audio and Flutter candidates were validated by their
+  own scopes only.
 - Previously fixed bugs (`docs/solutions/runtime-errors/*`) and the open items
   of the December 1 hunt were treated as background and not re-reported.
 
