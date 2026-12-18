@@ -281,7 +281,9 @@ system suite, final run   10 audit tests failed 3/3; the control test test_call_
 race_audit_ integration tests with 20 busy loops on every core   14 tests run: 0 passed, 14 failed (5/5 each)
 ```
 
-Every test that passed before the audit still passes.
+Every test that passed before the audit still passes. Each of the 14 integration
+reproductions fails on its own named assertion on every attempt; none fails by
+timeout or through a harness error.
 
 
 ## Method
