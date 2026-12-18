@@ -101,8 +101,7 @@ SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/local \
 
 Do not activate this virtualenv. `/usr/bin/python3` may not provide pytest.
 Run every local pytest command through
-`/tmp/telepathy-system-tests-venv/bin/python`, which currently reports
-`pytest 9.1.1` with `-m pytest --version`. The user-namespace runner executes
+`/tmp/telepathy-system-tests-venv/bin/python`. The user-namespace runner executes
 the explicit interpreter passed to it, so retain that path for Compose-backed
 runs. Keep this isolated virtualenv outside the repository.
 
@@ -131,9 +130,6 @@ for pass in $(seq 1 10); do
 done
 exit "${status}"
 ```
-
-Lock-required serialization protects fixed host ports. Do not parallelize this
-loop or bypass the runner lock.
 
 ## Privileged Run
 
