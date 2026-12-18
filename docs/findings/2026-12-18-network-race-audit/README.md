@@ -12,7 +12,8 @@ Four-hour hunt for networking races and other bugs, run on the day the core
 actors refactor (PRs #134 to #136) merged. Audited `master` @ `cbbe3e6e`.
 Seven parallel subagent scopes plus one orchestrator scope ran first, then a
 second wave of three scopes (the audio crate, a second pass on call-video, and
-a second pass on the CLI and harness). Every confirmed finding has a
+a second pass on the CLI and harness), then a short third wave of two passes
+(room registry and connections, and the app again). Every confirmed finding has a
 deterministic test that **fails on the audited code** and passes with the
 candidate fix recorded in its scope doc. No production behaviour change is
 committed: the candidate fixes were applied only to validate the tests. The
@@ -51,8 +52,10 @@ Branch: `codex/network-race-audit`.
 Nineteen root causes, twenty-four IDs (`facade-2` is `runtime-1`, `facade-1` is
 `ux-2`). Suspected and not reproduced: room-media-2 (a contact's saved output
 volume is dropped when its session is retired), ux-S1 to ux-S3 (wired only in
-`main.dart`'s local callback closures), audio-2 and audio-3, and the unbiased
-accept-handle select recorded in cli-system-2.md. Details, fix
+`main.dart`'s local callback closures), audio-2 and audio-3, the unbiased
+accept-handle select recorded in cli-system-2.md, room-2-1 and room-2-2, and
+flutter-2-S1 to S3. The third wave confirmed nothing: its one attempt at a test
+never reached its assertion and is not kept. Details, fix
 directions and the lists of what each scope investigated and ruled out are in
 the scope docs.
 
@@ -110,6 +113,8 @@ asserts its own contract.
 | audio: the `telepathy-audio` crate (second wave) | unit test in `telepathy-audio/src/internal/traits.rs` | [audio.md](audio.md) |
 | cli-system: the CLI protocol and the system-test harness | `telepathy-cli/tests/race_audit_cli.rs`; `test_race_audit_scenarios.py` and five `race_audit_*.yaml` scenarios | [cli-system.md](cli-system.md) |
 | cli-system, second wave: malformed commands and the harness's sender and event paths | `telepathy-cli/tests/race_audit_cli_2.rs`; `test_race_audit_scenarios_2.py` and one `race_audit_*_2.yaml` scenario | [cli-system-2.md](cli-system-2.md) |
+| room, third wave: registry, controller reconcile, connection registry and audio tasks | no reproduction kept (two suspected) | [room-2.md](room-2.md) |
+| flutter, third wave: screens, call and chat widgets, room and settings flows | no reproduction kept (three suspected) | [flutter-2.md](flutter-2.md) |
 
 Integration test files live in `rust/telepathy-core/tests/core_integration_test/`.
 
