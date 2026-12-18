@@ -1,0 +1,144 @@
+name: race_audit_call_controller_not_pinned_by_parked_chat_delivery
+# Covers call-video-2-1 (docs/findings/2026-12-18-network-race-audit/call-video-2.md).
+# A frontend that stops answering a chat message must not freeze the call. The
+# call controller awaits message_received inline in its select loop, so today
+# the peer's Goodbye stays unread while the delivery is parked: no CallEnded,
+# the call slot stays held and shutdown never completes.
+steps:
+  - actor: alice
+    expect_event:
+      type: ready
+      timeout: 10.0
+      match:
+        version: "*"
+  - actor: bob
+    expect_event:
+      type: ready
+      timeout: 10.0
+      match:
+        version: "*"
+  - concurrent:
+      - actor: alice
+        send:
+          cmd: add_contact
+          args:
+            contact_id: bob
+            peer_id: ${bob.peer_id}
+        expect_ack:
+          ok: true
+      - actor: bob
+        send:
+          cmd: add_contact
+          args:
+            contact_id: alice
+            peer_id: ${alice.peer_id}
+        expect_ack:
+          ok: true
+  - concurrent:
+      - actor: alice
+        send:
+          cmd: start_session
+          args:
+            contact_id: bob
+        expect_ack:
+          ok: true
+      - actor: bob
+        send:
+          cmd: start_session
+          args:
+            contact_id: alice
+        expect_ack:
+          ok: true
+  - actor: alice
+    expect_event:
+      type: session_status
+      timeout: 45.0
+      match:
+        status: Connected
+        peer: ${bob.peer_id}
+  - actor: bob
+    expect_event:
+      type: session_status
+      timeout: 45.0
+      match:
+        status: Connected
+        peer: ${alice.peer_id}
+
+  # --- active call ---
+  - actor: alice
+    send:
+      cmd: start_call
+      args:
+        contact_id: bob
+    expect_ack:
+      ok: true
+  - actor: bob
+    expect_event:
+      type: accept_call_prompt
+      timeout: 20.0
+      match:
+        contact_id: alice
+  - actor: bob
+    send:
+      cmd: accept_call
+      args:
+        request_id: ${bob.request_id}
+        accept: true
+    expect_ack:
+      ok: true
+  - actor: alice
+    expect_event:
+      type: call_state
+      timeout: 20.0
+      match:
+        state: Connected
+  - actor: bob
+    expect_event:
+      type: call_state
+      timeout: 20.0
+      match:
+        state: Connected
+
+  # --- alice's frontend stops answering chat; bob sends a message and hangs up ---
+  - actor: alice
+    send:
+      cmd: stall_callback
+      args:
+        kind: message_received
+    expect_ack:
+      ok: true
+  - actor: bob
+    send:
+      cmd: send_chat
+      args:
+        contact_id: alice
+        text: hello
+        attachments: []
+    expect_ack:
+      ok: true
+  - actor: alice
+    expect_event:
+      type: callback_stalled
+      timeout: 20.0
+      match:
+        callback: message_received
+  - actor: bob
+    send:
+      cmd: end_call
+    expect_ack:
+      ok: true
+  # The parked delivery must not hold the call: alice learns the call ended...
+  - actor: alice
+    expect_event:
+      type: call_state
+      timeout: 10.0
+      match:
+        state: CallEnded
+  # ...and shutdown is acknowledged with the delivery still parked.
+  - actor: alice
+    send:
+      cmd: shutdown
+    send_timeout: 15.0
+    expect_ack:
+      ok: true
+

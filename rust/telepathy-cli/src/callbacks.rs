@@ -50,6 +50,7 @@ impl Hub {
         let stalls_for_session_status = self.stalls.clone();
         let stalls_for_call_state = self.stalls.clone();
         let stalls_for_statistics = self.stalls.clone();
+        let stalls_for_message = self.stalls.clone();
         let stalls_for_manager = self.stalls.clone();
         let stalls_for_accept = self.stalls.clone();
 
@@ -150,7 +151,11 @@ impl Hub {
             },
             move |message| {
                 let tx = tx_for_message.clone();
+                let stalls = stalls_for_message.clone();
                 Box::pin(async move {
+                    stalls
+                        .hold(StallKind::MessageReceived, StallTarget::Any)
+                        .await;
                     let _ = tx.send(Event::from(message));
                 })
             },

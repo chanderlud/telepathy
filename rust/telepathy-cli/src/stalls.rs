@@ -41,6 +41,8 @@ pub enum StallKind {
     CallEnded,
     /// The statistics `post`.
     Statistics,
+    /// The chat `message_received` delivery.
+    MessageReceived,
 }
 
 impl StallKind {
