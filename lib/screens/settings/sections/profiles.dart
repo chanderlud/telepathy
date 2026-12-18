@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
@@ -44,7 +46,7 @@ class ProfileSettingsState extends State<ProfileSettings> {
       return;
     }
 
-    profilesController.createProfile(profileName);
+    unawaited(profilesController.createProfile(profileName));
     _profileNameInput.clear();
     _profileNameError = null;
     Navigator.of(dialogContext).pop();
@@ -61,7 +63,7 @@ class ProfileSettingsState extends State<ProfileSettings> {
     bool deleting = false;
     String? deleteError;
 
-    showTpDialog<void>(
+    unawaited(showTpDialog<void>(
       context: context,
       builder: (BuildContext dialogContext) {
         return StatefulBuilder(
@@ -150,12 +152,12 @@ class ProfileSettingsState extends State<ProfileSettings> {
           );
         });
       },
-    );
+    ));
   }
 
   void _showCreateDialog(ProfilesController profilesController) {
     _profileNameError = null;
-    showTpDialog<void>(
+    unawaited(showTpDialog<void>(
       context: context,
       builder: (BuildContext context) {
         return StatefulBuilder(
@@ -197,7 +199,7 @@ class ProfileSettingsState extends State<ProfileSettings> {
           },
         );
       },
-    );
+    ));
   }
 
   @override
@@ -285,8 +287,8 @@ class ProfileSettingsState extends State<ProfileSettings> {
                         TpIconButton(
                             tooltip: 'Copy Peer ID',
                             onPressed: () {
-                              Clipboard.setData(
-                                  ClipboardData(text: profile.peerId));
+                              unawaited(Clipboard.setData(
+                                  ClipboardData(text: profile.peerId)));
                             },
                             icon: const TpIcon(
                               TpIcons.copy,

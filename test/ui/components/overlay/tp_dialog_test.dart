@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -334,7 +336,7 @@ void main() {
   testWidgets('the keyboard leaves the actions visible and the form scrollable',
       (WidgetTester tester) async {
     await pumpInShell(tester, const Text('Rooms'), size: const Size(400, 800));
-    showTpDialog<void>(
+    unawaited(showTpDialog<void>(
       context: tester.element(find.text('Rooms')),
       builder: (BuildContext context) => TpDialog(
         title: const Text('Add Room'),
@@ -350,7 +352,7 @@ void main() {
           TpButton(label: 'Create Room', onPressed: Navigator.of(context).pop),
         ],
       ),
-    );
+    ));
     await tester.pumpAndSettle();
 
     final Finder action = find.widgetWithText(TpButton, 'Create Room');

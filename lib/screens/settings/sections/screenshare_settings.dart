@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/core/constants/audio_constants.dart'
@@ -37,13 +39,13 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
     var recordingConfigFuture =
         networkSettingsController.screenshareConfig.recordingConfig();
 
-    Future.wait([capabilitiesFuture, recordingConfigFuture])
+    unawaited(Future.wait([capabilitiesFuture, recordingConfigFuture])
         .then((List<dynamic> results) {
       if (!mounted) return;
       _capabilities = results[0];
       _recordingConfig = results[1];
       setState(() {});
-    });
+    }));
   }
 
   void initTemporaryConfig(
@@ -239,7 +241,8 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
                       return;
                     }
 
-                    networkSettingsController.saveScreenshareConfig();
+                    unawaited(
+                        networkSettingsController.saveScreenshareConfig());
                     setState(() {
                       _temporaryConfig = null;
                       _loading = false;

@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:collection/collection.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
+import 'package:telepathy/core/utils/dialog_utils.dart';
 import 'package:telepathy/core/utils/room_format_utils.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
@@ -261,13 +264,21 @@ class _AddContactFormState extends State<_AddContactForm> {
       return;
     }
 
+    final Contact contact;
     try {
-      final Contact contact = profilesController.addContact(nickname, peerId);
-      telepathy.startSession(contact: contact);
-      Navigator.pop(context);
-    } on DartError catch (_) {
+      contact = profilesController.addContact(nickname, peerId);
+    } on DartError {
       setState(() => _error = 'Invalid peer ID');
+      return;
     }
+
+    final navigator = Navigator.of(context);
+    navigator.pop();
+    unawaited(reportBackendError(
+      navigator.context,
+      'Session failed',
+      () => telepathy.startSession(contact: contact),
+    ));
   }
 
   @override

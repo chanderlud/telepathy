@@ -100,8 +100,8 @@ Future<void> main(List<String> args) async {
 
   final soundPlayer =
       SoundPlayer(outputVolume: audioSettingsController.soundVolume);
-  soundPlayer.updateOutputDevice(
-      deviceId: audioSettingsController.outputDeviceId);
+  unawaited(soundPlayer.updateOutputDevice(
+      deviceId: audioSettingsController.outputDeviceId));
   soundPlayer.updateOutputVolume(volume: audioSettingsController.soundVolume);
 
   ArcHost host = soundPlayer.host();
@@ -268,7 +268,12 @@ Future<void> main(List<String> args) async {
 
   // attempt to open sessions with all contacts
   for (Contact contact in profilesController.contacts.values) {
-    telepathy.startSession(contact: contact);
+    unawaited(telepathy.startSession(contact: contact).onError(
+      (DartError error, _) {
+        DebugConsole.warn(
+            'Could not start session with ${contact.nickname()}: ${error.message}');
+      },
+    ));
   }
 
   final audioDevices = AudioDevices(telepathy: telepathy);
@@ -284,14 +289,17 @@ Future<void> main(List<String> args) async {
   telepathy.setDenoise(denoise: audioSettingsController.useDenoise);
   telepathy.setPlayCustomRingtones(
       play: preferencesController.playCustomRingtones);
-  telepathy.setInputDevice(deviceId: audioSettingsController.inputDeviceId);
-  telepathy.setOutputDevice(deviceId: audioSettingsController.outputDeviceId);
+  unawaited(telepathy.setInputDevice(
+      deviceId: audioSettingsController.inputDeviceId));
+  unawaited(telepathy.setOutputDevice(
+      deviceId: audioSettingsController.outputDeviceId));
   telepathy.setSendCustomRingtone(
       send: preferencesController.customRingtoneFile != null);
   telepathy.setEfficiencyMode(enabled: preferencesController.efficiencyMode);
 
   if (audioSettingsController.denoiseModel != null) {
-    updateDenoiseModel(audioSettingsController.denoiseModel, telepathy);
+    unawaited(
+        updateDenoiseModel(audioSettingsController.denoiseModel, telepathy));
   }
 
   final InterfaceController interfaceController =

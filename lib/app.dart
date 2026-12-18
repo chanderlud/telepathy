@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:provider/provider.dart';
 import 'package:telepathy/core/utils/index.dart';
@@ -26,7 +28,7 @@ class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
     super.initState();
     if (isDesktopPlatform) {
       windowManager.addListener(this);
-      _initWindow();
+      unawaited(_initWindow());
     }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _warnIfProfilesAreSessionOnly();

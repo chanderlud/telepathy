@@ -141,9 +141,11 @@ class ContactsList extends StatelessWidget {
                                 SizedBox.square(
                                   dimension: 28,
                                   child: TpIconButton(
-                                    onPressed: () {
-                                      telepathy.restartManager();
-                                    },
+                                    onPressed: () => reportBackendError(
+                                      context,
+                                      'Session manager restart failed',
+                                      telepathy.restartManager,
+                                    ),
                                     constraints: const BoxConstraints.tightFor(
                                       width: 28,
                                       height: 28,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:core';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -252,7 +253,7 @@ class SettingsPageState extends State<SettingsPage>
     return PopScope<Object?>(
       canPop: _section != SettingsSection.networking,
       onPopInvokedWithResult: (bool didPop, Object? result) {
-        if (!didPop) _leave(fromSystemBack: true);
+        if (!didPop) unawaited(_leave(fromSystemBack: true));
       },
       child: page,
     );

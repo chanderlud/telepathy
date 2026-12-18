@@ -63,11 +63,11 @@ abstract final class TpToast {
   static void _announce(BuildContext context, String message) {
     final view = View.maybeOf(context);
     if (view == null) return;
-    SemanticsService.sendAnnouncement(
+    unawaited(SemanticsService.sendAnnouncement(
       view,
       message,
       Directionality.maybeOf(context) ?? TextDirection.ltr,
-    );
+    ));
   }
 }
 

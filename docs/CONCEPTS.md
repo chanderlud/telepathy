@@ -35,6 +35,8 @@ Availability changes wake waiting call requests; a request only acquires call ow
 ### Session
 The per-peer state machine wrapping one connection; each peer has at most one current session in the session map. A session outlives individual calls and rooms.
 
+Leaving the session manager's `Active` state ends the sessions from that iteration. Frontends retire their cached session statuses at that transition.
+
 ### Glare
 Both peers dial each other at the same time, producing two connections. Resolution is deterministic: the connection on which the lower-pubkey side is the client wins on both ends.
 

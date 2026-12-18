@@ -56,7 +56,7 @@ class _CallControlsState extends State<CallControls> {
 
   @override
   void dispose() {
-    _videoFailures.cancel();
+    unawaited(_videoFailures.cancel());
     _notifier.dispose();
     super.dispose();
   }
@@ -367,20 +367,17 @@ class _CallControlsState extends State<CallControls> {
                                       return;
                                     }
 
-                                    List<int> bytes = stateController.isMuted
-                                        ? await readSeaBytes('unmute')
-                                        : await readSeaBytes('mute');
+                                    stateController.mute();
+                                    final bool muted = stateController.isMuted;
+                                    telepathy.setMuted(muted: muted);
+
+                                    final sound = muted ? 'mute' : 'unmute';
+                                    final bytes = await readSeaBytes(sound);
                                     otherSoundHandle = await playSoundEffect(
                                       player: player,
                                       bytes: bytes,
-                                      sound: stateController.isMuted
-                                          ? 'unmute'
-                                          : 'mute',
+                                      sound: sound,
                                     );
-
-                                    stateController.mute();
-                                    telepathy.setMuted(
-                                        muted: stateController.isMuted);
                                   },
                                   icon: TpIcon(stateController.isDeafened |
                                           stateController.isMuted
@@ -392,27 +389,21 @@ class _CallControlsState extends State<CallControls> {
                                       ? 'Undeafen'
                                       : 'Deafen',
                                   onPressed: () async {
-                                    List<int> bytes = stateController.isDeafened
-                                        ? await readSeaBytes('deafen')
-                                        : await readSeaBytes('undeafen');
+                                    stateController.deafen();
+                                    final bool deafened =
+                                        stateController.isDeafened;
+                                    telepathy.setDeafened(deafened: deafened);
+                                    telepathy.setMuted(
+                                        muted: stateController.isMuted);
+
+                                    final sound =
+                                        deafened ? 'deafen' : 'undeafen';
+                                    final bytes = await readSeaBytes(sound);
                                     otherSoundHandle = await playSoundEffect(
                                       player: player,
                                       bytes: bytes,
-                                      sound: stateController.isDeafened
-                                          ? 'deafen'
-                                          : 'undeafen',
+                                      sound: sound,
                                     );
-
-                                    stateController.deafen();
-                                    telepathy.setDeafened(
-                                        deafened: stateController.isDeafened);
-
-                                    if (stateController.isDeafened &&
-                                        stateController.isMuted) {
-                                      telepathy.setMuted(muted: true);
-                                    } else {
-                                      telepathy.setMuted(muted: false);
-                                    }
                                   },
                                   icon: TpIcon(
                                       stateController.isDeafened

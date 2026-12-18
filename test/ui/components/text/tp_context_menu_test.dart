@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -79,7 +81,7 @@ void main() {
       expect(_menuRect(tester).topLeft, const Offset(120, 80));
 
       bool closed = false;
-      opened.single.then((_) => closed = true);
+      unawaited(opened.single.then((_) => closed = true));
       await tester.tap(find.text('View in Folder'));
       await tester.pumpAndSettle();
 
@@ -180,7 +182,7 @@ void main() {
       expect(chatFocus.hasPrimaryFocus, isTrue);
       await _rightClick(tester, const Offset(100, 100));
       bool closed = false;
-      opened.single.then((_) => closed = true);
+      unawaited(opened.single.then((_) => closed = true));
       await _key(tester, LogicalKeyboardKey.end);
       expect(_hasFocus(tester, 'Delete'), isTrue);
 

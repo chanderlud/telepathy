@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
@@ -203,11 +204,12 @@ class ChatWidgetState extends State<ChatWidget> {
   }
 
   void showAttachmentMenu(Offset position, File? file) {
-    showChatAttachmentMenu(context, globalPosition: position, file: file);
+    unawaited(
+        showChatAttachmentMenu(context, globalPosition: position, file: file));
   }
 
   void showImagePreview(Image image) {
-    showTpDialog<void>(
+    unawaited(showTpDialog<void>(
       context: context,
       builder: (BuildContext context) {
         return GestureDetector(
@@ -222,6 +224,6 @@ class ChatWidgetState extends State<ChatWidget> {
           ),
         );
       },
-    );
+    ));
   }
 }
