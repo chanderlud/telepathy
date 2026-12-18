@@ -187,18 +187,32 @@ run was made with every core busy.
 | `race_audit_call_video_parked_statistics_post_pins_call_teardown` | 20/20, one run under load | |
 | `race_audit_facade_removing_bystander_contact_ends_active_call` | 15/15 | |
 | `race_audit_facade_identity_switch_commit_before_first_start_never_returns` | 10/10 | |
-| `race_audit_cli_audio_test_blocks_end_call_and_shutdown` | see final run | |
-| `race_audit_cli_sigint_is_ignored_while_audio_test_runs` | see final run | |
-| `race_audit_cli_restart_manager_before_first_start_never_answers` | 5/5 | |
+| `race_audit_cli_audio_test_blocks_end_call_and_shutdown` | 13/13 over three runs | 5/5 in the final run |
+| `race_audit_cli_sigint_is_ignored_while_audio_test_runs` | 13/13 over three runs | 5/5 in the final run |
+| `race_audit_cli_restart_manager_before_first_start_never_answers` | 14/14 over three runs | 5/5 in the final run |
 | `test_race_audit_removing_bystander_contact_keeps_active_call` (system) | 3/3 | passed with the candidate fix |
 | `test_race_audit_end_call_stops_audio_test_and_shutdown_exits` (system) | 3/3 | passed with the candidate fix |
 | `test_race_audit_command_unanswered_when_cli_exits_settles` (system) | 3/3 | passed with the candidate fix |
-| `test_race_audit_shutdown_acked_while_call_ended_callback_is_parked` (system) | 3/3 | |
-| `test_race_audit_call_teardown_not_pinned_by_parked_statistics_post` (system) | 3/3 | |
+| `test_race_audit_shutdown_acked_while_call_ended_callback_is_parked` (system) | 3/3 | passed with the candidate fix |
+| `test_race_audit_call_teardown_not_pinned_by_parked_statistics_post` (system) | 3/3 | passed with the candidate fix |
 | `test/network_race_audit_test.dart` (7 tests) | 7/7 each, one run under load | one test per surface |
 
 The system suite reruns a failed attempt twice (`SYSTEM_TEST_RERUNS = 2`), so
 3/3 there is every attempt of the run.
+
+Final run on the committed tree, default nextest profile:
+
+```
+core integration suite    167 tests run: 155 passed, 12 failed            (the 12 are the race_audit_ tests, 5/5 each)
+main suite                402 tests run: 398 passed, 4 failed, 2 skipped  (the 4 are the audit tests, 5/5 each)
+telepathy-cli crate        21 tests run:  18 passed,  3 failed            (the 3 are race_audit_cli, 5/5 each)
+flutter test (audit file + architecture)                    +29 -7        (the 7 are the audit tests)
+system suite, final run    5 audit tests failed 3/3; the control test test_call_stop_session_during_active_call passed
+race_audit_ integration tests with 20 busy loops on every core   12 tests run: 0 passed, 12 failed (5/5 each)
+```
+
+Every test that passed before the audit still passes.
+
 
 ## Method
 
