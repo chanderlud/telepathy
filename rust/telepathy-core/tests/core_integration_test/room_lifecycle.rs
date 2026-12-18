@@ -207,10 +207,9 @@ async fn stale_room_goodbye_during_rejoin_negotiation_survives_until_peer_affirm
     wait_for_room_join_count(&call_states_a, &peer_b, 1).await;
     connected_gate_b.wait_for_connected().await;
 
-    // Alice's session must fully exit her gen-1 handshake before the rejoin:
-    // the handshake post-loop drains a pending start_call permit, so notifying
-    // before it finishes would consume her gen-2 negotiation trigger. Her next
-    // idle-loop wait proves the post-loop completed.
+    // Alice's session must fully exit her gen-1 handshake before the rejoin,
+    // so that the gen-2 room notification finds her idle and her post-loop
+    // permit drain has run. Her next idle-loop wait proves it completed.
     let alice_idle_markers = &["session_waiting_for_event", &peer_b];
     let alice_idle_count = log_lines_containing(alice_idle_markers).len();
     client_a.telepathy.end_call().await;
@@ -253,10 +252,11 @@ async fn stale_room_goodbye_during_rejoin_negotiation_survives_until_peer_affirm
     client_b.telepathy.shutdown().await;
 }
 
-/// Keep the unscoped start regression separate from generation-tagged
-/// room notifications. Bob's parked Connected callback holds the handshake
-/// at admission. A start left there must not dial Alice as a direct call
-/// after hang-up, even briefly, or block the next join.
+/// Keep the bare start regression separate from generation-tagged room
+/// notifications. Bob's parked Connected callback holds the handshake at
+/// admission. A start permit carries the slot generation it was issued for,
+/// so one that names no pending outgoing call must not dial Alice as a direct
+/// call after hang-up, even briefly, or block the next join.
 #[tokio::test(flavor = "multi_thread")]
 async fn aborted_room_admission_discards_latched_start_call_permit() {
     init_test_tracing();
@@ -1561,9 +1561,9 @@ async fn room_end_releases_slot_and_allows_rejoin() {
         .await
         .expect("client_b should have RoomState after first join");
 
-    // Inject an unscoped start on both legs. Even though room notifications
-    // now carry a generation, a pending start must still be drained before
-    // either session returns to idle and could initiate a direct call.
+    // Inject a bare start notification on both legs. A start permit carries the
+    // slot generation it was issued for, so the idle loop must discard one that
+    // names no pending outgoing call before it could initiate a direct call.
     let a_session_for_b = client_a
         .telepathy
         .session(&contact_b.get_peer_id())
@@ -1597,9 +1597,9 @@ async fn room_end_releases_slot_and_allows_rejoin() {
         "client_b room_state should be cleared after end_call; a stale controller would still be holding the entry"
     );
 
-    // Stability window: with the seeded permit, `room_handshake` must discard
-    // it before returning control to `session_inner`, otherwise the slot
-    // flips to `PendingOutgoing`/`ActiveDirect` for the former room peer.
+    // Stability window: with the seeded notification, the idle loop must discard
+    // the permit instead of dialing, otherwise the slot flips to
+    // `PendingOutgoing`/`ActiveDirect` for the former room peer.
     assert_slot_remains_outside_direct_call_states(
         &client_a,
         &contact_b.get_peer_id(),
