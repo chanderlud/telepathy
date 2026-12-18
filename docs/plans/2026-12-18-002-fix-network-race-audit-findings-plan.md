@@ -39,18 +39,20 @@ Verdicts come from reading the cited code on `cbbe3e6e` and from running every R
 CLI and Flutter reproduction once with `--retries 0` on the audit branch (`c60d591a`).
 All 14 core integration tests, the four CLI tests, the audio test and the seven Flutter
 tests failed on their own finding assertions. The runtime-3 unit test failed on an
-`unwrap()`. The ten system recreations were reviewed by reading only: they need
-`run-privileged.sh`, and each mirrors a core or CLI test that did run.
+`unwrap()`. The ten system recreations ran through `run-privileged.sh` (artifacts in
+`/tmp/telepathy-system-tests-artifacts/review/run-WoCxbI`): all ten failed every
+attempt (one run plus two reruns each) on their own `BUG` message, at the step under
+test and never in topology setup.
 
 "Survives the fix" says whether the test, unchanged, still describes the right contract
 after the fix this plan recommends.
 
 | ID | Legitimate | Severity | Fails first | Survives the fix | Notes |
 |---|---|---|---|---|---|
-| session-3 | Yes | High | Yes (core); system by reading | Yes | One of many inline callback sites (phase 1) |
+| session-3 | Yes | High | Yes (core and system) | Yes | One of many inline callback sites (phase 1) |
 | room-media-1 | Yes | High | Yes | Yes, if the dispatcher still finishes deliveries after shutdown | Its sanity check releases the park after `shutdown()` and expects the callback to complete |
-| call-video-1 | Yes | High | Yes | Yes | Holds the slot and the microphone, not only `shutdown()` |
-| call-video-2-1 | Yes | High | Yes (both tests) | Yes | Chat delivery blocks the controller's whole `select!` |
+| call-video-1 | Yes | High | Yes (core and system) | Yes | Holds the slot and the microphone, not only `shutdown()` |
+| call-video-2-1 | Yes | High | Yes (both core tests and system) | Yes | Chat delivery blocks the controller's whole `select!` |
 | directory-1 | Yes | Medium | Yes | Passes by construction | After phase 2 its interleaving cannot be set up, so it cannot fail on its finding again; add unit tests on the merged turn |
 | directory-2 | Yes | Medium | Yes | Passes by construction | Same |
 | directory-3 | Yes | Medium | Yes | **No**: its precondition needs the two-turn window | Replace (phase 2) |
@@ -61,12 +63,12 @@ after the fix this plan recommends.
 | session-2 | Yes | Medium | Yes | Yes, with the phase 4 fix as written | Writes `ringtone.sea` into the package directory, which every test process in the run shares |
 | audio-1 | Yes, broader than described | Low per call, cumulative | Yes | Yes, with a bounded wait | The reader's check-then-wait loses wakeups, and `WebAudioWrapper::drop` has the same notify-before-abandon order |
 | ux-1 | Yes | Medium | Yes (3) | Yes | A class of bug: futures discarded at UI call sites |
-| ux-2 / facade-1 | Yes | High | Yes (Flutter, core); system by reading | Only one layer's tests can survive | Phase 3 |
+| ux-2 / facade-1 | Yes | High | Yes (Flutter, core and system) | Only one layer's tests can survive | Phase 3 |
 | ux-3 | Yes | Medium | Yes | Yes | Verified: a drained session is no longer current, so `emit_inactive` is skipped |
 | ux-4 | Yes | Low | Yes (2) | Yes | Also a swapped deafen/undeafen sound |
-| cli-1 | Yes | Medium; blocks every scenario that wants an audio test | Yes (2) | Yes | |
-| cli-2-1 | Yes | Low | Yes | Yes | |
-| sys-1, sys-2-1, sys-2-2 | Yes | Medium for CI; a hang runs to the 40 min job timeout | By reading | Yes | |
+| cli-1 | Yes | Medium; blocks every scenario that wants an audio test | Yes (2 CLI, 1 system) | Yes | |
+| cli-2-1 | Yes | Low | Yes (CLI and 2 system) | Yes | |
+| sys-1, sys-2-1, sys-2-2 | Yes | Medium for CI; a hang runs to the 40 min job timeout | Yes (system) | Yes | |
 
 Found during review and confirmed by reading: **get_contact pins teardown.**
 `session/connect.rs:45` and `session/bootstrap.rs:52` await the frontend's lookup without
