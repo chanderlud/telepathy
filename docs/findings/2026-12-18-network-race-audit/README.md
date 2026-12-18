@@ -32,6 +32,7 @@ Branch: `codex/network-race-audit`.
 | session-3 | core, session | Confirmed | session workers deliver frontend callbacks inline and the manager drain joins them, so a frontend that stops answering `CallEnded` pins `shutdown()` forever | `race_audit_session_shutdown_waits_for_parked_call_ended_callback`; system `test_race_audit_shutdown_acked_while_call_ended_callback_is_parked` |
 | room-media-1 | core, room | Confirmed | the room controller awaits its terminal `CallEnded` inline and `shutdown()` joins that task: same invariant as session-3 on the room path | `race_audit_room_media_shutdown_pinned_by_parked_room_call_ended` |
 | call-video-1 | core, call | Confirmed | the statistics collector awaits the frontend's `post` without racing cancellation and `CallAudio::stop` joins it: a parked post leaves the slot held, no `CallEnded`, device streams open, later calls `CallAlreadyActive`, and `shutdown()` stuck | `race_audit_call_video_parked_statistics_post_pins_call_teardown`; system `test_race_audit_call_teardown_not_pinned_by_parked_statistics_post` |
+| audio-1 | `telepathy-audio` | Confirmed | the ring-buffer reader checks for an abandoned producer only before an unbounded wait, and the sender notifies before it drops that producer; a reader woken in that window re-parks forever and the call's processor thread is leaked | `internal::traits::tests::ring_buffer_input_reader_woken_before_abandon_still_reaches_eof` (`telepathy-audio` lib test) |
 | ux-1 | Flutter | Confirmed | `startSession` and `restartManager` futures are discarded at three call sites, so the backend's error escapes unhandled and the button looks dead | three tests in `test/network_race_audit_test.dart` |
 | ux-2 (= facade-1) | Flutter and core | Confirmed | the contact delete lock only covers the call's own contact, and `stopSession` on any contact replaces the whole runtime, which ends a call with a different peer | `ux-2: deleting a contact while on a call with someone else is refused`; `race_audit_facade_removing_bystander_contact_ends_active_call`; system `test_race_audit_removing_bystander_contact_keeps_active_call` |
 | ux-3 | Flutter | Confirmed | session statuses outlive the manager iteration that created them: after any restart, contacts stay "connected" with call buttons that cannot work | `ux-3: a manager restart retires the session statuses the rows show` |
@@ -39,11 +40,12 @@ Branch: `codex/network-race-audit`.
 | cli-1 | `telepathy-cli` | Confirmed (two surfaces) | `audio_test` runs inside the sequential command loop until an `end_call` reaches the backend, so the `end_call`, `shutdown` and Ctrl-C sent while it runs are never handled | `race_audit_cli_audio_test_blocks_end_call_and_shutdown`; `race_audit_cli_sigint_is_ignored_while_audio_test_runs`; system `test_race_audit_end_call_stops_audio_test_and_shutdown_exits` |
 | sys-1 | system-test harness | Confirmed | a CLI that exits with a command outstanding leaves that command's sender pending forever, so a test awaiting `send()` hangs until the job timeout | `test_race_audit_command_unanswered_when_cli_exits_settles` |
 
-Fifteen root causes, nineteen IDs (`facade-2` is `runtime-1`, `facade-1` is
+Sixteen root causes, twenty IDs (`facade-2` is `runtime-1`, `facade-1` is
 `ux-2`). Suspected and not reproduced: room-media-2 (a contact's saved output
 volume is dropped when its session is retired), ux-S1 to ux-S3 (wired only in
-`main.dart`'s local callback closures). Details, fix directions and the lists
-of what each scope investigated and ruled out are in the scope docs.
+`main.dart`'s local callback closures), audio-2 and audio-3. Details, fix
+directions and the lists of what each scope investigated and ruled out are in
+the scope docs.
 
 ## How to run the reproductions
 
@@ -58,6 +60,9 @@ cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core --test core_
 
 # the scheduler reproduction, with an injected clock (runtime-3)
 cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core -E 'test(keeps_redialing_a_member)'
+
+# the audio crate reproduction (1 test)
+cargo nextest run --manifest-path rust/Cargo.toml -p telepathy-audio --lib -E 'test(ring_buffer_input_reader_woken_before_abandon)'
 
 # the CLI process reproductions (3 tests)
 cargo nextest run --manifest-path rust/Cargo.toml -p telepathy-cli --test race_audit_cli --no-fail-fast
@@ -90,6 +95,7 @@ asserts its own contract.
 | call-video: call slot, controller, ports; video sessions | `race_audit_call-video.rs` | [call-video.md](call-video.md) |
 | facade: operations that cross owners through `TelepathyHandle` | `race_audit_facade.rs` | [facade.md](facade.md) |
 | flutter-ux: controllers, screens, widgets | `test/network_race_audit_test.dart` | [flutter-ux.md](flutter-ux.md) |
+| audio: the `telepathy-audio` crate (second wave) | unit test in `telepathy-audio/src/internal/traits.rs` | [audio.md](audio.md) |
 | cli-system: the CLI protocol and the system-test harness | `telepathy-cli/tests/race_audit_cli.rs`; `test_race_audit_scenarios.py` and four `race_audit_*.yaml` scenarios | [cli-system.md](cli-system.md) |
 
 Integration test files live in `rust/telepathy-core/tests/core_integration_test/`.
@@ -167,6 +173,14 @@ scenario arms one.
 | ux-3 | after a restart every contact still shows as connected; the call button then fails after a 30 s wait | retire session statuses when the manager leaves `Active` |
 | ux-4 | mute and deafen lag behind their sound effect | apply the state and the backend call before loading the sound |
 
+### G. The audio crate
+
+| ID | What happens | Fix direction |
+|---|---|---|
+| audio-1 | `RingBufferInput::read_into` can miss the end of its stream and wait forever, so the call's processor thread (with its denoise state, encoder and buffer pool) is never joined | re-check abandonment after every wake, for example with a bounded wait |
+| audio-2 (suspected) | the Windows overlay's `CONNECTED` flag is set only by the direct call controller, so a room call shows "Disconnected" beside live statistics | set it from the room path too |
+| audio-3 (suspected) | the ringtone cancel fade barely attenuates before the hard cut to silence, and a volume change never reaches a sound that is already playing | fade over a fixed duration and read the volume per buffer |
+
 ## Determinism evidence
 
 Every test below failed on every attempt on `cbbe3e6e`. "Under load" means the
@@ -180,6 +194,7 @@ run was made with every core busy.
 | `race_audit_runtime_restart_manager_never_returns_without_a_started_manager` | 15/15, 5/5 under load | |
 | `race_audit_runtime_cancelled_join_reports_call_already_active_after_readiness_wait` | 15/15, 5/5 under load | |
 | `keeps_redialing_a_member_whose_every_dial_published_a_session` | 5/5 | 30 ms per attempt, injected clock |
+| `ring_buffer_input_reader_woken_before_abandon_still_reaches_eof` (audio) | 25/25 over five runs | about 3.2 s per attempt |
 | `race_audit_session_promoted_candidate_prompts_for_offer_abandoned_while_parked` | 19/19, one run under load | |
 | `race_audit_session_caller_keeps_ringing_after_callee_prompt_expired` | 22/22, two runs under load | |
 | `race_audit_session_shutdown_waits_for_parked_call_ended_callback` | 20/20, one run under load | |
