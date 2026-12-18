@@ -84,5 +84,5 @@ Before handing off substantial Rust work:
 
 1. Run the main suite.
 2. Run the stress suite when applicable.
-3. Use the `system-tests` skill and run the applicable system suite.
-4. Report any skipped, failing, flaky, or unavailable tests and why.
+3. Use the `system-tests` skill and run the applicable system suite. If the local user-namespace runner cannot start in this environment, run the privileged runner instead; agents are authorized to use `sudo` for it without asking.
+4. Report any skipped, failing, flaky, or unavailable tests and why. A suite counts as unavailable only after every runner the `system-tests` skill describes has failed; include the commands and errors.
