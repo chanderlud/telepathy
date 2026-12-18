@@ -20,7 +20,8 @@ excuse skipping it. Pick the runner from what the host allows:
    user-namespace runner.
 2. Otherwise, if `sudo -n true` succeeds, use the privileged runner. Agents
    have standing permission to do this, including in sandboxed Coder
-   workspaces, without asking the user first.
+   workspaces, without asking the user first. In a task-capped workspace, run
+   it in a transient scope as described under Task-capped workspaces.
 3. Report the suite as unavailable only when neither runner can start pytest.
    Quote each failing command and its error.
 
@@ -165,14 +166,43 @@ The privileged runner writes no `manifest.json`, so set `SYSTEM_TEST_ORDER_SEED`
 yourself when you need a replayable order; pytest prints it in its header as
 `system_test_order_seed=...` and next to each failed nodeid.
 
-Sandboxed workspaces often cap processes and threads; read
-`/sys/fs/cgroup/pids.max`. The default 16 xdist workers can exhaust an 8192 cap,
-which shows up as `BlockingIOError: [Errno 11] Resource temporarily unavailable`
-in `debug.json`, then idle workers and a stalled run. On such hosts append
-`-n 4` to the pytest arguments. A smaller worker count is a capacity
-adjustment for this host; keep running the full suite.
+### Task-capped workspaces
 
-CI:
+Agent workspaces can cap tasks per systemd unit. In Coder workspaces every agent
+command runs inside `codex-workspace-maintenance.service`, whose default
+`TasksMax` is 1228 and is shared by all agents. The twenty-client room test
+alone needs about 560 threads, and other agents in the unit often hold several
+hundred more. Runs inside the unit then fail with
+`BlockingIOError: [Errno 11] Resource temporarily unavailable` or
+`failed to spawn thread` in `debug.json`, and can stall with idle workers.
+Check the cap for your own cgroup:
+
+```sh
+cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/pids.max"
+```
+
+If it prints a number below 4096, run the privileged wrapper in a transient
+systemd scope with its own task limit. Agents are authorized to do this without
+asking; the scope ends with the run and changes no unit configuration.
+
+```sh
+sudo systemd-run --scope --quiet -p TasksMax=6144 -- \
+  runuser -u "$(id -un)" -- env HOME="$HOME" PATH="$PATH" \
+  XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
+  SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/privileged \
+  system-tests/run-privileged.sh \
+  /tmp/telepathy-system-tests-venv/bin/python -m pytest system-tests/tests \
+  --test-iterations 1 --save-artifacts failures
+```
+
+`runuser` drops back to the calling user, as the wrapper requires. Pass
+`SYSTEM_TEST_ORDER_SEED` and `RUST_LOG` through the same `env` when needed.
+Lowering `-n` does not fix it: a `-n 4` run inside the capped unit still lost
+three tests to `Errno 11`, because the room tests share the cap with every
+other agent process. Treat `Errno 11` failures from a capped run as environment
+evidence and rerun in a scope before reporting results.
+
+### CI
 
 ```sh
 SYSTEM_TEST_ARTIFACTS_DIR=system-tests/artifacts \
@@ -235,6 +265,9 @@ interruption.
   namespaces. Run the same command through `system-tests/run-privileged.sh`
   if `sudo -n true` succeeds; agents do not need to ask first.
 - Slirp startup failure: inspect the run's `slirp.log`; install `slirp4netns`.
+- `Errno 11` or `failed to spawn thread` in `debug.json`: the run hit a
+  cgroup task cap. Rerun in a transient scope as described under Task-capped
+  workspaces.
 - Compose failure: inspect `relay.log` and `dns.log`; check fixed ports and the
   system-test lock.
 - Namespace or netem failure: inspect topology snapshots and `cleanup.json`; do

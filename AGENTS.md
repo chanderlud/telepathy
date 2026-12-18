@@ -44,7 +44,7 @@ Agents have standing permission to run privileged test entrypoints, including no
 
 A sandbox, missing namespace support, or a failed preflight is never a reason to skip a required suite. When the normal runner fails for an environmental reason, switch to the privileged runner (for system tests, `system-tests/run-privileged.sh` as described in the system-tests skill) and finish the run. Report a suite as unavailable only after the privileged path has also failed, and include the commands you ran and the errors they produced. "Could not run in this environment" without that evidence is an incomplete handoff.
 
-This permission covers running the repository's test entrypoints. It does not cover persistently changing host policy, such as sysctl or AppArmor settings, unless the user asks for environment setup.
+This permission covers running the repository's test entrypoints, including wrapping them in a transient `sudo systemd-run --scope` with a higher task limit when the agent's own cgroup caps tasks (see the system-tests skill). It does not cover persistently changing host policy, such as sysctl, AppArmor, or systemd unit settings, unless the user asks for environment setup.
 
 ## Flutter UI
 

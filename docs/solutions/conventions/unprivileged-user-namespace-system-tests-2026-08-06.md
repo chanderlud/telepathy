@@ -117,6 +117,10 @@ real forwarding failures rather than making tests easier to pass.
 - `uid_map ... Operation not permitted`: local user namespaces are blocked; use
   the privileged path when `sudo -n true` succeeds, or fix host policy.
 - Slirp readiness failure: install `slirp4netns` and inspect `slirp.log`.
+- `Errno 11` or `failed to spawn thread`: the run hit its cgroup task cap,
+  such as the 1228-task default on the Coder agent service. Run the privileged
+  wrapper in a transient `systemd-run --scope` with a higher `TasksMax`, as the
+  system-tests skill describes.
 - Compose readiness failure: inspect `relay.log` and `dns.log`; check fixed ports
   and whether another run holds the system-test lock.
 - Artifact permission failure in CI: verify `run-privileged.sh` restored artifact
