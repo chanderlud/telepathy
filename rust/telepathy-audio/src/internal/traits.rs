@@ -191,6 +191,7 @@ mod tests {
     use rtrb::RingBuffer;
     use std::sync::Arc;
     use std::thread;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn ring_buffer_output_not_full_when_empty() {
@@ -284,5 +285,58 @@ mod tests {
         let mut dst = vec![0.0; 480];
         let read = input.read_into(&mut dst).unwrap();
         assert_eq!(read, 0);
+    }
+
+    /// audio-1 (network race audit, 2026-12-18): a reader that re-parks after a
+    /// wake-up delivered *before* its producer is abandoned is never woken
+    /// again, although the producer is gone.
+    ///
+    /// `Drop for RingBufferSender` runs `notify_one()` in its body and only
+    /// then drops the `producer` field, which is what sets `is_abandoned()`.
+    /// A woken reader that re-checks in between sees no data and a live
+    /// producer and parks again; nothing notifies it afterwards, so the input
+    /// processor thread stays parked for the rest of the process. The test
+    /// reproduces that interleaving with the gap widened: the reader is
+    /// woken, settles back onto the condvar, and only then is the producer
+    /// abandoned, exactly the order the drop produces.
+    #[test]
+    fn ring_buffer_input_reader_woken_before_abandon_still_reaches_eof() {
+        let (producer, consumer) = RingBuffer::<f32>::new(480);
+        let notify = Arc::new(Condvar::new());
+        let mut input = RingBufferInput::new(consumer, notify.clone());
+
+        let reader = thread::spawn(move || {
+            let mut dst = vec![0.0; 480];
+            input.read_into(&mut dst)
+        });
+
+        // The reader has no data and parks. Whether or not it is parked yet,
+        // it is parked by the time the producer is abandoned below.
+        thread::sleep(Duration::from_millis(100));
+        // Step one of `Drop for RingBufferSender`: notify_one(). The woken
+        // reader finds `slots() < 480` and `is_abandoned() == false` and parks.
+        notify.notify_one();
+        thread::sleep(Duration::from_millis(100));
+        // Step two: the `producer` field is dropped. No notification follows.
+        drop(producer);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !reader.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "audio-1: the input reader must observe EOF once its producer is \
+                 abandoned; expected read_into to return Ok(0) after the wake-up \
+                 that precedes the abandon, observed the reader still parked 3 s \
+                 later (lost wake-up: the drop notifies before abandoning)"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            reader
+                .join()
+                .unwrap()
+                .expect("audio-1: read_into must end with EOF"),
+            0
+        );
     }
 }
