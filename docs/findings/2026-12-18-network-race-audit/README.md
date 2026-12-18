@@ -10,10 +10,14 @@ problem_type: race-condition
 
 Four-hour hunt for networking races and other bugs, run on the day the core
 actors refactor (PRs #134 to #136) merged. Audited `master` @ `cbbe3e6e`.
-Seven parallel subagent scopes plus one orchestrator scope; every confirmed
-finding has a deterministic test that **fails on the audited code** and passes
-with the candidate fix recorded in its scope doc. No production change is
-committed: the candidate fixes were applied only to validate the tests.
+Seven parallel subagent scopes plus one orchestrator scope ran first, then a
+second wave of three scopes (the audio crate, a second pass on call-video, and
+a second pass on the CLI and harness). Every confirmed finding has a
+deterministic test that **fails on the audited code** and passes with the
+candidate fix recorded in its scope doc. No production behaviour change is
+committed: the candidate fixes were applied only to validate the tests. The
+one product-code change is in the system-test CLI, which gained three stall
+kinds so scenarios can park the callbacks behind group A.
 
 Branch: `codex/network-race-audit`.
 
@@ -40,11 +44,15 @@ Branch: `codex/network-race-audit`.
 | ux-4 | Flutter | Confirmed | mute and deafen reach the state and the backend only after their sound asset loads, so a second press cancels the first and the mic stays open meanwhile | two tests in `test/network_race_audit_test.dart` |
 | cli-1 | `telepathy-cli` | Confirmed (two surfaces) | `audio_test` runs inside the sequential command loop until an `end_call` reaches the backend, so the `end_call`, `shutdown` and Ctrl-C sent while it runs are never handled | `race_audit_cli_audio_test_blocks_end_call_and_shutdown`; `race_audit_cli_sigint_is_ignored_while_audio_test_runs`; system `test_race_audit_end_call_stops_audio_test_and_shutdown_exits` |
 | sys-1 | system-test harness | Confirmed | a CLI that exits with a command outstanding leaves that command's sender pending forever, so a test awaiting `send()` hangs until the job timeout | `test_race_audit_command_unanswered_when_cli_exits_settles` |
+| cli-2-1 | `telepathy-cli` | Confirmed | a command that carries an id but fails to deserialize is answered only by an `error` event with a null id, so a frontend waiting for the reply by id never gets one | `race_audit_cli_2_malformed_command_is_never_answered_by_id`; system `test_race_audit_malformed_command_is_answered_by_id`, `test_race_audit_scenario_malformed_command_is_answered_by_id` |
+| sys-2-1 | system-test harness | Confirmed | `expect_event` gives up as soon as the exit code is set, before stdout is drained, so an event the CLI wrote before exiting cannot be observed after `wait_exit` | `test_race_audit_events_emitted_before_exit_stay_observable` |
+| sys-2-2 | system-test harness | Confirmed | `send` with a request id that is still in flight replaces the first sender's future, which is then never settled, not even by `terminate()` | `test_race_audit_duplicate_request_id_settles_both_senders` |
 
-Sixteen root causes, twenty-one IDs (`facade-2` is `runtime-1`, `facade-1` is
+Nineteen root causes, twenty-four IDs (`facade-2` is `runtime-1`, `facade-1` is
 `ux-2`). Suspected and not reproduced: room-media-2 (a contact's saved output
 volume is dropped when its session is retired), ux-S1 to ux-S3 (wired only in
-`main.dart`'s local callback closures), audio-2 and audio-3. Details, fix
+`main.dart`'s local callback closures), audio-2 and audio-3, and the unbiased
+accept-handle select recorded in cli-system-2.md. Details, fix
 directions and the lists of what each scope investigated and ruled out are in
 the scope docs.
 
@@ -65,17 +73,19 @@ cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core -E 'test(kee
 # the audio crate reproduction (1 test)
 cargo nextest run --manifest-path rust/Cargo.toml -p telepathy-audio --lib -E 'test(ring_buffer_input_reader_woken_before_abandon)'
 
-# the CLI process reproductions (3 tests)
-cargo nextest run --manifest-path rust/Cargo.toml -p telepathy-cli --test race_audit_cli --no-fail-fast
+# the CLI process reproductions (4 tests)
+cargo nextest run --manifest-path rust/Cargo.toml -p telepathy-cli --test race_audit_cli --test race_audit_cli_2 \
+  --no-fail-fast
 
 # the Flutter widget reproductions (7 tests)
 flutter test test/network_race_audit_test.dart
 
-# the system recreations (6 tests), through the system-tests skill
+# the system recreations (10 tests), through the system-tests skill
 bash system-tests/build.sh
 SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/audit \
   system-tests/run-in-user-namespace.sh <venv>/bin/python -m pytest \
-  system-tests/tests/test_race_audit_scenarios.py --test-iterations 1 --save-artifacts failures
+  system-tests/tests/test_race_audit_scenarios.py system-tests/tests/test_race_audit_scenarios_2.py \
+  --test-iterations 1 --save-artifacts failures
 ```
 
 Expected on `master` @ `cbbe3e6e`: every one of them fails. Once a finding is
@@ -99,6 +109,7 @@ asserts its own contract.
 | flutter-ux: controllers, screens, widgets | `test/network_race_audit_test.dart` | [flutter-ux.md](flutter-ux.md) |
 | audio: the `telepathy-audio` crate (second wave) | unit test in `telepathy-audio/src/internal/traits.rs` | [audio.md](audio.md) |
 | cli-system: the CLI protocol and the system-test harness | `telepathy-cli/tests/race_audit_cli.rs`; `test_race_audit_scenarios.py` and five `race_audit_*.yaml` scenarios | [cli-system.md](cli-system.md) |
+| cli-system, second wave: malformed commands and the harness's sender and event paths | `telepathy-cli/tests/race_audit_cli_2.rs`; `test_race_audit_scenarios_2.py` and one `race_audit_*_2.yaml` scenario | [cli-system-2.md](cli-system-2.md) |
 
 Integration test files live in `rust/telepathy-core/tests/core_integration_test/`.
 
@@ -162,6 +173,9 @@ a marker it still owns.
 |---|---|---|
 | cli-1 | `audio_test` blocks the sequential command loop; `end_call`, `shutdown` and Ctrl-C are never handled | dispatch it like `join_room` with `wait: false`, or answer `end_call` and `shutdown` in the dispatcher |
 | sys-1 | a command the CLI exits without answering leaves its sender pending forever | fail pending senders at EOF and add a per-test timeout |
+| cli-2-1 | a malformed command gets no reply that names its id | parse the id first and answer a failed `ack` with it |
+| sys-2-1 | events written before a process exit become unobservable | drain stdout, then the queue, before raising on the exit |
+| sys-2-2 | a duplicate request id orphans the earlier sender | settle the replaced sender with an error, or reject the duplicate |
 
 To recreate group A end to end, `telepathy-cli` gained three stall kinds,
 `call_ended`, `statistics` and `message_received` (`docs/CLI.md`). Nothing
@@ -210,12 +224,17 @@ run was made with every core busy.
 | `race_audit_cli_audio_test_blocks_end_call_and_shutdown` | 13/13 over three runs | 5/5 in the final run |
 | `race_audit_cli_sigint_is_ignored_while_audio_test_runs` | 13/13 over three runs | 5/5 in the final run |
 | `race_audit_cli_restart_manager_before_first_start_never_answers` | 14/14 over three runs | 5/5 in the final run |
+| `race_audit_cli_2_malformed_command_is_never_answered_by_id` | 15/15 over three runs | 5/5 in the final run |
 | `test_race_audit_removing_bystander_contact_keeps_active_call` (system) | 3/3 | passed with the candidate fix |
 | `test_race_audit_end_call_stops_audio_test_and_shutdown_exits` (system) | 3/3 | passed with the candidate fix |
 | `test_race_audit_command_unanswered_when_cli_exits_settles` (system) | 3/3 | passed with the candidate fix |
 | `test_race_audit_shutdown_acked_while_call_ended_callback_is_parked` (system) | 3/3 | passed with the candidate fix |
 | `test_race_audit_call_teardown_not_pinned_by_parked_statistics_post` (system) | 3/3 | passed with the candidate fix |
 | `test_race_audit_call_controller_not_pinned_by_parked_chat_delivery` (system) | 3/3 | passed with the candidate fix |
+| `test_race_audit_malformed_command_is_answered_by_id` (system) | 3/3 | passed with the candidate fix |
+| `test_race_audit_scenario_malformed_command_is_answered_by_id` (system) | 3/3 | passed with the candidate fix |
+| `test_race_audit_events_emitted_before_exit_stay_observable` (system) | 3/3 | passed with the candidate fix |
+| `test_race_audit_duplicate_request_id_settles_both_senders` (system) | 3/3 | passed with the candidate fix |
 | `test/network_race_audit_test.dart` (7 tests) | 7/7 each, one run under load | one test per surface |
 
 The system suite reruns a failed attempt twice (`SYSTEM_TEST_RERUNS = 2`), so
@@ -224,12 +243,12 @@ The system suite reruns a failed attempt twice (`SYSTEM_TEST_RERUNS = 2`), so
 Final run on the committed tree, default nextest profile:
 
 ```
-core integration suite    167 tests run: 155 passed, 12 failed            (the 12 are the race_audit_ tests, 5/5 each)
-main suite                402 tests run: 398 passed, 4 failed, 2 skipped  (the 4 are the audit tests, 5/5 each)
-telepathy-cli crate        21 tests run:  18 passed,  3 failed            (the 3 are race_audit_cli, 5/5 each)
+core integration suite    169 tests run: 155 passed, 14 failed            (the 14 are the race_audit_ tests, 5/5 each)
+main suite                404 tests run: 398 passed, 6 failed, 2 skipped  (the 6 are the audit tests, 5/5 each)
+telepathy-cli crate        22 tests run:  18 passed,  4 failed            (the 4 are race_audit_cli and race_audit_cli_2, 5/5 each)
 flutter test (audit file + architecture)                    +29 -7        (the 7 are the audit tests)
-system suite, final run    5 audit tests failed 3/3; the control test test_call_stop_session_during_active_call passed
-race_audit_ integration tests with 20 busy loops on every core   12 tests run: 0 passed, 12 failed (5/5 each)
+system suite, final run   10 audit tests failed 3/3; the control test test_call_stop_session_during_active_call passed
+race_audit_ integration tests with 20 busy loops on every core   12 tests run: 0 passed, 12 failed (5/5 each; before the second wave)
 ```
 
 Every test that passed before the audit still passes.
@@ -265,7 +284,5 @@ Every test that passed before the audit still passes.
   `system-tests/run-privileged.sh`, which the engineer authorized for this
   workspace.
 - `cargo clippy -p telepathy-cli --tests -- -D warnings` fails on this
-  toolchain (1.100) before reaching the CLI's own code:
-  `clippy::manual_clear` at `telepathy-core/src/types.rs:196`, pre-existing
-  and unrelated to this audit.
+  toolchain (1.100) before reaching the CLI's own code, and `cargo clippy -p telepathy-audio --tests -- -D warnings` fails in the audio crate's existing integration tests. Both are pre-existing lints unrelated to this audit: `clippy::manual_clear` at `telepathy-core/src/types.rs:196`, and `clippy::chunks_exact_to_as_chunks` and `clippy::type_complexity` in `telepathy-audio/tests/`. With those allowed, every test added by this audit is lint-clean.
 
