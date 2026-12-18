@@ -106,7 +106,7 @@ The consumer in `session_outer` calls `take_room_reconcile_generation()` before 
 
 The generation-stamp on the produce side (component 4) is necessary but not sufficient. A reconcile permit latched *during* `room_handshake` — while the session is busy running the long-running handshake branch — is still current-generation from the consumer's view. When `room_handshake` exits and the session re-enters its select loop, `session_inner` consumes the stale permit and re-launches `negotiate_outgoing_call` against a peer that has already moved on to a different session for the same generation.
 
-The fix mirrors the existing `start_call` drain four lines above it:
+The fix installs the drain at the end of `room_handshake`:
 
 ```rust
 // Discard any `reconcile_room_call` permit latched on this session
@@ -153,7 +153,7 @@ The stale-permit race has **two** load-bearing pieces, both required:
 
 1. **Produce-side generation-stamp** (component 4). Plain `Notify::notify_one()` latches one permit; if no consumer is waiting, the next `notified()` call returns immediately. Without a generation check, a permit latched during teardown would dispatch a ghost direct call on the next session. The generation counter converts the notify into a "this specific generation wants reconciliation" signal, and the consumer-side swap-then-check converts consume into a CAS. This closes the *stale-generation* case.
 
-2. **Consume-side drain at long-branch exit** (component 5). The generation-stamp does *not* close the *current-generation-permit-latched-during-handshake* case. A `Notify` permit consumed after a long-running branch (`room_handshake`) exits will re-launch the branch's caller (`negotiate_outgoing_call`) even though the peer has already moved on within the same generation. The drain at branch exit — `timeout(Duration::ZERO, notified())` — is the only way to drop a latched permit without a reader being currently parked on `notified()`. This mirrors the existing `start_call` drain pattern and is a general requirement for any Notify-driven select loop with a long-running branch.
+2. **Consume-side drain at long-branch exit** (component 5). The generation-stamp does *not* close the *current-generation-permit-latched-during-handshake* case. A `Notify` permit consumed after a long-running branch (`room_handshake`) exits will re-launch the branch's caller (`negotiate_outgoing_call`) even though the peer has already moved on within the same generation. The drain at branch exit — `timeout(Duration::ZERO, notified())` — is the only way to drop a latched permit without a reader being currently parked on `notified()`. This is a general requirement for any Notify-driven select loop with a long-running branch whose permit has no token of its own. Start permits no longer need it: since 2026-12-18 they carry the call-slot generation they were issued for and are discarded at consumption ([A Start Permit Must Carry the Call-Slot Generation It Was Issued For](start-permit-carries-its-slot-generation-2026-12-18.md)).
 
 The `Acquire`/`Release` ordering on the generation counter is mandatory: `Release` on the producer side ensures the `notify_one()` is not reordered before the store; `Acquire` on the consumer side ensures the load is not reordered before the `Notify::notified()` future is polled. Relaxed ordering on both sides would permit the notify to fire before the generation is visible, defeating the guard.
 

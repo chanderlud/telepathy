@@ -99,8 +99,8 @@ grace approach also covers older peers that send untagged stale goodbyes, which
 a protocol change could not.
 
 Two auxiliary races were exposed while building the deterministic test:
-the handshake post-loop drains a latched `start_call` permit, so the rejoin's
-trigger must wait for the session to reach its idle loop (verified via a
+the handshake post-loop drains latched room permits, so the rejoin's trigger
+must wait for the session to reach its idle loop (verified via a
 log-line count barrier), and the loop's log capture makes a missed barrier a
 loud failure rather than a vacuous pass.
 

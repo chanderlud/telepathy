@@ -233,6 +233,43 @@ Yes — `reserve_incoming`'s turn clears `provisional_start` when it matched the
 provisional generation, and `cancel_call` releases only a marker it cleared; the test
 passes and the 92 existing tests listed above still pass.
 
+## Resolution
+
+Resolved on `codex/network-race-fix-directory-turn` (phase 2 of the
+[fix plan](../../plans/2026-12-18-002-fix-network-race-audit-findings-plan.md)). The
+candidate fixes above were not taken; the provisional window they patched is gone.
+
+- **One turn.** `reserve_call` and `hand_off_call` are merged into
+  `DirectoryState::start_call`: it validates the current session, acquires or
+  matches the slot, installs the web build's audio input and notifies the session,
+  with no await. `provisional_start`, `clear_provisional`, `cancel_call`, the
+  start's `turn_or_undo` undo and the closed-directory fallbacks are deleted. A
+  cancellation before the turn is a no-op; after it the session owns the call.
+- **Generation-tagged permit.** `SessionState::request_start_call(owner)` records
+  the slot generation, and `start_call_requested(&call_slot, purpose)` discards a
+  permit whose generation no longer holds the slot pending. This closes the stale
+  permit route of directory-1 and retires the `start_call` drain in
+  `room_handshake`.
+- **Web build.** `AudioDevices::stage_call_input` opens the input before the turn
+  and `StagedCallInput::install` installs it inside the turn; the input slot is a
+  standard mutex. The start checks the slot before opening the microphone.
+
+Solutions: [A Public Call Start Acquires the Slot and Notifies the Session in One
+Directory Turn](../../solutions/runtime-errors/public-call-start-in-one-directory-turn-2026-12-18.md)
+and [A Start Permit Must Carry the Call-Slot Generation It Was Issued
+For](../../solutions/runtime-errors/start-permit-carries-its-slot-generation-2026-12-18.md).
+
+Regression tests:
+
+| Test | Guards |
+|---|---|
+| `race_audit_directory_hand_off_after_matched_offer_connects_places_a_stale_start` | directory-1, kept as an end-to-end guard of the single turn (its interleaving can no longer be set up) |
+| `race_audit_directory_concurrent_start_matches_a_provisional_reservation_and_never_calls` | directory-2, kept as an end-to-end guard (second start reports `InProgress` for a call the session owns) |
+| `race_audit_directory_start_cancelled_while_the_peer_calls_leaves_no_prompt_on_an_idle_slot` | C8, replaces the directory-3 reproduction: a crossing start that is cancelled and hung up leaves idle slots and no open prompt |
+| `race_audit_directory_start_matching_an_answered_prompt_places_no_call_after_hang_up` | C7: a start that matches an answered prompt places no call after the hang-up |
+| `start_on_an_idle_slot_acquires_and_notifies_the_session_with_its_generation`, `start_matching_pending_outgoing_reports_in_progress_without_a_second_permit`, `start_matching_a_pending_offer_answers_only_that_offer`, `start_without_a_session_or_slot_changes_nothing`, `start_on_a_drained_or_closed_directory_reports_no_session` (`directory/state.rs`) | C6: the merged turn's acquire, match pending outgoing, match pending incoming, no session and closed directory paths |
+| `start_dropped_before_its_turn_ran_under_a_full_mailbox_places_no_call`, `start_dropped_after_its_turn_ran_still_hands_the_call_to_the_session` (`directory/tests.rs`) | a requester that goes away on either side of its turn |
+
 ## Investigated and ruled out
 
 - **`CallReservation::Wait` lost publication.** `reserve_call` subscribes to the
