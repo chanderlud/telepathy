@@ -32,6 +32,7 @@ Branch: `codex/network-race-audit`.
 | session-3 | core, session | Confirmed | session workers deliver frontend callbacks inline and the manager drain joins them, so a frontend that stops answering `CallEnded` pins `shutdown()` forever | `race_audit_session_shutdown_waits_for_parked_call_ended_callback`; system `test_race_audit_shutdown_acked_while_call_ended_callback_is_parked` |
 | room-media-1 | core, room | Confirmed | the room controller awaits its terminal `CallEnded` inline and `shutdown()` joins that task: same invariant as session-3 on the room path | `race_audit_room_media_shutdown_pinned_by_parked_room_call_ended` |
 | call-video-1 | core, call | Confirmed | the statistics collector awaits the frontend's `post` without racing cancellation and `CallAudio::stop` joins it: a parked post leaves the slot held, no `CallEnded`, device streams open, later calls `CallAlreadyActive`, and `shutdown()` stuck | `race_audit_call_video_parked_statistics_post_pins_call_teardown`; system `test_race_audit_call_teardown_not_pinned_by_parked_statistics_post` |
+| call-video-2-1 | core, call | Confirmed (two surfaces) | the call controller awaits chat delivery inline in its own `select!` loop: while the frontend answers one message the peer's `Goodbye` and `end_call` are never read, the slot stays held and `shutdown()` pins | `race_audit_call_video_parked_message_received_pins_call_controller`; `race_audit_call_video_parked_message_received_pins_end_call`; system `test_race_audit_call_controller_not_pinned_by_parked_chat_delivery` |
 | audio-1 | `telepathy-audio` | Confirmed | the ring-buffer reader checks for an abandoned producer only before an unbounded wait, and the sender notifies before it drops that producer; a reader woken in that window re-parks forever and the call's processor thread is leaked | `internal::traits::tests::ring_buffer_input_reader_woken_before_abandon_still_reaches_eof` (`telepathy-audio` lib test) |
 | ux-1 | Flutter | Confirmed | `startSession` and `restartManager` futures are discarded at three call sites, so the backend's error escapes unhandled and the button looks dead | three tests in `test/network_race_audit_test.dart` |
 | ux-2 (= facade-1) | Flutter and core | Confirmed | the contact delete lock only covers the call's own contact, and `stopSession` on any contact replaces the whole runtime, which ends a call with a different peer | `ux-2: deleting a contact while on a call with someone else is refused`; `race_audit_facade_removing_bystander_contact_ends_active_call`; system `test_race_audit_removing_bystander_contact_keeps_active_call` |
@@ -40,7 +41,7 @@ Branch: `codex/network-race-audit`.
 | cli-1 | `telepathy-cli` | Confirmed (two surfaces) | `audio_test` runs inside the sequential command loop until an `end_call` reaches the backend, so the `end_call`, `shutdown` and Ctrl-C sent while it runs are never handled | `race_audit_cli_audio_test_blocks_end_call_and_shutdown`; `race_audit_cli_sigint_is_ignored_while_audio_test_runs`; system `test_race_audit_end_call_stops_audio_test_and_shutdown_exits` |
 | sys-1 | system-test harness | Confirmed | a CLI that exits with a command outstanding leaves that command's sender pending forever, so a test awaiting `send()` hangs until the job timeout | `test_race_audit_command_unanswered_when_cli_exits_settles` |
 
-Sixteen root causes, twenty IDs (`facade-2` is `runtime-1`, `facade-1` is
+Sixteen root causes, twenty-one IDs (`facade-2` is `runtime-1`, `facade-1` is
 `ux-2`). Suspected and not reproduced: room-media-2 (a contact's saved output
 volume is dropped when its session is retired), ux-S1 to ux-S3 (wired only in
 `main.dart`'s local callback closures), audio-2 and audio-3. Details, fix
@@ -54,7 +55,7 @@ sets `retries = 4`, so a test must fail five consecutive attempts to be reported
 FAILED: that is the determinism bar every test below meets.
 
 ```sh
-# every Rust integration reproduction (12 tests)
+# every Rust integration reproduction (14 tests)
 cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core --test core_integration_test \
   --features integration-testing -E 'test(race_audit_)' --no-fail-fast
 
@@ -70,7 +71,7 @@ cargo nextest run --manifest-path rust/Cargo.toml -p telepathy-cli --test race_a
 # the Flutter widget reproductions (7 tests)
 flutter test test/network_race_audit_test.dart
 
-# the system recreations (5 tests), through the system-tests skill
+# the system recreations (6 tests), through the system-tests skill
 bash system-tests/build.sh
 SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/audit \
   system-tests/run-in-user-namespace.sh <venv>/bin/python -m pytest \
@@ -93,10 +94,11 @@ asserts its own contract.
 | session: bootstrap, deferred candidates, negotiation, room handshake | `race_audit_session.rs` | [session.md](session.md) |
 | room-media: room registry, join, controller; audio controls | `race_audit_room-media.rs` | [room-media.md](room-media.md) |
 | call-video: call slot, controller, ports; video sessions | `race_audit_call-video.rs` | [call-video.md](call-video.md) |
+| call-video, second wave: the controller's chat arm and the paths the first pass could not reach | `race_audit_call-video-2.rs` | [call-video-2.md](call-video-2.md) |
 | facade: operations that cross owners through `TelepathyHandle` | `race_audit_facade.rs` | [facade.md](facade.md) |
 | flutter-ux: controllers, screens, widgets | `test/network_race_audit_test.dart` | [flutter-ux.md](flutter-ux.md) |
 | audio: the `telepathy-audio` crate (second wave) | unit test in `telepathy-audio/src/internal/traits.rs` | [audio.md](audio.md) |
-| cli-system: the CLI protocol and the system-test harness | `telepathy-cli/tests/race_audit_cli.rs`; `test_race_audit_scenarios.py` and four `race_audit_*.yaml` scenarios | [cli-system.md](cli-system.md) |
+| cli-system: the CLI protocol and the system-test harness | `telepathy-cli/tests/race_audit_cli.rs`; `test_race_audit_scenarios.py` and five `race_audit_*.yaml` scenarios | [cli-system.md](cli-system.md) |
 
 Integration test files live in `rust/telepathy-core/tests/core_integration_test/`.
 
@@ -108,7 +110,7 @@ the cause once and flip every test in the group.
 ### A. A frontend that stops answering a callback pins teardown
 
 The December 1 hunt fixed this for `manager_state(Stopped)`
-(`manager-stopped-callback-pins-teardown`). Three paths still await a
+(`manager-stopped-callback-pins-teardown`). Four paths still await a
 frontend callback inline from a task that shutdown joins.
 
 | ID | Where | What the user sees | Tests |
@@ -116,6 +118,7 @@ frontend callback inline from a task that shutdown joins.
 | session-3 | `call/controller/mod.rs` `call_handshake`, `session/bootstrap.rs` `emit_inactive` | `shutdown()` never returns after a call while the app is frozen | core, system |
 | room-media-1 | `room/controller.rs` `RoomController::run` | `shutdown()` never returns after a room call | core |
 | call-video-1 | `media/statistics.rs` `statistics_collector`, `media/call_audio.rs` `stop` | the call never ends on one side: no `CallEnded`, microphone open, every later call fails with `CallAlreadyActive` | core, system |
+| call-video-2-1 | `call/controller/mod.rs` `call_controller`, the `Chat` arm | a chat message the app does not answer freezes the call: hang-up is ignored and `shutdown()` never returns | core, system |
 
 Fix direction: deliver those observations from a task no teardown joins, after
 the resources are released, the way manager states already are; make the
@@ -160,9 +163,9 @@ a marker it still owns.
 | cli-1 | `audio_test` blocks the sequential command loop; `end_call`, `shutdown` and Ctrl-C are never handled | dispatch it like `join_room` with `wait: false`, or answer `end_call` and `shutdown` in the dispatcher |
 | sys-1 | a command the CLI exits without answering leaves its sender pending forever | fail pending senders at EOF and add a per-test timeout |
 
-To recreate group A end to end, `telepathy-cli` gained two stall kinds,
-`call_ended` and `statistics` (`docs/CLI.md`). Nothing is stalled unless a
-scenario arms one.
+To recreate group A end to end, `telepathy-cli` gained three stall kinds,
+`call_ended`, `statistics` and `message_received` (`docs/CLI.md`). Nothing
+is stalled unless a scenario arms one.
 
 ### F. The app
 
@@ -199,6 +202,8 @@ run was made with every core busy.
 | `race_audit_session_caller_keeps_ringing_after_callee_prompt_expired` | 22/22, two runs under load | |
 | `race_audit_session_shutdown_waits_for_parked_call_ended_callback` | 20/20, one run under load | |
 | `race_audit_room_media_shutdown_pinned_by_parked_room_call_ended` | 20/20, one run under load | |
+| `race_audit_call_video_parked_message_received_pins_call_controller` | 20/20 over four runs | |
+| `race_audit_call_video_parked_message_received_pins_end_call` | 20/20 over four runs | |
 | `race_audit_call_video_parked_statistics_post_pins_call_teardown` | 20/20, one run under load | |
 | `race_audit_facade_removing_bystander_contact_ends_active_call` | 15/15 | |
 | `race_audit_facade_identity_switch_commit_before_first_start_never_returns` | 10/10 | |
@@ -210,6 +215,7 @@ run was made with every core busy.
 | `test_race_audit_command_unanswered_when_cli_exits_settles` (system) | 3/3 | passed with the candidate fix |
 | `test_race_audit_shutdown_acked_while_call_ended_callback_is_parked` (system) | 3/3 | passed with the candidate fix |
 | `test_race_audit_call_teardown_not_pinned_by_parked_statistics_post` (system) | 3/3 | passed with the candidate fix |
+| `test_race_audit_call_controller_not_pinned_by_parked_chat_delivery` (system) | 3/3 | passed with the candidate fix |
 | `test/network_race_audit_test.dart` (7 tests) | 7/7 each, one run under load | one test per surface |
 
 The system suite reruns a failed attempt twice (`SYSTEM_TEST_RERUNS = 2`), so
