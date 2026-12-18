@@ -80,11 +80,15 @@ impl RoomDialScheduler {
             let has_session = active_sessions.contains(peer);
             let has_live_session = admitted_sessions.contains(peer);
             if dial.has_session && !has_session && !dial.in_flight && dial.retries == 0 {
-                dial.retries = 1;
                 dial.next_attempt_at = now + ROOM_DIAL_EXISTING_SESSION_BACKOFF;
             }
-            if has_live_session {
+            if has_live_session && !dial.has_live_session {
                 dial.in_flight = false;
+                dial.retries = 0;
+                // The worker reports when the session ends. Retire its attempt
+                // now so that exit cannot charge the budget or touch a redial.
+                self.next_attempt_id = self.next_attempt_id.wrapping_add(1);
+                dial.attempt_id = self.next_attempt_id;
             }
             dial.has_session = has_session;
             dial.has_live_session = has_live_session;
@@ -415,9 +419,8 @@ mod tests {
     /// Finding `runtime-3`
     /// (docs/findings/2026-12-18-network-race-audit/runtime.md): the retry
     /// bound is fed by every room-dial worker exit, including dials that
-    /// published a session and ran until that session ended. A member whose leg
-    /// drops `ROOM_DIAL_MAX_RETRIES` times in one room generation is therefore
-    /// never dialled again by this side, however long each connection lasted.
+    /// published a session and ran until that session ended. On the audited
+    /// code nine drops in one room generation exhausted the dial budget.
     ///
     /// Every transition below is driven with injected timestamps, so the hour
     /// long sessions cost no wall-clock time.
@@ -430,8 +433,15 @@ mod tests {
 
         scheduler.reconcile(desired.clone(), &HashSet::new(), &HashSet::new(), now);
 
-        for _ in 0..ROOM_DIAL_MAX_RETRIES {
-            let launch = scheduler.take_ready(now, &HashSet::new()).pop().unwrap();
+        for drops in 0..ROOM_DIAL_MAX_RETRIES {
+            let launch = scheduler
+                .take_ready(now, &HashSet::new())
+                .pop()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "BUG runtime-3: the scheduler stopped dialing after {drops} dials that each published an hour-long session"
+                    )
+                });
             // The dial publishes a session and the member stays connected.
             now += Duration::from_secs(1);
             let member = HashSet::from([peer]);
@@ -451,11 +461,66 @@ mod tests {
             now += room_dial_backoff(ROOM_DIAL_MAX_RETRIES);
         }
 
-        let again = scheduler.take_ready(now, &HashSet::new());
         assert_eq!(
-            again.len(),
+            scheduler.take_ready(now, &HashSet::new()).len(),
             1,
-            "BUG runtime-3: after {ROOM_DIAL_MAX_RETRIES} dials that each published an hour-long session the scheduler no longer dials the member; the retry bound counts dials that succeeded, so a long room call silently loses a member whose leg keeps dropping"
+            "BUG runtime-3: the scheduler stopped dialing after {ROOM_DIAL_MAX_RETRIES} dials that each published an hour-long session"
         );
+    }
+
+    #[test]
+    fn resets_retries_once_per_live_session_transition() {
+        let peer = peers(1)[0];
+        let mut scheduler = RoomDialScheduler::default();
+        let now = Instant::now();
+        let member = HashSet::from([peer]);
+        let nobody = HashSet::new();
+        let desired = Some((1, member.clone()));
+        scheduler.reconcile(desired.clone(), &nobody, &nobody, now);
+
+        let failure = scheduler.take_ready(now, &nobody).pop().unwrap();
+        scheduler.complete(
+            RoomDialEvent {
+                peer,
+                room_generation: failure.room_generation,
+                attempt_id: failure.attempt_id,
+            },
+            now,
+        );
+        assert_eq!(scheduler.dials[&peer].retries, 1);
+
+        let now = now + room_dial_backoff(1);
+        let success = scheduler.take_ready(now, &nobody).pop().unwrap();
+        scheduler.reconcile(desired.clone(), &member, &member, now);
+        let completed_id = scheduler.dials[&peer].attempt_id;
+        assert_ne!(completed_id, success.attempt_id);
+        assert_eq!(scheduler.dials[&peer].retries, 0);
+        assert!(!scheduler.is_in_flight(peer));
+
+        scheduler.reconcile(desired.clone(), &member, &member, now);
+        assert_eq!(scheduler.dials[&peer].attempt_id, completed_id);
+
+        scheduler.reconcile(desired.clone(), &nobody, &nobody, now);
+        assert_eq!(scheduler.dials[&peer].retries, 0);
+        assert!(scheduler.take_ready(now, &nobody).is_empty());
+        let now = now + ROOM_DIAL_EXISTING_SESSION_BACKOFF;
+        let redial = scheduler.take_ready(now, &nobody).pop().unwrap();
+        scheduler.complete(
+            RoomDialEvent {
+                peer,
+                room_generation: success.room_generation,
+                attempt_id: success.attempt_id,
+            },
+            now,
+        );
+        assert!(
+            scheduler.is_in_flight(peer),
+            "stale exit must leave the redial in flight"
+        );
+        assert_eq!(scheduler.dials[&peer].retries, 0);
+
+        scheduler.reconcile(desired, &member, &member, now);
+        assert_ne!(scheduler.dials[&peer].attempt_id, redial.attempt_id);
+        assert_eq!(scheduler.dials[&peer].retries, 0);
     }
 }

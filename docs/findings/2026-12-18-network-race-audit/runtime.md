@@ -22,7 +22,7 @@ attempts to be reported FAILED.
 |---|---|---|---|---|---|
 | runtime-1 | **Confirmed** | `runtime/manager/mod.rs` `ManagerHandle::restart` | `restart_manager()` bumps the revision and waits for readiness without checking that a manager was ever started; nothing can apply the revision, so the call never returns | `race_audit_runtime_restart_manager_never_returns_without_a_started_manager` | 5/5 × 3 runs, 5/5 under CPU load |
 | runtime-2 | **Confirmed** | `internal.rs` `TelepathyHandle::join_room_with_operation` | a join whose operation is cancelled while it waits for readiness still enters `begin_join`, which reports `CallAlreadyActive` when the slot was claimed meanwhile instead of the no-op `Ok(())` the facade promises | `race_audit_runtime_cancelled_join_reports_call_already_active_after_readiness_wait` | 5/5 × 3 runs, 5/5 under CPU load |
-| runtime-3 | **Confirmed** (pre-existing) | `runtime/room_dials.rs` `RoomDialScheduler::complete` | every room-dial worker exit counts as a failed retry, including a dial that published a session and ran until that session ended; a peer whose leg drops ten times in one room generation is never redialled again | `internal::runtime::room_dials::tests::keeps_redialing_a_member_whose_every_dial_published_a_session` (unit, synthetic clock) | 5/5 |
+| runtime-3 | **Confirmed** (pre-existing) | `runtime/room_dials.rs` `RoomDialScheduler::complete` | every room-dial worker exit counts as a failed retry, including a dial that published a session and ran until that session ended; a peer whose leg drops nine times in one room generation is never redialled again | `internal::runtime::room_dials::tests::keeps_redialing_a_member_whose_every_dial_published_a_session` (unit, synthetic clock) | 5/5 |
 
 Two more public surfaces of runtime-1, the prepared identity switch commit and
 the CLI's `restart_manager`, are recorded in [facade.md](facade.md).
@@ -177,10 +177,10 @@ session ends, so the worker only reports `WorkerExit::Room` when the *session*
 exits, however long after a successful dial. `complete` unconditionally does
 `retries += 1; next_attempt_at = now + backoff(retries)`, and `take_ready` skips a
 dial once `retries >= ROOM_DIAL_MAX_RETRIES` (10). Nothing resets `retries` when a
-dial succeeds. Ten drops of the same leg within one room generation (≈81 s of
-cumulative backoff, e.g. a Wi‑Fi flap on both sides) therefore stop *this side*
-from ever redialling that member; recovery depends on the peer dialling us or on
-a manual `start_session`, which bypasses the scheduler.
+dial succeeds. `reconcile` and `complete` both charge the first drop, so nine
+drops of the same leg within one room generation stop this side from redialling
+that member. Recovery depends on the peer dialling us or on a manual
+`start_session`, which bypasses the scheduler.
 
 This predates the refactor (`core.rs` at `3617532` behaved the same) and is
 recorded so a later hunt does not rediscover it.
@@ -194,25 +194,17 @@ takes every timestamp as an argument, though, so the reproduction is a unit test
 in `room_dials.rs` that drives the production scheduler directly.
 
 `keeps_redialing_a_member_whose_every_dial_published_a_session` joins a room,
-then ten times: takes the ready dial, marks the member admitted and connected,
-advances the clock by an hour, drops the session, and completes the dial. Each
-loop is one dial that succeeded and a session that lasted an hour, so on a real
-clock this is ten hours of a room call with one flaky member.
+then repeatedly takes a ready dial, marks the member admitted and connected,
+advances the clock by an hour, drops the session, and completes the dial. The
+test requires another dial after ten successful sessions. On the audited
+code the ninth drop exhausted the budget:
 
 ```
-BUG runtime-3: after 10 dials that each published an hour-long session the scheduler no
-longer dials the member; the retry bound counts dials that succeeded, so a long room
-call silently loses a member whose leg keeps dropping
+BUG runtime-3: the scheduler stopped dialing after 9 dials that each published an hour-long session
 ```
 
-Failed 5 of 5 attempts (about 30 ms each).
-
-**Correction (2026-12-18 review).** The member is lost after **nine** drops, not ten:
-when the session ends, `reconcile` charges a retry through the existing-session path
-(`room_dials.rs:82`) before the worker's `complete` charges another (`:162`). The test
-therefore fails earlier than its assertion, on the `take_ready(..).pop().unwrap()` at
-`room_dials.rs:434`, not with the message above. It still fails before a fix and passes
-after one; the [fix plan](../../plans/2026-12-18-002-fix-network-race-audit-findings-plan.md) (phase 6) corrects the loop.
+The original test failed five of five attempts on the in-loop `unwrap()`.
+The corrected loop produced the assertion above on the unfixed scheduler.
 
 ### Fix direction
 
@@ -224,6 +216,16 @@ admitted (`has_live_session` becoming true), or have the worker report a distinc
 becomes true in `reconcile`. The new test and the existing
 `stops_redialing_a_peer_after_the_retry_bound` both pass, so dials that never
 publish a session still exhaust. Reverted.
+
+### Resolution
+
+On admission, reconciliation clears the failure count and advances the attempt
+ID once. The old worker's exit is stale. A later drop schedules the existing
+session backoff without charging the failure budget. The corrected
+`keeps_redialing_a_member_whose_every_dial_published_a_session` and
+`resets_retries_once_per_live_session_transition` cover retry exhaustion and
+the admission edge (C19). `stops_redialing_a_peer_after_the_retry_bound`
+continues to guard the failure cap.
 
 ## Investigated and ruled out
 
