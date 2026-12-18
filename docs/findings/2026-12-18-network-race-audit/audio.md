@@ -26,6 +26,28 @@ between the cpal stream's drop and the processor thread inside
 kanal sink open, which `audio_input` treats as silence). There is therefore no
 `race_audit_audio.rs` core integration module for this scope.
 
+## Resolution
+
+Phase 7 of the [fix plan](../../plans/2026-12-18-002-fix-network-race-audit-findings-plan.md)
+resolves audio-1 and audio-3. See
+[the solution note](../../solutions/runtime-errors/input-reader-lost-wakeup-at-stream-drop-2026-12-18.md).
+
+- **audio-1.** `RingBufferInput::read_into` waits at most 50 ms
+  (`READ_WAIT_BOUND`) and re-checks the ring and `is_abandoned()` after every
+  wake, in the native and `wasm_sync` builds. `RingBufferSender` and
+  `WebAudioWrapper` now drop the producer before they notify. The reproduction
+  above passes unchanged, and
+  `internal::traits::tests::dropping_the_input_sender_wakes_a_parked_reader_at_end_of_stream`
+  guards the drop path with a reader that has no bound. The wasm build was checked
+  with `cargo check -p telepathy-audio --target wasm32-unknown-unknown` on nightly
+  with `-Z build-std` and the atomics target features.
+- **audio-3.** The cancel fade divides by `FADE_FRAMES` and reaches silence on the
+  last faded frame (`fade_gain` in `player.rs`), with the ramp applied to the
+  saved last frame instead of compounding on it.
+  `player::tests::cancel_fade_ramps_monotonically_to_silence_within_fade_frames`
+  fails against the old ramp (first gain 1, last gain about 0.96) and passes with
+  the fix.
+
 ## audio-1: a lost wake-up at input stream drop leaks the input processor thread
 
 **Status: Confirmed** (crate-local test; the production window is the few

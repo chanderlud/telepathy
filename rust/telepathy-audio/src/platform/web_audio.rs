@@ -103,7 +103,9 @@ pub struct WebAudioWrapper {
     _source: web_sys::MediaStreamAudioSourceNode,
     _media_devices: web_sys::MediaDevices,
     _stream: web_sys::MediaStream,
-    _js_closure: Closure<dyn FnMut(JsValue)>,
+    /// Owns the ring's producer; dropped in `Drop` before the reader is
+    /// notified, so the reader observes end-of-stream when it wakes.
+    js_closure: Option<Closure<dyn FnMut(JsValue)>>,
     _worklet_node: web_sys::AudioWorkletNode,
 }
 
@@ -271,7 +273,7 @@ impl WebAudioWrapper {
             _source: source,
             _media_devices: media_devices,
             _stream: stream,
-            _js_closure: js_closure,
+            js_closure: Some(js_closure),
             _worklet_node: worklet_node,
         })
     }
@@ -308,7 +310,9 @@ impl Drop for WebAudioWrapper {
         }
         // close context
         let _ = self.audio_ctx.close();
-        // cleans up shared state
+        // Abandon the producer (owned by the closure, which JS can no longer
+        // call), then wake the reader so it observes end-of-stream (audio-1).
+        drop(self.js_closure.take());
         self.notify.notify_one();
     }
 }
