@@ -16,6 +16,8 @@ mod identity_switch;
 mod peer_crypto;
 #[path = "core_integration_test/race_audit_call-video.rs"]
 mod race_audit_call_video;
+#[path = "core_integration_test/race_audit_call-video-2.rs"]
+mod race_audit_call_video_2;
 #[path = "core_integration_test/race_audit_directory.rs"]
 mod race_audit_directory;
 #[path = "core_integration_test/race_audit_facade.rs"]
