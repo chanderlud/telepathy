@@ -1,6 +1,6 @@
 ---
 name: system-tests
-description: Run, inspect, and troubleshoot Telepathy hybrid Docker Compose system tests through unprivileged local namespaces or the privileged sudo runner. Use for relay/DNS integration, nested client namespaces, Slirp, network profiles, or teardown failures, and whenever a sandboxed workspace cannot run the local runner.
+description: Run, inspect, and troubleshoot Telepathy hybrid Docker Compose system tests through unprivileged local namespaces or the privileged sudo runner. Use for relay/DNS integration, nested client namespaces, Slirp, network profiles, teardown failures, or running the suite in a sandboxed workspace.
 ---
 
 # Hybrid Compose System Tests
@@ -13,23 +13,12 @@ namespaces, veth routing, forwarding rules, reachability checks, and `tc netem`.
 
 ## Choose a Runner
 
-Agents must run the applicable system suite; a restricted environment does not
-excuse skipping it. Pick the runner from what the host allows:
-
-1. If `unshare --user --map-root-user true` succeeds, use the local
-   user-namespace runner.
-2. Otherwise, if `sudo -n true` succeeds, use the privileged runner. Agents
-   have standing permission to do this, including in sandboxed Coder
-   workspaces, without asking the user first. In a task-capped workspace, run
-   it in a transient scope as described under Task-capped workspaces.
-3. Report the suite as unavailable only when neither runner can start pytest.
-   Quote each failing command and its error.
-
-If another run holds the system-test lock, wait for it to finish and retry;
-agents share one workspace and one set of fixed ports.
-
-Switching to the privileged runner is preferred over changing host
-namespace policy, because the wrapper restores the host state it touches.
+Use the local runner when `unshare --user --map-root-user true` succeeds.
+Otherwise use the privileged runner when `sudo -n true` succeeds. Agents may
+run it, and the transient scope under Task-capped workspaces, without asking.
+A blocked local runner is a reason to switch runners, so report the suite
+unavailable only when neither can start pytest, with the commands and errors.
+If another run holds the system-test lock, wait for it and retry.
 
 ## Requirements
 
@@ -87,14 +76,12 @@ does not support the unprivileged path; keep the printed artifact directory.
 
 ## Privileged Option
 
-Use `system-tests/run-privileged.sh` in GitHub Actions and in any agent
-workspace where the local runner cannot start but non-interactive `sudo` works,
-such as a sandboxed Coder workspace. Agents are authorized to run it there. Invoke
-it as the normal user, never under `sudo`; the wrapper starts Compose and
-generates certificates as that user, then uses `sudo` only for host topology and
-pytest. It restores forwarding state, removes the test loopback alias, tears
-Compose down, and repairs artifact ownership. Do not use it as a sandbox for
-untrusted code.
+Use `system-tests/run-privileged.sh` in GitHub Actions and in agent workspaces
+where the local runner cannot start. Invoke it as the normal user, never under
+`sudo`; the wrapper starts Compose and generates certificates as that user,
+then uses `sudo` only for host topology and pytest. It restores forwarding
+state, removes the test loopback alias, tears Compose down, and repairs artifact
+ownership. Do not use it as a sandbox for untrusted code.
 
 ## Local Agent Run
 
@@ -160,30 +147,20 @@ SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/privileged \
   --test-iterations 1 --save-artifacts failures
 ```
 
-The seed replay and ten-pass commands in this skill work the same way with
-`system-tests/run-privileged.sh` in place of `system-tests/run-in-user-namespace.sh`.
-The privileged runner writes no `manifest.json`, so set `SYSTEM_TEST_ORDER_SEED`
-yourself when you need a replayable order; pytest prints it in its header as
-`system_test_order_seed=...` and next to each failed nodeid.
+The seed replay and ten-pass commands below accept this wrapper in place of
+`run-in-user-namespace.sh`. It writes no `manifest.json`, so set
+`SYSTEM_TEST_ORDER_SEED` yourself; pytest prints it as
+`system_test_order_seed=...` in its header and beside each failure.
 
 ### Task-capped workspaces
 
-Agent workspaces can cap tasks per systemd unit. In Coder workspaces every agent
-command runs inside `codex-workspace-maintenance.service`, whose default
-`TasksMax` is 1228 and is shared by all agents. The twenty-client room test
-alone needs about 560 threads, and other agents in the unit often hold several
-hundred more. Runs inside the unit then fail with
-`BlockingIOError: [Errno 11] Resource temporarily unavailable` or
-`failed to spawn thread` in `debug.json`, and can stall with idle workers.
-Check the cap for your own cgroup:
-
-```sh
-cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/pids.max"
-```
-
-If it prints a number below 4096, run the privileged wrapper in a transient
-systemd scope with its own task limit. Agents are authorized to do this without
-asking; the scope ends with the run and changes no unit configuration.
+Coder workspaces run every agent command in
+`codex-workspace-maintenance.service`, where all agents share systemd's default
+1228-task limit. Room tests exceed it alongside other agents' work, failing with
+`Errno 11` or `failed to spawn thread` in `debug.json` and sometimes stalling;
+a smaller `-n` does not avoid this. When
+`cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/pids.max"` prints less
+than 4096, run the wrapper in a transient scope with its own limit:
 
 ```sh
 sudo systemd-run --scope --quiet -p TasksMax=6144 -- \
@@ -195,12 +172,8 @@ sudo systemd-run --scope --quiet -p TasksMax=6144 -- \
   --test-iterations 1 --save-artifacts failures
 ```
 
-`runuser` drops back to the calling user, as the wrapper requires. Pass
-`SYSTEM_TEST_ORDER_SEED` and `RUST_LOG` through the same `env` when needed.
-Lowering `-n` does not fix it: a `-n 4` run inside the capped unit still lost
-three tests to `Errno 11`, because the room tests share the cap with every
-other agent process. Treat `Errno 11` failures from a capped run as environment
-evidence and rerun in a scope before reporting results.
+`runuser` returns to the calling user, as the wrapper requires. Add
+`SYSTEM_TEST_ORDER_SEED` or `RUST_LOG` to the `env` list when needed.
 
 ### CI
 
@@ -253,27 +226,21 @@ SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/replay-nodeid \
 ## Validation Guidance
 
 Regular local validation is one run with one test iteration and retained failure
-artifacts, through whichever runner the host supports. Name the runner in the
-handoff. For optional ten-pass validation, list each seed, artifact root, pass
-or failure result, skips, and interruptions. Keep retained-failure evidence with
-its manifest, logs, and `debug.json`; do not infer product status from a runner
-interruption.
+artifacts; name the runner in the handoff. For optional ten-pass validation,
+list each seed, artifact root, pass or failure result, skips, and
+interruptions. Keep retained-failure evidence with its manifest, logs, and
+`debug.json`; do not infer product status from a runner interruption.
 
 ## Troubleshooting
 
-- `uid_map ... Operation not permitted`: the host blocks unprivileged user
-  namespaces. Run the same command through `system-tests/run-privileged.sh`
-  if `sudo -n true` succeeds; agents do not need to ask first.
+- `uid_map ... Operation not permitted`: user namespaces are blocked; use the
+  privileged runner.
 - Slirp startup failure: inspect the run's `slirp.log`; install `slirp4netns`.
-- `Errno 11` or `failed to spawn thread` in `debug.json`: the run hit a
-  cgroup task cap. Rerun in a transient scope as described under Task-capped
-  workspaces.
+- `Errno 11` or `failed to spawn thread`: see Task-capped workspaces.
 - Compose failure: inspect `relay.log` and `dns.log`; check fixed ports and the
   system-test lock.
 - Namespace or netem failure: inspect topology snapshots and `cleanup.json`; do
   not remove nested namespace process behavior or forwarding hardening.
-- Interrupted privileged run: the wrapper tears Compose down, but client
-  processes and `ns-*` namespaces from in-flight tests can survive. Remove
-  only the ones your run created: kill `telepathy-cli` processes whose path is
-  your worktree, and delete a namespace only when `sudo ip netns pids <name>`
-  is empty. Another agent's run may own the rest.
+- Interrupted privileged run: clients and `ns-*` namespaces can survive. Other
+  agents may own some, so remove only `telepathy-cli` processes under your
+  worktree and namespaces whose `sudo ip netns pids` is empty.

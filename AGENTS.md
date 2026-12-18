@@ -38,14 +38,6 @@ flutter test test
 
 Format only after cleanup is complete. Some Flutter tests load the debug `telepathy_core` library through `test/support/native_rust_lib.dart`, so build it before `flutter test`.
 
-## Restricted Test Environments
-
-Agents have standing permission to run privileged test entrypoints, including non-interactive `sudo`, wherever the normal runner cannot work. A typical case is a sandboxed Coder workspace that blocks unprivileged user namespaces but allows `sudo`. No further user approval is needed.
-
-A sandbox, missing namespace support, or a failed preflight is never a reason to skip a required suite. When the normal runner fails for an environmental reason, switch to the privileged runner (for system tests, `system-tests/run-privileged.sh` as described in the system-tests skill) and finish the run. Report a suite as unavailable only after the privileged path has also failed, and include the commands you ran and the errors they produced. "Could not run in this environment" without that evidence is an incomplete handoff.
-
-This permission covers running the repository's test entrypoints, including wrapping them in a transient `sudo systemd-run --scope` with a higher task limit when the agent's own cgroup caps tasks (see the system-tests skill). It does not cover persistently changing host policy, such as sysctl, AppArmor, or systemd unit settings, unless the user asks for environment setup.
-
 ## Flutter UI
 
 * Build UI from `package:flutter/widgets.dart` and `package:telepathy/ui/ui.dart`. Never import Material or Cupertino or add an `ignore: deprecated_member_use` comment. `test/architecture/design_system_test.dart` checks both imports and suppressions.
@@ -56,7 +48,7 @@ This permission covers running the repository's test entrypoints, including wrap
 
 ## Rust Tests
 
-Use the rust-testing skill.
+Use the rust-testing skill. When a sandbox such as a Coder workspace blocks the normal system-test runner, run the privileged runner without asking; it restores the host state it changes. Report a suite unavailable only if that also fails.
 
 ## Flutter Rust Bridge
 

@@ -86,10 +86,9 @@ when the administrator accepts the global setting, persist
 `system-tests/run-in-user-namespace.sh` and require `namespace preflight passed`.
 
 If host policy cannot be changed, use `run-privileged.sh` wherever non-interactive
-`sudo` works: CI, or an agent workspace such as a sandboxed Coder workspace.
-Agents are authorized to run it without asking, and must not skip the suite
-because the user-namespace runner is unavailable. Invoke it as the runner user;
-it limits sudo to topology and pytest, then restores host and artifact state.
+`sudo` works, including CI and sandboxed agent workspaces. Invoke it as the
+runner user; it limits sudo to topology and pytest, then restores host and
+artifact state.
 
 ## Why This Matters
 
