@@ -303,14 +303,16 @@ timeout or through a harness error.
   an injected clock.
 - Every test was checked against a minimal candidate fix, confirmed green,
   and the fix reverted.
-- The orchestrator repeated that check independently for runtime-2, runtime-3,
-  session-1, session-2, audio-1, facade-1, facade-2, cli-1 and sys-1, and for
-  session-3, call-video-1 and call-video-2-1 through their system recreations.
-  The directory scope validated directory-1 to directory-3 together with one
-  combined candidate (it also re-ran 92 existing tests with it); the
-  orchestrator repeated only directory-2 on its own, and a one-line hand-off
-  change without the rest of that candidate did not turn directory-1 green.
-  The Flutter candidates were validated by their own scope only.
+- The orchestrator repeated that check independently for every finding in the
+  core and in `telepathy-audio`: directory-1 to directory-3, runtime-1 to
+  runtime-3, session-1 to session-3, facade-1 and facade-2, audio-1, each with
+  the per-finding candidate its scope doc records, plus session-3,
+  call-video-1 and call-video-2-1 through their system recreations, and cli-1,
+  cli-2-1 and sys-1 to sys-2-2 for the CLI and harness. (The directory scope
+  validated its three together with one combined candidate and re-ran 92
+  existing tests with it; a hand-off change without the rest of that candidate
+  did not turn directory-1 green.) The four Flutter candidates (ux-1 to ux-4)
+  were validated by their own scope only.
 - Previously fixed bugs (`docs/solutions/runtime-errors/*`) and the open items
   of the December 1 hunt were treated as background and not re-reported.
 
