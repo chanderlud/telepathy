@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
@@ -54,12 +56,12 @@ class OverlayPositionWidgetState extends State<OverlayPositionWidget> {
     double realWidth = _width / _maxX * widget.realMaxX;
     double realHeight = _height / _maxY * widget.realMaxY;
 
-    overlay.moveOverlay(
+    unawaited(overlay.moveOverlay(
       x: realX.round(),
       y: realY.round(),
       width: realWidth.round(),
       height: realHeight.round(),
-    );
+    ));
 
     networkSettingsController.overlayConfig.x = realX;
     networkSettingsController.overlayConfig.y = realY;

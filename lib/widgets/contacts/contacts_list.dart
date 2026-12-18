@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
@@ -142,7 +144,7 @@ class ContactsList extends StatelessWidget {
                                   dimension: 28,
                                   child: TpIconButton(
                                     onPressed: () {
-                                      telepathy.restartManager();
+                                      unawaited(telepathy.restartManager());
                                     },
                                     constraints: const BoxConstraints.tightFor(
                                       width: 28,

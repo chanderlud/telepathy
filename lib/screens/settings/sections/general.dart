@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:core';
 
 import 'package:flutter/widgets.dart';
@@ -90,14 +91,17 @@ class GeneralSettingsState extends State<GeneralSettings> {
                     _primaryColorError =
                         color == null ? 'Invalid hex color' : null;
                   });
-                  if (color != null) _controller.setPrimaryColor(color);
+                  if (color != null) {
+                    unawaited(_controller.setPrimaryColor(color));
+                  }
                 },
                 errorText: _primaryColorError,
               )),
           TpButton(
             label: 'Revert primary color to default',
             onPressed: () {
-              _controller.setPrimaryColor(TpColors.defaultAccent.toARGB32());
+              unawaited(_controller
+                  .setPrimaryColor(TpColors.defaultAccent.toARGB32()));
               setState(() {
                 // Setting the text does not call onChanged, which owns the
                 // error, so the error of an invalid entry is cleared here.

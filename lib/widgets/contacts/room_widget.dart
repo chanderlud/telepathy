@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
@@ -304,7 +306,7 @@ class RoomWidgetState extends State<RoomWidget> {
                 setState(() {
                   widget.room.nickname = _nicknameInput.text;
                 });
-                profilesController.saveRooms();
+                unawaited(profilesController.saveRooms());
                 Navigator.pop(dialogContext);
               },
             ),

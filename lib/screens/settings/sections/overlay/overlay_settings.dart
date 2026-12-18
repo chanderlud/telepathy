@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
@@ -50,10 +52,10 @@ class OverlaySettingsState extends State<OverlaySettings> {
   @override
   void dispose() {
     if (!_stateController.isCallActive) {
-      _overlay.hide_();
+      unawaited(_overlay.hide_());
     }
 
-    _networkSettingsController.saveOverlayConfig();
+    unawaited(_networkSettingsController.saveOverlayConfig());
 
     super.dispose();
   }
@@ -73,9 +75,9 @@ class OverlaySettingsState extends State<OverlaySettings> {
     }
 
     if (overlayVisible) {
-      _overlay.hide_();
+      unawaited(_overlay.hide_());
     } else {
-      _overlay.show_();
+      unawaited(_overlay.show_());
     }
 
     setState(() {
@@ -118,7 +120,7 @@ class OverlaySettingsState extends State<OverlaySettings> {
 
                   if (_stateController.isCallActive) {
                     // if the call is active, the overlay should be shown
-                    _overlay.show_();
+                    unawaited(_overlay.show_());
 
                     setState(() {
                       overlayVisible = true;
@@ -132,7 +134,7 @@ class OverlaySettingsState extends State<OverlaySettings> {
                 }
 
                 // save the config
-                _networkSettingsController.saveOverlayConfig();
+                unawaited(_networkSettingsController.saveOverlayConfig());
               },
               width: 110,
               height: 25,
@@ -146,10 +148,10 @@ class OverlaySettingsState extends State<OverlaySettings> {
                 _networkSettingsController.overlayConfig.fontHeight.toDouble(),
             semanticLabel: 'Font Size',
             onChanged: (value) {
-              _overlay.setFontHeight(height: value.round());
+              unawaited(_overlay.setFontHeight(height: value.round()));
               _networkSettingsController.overlayConfig.fontHeight =
                   value.round();
-              _networkSettingsController.saveOverlayConfig();
+              unawaited(_networkSettingsController.saveOverlayConfig());
               setState(() {});
             },
             min: 0,
@@ -162,10 +164,11 @@ class OverlaySettingsState extends State<OverlaySettings> {
               currentColor:
                   _networkSettingsController.overlayConfig.backgroundColor,
               onColorChanged: (Color color) {
-                _overlay.setBackgroundColor(backgroundColor: color.toARGB32());
+                unawaited(_overlay.setBackgroundColor(
+                    backgroundColor: color.toARGB32()));
                 _networkSettingsController.overlayConfig.backgroundColor =
                     color;
-                _networkSettingsController.saveOverlayConfig();
+                unawaited(_networkSettingsController.saveOverlayConfig());
                 setState(() {});
               },
             ),
@@ -174,9 +177,9 @@ class OverlaySettingsState extends State<OverlaySettings> {
               label: 'Primary Font Color',
               currentColor: _networkSettingsController.overlayConfig.fontColor,
               onColorChanged: (Color color) {
-                _overlay.setFontColor(fontColor: color.toARGB32());
+                unawaited(_overlay.setFontColor(fontColor: color.toARGB32()));
                 _networkSettingsController.overlayConfig.fontColor = color;
-                _networkSettingsController.saveOverlayConfig();
+                unawaited(_networkSettingsController.saveOverlayConfig());
                 setState(() {});
               },
             ),

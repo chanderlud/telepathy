@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:collection/collection.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -141,9 +143,12 @@ class _AudioSettingsState extends State<AudioSettings> {
                               enabled: !blockAudioChanges,
                               onSelected: (String value) {
                                 final String? id = value.isEmpty ? null : value;
-                                audioSettingsController.updateInputDevice(id,
-                                    name: _deviceName(state.inputDevices, id));
-                                telepathy.setInputDevice(deviceId: id);
+                                unawaited(audioSettingsController
+                                    .updateInputDevice(id,
+                                        name: _deviceName(
+                                            state.inputDevices, id)));
+                                unawaited(
+                                    telepathy.setInputDevice(deviceId: id));
                               },
                               width: width,
                             ),
@@ -180,10 +185,14 @@ class _AudioSettingsState extends State<AudioSettings> {
                               enabled: !blockAudioChanges,
                               onSelected: (String value) {
                                 final String? id = value.isEmpty ? null : value;
-                                audioSettingsController.updateOutputDevice(id,
-                                    name: _deviceName(state.outputDevices, id));
-                                telepathy.setOutputDevice(deviceId: id);
-                                player.updateOutputDevice(deviceId: id);
+                                unawaited(audioSettingsController
+                                    .updateOutputDevice(id,
+                                        name: _deviceName(
+                                            state.outputDevices, id)));
+                                unawaited(
+                                    telepathy.setOutputDevice(deviceId: id));
+                                unawaited(
+                                    player.updateOutputDevice(deviceId: id));
                               },
                               width: width,
                             ),
@@ -277,19 +286,22 @@ class _AudioSettingsState extends State<AudioSettings> {
                     onSelected: (String value) {
                       if (value == 'Off') {
                         // save denoise option
-                        audioSettingsController.updateUseDenoise(false);
+                        unawaited(
+                            audioSettingsController.updateUseDenoise(false));
                         // set denoise to false
                         telepathy.setDenoise(denoise: false);
                       } else {
                         // save denoise option
-                        audioSettingsController.updateUseDenoise(true);
+                        unawaited(
+                            audioSettingsController.updateUseDenoise(true));
                         // save denoise model
-                        audioSettingsController.setDenoiseModel(value);
+                        unawaited(
+                            audioSettingsController.setDenoiseModel(value));
                         // set denoise to true
                         telepathy.setDenoise(denoise: true);
                         // set denoise model — pass null for Vanilla (built-in default)
-                        updateDenoiseModel(
-                            value == 'Vanilla' ? null : value, telepathy);
+                        unawaited(updateDenoiseModel(
+                            value == 'Vanilla' ? null : value, telepathy));
                       }
                     });
               },
@@ -306,9 +318,9 @@ class _AudioSettingsState extends State<AudioSettings> {
                   value: playCustomRingtones,
                   semanticLabel: 'Play Custom Ringtones',
                   onChanged: (play) {
-                    context
+                    unawaited(context
                         .read<PreferencesController>()
-                        .updatePlayCustomRingtones(play);
+                        .updatePlayCustomRingtones(play));
                     telepathy.setPlayCustomRingtones(play: play);
                   });
             },
@@ -332,11 +344,13 @@ class _AudioSettingsState extends State<AudioSettings> {
                   final path = file?.path;
 
                   if (path != null) {
-                    preferencesController.updateCustomRingtoneFile(path);
+                    unawaited(
+                        preferencesController.updateCustomRingtoneFile(path));
                     telepathy.setSendCustomRingtone(send: true);
-                    loadRingtone(path: path);
+                    unawaited(loadRingtone(path: path));
                   } else {
-                    preferencesController.updateCustomRingtoneFile(null);
+                    unawaited(
+                        preferencesController.updateCustomRingtoneFile(null));
                     telepathy.setSendCustomRingtone(send: false);
                   }
                 }),
@@ -358,7 +372,7 @@ class _AudioSettingsState extends State<AudioSettings> {
                 value: soundVolume,
                 semanticLabel: 'Sound Effect Volume',
                 onChanged: (value) {
-                  audioSettingsController.updateSoundVolume(value);
+                  unawaited(audioSettingsController.updateSoundVolume(value));
                   player.updateOutputVolume(volume: value);
                 },
                 min: -20,
@@ -376,9 +390,9 @@ class _AudioSettingsState extends State<AudioSettings> {
                   value: efficiencyMode,
                   semanticLabel: 'Enable Efficiency Mode',
                   onChanged: (enabled) {
-                    context
+                    unawaited(context
                         .read<PreferencesController>()
-                        .updateEfficiencyMode(enabled);
+                        .updateEfficiencyMode(enabled));
                     telepathy.setEfficiencyMode(enabled: enabled);
                   });
             },
@@ -412,7 +426,8 @@ class _AudioSettingsState extends State<AudioSettings> {
                     value: codecEnabled,
                     semanticLabel: 'Enable Codec',
                     onChanged: (enabled) {
-                      networkSettingsController.updateCodecEnabled(enabled);
+                      unawaited(networkSettingsController
+                          .updateCodecEnabled(enabled));
                     },
                   ),
                 ),
@@ -424,7 +439,8 @@ class _AudioSettingsState extends State<AudioSettings> {
                       value: codecVbr,
                       semanticLabel: 'Variable Bitrate (VBR)',
                       onChanged: (vbr) {
-                        networkSettingsController.updateCodecVbr(vbr);
+                        unawaited(
+                            networkSettingsController.updateCodecVbr(vbr));
                       },
                     ),
                   ),
@@ -447,8 +463,8 @@ class _AudioSettingsState extends State<AudioSettings> {
                         label: vbrEffortLabel,
                         semanticLabel: 'VBR Effort',
                         onChanged: (value) {
-                          networkSettingsController
-                              .updateCodecVbrEffort(value.round());
+                          unawaited(networkSettingsController
+                              .updateCodecVbrEffort(value.round()));
                         },
                       ),
                   ],
@@ -464,7 +480,8 @@ class _AudioSettingsState extends State<AudioSettings> {
                     label: residualBits.toStringAsFixed(1),
                     semanticLabel: 'Residual Bits',
                     onChanged: (value) {
-                      networkSettingsController.updateCodecResidualBits(value);
+                      unawaited(networkSettingsController
+                          .updateCodecResidualBits(value));
                     },
                   ),
                 ],

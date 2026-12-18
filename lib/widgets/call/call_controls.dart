@@ -56,7 +56,7 @@ class _CallControlsState extends State<CallControls> {
 
   @override
   void dispose() {
-    _videoFailures.cancel();
+    unawaited(_videoFailures.cancel());
     _notifier.dispose();
     super.dispose();
   }

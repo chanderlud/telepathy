@@ -9,7 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 /// Shows an error modal.
 void showErrorDialog(BuildContext context, String title, String errorMessage) {
-  showTpDialog<void>(
+  unawaited(showTpDialog<void>(
     context: context,
     builder: (BuildContext dialogContext) {
       return TpDialog(
@@ -23,7 +23,7 @@ void showErrorDialog(BuildContext context, String title, String errorMessage) {
         ],
       );
     },
-  );
+  ));
 }
 
 /// Tells the user that secure storage was unavailable at startup, so the
@@ -131,11 +131,11 @@ Future<bool> acceptCallPrompt(
       barrierDismissible: false,
       builder: (BuildContext dialogContext) {
         timeoutTimer = Timer(timeout, () => closePrompt(false));
-        cancellation.then((_) {
+        unawaited(cancellation.then((_) {
           if (dialogContext.mounted) {
             closePrompt(false);
           }
-        });
+        }));
 
         return TpDialog(
           title: Text('Accept call from ${contact.nickname()}?'),

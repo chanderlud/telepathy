@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:collection/collection.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -263,7 +265,7 @@ class _AddContactFormState extends State<_AddContactForm> {
 
     try {
       final Contact contact = profilesController.addContact(nickname, peerId);
-      telepathy.startSession(contact: contact);
+      unawaited(telepathy.startSession(contact: contact));
       Navigator.pop(context);
     } on DartError catch (_) {
       setState(() => _error = 'Invalid peer ID');

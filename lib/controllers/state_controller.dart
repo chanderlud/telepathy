@@ -399,7 +399,7 @@ class StateController extends ChangeNotifier {
 
   @override
   void dispose() {
-    _videoFailures.close();
+    unawaited(_videoFailures.close());
     super.dispose();
   }
 

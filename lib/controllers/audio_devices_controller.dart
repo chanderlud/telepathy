@@ -28,7 +28,7 @@ class AudioDevices extends ChangeNotifier {
 
   AudioDevices({required this.telepathy}) {
     DebugConsole.debug('AudioDevices created');
-    updateDevices();
+    unawaited(updateDevices());
   }
 
   @override
@@ -76,7 +76,7 @@ class AudioDevices extends ChangeNotifier {
     if (kIsWeb) return;
     periodicTimer?.cancel();
     periodicTimer = Timer.periodic(const Duration(milliseconds: 500), (timer) {
-      updateDevices();
+      unawaited(updateDevices());
     });
   }
 
