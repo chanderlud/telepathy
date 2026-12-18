@@ -120,6 +120,16 @@ runners use for their own networks. Before probing forwarding, setup checks that
 each client address routes to its own veth and fails with the conflicting host
 route if anything else captures it.
 
+## Per-Test Timeout
+
+`pytest-timeout` gives each test attempt 240 seconds for setup, the test body,
+and teardown. The signal method reports the timeout from the pytest worker
+so the runner can continue with teardown and collect failure artifacts. This
+bound leaves room for slow room-mesh waits and still bounds a stuck fixture
+or command. Two automatic reruns allow up to three attempts per iteration
+(12 minutes in timeouts, plus rerun delays). Each `--test-iterations` repeat
+gets its own attempts. Use `--test-iterations 1` for targeted validation.
+
 ## Artifacts
 
 Each entrypoint creates a mode `0700` `run-*` directory under

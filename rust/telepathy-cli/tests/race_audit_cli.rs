@@ -282,6 +282,125 @@ fn race_audit_cli_sigint_is_ignored_while_audio_test_runs() {
     );
 }
 
+#[test]
+fn audio_test_acks_dispatch_and_reports_completion() {
+    let mut cli = Cli::spawn();
+    cli.bring_to_active();
+    cli.send(json!({"id": "loopback", "cmd": "audio_test"}));
+    assert_eq!(cli.wait_for_ack("loopback", EXIT_BOUND)["ok"], true);
+    cli.wait_for(
+        "statistics from the running loopback",
+        STARTUP_BOUND,
+        |value| value["type"] == "statistics",
+        None,
+    );
+
+    cli.send(json!({"id": "overlapping-loopback", "cmd": "audio_test"}));
+    assert_eq!(
+        cli.wait_for_ack("overlapping-loopback", EXIT_BOUND)["ok"],
+        true
+    );
+    let rejected = cli.wait_for(
+        "the overlapping audio test outcome",
+        EXIT_BOUND,
+        |value| {
+            value["type"] == "audio_test_result" && value["request_id"] == "overlapping-loopback"
+        },
+        None,
+    );
+    assert_eq!(rejected["ok"], false);
+    assert!(
+        rejected["error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty())
+    );
+
+    cli.send(json!({"id": "end-loopback", "cmd": "end_call"}));
+    // The completion event and end_call's ack can arrive in either order.
+    let completed = cli.wait_for(
+        "the stopped audio test outcome",
+        EXIT_BOUND,
+        |value| value["type"] == "audio_test_result" && value["request_id"] == "loopback",
+        Some("end-loopback"),
+    );
+    assert_eq!(completed["ok"], true);
+    assert!(completed.get("error").is_none());
+
+    cli.send(json!({"id": "shutdown-loopback", "cmd": "shutdown"}));
+    assert_eq!(
+        cli.wait_for_ack("shutdown-loopback", EXIT_BOUND)["ok"],
+        true
+    );
+    assert!(
+        cli.collect_until_exit(EXIT_BOUND)
+            .0
+            .is_some_and(|status| status.success())
+    );
+}
+
+/// SIGINT with no command running still shuts the manager down before the
+/// CLI exits, so peers get a goodbye instead of a dropped connection.
+#[test]
+fn sigint_while_idle_stops_the_manager_before_exiting() {
+    let mut cli = Cli::spawn();
+    cli.bring_to_active();
+
+    let pid = cli.child.id().to_string();
+    let sent = Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .expect("send SIGINT to telepathy-cli");
+    assert!(sent.success(), "harness: kill -INT {pid} failed");
+    let (status, lines) = cli.collect_until_exit(EXIT_BOUND);
+    let stopped = lines
+        .iter()
+        .any(|value| value["type"] == "manager_active" && value.get("Stopped").is_some());
+    assert!(
+        status.as_ref().is_some_and(ExitStatus::success) && stopped,
+        "SIGINT while idle must stop the manager and exit; exit={status:?} manager stopped={stopped}"
+    );
+}
+
+/// C21: shutdown joins a room controller whose audio input callback is parked.
+#[test]
+fn sigint_interrupts_shutdown_while_audio_input_is_parked() {
+    let mut cli = Cli::spawn();
+    cli.bring_to_active();
+    cli.send(
+        json!({"id": "stall-1", "cmd": "stall_callback", "args": {"kind": "audio_input_open"}}),
+    );
+    assert_eq!(cli.wait_for_ack("stall-1", EXIT_BOUND)["ok"], true);
+    cli.send(json!({"id": "join-1", "cmd": "join_room", "args": {"members": [], "wait": false}}));
+    cli.wait_for(
+        "the room controller parking in audio input setup",
+        EXIT_BOUND,
+        |value| value["type"] == "callback_stalled" && value["callback"] == "audio_input_open",
+        Some("join-1"),
+    );
+
+    cli.send(json!({"id": "shutdown-1", "cmd": "shutdown"}));
+    cli.wait_for(
+        "the manager stopping during shutdown",
+        EXIT_BOUND,
+        |value| value["type"] == "manager_active" && value.get("Stopped").is_some(),
+        Some("shutdown-1"),
+    );
+
+    let pid = cli.child.id().to_string();
+    let sent = Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .expect("send SIGINT to telepathy-cli");
+    assert!(sent.success(), "harness: kill -INT {pid} failed");
+    let (status, lines) = cli.collect_until_exit(EXIT_BOUND);
+    assert!(
+        status.as_ref().is_some_and(ExitStatus::success) && !ack_ok(&lines, "shutdown-1"),
+        "BUG C21: SIGINT did not interrupt shutdown with audio input parked; \
+         exit={status:?} acks={:?}",
+        acks(&lines)
+    );
+}
+
 /// Finding `facade-2` at the CLI surface: `restart_manager` before the
 /// manager was ever started waits for a revision nobody applies, with none of
 /// the bounds the other runtime-dependent commands carry. Every later command,

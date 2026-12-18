@@ -230,6 +230,22 @@ Candidate: `send()` raises `ValueError` when the id is already pending. The
 test passes (both senders settle: one with a result, one with the error).
 Reverted.
 
+## Resolution
+
+Phase 8 extracts a string request id before validating the command and sends
+a failed ack for malformed commands with an id. The regressions are
+`race_audit_cli_2_malformed_command_is_never_answered_by_id` and
+`test_race_audit_scenario_malformed_command_is_answered_by_id`.
+
+For sys-2-1, `expect_event` consumes queued events through stdout EOF, and
+`wait_exit`, `terminate` and `crash` wait for the stdout reader.
+`test_race_audit_events_emitted_before_exit_stay_observable` and
+`test_terminate_keeps_trailing_stdout` (C22) cover the end of the stream.
+For sys-2-2, `send` rejects an in-flight duplicate and releases its request id
+in `finally`. The audit's duplicate-sender regression remains, and
+`test_pending_request_id_is_rejected` and
+`test_cancelled_sender_frees_its_request_id` (C22) check the two contracts.
+
 ## Suspected, not reproduced
 
 - `accept_call` acked `ok:true` for a prompt the core already declined. The

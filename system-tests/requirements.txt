@@ -2,6 +2,7 @@ pytest
 pytest-asyncio
 pytest-xdist
 pytest-rerunfailures
+pytest-timeout
 pyyaml
 z-base-32
 cryptography

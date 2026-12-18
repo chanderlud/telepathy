@@ -6,7 +6,7 @@ use crate::stalls::StallingAudioHost;
 use crate::test_audio::FrameCapture;
 use anyhow::{Context, Result};
 use base64::Engine;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::io::BufRead;
 use std::sync::Arc;
 use telepathy_audio::devices::{
@@ -16,13 +16,12 @@ use telepathy_core::native::NativeTelepathy;
 use telepathy_core::types::{CodecConfig, Contact, NetworkConfig};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{RwLock, oneshot};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 const MAX_PARSE_LINE_LEN: usize = 240;
 
-/// The client is shared so a join dispatched with wait: false can run while
-/// later commands (end_call, shutdown) are handled. Only start_manager needs
-/// the write half.
+/// Background joins and audio tests can run while later commands are handled.
+/// Only start_manager needs the write half.
 type SharedTelepathy<H> = Arc<RwLock<NativeTelepathy<StallingAudioHost<H>>>>;
 
 #[derive(Debug, Clone)]
@@ -114,37 +113,69 @@ where
     );
 
     let (mut commands, dispatcher) = spawn_command_dispatcher(hub.clone(), output_tx.clone());
-    loop {
-        tokio::select! {
-            sig = tokio::signal::ctrl_c() => {
-                if sig.is_ok() {
-                    hub.stalls().release_all();
-                    telepathy.read().await.shutdown().await;
-                }
-                break;
-            }
-            envelope = commands.recv() => {
+    let mut audio_tests = JoinSet::new();
+    // Set before any shutdown starts: a shutdown that SIGINT cancels is not
+    // started again.
+    let mut shutdown_started = false;
+    let interrupted = tokio::select! {
+        // Keep polling SIGINT through command execution and shutdown.
+        sig = tokio::signal::ctrl_c() => sig.is_ok(),
+        _ = async {
+            loop {
+                let envelope = tokio::select! {
+                    envelope = commands.recv() => envelope,
+                    _ = audio_tests.join_next(), if !audio_tests.is_empty() => continue,
+                };
                 let Some(envelope) = envelope else {
-                    // stdin closed (or failed): the frontend is gone, so
-                    // nothing may stay stalled while the backend shuts down.
+                    // stdin closed or failed. Unpark the frontend before shutdown.
                     hub.stalls().release_all();
+                    shutdown_started = true;
                     telepathy.read().await.shutdown().await;
                     break;
                 };
-                let id = envelope.id.clone();
-                match handle_command(&telepathy, audio_frame_indices.as_ref(), &hub, envelope).await {
-                    CommandOutcome::AckOk => send_ack_ok(&output_tx, id),
-                    CommandOutcome::AckErr(message) => send_ack_err(&output_tx, id, message),
-                    CommandOutcome::Result(data) => send_result(&output_tx, id, data),
-                    CommandOutcome::Shutdown => {
+                match envelope.cmd {
+                    Command::Shutdown => {
                         // Stalls stay armed: shutdown must complete with a
                         // stalled frontend.
+                        shutdown_started = true;
                         telepathy.read().await.shutdown().await;
-                        send_ack_ok(&output_tx, id);
+                        send_ack_ok(&output_tx, envelope.id);
                         break;
+                    }
+                    Command::AudioTest => {
+                        let telepathy = Arc::clone(&telepathy).read_owned().await;
+                        let events = hub.event_tx.clone();
+                        let request_id = envelope.id;
+                        send_ack_ok(&output_tx, request_id.clone());
+                        audio_tests.spawn(async move {
+                            let result = telepathy.audio_test().await;
+                            let _ = events.send(Event::AudioTestResult {
+                                request_id,
+                                ok: result.is_ok(),
+                                error: result.err(),
+                            });
+                        });
+                    }
+                    _ => {
+                        let id = envelope.id.clone();
+                        match handle_command(&telepathy, audio_frame_indices.as_ref(), &hub, envelope).await {
+                            CommandOutcome::AckOk => send_ack_ok(&output_tx, id),
+                            CommandOutcome::AckErr(message) => send_ack_err(&output_tx, id, message),
+                            CommandOutcome::Result(data) => send_result(&output_tx, id, data),
+                        }
                     }
                 }
             }
+        } => false,
+    };
+    if interrupted && !shutdown_started {
+        // SIGINT with no shutdown under way: shut down gracefully so peers get
+        // a goodbye. A second SIGINT exits without waiting for it.
+        hub.stalls().release_all();
+        audio_tests.abort_all();
+        tokio::select! {
+            _ = async { telepathy.read().await.shutdown().await } => {}
+            _ = tokio::signal::ctrl_c() => {}
         }
     }
 
@@ -157,6 +188,7 @@ where
     // Unpark anything still stalled so blocked audio host calls cannot hold
     // runtime worker threads past exit.
     hub.stalls().release_all();
+    audio_tests.shutdown().await;
     let _ = forwarder_stop.send(());
     let _ = forwarder.await;
     drop(telepathy);
@@ -224,7 +256,12 @@ fn spawn_command_dispatcher(
                     break;
                 }
             };
-            match serde_json::from_str::<Envelope>(&line) {
+            let mut request_id = None;
+            let envelope = serde_json::from_str::<Value>(&line).and_then(|value| {
+                request_id = value.get("id").and_then(Value::as_str).map(str::to_owned);
+                serde_json::from_value::<Envelope>(value)
+            });
+            match envelope {
                 Ok(envelope) if envelope.cmd.is_control() => {
                     let id = envelope.id.clone();
                     match handle_control(&hub, envelope.cmd).await {
@@ -237,17 +274,23 @@ fn spawn_command_dispatcher(
                         break;
                     }
                 }
-                Err(err) => send_event(
-                    &output_tx,
-                    Event::Error {
-                        id: None,
-                        message: format!(
-                            "invalid command JSON: {}; line={}",
-                            err,
-                            truncate_line(&line)
-                        ),
-                    },
-                ),
+                Err(err) => {
+                    if let Some(id) = request_id {
+                        send_ack_err(&output_tx, id, format!("invalid command: {err}"));
+                    } else {
+                        send_event(
+                            &output_tx,
+                            Event::Error {
+                                id: None,
+                                message: format!(
+                                    "invalid command JSON: {}; line={}",
+                                    err,
+                                    truncate_line(&line)
+                                ),
+                            },
+                        );
+                    }
+                }
             }
         }
         // stdin closed or failed: the frontend is gone. Release stalls here as
@@ -292,8 +335,7 @@ async fn handle_control(hub: &Hub, command: Command) -> std::result::Result<(), 
 enum CommandOutcome {
     AckOk,
     AckErr(String),
-    Result(serde_json::Value),
-    Shutdown,
+    Result(Value),
 }
 
 async fn handle_command<H>(
@@ -405,7 +447,7 @@ where
             Ok(()) => CommandOutcome::AckOk,
             Err(err) => CommandOutcome::AckErr(err),
         },
-        Command::Shutdown => CommandOutcome::Shutdown,
+        Command::Shutdown | Command::AudioTest => unreachable!("handled in the command loop"),
         Command::StartSession { contact_id } => match contact_by_id(hub, &contact_id).await {
             Ok(contact) => match telepathy.start_session(&contact).await {
                 Ok(()) => CommandOutcome::AckOk,
@@ -476,10 +518,6 @@ where
                     Err(err) => CommandOutcome::AckErr(err),
                 }
             }
-            Err(err) => CommandOutcome::AckErr(err),
-        },
-        Command::AudioTest => match telepathy.audio_test().await {
-            Ok(()) => CommandOutcome::AckOk,
             Err(err) => CommandOutcome::AckErr(err),
         },
         Command::SetMuted { value } => {
