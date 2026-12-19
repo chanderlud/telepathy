@@ -59,3 +59,4 @@ telepathy-trace.log.*
 /web/bench.cmd
 # System-test run output (artifact dirs and test-outcomes.json)
 system-tests/artifacts/
+system-tests/browser/artifacts/
