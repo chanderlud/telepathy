@@ -26,7 +26,7 @@ async fn idle_session_rejects_video_before_active_call_uses_existing_behavior() 
         .expect("contact b must be valid");
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let mut client_a = build_client_with_options(
+    let client_a = build_client_with_options(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -39,10 +39,10 @@ async fn idle_session_rejects_video_before_active_call_uses_existing_behavior() 
         ),
         Arc::clone(&call_states_a),
         None,
-        ManagerLifecycle::RevisionCycles(2),
+        ManagerLifecycle::Single,
     )
     .await;
-    let mut client_b = build_client_with_options(
+    let client_b = build_client_with_options(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -55,7 +55,7 @@ async fn idle_session_rejects_video_before_active_call_uses_existing_behavior() 
         ),
         Arc::clone(&call_states_b),
         None,
-        ManagerLifecycle::RevisionCycles(2),
+        ManagerLifecycle::Single,
     )
     .await;
     let shutdown_guard = TwoClientShutdownGuard {
@@ -125,8 +125,8 @@ async fn idle_session_rejects_video_before_active_call_uses_existing_behavior() 
         .expect("call teardown must not hang after a no-config screenshare request");
     shutdown_guard.disarm();
     drop(shutdown_guard);
-    client_a.stop_session_and_wait_for_runtime(&contact_b).await;
-    client_b.stop_session_and_wait_for_runtime(&contact_a).await;
+    client_a.remove_contact(&contact_b).await;
+    client_b.remove_contact(&contact_a).await;
     assert_eq!(
         client_a.telepathy.call_slot().current(),
         CallSlotState::Idle

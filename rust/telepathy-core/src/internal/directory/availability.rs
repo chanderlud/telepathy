@@ -111,6 +111,15 @@ impl Availability {
         Changed(changed)
     }
 
+    /// Ends `peer`'s attempt, keeping its attempt IDs increasing.
+    pub(crate) fn terminalize(&mut self, peer: PublicKey) -> Changed {
+        Changed(
+            self.peers
+                .get_mut(&peer)
+                .is_some_and(|state| state.active_attempt.take().is_some()),
+        )
+    }
+
     fn attempt(&self, peer: PublicKey) -> Option<&DirectAttempt> {
         self.peers.get(&peer)?.active_attempt.as_ref()
     }

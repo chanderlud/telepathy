@@ -169,7 +169,9 @@ impl Telepathy {
             .map_err(DartError::from)
     }
 
-    /// Stops a specific session (called when a contact is deleted)
+    /// Retires one contact (called when it is deleted): its session, dial and
+    /// pending call end. Other sessions, including a call with another contact,
+    /// keep running.
     pub async fn stop_session(&self, contact: &Contact) {
         self.handle.stop_session(contact).await
     }

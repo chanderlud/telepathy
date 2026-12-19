@@ -152,7 +152,9 @@ abstract class Telepathy implements RustOpaqueInterface {
   /// Tries to start a session for a contact
   Future<void> startSession({required Contact contact});
 
-  /// Stops a specific session (called when a contact is deleted)
+  /// Retires one contact (called when it is deleted): its session, dial and
+  /// pending call end. Other sessions, including a call with another contact,
+  /// keep running.
   Future<void> stopSession({required Contact contact});
 
   Future<VideoStopOutcome> stopVideoSource(

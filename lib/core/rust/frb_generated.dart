@@ -8533,7 +8533,9 @@ class TelepathyImpl extends RustOpaque implements Telepathy {
   Future<void> startSession({required Contact contact}) => RustLib.instance.api
       .crateFlutterTelepathyStartSession(that: this, contact: contact);
 
-  /// Stops a specific session (called when a contact is deleted)
+  /// Retires one contact (called when it is deleted): its session, dial and
+  /// pending call end. Other sessions, including a call with another contact,
+  /// keep running.
   Future<void> stopSession({required Contact contact}) => RustLib.instance.api
       .crateFlutterTelepathyStopSession(that: this, contact: contact);
 

@@ -10,6 +10,7 @@ use super::{
 use crate::internal::call::slot::CallSlot;
 use crate::internal::directory::{CurrentDirectory, DirectoryHandle};
 use crate::internal::frontend_events::FrontendEvents;
+use crate::internal::runtime::intent::RecordedStart;
 use crate::internal::session::Sessions;
 use crate::internal::{
     Result, call::slot::CallSlotState, callbacks::CoreCallbacks, error::ErrorKind,
@@ -114,7 +115,12 @@ impl ManagerHandle {
         runtime: &Arc<RuntimeIntent>,
         contact: &Contact,
     ) -> Result<()> {
-        let (revision, superseded, ready) = runtime.record_start(contact).await?;
+        let RecordedStart {
+            revision,
+            peer_revision,
+            superseded,
+            ready,
+        } = runtime.record_start(contact).await?;
         if !self.started {
             return Err(ErrorKind::RuntimeNotReady.into());
         }
@@ -151,6 +157,7 @@ impl ManagerHandle {
                 .submit_start(
                     Arc::clone(runtime),
                     revision,
+                    peer_revision,
                     queue.clone(),
                     permit,
                     contact.peer_id,

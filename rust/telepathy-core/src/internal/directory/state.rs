@@ -477,12 +477,20 @@ impl DirectoryState {
         })
     }
 
-    /// Removes the session for a deleted contact and releases its pending call.
+    /// Retires a deleted contact in one turn: removes its session, releases its
+    /// pending call, and clears its candidate, parked prompt, accepted answer,
+    /// withdrawn offer and direct attempt. Every other peer is untouched.
     pub(crate) fn stop_peer(&mut self, peer: PublicKey) -> Option<Arc<SessionState>> {
         let removed = self.sessions.remove(&peer);
         if let Err(error) = self.call_slot.release_if_pending_for_peer(peer) {
             warn!(event = "stop_peer_pending_release_failed", error = %error);
         }
+        self.candidates.cancel_peer(peer);
+        self.prompts.cancel_peer(peer);
+        self.answers.clear_peer(peer);
+        self.withdrawn.clear(peer);
+        let changed = self.availability.terminalize(peer);
+        self.changed(removed.is_some() || changed.0);
         removed
     }
 

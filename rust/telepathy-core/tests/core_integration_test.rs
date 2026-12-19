@@ -8,6 +8,8 @@ mod call_end_copy;
 mod call_lifecycle;
 #[path = "core_integration_test/common.rs"]
 mod common;
+#[path = "core_integration_test/contact_removal.rs"]
+mod contact_removal;
 #[path = "core_integration_test/device_failures.rs"]
 mod device_failures;
 #[path = "core_integration_test/frontend_events.rs"]

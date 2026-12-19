@@ -34,6 +34,14 @@ import 'support/test_page.dart';
 //
 // The Rust bridge is faked at the `Telepathy` boundary only: the widgets and
 // controllers under test are the production ones.
+//
+// ux-2 has no test here. It was fixed in core (phase 3 of
+// docs/plans/2026-12-18-002-fix-network-race-audit-findings-plan.md): removing
+// a contact retires only that contact, so deleting one during a call with
+// someone else is safe. The core test
+// `race_audit_facade_removing_bystander_contact_ends_active_call` and the
+// system test `test_race_audit_removing_bystander_contact_keeps_active_call`
+// guard it.
 
 /// The backend's `ErrorKind::RuntimeNotReady` text, as `DartError.message`.
 const String runtimeNotReady =
@@ -443,70 +451,6 @@ void main() {
             'escaped unhandled: ${_describeErrors(escaped)}',
       );
     });
-  });
-
-  testWidgets(
-      'ux-2: deleting a contact while on a call with someone else is refused',
-      (WidgetTester tester) async {
-    final _FakeSoundHandle handle = _FakeSoundHandle();
-    final _FakeSoundPlayer player = _FakeSoundPlayer(handle);
-    final _ScriptedTelepathy telepathy = _ScriptedTelepathy();
-    final StateController stateController = StateController();
-    final ProfilesController profilesController =
-        await _seededProfilesController();
-    _stubRootBundle(_emptyAsset);
-
-    final FakeContact alice =
-        FakeContact(id: 'peer-alice', contactNickname: 'Alice Ng');
-    profilesController.addContact('Bob Lee', 'peer-bob');
-    final Contact bob = profilesController.getContact('peer-bob')!;
-    _markConnected(stateController, alice);
-    _markConnected(stateController, bob);
-
-    // The user is on an active direct call with Alice; Bob is idle.
-    stateController
-        .promotePendingCallAttempt(stateController.setPendingContact(alice));
-    expect(stateController.isActiveContact(alice), isTrue);
-
-    await pumpPageInShell(
-      tester,
-      ContactWidget(contact: bob),
-      providers: _providers(
-        state: stateController,
-        profiles: profilesController,
-        telepathy: telepathy,
-        player: player,
-      ),
-      bundle: _SvgAwareAssetBundle(_emptyAsset),
-    );
-
-    await tester.tap(find.text('Bob Lee'));
-    await tester.pumpAndSettle();
-    await tester.tap(buttonOf(find.bySemanticsLabel('Delete contact icon')));
-    await tester.pumpAndSettle();
-    // The lock may engage at the trash press or at the confirmation; a fix
-    // that refuses either way is fine, so only confirm when asked to.
-    if (find.text('Delete').evaluate().isNotEmpty) {
-      await tester.tap(buttonOf(find.text('Delete')));
-      await tester.pumpAndSettle();
-    }
-
-    // `stopSession` makes the backend replace the desired runtime, which
-    // drains every session of the live iteration, so the call with Alice
-    // ends with "The session was stopped".
-    expect(telepathy.stoppedSessions, isEmpty,
-        reason: 'ux-2: deleting Bob while on a call with Alice must not '
-            'reach stopSession, which restarts the runtime and ends the '
-            'Alice call; stopSession was called for ${telepathy.stoppedSessions}');
-    expect(profilesController.contacts, contains('peer-bob'),
-        reason: 'ux-2: a contact deletion that would end the live call must '
-            'leave the contact in place');
-    expect(find.text('Cannot delete a contact while in an active call'),
-        findsOneWidget,
-        reason: 'ux-2: the delete lock must tell the user why the deletion '
-            'was refused while a call is live');
-    expect(stateController.isActiveContact(alice), isTrue,
-        reason: 'ux-2: the Alice call must stay active');
   });
 
   testWidgets(

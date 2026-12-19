@@ -11,7 +11,11 @@ use crate::internal::{Result, callbacks::CoreCallbacks, error::ErrorKind};
 use crate::types::ManagerState;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use iroh::{Endpoint, PublicKey};
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 use telepathy_audio::devices::AudioHost;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, interval};
@@ -49,6 +53,12 @@ where
     directory_task: Option<JoinHandle<()>>,
     workers: FuturesUnordered<JoinHandle<WorkerExit>>,
     direct_dials: HashSet<PublicKey>,
+    /// The attempt each running direct dial completes when it exits.
+    in_flight_attempts: HashMap<PublicKey, u64>,
+    /// Starts submitted while a dial for an earlier attempt of the same peer
+    /// was still running, which happens after the peer was removed and added
+    /// back. Launched once that worker exits; it completes only its own attempt.
+    redials: HashMap<PublicKey, u64>,
     room_dials: RoomDialScheduler,
 }
 
@@ -78,6 +88,8 @@ where
             directory_task: Some(directory_task),
             workers: FuturesUnordered::new(),
             direct_dials: HashSet::new(),
+            in_flight_attempts: HashMap::new(),
+            redials: HashMap::new(),
             room_dials: RoomDialScheduler::default(),
         }
     }
@@ -141,7 +153,11 @@ where
                         WorkerExit::Incoming => continue,
                         WorkerExit::Direct(peer, id) => {
                             self.direct_dials.remove(&peer);
+                            self.in_flight_attempts.remove(&peer);
                             self.directory.complete_direct_attempt(peer, id).await;
+                            if let Some(next) = self.redials.remove(&peer) {
+                                self.dial(peer, Some(next)).await;
+                            }
                         }
                         WorkerExit::Room(event) => self.room_dials.complete(event, Instant::now()),
                     }
@@ -192,16 +208,33 @@ where
             if self.scope.is_cancelled() || self.sessions.runtime.stop_manager.is_cancelled() {
                 return;
             }
-            if !self.direct_dials.insert(peer) {
-                debug!(event = "dial_coalesced_in_flight", peer.id = %peer);
+            if self.direct_dials.contains(&peer) {
+                if let Some(id) = submitted
+                    && self.in_flight_attempts.get(&peer) != Some(&id)
+                {
+                    debug!(event = "dial_deferred_behind_retiring_worker", peer.id = %peer, attempt_id = id);
+                    self.redials.insert(peer, id);
+                } else {
+                    debug!(event = "dial_coalesced_in_flight", peer.id = %peer);
+                }
                 return;
             }
+            // A removal since the dial was queued or preloaded retires it.
+            let Some(peer_scope) = self.sessions.runtime.desired_peer_scope(peer) else {
+                debug!(event = "dial_ignored_removed_contact", peer.id = %peer);
+                if let Some(id) = submitted {
+                    self.directory.complete_direct_attempt(peer, id).await;
+                }
+                return;
+            };
+            self.direct_dials.insert(peer);
             debug!(event = "dial_initial", peer.id = %peer);
             let id = match submitted {
                 Some(id) => id,
                 None => self.directory.begin_direct_attempt(peer).await,
             };
-            self.spawn_direct(peer, id);
+            self.in_flight_attempts.insert(peer, id);
+            self.spawn_direct(peer, id, peer_scope);
             return;
         }
         if let Some(id) = submitted {
@@ -209,14 +242,14 @@ where
         }
     }
 
-    fn spawn_direct(&self, peer: PublicKey, id: u64) {
+    fn spawn_direct(&self, peer: PublicKey, id: u64, peer_scope: CancellationToken) {
         let sessions = self.sessions.clone();
         let endpoint = self.endpoint.clone();
         let scope = self.scope.clone();
         let directory = self.directory.clone();
         self.workers.push(spawn_task(async move {
             sessions
-                .open_session(peer, endpoint, scope, directory)
+                .open_session(peer, endpoint, scope, peer_scope, directory)
                 .await;
             WorkerExit::Direct(peer, id)
         }));

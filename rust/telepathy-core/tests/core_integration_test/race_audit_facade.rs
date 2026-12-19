@@ -95,7 +95,7 @@ async fn race_audit_facade_removing_bystander_contact_ends_active_call() {
     // Any number of manager cycles is accepted: today the removal replaces the
     // runtime (two cycles); a fix that keeps the call must not depend on whether
     // the manager restarts.
-    let mut client_a = build_client_with_options(
+    let client_a = build_client_with_options(
         relay_map,
         key_a,
         vec![contact_b.clone(), contact_c.clone()],
@@ -144,7 +144,7 @@ async fn race_audit_facade_removing_bystander_contact_ends_active_call() {
     // Delete the bystander through the "contact deleted" entry point and wait
     // for the replacement runtime to be applied: by then the superseded
     // iteration has joined its workers, so a torn-down call is already terminal.
-    client_a.stop_session_and_wait_for_runtime(&contact_c).await;
+    client_a.remove_contact(&contact_c).await;
 
     let ended_a = call_ended_after(&call_states_a, after_connected_a).await;
     let ended_b = call_ended_after(&call_states_b, after_connected_b).await;

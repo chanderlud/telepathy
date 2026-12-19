@@ -180,38 +180,34 @@ async fn race_session_collision_incoming_accept_publishes_ghost_session_after_it
     );
 }
 
-/// Finding **session_collision-2** (session_collision-1 reached through
-/// `TelepathyHandle::stop_session`): deleting a contact that was dialed through
-/// `start_session` replaces the desired runtime, which cancels the manager
-/// iteration. Any *other* incoming accept that is parked at its `get_contact`
-/// lookup at that moment resumes after the drain and is published as a live
-/// session on the closing endpoint, so the removal's runtime revision is never
-/// applied and the manager never comes back.
+/// Finding **session_collision-2**: a manager restart replaces the desired
+/// runtime, which cancels the manager iteration. An incoming accept that is
+/// parked at its `get_contact` lookup at that moment must not resume after the
+/// drain and publish a live session on the closing endpoint, or the restart's
+/// runtime revision is never applied and the manager never comes back.
 ///
-/// Interleaving forced by the test (A = the user, B = the deleted contact,
-/// D = a second dialed contact, C = the incoming caller):
+/// The test guards that bystander: C's accept is parked while a restart drains
+/// every other session. It was first written around `stop_session`, which used
+/// to replace the runtime; since removal retires only the removed contact
+/// (fix plan phase 3, coverage row C12), the restart is what drains the
+/// iteration. The removed contact's own parked accept is covered by
+/// `contact_removal_refuses_the_removed_contacts_parked_accept`.
+///
+/// Interleaving forced by the test (A = the user, B and D = dialed contacts,
+/// C = the incoming caller):
 /// 1. A dials B and D; both sessions are live. A knows C as a contact but never
 ///    dialed it.
 /// 2. A's `ContactLookupProbe` parks the first `get_contact` for C; C's dial
 ///    completes the QUIC handshake and the accept task is frozen inside the live
 ///    iteration.
-/// 3. A calls `stop_session(&contact_b)`. The desired runtime loses B, the old
-///    iteration is cancelled and its teardown drains the map — tearing down A's
-///    session with D, whose `session_cleaned_up` line marks that the drain is done
-///    (B's own session is torn down by `stop_session` itself and cannot serve as
-///    the marker).
-/// 4. The park is released; the accept task publishes a session for C on the old
-///    endpoint.
-///
-/// Fails on current code: the assertion `stop_session's runtime revision must be
-/// applied once the parked accept resumes` fails — the manager teardown is stuck
-/// joining the accept task, which now owns a live session.
-///
-/// Fix direction: as for session_collision-1 — re-validate the iteration after the
-/// contact lookup in `accept_incoming_session` / before publishing in
-/// `initialize_session`, and close the connection instead of installing a session.
+/// 3. A calls `restart_manager()`. The old iteration is cancelled and its
+///    teardown drains the map, tearing down A's session with D, whose
+///    `session_cleaned_up` line marks that the drain is done.
+/// 4. The park is released; the accept task must close its connection instead
+///    of publishing a session for C on the old endpoint, and the restart's
+///    revision applies.
 #[tokio::test(flavor = "multi_thread")]
-async fn race_session_collision_stop_session_lets_parked_incoming_session_survive() {
+async fn race_session_collision_restart_lets_parked_incoming_session_survive() {
     init_test_tracing();
     let relay_map = shared_relay_map();
     let codec_config = CodecConfig::new(true, true, 5.0);
@@ -227,7 +223,7 @@ async fn race_session_collision_stop_session_lets_parked_incoming_session_surviv
     let peer_c = contact_c.get_peer_id();
     let peer_d = contact_d.get_peer_id();
 
-    let mut client_a = build_client_with_options(
+    let client_a = build_client_with_options(
         relay_map,
         key_a,
         vec![contact_b.clone(), contact_c.clone(), contact_d.clone()],
@@ -271,7 +267,7 @@ async fn race_session_collision_stop_session_lets_parked_incoming_session_surviv
     client_a.telepathy.start_session(&contact_d).await;
     wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
     wait_for_sessions(&client_a, &contact_d, &client_d, &contact_a).await;
-    wait_for_active_transport(&client_a, "client_a before stop_session").await;
+    wait_for_active_transport(&client_a, "client_a before the restart").await;
     assert!(
         client_a.telepathy.session(&peer_c).await.is_none(),
         "precondition: client_a must not hold a session for client_c"
@@ -293,7 +289,13 @@ async fn race_session_collision_stop_session_lets_parked_incoming_session_surviv
     let d_session_log = d_session_on_a.to_string();
     let drained_markers = ["session_cleaned_up", d_session_log.as_str()];
     let stop_completed = tokio::time::timeout(RESTART_BUDGET, async {
-        let stop = client_a.stop_session_and_wait_for_runtime(&contact_b);
+        let stop = async {
+            client_a
+                .telepathy
+                .restart_manager()
+                .await
+                .expect("the restart's runtime revision applies");
+        };
         tokio::pin!(stop);
         tokio::select! {
             _ = wait_for_log_line(
@@ -319,7 +321,7 @@ async fn race_session_collision_stop_session_lets_parked_incoming_session_surviv
 
     assert!(
         stop_completed,
-        "stop_session's runtime revision must be applied once the parked accept resumes; the \
+        "the restart's runtime revision must be applied once the parked accept resumes; the \
          accept task may not publish a session on a cancelled manager iteration (ghost session \
          for client_c still in client_a's map: {ghost_session_on_a:?})"
     );
@@ -329,6 +331,6 @@ async fn race_session_collision_stop_session_lets_parked_incoming_session_surviv
     );
     assert!(
         cleanup_a.is_ok(),
-        "client_a shutdown must complete after the stop_session"
+        "client_a shutdown must complete after the restart"
     );
 }

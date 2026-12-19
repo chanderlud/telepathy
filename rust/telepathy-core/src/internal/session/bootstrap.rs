@@ -42,6 +42,7 @@ where
         incoming_candidate: Option<IncomingCandidateLease>,
         mut dial_landing: Option<InFlightDial>,
         iteration_scope: &CancellationToken,
+        peer_scope: &CancellationToken,
         directory: &DirectoryHandle,
     ) -> Result<()> {
         let session_generation = match outbound_generation {
@@ -55,9 +56,13 @@ where
             biased;
             _ = self.runtime.stop_manager.cancelled() => None,
             _ = iteration_scope.cancelled() => None,
+            _ = peer_scope.cancelled() => None,
             contact = self.callbacks.get_contact(peer.to_vec()) => contact,
         };
-        if iteration_scope.is_cancelled() || self.runtime.stop_manager.is_cancelled() {
+        if iteration_scope.is_cancelled()
+            || self.runtime.stop_manager.is_cancelled()
+            || peer_scope.is_cancelled()
+        {
             connection.close(VarInt::from_u32(0), b"manager stopped");
             return Ok(());
         }
@@ -87,7 +92,12 @@ where
                 peer,
                 Arc::clone(&state),
                 keep_new_session,
-                [iteration_scope.clone(), self.runtime.stop_manager.clone()],
+                // A contact removed since this worker captured its scope is refused.
+                [
+                    iteration_scope.clone(),
+                    self.runtime.stop_manager.clone(),
+                    peer_scope.clone(),
+                ],
             )
             .await;
         let mut retained_transport = None;
