@@ -57,3 +57,5 @@ telepathy-trace.log.*
 .omo
 /web/build_web.cmd
 /web/bench.cmd
+# System-test run output (artifact dirs and test-outcomes.json)
+system-tests/artifacts/
