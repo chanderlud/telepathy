@@ -338,10 +338,10 @@ Expected high-level interaction:
 5. CLI emits asynchronous `event` lines at any time.
 6. On fatal startup failure, CLI emits one `error` event and exits.
 
-SIGINT interrupts command execution, including an in-progress `shutdown`. When
-no shutdown is under way, the CLI releases every stall and shuts the manager down
-before exiting, so peers get a goodbye; a second SIGINT exits without waiting for
-that shutdown. A shutdown that SIGINT interrupted is not started again.
+SIGINT interrupts command execution, including an in-progress `shutdown`. The CLI
+then releases every stall and shuts the manager down before exiting, so peers get a
+goodbye; that includes a shutdown SIGINT interrupted, which the core's cancel-safe
+`shutdown()` resumes. A second SIGINT exits without waiting for it.
 An interrupted command may have no reply.
 
 ```mermaid

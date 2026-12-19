@@ -114,9 +114,6 @@ where
 
     let (mut commands, dispatcher) = spawn_command_dispatcher(hub.clone(), output_tx.clone());
     let mut audio_tests = JoinSet::new();
-    // Set before any shutdown starts: a shutdown that SIGINT cancels is not
-    // started again.
-    let mut shutdown_started = false;
     let interrupted = tokio::select! {
         // Keep polling SIGINT through command execution and shutdown.
         sig = tokio::signal::ctrl_c() => sig.is_ok(),
@@ -129,7 +126,6 @@ where
                 let Some(envelope) = envelope else {
                     // stdin closed or failed. Unpark the frontend before shutdown.
                     hub.stalls().release_all();
-                    shutdown_started = true;
                     telepathy.read().await.shutdown().await;
                     break;
                 };
@@ -137,8 +133,7 @@ where
                     Command::Shutdown => {
                         // Stalls stay armed: shutdown must complete with a
                         // stalled frontend.
-                        shutdown_started = true;
-                        telepathy.read().await.shutdown().await;
+                            telepathy.read().await.shutdown().await;
                         send_ack_ok(&output_tx, envelope.id);
                         break;
                     }
@@ -168,9 +163,11 @@ where
             }
         } => false,
     };
-    if interrupted && !shutdown_started {
-        // SIGINT with no shutdown under way: shut down gracefully so peers get
-        // a goodbye. A second SIGINT exits without waiting for it.
+    if interrupted {
+        // SIGINT dropped whatever command was running, a shutdown pinned by a
+        // stalled frontend included. Unpark the frontend and shut down (again:
+        // shutdown is cancel-safe and joins whatever the dropped call left), so
+        // peers get a goodbye. A second SIGINT exits without waiting for it.
         hub.stalls().release_all();
         audio_tests.abort_all();
         tokio::select! {

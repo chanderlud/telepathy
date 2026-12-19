@@ -39,6 +39,11 @@ where
     /// Routes a negotiated call into [`room_handshake`] or [`call_handshake`] depending on call kind.
     ///
     /// On [`HandshakeDispatch::Completed`] the caller must call [`finalize_handshake_success`].
+    ///
+    /// Both handshakes are boxed. A session's future otherwise embeds the whole
+    /// call (controller, media, video), which takes the type past rustc's
+    /// default query depth in every crate that instantiates the session with
+    /// its own callbacks and audio host.
     pub(super) async fn perform_call_handshake_dispatch(
         &self,
         io: &mut SessionIo<'_>,
@@ -47,18 +52,18 @@ where
         expected_room: Option<RoomIdentity>,
     ) -> Result<HandshakeDispatch> {
         if let Some(expected_room) = expected_room {
-            self.room_handshake(
+            Box::pin(self.room_handshake(
                 io.send,
                 io.recv,
                 io.connection,
                 call_state,
                 io.state,
                 expected_room,
-            )
+            ))
             .await?;
             Ok(HandshakeDispatch::Completed)
         } else if let Some(_slot) = pending_slot.take() {
-            match self.calls.call_handshake(io, call_state).await {
+            match Box::pin(self.calls.call_handshake(io, call_state)).await {
                 Ok(()) => Ok(HandshakeDispatch::Completed),
                 Err(error) if error.is_session_stopped() => Ok(HandshakeDispatch::SessionStopped),
                 Err(error) => Err(error),
