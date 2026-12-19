@@ -1,0 +1,163 @@
+"""Drives the Telepathy web build in Chromium through Flutter's semantics tree."""
+
+from __future__ import annotations
+
+import json
+import re
+
+from playwright.async_api import BrowserContext, Page, expect
+
+# Generous bounds for steps that cross the network: a relay dial, a PKARR
+# lookup, or a call negotiation. Every wait polls for an observable change.
+APP_START_TIMEOUT_MS = 90_000
+NETWORK_TIMEOUT_MS = 60_000
+UI_TIMEOUT_MS = 15_000
+
+
+def network_settings(relay_url: str, pkarr_relay: str) -> dict[str, object]:
+    """SharedPreferences values that point the app at the test relay and PKARR server.
+
+    The web build of shared_preferences keeps each value JSON encoded in
+    localStorage under its unprefixed key. Marking the legacy migration done
+    stops it from copying prefixed keys over these.
+    """
+    return {
+        "prefs_migrated_to_async_v1": True,
+        "customRelaysEnabled": True,
+        "relays": [relay_url],
+        "customPkarrEnabled": True,
+        "pkarrRelay": pkarr_relay,
+    }
+
+
+class WebApp:
+    """One browser profile running the app, driven through its accessible UI."""
+
+    def __init__(self, name: str, context: BrowserContext, page: Page) -> None:
+        self.name = name
+        self.context = context
+        self.page = page
+        self.console: list[str] = []
+        self.page_errors: list[str] = []
+        page.on("console", lambda message: self.console.append(f"[{message.type}] {message.text}"))
+        page.on("pageerror", self._record_page_error)
+
+    def _record_page_error(self, error: Exception) -> None:
+        stack = getattr(error, "stack", None) or str(error)
+        self.page_errors.append(stack)
+        self.console.append(f"[pageerror] {stack}")
+
+    @classmethod
+    async def launch(
+        cls, name: str, context: BrowserContext, url: str, settings: dict[str, object]
+    ) -> "WebApp":
+        # Seed settings only on the first load of this profile.
+        await context.add_init_script(
+            "Error.stackTraceLimit = 100;"
+            f"for (const [key, value] of Object.entries({json.dumps(settings)})) {{"
+            "  if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(value));"
+            "}"
+        )
+        page = await context.new_page()
+        app = cls(name, context, page)
+        await page.goto(url)
+        # Flutter builds its accessibility tree only once a user asks for it.
+        placeholder = page.locator("flt-semantics-placeholder")
+        await placeholder.wait_for(state="attached", timeout=APP_START_TIMEOUT_MS)
+        await placeholder.evaluate("element => element.click()")
+        await app.wait_for_manager_active()
+        return app
+
+    async def wait_for_manager_active(self) -> None:
+        await expect(self.page.get_by_role("img", name="Manager active icon")).to_be_visible(
+            timeout=APP_START_TIMEOUT_MS
+        )
+
+    async def own_peer_id(self) -> str:
+        """Copies the active profile's peer ID from settings, as a user would."""
+        page = self.page
+        await page.get_by_role("button", name="Settings").click()
+        await page.get_by_role("button", name="Profiles").click()
+        await page.get_by_role("button", name="Copy Peer ID").first.click()
+        peer_id = ""
+        for _ in range(50):
+            peer_id = (await page.evaluate("navigator.clipboard.readText()")).strip()
+            if peer_id:
+                break
+            await page.wait_for_timeout(100)
+        await page.get_by_role("button", name="Close Settings").click()
+        if not re.fullmatch(r"[0-9a-f]{64}", peer_id):
+            raise AssertionError(f"{self.name}: unexpected peer ID on the clipboard: {peer_id!r}")
+        return peer_id
+
+    async def add_contact(self, nickname: str, peer_id: str) -> None:
+        page = self.page
+        await page.get_by_role("button", name="Add contact or room").click()
+        await page.get_by_role("button", name=re.compile(r"^Contact")).click()
+        await self._type_into(page.get_by_role("textbox", name="Nickname"), nickname)
+        await self._type_into(page.get_by_role("textbox", name="Peer ID"), peer_id)
+        await page.get_by_role("button", name="Add Contact").click()
+        # The contact row's label starts with the nickname, then its status.
+        row = page.get_by_role("button", name=re.compile(f"^{re.escape(nickname)}"))
+        await expect(row).to_be_visible(timeout=UI_TIMEOUT_MS)
+
+    async def _type_into(self, field, text: str) -> None:
+        """Focuses a Flutter text field and types, so the text reaches Flutter's
+        editing state the way keystrokes do; setting the DOM value does not.
+
+        The DOM input takes focus before Flutter attaches its editing state,
+        and the attach overwrites keystrokes that land in between. Nothing in
+        the DOM marks the attach, so a dropped keystroke is corrected by
+        selecting the field's text and typing it again once attached.
+        """
+        await field.click()
+        await expect(field).to_be_focused(timeout=UI_TIMEOUT_MS)
+        for _ in range(3):
+            await self.page.keyboard.type(text)
+            if await field.input_value() == text:
+                break
+            await self.page.keyboard.press("ControlOrMeta+A")
+        await expect(field).to_have_value(text, timeout=UI_TIMEOUT_MS)
+
+    async def wait_until_online(self) -> None:
+        """Waits for the only contact's session to connect, which shows its call button."""
+        await expect(self.call_button()).to_be_visible(timeout=NETWORK_TIMEOUT_MS)
+
+    def call_button(self):
+        return self.page.get_by_role("button", name="Call icon")
+
+    def end_call_button(self):
+        return self.page.get_by_role("button", name="End call icon")
+
+    def chat_box(self):
+        return self.page.get_by_role("textbox", name=re.compile(r"^(Chat|Message)"))
+
+    async def call(self) -> None:
+        await self.call_button().click()
+
+    async def accept_call_from(self, nickname: str) -> None:
+        page = self.page
+        await expect(page.get_by_text(f"Accept call from {nickname}?")).to_be_visible(
+            timeout=NETWORK_TIMEOUT_MS
+        )
+        await page.get_by_role("button", name="Accept").click()
+
+    async def wait_for_active_call(self) -> None:
+        """Chat is enabled only while a call is connected."""
+        await expect(self.end_call_button()).to_be_visible(timeout=NETWORK_TIMEOUT_MS)
+        await expect(self.chat_box()).to_be_enabled(timeout=NETWORK_TIMEOUT_MS)
+
+    async def send_chat(self, text: str) -> None:
+        await self._type_into(self.chat_box(), text)
+        await self.page.get_by_role("button", name="Send message").click()
+
+    async def expect_chat(self, text: str) -> None:
+        await expect(self.page.get_by_text(text)).to_be_visible(timeout=NETWORK_TIMEOUT_MS)
+
+    async def end_call(self) -> None:
+        await self.end_call_button().click()
+
+    async def wait_for_call_ended(self) -> None:
+        await expect(self.end_call_button()).to_have_count(0, timeout=NETWORK_TIMEOUT_MS)
+        await expect(self.call_button()).to_be_visible(timeout=NETWORK_TIMEOUT_MS)
+        await expect(self.chat_box()).to_be_disabled(timeout=UI_TIMEOUT_MS)

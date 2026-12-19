@@ -1,0 +1,82 @@
+# Browser End-to-End Tests
+
+`system-tests/browser` runs the Flutter web build in headless Chromium and
+drives it the way a user does: it copies the profile's peer ID from settings,
+adds the other side as a contact, places or answers a call, chats and hangs
+up. Every peer uses the same Compose relay and DNS server as the system tests
+(see [SYSTEM-TESTS.md](SYSTEM-TESTS.md)).
+
+| Test | Peers | Checks |
+| --- | --- | --- |
+| `test_browser_calls_native_cli` | browser calls `telepathy-cli` | call connects on both sides, the CLI plays the browser's microphone audio, chat in both directions, hang-up reaches the CLI |
+| `test_native_cli_calls_browser` | `telepathy-cli` calls the browser | the browser answers through the accept dialog, its microphone audio reaches the CLI, chat from the CLI, hang-up reaches the browser |
+| `test_browser_calls_browser` | two browser profiles | the call connects in both pages, chat in both directions, hang-up ends both |
+
+Chromium runs with a fake microphone that beeps once a second, so a call
+carries real audio. The CLI reports the level of the audio it plays in its
+`statistics` events, and a level above zero shows the browser's audio was
+encoded, relayed and decoded.
+
+A test also fails when a page reports an uncaught error. A Rust panic in the
+browser traps out of the current wasm call without running destructors, and
+the page keeps running, so a panic can leave every assertion passing.
+
+## How the browser reaches the test network
+
+The web build has no UDP: it reaches peers only through the relay's WebSocket,
+and it publishes and resolves addresses through PKARR over HTTP. Both run on
+the host network, so the tests need no namespaces and no `sudo`. The CLI runs
+on the host with the same relay, so the browser and the CLI meet there.
+
+The tests point each browser profile at the test relay
+(`http://127.0.0.1:3340`) and PKARR server (`http://127.0.0.1:8080/pkarr`) by
+seeding the app's network settings in `localStorage` before the first load.
+The page is served with the production headers from `web/_headers`; the only
+change adds those two local origins to the CSP's `connect-src`.
+
+Flutter builds its accessibility tree only on request, so the tests enable it
+first and then find controls by their accessible names (`Call icon`,
+`Accept`, `Copy Peer ID`). A renamed label breaks the tests the same way it
+changes what a screen reader announces.
+
+## Running locally
+
+Requirements: Docker with Compose v2, Python 3.12, the Rust toolchain with
+`nightly` and `rust-src` for the wasm build, `wasm-pack`, and Flutter.
+
+```sh
+python3 -m venv /tmp/telepathy-browser-tests-venv
+/tmp/telepathy-browser-tests-venv/bin/python -m pip install -r system-tests/browser/requirements.txt
+/tmp/telepathy-browser-tests-venv/bin/python -m playwright install chromium
+bash system-tests/build.sh
+./web/build_web.sh
+flutter build web --debug --no-web-resources-cdn
+system-tests/browser/run.sh /tmp/telepathy-browser-tests-venv/bin/python -m pytest system-tests/browser
+```
+
+`run.sh` starts Compose, waits for the relay and DNS server, runs the
+command, then saves `relay.log` and `dns.log` and stops Compose. It takes the
+same lock as the system tests because both use the same fixed ports.
+`--web-build` (or `BROWSER_TEST_WEB_BUILD`) points at another web build;
+`BROWSER_TEST_CHROMIUM` selects a Chromium binary other than Playwright's.
+
+The suite has its own `pytest.ini`: tests run one at a time, with no xdist
+workers, iterations or automatic reruns, and a 300 second limit each. A run
+takes about 70 seconds.
+
+## CI
+
+The `Browser Tests` workflow runs after `Build Flutter` and tests the web
+build that job uploads (`telepathy_ubuntu-24.04_web`), so the suite checks
+the same files a release would deploy.
+
+## Artifacts
+
+Each run writes a `run-*` directory under `BROWSER_TEST_ARTIFACTS_DIR`
+(default `system-tests/browser/artifacts`) with the Compose logs. A failing
+test adds its own directory with, for each page, a screenshot, the
+accessibility tree (`*-semantics.yaml`) and the browser console, and for
+each CLI its peer ID, stdout events and stderr log. A Rust panic in the
+browser appears in the console as `RuntimeError: unreachable`. The release
+wasm strips function names; to read the stack, rebuild with
+`wasm-pack build --dev` and copy its `pkg` over the web build's.

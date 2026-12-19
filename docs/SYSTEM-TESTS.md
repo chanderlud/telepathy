@@ -14,6 +14,9 @@ Both paths preserve nested client namespaces, veth pairs, forwarding rules,
 reachability probes, and `tc netem`. Both generate per-run relay certificates
 outside the checkout, capture Compose logs, and tear Compose down.
 
+Browser end-to-end tests share this Compose stack; see
+[BROWSER-TESTS.md](BROWSER-TESTS.md).
+
 ## Requirements
 
 Common:

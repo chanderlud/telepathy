@@ -278,7 +278,7 @@ impl<H: AudioHost> AudioDevices<H> {
             return Ok(());
         }
         let (opened, receiver) = tokio::sync::oneshot::channel();
-        flutter_rust_bridge::spawn_local(async move {
+        crate::internal::runtime::spawn_local_task(async move {
             let _ = opened.send(WebAudioWrapper::new().await);
         });
         let wrapper = receiver.await.map_err(|_| web_input_missing())??;
