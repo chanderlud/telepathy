@@ -88,11 +88,17 @@ For session, call, room, network, teardown, or related lifecycle changes:
 cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core --test core_integration_test --features integration-testing --stress-count 10
 ```
 
-Coder workspaces cap the cgroup at 8192 processes and threads (`pids.max`), shared
-by everything running in the workspace. A stress run at the default concurrency hits
-that cap and fails tests with `EAGAIN` on thread spawn, which looks like a flake.
-Add `-j 6` (or lower when other builds or test runs share the workspace), and treat a
-failure that logs `failed to spawn thread` as an environment failure.
+Tasks (processes and threads) are capped in Coder workspaces: 8,192 for the
+container, and less for the systemd service an agent runs in unless that service sets
+`TasksMax=infinity` (check `systemctl show <service> -p TasksMax` for the unit in
+`/proc/self/cgroup`). A run that hits a cap fails tests with `EAGAIN` on thread
+spawn, which looks like a flake. Treat a failure that logs `failed to spawn thread`
+as an environment failure, and lower `-j` when other builds or test runs share the
+workspace.
+
+Before trusting a green incremental build after a change to async code, check a clean
+one (`cargo clean -p telepathy_core`, then `CARGO_INCREMENTAL=0`): incremental builds
+can hide a `queries overflow the depth limit` error that CI will hit.
 
 ## System Tests
 
