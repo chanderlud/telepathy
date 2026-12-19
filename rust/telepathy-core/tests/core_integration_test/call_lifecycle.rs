@@ -2133,9 +2133,8 @@ async fn parked_connected_callback_does_not_block_end_call() {
         .await
         .expect("alice should start the outgoing call");
 
-    // Block until the direct-call controller parks on the Connected callback.
-    // The controller is now in `deliver_callback_against_teardown`, holding the
-    // ActiveDirect slot for peer_b without entering its event loop.
+    // Block until the frontend is invoked with Connected and stops answering.
+    // The call holds the ActiveDirect slot for peer_b.
     connected_gate_a.wait_for_connected().await;
 
     let active_snapshot = client_a
@@ -2150,10 +2149,9 @@ async fn parked_connected_callback_does_not_block_end_call() {
     );
     assert_eq!(active_snapshot.direct_peer, Some(peer_id_b));
 
-    // The deadlock regression: without `deliver_callback_against_teardown`
-    // racing teardown against the parked callback, `end_call` would never
-    // observe its `end_call` notification and `wait_for_release` would hang
-    // forever. Bound the wait to catch the regression deterministically.
+    // The deadlock regression: a controller that awaited the parked callback
+    // would never observe its `end_call` notification and `wait_for_release`
+    // would hang forever. Bound the wait to catch the regression deterministically.
     tokio::time::timeout(Duration::from_secs(15), client_a.telepathy.end_call())
         .await
         .expect("end_call must return promptly even when the direct Connected callback is parked");

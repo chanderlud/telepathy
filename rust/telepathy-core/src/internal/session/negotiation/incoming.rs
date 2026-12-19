@@ -420,9 +420,7 @@ where
                                     &mut pending_slot,
                                 )
                                 .await?;
-                                self.callbacks
-                                    .call_state(CallState::CallEnded(message.into_string(), false))
-                                    .await;
+                                self.events.call_state(CallState::CallEnded(message.into_string(), false));
                                 _ = write_message(
                                     io.send,
                                     &ProtocolMessage::Goodbye {

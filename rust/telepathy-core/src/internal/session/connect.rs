@@ -4,6 +4,7 @@
 use crate::internal::ALPN;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{DirectoryHandle, StatusDecision};
+use crate::internal::frontend_events::Observation;
 use crate::internal::runtime::room_dials::RoomDialLaunch;
 use crate::internal::session::Sessions;
 use crate::types::SessionStatus;
@@ -20,8 +21,8 @@ where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     /// Completes one incoming handshake and starts its session. `iteration_cancellation`
-    /// is the manager iteration's scope; `initialize_session` re-checks it before
-    /// publishing, because the contact lookup below can outlast the iteration.
+    /// is the manager iteration's scope. The contact lookup below is raced against it,
+    /// so a frontend that never answers cannot hold the iteration's drain.
     pub(in crate::internal) async fn accept_incoming_session(
         &self,
         accepting: Accepting,
@@ -42,11 +43,18 @@ where
         };
 
         let peer_id = connection.remote_id();
-        let contact = self.callbacks.get_contact(peer_id.to_vec()).await;
-        if iteration_cancellation.is_cancelled() || self.runtime.stop_manager.is_cancelled() {
+        let contact = select! {
+            biased;
+            _ = self.runtime.stop_manager.cancelled() => None,
+            _ = iteration_cancellation.cancelled() => None,
+            contact = self.callbacks.get_contact(peer_id.to_vec()) => Some(contact),
+        };
+        let Some(contact) = contact.filter(|_| {
+            !iteration_cancellation.is_cancelled() && !self.runtime.stop_manager.is_cancelled()
+        }) else {
             connection.close(VarInt::from_u32(0), b"manager stopped");
             return;
-        }
+        };
         if contact.is_none() {
             match self.rooms.admits(&peer_id).await {
                 Ok(true) => {}
@@ -94,6 +102,7 @@ where
             peer,
             outbound_generation,
             SessionStatus::Connecting,
+            None,
         )
         .await;
 
@@ -130,7 +139,7 @@ where
                     }
                     Err(error) => {
                         warn!(event = "room_connect_failed", peer.id = %peer, error = %error);
-                        self.emit_outbound_status(&directory, peer, outbound_generation, SessionStatus::Inactive)
+                        self.emit_outbound_status(&directory, peer, outbound_generation, SessionStatus::Inactive, None)
                             .await;
                     }
                 }
@@ -154,8 +163,17 @@ where
         // Held until the dial fails or its session has resolved any collision.
         let in_flight = directory.dials().begin(peer);
         let generation = directory.begin_outbound_attempt(peer).await;
-        self.emit_outbound_status(&directory, peer, generation, SessionStatus::Connecting)
-            .await;
+        // The dial waits for the frontend to see Connecting before it connects, so
+        // the frontend never learns of a session before its attempt. The wait is
+        // abandoned with the iteration: it can delay a dial, never a drain.
+        self.emit_outbound_status(
+            &directory,
+            peer,
+            generation,
+            SessionStatus::Connecting,
+            Some(&iteration_scope),
+        )
+        .await;
 
         let connect_future = async {
             let mut retries = 0;
@@ -219,6 +237,7 @@ where
                         &directory, peer,
                         generation,
                         SessionStatus::Inactive,
+                        None,
                     )
                     .await;
                 }
@@ -227,17 +246,33 @@ where
     }
 
     /// Emits the session status for an outbound connection unless a newer
-    /// attempt superseded it or a live session makes `Inactive` stale.
+    /// attempt superseded it or a live session makes `Inactive` stale. With
+    /// `answer_within`, waits for the frontend to answer until that scope ends.
     async fn emit_outbound_status(
         &self,
         directory: &DirectoryHandle,
         peer: PublicKey,
         generation: u64,
         status: SessionStatus,
+        answer_within: Option<&CancellationToken>,
     ) {
         let inactive = matches!(status, SessionStatus::Inactive);
         match directory.outbound_status(peer, generation, inactive).await {
-            StatusDecision::Emit => self.callbacks.session_status(status, peer).await,
+            StatusDecision::Emit => match answer_within {
+                None => self.events.session_status(status, peer),
+                Some(scope) => {
+                    let answered = self
+                        .events
+                        .emit_and_wait(Observation::Session(status, peer));
+                    // Dropping `answered` abandons the callback.
+                    select! {
+                        biased;
+                        _ = self.runtime.stop_manager.cancelled() => {}
+                        _ = scope.cancelled() => {}
+                        _ = answered => {}
+                    }
+                }
+            },
             StatusDecision::Stale => debug!(
                 event = "outbound_session_status_stale",
                 peer.id = %peer,

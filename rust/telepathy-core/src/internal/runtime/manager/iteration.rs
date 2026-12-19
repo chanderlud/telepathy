@@ -1,8 +1,8 @@
 //! One endpoint and all the work that must finish before the next bind.
 use crate::internal::directory::{CurrentDirectory, DirectoryHandle};
+use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::runtime::{
     JoinHandle, RuntimeSnapshot,
-    manager_states::ManagerStates,
     room_dials::{RoomDialEvent, RoomDialScheduler},
     spawn_task,
 };
@@ -85,7 +85,7 @@ where
     pub(super) async fn run(
         mut self,
         target: &RuntimeSnapshot,
-        states: &ManagerStates,
+        states: &FrontendEvents,
     ) -> Result<()> {
         // A failed preload, readiness update or worker join follows the same
         // drain path as a requested restart. Never return early with live work.
@@ -102,7 +102,7 @@ where
         queue: Sender<(PublicKey, u64)>,
         starts: &mut Receiver<(PublicKey, u64)>,
         target: &RuntimeSnapshot,
-        states: &ManagerStates,
+        states: &FrontendEvents,
     ) -> Result<()> {
         let runtime = &self.sessions.runtime;
         self.sessions.audio.reset_peer_output_volumes()?;
@@ -284,7 +284,7 @@ where
         }
     }
 
-    async fn drain(mut self, states: &ManagerStates) -> Result<()> {
+    async fn drain(mut self, states: &FrontendEvents) -> Result<()> {
         debug!(event = "manager_teardown_start");
         self.scope.cancel();
         self.room_dials.cancel_all();

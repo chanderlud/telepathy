@@ -49,7 +49,14 @@ where
             None => directory.outbound_generation(peer).await,
         };
 
-        let contact_option = self.callbacks.get_contact(peer.to_vec()).await;
+        // The lookup is the frontend's answer, so it must not hold a drain: an
+        // iteration that ends while it is pending closes the connection.
+        let contact_option = select! {
+            biased;
+            _ = self.runtime.stop_manager.cancelled() => None,
+            _ = iteration_scope.cancelled() => None,
+            contact = self.callbacks.get_contact(peer.to_vec()) => contact,
+        };
         if iteration_scope.is_cancelled() || self.runtime.stop_manager.is_cancelled() {
             connection.close(VarInt::from_u32(0), b"manager stopped");
             return Ok(());
@@ -293,11 +300,11 @@ where
 
         // connection monitor sends SessionStatus::Connected to the frontend
         let state_clone = state.clone();
-        let callbacks_clone = self.callbacks.clone();
+        let events = self.events.clone();
         let connection_clone = connection.clone();
         spawn_task(async move {
             state_clone
-                .connection_monitor(connection_clone, callbacks_clone, peer)
+                .connection_monitor(connection_clone, events, peer)
                 .await;
         });
 
@@ -374,9 +381,8 @@ where
                 &contact.nickname,
                 GoodbyeReason::SessionStopped,
             ));
-            self.callbacks
-                .call_state(CallState::CallEnded(message.into_string(), true))
-                .await;
+            self.events
+                .call_state(CallState::CallEnded(message.into_string(), true));
         }
 
         // avoid sending session statuses for dummy contacts
@@ -401,11 +407,7 @@ where
         session_generation: u64,
     ) {
         match directory.inactive_status(peer, session_generation).await {
-            StatusDecision::Emit => {
-                self.callbacks
-                    .session_status(SessionStatus::Inactive, peer)
-                    .await
-            }
+            StatusDecision::Emit => self.events.session_status(SessionStatus::Inactive, peer),
             StatusDecision::Stale => debug!(
                 event = "session_inactive_stale_outbound_attempt",
                 peer.id = %peer,

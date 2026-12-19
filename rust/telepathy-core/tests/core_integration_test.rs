@@ -10,6 +10,8 @@ mod call_lifecycle;
 mod common;
 #[path = "core_integration_test/device_failures.rs"]
 mod device_failures;
+#[path = "core_integration_test/frontend_events.rs"]
+mod frontend_events;
 #[path = "core_integration_test/identity_switch.rs"]
 mod identity_switch;
 #[path = "core_integration_test/peer_crypto.rs"]
@@ -46,6 +48,8 @@ mod race_video_transport;
 mod room_lifecycle;
 #[path = "core_integration_test/runtime_readiness.rs"]
 mod runtime_readiness;
+#[path = "core_integration_test/scripted_peer.rs"]
+mod scripted_peer;
 #[path = "core_integration_test/session_lifecycle.rs"]
 mod session_lifecycle;
 #[path = "core_integration_test/video_sessions.rs"]

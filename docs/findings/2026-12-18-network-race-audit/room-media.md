@@ -141,3 +141,9 @@ replaced.
   multiplier is an `Arc<AtomicF32>` shared with the stream; global changes apply.
 - `RoomJoins::controllers` keeps a `JoinHandle` per finished controller until
   shutdown (small, bounded by the number of joins; not user-visible).
+
+## Resolution: room-media-1
+
+Fixed by phase 1 of the [fix plan](../../plans/2026-12-18-002-fix-network-race-audit-findings-plan.md#phase-1-no-resource-owner-awaits-the-frontend): every frontend observation goes through one dispatcher owned by the handle (`FrontendEvents`, `internal/frontend_events.rs`), which invokes callbacks in emission order and never makes the emitting task wait for the answer. `shutdown()` flushes the invocations last and never waits for the frontend. See [frontend-callbacks-pin-resource-owners](../../solutions/runtime-errors/frontend-callbacks-pin-resource-owners-2026-12-18.md). The room controller emits its terminal `CallEnded` after cleanup without awaiting it, so `join_controllers` waits only for teardown. Waiting, Connected, RoomJoin and RoomLeave are emitted without waiting and abandoned once the controller's I/O stops; a pending hang-up is checked synchronously before each, as the old race did.
+
+Regression tests: `race_audit_room_media_shutdown_pinned_by_parked_room_call_ended` (passes unchanged; its sanity check relies on the dispatcher finishing a delivery after `shutdown()`) and `frontend_events_parked_frontend_holds_no_call_room_or_shutdown`.

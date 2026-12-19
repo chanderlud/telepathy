@@ -200,7 +200,7 @@ impl ChatMessage {
 
 /// processed statistics for the frontend
 // TODO add packet loss & other connection stats
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct Statistics {
     /// a percentage of the max input volume in the window
     pub input_level: f32,

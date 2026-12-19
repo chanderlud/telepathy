@@ -55,6 +55,14 @@ This extends the branch's existing release-before-notify rule (prompt
 cancellation is visible only after its pending slot is released) to the
 caller's terminal states.
 
+**Correction (2026-12-18).** The `setup_call` error branch was not changed:
+it still emitted `CallEnded` before `release_pending`
+(`session/negotiation/outgoing.rs`, the device-setup failure). It now releases
+first, and `frontend_events_outgoing_setup_failure_releases_slot_before_call_ended`
+reads the slot when the frontend is invoked with `CallEnded`. Terminal states
+are also no longer awaited: they go through `FrontendEvents` after the release
+([frontend-callbacks-pin-resource-owners](frontend-callbacks-pin-resource-owners-2026-12-18.md)).
+
 ## Why This Works
 
 Observing `CallEnded` is a post-condition: once the frontend sees it, the slot
@@ -70,6 +78,8 @@ long enough for an automated caller (or a fast user) to lose.
 - `accept_prompt_cancellation_is_visible_only_after_pending_slot_release` and
   `reset_sessions_clears_pending_incoming_slot` cover the prompt side; the
   system scenario `call_timeout_then_room_join` covers the caller side.
+- `frontend_events_outgoing_setup_failure_releases_slot_before_call_ended`
+  covers the caller's device-setup failure.
 
 ## Related Issues
 

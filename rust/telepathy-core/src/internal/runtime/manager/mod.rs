@@ -5,10 +5,11 @@ mod tests;
 
 use super::{
     JoinHandle, ReadyRuntime, RuntimeIntent, RuntimeReadiness, RuntimeSnapshot,
-    manager_states::ManagerStates, retry::manager_retry_delay_ms, spawn_task,
+    retry::manager_retry_delay_ms, spawn_task,
 };
 use crate::internal::call::slot::CallSlot;
 use crate::internal::directory::CurrentDirectory;
+use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::session::Sessions;
 use crate::internal::{
     Result, call::slot::CallSlotState, callbacks::CoreCallbacks, error::ErrorKind,
@@ -54,7 +55,7 @@ impl ManagerHandle {
             Manager {
                 sessions: sessions.clone(),
                 directories: Arc::clone(directories),
-                states: ManagerStates::spawn(Arc::clone(&sessions.callbacks)),
+                states: sessions.events.clone(),
             }
             .run()
             .in_current_span(),
@@ -170,7 +171,7 @@ where
     sessions: Sessions<C, H>,
     /// Where public operations find this manager's live iteration directory.
     directories: Arc<CurrentDirectory>,
-    states: ManagerStates,
+    states: FrontendEvents,
 }
 
 impl<C, H> Manager<C, H>

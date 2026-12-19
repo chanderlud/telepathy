@@ -3,6 +3,7 @@ pub mod call;
 pub mod callbacks;
 mod directory;
 pub mod error;
+mod frontend_events;
 mod media;
 pub(crate) mod messages;
 mod room;
@@ -16,6 +17,7 @@ use crate::internal::call::{CallPorts, DirectCalls};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{CallStart, CurrentDirectory, RoomSessions};
 use crate::internal::error::{Error, ErrorKind};
+use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::media::AudioControls;
 use crate::internal::media::audio::AudioDevices;
 use crate::internal::messages::Attachment;
@@ -92,6 +94,8 @@ where
     sessions: Sessions<C, H>,
     screenshare_config: ScreenshareConfig,
     callbacks: Arc<C>,
+    /// Delivers every frontend observation, so no resource owner awaits the frontend.
+    events: FrontendEvents,
     manager: ManagerHandle,
 }
 
@@ -115,10 +119,12 @@ where
         let rooms = Arc::new(RoomRegistry::new(&call_slot));
         let directories = Arc::new(CurrentDirectory::default());
         let callbacks = Arc::new(callbacks);
+        let events = FrontendEvents::new(Arc::clone(&callbacks));
         let direct_calls = DirectCalls::new(
             call_slot.clone(),
             Arc::clone(&runtime),
             Arc::clone(&callbacks),
+            events.clone(),
             devices.clone(),
             overlay.clone(),
             screenshare_config.clone(),
@@ -129,6 +135,7 @@ where
                 RoomSessions::new(Arc::clone(&directories)),
                 devices.clone(),
                 Arc::clone(&callbacks),
+                events.clone(),
                 runtime.stop_manager.clone(),
             ),
             call_ports: CallPorts::new(call_slot.clone(), Arc::clone(&directories)),
@@ -138,6 +145,7 @@ where
                 Arc::clone(&audio),
                 Arc::clone(&rooms),
                 Arc::clone(&callbacks),
+                events.clone(),
                 direct_calls,
             ),
             runtime,
@@ -148,6 +156,7 @@ where
             directories,
             screenshare_config: screenshare_config.clone(),
             callbacks,
+            events,
             manager: Default::default(),
         }
     }
@@ -409,6 +418,10 @@ where
         self.rooms.cancel_unpublished();
         self.wait_for_manager_exit().await;
         self.room_joins.join_controllers().await;
+        // Room controllers emit their terminal state after cleanup, so this runs
+        // last. It proves every observation was handed to the frontend, never that
+        // the frontend answered one.
+        self.events.flush_invocations().await;
         info!("shutdown complete");
     }
 
