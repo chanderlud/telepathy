@@ -23,8 +23,11 @@ that never returns can leave the process running indefinitely.
 
 Race the signal against the entire loop, including backend shutdown for an
 explicit `shutdown` or stdin EOF. On SIGINT the loop future is dropped.
-Exit stops the dispatcher, releases the armed stalls, stops background audio
-tests, and drains queued output.
+The CLI then releases the armed stalls, stops background audio tests and calls
+`shutdown()` (again, if SIGINT interrupted one; see
+[cancelled-shutdown-detached-room-controllers](cancelled-shutdown-detached-room-controllers-2026-12-19.md)),
+with a second SIGINT exiting at once. Exit stops the dispatcher and drains queued
+output.
 
 `sigint_interrupts_shutdown_while_audio_input_is_parked` parks the audio host
 during room setup and waits for the manager's `Stopped` event before sending
