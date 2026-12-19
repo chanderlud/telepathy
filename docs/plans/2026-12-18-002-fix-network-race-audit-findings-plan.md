@@ -672,7 +672,9 @@ Found while implementing the plan, and fixed on this branch afterwards:
 - **Thread budget.** The limit the runs kept hitting was not the container's 8,192
   tasks but the 1,228-task default of `codex-workspace-maintenance.service`, which
   hosts Codex and everything it starts (coding-vm-iac draft PR #1009). The system-test
-  CLI and harness also use fewer threads and clean up after failed setups (branch
-  `codex/network-race-thread-budget`).
+  CLI now runs two runtime workers instead of one per core, and the harness stops every
+  CLI it started, including after a failed setup or a dead worker. With both, the full
+  system suite passes at its default 16 workers in a Coder workspace: 124 passed and 1
+  skipped in 73 s, with no reruns.
 
 
