@@ -11,10 +11,6 @@
 //!
 //! All diagnostics are written to stderr so stdout remains machine-parseable.
 
-// The session dial future instantiated with the frame-capturing mock audio host
-// nests deeper than rustc's default layout query depth of 128.
-#![recursion_limit = "256"]
-
 mod callbacks;
 mod commands;
 mod events;
