@@ -17,6 +17,8 @@ Startup networking configuration can be provided in two ways:
 
 Discovery flags configure the iroh relay, DNS address lookup, and pkarr publisher used for endpoint discovery. `--relay-url` / `TELEPATHY_RELAY_URL` is an HTTP relay URL (for example `http://10.0.10.1:3340`). `--dns-endpoint` / `TELEPATHY_DNS_ENDPOINT` is a host:port DNS resolver address (for example `10.0.10.1:5300`). `--pkarr-relay` / `TELEPATHY_PKARR_RELAY` is an HTTP pkarr relay URL (for example `http://10.0.10.1:8080/pkarr`). Omit any discovery flag to leave that setting unset.
 
+`--worker-threads <n>` / `TELEPATHY_CLI_WORKER_THREADS` sets the number of tokio runtime worker threads. It must be a positive integer and defaults to `2`; invalid values are startup failures. The runtime's blocking pool is capped at 16 threads on top of the workers. System tests run dozens of CLIs in one container, so the CLI keeps a small fixed set of threads instead of a worker per core: an idle CLI runs 4 to 5 threads (main, the stdin reader, two workers and a transient blocking thread). A stalled audio host call (`audio_input_sample_rate`, `audio_input_open`) hands its worker to a blocking-pool thread while it is parked, so the runtime keeps running commands even with one worker.
+
 Ordinary startup uses the Cpal audio host. `--system-test-audio` is a test-only option for the
 system-test harness; it substitutes the basic mock input and output for physical audio.
 `--capture-audio-frame-indices` instead selects the CLI-local sequenced input and capture output
