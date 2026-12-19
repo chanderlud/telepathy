@@ -181,13 +181,17 @@ test body, and teardown using the signal method. Two automatic reruns can
 consume up to 12 minutes of timeouts per iteration, plus rerun delays.
 `--test-iterations` repeats that budget, so use one iteration for targeted runs.
 
-Coder workspaces cap the cgroup at 8192 processes and threads (`pids.max`).
-`pytest.ini` defaults to 16 xdist workers, and each CLI runs a full tokio
-runtime, so the full suite exhausts that cap even at `-n 6`: setup fails with
-`EAGAIN` or "can't start new thread", CLIs exit 101 on a failed thread spawn,
-orphaned CLIs pile up, and large rooms never settle. Pass `-n 2` for the full
-suite there, and rerun any failure that shows those symptoms at low concurrency
-before treating it as a product failure.
+Coder workspaces cap the cgroup at 8192 processes and threads (`pids.max`),
+shared by everything in the workspace. The suite's default of 16 xdist workers
+fits: each CLI runs a two-worker tokio runtime, and a full one-iteration run
+peaks near 1800 container tasks. `SYSTEM_TEST_WORKERS` sets the worker count
+(`run-privileged.sh` forwards it through sudo; an explicit `-n` wins); lower it
+when other heavy builds or test runs share the workspace. A failure showing
+`EAGAIN`, "can't start new thread" or a CLI exit code 101 is the task cap, not
+the product: check `/sys/fs/cgroup/pids.current` and rerun at lower concurrency.
+A teardown error "CLI processes outlived their test" is a harness bug: the
+fixture or test that started that CLI did not stop it. See the Concurrency
+section of `docs/SYSTEM-TESTS.md` for measurements.
 
 Regular local validation is one run with one test iteration and retained failure
 artifacts. For optional ten-pass validation, list each seed, artifact root, pass
