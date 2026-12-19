@@ -643,11 +643,11 @@ recorded every one green apart from failures traced to the process cap.
 - **Phase 7.** The drop order (abandon, then notify) cannot be forced from outside the
   crate, so C20 guards that the drop wakes a parked reader with the producer gone, and
   the audio-1 reproduction covers a notification that arrives too early.
-- **Phase 8.** SIGINT with no shutdown under way still releases the stalls and shuts the
-  manager down so peers get a goodbye; a second SIGINT exits at once. A shutdown that
-  SIGINT interrupted is not started again, because restarting a cancelled
-  `shutdown()` hung once in four stress runs. The per-test timeout is 240 s per
-  attempt.
+- **Phase 8.** SIGINT releases the stalls and shuts the manager down so peers get a
+  goodbye, even after it interrupted a shutdown; a second SIGINT exits at once. (A
+  first version skipped the retry because restarting a cancelled `shutdown()` hung
+  once in four stress runs; the follow-up below made `shutdown()` cancel-safe.) The
+  per-test timeout is 240 s per attempt.
 - **Phase 9.** The existing Retry fixture uses an inactive session in an active manager
   iteration, so it still exercises Retry after ux-3 clears stale statuses.
 - **Merge of phases 3 and 4.** `stop_peer` also clears the retired contact's withdrawn
@@ -655,20 +655,24 @@ recorded every one green apart from failures traced to the process cap.
 
 ### Follow-ups outside this plan
 
-- On the web build an incoming call still reaches `calls.setup` with no
-  `init_web_audio`, which panics on the missing wrapper. Phase 2 fixed only the outgoing
-  start.
-- `TelepathyHandle::shutdown()` is not safe to call again after a call to it was
-  cancelled mid-flight: in the CLI it hung once in four attempts. The CLI avoids it; a
-  frontend that cancels a shutdown future and retries would hit it.
-- `test_session_remove_contact_with_parked_*` (system) still wait out a 10 s manager
-  teardown that phase 3 removed. They pass; the wait is only wasted time.
-- Coder workspaces cap processes at 8192. Full-suite stress runs and system runs must
-  use six workers or fewer there, and failures that log `failed to spawn thread` are
-  environment failures. The rust-testing skill now says so.
-- Even at `-n 6` the full system suite exhausts that cap in a Coder workspace. Setup
-  errors then leave orphaned CLI processes behind, and the final run hung after its
-  last test until pytest was interrupted. Run the full suite with `-n 2` there, or in
-  CI.
+Found while implementing the plan, and fixed on this branch afterwards:
+
+- **Web incoming calls had no microphone.** An accepted incoming call reached
+  `setup_call` with no `WebAudioWrapper` and panicked. `setup_call` now opens the
+  microphone when none is installed, on a local task because the browser calls are not
+  `Send`, and a missing input is an error instead of a panic. See
+  [web-incoming-call-without-microphone](../solutions/runtime-errors/web-incoming-call-without-microphone-2026-12-19.md).
+- **`shutdown()` was not cancel-safe.** A cancelled shutdown detached the room
+  controllers it had not joined yet, so a retry returned before they finished. They now
+  stay registered until joined. See
+  [cancelled-shutdown-detached-room-controllers](../solutions/runtime-errors/cancelled-shutdown-detached-room-controllers-2026-12-19.md).
+- **A clean build overflowed rustc's query depth.** The session future embedded the
+  whole call; the call and room handshakes are now boxed. See
+  [session-future-query-depth](../solutions/workflow-issues/session-future-query-depth-2026-12-19.md).
+- **Thread budget.** The limit the runs kept hitting was not the container's 8,192
+  tasks but the 1,228-task default of `codex-workspace-maintenance.service`, which
+  hosts Codex and everything it starts (coding-vm-iac draft PR #1009). The system-test
+  CLI and harness also use fewer threads and clean up after failed setups (branch
+  `codex/network-race-thread-budget`).
 
 
