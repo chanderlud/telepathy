@@ -938,7 +938,7 @@ async fn stale_incoming_owner_cannot_release_replacement_matched_generation() {
 
 // The session control protocol is crate-private. Script only the messages these
 // tests need, over the same Iroh ALPN and length-delimited stream as a real peer.
-const SESSION_ALPN: &[u8] = b"telepathy/session/2";
+use super::scripted_peer::SESSION_ALPN;
 const CONTROL_HELLO: u32 = 0;
 const CONTROL_GOODBYE: u32 = 4;
 const CONTROL_KEEP_ALIVE: u32 = 6;
@@ -3503,12 +3503,8 @@ async fn caller_hang_up_racing_callee_glare_win_releases_callee_slot() {
         .await
         .expect("bob's prompt must close promptly when alice hangs up during glare");
     wait_for_log_line(
-        &[
-            "accept_prompt_interrupted_by_message",
-            "reason: None",
-            &peer_a.to_string(),
-        ],
-        "Bob must have processed the plain Goodbye on the predecessor",
+        &["accept_prompt_offer_withdrawn", &peer_a.to_string()],
+        "Bob must have processed Alice's Withdraw on the predecessor",
     )
     .await;
 

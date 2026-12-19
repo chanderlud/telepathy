@@ -4,17 +4,16 @@
 //! `docs/findings/2026-12-18-network-race-audit/session.md` and FAILS on the
 //! code it was written against.
 
-use super::common;
 use super::common::{
     CallEndedPark, DEFAULT_SAMPLE_RATE, PendingAcceptProbe, assert_call_slot_idle, build_client,
     build_client_with_accept_probe, build_client_with_call_ended_park, call_state_snapshot,
     init_test_tracing, shared_relay_map, wait_for_connected, wait_for_log_line, wait_for_sessions,
     wait_for_slot_idle,
 };
-use futures_util::SinkExt;
-use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
-use iroh::{Endpoint, PublicKey, RelayMap, RelayMode, SecretKey};
-use speedy::Writable;
+use super::scripted_peer::{
+    ScriptedControl, bind_scripted_peer, open_scripted_session, send_scripted_control,
+};
+use iroh::SecretKey;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
@@ -23,7 +22,6 @@ use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig, SessionStatus};
 use tokio::time::{Instant, sleep};
-use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
 /// The caller's negotiation deadline (`HELLO_TIMEOUT` in `internal.rs`). A
 /// caller that hears nothing by then reports `hello_ack_timeout` and writes
@@ -50,92 +48,6 @@ async fn holds_within(mut condition: impl FnMut() -> bool, within: Duration) -> 
             return false;
         }
         sleep(Duration::from_millis(50)).await;
-    }
-}
-
-// The session control protocol is crate-private. Script only the messages these
-// tests need, over the same Iroh ALPN and length-delimited stream as a real peer
-// (mirrors the scripted peer in `call_lifecycle.rs`).
-const SESSION_ALPN: &[u8] = b"telepathy/session/2";
-
-#[derive(Clone, Writable)]
-enum ScriptedControl {
-    #[speedy(tag = 0)]
-    Hello {
-        ringtone: Option<Vec<u8>>,
-        sample_rate: u32,
-        codec_enabled: bool,
-        vbr: bool,
-        residual_bits: f64,
-        room_hash: Option<u64>,
-        offer_id: u64,
-    },
-    #[speedy(tag = 6)]
-    KeepAlive,
-}
-
-async fn bind_scripted_peer(relays: &RelayMap, key: SecretKey) -> Endpoint {
-    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-    provider.kx_groups = vec![
-        rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
-        rustls::crypto::aws_lc_rs::kx_group::X25519,
-    ];
-    Endpoint::builder(presets::Empty)
-        .secret_key(key)
-        .crypto_provider(Arc::new(provider))
-        .alpns(vec![SESSION_ALPN.to_vec()])
-        .relay_mode(RelayMode::Custom(relays.clone()))
-        .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
-        .address_lookup(common::shared_address_lookup().clone())
-        .bind()
-        .await
-        .expect("bind the scripted peer")
-}
-
-/// Opens a control stream to `peer` as the dialer and sends the `KeepAlive` a
-/// real session starts with.
-async fn open_scripted_session(
-    endpoint: &Endpoint,
-    peer: PublicKey,
-) -> (
-    Connection,
-    FramedWrite<SendStream, LengthDelimitedCodec>,
-    FramedRead<RecvStream, LengthDelimitedCodec>,
-) {
-    tokio::time::timeout(Duration::from_secs(15), async {
-        let connection = endpoint.connect(peer, SESSION_ALPN).await.unwrap();
-        let (send, recv) = connection.open_bi().await.unwrap();
-        let codec = LengthDelimitedCodec::builder()
-            .length_field_type::<u64>()
-            .to_owned();
-        let mut send = codec.new_write(send);
-        send_scripted_control(&mut send, ScriptedControl::KeepAlive).await;
-        (connection, send, codec.new_read(recv))
-    })
-    .await
-    .expect("open a scripted control stream")
-}
-
-async fn send_scripted_control(
-    send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
-    message: ScriptedControl,
-) {
-    send.send(tokio_util::bytes::Bytes::from(
-        message.write_to_vec().unwrap(),
-    ))
-    .await
-    .expect("send a scripted control message");
-}
-
-fn scripted_hello(offer_id: u64) -> ScriptedControl {
-    ScriptedControl::Hello {
-        ringtone: None,
-        sample_rate: 48_000,
-        codec_enabled: true,
-        vbr: true,
-        residual_bits: 5.0,
-        room_hash: None,
-        offer_id,
     }
 }
 
@@ -229,7 +141,11 @@ async fn race_audit_session_promoted_candidate_prompts_for_offer_abandoned_while
 
     // B places a call on the replacement connection while the predecessor is
     // idle. The candidate buffers the offer instead of answering it.
-    send_scripted_control(&mut candidate_send, scripted_hello(0x5a17_c0de_0001)).await;
+    send_scripted_control(
+        &mut candidate_send,
+        ScriptedControl::hello(0x5a17_c0de_0001),
+    )
+    .await;
     wait_for_log_line(
         &[
             "session_candidate_message_buffered",

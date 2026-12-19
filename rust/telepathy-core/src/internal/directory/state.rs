@@ -8,7 +8,7 @@ use super::candidates::{
     PendingSessionCandidateLease, PendingSessionCandidateRegistry,
     PendingSessionCandidateResolution, PendingSessionCandidateResolutionOutcome,
 };
-use super::continuity::{InFlightDials, OutgoingOffers, WithdrawnOffers};
+use super::continuity::{InFlightDials, IncomingOffers, OutgoingOffers, WithdrawnOffers};
 use super::prompts::{AcceptedAnswerRegistry, PendingAcceptTransferRegistry};
 use crate::internal::Result;
 use crate::internal::call::slot::{
@@ -142,6 +142,7 @@ pub(crate) struct DirectoryState {
     pub(super) answers: AcceptedAnswerRegistry,
     pub(super) offers: OutgoingOffers,
     pub(super) withdrawn: WithdrawnOffers,
+    pub(super) incoming_offers: IncomingOffers,
     pub(super) dials: InFlightDials,
     /// Set by the drain: cleanup continues, new admissions and starts do not.
     draining: bool,
@@ -163,6 +164,7 @@ impl DirectoryState {
             answers: Default::default(),
             offers: Default::default(),
             withdrawn: Default::default(),
+            incoming_offers: Default::default(),
             dials: Default::default(),
             draining: false,
             closed: false,
@@ -476,7 +478,8 @@ impl DirectoryState {
 
     /// Retires a deleted contact in one turn: removes its session, releases its
     /// pending call, and clears its candidate, parked prompt, accepted answer,
-    /// withdrawn offer and direct attempt. Every other peer is untouched.
+    /// withdrawn and received offers, and direct attempt. Every other peer is
+    /// untouched.
     pub(crate) fn stop_peer(&mut self, peer: PublicKey) -> Option<Arc<SessionState>> {
         let removed = self.sessions.remove(&peer);
         if let Err(error) = self.call_slot.release_if_pending_for_peer(peer) {
@@ -485,7 +488,8 @@ impl DirectoryState {
         self.candidates.cancel_peer(peer);
         self.prompts.cancel_peer(peer);
         self.answers.clear_peer(peer);
-        self.withdrawn.clear(peer);
+        self.withdrawn.clear_peer(peer);
+        self.incoming_offers.clear_peer(peer);
         let changed = self.availability.terminalize(peer);
         self.changed(removed.is_some() || changed.0);
         removed
@@ -505,6 +509,7 @@ impl DirectoryState {
         self.prompts.cancel_all();
         self.answers.clear();
         self.withdrawn.clear_all();
+        self.incoming_offers.clear_all();
         if let Err(error) = self.call_slot.clear_pending_direct() {
             warn!(event = "reset_sessions_pending_clear_failed", error = %error);
         }
@@ -708,6 +713,7 @@ impl Drop for DirectoryState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::internal::directory::PromptOffer;
     use crate::internal::session::StartPermitUse;
     use crate::internal::video::VideoSessions;
     use iroh::SecretKey;
@@ -841,9 +847,17 @@ mod tests {
         // A parked prompt owns the pending generation, so retirement removes the
         // entry and leaves the slot. The accepted negotiation is now absent.
         let (handle, cancel) = parked_prompt();
-        directory
-            .prompts
-            .park(peer, Some(owner), handle, cancel, &slot);
+        directory.prompts.park(
+            peer,
+            PromptOffer {
+                offer_id: 0x0ff3_0000_0000_0001,
+                deadline: tokio::time::Instant::now() + crate::internal::HELLO_TIMEOUT,
+            },
+            Some(owner),
+            handle,
+            cancel,
+            &slot,
+        );
         assert!(matches!(
             directory.retire(peer, accepted.id, None).unwrap(),
             Retirement::Done {
@@ -868,9 +882,17 @@ mod tests {
         let pending_outgoing = outgoing(&directory, peer, caller.id);
         let outgoing_owner = slot.snapshot().unwrap();
         let (handle, cancel) = parked_prompt();
-        directory
-            .prompts
-            .park(peer, Some(outgoing_owner), handle, cancel, &slot);
+        directory.prompts.park(
+            peer,
+            PromptOffer {
+                offer_id: 0x0ff3_0000_0000_0001,
+                deadline: tokio::time::Instant::now() + crate::internal::HELLO_TIMEOUT,
+            },
+            Some(outgoing_owner),
+            handle,
+            cancel,
+            &slot,
+        );
         let _ = directory.retire(peer, caller.id, None).unwrap();
         assert!(
             directory

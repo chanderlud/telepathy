@@ -18,6 +18,7 @@ use crate::internal::{Result, SESSION_MAX_FRAME_LENGTH};
 use crate::types::{CallState, Contact, SessionStatus};
 use iroh::PublicKey;
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
@@ -213,6 +214,34 @@ where
                                     return Ok(());
                                 }
                             };
+                            // With an offer buffered, keep reading: the caller's withdrawal
+                            // of that offer may already be queued behind it, and then the
+                            // offer must not prompt once this candidate takes over.
+                            if let Some(ProtocolMessage::Hello { offer_id: buffered, .. }) =
+                                transport.buffered_message.front()
+                            {
+                                let buffered = *buffered;
+                                match message {
+                                    ProtocolMessage::KeepAlive => continue,
+                                    ProtocolMessage::Withdraw { offer_id } => {
+                                        directory.incoming_offers().withdraw(peer, offer_id);
+                                        if offer_id == buffered {
+                                            transport.buffered_message.clear();
+                                            info!(
+                                                event = "session_candidate_offer_withdrawn",
+                                                peer.id = %peer,
+                                                session.id = %state.id,
+                                                offer.id = offer_id
+                                            );
+                                        }
+                                        continue;
+                                    }
+                                    message => {
+                                        transport.buffered_message.push_back(message);
+                                        break;
+                                    }
+                                }
+                            }
                             let can_reply_busy = if matches!(
                                 &message,
                                 ProtocolMessage::Hello {
@@ -240,22 +269,33 @@ where
                                     info!(event = "session_candidate_keepalive_received", peer.id = %peer);
                                     continue;
                                 }
-                                ProtocolMessage::Busy => continue,
-                                _ if can_reply_busy => {
-                                    if let Err(error) = write_message(&mut transport.send, &ProtocolMessage::Busy).await {
+                                ProtocolMessage::Busy { .. } => continue,
+                                ProtocolMessage::Hello { offer_id, .. } if can_reply_busy => {
+                                    let busy = ProtocolMessage::Busy { offer_id: *offer_id };
+                                    if let Err(error) = write_message(&mut transport.send, &busy).await {
                                         warn!(event = "session_candidate_busy_write_failure", error = ?error, peer.id = %peer);
                                         return Ok(());
                                     }
                                 }
                                 _ => {
-                                    transport.buffered_message = Some(message);
+                                    // An offer's deadline runs from its first receipt, so
+                                    // the time it waits here counts against it.
+                                    let is_offer = if let ProtocolMessage::Hello { offer_id, .. } = &message {
+                                        directory.incoming_offers().receive(peer, *offer_id);
+                                        true
+                                    } else {
+                                        false
+                                    };
+                                    transport.buffered_message.push_back(message);
                                     info!(
                                         event = "session_candidate_message_buffered",
                                         peer.id = %peer,
                                         session.id = %state.id,
                                         old_session.id = %old_state.id
                                     );
-                                    break;
+                                    if !is_offer {
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -435,7 +475,8 @@ where
 pub(super) struct SessionTransport {
     pub(super) send: FramedWrite<SendStream, LengthDelimitedCodec>,
     pub(super) recv: FramedRead<RecvStream, LengthDelimitedCodec>,
-    pub(super) buffered_message: Option<ProtocolMessage>,
+    /// Messages read before promotion: at most an offer and the message after it.
+    pub(super) buffered_message: VecDeque<ProtocolMessage>,
 }
 
 impl SessionTransport {
@@ -449,7 +490,7 @@ impl SessionTransport {
                 .max_frame_length(SESSION_MAX_FRAME_LENGTH)
                 .length_field_type::<u64>()
                 .new_read(recv),
-            buffered_message: None,
+            buffered_message: VecDeque::new(),
         }
     }
 }

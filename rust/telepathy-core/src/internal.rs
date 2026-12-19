@@ -58,14 +58,22 @@ type Result<T> = std::result::Result<T, Error>;
 /// parked frontend callback cannot hang the public API.
 const END_CALL_SLOT_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A timeout used when initializing the call
+/// How long a callee keeps an offer open, from when it first receives the
+/// `Hello`. The callee decides expiry and tells the caller.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How much longer than the callee a caller waits for an answer, measured from
+/// its first `Hello` write. It covers the `Hello`'s transit to the callee and the
+/// expiry `Reject`'s way back, so expiry is normally decided by the callee.
+const OFFER_ANSWER_MARGIN: Duration = Duration::from_secs(2);
 
 /// How often to keep-alive iroh session streams
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
 /// the protocol identifier for Telepathy sessions
 /// Version 2 replaced the screenshare header with versioned video envelopes.
-const ALPN: &[u8] = b"telepathy/session/2";
+/// Version 3 names the offer in every answer (`HelloAck`, `Reject`, `Busy`) and
+/// adds the caller's `Withdraw`.
+const ALPN: &[u8] = b"telepathy/session/3";
 /// Maximum allowed size for a single length-delimited control/message frame on the session stream.
 /// Attachments larger than this require a separately bounded or streamed transport.
 pub(crate) const SESSION_MAX_FRAME_LENGTH: usize = 8 * 1024 * 1024;
@@ -316,7 +324,8 @@ where
         if owner.state == CallSlotState::PendingOutgoing
             && let Some(peer) = owner.direct_peer
         {
-            self.directories.record_withdrawn_offer(peer);
+            self.directories
+                .record_withdrawn_offer(peer, owner.generation);
         }
 
         if let Some(end_audio_test) = self.audio.end_audio_test.lock().await.as_ref() {

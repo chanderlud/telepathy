@@ -10,7 +10,7 @@ use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::types::{CodecConfig, Contact, SessionStatus};
 use tokio::time::timeout;
 
-const SESSION_ALPN: &[u8] = b"telepathy/session/2";
+use super::scripted_peer::SESSION_ALPN;
 
 async fn assert_hybrid_required(result: Result<Connection, ConnectingError>) {
     // The close frame can arrive before or after iroh returns the connection.

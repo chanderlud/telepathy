@@ -16,9 +16,11 @@ mod state;
 mod tests;
 
 pub(crate) use availability::IncomingCandidateLease;
-pub(crate) use continuity::{InFlightDial, InFlightDials, OutgoingOffers, WithdrawnOffers};
+pub(crate) use continuity::{
+    InFlightDial, InFlightDials, IncomingOffers, OutgoingOffers, WithdrawnOffers,
+};
 pub(crate) use prompts::{
-    AcceptPromptGuard, AcceptedAnswerRegistry, PendingAcceptTransferRegistry,
+    AcceptPromptGuard, AcceptedAnswerRegistry, PendingAcceptTransferRegistry, PromptOffer,
 };
 pub(crate) use state::{
     Admission, CallStart, DirectoryState, IncomingReservation, Rearm, ReplacementProgress,
@@ -61,6 +63,7 @@ pub(crate) struct DirectoryHandle {
     answers: AcceptedAnswerRegistry,
     offers: OutgoingOffers,
     withdrawn: WithdrawnOffers,
+    incoming_offers: IncomingOffers,
     dials: InFlightDials,
 }
 
@@ -84,6 +87,7 @@ impl DirectoryHandle {
             answers: state.answers.clone(),
             offers: state.offers.clone(),
             withdrawn: state.withdrawn.clone(),
+            incoming_offers: state.incoming_offers.clone(),
             dials: state.dials.clone(),
         };
         let task = DirectoryTask {
@@ -154,6 +158,10 @@ impl DirectoryHandle {
 
     pub(crate) fn withdrawn(&self) -> &WithdrawnOffers {
         &self.withdrawn
+    }
+
+    pub(crate) fn incoming_offers(&self) -> &IncomingOffers {
+        &self.incoming_offers
     }
 
     pub(crate) fn dials(&self) -> &InFlightDials {
@@ -627,10 +635,13 @@ impl CurrentDirectory {
         self.get()?.session(peer).await
     }
 
-    /// Records that the user hung up on the pending outgoing call to `peer`.
-    pub(crate) fn record_withdrawn_offer(&self, peer: PublicKey) {
-        if let Some(directory) = self.get() {
-            directory.withdrawn().record(peer);
+    /// Records that the user hung up on the pending outgoing call to `peer` with
+    /// slot `generation`, once its negotiation has assigned the offer an id.
+    pub(crate) fn record_withdrawn_offer(&self, peer: PublicKey, generation: u64) {
+        if let Some(directory) = self.get()
+            && let Some(offer_id) = directory.offers().offer_id_for(generation)
+        {
+            directory.withdrawn().record(peer, offer_id);
         }
     }
 }

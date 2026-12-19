@@ -16,6 +16,8 @@ mod device_failures;
 mod frontend_events;
 #[path = "core_integration_test/identity_switch.rs"]
 mod identity_switch;
+#[path = "core_integration_test/offer_protocol.rs"]
+mod offer_protocol;
 #[path = "core_integration_test/peer_crypto.rs"]
 mod peer_crypto;
 #[path = "core_integration_test/race_audit_call-video.rs"]

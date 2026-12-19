@@ -2,29 +2,33 @@
 //! and its continuity across collisions, and the answer.
 
 use super::{HandshakeDispatch, abort_negotiation_session_stopped};
+use crate::internal::Result;
 use crate::internal::call::slot::{CallSlotState, IncomingSlotDecision};
 use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::directory::{AcceptPromptGuard, IncomingReservation};
+use crate::internal::directory::{AcceptPromptGuard, IncomingReservation, PromptOffer};
 use crate::internal::error::CallEndMessage;
-use crate::internal::messages::{AudioHeader, GoodbyeReason, ProtocolMessage};
+use crate::internal::messages::{AudioHeader, GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::room::RoomIdentity;
 use crate::internal::session::idle::{SessionIo, read_session_message};
 use crate::internal::session::write_message;
 use crate::internal::session::{Sessions, StartPermitUse};
-use crate::internal::{HELLO_TIMEOUT, Result};
 use crate::types::{CallState, Contact};
 use iroh::PublicKey;
-use iroh::endpoint::VarInt;
+use iroh::endpoint::{RecvStream, VarInt};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
 use tokio::sync::Notify;
 #[cfg(not(target_family = "wasm"))]
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep_until, timeout};
+use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 use tracing::{error, info, warn};
 #[cfg(target_family = "wasm")]
-use wasmtimer::tokio::{sleep, timeout};
+use wasmtimer::std::Instant;
+#[cfg(target_family = "wasm")]
+use wasmtimer::tokio::{sleep_until, timeout};
 
 impl<C, H> Sessions<C, H>
 where
@@ -36,6 +40,7 @@ where
         &self,
         io: &mut SessionIo<'_>,
         peer: PublicKey,
+        offer_id: u64,
         room: IncomingRoomDecision,
     ) -> Result<IncomingSlotDecision> {
         let directory = io.directory;
@@ -52,7 +57,14 @@ where
             Ok(IncomingSlotDecision::RoomMatch)
         } else if room.peer_room_hash.is_some() {
             info!(event = "room_call_rejected_not_in_room");
-            write_message(send, &ProtocolMessage::Reject).await?;
+            write_message(
+                send,
+                &ProtocolMessage::Reject {
+                    offer_id,
+                    reason: RejectReason::Declined,
+                },
+            )
+            .await?;
             Ok(IncomingSlotDecision::RejectedNotInRoom)
         } else {
             // The directory validates this session and acquires the slot in one turn, so
@@ -95,7 +107,7 @@ where
                 }
             }
             info!(event = "call_busy_sent_call_already_active");
-            write_message(send, &ProtocolMessage::Busy).await?;
+            write_message(send, &ProtocolMessage::Busy { offer_id }).await?;
             Ok(IncomingSlotDecision::Busy)
         }
     }
@@ -120,6 +132,10 @@ where
         let mut accept_handle = None;
         let mut prompt_generation = None;
         let mut answer_transferred = false;
+        let declined = ProtocolMessage::Reject {
+            offer_id: args.offer_id,
+            reason: RejectReason::Declined,
+        };
 
         // Honor cancellation before acquiring any pending direct-call slot
         if io.state.stop_session.is_cancelled() {
@@ -131,6 +147,7 @@ where
             .acquire_incoming_call_slot(
                 io,
                 peer,
+                args.offer_id,
                 IncomingRoomDecision {
                     local: args.room,
                     peer_room_hash: args.peer_room_hash,
@@ -161,10 +178,11 @@ where
                 // adopt it so the user's open prompt continues on this session. Validate
                 // against the live slot snapshot: a matched generation carries no snapshot
                 // on the slot guard even though the generation was preserved.
-                let transferred = io
-                    .directory
-                    .prompts()
-                    .take_valid(peer, self.call_slot.snapshot().ok());
+                let transferred = io.directory.prompts().take_valid(
+                    peer,
+                    args.offer_id,
+                    self.call_slot.snapshot().ok(),
+                );
                 prompt_generation = slot.release_snapshot();
                 pending_slot = Some(slot);
                 if let Some(transfer) = transferred {
@@ -198,6 +216,10 @@ where
                 self.call_slot.clone(),
                 Arc::clone(io.state),
                 peer,
+                PromptOffer {
+                    offer_id: args.offer_id,
+                    deadline: args.offer_deadline,
+                },
                 prompt_generation,
                 handle,
                 cancel_prompt_clone.clone().expect("prompt cancel missing"),
@@ -261,14 +283,16 @@ where
                         if let Some(cancel) = cancel_prompt.as_ref() {
                             cancel.notify_one();
                         }
-                        write_message(io.send, &ProtocolMessage::Reject).await?;
+                        write_message(io.send, &declined).await?;
                         Ok(IncomingNegotiationOutcome::ContinueSession)
                     }
-                    _ = sleep(HELLO_TIMEOUT) => {
-                        // An open offer cannot outlive the caller's own negotiation timeout;
-                        // without this, a prompt whose caller died after a collision transfer
-                        // would wait on user input forever.
-                        info!(event = "accept_prompt_offer_expired", peer.id = %peer);
+                    _ = sleep_until(args.offer_deadline) => {
+                        // The offer's one deadline, fixed when it first arrived: a prompt
+                        // transferred to this session or re-driven on it keeps it. The
+                        // callee decides expiry and tells the caller, whose own window
+                        // is longer. The slot is released before the write, so it never
+                        // waits on the network.
+                        info!(event = "accept_prompt_offer_expired", peer.id = %peer, offer.id = args.offer_id);
                         if let Some(cancel) = cancel_prompt.as_ref() {
                             cancel.notify_one();
                         }
@@ -280,6 +304,14 @@ where
                             &mut pending_slot,
                         )
                         .await?;
+                        _ = write_message(
+                            io.send,
+                            &ProtocolMessage::Reject {
+                                offer_id: args.offer_id,
+                                reason: RejectReason::Unanswered,
+                            },
+                        )
+                        .await;
                         Ok(IncomingNegotiationOutcome::ContinueSession)
                     }
                     accept_result = accept_future => {
@@ -301,7 +333,7 @@ where
                                 if let Some(cancel) = cancel_prompt.as_ref() {
                                     cancel.notify_one();
                                 }
-                                _ = write_message(io.send, &ProtocolMessage::Reject).await;
+                                _ = write_message(io.send, &declined).await;
                                 return Err(error.into());
                             }
                         };
@@ -317,7 +349,7 @@ where
                                 .await?;
                                 return Ok(IncomingNegotiationOutcome::SessionStopped);
                             }
-                            write_message(io.send, &ProtocolMessage::Reject).await?;
+                            write_message(io.send, &declined).await?;
                             io.directory.release_pending(peer,
                                 io.state.id,
                                 &mut pending_slot,
@@ -388,6 +420,7 @@ where
                                     io.send,
                                     &ProtocolMessage::HelloAck {
                                         audio_header: call_state.local_configuration.clone(),
+                                        offer_id: args.offer_id,
                                     },
                                 )
                                 .await?;
@@ -432,7 +465,7 @@ where
                             }
                         }
                     }
-                    result = read_session_message(&mut io.buffered_message, io.recv) => {
+                    result = read_prompt_interruption(&mut io.buffered_message, io.recv, args.offer_id) => {
                         // The caller's session was replaced by its own collision winner, which
                         // re-drives this call on the replacement. Keep the prompt and its pending
                         // generation parked for that session instead of treating it as a hang-up.
@@ -457,17 +490,25 @@ where
                             &mut pending_slot,
                         )
                         .await?;
-                        // A plain goodbye is the caller hanging up on this offer. When our own dial
-                        // replaced this session meanwhile, `release_pending` keeps the generation for
-                        // the replacement, but no re-drive is coming: drop the prompt instead of
-                        // parking it, and release the generation (a newer call keeps its slot, as
-                        // the release only matches this negotiation's snapshot).
-                        if matches!(
-                            result,
-                            Ok(ProtocolMessage::Goodbye {
-                                reason: GoodbyeReason::None
-                            })
-                        ) {
+                        // The caller withdrew this offer (or, with a plain goodbye, hung up).
+                        // When our own dial replaced this session meanwhile, `release_pending`
+                        // keeps the generation for the replacement, but no re-drive is coming:
+                        // drop the prompt instead of parking it, and release the generation (a
+                        // newer call keeps its slot, as the release only matches this
+                        // negotiation's snapshot).
+                        let withdrawn = matches!(result, Ok(ProtocolMessage::Withdraw { .. }));
+                        if withdrawn {
+                            info!(event = "accept_prompt_offer_withdrawn", peer.id = %peer, offer.id = args.offer_id);
+                            io.directory.incoming_offers().withdraw(peer, args.offer_id);
+                        }
+                        if withdrawn
+                            || matches!(
+                                result,
+                                Ok(ProtocolMessage::Goodbye {
+                                    reason: GoodbyeReason::None
+                                })
+                            )
+                        {
                             if let Some(guard) = prompt_guard.as_mut() {
                                 guard.disarm();
                             }
@@ -479,7 +520,9 @@ where
                             cancel.notify_one();
                         }
                         let message = result?;
-                        warn!(event = "accept_prompt_interrupted_by_message", ?message);
+                        if !withdrawn {
+                            warn!(event = "accept_prompt_interrupted_by_message", ?message);
+                        }
                         Ok(IncomingNegotiationOutcome::ContinueSession)
                     }
                 }
@@ -496,6 +539,38 @@ pub(in crate::internal::session) struct IncomingCallArgs<'a> {
     pub(in crate::internal::session) room: Option<RoomIdentity>,
     /// The offer id from the peer's `Hello`.
     pub(in crate::internal::session) offer_id: u64,
+    /// When the offer expires: fixed when this side first received it.
+    pub(in crate::internal::session) offer_deadline: Instant,
+}
+
+/// Reads the message that interrupts an open accept prompt for `offer_id`. A
+/// withdrawal of another offer and an answer the peer sent to one of this side's
+/// own earlier offers belong to other offers and leave the prompt open.
+async fn read_prompt_interruption(
+    buffered_message: &mut VecDeque<ProtocolMessage>,
+    recv: &mut FramedRead<RecvStream, LengthDelimitedCodec>,
+    offer_id: u64,
+) -> Result<ProtocolMessage> {
+    loop {
+        let message = read_session_message(buffered_message, recv).await?;
+        match &message {
+            ProtocolMessage::Withdraw {
+                offer_id: withdrawn,
+            } if *withdrawn != offer_id => {
+                info!(
+                    event = "stale_offer_withdrawal_ignored",
+                    offer.id = withdrawn
+                );
+            }
+            message if message.answered_offer().is_some() => {
+                info!(
+                    event = "stale_offer_answer_ignored",
+                    offer.id = message.answered_offer()
+                );
+            }
+            _ => return Ok(message),
+        }
+    }
 }
 
 /// Room-decision inputs to [`Sessions::acquire_incoming_call_slot`].
