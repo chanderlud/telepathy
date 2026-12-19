@@ -48,9 +48,11 @@ the complete logs.
 
 ## Event Vocabulary (stderr, `event="..."`)
 
-Session/collision: `session_collision_kept_new`, `session_collision_kept_existing`, `session_collision_deferred_candidate`, `session_collision_candidate_promoted`, `session_stopped`, `session_cleaned_up`
+Session/collision: `session_collision_kept_new`, `session_collision_kept_existing`, `session_collision_deferred_candidate`, `session_collision_candidate_promoted`, `session_stopped`, `session_cleaned_up`, `session_error_critical` (with `error=Error { kind: TransportRecv }` etc.), `session_message_received` (`Ok(Hello…)`, `Ok(HelloAck…)`, `Ok(KeepAlive)`), `session_message_unexpected`, `session_rearmed_pending_outgoing`.
 
-Offers: `accept_prompt_offer_expired`, `accept_prompt_offer_withdrawn`, `incoming_offer_expired_discarded`, `incoming_offer_withdrawn_discarded`, `session_candidate_offer_withdrawn`, `stale_offer_answer_ignored`, `call_offer_unanswered`, `hello_ack_timeout`, `withdrawn_offer_sent` (each carries `offer.id`), `session_error_critical` (with `error=Error { kind: TransportRecv }` etc.), `session_message_received` (`Ok(Hello…)`, `Ok(HelloAck…)`, `Ok(KeepAlive)`), `session_message_unexpected`, `session_rearmed_pending_outgoing`.
+Offers: `accept_prompt_offer_expired`, `accept_prompt_offer_withdrawn`, `incoming_offer_expired_discarded`, `incoming_offer_withdrawn_discarded`, `session_candidate_offer_withdrawn`, `stale_offer_answer_ignored`, `call_offer_unanswered`, `hello_ack_timeout`, `withdrawn_offer_sent` (each carries `offer.id`).
+
+Frontend: `frontend_chat_backlog_overflow` then `call_controller_frontend_unresponsive` (the frontend left too many chat deliveries unanswered; the call ends with `FrontendUnresponsive` and the peer gets that goodbye reason). Frontend callbacks never hold a call, room or `shutdown()`, so a hang there points at a device, the network or a CLI stall, not at a parked callback.
 
 Negotiation: `outgoing_negotiation_waiting_hello_ack`, `hello_ack_timeout`, `session_candidate_resolution_wait`, `accept_prompt_offer_expired`, `accept_prompt_transferred`, `room_goodbye_during_negotiation_grace`, `simultaneous_dial_detected_winning|_yielding`, `room_join_received`, `room_duplicate_join_replacing_connection`, `room_cancelled_sending_goodbye`, `room_handshake_unexpected_message`.
 

@@ -1,7 +1,7 @@
 ---
 title: "fix: Resolve the 2026-12-18 network race audit findings"
 type: fix
-status: proposed
+status: implemented
 date: 2026-12-18
 ---
 
@@ -535,4 +535,129 @@ Not adopted:
 - Fable 5.2 proposed emitting session statuses inside the directory turn that decides
   them. It would close a small check-then-emit gap, but it puts frontend emission into
   directory turns; leave it until phase 1 shows the gap matters.
+
+## Implementation record
+
+Implemented on 2026-12-18 on `codex/network-race-audit`. Each phase was built on its
+own branch from `72d8b3f6` and merged with `--no-ff`; the merge commits record how
+overlapping phases were combined. Every "fails first" row was shown failing on the
+unfixed code before its fix, and every reproduction the plan keeps now passes.
+
+| Phase | Branch | Commits |
+|---|---|---|
+| 1 | `codex/network-race-fix-frontend-events` | `6f3ff1d9` fix(core): never make a resource owner wait for the frontend |
+| 2 | `codex/network-race-fix-directory-turn` | `fac563b1`, `d6599b0a`, `95d9713b` |
+| 3 | `codex/network-race-fix-frontend-events` | `ff310d41` fix(core): retire only the removed contact |
+| 4 | `codex/network-race-fix-session-3` | `4f260045`, `473b0d5a` |
+| 5 | `codex/network-race-fix-readiness-room-dials` | `1fffe16f` fix(core): bound facade runtime readiness waits |
+| 6 | `codex/network-race-fix-readiness-room-dials` | `e330d08f` fix(core): count failed room dials toward retry limit |
+| 7 | `codex/network-race-fix-audio-input` | `ef318010` fix(audio): bound the input reader's wait and end the cancel fade in silence |
+| 8 | `codex/network-race-fix-cli-harness` | `0acae5a2`, `eaed1bcc` |
+| 9 | `codex/network-race-fix-flutter` | `2513d7a8` (lint pass), `5b4bfbb1` (lints on), `8f01b3ea` (fixes) |
+
+### Coverage rows
+
+| Row | Test |
+|---|---|
+| C1 | `frontend_events::frontend_events_parked_frontend_holds_no_call_room_or_shutdown` |
+| C2 | `frontend_events_shutdown_abandons_contact_lookup_parked_in_accept_worker` and `..._in_dial_worker`; system `test_race_audit_shutdown_during_accept_lookup` |
+| C3 | `frontend_events_hang_up_during_device_setup_never_emits_connected` (guard; fails against a fix without the synchronous check) |
+| C4 | `frontend_events_outgoing_setup_failure_releases_slot_before_call_ended` |
+| C5 | `frontend_events_chat_flood_ends_call_as_frontend_unresponsive` |
+| C6 | five `DirectoryState::start_call` unit tests in `directory/state.rs`, plus two dropped-start tests in `directory/tests.rs` |
+| C7 | `race_audit_directory_start_matching_an_answered_prompt_places_no_call_after_hang_up` |
+| C8 | `race_audit_directory_start_cancelled_while_the_peer_calls_leaves_no_prompt_on_an_idle_slot` (replaces directory-3) |
+| C9 to C11 | `contact_removal::contact_removal_supersedes_a_start_recorded_before_it`, `..._with_a_dial_in_flight_then_re_add_connects`, `..._refuses_the_removed_contacts_parked_accept`; all three fail against a phase 3 that only skips `advance` |
+| C12 | `race_session_collision_restart_lets_parked_incoming_session_survive` (renamed) |
+| C13 to C16 | `offer_protocol.rs`: three deadline tests, the late-answer test, three `Withdraw` tests, and `offer_protocol_session_2_peer_is_refused_in_both_directions` |
+| C17 | `race_audit_facade_identity_switch_commit_before_first_start_never_returns` (tightened) and `refused_switch_before_first_start_preserves_desired_runtime` |
+| C18 | `race_audit_runtime_start_manager_and_wait_times_out_during_setup` (real 30 s bound) |
+| C19 | `keeps_redialing_a_member_whose_every_dial_published_a_session` (loop fixed) and `resets_retries_once_per_live_session_transition` |
+| C20 | `dropping_the_input_sender_wakes_a_parked_reader_at_end_of_stream`; the wasm build checked on nightly with `-Z build-std` |
+| C21 | `sigint_interrupts_shutdown_while_audio_input_is_parked` |
+| C22 | `test_cli_process.py`: `test_terminate_keeps_trailing_stdout`, `test_cancelled_sender_frees_its_request_id`, `test_pending_request_id_is_rejected` |
+| C23 | `Add contact closes before reporting a rejected session start` in `test/network_race_audit_test.dart` |
+| C24 | `discarded_futures` and `unawaited_futures` in `analysis_options.yaml`; `flutter analyze --fatal-infos --fatal-warnings` clean |
+
+Added beyond the plan: `player::tests::cancel_fade_ramps_monotonically_to_silence_within_fade_frames`
+(audio-3, fails against the old ramp), `sigint_while_idle_stops_the_manager_before_exiting`
+(fails against the first phase 8 version, which dropped the graceful shutdown on an idle
+SIGINT), `offer_protocol_unanswered_prompt_ends_the_callers_offer_as_not_answered`, and
+offer-scoping unit tests in `directory/prompts.rs`.
+
+### Verification on the merged branch
+
+Run on the final tree after all nine merges, with `-j 6` because of the workspace
+process cap:
+
+```
+main suite (all targets but core_integration_test)   418 run: 418 passed, 2 skipped
+core integration suite                               189 run: 189 passed (no retries)
+telepathy-cli                                         25 run:  25 passed
+flutter analyze --fatal-infos --fatal-warnings       no issues (with discarded_futures and unawaited_futures)
+flutter test test                                    516 passed, 2 skipped (web only)
+dart format, cargo fmt, FRB codegen 2.13.0          no changes
+```
+
+SYSTEM_SUITE_PLACEHOLDER
+
+Each phase branch also ran its own focused stress runs (`--stress-count 10`) and its
+system scenarios through `run-privileged.sh` before merging; the phase reports
+recorded every one green apart from failures traced to the process cap.
+
+### Deviations from the plan
+
+- **Phase 1.** Five existing tests held a controller by parking a frontend callback,
+  which this phase makes impossible. They now hold it with a device gate or with
+  `scripted_peer.rs`, a peer that stops reading so the controller blocks on stream flow
+  control. Room observations (`Waiting`, `Connected`, `RoomJoin`, `RoomLeave`) check
+  for a pending hang-up the same way direct calls do. The chat bounds are 100
+  unanswered messages or four frame limits of bytes. The statistics forwarder is per
+  call. C11's accept is refused when its lookup is cancelled, before `admit`, which
+  checks the peer token as well.
+- **Phase 2.** `CallSlot::try_acquire_or_match_with_owner` is removed as dead code. A
+  start dropped after its turn keeps its call, since the session owns it; one dropped
+  before its turn is a no-op.
+- **Phase 3.** The three room reconnect tests now rely on the room re-dialling the
+  removed member, because a removal no longer restarts the client.
+- **Phase 4.** `Reject` carries a reason (`Declined` or `Unanswered`), so an expired
+  prompt reads as "did not respond" on the caller. The caller's margin is 2 s
+  (`HELLO_TIMEOUT` + 2 s, + 10 s with a ringtone). The stale-offer check runs on every
+  incoming `Hello`, not only on promotion. A deferred candidate keeps reading after a
+  buffered `Hello`, so it sees a queued `Withdraw`. Only `Withdraw` closes a parked
+  prompt; a plain `Goodbye` on an idle session no longer does. A `session/2` peer is
+  refused at the TLS handshake, but each dialer gives up only at iroh's handshake
+  timeout of about 30 s; the contact then shows `Inactive` after two attempts and is
+  not retried. The scripted peers lived in `call_lifecycle.rs` and
+  `race_audit_session.rs`, not in `race_protocol_transport.rs`; phases 1 and 4 each
+  created `scripted_peer.rs`, and the merge combines them on `telepathy/session/3`.
+- **Phase 5.** A room join cancelled during the readiness wait returns `Ok(())` before
+  it touches the slot, as a cancelled `start_call` already did.
+- **Phase 7.** The drop order (abandon, then notify) cannot be forced from outside the
+  crate, so C20 guards that the drop wakes a parked reader with the producer gone, and
+  the audio-1 reproduction covers a notification that arrives too early.
+- **Phase 8.** SIGINT with no shutdown under way still releases the stalls and shuts the
+  manager down so peers get a goodbye; a second SIGINT exits at once. A shutdown that
+  SIGINT interrupted is not started again, because restarting a cancelled
+  `shutdown()` hung once in four stress runs. The per-test timeout is 240 s per
+  attempt.
+- **Phase 9.** The existing Retry fixture uses an inactive session in an active manager
+  iteration, so it still exercises Retry after ux-3 clears stale statuses.
+- **Merge of phases 3 and 4.** `stop_peer` also clears the retired contact's withdrawn
+  and received offers (`clear_peer` on `WithdrawnOffers` and `IncomingOffers`).
+
+### Follow-ups outside this plan
+
+- On the web build an incoming call still reaches `calls.setup` with no
+  `init_web_audio`, which panics on the missing wrapper. Phase 2 fixed only the outgoing
+  start.
+- `TelepathyHandle::shutdown()` is not safe to call again after a call to it was
+  cancelled mid-flight: in the CLI it hung once in four attempts. The CLI avoids it; a
+  frontend that cancels a shutdown future and retries would hit it.
+- `test_session_remove_contact_with_parked_*` (system) still wait out a 10 s manager
+  teardown that phase 3 removed. They pass; the wait is only wasted time.
+- Coder workspaces cap processes at 8192. Full-suite stress runs and system runs must
+  use six workers or fewer there, and failures that log `failed to spawn thread` are
+  environment failures. The rust-testing skill now says so.
+
 

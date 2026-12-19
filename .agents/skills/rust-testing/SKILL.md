@@ -36,8 +36,19 @@ Integration modules:
 * `audio_streams`
 * `call_end_copy`
 * `call_lifecycle`
+* `contact_removal`
 * `device_failures`
+* `frontend_events`
 * `identity_switch`
+* `offer_protocol`
+* `peer_crypto`
+* `race_audit_call_video`
+* `race_audit_call_video_2`
+* `race_audit_directory`
+* `race_audit_facade`
+* `race_audit_room_media`
+* `race_audit_runtime`
+* `race_audit_session`
 * `race_call_negotiation`
 * `race_manager_dials`
 * `race_protocol_transport`
@@ -49,6 +60,11 @@ Integration modules:
 * `runtime_readiness`
 * `session_lifecycle`
 * `video_sessions`
+
+`scripted_peer` is a helper module, not a test module: a peer that speaks the session
+control protocol directly, for tests that need exact control over what a peer sends
+or when it reads. Update its mirrored messages whenever `ProtocolMessage` or the
+session ALPN changes.
 
 ## Package Tests
 
@@ -71,6 +87,12 @@ For session, call, room, network, teardown, or related lifecycle changes:
 ```sh
 cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core --test core_integration_test --features integration-testing --stress-count 10
 ```
+
+Coder workspaces cap the cgroup at 8192 processes and threads (`pids.max`), shared
+by everything running in the workspace. A stress run at the default concurrency hits
+that cap and fails tests with `EAGAIN` on thread spawn, which looks like a flake.
+Add `-j 6` (or lower when other builds or test runs share the workspace), and treat a
+failure that logs `failed to spawn thread` as an environment failure.
 
 ## System Tests
 
