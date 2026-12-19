@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import select
+import shutil
 import signal
 import uuid
 from contextlib import suppress
-from typing import Callable
+from typing import Callable, Iterable
 
 _UNIT_COMMANDS = {
     "start_manager",
@@ -17,14 +20,65 @@ _UNIT_COMMANDS = {
     "list_devices",
 }
 _SUBPROCESS_STREAM_LIMIT = 1024 * 1024
+# How long a CLI gets to exit after SIGKILL before cleanup reports it.
+_KILL_WAIT_SECONDS = 5.0
+
+# Every CLI this process started that has not been seen to exit, so a CLI that a
+# fixture or test failed to stop can still be killed before the next test.
+_RUNNING: set["CliProcess"] = set()
 
 
 def _build_exec_args(
     namespace: str | None, binary: str, args: list[str]
 ) -> list[str]:
+    # setpriv makes the kernel SIGKILL the CLI when the process that started it
+    # dies, so a crashed or killed pytest worker cannot orphan its CLIs. The
+    # signal survives the exec into ip netns exec and the CLI.
+    setpriv = shutil.which("setpriv")
+    prefix = [setpriv, "--pdeathsig", "KILL"] if setpriv else []
     if namespace:
-        return ["ip", "netns", "exec", namespace, binary, *args]
-    return [binary, *args]
+        return [*prefix, "ip", "netns", "exec", namespace, binary, *args]
+    return [*prefix, binary, *args]
+
+
+def kill_leftover_cli_processes() -> list[int]:
+    """SIGKILLs every CLI this process started that is still running.
+
+    Returns the pids killed. Synchronous, so it works after the event loop that
+    started the CLIs is closed.
+    """
+    killed = [cli.pid for cli in list(_RUNNING) if cli.kill_now()]
+    return [pid for pid in killed if pid is not None]
+
+
+async def start_all(processes: Iterable["CliProcess"]) -> None:
+    """Starts every process, then raises the first start failure, if any.
+
+    Every start runs to completion before an error propagates, so the caller's
+    cleanup sees each process that did start; a plain gather would raise while
+    other starts were still spawning.
+    """
+    results = await asyncio.gather(
+        *(process.start() for process in processes), return_exceptions=True
+    )
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+
+
+async def terminate_all(processes: Iterable["CliProcess"]) -> None:
+    """Terminates every process concurrently; one failing stop cannot leave
+    the others running. Anything still alive afterwards is SIGKILLed, then the
+    first stop error, if any, is raised."""
+    processes = list(processes)
+    results = await asyncio.gather(
+        *(process.terminate() for process in processes), return_exceptions=True
+    )
+    for process in processes:
+        process.kill_now()
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
 
 
 class CliProcess:
@@ -51,6 +105,10 @@ class CliProcess:
         self.capture_audio_frame_indices = capture_audio_frame_indices
 
         self._proc: asyncio.subprocess.Process | None = None
+        self._pidfd: int | None = None
+        self._stdin: asyncio.StreamWriter | None = None
+        self._stdout: asyncio.StreamReader | None = None
+        self._stderr: asyncio.StreamReader | None = None
         self._stderr_task: asyncio.Task[None] | None = None
         self._stdout_task: asyncio.Task[None] | None = None
         self.identity_peer_id: str | None = None
@@ -61,6 +119,39 @@ class CliProcess:
         self._events: asyncio.Queue[dict | None] = asyncio.Queue()
         self._stdout_closed = False
         self.identity: object | None = None
+
+    @property
+    def pid(self) -> int | None:
+        return self._proc.pid if self._proc is not None else None
+
+    def is_running(self) -> bool:
+        """Whether the started process has not exited yet (reaped or not)."""
+        if self._pidfd is None:
+            return False
+        readable, _, _ = select.select([self._pidfd], [], [], 0)
+        return not readable
+
+    def kill_now(self) -> bool:
+        """SIGKILLs the process if it is still running and waits for it to die.
+
+        Returns whether it was running. Uses the pidfd taken at start, so a
+        reused pid is never signalled.
+        """
+        if self._pidfd is None:
+            return False
+        was_running = self.is_running()
+        if was_running:
+            with suppress(ProcessLookupError):
+                signal.pidfd_send_signal(self._pidfd, signal.SIGKILL)
+            select.select([self._pidfd], [], [], _KILL_WAIT_SECONDS)
+        self._forget()
+        return was_running
+
+    def _forget(self) -> None:
+        _RUNNING.discard(self)
+        if self._pidfd is not None:
+            os.close(self._pidfd)
+            self._pidfd = None
 
     async def start(self) -> None:
         args = ["--listen-port", str(self.listen_port)]
@@ -78,18 +169,71 @@ class CliProcess:
         if self.capture_audio_frame_indices:
             args.append("--capture-audio-frame-indices")
         exec_args = _build_exec_args(self.namespace, self.binary_path, args)
-        self._proc = await asyncio.create_subprocess_exec(
-            *exec_args,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            limit=_SUBPROCESS_STREAM_LIMIT,
-        )
+        # The harness makes the pipes itself. Given PIPE, CPython 3.12's
+        # create_subprocess_exec cannot finish if it is cancelled while
+        # connecting them: it kills the child, then waits forever for pipes
+        # that never connected. pytest-asyncio's loop teardown cancels every
+        # pending task and waits for all of them, outside pytest-timeout, so one
+        # such spawn hung a whole worker. With plain descriptors asyncio has no
+        # pipes to wait for.
+        stdin_read, stdin_write = os.pipe()
+        stdout_read, stdout_write = os.pipe()
+        stderr_read, stderr_write = os.pipe()
+        parent_ends = [stdin_write, stdout_read, stderr_read]
+        try:
+            self._proc = await asyncio.create_subprocess_exec(
+                *exec_args, stdin=stdin_read, stdout=stdout_write, stderr=stderr_write
+            )
+        except BaseException:
+            for fd in parent_ends:
+                os.close(fd)
+            raise
+        finally:
+            for fd in (stdin_read, stdout_write, stderr_write):
+                os.close(fd)
+        try:
+            self._pidfd = os.pidfd_open(self._proc.pid)
+        except ProcessLookupError:
+            self._pidfd = None
+        else:
+            _RUNNING.add(self)
+        try:
+            await self._connect_pipes(*parent_ends)
+        except BaseException:
+            self.kill_now()
+            raise
         self._stderr_task = asyncio.create_task(self._drain_stderr())
         self._stdout_task = asyncio.create_task(self._drain_stdout())
 
+    async def _connect_pipes(self, stdin_fd: int, stdout_fd: int, stderr_fd: int) -> None:
+        """Wraps the parent's pipe ends in streams; each transport owns its
+        descriptor once connected, and unconnected ones are closed here."""
+        loop = asyncio.get_running_loop()
+        files = {
+            "stdin": os.fdopen(stdin_fd, "wb", buffering=0),
+            "stdout": os.fdopen(stdout_fd, "rb", buffering=0),
+            "stderr": os.fdopen(stderr_fd, "rb", buffering=0),
+        }
+        try:
+            for name in ("stdout", "stderr"):
+                reader = asyncio.StreamReader(limit=_SUBPROCESS_STREAM_LIMIT)
+                await loop.connect_read_pipe(
+                    lambda reader=reader: asyncio.StreamReaderProtocol(reader), files[name]
+                )
+                setattr(self, f"_{name}", reader)
+                del files[name]
+            # StreamReaderProtocol gives the writer drain() and wait_closed().
+            transport, protocol = await loop.connect_write_pipe(
+                lambda: asyncio.StreamReaderProtocol(asyncio.StreamReader()), files["stdin"]
+            )
+            del files["stdin"]
+            self._stdin = asyncio.StreamWriter(transport, protocol, None, loop)
+        finally:
+            for file in files.values():
+                file.close()
+
     async def send(self, command: dict) -> dict:
-        if self._proc is None or self._proc.stdin is None:
+        if self._proc is None or self._stdin is None:
             raise RuntimeError("CLI process is not started")
         if self._stdout_closed:
             raise self._stdout_closed_error()
@@ -109,8 +253,8 @@ class CliProcess:
         fut: asyncio.Future[dict] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = fut
         try:
-            self._proc.stdin.write(payload.encode())
-            await self._proc.stdin.drain()
+            self._stdin.write(payload.encode())
+            await self._stdin.drain()
             return await fut
         finally:
             if self._pending.get(request_id) is fut:
@@ -156,6 +300,7 @@ class CliProcess:
         async with asyncio.timeout(timeout):
             code = await self._proc.wait()
             await self._wait_for_output()
+            self._forget()
             return code
 
     async def _wait_for_output(self) -> None:
@@ -165,10 +310,10 @@ class CliProcess:
 
     async def _drain_stderr(self) -> None:
         assert self._proc is not None
-        assert self._proc.stderr is not None
+        assert self._stderr is not None
         while True:
             try:
-                line = await self._proc.stderr.readline()
+                line = await self._stderr.readline()
             except ValueError as error:
                 self._stderr_log.append(f"stderr line exceeded stream limit: {error}")
                 continue
@@ -178,10 +323,10 @@ class CliProcess:
 
     async def _drain_stdout(self) -> None:
         assert self._proc is not None
-        assert self._proc.stdout is not None
+        assert self._stdout is not None
         while True:
             try:
-                line = await self._proc.stdout.readline()
+                line = await self._stdout.readline()
             except ValueError as error:
                 self._stderr_log.append(f"stdout line exceeded stream limit: {error}")
                 continue
@@ -220,22 +365,27 @@ class CliProcess:
     async def terminate(self) -> None:
         if self._proc is None:
             return
-
-        if self._proc.stdin is not None and not self._proc.stdin.is_closing():
-            self._proc.stdin.close()
-            with suppress(Exception):
-                await self._proc.stdin.wait_closed()
-
-        if self._proc.returncode is None:
-            self._proc.send_signal(signal.SIGTERM)
-            try:
-                await asyncio.wait_for(self._proc.wait(), timeout=5.0)
-            except asyncio.TimeoutError:
-                self._proc.kill()
+        try:
+            if self._stdin is not None and not self._stdin.is_closing():
+                self._stdin.close()
                 with suppress(Exception):
-                    await self._proc.wait()
+                    await self._stdin.wait_closed()
 
-        await self._wait_for_output()
+            if self._proc.returncode is None:
+                with suppress(ProcessLookupError):
+                    self._proc.send_signal(signal.SIGTERM)
+                try:
+                    await asyncio.wait_for(self._proc.wait(), timeout=5.0)
+                except asyncio.TimeoutError:
+                    with suppress(ProcessLookupError):
+                        self._proc.kill()
+                    with suppress(Exception):
+                        await self._proc.wait()
+
+            await self._wait_for_output()
+        finally:
+            # Also runs when the stop is cancelled or times out part way.
+            self.kill_now()
 
     async def crash(self) -> None:
         if self._proc is None:
@@ -247,6 +397,7 @@ class CliProcess:
                 await self._proc.wait()
 
         await self._wait_for_output()
+        self._forget()
 
     async def restart(self) -> None:
         await self.terminate()

@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from harness.process import CliProcess
+from harness.process import CliProcess, kill_leftover_cli_processes
 from harness.topology import TopologyManager
 
 
@@ -211,6 +211,10 @@ def build_test_outcomes(order_seed: str | None) -> dict[str, Any]:
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     _ = exitstatus
+    # Runs on every xdist worker too, including after an interrupt.
+    leftovers = kill_leftover_cli_processes()
+    if leftovers:
+        print(f"killed CLI processes still running at session end: {leftovers}")
     if hasattr(session.config, "workerinput"):
         return
 
@@ -340,6 +344,23 @@ def _resolve_order_seed(config: pytest.Config) -> str | None:
         return seed
 
     return None
+
+
+@pytest.fixture(autouse=True)
+def no_cli_outlives_its_test() -> Any:
+    """Kills any CLI still running once the test's fixtures are torn down.
+
+    Autouse fixtures set up before the fixtures a test requests, so this
+    teardown runs after theirs. A CLI found here is a harness bug: the fixture
+    or test that started it did not stop it, so the test errors in teardown.
+    """
+    yield
+    leftovers = kill_leftover_cli_processes()
+    if leftovers:
+        pytest.fail(
+            f"CLI processes outlived their test and were killed: pids {leftovers}",
+            pytrace=False,
+        )
 
 
 @pytest.fixture(autouse=True)
