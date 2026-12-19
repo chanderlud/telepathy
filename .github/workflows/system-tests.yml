@@ -13,6 +13,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Keep in sync with RUSTUP_TOOLCHAIN in ci.yml.
+  RUSTUP_TOOLCHAIN: '1.99.1'
 
 jobs:
   system_tests:
@@ -37,7 +39,7 @@ jobs:
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: 'stable'
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           cache: true
           cache-workspaces: rust
 

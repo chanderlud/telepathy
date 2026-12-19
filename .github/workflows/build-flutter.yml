@@ -14,6 +14,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Keep in sync with RUSTUP_TOOLCHAIN in ci.yml.
+  RUSTUP_TOOLCHAIN: '1.99.1'
 
 jobs:
   build_flutter:
@@ -126,12 +128,11 @@ jobs:
       - name: Get Packages
         run: flutter pub get
 
-      - name: Setup Rust for Apple Flutter builds
-        if: matrix.info.target == 'macos' || matrix.info.target == 'ios'
+      - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: 'stable'
-          cache: true
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+          cache: ${{ matrix.info.target == 'macos' || matrix.info.target == 'ios' }}
           cache-workspaces: rust
 
       - name: Install Apple Rust targets

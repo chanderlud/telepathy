@@ -20,6 +20,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Keep in sync with RUSTUP_TOOLCHAIN in ci.yml.
+  RUSTUP_TOOLCHAIN: '1.99.1'
+
 jobs:
   build:
     name: Build on Ubuntu ${{ matrix.ubuntu }} ARM64
@@ -66,7 +70,7 @@ jobs:
             --volume "$GITHUB_WORKSPACE:/workspace" --workdir /workspace \
             --volume "$HOME/.cargo-cache/registry:/root/.cargo/registry" \
             --volume "$HOME/.cargo-cache/git:/root/.cargo/git" \
-            --env UBUNTU_VERSION --env LLD_PACKAGE --env LIBSTDCPP_PACKAGE --env FLUTTER_REF \
+            --env UBUNTU_VERSION --env LLD_PACKAGE --env LIBSTDCPP_PACKAGE --env FLUTTER_REF --env RUSTUP_TOOLCHAIN \
             --env DEBIAN_FRONTEND=noninteractive --env CARGO_TERM_COLOR=always \
             --interactive "ubuntu:$UBUNTU_VERSION" bash -seuo pipefail <<'BUILD'
           getconf GNU_LIBC_VERSION
@@ -76,11 +80,11 @@ jobs:
             rpm patchelf dpkg-cross ca-certificates curl unzip "$LLD_PACKAGE" \
             gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
 
-          # Cargokit builds with stable. Install it inside each fresh container.
+          # Cargokit builds with RUSTUP_TOOLCHAIN. Install it inside each fresh container.
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
-            sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
+            sh -s -- -y --profile minimal --default-toolchain "$RUSTUP_TOOLCHAIN" --no-modify-path
           export PATH="$HOME/.cargo/bin:/flutter/bin:$HOME/.pub-cache/bin:$PATH"
-          rustup run stable rustc --version --verbose
+          rustc --version --verbose
 
           git config --global --add safe.directory /workspace
           git clone --depth 1 --branch "$FLUTTER_REF" https://github.com/flutter/flutter.git /flutter
