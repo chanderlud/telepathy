@@ -85,9 +85,10 @@ when the administrator accepts the global setting, persist
 `kernel.apparmor_restrict_unprivileged_userns=0`. Install `slirp4netns`, then run
 `system-tests/run-in-user-namespace.sh` and require `namespace preflight passed`.
 
-If host policy cannot be changed, use `run-privileged.sh` only in CI or on another
-authorized disposable host with non-interactive `sudo`. Invoke it as the runner
-user; it limits sudo to topology and pytest, then restores host and artifact state.
+If host policy cannot be changed, use `run-privileged.sh` wherever non-interactive
+`sudo` works, including CI and sandboxed agent workspaces. Invoke it as the
+runner user; it limits sudo to topology and pytest, then restores host and
+artifact state.
 
 ## Why This Matters
 
@@ -112,9 +113,13 @@ real forwarding failures rather than making tests easier to pass.
 
 ## Troubleshooting
 
-- `uid_map ... Operation not permitted`: local user namespaces are blocked; fix
-  host policy or use the privileged path where authorized.
+- `uid_map ... Operation not permitted`: local user namespaces are blocked; use
+  the privileged path when `sudo -n true` succeeds, or fix host policy.
 - Slirp readiness failure: install `slirp4netns` and inspect `slirp.log`.
+- `Errno 11` or `failed to spawn thread`: the run hit its cgroup task cap,
+  such as the 1228-task default on the Coder agent service. Run the privileged
+  wrapper in a transient `systemd-run --scope` with a higher `TasksMax`, as the
+  system-tests skill describes.
 - Compose readiness failure: inspect `relay.log` and `dns.log`; check fixed ports
   and whether another run holds the system-test lock.
 - Artifact permission failure in CI: verify `run-privileged.sh` restored artifact

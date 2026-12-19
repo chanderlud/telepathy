@@ -1,14 +1,24 @@
 ---
 name: system-tests
-description: Run, inspect, and troubleshoot Telepathy hybrid Docker Compose system tests through unprivileged local namespaces or privileged CI. Use for relay/DNS integration, nested client namespaces, Slirp, network profiles, or teardown failures.
+description: Run, inspect, and troubleshoot Telepathy hybrid Docker Compose system tests through unprivileged local namespaces or the privileged sudo runner. Use for relay/DNS integration, nested client namespaces, Slirp, network profiles, teardown failures, or running the suite in a sandboxed workspace.
 ---
 
 # Hybrid Compose System Tests
 
 Run Iroh relay and DNS through Docker Compose. Local agents use
-`system-tests/run-in-user-namespace.sh`; GitHub Actions uses
+`system-tests/run-in-user-namespace.sh` when user namespaces work, and
+`system-tests/run-privileged.sh` when they do not. GitHub Actions uses
 `system-tests/run-privileged.sh`. Both paths preserve nested client
 namespaces, veth routing, forwarding rules, reachability checks, and `tc netem`.
+
+## Choose a Runner
+
+Use the local runner when `unshare --user --map-root-user true` succeeds.
+Otherwise use the privileged runner when `sudo -n true` succeeds. Agents may
+run it, and the transient scope under Task-capped workspaces, without asking.
+A blocked local runner is a reason to switch runners, so report the suite
+unavailable only when neither can start pytest, with the commands and errors.
+If another run holds the system-test lock, wait for it and retry.
 
 ## Requirements
 
@@ -18,7 +28,7 @@ namespaces, veth routing, forwarding rules, reachability checks, and `tc netem`.
 - `iproute2`, `iptables`, `iputils-ping`, `util-linux`, and `tc`
 - Python 3.12 plus `system-tests/requirements.txt`
 - Rust toolchain for `system-tests/build.sh`
-- Non-interactive `sudo` only for the privileged CI path
+- Non-interactive `sudo` for the privileged path
 
 Docker socket access is host-root-equivalent. The local path avoids `sudo`, but it
 does not make Docker access unprivileged.
@@ -66,12 +76,12 @@ does not support the unprivileged path; keep the printed artifact directory.
 
 ## Privileged Option
 
-Use `system-tests/run-privileged.sh` only in GitHub Actions or on another
-authorized, disposable host where non-interactive `sudo` is available. Invoke it as
-the normal runner user; the wrapper starts Compose and generates certificates as
-that user, then uses `sudo` only for host topology and pytest. It restores
-forwarding state, removes the test loopback alias, tears Compose down, and repairs
-artifact ownership. Do not use it as a sandbox for untrusted code.
+Use `system-tests/run-privileged.sh` in GitHub Actions and in agent workspaces
+where the local runner cannot start. Invoke it as the normal user, never under
+`sudo`; the wrapper starts Compose and generates certificates as that user,
+then uses `sudo` only for host topology and pytest. It restores forwarding
+state, removes the test loopback alias, tears Compose down, and repairs artifact
+ownership. Do not use it as a sandbox for untrusted code.
 
 ## Local Agent Run
 
@@ -91,8 +101,7 @@ SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/local \
 
 Do not activate this virtualenv. `/usr/bin/python3` may not provide pytest.
 Run every local pytest command through
-`/tmp/telepathy-system-tests-venv/bin/python`, which currently reports
-`pytest 9.1.1` with `-m pytest --version`. The user-namespace runner executes
+`/tmp/telepathy-system-tests-venv/bin/python`. The user-namespace runner executes
 the explicit interpreter passed to it, so retain that path for Compose-backed
 runs. Keep this isolated virtualenv outside the repository.
 
@@ -122,10 +131,47 @@ done
 exit "${status}"
 ```
 
-Lock-required serialization protects fixed host ports. Do not parallelize this
-loop or bypass the runner lock.
+## Privileged Run
 
-## Privileged CI Run
+Agent workspace, after the same virtualenv and `system-tests/build.sh` steps as
+the local run:
+
+```sh
+SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/privileged \
+  system-tests/run-privileged.sh \
+  /tmp/telepathy-system-tests-venv/bin/python -m pytest system-tests/tests \
+  --test-iterations 1 --save-artifacts failures
+```
+
+The seed replay and ten-pass commands below accept this wrapper in place of
+`run-in-user-namespace.sh`. It writes no `manifest.json`, so set
+`SYSTEM_TEST_ORDER_SEED` yourself; pytest prints it as
+`system_test_order_seed=...` in its header and beside each failure.
+
+### Task-capped workspaces
+
+Coder workspaces run every agent command in
+`codex-workspace-maintenance.service`, where all agents share systemd's default
+1228-task limit. Room tests exceed it alongside other agents' work, failing with
+`Errno 11` or `failed to spawn thread` in `debug.json` and sometimes stalling;
+a smaller `-n` does not avoid this. When
+`cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/pids.max"` prints less
+than 4096, run the wrapper in a transient scope with its own limit:
+
+```sh
+sudo systemd-run --scope --quiet -p TasksMax=6144 -- \
+  runuser -u "$(id -un)" -- env HOME="$HOME" PATH="$PATH" \
+  XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
+  SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/privileged \
+  system-tests/run-privileged.sh \
+  /tmp/telepathy-system-tests-venv/bin/python -m pytest system-tests/tests \
+  --test-iterations 1 --save-artifacts failures
+```
+
+`runuser` returns to the calling user, as the wrapper requires. Add
+`SYSTEM_TEST_ORDER_SEED` or `RUST_LOG` to the `env` list when needed.
+
+### CI
 
 ```sh
 SYSTEM_TEST_ARTIFACTS_DIR=system-tests/artifacts \
@@ -194,17 +240,21 @@ fixture or test that started that CLI did not stop it. See the Concurrency
 section of `docs/SYSTEM-TESTS.md` for measurements.
 
 Regular local validation is one run with one test iteration and retained failure
-artifacts. For optional ten-pass validation, list each seed, artifact root, pass
-or failure result, skips, and interruptions. Keep retained-failure evidence with
-its manifest, logs, and `debug.json`; do not infer product status from a runner
-interruption.
+artifacts; name the runner in the handoff. For optional ten-pass validation,
+list each seed, artifact root, pass or failure result, skips, and
+interruptions. Keep retained-failure evidence with its manifest, logs, and
+`debug.json`; do not infer product status from a runner interruption.
 
 ## Troubleshooting
 
-- `uid_map ... Operation not permitted`: enable unprivileged user namespaces or
-  use the privileged entrypoint where root is authorized.
+- `uid_map ... Operation not permitted`: user namespaces are blocked; use the
+  privileged runner.
 - Slirp startup failure: inspect the run's `slirp.log`; install `slirp4netns`.
+- `Errno 11` or `failed to spawn thread`: see Task-capped workspaces.
 - Compose failure: inspect `relay.log` and `dns.log`; check fixed ports and the
   system-test lock.
 - Namespace or netem failure: inspect topology snapshots and `cleanup.json`; do
   not remove nested namespace process behavior or forwarding hardening.
+- Interrupted privileged run: clients and `ns-*` namespaces can survive. Other
+  agents may own some, so remove only `telepathy-cli` processes under your
+  worktree and namespaces whose `sudo ip netns pids` is empty.

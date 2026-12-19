@@ -2,10 +2,10 @@
 //! See docs/findings/2026-12-01-core-race-hunt/protocol_transport.md
 
 use super::common::{
-    ClientHarness, ContactLookupProbe, DEFAULT_SAMPLE_RATE, ManagerLifecycle, MockTelepathyHandle,
-    SessionStatusProbe, build_client_with_lookup_contacts, construct_mock_callbacks,
-    init_test_tracing, shared_address_lookup, shared_relay_map, start_ready_manager,
-    wait_for_connected, wait_for_initial_sessions,
+    ClientHarness, ContactLookupProbe, DEFAULT_SAMPLE_RATE, ManagerLifecycle,
+    RecordingTelepathyHandle, SessionStatusProbe, build_client_with_lookup_contacts,
+    in_process_network_config, init_test_tracing, recording_callbacks, shared_relay_map,
+    start_ready_manager, wait_for_connected, wait_for_initial_sessions,
 };
 use super::scripted_peer::{ScriptedFrame, ScriptedPeer};
 use iroh::SecretKey;
@@ -17,7 +17,7 @@ use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::overlay::Overlay;
-use telepathy_core::types::{CallState, CodecConfig, NetworkConfig, ScreenshareConfig};
+use telepathy_core::types::{CallState, CodecConfig, ScreenshareConfig};
 use telepathy_core::types::{ChatMessage, Contact};
 use tokio::sync::Notify;
 
@@ -177,13 +177,13 @@ async fn build_chat_client(
     contacts: Vec<Contact>,
     codec_config: &CodecConfig,
     call_states: Arc<Mutex<Vec<CallState>>>,
-    on_message: impl FnMut(ChatMessage) -> ChatCallbackFuture + Send + 'static,
+    on_message: impl Fn(ChatMessage) -> ChatCallbackFuture + Send + Sync + 'static,
 ) -> ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>> {
     let contact_lookup_probe = ContactLookupProbe::default();
     let session_status_probe = SessionStatusProbe::default();
     let is_active = Arc::new(AtomicBool::new(false));
     let is_relayed = Arc::new(AtomicBool::new(false));
-    let mut mock = construct_mock_callbacks(
+    let callbacks = recording_callbacks(
         contacts,
         is_active.clone(),
         is_relayed.clone(),
@@ -194,19 +194,10 @@ async fn build_chat_client(
         None,
         None,
         Some(session_status_probe.clone()),
-    );
-    mock.expect_message_received()
-        .times(..)
-        .returning(on_message);
+    )
+    .with_message_received(on_message);
 
-    let network_config = NetworkConfig::mock(
-        0,
-        shared_relay_map(),
-        None,
-        None,
-        None,
-        Some(shared_address_lookup().clone()),
-    );
+    let network_config = in_process_network_config(0, shared_relay_map());
     let overlay = Overlay::default();
     let screenshare = ScreenshareConfig::default();
     let host = MockAudioHost::new(
@@ -215,14 +206,14 @@ async fn build_chat_client(
         MockAudioOutput,
         DEFAULT_SAMPLE_RATE,
     );
-    let mut telepathy: MockTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>> =
+    let mut telepathy: RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>> =
         TelepathyHandle::new(
             host,
             &network_config,
             &screenshare,
             &overlay,
             codec_config,
-            mock,
+            callbacks,
         );
     start_ready_manager(&mut telepathy, &identity).await;
 

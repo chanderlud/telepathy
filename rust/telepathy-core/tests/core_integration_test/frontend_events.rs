@@ -4,7 +4,7 @@
 //! Coverage rows C1 to C5 of phase 1 of
 //! docs/plans/2026-12-18-002-fix-network-race-audit-findings-plan.md.
 use super::common::*;
-use iroh::SecretKey;
+use iroh::{PublicKey, SecretKey};
 use std::future::Future;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
@@ -13,9 +13,10 @@ use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::call::slot::{CallSlot, CallSlotState};
-use telepathy_core::internal::callbacks::{MockCoreCallbacks, MockCoreStatisticsCallback};
 use telepathy_core::overlay::Overlay;
-use telepathy_core::types::{CallState, CodecConfig, Contact, NetworkConfig, ScreenshareConfig};
+use telepathy_core::types::{
+    CallState, ChatMessage, CodecConfig, Contact, ScreenshareConfig, SessionStatus, Statistics,
+};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
@@ -24,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 const BOUND: Duration = Duration::from_secs(8);
 
 type Peer = ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>;
-type StalledHandle = MockTelepathyHandle<CallbackCapturingAudioHost>;
+type StalledHandle = RecordingTelepathyHandle<CallbackCapturingAudioHost>;
 type States = Arc<Mutex<Vec<CallState>>>;
 
 fn identity(nickname: &str) -> (SecretKey, Contact) {
@@ -59,7 +60,7 @@ async fn eventually(mut condition: impl FnMut() -> bool, describe: impl Fn() -> 
     }
 }
 
-async fn wait_for_session<H>(handle: &MockTelepathyHandle<H>, contact: &Contact, label: &str)
+async fn wait_for_session<H>(handle: &RecordingTelepathyHandle<H>, contact: &Contact, label: &str)
 where
     H: telepathy_audio::devices::AudioHost + Send + Sync + Clone + 'static,
 {
@@ -140,21 +141,9 @@ impl StalledFrontend {
             .any(|state| matches!(state, CallState::CallEnded(..)))
     }
 
-    fn callbacks(self: &Arc<Self>) -> MockCoreCallbacks {
-        let mut mock = MockCoreCallbacks::new();
-        mock.expect_get_contacts()
-            .returning(|| Box::pin(async { Vec::new() }));
-        // Manager states stay answered: the manager waits for Starting, and
-        // parking them is covered by the manager-stopped regression tests.
-        mock.expect_manager_state()
-            .returning(|_| Box::pin(async {}));
-        mock.expect_get_accept_handle()
-            .returning(|_, _, _| tokio::spawn(async { true }));
-        mock.expect_video_lifecycle()
-            .returning(|_| Box::pin(async {}));
-
+    fn callbacks(self: &Arc<Self>) -> RecordingCoreCallbacks {
         let frontend = Arc::clone(self);
-        mock.expect_get_contact().returning(move |peer_id| {
+        let get_contact: ResolveContact = resolve_contact(move |peer_id| {
             let contact = frontend
                 .contacts
                 .iter()
@@ -168,12 +157,11 @@ impl StalledFrontend {
         });
 
         let frontend = Arc::clone(self);
-        mock.expect_session_status().returning(move |_, _| {
-            Box::pin(frontend.hold(frontend.parks(&frontend.parked_statuses)))
-        });
+        let session_status: Observe<(SessionStatus, PublicKey)> =
+            observe(move |_| Box::pin(frontend.hold(frontend.parks(&frontend.parked_statuses))));
 
         let frontend = Arc::clone(self);
-        mock.expect_call_state().returning(move |state| {
+        let call_state: Observe<CallState> = observe(move |state: CallState| {
             // Recorded on first poll, which is when the Flutter binding calls
             // Dart: a callback future that is built but never polled is never
             // seen by the frontend.
@@ -189,22 +177,33 @@ impl StalledFrontend {
         });
 
         let frontend = Arc::clone(self);
-        mock.expect_message_received().returning(move |_| {
+        let message_received: Observe<ChatMessage> = observe(move |_| {
             frontend.chats.fetch_add(1, Relaxed);
             let parked = frontend.park_all.load(Relaxed) || frontend.park_chat.load(Relaxed);
             Box::pin(frontend.hold(parked))
         });
 
         let frontend = Arc::clone(self);
-        mock.expect_statistics_callback().returning(move || {
-            let frontend = Arc::clone(&frontend);
-            let mut statistics = MockCoreStatisticsCallback::new();
-            statistics.expect_post().returning(move |_| {
-                Box::pin(frontend.hold(frontend.parks(&frontend.parked_statistics)))
-            });
-            statistics
-        });
-        mock
+        let statistics: Observe<Statistics> =
+            observe(move |_| Box::pin(frontend.hold(frontend.parks(&frontend.parked_statistics))));
+
+        // Manager states, video lifecycle events and accept prompts stay
+        // answered: the manager waits for Starting, and parking manager states
+        // is covered by the manager-stopped regression tests. The contact list
+        // stays empty because Alice dials nobody; lookups go through
+        // `get_contact`.
+        RecordingCoreCallbacks {
+            contacts: Vec::new(),
+            session_status: Some(session_status),
+            call_state: Some(call_state),
+            message_received: Some(message_received),
+            get_contact: Some(get_contact),
+            statistics: Some(statistics),
+            manager_state: None,
+            video_lifecycle: None,
+            get_accept_handle: None,
+            exact_lifecycle: None,
+        }
     }
 }
 
@@ -215,14 +214,7 @@ async fn stalled_client(
     host: CallbackCapturingAudioHost,
 ) -> StalledHandle {
     init_test_tracing();
-    let network = NetworkConfig::mock(
-        0,
-        shared_relay_map(),
-        None,
-        None,
-        None,
-        Some(shared_address_lookup().clone()),
-    );
+    let network = in_process_network_config(0, shared_relay_map());
     let mut handle = TelepathyHandle::new(
         host,
         &network,

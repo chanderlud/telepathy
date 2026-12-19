@@ -1,6 +1,6 @@
 use super::common::{
-    DEFAULT_SAMPLE_RATE, ManagerLifecycle, build_client_with_options, construct_mock_callbacks,
-    init_test_tracing, shared_address_lookup, shared_relay_map,
+    DEFAULT_SAMPLE_RATE, ManagerLifecycle, RecordingTelepathyHandle, build_client_with_options,
+    in_process_network_config, init_test_tracing, recording_callbacks, shared_relay_map,
 };
 use iroh::SecretKey;
 use std::sync::atomic::AtomicBool;
@@ -9,13 +9,10 @@ use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::overlay::Overlay;
-use telepathy_core::types::{CallState, CodecConfig, Contact, NetworkConfig, ScreenshareConfig};
+use telepathy_core::types::{CallState, CodecConfig, Contact, ScreenshareConfig};
 use tokio::time::{sleep, timeout};
 
-type MockHandle = TelepathyHandle<
-    telepathy_core::internal::callbacks::MockCoreCallbacks,
-    MockAudioHost<MockAudioInput, MockAudioOutput>,
->;
+type RecordingHandle = RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>;
 
 fn host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
     MockAudioHost::new(
@@ -26,7 +23,7 @@ fn host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
     )
 }
 
-async fn wait_for_start_readiness(handle: &MockHandle, contact: &Contact) {
+async fn wait_for_start_readiness(handle: &RecordingHandle, contact: &Contact) {
     let result = timeout(Duration::from_secs(10), async {
         loop {
             if handle.try_start_session(contact).await.is_ok() {
@@ -197,15 +194,8 @@ async fn commit_returns_after_committed_revision_is_applied() {
 
 async fn manager_retries_after_missing_identity_until_latest_runtime_arrives() {
     init_test_tracing();
-    let network_config = NetworkConfig::mock(
-        0,
-        shared_relay_map(),
-        None,
-        None,
-        None,
-        Some(shared_address_lookup().clone()),
-    );
-    let callbacks = construct_mock_callbacks(
+    let network_config = in_process_network_config(0, shared_relay_map());
+    let callbacks = recording_callbacks(
         Vec::new(),
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
@@ -217,7 +207,7 @@ async fn manager_retries_after_missing_identity_until_latest_runtime_arrives() {
         None,
         None,
     );
-    let mut handle: MockHandle = TelepathyHandle::new(
+    let mut handle: RecordingHandle = TelepathyHandle::new(
         host(),
         &network_config,
         &ScreenshareConfig::default(),
