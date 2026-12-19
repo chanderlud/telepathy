@@ -7,7 +7,7 @@ pub(crate) mod room_dials;
 
 pub use intent::PreparedIdentitySwitch;
 pub(crate) use intent::{
-    DialQueue, ReadyRuntime, RuntimeIntent, RuntimeReadiness, RuntimeSnapshot,
+    DialQueue, PeerScope, ReadyRuntime, RuntimeIntent, RuntimeReadiness, RuntimeSnapshot,
 };
 pub(crate) use manager::ManagerHandle;
 

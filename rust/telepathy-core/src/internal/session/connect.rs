@@ -5,7 +5,7 @@ use crate::internal::ALPN;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{DirectoryHandle, StatusDecision};
 use crate::internal::frontend_events::Observation;
-use crate::internal::runtime::room_dials::RoomDialLaunch;
+use crate::internal::runtime::{PeerScope, room_dials::RoomDialLaunch};
 use crate::internal::session::Sessions;
 use crate::types::SessionStatus;
 use iroh::endpoint::{Accepting, ConnectError, ConnectingError, ConnectionError, VarInt};
@@ -172,7 +172,7 @@ where
         peer: PublicKey,
         endpoint: Endpoint,
         iteration_scope: CancellationToken,
-        peer_scope: CancellationToken,
+        peer_scope: PeerScope,
         directory: DirectoryHandle,
     ) {
         // Held until the dial fails or its session has resolved any collision.

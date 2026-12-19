@@ -2,7 +2,7 @@
 use crate::internal::directory::{CurrentDirectory, DirectoryHandle};
 use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::runtime::{
-    JoinHandle, RuntimeSnapshot,
+    JoinHandle, PeerScope, RuntimeSnapshot,
     room_dials::{RoomDialEvent, RoomDialScheduler},
     spawn_task,
 };
@@ -242,7 +242,7 @@ where
         }
     }
 
-    fn spawn_direct(&self, peer: PublicKey, id: u64, peer_scope: CancellationToken) {
+    fn spawn_direct(&self, peer: PublicKey, id: u64, peer_scope: PeerScope) {
         let sessions = self.sessions.clone();
         let endpoint = self.endpoint.clone();
         let scope = self.scope.clone();
