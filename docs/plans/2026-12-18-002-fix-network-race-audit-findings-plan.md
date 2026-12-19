@@ -599,7 +599,14 @@ flutter test test                                    516 passed, 2 skipped (web 
 dart format, cargo fmt, FRB codegen 2.13.0          no changes
 ```
 
-SYSTEM_SUITE_PLACEHOLDER
+The full system suite ran once through `run-privileged.sh` with `-n 6` (120 items):
+103 passed and 1 skipped. Its 3 failures and 9 errors all trace to the workspace's
+8192-thread cap: `EAGAIN` and "can't start new thread" in setup, two CLIs that
+exited 101 when a thread spawn failed, and a twenty-peer room that could not settle
+while the cap was exhausted. Rerun with `-n 2`, all 16 affected cases passed, and
+`test_room_twenty_partial_contacts_full_mesh` passed alone in 11 s. The core
+integration suite under `--stress-count 5 -j 6` passed 5 of 5 iterations with no
+flaky test.
 
 Each phase branch also ran its own focused stress runs (`--stress-count 10`) and its
 system scenarios through `run-privileged.sh` before merging; the phase reports
@@ -659,5 +666,9 @@ recorded every one green apart from failures traced to the process cap.
 - Coder workspaces cap processes at 8192. Full-suite stress runs and system runs must
   use six workers or fewer there, and failures that log `failed to spawn thread` are
   environment failures. The rust-testing skill now says so.
+- Even at `-n 6` the full system suite exhausts that cap in a Coder workspace. Setup
+  errors then leave orphaned CLI processes behind, and the final run hung after its
+  last test until pytest was interrupted. Run the full suite with `-n 2` there, or in
+  CI.
 
 
