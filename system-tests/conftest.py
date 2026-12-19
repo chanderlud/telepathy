@@ -41,6 +41,34 @@ TEST_OUTCOMES_FILE = "test-outcomes.json"
 SYSTEM_TEST_RERUNS = 2
 SYSTEM_TEST_ORDER_SEED_ENV = "SYSTEM_TEST_ORDER_SEED"
 SYSTEM_TEST_ORDER_SEED_PROPERTY = "system_test_order_seed"
+SYSTEM_TEST_WORKERS_ENV = "SYSTEM_TEST_WORKERS"
+DEFAULT_SYSTEM_TEST_WORKERS = 16
+
+
+def system_test_workers(environ: dict[str, str] | os._Environ[str] = os.environ) -> int:
+    """The xdist worker count: SYSTEM_TEST_WORKERS, else the default.
+
+    0 runs every test in the pytest process itself.
+    """
+    raw = environ.get(SYSTEM_TEST_WORKERS_ENV, "").strip()
+    if not raw:
+        return DEFAULT_SYSTEM_TEST_WORKERS
+    try:
+        workers = int(raw)
+    except ValueError:
+        workers = -1
+    if workers < 0:
+        raise pytest.UsageError(
+            f"{SYSTEM_TEST_WORKERS_ENV} must be a non-negative integer, got {raw!r}"
+        )
+    return workers
+
+
+def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
+    """Answers pytest.ini's `-n auto`."""
+    _ = config
+    return system_test_workers()
+
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
