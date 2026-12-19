@@ -1,14 +1,14 @@
 ---
 name: video-sessions
-description: Work on Telepathy video sessions (screenshare today; camera, mobile, and web later) in telepathy-core and Flutter. Covers the session table and joined teardown, the versioned control envelope and wire-evolution rules, media stream routing, FFmpeg capability probing, module conventions, and the tests to run. Use before changing anything under rust/telepathy-core/src/internal/video/, rust/telepathy-core/src/internal/call/controller/tests.rs, or Flutter video state.
+description: Rules and tests for Telepathy video sessions, such as screenshare, in telepathy-core and Flutter. Use before changing rust/telepathy-core/src/internal/video/, rust/telepathy-core/src/internal/call/controller/tests.rs, or Flutter video state.
 ---
 
 # Video Sessions
 
-Read [the teardown pattern](../../../docs/solutions/architecture-patterns/joined-video-session-teardown.md),
+This skill lists the rules that keep the video designs intact. The reasoning is in
+[the teardown pattern](../../../docs/solutions/architecture-patterns/joined-video-session-teardown.md),
 [the control envelope pattern](../../../docs/solutions/architecture-patterns/video-control-envelope.md), and
-[capability probing](../../../docs/solutions/architecture-patterns/adapter-safe-video-capabilities.md) for the reasoning.
-This skill lists the rules that keep those designs intact.
+[capability probing](../../../docs/solutions/architecture-patterns/adapter-safe-video-capabilities.md).
 
 ## Map
 

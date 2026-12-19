@@ -1,6 +1,6 @@
 ---
 name: linux-gui-debugging
-description: Run and drive the Telepathy Flutter app (or two P2P instances) headlessly on Linux — Xvfb, keyring, xdotool/scrot UI automation, DTD access
+description: Run and drive the Telepathy Flutter app, or two P2P instances, headlessly on Linux with Xvfb, xdotool, and DTD. Use for UI bugs widget tests can't reproduce or flows that need a live backend.
 ---
 
 # Linux GUI Debugging (headless)
@@ -87,9 +87,7 @@ old coordinates. Dialogs also recenter when their *content* changes
 (e.g. adding a member chip in Add Room), so re-screenshot after any
 state-changing click before aiming the next one.
 
-`look_at` on a screenshot is a fast way to get widget coordinates, but it
-can time out waiting on its analysis session. The `Read` tool renders
-PNGs directly and is the reliable fallback.
+Open each screenshot with your image-viewing tool to read widget coordinates.
 
 ### Text input and finder pitfalls (flutter_driver over MCP)
 

@@ -1,6 +1,6 @@
 ---
 name: frb-bindings
-description: Regenerate Flutter Rust Bridge bindings correctly — version match, codegen + cargo fmt pipeline, commit all generated output. Use after changing any public telepathy-core member or bumping flutter_rust_bridge.
+description: Regenerate and commit Flutter Rust Bridge bindings. Use after changing a public telepathy-core member or bumping flutter_rust_bridge.
 ---
 
 # FRB Bindings Generation
@@ -11,7 +11,7 @@ the bindings and fails on any diff, so stale output blocks merge.
 
 ## Rules
 
-- The codegen version MUST equal the pinned `flutter_rust_bridge` version
+- The codegen version must equal the pinned `flutter_rust_bridge` version
   (see `pubspec.lock` and `rust/telepathy-core/Cargo.toml`). Mismatched
   codegen produces different output (e.g. identifier mangling) and fails CI.
   Check with `flutter_rust_bridge_codegen --version`.
