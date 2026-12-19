@@ -33,7 +33,7 @@ and sessions run on `Send` tasks.
 ## Solution
 
 - `setup_call` calls `ensure_web_input` first. If no input is installed it
-  opens one on a local task (`flutter_rust_bridge::spawn_local`) and receives
+  opens one on a local task (`spawn_local_task`) and receives
   the wrapper, which is `Send`, over a oneshot channel. An input installed by
   a start in the meantime wins; the extra one is closed.
 - Both `expect` calls became `ErrorKind::AudioInputStream` errors. A failure
@@ -45,7 +45,10 @@ and sessions run on `Send` tasks.
 
 The path compiles only for `wasm32`. `cargo check -p telepathy_core --target
 wasm32-unknown-unknown -Z build-std=std,panic_abort` with the atomics target
-features passes, which also proves the session futures stay `Send`. The
-repository has no browser test harness in CI, so no automated test covers it
-yet; a headless Chrome run with fake media devices would be the place to add one.
+features passes, which also proves the session futures stay `Send`.
+`test_native_cli_calls_browser` in `system-tests/browser` (see
+[BROWSER-TESTS.md](../../BROWSER-TESTS.md)) accepts an incoming call in
+headless Chromium with a fake microphone and checks that its audio reaches the
+caller. It first showed that the local task here panicked once it finished: see
+[web-detached-task-panics](web-detached-task-panics-2026-12-19.md).
 
