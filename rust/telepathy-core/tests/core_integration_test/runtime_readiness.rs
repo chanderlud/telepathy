@@ -1,7 +1,7 @@
 use super::common::{
     DEFAULT_SAMPLE_RATE, ManagerActiveGate, ManagerLifecycle, ManagerStartingGate,
-    SessionStatusProbe, construct_mock_callbacks, init_test_tracing, shared_address_lookup,
-    shared_relay_map,
+    RecordingTelepathyHandle, SessionStatusProbe, in_process_network_config, init_test_tracing,
+    recording_callbacks, shared_relay_map,
 };
 use iroh::SecretKey;
 use std::future::poll_fn;
@@ -18,12 +18,9 @@ use telepathy_core::overlay::Overlay;
 use telepathy_core::types::{CallState, CodecConfig, Contact, NetworkConfig, ScreenshareConfig};
 use tokio::time::{Duration, timeout};
 
-type MockHandle = TelepathyHandle<
-    telepathy_core::internal::callbacks::MockCoreCallbacks,
-    MockAudioHost<MockAudioInput, MockAudioOutput>,
->;
+type RecordingHandle = RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>;
 
-fn mock_handle(network_config: &NetworkConfig, lifecycle: ManagerLifecycle) -> MockHandle {
+fn mock_handle(network_config: &NetworkConfig, lifecycle: ManagerLifecycle) -> RecordingHandle {
     mock_handle_with_status_probe(network_config, lifecycle, None)
 }
 
@@ -31,8 +28,8 @@ fn mock_handle_with_status_probe(
     network_config: &NetworkConfig,
     lifecycle: ManagerLifecycle,
     session_status_probe: Option<SessionStatusProbe>,
-) -> MockHandle {
-    let callbacks = construct_mock_callbacks(
+) -> RecordingHandle {
+    let callbacks = recording_callbacks(
         Vec::new(),
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
@@ -60,28 +57,14 @@ fn mock_handle_with_status_probe(
 }
 
 fn runtime_config(listen_port: u16) -> NetworkConfig {
-    NetworkConfig::mock(
-        listen_port,
-        shared_relay_map(),
-        None,
-        None,
-        None,
-        Some(shared_address_lookup().clone()),
-    )
+    in_process_network_config(listen_port, shared_relay_map())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fresh_handle_rejects_all_runtime_dependent_starts() {
     init_test_tracing();
-    let network_config = NetworkConfig::mock(
-        0,
-        shared_relay_map(),
-        None,
-        None,
-        None,
-        Some(shared_address_lookup().clone()),
-    );
-    let callbacks = construct_mock_callbacks(
+    let network_config = in_process_network_config(0, shared_relay_map());
+    let callbacks = recording_callbacks(
         Vec::new(),
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
@@ -93,7 +76,7 @@ async fn fresh_handle_rejects_all_runtime_dependent_starts() {
         None,
         None,
     );
-    let handle: MockHandle = TelepathyHandle::new(
+    let handle: RecordingHandle = TelepathyHandle::new(
         MockAudioHost::new(
             MockAudioInput::default(),
             DEFAULT_SAMPLE_RATE,
@@ -440,7 +423,7 @@ async fn assert_pending(mut future: Pin<&mut impl Future>, reason: &str) {
     assert!(pending, "{reason}");
 }
 
-async fn stalled_starting_manager() -> (MockHandle, ManagerStartingGate) {
+async fn stalled_starting_manager() -> (RecordingHandle, ManagerStartingGate) {
     let gate = ManagerStartingGate::new();
     let mut handle = mock_handle(
         &runtime_config(0),
@@ -457,7 +440,7 @@ async fn stalled_starting_manager() -> (MockHandle, ManagerStartingGate) {
     (handle, gate)
 }
 
-async fn prepare_replacement(handle: &MockHandle) -> PreparedIdentitySwitch {
+async fn prepare_replacement(handle: &RecordingHandle) -> PreparedIdentitySwitch {
     timeout(
         TEST_TIMEOUT,
         handle.prepare_identity_switch(SecretKey::generate().to_bytes(), Vec::new()),
@@ -467,7 +450,7 @@ async fn prepare_replacement(handle: &MockHandle) -> PreparedIdentitySwitch {
     .expect("prepare replacement identity")
 }
 
-async fn assert_old_contacts_absent(handle: &mut MockHandle, contacts: &[Contact]) {
+async fn assert_old_contacts_absent(handle: &mut RecordingHandle, contacts: &[Contact]) {
     // Removing a contact retained by the desired runtime replaces its revision
     // and resets readiness to pending in the same step. The replacement runtime
     // stays ready only if none of the stale starts left a contact behind.

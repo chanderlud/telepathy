@@ -12,12 +12,14 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 [features]
 flutter = ["dep:flutter_rust_bridge"]
 native = []
-integration-testing = ["mockall", "async-trait", "iroh/test-utils"]
+# Pulls in iroh's in-process relay server for `tests/core_integration_test.rs`, the
+# only place gated on this feature. Nothing under `src/` may branch on it; tests
+# configure peers through the same `NetworkConfig` API production uses.
+integration-testing = ["iroh/test-utils"]
 default = ["flutter"]
 
 [dependencies]
 atomic_float = "1"
-async-trait = { version = "0.1", optional = true }
 bytes = "1"
 chrono = "*"
 cfg-if = "1"
@@ -25,7 +27,6 @@ flutter_rust_bridge = { version = "=2.13.0", default-features = false, features 
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 kanal = "0.1.1"
 lazy_static = "1"
-mockall = { version = "0.15", optional = true }
 serde = { version = "1", features = ["derive"] }
 speedy = "=0.8.7"
 telepathy-audio = { path = "../telepathy-audio" }

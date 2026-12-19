@@ -59,6 +59,7 @@ After changing public `telepathy-core` members, use the frb-bindings skill.
 A test should fail when someone subtly breaks the feature it covers, so it has to exercise real behavior and assert outcomes.
 
 - Test production paths through the full stack where possible, and prefer integration-style tests to heavily mocked unit tests. Don't add test-only production code, feature-gated test hooks, or runtime switches just to make a test possible.
+- Cargo features such as `integration-testing` may pull in test-only dependencies and gate files under `tests/`. Keep test-specific `cfg` branches out of `src/` and configure production code through its public configuration.
 - Mock only external services, such as third-party APIs, email, and payment providers, and never the code under test. When an internal mock, such as a database query or an internal service, is unavoidable, explain why in a code comment.
 - Use realistic fixtures: people get realistic names and attributes, and data includes edge cases such as empty strings, Unicode, and boundary values.
 - Cover the happy path and each failure mode the feature has: validation errors, auth failures, downstream failures, and edge cases.
