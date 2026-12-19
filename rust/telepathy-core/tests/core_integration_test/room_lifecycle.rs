@@ -3945,3 +3945,125 @@ async fn six_peer_room_builds_the_canonical_mesh() {
         client.telepathy.shutdown().await;
     }
 }
+
+/// A `shutdown()` that is cancelled while it joins a room controller must
+/// not lose that controller: calling `shutdown()` again waits for it.
+///
+/// Bob's room controller is held in `open_output` (a slow device, the
+/// output open gate), which pins his first `shutdown()` in the controller
+/// join. That call is dropped there, as a frontend does when it times out a
+/// shutdown or a CLI does on SIGINT. The retried `shutdown()` must still be
+/// waiting while the device is held, and must return only after the
+/// controller finished and released the call slot.
+#[tokio::test(flavor = "multi_thread")]
+async fn retried_shutdown_still_joins_a_room_controller_a_cancelled_shutdown_was_joining() {
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+    let codec_config = CodecConfig::new(true, true, 5.0);
+    let key_a = SecretKey::generate();
+    let key_b = SecretKey::generate();
+    let contact_a = Contact::new("Ifeoma Nwachukwu".to_string(), key_a.public().to_string())
+        .expect("contact a invalid");
+    let contact_b = Contact::new("Søren Kierkegaard".to_string(), key_b.public().to_string())
+        .expect("contact b invalid");
+    let peer_b = contact_b.get_peer_id().to_string();
+    let members = sorted_room_members(&contact_a, &contact_b);
+
+    let call_states_a = Arc::new(Mutex::new(Vec::new()));
+    let call_states_b = Arc::new(Mutex::new(Vec::new()));
+    let output_gate_b = OutputOpenGate::default();
+    // Opens the device if an assertion fails, so the shutdown guard can finish.
+    struct ReleaseOnDrop(OutputOpenGate);
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+    let _release_gate = ReleaseOnDrop(output_gate_b.clone());
+    let client_a = build_client(
+        relay_map,
+        key_a,
+        vec![contact_b.clone()],
+        &codec_config,
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        call_states_a.clone(),
+    )
+    .await;
+    let client_b = build_client(
+        relay_map,
+        key_b,
+        vec![contact_a.clone()],
+        &codec_config,
+        CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
+            .with_output_open_gate(output_gate_b.clone()),
+        call_states_b.clone(),
+    )
+    .await;
+    let shutdown_guard = TwoClientShutdownGuard {
+        a: &client_a,
+        b: &client_b,
+        dropped: AtomicBool::new(false),
+    };
+    // Declared after the guard so it drops first: the gate opens before the
+    // guard's shutdown waits on the controller.
+    let _release_gate = _release_gate;
+
+    client_a.telepathy.start_session(&contact_b).await;
+    client_b.telepathy.start_session(&contact_a).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    let (join_a, join_b) = tokio::join!(
+        client_a.telepathy.join_room(members.clone()),
+        client_b.telepathy.join_room(members),
+    );
+    join_a.expect("alice should join the room");
+    join_b.expect("bob should join the room");
+    wait_for_room_join_count(&call_states_a, &peer_b, 1).await;
+    let entered = output_gate_b.clone();
+    tokio::task::spawn_blocking(move || entered.wait_until_entered())
+        .await
+        .unwrap();
+
+    // Bob's first shutdown reaches the controller join and is dropped there.
+    let joins_before = log_lines_containing(&["shutdown_joining_room_controllers"]).len();
+    // Boxed: the shutdown future is deep enough to overflow the query depth
+    // limit when nested inside `select!`.
+    let first = Box::pin(client_b.telepathy.shutdown());
+    tokio::select! {
+        () = first => {
+            panic!("precondition: bob's shutdown waits for his room controller held in open_output")
+        }
+        () = wait_for_log_line_count(
+            &["shutdown_joining_room_controllers"],
+            joins_before + 1,
+            "bob's shutdown must reach the room controller join",
+        ) => {}
+    }
+
+    let mut retried = Box::pin(client_b.telepathy.shutdown());
+    let early = tokio::time::timeout(Duration::from_secs(2), &mut retried).await;
+    assert!(
+        early.is_err(),
+        "BUG: a retried shutdown returned while the room controller that the cancelled \
+         shutdown was joining was still held in open_output; bob's call slot is {:?}",
+        client_b.telepathy.call_slot().current()
+    );
+
+    output_gate_b.release();
+    tokio::time::timeout(Duration::from_secs(15), &mut retried)
+        .await
+        .expect("the retried shutdown returns once bob's room controller has finished");
+    assert_eq!(
+        client_b.telepathy.call_slot().current(),
+        CallSlotState::Idle,
+        "the retried shutdown must return only after bob's room controller released the slot"
+    );
+
+    shutdown_guard.disarm();
+    drop(shutdown_guard);
+    client_a.telepathy.shutdown().await;
+}
