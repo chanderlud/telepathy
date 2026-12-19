@@ -6,9 +6,9 @@
 //! these tests recreate. Every test here FAILS on the current code.
 
 use super::common::{
-    DEFAULT_SAMPLE_RATE, ManagerLifecycle, build_client, build_client_with_options,
-    call_state_snapshot, init_test_tracing, shared_address_lookup, shared_relay_map,
-    wait_for_connected, wait_for_sessions,
+    DEFAULT_SAMPLE_RATE, ManagerLifecycle, RecordingCoreCallbacks, RecordingTelepathyHandle,
+    build_client, build_client_with_options, call_state_snapshot, in_process_network_config,
+    init_test_tracing, shared_relay_map, wait_for_connected, wait_for_sessions,
 };
 use iroh::SecretKey;
 use std::sync::{Arc, Mutex};
@@ -16,10 +16,9 @@ use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::call::slot::CallSlotState;
-use telepathy_core::internal::callbacks::MockCoreCallbacks;
 use telepathy_core::internal::error::{Error, ErrorKind};
 use telepathy_core::overlay::Overlay;
-use telepathy_core::types::{CallState, CodecConfig, Contact, NetworkConfig, ScreenshareConfig};
+use telepathy_core::types::{CallState, CodecConfig, Contact, ScreenshareConfig};
 use tokio::time::{sleep, timeout};
 
 /// Polls the call-state transcript for a `CallEnded` at or after `after`.
@@ -177,15 +176,8 @@ async fn race_audit_facade_removing_bystander_contact_ends_active_call() {
 #[tokio::test(flavor = "multi_thread")]
 async fn race_audit_facade_identity_switch_commit_before_first_start_never_returns() {
     init_test_tracing();
-    let network_config = NetworkConfig::mock(
-        0,
-        shared_relay_map(),
-        None,
-        None,
-        None,
-        Some(shared_address_lookup().clone()),
-    );
-    let handle: TelepathyHandle<MockCoreCallbacks, MockAudioHost<MockAudioInput, MockAudioOutput>> =
+    let network_config = in_process_network_config(0, shared_relay_map());
+    let handle: RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>> =
         TelepathyHandle::new(
             MockAudioHost::new(
                 MockAudioInput::default(),
@@ -197,8 +189,8 @@ async fn race_audit_facade_identity_switch_commit_before_first_start_never_retur
             &ScreenshareConfig::default(),
             &Overlay::default(),
             &CodecConfig::new(true, true, 5.0),
-            // The manager never starts, so no callback may be invoked.
-            MockCoreCallbacks::new(),
+            // The manager never starts, so no callback is invoked.
+            RecordingCoreCallbacks::default(),
         );
     handle
         .set_identity(&SecretKey::generate().to_bytes())

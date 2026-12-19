@@ -2,20 +2,11 @@ use crate::internal::runtime::JoinHandle;
 use crate::types::{
     CallState, ChatMessage, Contact, ManagerState, SessionStatus, Statistics, VideoLifecycleEvent,
 };
-#[cfg(feature = "integration-testing")]
-use async_trait::async_trait;
 use iroh::PublicKey;
-#[cfg(feature = "integration-testing")]
-use mockall::automock;
 use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::Notify;
 
-#[cfg_attr(
-    feature = "integration-testing",
-    automock(type StatisticsCallback = MockCoreStatisticsCallback;)
-)]
-#[cfg_attr(feature = "integration-testing", async_trait)]
 pub trait CoreCallbacks {
     type StatisticsCallback: CoreStatisticsCallback + Send + Sync + 'static;
 
@@ -47,8 +38,6 @@ pub trait CoreCallbacks {
     fn statistics_callback(&self) -> Self::StatisticsCallback;
 }
 
-#[cfg_attr(feature = "integration-testing", automock)]
-#[cfg_attr(feature = "integration-testing", async_trait)]
 pub trait CoreStatisticsCallback {
     fn post(&self, stats: Statistics) -> impl Future<Output = ()> + Send;
 }

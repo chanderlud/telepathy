@@ -1,6 +1,9 @@
 use iroh::address_lookup::memory::MemoryLookup;
+use iroh::tls::CaTlsConfig;
 use iroh::{PublicKey, RelayMap, SecretKey};
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
@@ -13,11 +16,12 @@ use telepathy_audio::io::StreamErrorCallback;
 use telepathy_audio::{CpalError, CpalErrorKind};
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::call::slot::CallSlotState;
-use telepathy_core::internal::callbacks::{MockCoreCallbacks, MockCoreStatisticsCallback};
+use telepathy_core::internal::callbacks::{CoreCallbacks, CoreStatisticsCallback};
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{
-    CallState, CodecConfig, ManagerState, NetworkConfig, ScreenshareConfig, SessionStatus,
+    CallState, ChatMessage, CodecConfig, ManagerState, NetworkConfig, ScreenshareConfig,
+    SessionStatus, Statistics, VideoLifecycleEvent,
 };
 use tokio::select;
 use tokio::sync::{Notify, watch};
@@ -40,13 +44,13 @@ pub(super) const MOCK_DEVICE_ID: &str = "mock";
 pub(super) const STALE_INPUT_DEVICE_ID: &str = "stale-input";
 pub(super) const STALE_OUTPUT_DEVICE_ID: &str = "stale-output";
 
-pub(super) type MockTelepathyHandle<H> = TelepathyHandle<MockCoreCallbacks, H>;
+pub(super) type RecordingTelepathyHandle<H> = TelepathyHandle<RecordingCoreCallbacks, H>;
 
 pub(super) struct ClientHarness<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    pub(super) telepathy: MockTelepathyHandle<H>,
+    pub(super) telepathy: RecordingTelepathyHandle<H>,
     pub(super) is_active: Arc<AtomicBool>,
     pub(super) contact_lookup_probe: ContactLookupProbe,
     pub(super) session_status_probe: SessionStatusProbe,
@@ -64,7 +68,7 @@ where
 }
 
 pub(super) async fn start_ready_manager<H>(
-    handle: &mut MockTelepathyHandle<H>,
+    handle: &mut RecordingTelepathyHandle<H>,
     identity: &SecretKey,
 ) where
     H: AudioHost + Send + Sync + Clone + 'static,
@@ -946,11 +950,10 @@ pub(super) struct PendingAcceptProbe {
     accept_requests: Arc<Notify>,
 }
 
-/// How many manager lifecycle cycles the mock `manager_state` callback accepts.
+/// How many manager lifecycle cycles the recorder holds `manager_state` to.
 /// `Single` pins to one activation; `RevisionCycles` pins manager retries caused
-/// by desired-runtime revision changes;
-/// `Restartable` accepts any number so `restart_manager()` tests don't trip
-/// mockall's strict call-count assertion.
+/// by desired-runtime revision changes; `Restartable` accepts any number so
+/// `restart_manager()` tests are not held to an exact count.
 #[derive(Debug, Clone)]
 pub(super) enum ManagerLifecycle {
     Single,
@@ -1207,6 +1210,27 @@ pub(super) fn shared_address_lookup() -> &'static MemoryLookup {
         .expect("shared_address_lookup called before shared_relay_map initialisation")
 }
 
+/// Network configuration shared by every in-process peer: the given relay map, the
+/// shared address lookup, and no DNS / PKARR discovery. Built through
+/// [`NetworkConfig::new`] like any production configuration, with the relay map passed
+/// as-is because it carries the relay's OS-assigned QUIC port. The test relay presents
+/// a self-signed certificate, so verification is turned off for it.
+pub(super) fn in_process_network_config(listen_port: u16, relay_map: &RelayMap) -> NetworkConfig {
+    let config = NetworkConfig::new(
+        listen_port,
+        vec!["0.0.0.0".to_string()],
+        None,
+        None,
+        None,
+        None,
+    )
+    .expect("in-process network configuration is valid");
+    config.set_relay_map(Some(relay_map.clone()));
+    config.set_address_lookup(Some(shared_address_lookup().clone()));
+    config.set_tls_config(Some(CaTlsConfig::insecure_skip_verify()));
+    config
+}
+
 pub(super) async fn build_client<H>(
     relay_map: &RelayMap,
     identity: SecretKey,
@@ -1298,21 +1322,14 @@ pub(super) async fn build_client_with_waiting_gate<H>(
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    let network_config = NetworkConfig::mock(
-        0,
-        relay_map,
-        None,
-        None,
-        None,
-        Some(shared_address_lookup().clone()),
-    );
+    let network_config = in_process_network_config(0, relay_map);
     let screenshare = ScreenshareConfig::default();
     let overlay = Overlay::default();
 
     let is_active = Arc::new(AtomicBool::new(false));
     let is_relayed = Arc::new(AtomicBool::new(false));
     let session_status_probe = SessionStatusProbe::default();
-    let mock = construct_mock_callbacks(
+    let callbacks = recording_callbacks(
         contacts,
         is_active.clone(),
         is_relayed.clone(),
@@ -1325,13 +1342,13 @@ where
         Some(session_status_probe.clone()),
     );
 
-    let mut telepathy: MockTelepathyHandle<H> = TelepathyHandle::new(
+    let mut telepathy: RecordingTelepathyHandle<H> = TelepathyHandle::new(
         host,
         &network_config,
         &screenshare,
         &overlay,
         codec_config,
-        mock,
+        callbacks,
     );
     start_ready_manager(&mut telepathy, &identity).await;
 
@@ -1360,21 +1377,14 @@ pub(super) async fn build_client_with_connected_gate<H>(
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    let network_config = NetworkConfig::mock(
-        0,
-        relay_map,
-        None,
-        None,
-        None,
-        Some(shared_address_lookup().clone()),
-    );
+    let network_config = in_process_network_config(0, relay_map);
     let screenshare = ScreenshareConfig::default();
     let overlay = Overlay::default();
 
     let is_active = Arc::new(AtomicBool::new(false));
     let is_relayed = Arc::new(AtomicBool::new(false));
     let session_status_probe = SessionStatusProbe::default();
-    let mock = construct_mock_callbacks(
+    let callbacks = recording_callbacks(
         contacts,
         is_active.clone(),
         is_relayed.clone(),
@@ -1387,13 +1397,13 @@ where
         Some(session_status_probe.clone()),
     );
 
-    let mut telepathy: MockTelepathyHandle<H> = TelepathyHandle::new(
+    let mut telepathy: RecordingTelepathyHandle<H> = TelepathyHandle::new(
         host,
         &network_config,
         &screenshare,
         &overlay,
         codec_config,
-        mock,
+        callbacks,
     );
     start_ready_manager(&mut telepathy, &identity).await;
 
@@ -1422,21 +1432,14 @@ pub(super) async fn build_client_with_call_ended_park<H>(
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    let network_config = NetworkConfig::mock(
-        0,
-        relay_map,
-        None,
-        None,
-        None,
-        Some(shared_address_lookup().clone()),
-    );
+    let network_config = in_process_network_config(0, relay_map);
     let screenshare = ScreenshareConfig::default();
     let overlay = Overlay::default();
 
     let is_active = Arc::new(AtomicBool::new(false));
     let is_relayed = Arc::new(AtomicBool::new(false));
     let session_status_probe = SessionStatusProbe::default();
-    let mock = construct_mock_callbacks(
+    let callbacks = recording_callbacks(
         contacts,
         is_active.clone(),
         is_relayed.clone(),
@@ -1449,13 +1452,13 @@ where
         Some(session_status_probe.clone()),
     );
 
-    let mut telepathy: MockTelepathyHandle<H> = TelepathyHandle::new(
+    let mut telepathy: RecordingTelepathyHandle<H> = TelepathyHandle::new(
         host,
         &network_config,
         &screenshare,
         &overlay,
         codec_config,
-        mock,
+        callbacks,
     );
     start_ready_manager(&mut telepathy, &identity).await;
 
@@ -1510,14 +1513,7 @@ pub(super) async fn build_client_with_options_and_initial_contacts<H>(
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    let network_config = NetworkConfig::mock(
-        0,
-        relay_map,
-        None,
-        None,
-        None,
-        Some(shared_address_lookup().clone()),
-    );
+    let network_config = in_process_network_config(0, relay_map);
     let screenshare = ScreenshareConfig::default();
     let overlay = Overlay::default();
 
@@ -1525,7 +1521,7 @@ where
     let is_relayed = Arc::new(AtomicBool::new(false));
     let contact_lookup_probe = ContactLookupProbe::default();
     let session_status_probe = SessionStatusProbe::default();
-    let mock = construct_mock_callbacks_with_contact_lookup(
+    let callbacks = recording_callbacks_with_contact_lookup(
         contacts,
         initial_contacts,
         is_active.clone(),
@@ -1540,13 +1536,13 @@ where
         Some(session_status_probe.clone()),
     );
 
-    let mut telepathy: MockTelepathyHandle<H> = TelepathyHandle::new(
+    let mut telepathy: RecordingTelepathyHandle<H> = TelepathyHandle::new(
         host,
         &network_config,
         &screenshare,
         &overlay,
         codec_config,
-        mock,
+        callbacks,
     );
     start_ready_manager(&mut telepathy, &identity).await;
 
@@ -1558,15 +1554,232 @@ where
     }
 }
 
-/// Returns mock callbacks that establish a telepathy instance with the provided
-/// contacts. `is_active` flips to true on the first session-connected event.
-/// `lifecycle` controls how many `manager_state` activations the mock accepts
-/// (see `ManagerLifecycle`). `waiting_gate`, `connected_gate`, and
+/// Future returned by a [`RecordingCoreCallbacks`] observation hook.
+pub(super) type Observed = Pin<Box<dyn Future<Output = ()> + Send>>;
+/// Future returned by a contact lookup hook.
+type Resolved = Pin<Box<dyn Future<Output = Option<Contact>> + Send>>;
+/// Hook invoked when the core reports `A`.
+pub(super) type Observe<A> = Arc<dyn Fn(A) -> Observed + Send + Sync>;
+pub(super) type ResolveContact = Arc<dyn Fn(Vec<u8>) -> Resolved + Send + Sync>;
+pub(super) type AcceptCall =
+    Arc<dyn Fn(&str, Option<Vec<u8>>, &Arc<Notify>) -> tokio::task::JoinHandle<bool> + Send + Sync>;
+
+pub(super) fn observe<A>(hook: impl Fn(A) -> Observed + Send + Sync + 'static) -> Observe<A> {
+    Arc::new(hook)
+}
+
+pub(super) fn resolve_contact(
+    hook: impl Fn(Vec<u8>) -> Resolved + Send + Sync + 'static,
+) -> ResolveContact {
+    Arc::new(hook)
+}
+
+pub(super) fn accept_call(
+    hook: impl Fn(&str, Option<Vec<u8>>, &Arc<Notify>) -> tokio::task::JoinHandle<bool>
+    + Send
+    + Sync
+    + 'static,
+) -> AcceptCall {
+    Arc::new(hook)
+}
+
+/// Hand-written [`CoreCallbacks`] for the integration tests.
+///
+/// `CoreCallbacks` is the frontend boundary the core reports through, so a recording
+/// implementation is the tests' observation point. It lives here instead of as an
+/// `#[automock]`-generated mock in `src/`, which keeps test scaffolding out of the
+/// production crate. Every hook is optional: an unset observation completes at once,
+/// contact lookups fall back to [`Self::contacts`], and calls are accepted.
+///
+/// Deliberately not `Clone`: the exact-lifecycle check runs when the recorder is
+/// dropped, so exactly one instance must exist, owned by the handle under test.
+#[derive(Default)]
+pub(super) struct RecordingCoreCallbacks {
+    pub(super) contacts: Vec<Contact>,
+    pub(super) session_status: Option<Observe<(SessionStatus, PublicKey)>>,
+    pub(super) manager_state: Option<Observe<ManagerState>>,
+    pub(super) call_state: Option<Observe<CallState>>,
+    pub(super) video_lifecycle: Option<Observe<VideoLifecycleEvent>>,
+    pub(super) message_received: Option<Observe<ChatMessage>>,
+    pub(super) get_contact: Option<ResolveContact>,
+    pub(super) get_accept_handle: Option<AcceptCall>,
+    pub(super) statistics: Option<Observe<Statistics>>,
+    /// Exactly-`cycles` bookkeeping for [`ManagerLifecycle::Single`] and
+    /// [`ManagerLifecycle::RevisionCycles`], verified on drop.
+    pub(super) exact_lifecycle: Option<ExactManagerLifecycle>,
+}
+
+/// Statistics sink returned from [`CoreCallbacks::statistics_callback`]; its `post`
+/// hook is optional like every other observation.
+#[derive(Default)]
+pub(super) struct RecordingStatisticsCallback {
+    statistics: Option<Observe<Statistics>>,
+}
+
+impl CoreStatisticsCallback for RecordingStatisticsCallback {
+    async fn post(&self, stats: Statistics) {
+        if let Some(observe) = &self.statistics {
+            observe(stats).await;
+        }
+    }
+}
+
+impl CoreCallbacks for RecordingCoreCallbacks {
+    type StatisticsCallback = RecordingStatisticsCallback;
+
+    async fn session_status(&self, status: SessionStatus, peer: PublicKey) {
+        if let Some(observe) = &self.session_status {
+            observe((status, peer)).await;
+        }
+    }
+
+    async fn call_state(&self, status: CallState) {
+        if let Some(observe) = &self.call_state {
+            observe(status).await;
+        }
+    }
+
+    async fn get_contacts(&self) -> Vec<Contact> {
+        self.contacts.clone()
+    }
+
+    async fn manager_state(&self, state: ManagerState) {
+        if let Some(exact) = &self.exact_lifecycle {
+            exact.observe(&state);
+        }
+        if let Some(observe) = &self.manager_state {
+            observe(state).await;
+        }
+    }
+
+    async fn video_lifecycle(&self, event: VideoLifecycleEvent) {
+        if let Some(observe) = &self.video_lifecycle {
+            observe(event).await;
+        }
+    }
+
+    async fn get_contact(&self, peer_id: Vec<u8>) -> Option<Contact> {
+        match &self.get_contact {
+            Some(resolve) => resolve(peer_id).await,
+            None => self
+                .contacts
+                .iter()
+                .find(|contact| contact.get_peer_id().as_bytes() == peer_id.as_slice())
+                .cloned(),
+        }
+    }
+
+    fn get_accept_handle(
+        &self,
+        contact_id: &str,
+        ringtone: Option<Vec<u8>>,
+        cancel: &Arc<Notify>,
+    ) -> tokio::task::JoinHandle<bool> {
+        match &self.get_accept_handle {
+            Some(accept) => accept(contact_id, ringtone, cancel),
+            None => tokio::spawn(async { true }),
+        }
+    }
+
+    async fn message_received(&self, chat_message: ChatMessage) {
+        if let Some(observe) = &self.message_received {
+            observe(chat_message).await;
+        }
+    }
+
+    fn statistics_callback(&self) -> RecordingStatisticsCallback {
+        RecordingStatisticsCallback {
+            statistics: self.statistics.clone(),
+        }
+    }
+}
+
+impl RecordingCoreCallbacks {
+    /// Delivers chat messages to `hook` in addition to the observations the shared
+    /// constructor installs.
+    pub(super) fn with_message_received(
+        mut self,
+        hook: impl Fn(ChatMessage) -> Observed + Send + Sync + 'static,
+    ) -> Self {
+        self.message_received = Some(observe(hook));
+        self
+    }
+}
+
+/// Exactly `cycles` observations each of `Starting`, `Active`, and `Stopped`: the
+/// shape of a manager's lifetime under [`ManagerLifecycle::Single`] and
+/// [`ManagerLifecycle::RevisionCycles`]. A surplus fails at the observation, inside
+/// the callback, where the core's task boundary may absorb the panic (a manager that
+/// restarts under `Single` is therefore tolerated, as it was before); a shortfall
+/// fails when the owning recorder is dropped (unless the thread is already panicking).
+/// `Failed` is never part of an exact lifecycle and fails at the observation.
+pub(super) struct ExactManagerLifecycle {
+    cycles: usize,
+    counts: [AtomicUsize; 3],
+}
+
+impl ExactManagerLifecycle {
+    fn new(cycles: usize) -> Self {
+        Self {
+            cycles,
+            counts: [
+                AtomicUsize::new(0),
+                AtomicUsize::new(0),
+                AtomicUsize::new(0),
+            ],
+        }
+    }
+
+    fn observe(&self, state: &ManagerState) {
+        let (name, count) = match state {
+            ManagerState::Starting => ("Starting", &self.counts[0]),
+            ManagerState::Active => ("Active", &self.counts[1]),
+            ManagerState::Stopped => ("Stopped", &self.counts[2]),
+            ManagerState::Failed => {
+                panic!("ManagerState::Failed is not part of an exact manager lifecycle")
+            }
+        };
+        let seen = count.fetch_add(1, Relaxed) + 1;
+        assert!(
+            seen <= self.cycles,
+            "ManagerState::{name} observed {seen} times, expected exactly {}",
+            self.cycles
+        );
+    }
+
+    fn verify(&self) {
+        for (name, count) in [
+            ("Starting", &self.counts[0]),
+            ("Active", &self.counts[1]),
+            ("Stopped", &self.counts[2]),
+        ] {
+            let seen = count.load(Relaxed);
+            assert!(
+                seen >= self.cycles,
+                "ManagerState::{name} observed {seen} times, expected at least {}",
+                self.cycles
+            );
+        }
+    }
+}
+
+impl Drop for RecordingCoreCallbacks {
+    fn drop(&mut self) {
+        if !thread::panicking()
+            && let Some(exact) = &self.exact_lifecycle
+        {
+            exact.verify();
+        }
+    }
+}
+
+/// `lifecycle` controls how many `manager_state` activations the recorder holds the
+/// manager to (see `ManagerLifecycle`). `waiting_gate`, `connected_gate`, and
 /// `call_ended_park`, when set, park the `Waiting`, `Connected`, and
 /// `CallEnded` call-state observations respectively until the test releases
 /// them.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn construct_mock_callbacks(
+pub(super) fn recording_callbacks(
     contacts: Vec<Contact>,
     is_active: Arc<AtomicBool>,
     is_relayed: Arc<AtomicBool>,
@@ -1577,9 +1790,9 @@ pub(super) fn construct_mock_callbacks(
     connected_gate: Option<ConnectedCallbackGate>,
     call_ended_park: Option<CallEndedPark>,
     session_status_probe: Option<SessionStatusProbe>,
-) -> MockCoreCallbacks {
+) -> RecordingCoreCallbacks {
     let initial_contacts = contacts.clone();
-    construct_mock_callbacks_with_contact_lookup(
+    recording_callbacks_with_contact_lookup(
         contacts,
         initial_contacts,
         is_active,
@@ -1596,7 +1809,7 @@ pub(super) fn construct_mock_callbacks(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn construct_mock_callbacks_with_contact_lookup(
+fn recording_callbacks_with_contact_lookup(
     contacts: Vec<Contact>,
     initial_contacts: Vec<Contact>,
     is_active: Arc<AtomicBool>,
@@ -1609,178 +1822,63 @@ fn construct_mock_callbacks_with_contact_lookup(
     call_ended_park: Option<CallEndedPark>,
     contact_lookup_probe: Option<ContactLookupProbe>,
     session_status_probe: Option<SessionStatusProbe>,
-) -> MockCoreCallbacks {
-    let mut mock = MockCoreCallbacks::new();
-
-    mock.expect_session_status()
-        .returning(move |status, _peer| {
-            info!("session status got called {status:?} {_peer}");
+) -> RecordingCoreCallbacks {
+    let session_status: Observe<(SessionStatus, PublicKey)> =
+        observe(move |(status, peer): (SessionStatus, PublicKey)| {
+            info!("session status got called {status:?} {peer}");
             let park_connecting = session_status_probe
                 .as_ref()
-                .is_some_and(|probe| probe.record(_peer.as_bytes(), status.clone()));
+                .is_some_and(|probe| probe.record(peer.as_bytes(), status.clone()));
             let session_status_probe = session_status_probe.clone();
-            let is_active_clone = is_active.clone();
-            let is_relayed_clone = is_relayed.clone();
+            let is_active = is_active.clone();
+            let is_relayed = is_relayed.clone();
             Box::pin(async move {
                 if park_connecting && let Some(probe) = session_status_probe {
                     probe.wait_for_connecting_release().await;
                 }
                 if let SessionStatus::Connected { relayed, .. } = status {
-                    is_active_clone.store(true, Relaxed);
-                    is_relayed_clone.store(relayed, Relaxed);
+                    is_active.store(true, Relaxed);
+                    is_relayed.store(relayed, Relaxed);
                 } else if matches!(status, SessionStatus::Inactive) {
-                    is_active_clone.store(false, Relaxed);
+                    is_active.store(false, Relaxed);
                 }
             })
         });
 
-    match lifecycle {
-        ManagerLifecycle::Single | ManagerLifecycle::RevisionCycles(_) => {
-            let cycles = match lifecycle {
-                ManagerLifecycle::Single => 1,
-                ManagerLifecycle::RevisionCycles(cycles) => cycles,
-                ManagerLifecycle::Restartable
-                | ManagerLifecycle::StartingGate(_)
-                | ManagerLifecycle::ActiveGate(_) => unreachable!(),
-            };
-
-            mock.expect_manager_state()
-                .withf(|state| matches!(state, ManagerState::Starting))
-                .times(cycles)
-                .returning(|_| Box::pin(async move {}));
-
-            mock.expect_manager_state()
-                .withf(|state| matches!(state, ManagerState::Active))
-                .times(cycles)
-                .returning(|_| Box::pin(async move {}));
-
-            mock.expect_manager_state()
-                .withf(|state| matches!(state, ManagerState::Stopped))
-                .times(cycles)
-                .returning(|_| Box::pin(async move {}));
+    let (exact_lifecycle, manager_state): (
+        Option<ExactManagerLifecycle>,
+        Option<Observe<ManagerState>>,
+    ) = match lifecycle {
+        ManagerLifecycle::Single => (Some(ExactManagerLifecycle::new(1)), None),
+        ManagerLifecycle::RevisionCycles(cycles) => {
+            (Some(ExactManagerLifecycle::new(cycles)), None)
         }
-        ManagerLifecycle::Restartable => {
-            // Each restart cycle emits one `Starting` and one `Active`;
-            // `start_manager` may invoke this any number of times.
-            mock.expect_manager_state()
-                .withf(|a| matches!(a, ManagerState::Active | ManagerState::Starting))
-                .times(..)
-                .returning(|_| Box::pin(async move {}));
-
-            // One `Stopped` per manager teardown (one per cycle + final shutdown).
-            mock.expect_manager_state()
-                .withf(|a| matches!(a, ManagerState::Stopped))
-                .times(..)
-                .returning(|_| Box::pin(async move {}));
-
-            // `start_manager` may emit `Failed` before retrying on
-            // `setup_endpoint`/main-loop error; accept any count so a transient
-            // failure doesn't surface as a mockall "no matching expectation"
-            // panic that masks the real cause.
-            mock.expect_manager_state()
-                .withf(|a| matches!(a, ManagerState::Failed))
-                .times(..)
-                .returning(|_| Box::pin(async move {}));
-        }
-        ManagerLifecycle::StartingGate(gate) => {
-            let starting_gate = gate.clone();
-            mock.expect_manager_state()
-                .withf(|state| matches!(state, ManagerState::Starting))
-                .times(..)
-                .returning(move |_| {
-                    let gate = starting_gate.clone();
-                    Box::pin(async move { gate.wait_released().await })
-                });
-
-            mock.expect_manager_state()
-                .withf(|state| matches!(state, ManagerState::Active | ManagerState::Stopped))
-                .times(..)
-                .returning(|_| Box::pin(async move {}));
-
-            mock.expect_manager_state()
-                .withf(|state| matches!(state, ManagerState::Failed))
-                .times(..)
-                .returning(|_| Box::pin(async move {}));
-        }
-        ManagerLifecycle::ActiveGate(gate) => {
-            mock.expect_manager_state()
-                .withf(|state| matches!(state, ManagerState::Starting))
-                .times(..)
-                .returning(|_| Box::pin(async move {}));
-
-            let active_gate = gate.clone();
-            mock.expect_manager_state()
-                .withf(|state| matches!(state, ManagerState::Active))
-                .times(..)
-                .returning(move |_| {
-                    let gate = active_gate.clone();
-                    Box::pin(async move { gate.wait_released().await })
-                });
-
-            mock.expect_manager_state()
-                .withf(|state| matches!(state, ManagerState::Stopped | ManagerState::Failed))
-                .times(..)
-                .returning(|_| Box::pin(async move {}));
-        }
-    }
-
-    let contacts_clone = initial_contacts.clone();
-    mock.expect_get_contacts().returning(move || {
-        let contacts_clone = contacts_clone.clone();
-        Box::pin(async move { contacts_clone })
-    });
-
-    mock.expect_get_contact().returning(move |peer_id| {
-        let contacts_clone = contacts.clone();
-        let contact_lookup_probe = contact_lookup_probe.clone();
-        Box::pin(async move {
-            let contact = contacts_clone
-                .iter()
-                .find(|contact| contact.get_peer_id().as_bytes() == peer_id.as_slice())
-                .cloned();
-            if let Some(probe) = contact_lookup_probe {
-                probe.record(&peer_id);
-                probe.wait_if_parked(&peer_id).await;
-            }
-            contact
-        })
-    });
-
-    mock.expect_video_lifecycle()
-        .times(..)
-        .returning(|_| Box::pin(async move {}));
-
-    if let Some(probe) = accept_probe {
-        mock.expect_get_accept_handle()
-            .returning(move |_, _, cancel| {
-                info!("accept call called with pending probe");
-                let probe = probe.clone();
-                let cancel = cancel.clone();
-                tokio::spawn(async move {
-                    probe.opened.fetch_add(1, Relaxed);
-                    probe.opened_notify.notify_waiters();
-                    select! {
-                        _ = cancel.notified() => {
-                            probe.cancelled.fetch_add(1, Relaxed);
-                            probe.cancelled_notify.notify_waiters();
-                            false
-                        }
-                        _ = probe.accept_requests.notified() => {
-                            probe.accepted.fetch_add(1, Relaxed);
-                            probe.accepted_notify.notify_waiters();
-                            true
-                        }
+        ManagerLifecycle::Restartable => (None, None),
+        ManagerLifecycle::StartingGate(gate) => (
+            None,
+            Some(observe(move |state| {
+                let gate = gate.clone();
+                Box::pin(async move {
+                    if matches!(state, ManagerState::Starting) {
+                        gate.wait_released().await;
                     }
                 })
-            });
-    } else {
-        mock.expect_get_accept_handle().returning(move |_, _, _| {
-            info!("accept call called");
-            tokio::spawn(async move { true })
-        });
-    }
+            })),
+        ),
+        ManagerLifecycle::ActiveGate(gate) => (
+            None,
+            Some(observe(move |state| {
+                let gate = gate.clone();
+                Box::pin(async move {
+                    if matches!(state, ManagerState::Active) {
+                        gate.wait_released().await;
+                    }
+                })
+            })),
+        ),
+    };
 
-    mock.expect_call_state().returning(move |state| {
+    let call_state: Observe<CallState> = observe(move |state| {
         info!("got call state: {state:?}");
         let call_states = call_states.clone();
         let waiting_gate = waiting_gate.clone();
@@ -1809,16 +1907,58 @@ fn construct_mock_callbacks_with_contact_lookup(
         })
     });
 
-    mock.expect_statistics_callback().returning(|| {
-        let mut mock = MockCoreStatisticsCallback::new();
-
-        mock.expect_post()
-            .returning(move |_| Box::pin(async move {}));
-
-        mock
+    let get_contact: ResolveContact = resolve_contact(move |peer_id| {
+        let contacts = contacts.clone();
+        let contact_lookup_probe = contact_lookup_probe.clone();
+        Box::pin(async move {
+            let contact = contacts
+                .iter()
+                .find(|contact| contact.get_peer_id().as_bytes() == peer_id.as_slice())
+                .cloned();
+            if let Some(probe) = contact_lookup_probe {
+                probe.record(&peer_id);
+                probe.wait_if_parked(&peer_id).await;
+            }
+            contact
+        })
     });
 
-    mock
+    let get_accept_handle: Option<AcceptCall> = accept_probe.map(|probe| {
+        accept_call(move |_contact_id, _ringtone, cancel| {
+            info!("accept call called with pending probe");
+            let probe = probe.clone();
+            let cancel = Arc::clone(cancel);
+            tokio::spawn(async move {
+                probe.opened.fetch_add(1, Relaxed);
+                probe.opened_notify.notify_waiters();
+                select! {
+                    _ = cancel.notified() => {
+                        probe.cancelled.fetch_add(1, Relaxed);
+                        probe.cancelled_notify.notify_waiters();
+                        false
+                    }
+                    _ = probe.accept_requests.notified() => {
+                        probe.accepted.fetch_add(1, Relaxed);
+                        probe.accepted_notify.notify_waiters();
+                        true
+                    }
+                }
+            })
+        })
+    });
+
+    RecordingCoreCallbacks {
+        contacts: initial_contacts,
+        session_status: Some(session_status),
+        manager_state,
+        call_state: Some(call_state),
+        video_lifecycle: None,
+        message_received: None,
+        get_contact: Some(get_contact),
+        get_accept_handle,
+        statistics: None,
+        exact_lifecycle,
+    }
 }
 
 pub(super) fn room_join_count(states: &[CallState], peer: &str) -> usize {
@@ -2423,7 +2563,7 @@ where
 
 /// Cleanup guard for two-client tests. On drop it schedules shutdowns for both
 /// clients so an aborted test reaches the same shutdown path as a successful one,
-/// preventing `client_b`'s mock from being left with an unmet `Stopped` expectation
+/// preventing `client_b`'s recorder from being left with an unmet `Stopped` count
 /// that would surface as a misleading secondary panic after the real assertion
 /// failure. `Drop` runs on a multi-thread test worker that owns a tokio runtime
 /// handle; `block_in_place` + `block_on` drive the async shutdowns synchronously
@@ -2471,8 +2611,8 @@ where
             b.telepathy.shutdown().await;
         };
         // `Handle::current()` panicking with no runtime is the desired
-        // failure mode: a silently-no-op `drop` would leave `client_b`'s mock
-        // with an unmet `Stopped` expectation.
+        // failure mode: a silently-no-op `drop` would leave `client_b`'s recorder
+        // with an unmet `Stopped` count.
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(shutdown_both());
         });

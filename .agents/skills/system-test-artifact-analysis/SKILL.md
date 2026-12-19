@@ -1,6 +1,6 @@
 ---
 name: system-test-artifact-analysis
-description: Analyze Telepathy system-test failure artifacts from CI — debug.json structure, actor event timelines, tracing event vocabulary, and the pitfalls that mislead (monitor noise vs real churn, truncated-looking transcripts, relayed death-detection latency). Use when investigating failed system_tests CI jobs or local system-test artifacts.
+description: Classify Telepathy system-test failures from their debug.json artifacts and per-actor event timelines. Use when investigating a failed system_tests CI job or local system-test artifacts.
 ---
 
 # System Test Artifact Analysis
@@ -115,9 +115,10 @@ for actor, data in doc['cli_pair'].items():
   `request_id` from the last prompt event, and churn can cancel it before the
   accept lands ("unknown accept_call request_id" means exactly that).
 - **Setup-phase failures are infrastructure.** `manager_active Active event not
-  observed` and `pkarr records not published` on hostile profiles are retried
-  automatically (`flaky(only_rerun=...)` in `system-tests/conftest.py`) — don't
-  chase them as product bugs.
+  observed` and `pkarr records not published` on hostile profiles come from
+  setup. `system-tests/conftest.py` reruns every test up to
+  `SYSTEM_TEST_RERUNS` times and reports a pass after a rerun as flaky, so
+  don't chase these as product bugs.
 
 ## Useful References
 

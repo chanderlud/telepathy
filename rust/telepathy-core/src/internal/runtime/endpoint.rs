@@ -120,26 +120,27 @@ impl RuntimeIntent {
             endpoint_builder = endpoint_builder.relay_mode(RelayMode::Custom(relays.clone()));
         }
 
-        #[cfg(feature = "integration-testing")]
-        {
-            // Integration tests opt out of the n0 PKARR / DNS address discovery path
-            // and register a shared in-process `MemoryLookup` instead.
-            let lookup = self
-                .network_config
-                .address_lookup
-                .read()
-                .map_err(|_| ErrorKind::Poison("address_lookup"))?
-                .clone();
+        // A configured lookup replaces the PKARR / DNS discovery path entirely.
+        let lookup = self
+            .network_config
+            .address_lookup
+            .read()
+            .map_err(|_| ErrorKind::Poison("address_lookup"))?
+            .clone();
+        if let Some(configured) = lookup.clone() {
+            endpoint_builder = endpoint_builder
+                .clear_address_lookup()
+                .address_lookup(configured);
+        }
 
-            if let Some(lookup) = lookup {
-                endpoint_builder = endpoint_builder
-                    .clear_address_lookup()
-                    .address_lookup(lookup.clone());
-            }
-
-            // Integration tests use a local relay without signed certificates
-            endpoint_builder =
-                endpoint_builder.ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify());
+        let tls_config = self
+            .network_config
+            .tls_config
+            .read()
+            .map_err(|_| ErrorKind::Poison("tls_config"))?
+            .clone();
+        if let Some(tls_config) = tls_config {
+            endpoint_builder = endpoint_builder.ca_tls_config(tls_config);
         }
 
         let endpoint = select! {
@@ -150,18 +151,9 @@ impl RuntimeIntent {
         };
 
         // Register this endpoint's own `addr()` (relay URL + direct addrs) into
-        // the shared `MemoryLookup` so other in-process peers can resolve it.
-        #[cfg(feature = "integration-testing")]
-        {
-            if let Some(shared_lookup) = self
-                .network_config
-                .address_lookup
-                .read()
-                .map_err(|_| ErrorKind::Poison("address_lookup"))?
-                .clone()
-            {
-                shared_lookup.add_endpoint_info(endpoint.addr());
-            }
+        // the configured lookup so peers sharing it can resolve this endpoint.
+        if let Some(shared_lookup) = lookup {
+            shared_lookup.add_endpoint_info(endpoint.addr());
         }
 
         select! {

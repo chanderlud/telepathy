@@ -12,10 +12,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use telepathy_audio::devices::AudioHost;
-#[cfg(not(feature = "integration-testing"))]
 use telepathy_audio::devices::CpalAudioHost;
-#[cfg(feature = "integration-testing")]
-use telepathy_audio::devices::MockAudioHost;
 use tokio::sync::{Notify, oneshot, watch};
 
 type NativeFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
@@ -25,13 +22,7 @@ type NativeAcceptCall = Arc<
     dyn Fn(String, Option<Vec<u8>>, oneshot::Sender<bool>, watch::Receiver<bool>) + Send + Sync,
 >;
 
-#[cfg(not(feature = "integration-testing"))]
 type DefaultNativeHost = CpalAudioHost;
-#[cfg(feature = "integration-testing")]
-type DefaultNativeHost = MockAudioHost<
-    telepathy_audio::devices::MockAudioInput,
-    telepathy_audio::devices::MockAudioOutput,
->;
 
 /// Rust-native runtime client for `telepathy-core`.
 ///

@@ -3,9 +3,10 @@
 
 use super::common;
 use super::common::{
-    ClientHarness, DEFAULT_SAMPLE_RATE, PendingAcceptProbe, build_client_with_accept_probe,
-    call_state_snapshot, init_test_tracing, shared_relay_map, start_ready_manager,
-    wait_for_connected, wait_for_sessions,
+    ClientHarness, DEFAULT_SAMPLE_RATE, Observe, PendingAcceptProbe, RecordingCoreCallbacks,
+    build_client_with_accept_probe, call_state_snapshot, in_process_network_config,
+    init_test_tracing, observe, shared_relay_map, start_ready_manager, wait_for_connected,
+    wait_for_sessions,
 };
 use iroh::{RelayMap, SecretKey};
 use std::sync::atomic::Ordering::Relaxed;
@@ -15,10 +16,9 @@ use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::call::slot::CallSlotState;
-use telepathy_core::internal::callbacks::MockCoreCallbacks;
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::Contact;
-use telepathy_core::types::{CallState, CodecConfig, NetworkConfig, ScreenshareConfig};
+use telepathy_core::types::{CallState, ChatMessage, CodecConfig, ScreenshareConfig};
 use tokio::sync::Notify;
 
 /// Parks the `message_received` observation once armed. `call_controller` awaits
@@ -70,52 +70,20 @@ impl MessageReceivedPark {
 }
 
 /// Every observation resolves immediately except `message_received` once the
-/// park is armed. Mirrors `construct_mock_callbacks` in `common.rs`, which has no
+/// park is armed. Mirrors `recording_callbacks` in `common.rs`, which has no
 /// control point for chat delivery.
 fn message_parked_callbacks(
     contacts: Vec<Contact>,
     call_states: Arc<Mutex<Vec<CallState>>>,
     park: MessageReceivedPark,
-) -> MockCoreCallbacks {
-    let mut mock = MockCoreCallbacks::new();
-    let lookup_contacts = contacts.clone();
-
-    mock.expect_session_status()
-        .returning(|_, _| Box::pin(async {}));
-    mock.expect_manager_state()
-        .times(..)
-        .returning(|_| Box::pin(async {}));
-    mock.expect_get_contacts().returning(move || {
-        let contacts = contacts.clone();
-        Box::pin(async move { contacts })
-    });
-    mock.expect_get_contact()
-        .returning(move |peer_id: Vec<u8>| {
-            let contacts = lookup_contacts.clone();
-            Box::pin(async move {
-                contacts
-                    .iter()
-                    .find(|contact| contact.get_peer_id().as_bytes() == peer_id.as_slice())
-                    .cloned()
-            })
-        });
-    mock.expect_video_lifecycle()
-        .times(..)
-        .returning(|_| Box::pin(async {}));
-    mock.expect_get_accept_handle()
-        .returning(|_, _, _| tokio::spawn(async { true }));
-    mock.expect_statistics_callback().returning(|| {
-        let mut statistics = telepathy_core::internal::callbacks::MockCoreStatisticsCallback::new();
-        statistics.expect_post().returning(|_| Box::pin(async {}));
-        statistics
-    });
-    mock.expect_call_state().returning(move |state| {
+) -> RecordingCoreCallbacks {
+    let call_state: Observe<CallState> = observe(move |state| {
         let call_states = call_states.clone();
         Box::pin(async move {
             call_states.lock().unwrap().push(state);
         })
     });
-    mock.expect_message_received().returning(move |_| {
+    let message_received: Observe<ChatMessage> = observe(move |_| {
         let park = park.clone();
         Box::pin(async move {
             if park.armed.load(Relaxed) {
@@ -124,7 +92,18 @@ fn message_parked_callbacks(
         })
     });
 
-    mock
+    RecordingCoreCallbacks {
+        contacts,
+        call_state: Some(call_state),
+        message_received: Some(message_received),
+        session_status: None,
+        manager_state: None,
+        video_lifecycle: None,
+        get_contact: None,
+        get_accept_handle: None,
+        statistics: None,
+        exact_lifecycle: None,
+    }
 }
 
 fn mock_host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
@@ -144,16 +123,9 @@ async fn build_client_with_message_park(
     call_states: Arc<Mutex<Vec<CallState>>>,
     park: MessageReceivedPark,
 ) -> ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>> {
-    let network_config = NetworkConfig::mock(
-        0,
-        relay_map,
-        None,
-        None,
-        None,
-        Some(common::shared_address_lookup().clone()),
-    );
+    let network_config = in_process_network_config(0, relay_map);
     let mock = message_parked_callbacks(contacts, call_states, park);
-    let mut telepathy: common::MockTelepathyHandle<_> = TelepathyHandle::new(
+    let mut telepathy: common::RecordingTelepathyHandle<_> = TelepathyHandle::new(
         mock_host(),
         &network_config,
         &ScreenshareConfig::default(),

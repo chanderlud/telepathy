@@ -2,8 +2,8 @@
 //! (`internal/runtime/` and the `TelepathyHandle` facade). Each test fails on
 //! the code it was written against and names its finding ID in the assertion.
 use super::common::{
-    DEFAULT_SAMPLE_RATE, ManagerLifecycle, ManagerStartingGate, construct_mock_callbacks,
-    init_test_tracing, shared_address_lookup, shared_relay_map,
+    DEFAULT_SAMPLE_RATE, ManagerLifecycle, ManagerStartingGate, RecordingTelepathyHandle,
+    in_process_network_config, init_test_tracing, recording_callbacks, shared_relay_map,
 };
 use iroh::SecretKey;
 use std::future::poll_fn;
@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::TelepathyHandle;
-use telepathy_core::internal::callbacks::MockCoreCallbacks;
 use telepathy_core::internal::error::{Error, ErrorKind};
 use telepathy_core::internal::runtime::PreparedIdentitySwitch;
 use telepathy_core::overlay::Overlay;
@@ -22,25 +21,18 @@ use tokio::time::{Duration, Instant, timeout};
 use tokio_util::sync::CancellationToken;
 
 type MockHost = MockAudioHost<MockAudioInput, MockAudioOutput>;
-type MockHandle = TelepathyHandle<MockCoreCallbacks, MockHost>;
+type RecordingHandle = RecordingTelepathyHandle<MockHost>;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bounded negative poll: a hang surfaces as this timeout instead of nextest's.
 const HANG_BOUND: Duration = Duration::from_secs(2);
 
 fn runtime_config() -> NetworkConfig {
-    NetworkConfig::mock(
-        0,
-        shared_relay_map(),
-        None,
-        None,
-        None,
-        Some(shared_address_lookup().clone()),
-    )
+    in_process_network_config(0, shared_relay_map())
 }
 
-fn mock_handle(lifecycle: ManagerLifecycle) -> MockHandle {
-    let callbacks = construct_mock_callbacks(
+fn mock_handle(lifecycle: ManagerLifecycle) -> RecordingHandle {
+    let callbacks = recording_callbacks(
         Vec::new(),
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),

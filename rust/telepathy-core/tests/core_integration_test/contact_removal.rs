@@ -16,7 +16,7 @@ use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::overlay::Overlay;
-use telepathy_core::types::{CallState, CodecConfig, Contact, NetworkConfig, ScreenshareConfig};
+use telepathy_core::types::{CallState, CodecConfig, Contact, ScreenshareConfig};
 use tokio::time::{Instant, sleep, timeout};
 
 /// How long any step may take once its trigger happened.
@@ -62,7 +62,7 @@ async fn peer(key: SecretKey, contact: &Contact, states: States) -> Peer {
     .await
 }
 
-async fn wait_for_session<H>(handle: &MockTelepathyHandle<H>, contact: &Contact, label: &str)
+async fn wait_for_session<H>(handle: &RecordingTelepathyHandle<H>, contact: &Contact, label: &str)
 where
     H: telepathy_audio::devices::AudioHost + Send + Sync + Clone + 'static,
 {
@@ -74,8 +74,11 @@ where
 }
 
 /// Asserts for [`QUIET`] that `handle` never holds a session with `contact`.
-async fn assert_no_session_for<H>(handle: &MockTelepathyHandle<H>, contact: &Contact, label: &str)
-where
+async fn assert_no_session_for<H>(
+    handle: &RecordingTelepathyHandle<H>,
+    contact: &Contact,
+    label: &str,
+) where
     H: telepathy_audio::devices::AudioHost + Send + Sync + Clone + 'static,
 {
     let deadline = Instant::now() + QUIET;
@@ -107,7 +110,7 @@ async fn contact_removal_supersedes_a_start_recorded_before_it() {
 
     // Alice's manager setup parks on Starting, so her runtime is not ready.
     let gate = ManagerStartingGate::new();
-    let mock = construct_mock_callbacks(
+    let mock = recording_callbacks(
         vec![bob_contact.clone()],
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
@@ -119,15 +122,8 @@ async fn contact_removal_supersedes_a_start_recorded_before_it() {
         None,
         None,
     );
-    let network = NetworkConfig::mock(
-        0,
-        shared_relay_map(),
-        None,
-        None,
-        None,
-        Some(shared_address_lookup().clone()),
-    );
-    let mut alice: MockTelepathyHandle<_> = TelepathyHandle::new(
+    let network = in_process_network_config(0, shared_relay_map());
+    let mut alice: RecordingTelepathyHandle<_> = TelepathyHandle::new(
         mock_host(),
         &network,
         &ScreenshareConfig::default(),
