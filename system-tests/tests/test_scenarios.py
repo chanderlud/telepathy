@@ -22,7 +22,7 @@ import zbase32
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from harness.process import CliProcess
+from harness.process import CliProcess, start_all, terminate_all
 from harness.scenario import ScenarioRunner
 from harness.topology import NetworkProfile, TopologyManager
 
@@ -553,15 +553,14 @@ async def wait_for_room_mesh_connected(
     raise AssertionError(f"room mesh did not settle within {timeout:.1f}s:\n{diagnostics}")
 
 
-async def _start_cli_group(
+def _cli_group(
     *,
     topology: TopologyManager,
     binaries: dict[str, str],
     actor_names: list[str],
 ) -> dict[str, CliProcess]:
-    actors: dict[str, CliProcess] = {}
-    for actor_name, namespace in zip(actor_names, topology.client_namespaces):
-        actors[actor_name] = CliProcess(
+    return {
+        actor_name: CliProcess(
             binary_path=binaries["cli"],
             namespace=namespace,
             listen_port=0,
@@ -571,8 +570,14 @@ async def _start_cli_group(
             dns_origin_domain=topology.dns_origin_domain(namespace),
             pkarr_relay=topology.pkarr_relay(namespace),
         )
+        for actor_name, namespace in zip(actor_names, topology.client_namespaces)
+    }
 
-    await asyncio.gather(*(actor.start() for actor in actors.values()))
+
+async def _start_cli_group(actors: dict[str, CliProcess], topology: TopologyManager) -> None:
+    """Starts the group and brings every actor online. The caller owns the
+    actors and stops them whether or not this succeeds."""
+    await start_all(actors.values())
     await asyncio.gather(
         *(_set_identity_on_actor(actor, _generate_identity()) for actor in actors.values())
     )
@@ -588,11 +593,10 @@ async def _start_cli_group(
         topology,
         timeout=30.0,
     )
-    return actors
 
 
 async def _terminate_actors(actors: dict[str, CliProcess]) -> None:
-    await asyncio.gather(*(actor.terminate() for actor in reversed(list(actors.values()))))
+    await terminate_all(actors.values())
 
 
 async def _add_contact(owner: CliProcess, contact_id: str, peer_id: str) -> None:
@@ -822,16 +826,16 @@ async def _room_cli_group_fixture(
                 "topology setup did not create client namespaces; "
                 "network namespace privileges (CAP_NET_ADMIN / ip netns) are required"
             )
-        actors = await _start_cli_group(
-            topology=topology,
-            binaries=binaries,
-            actor_names=actor_names,
-        )
+        # Assigned before any CLI starts, so a setup step that fails after
+        # some CLIs are running still stops them below.
+        actors = _cli_group(topology=topology, binaries=binaries, actor_names=actor_names)
+        await _start_cli_group(actors, topology)
         yield RoomCliGroup(actors=actors, topology=topology)
     finally:
-        if actors:
+        try:
             await _terminate_actors(actors)
-        await topology.teardown()
+        finally:
+            await topology.teardown()
 
 
 @pytest_asyncio.fixture
@@ -940,18 +944,19 @@ async def cli_pair(
         test_failed = True
         raise
     finally:
-        if test_failed:
-            logs = await capture_dns_server_logs()
-            artifacts_root = Path(str(request.config.getoption("artifacts_dir"))).resolve()
-            timestamp = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
-            nodeid = _sanitize_nodeid(request.node.nodeid)
-            artifact_dir = artifacts_root / f"{nodeid}__{timestamp}"
-            artifact_dir.mkdir(parents=True, exist_ok=True)
-            artifact_dir.chmod(0o700)
-            (artifact_dir / "dns-server.log").write_text(logs, encoding="utf-8")
-            await capture_live_topology_artifacts(topology, artifact_dir, "0")
-        await bob.terminate()
-        await alice.terminate()
+        try:
+            if test_failed:
+                logs = await capture_dns_server_logs()
+                artifacts_root = Path(str(request.config.getoption("artifacts_dir"))).resolve()
+                timestamp = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+                nodeid = _sanitize_nodeid(request.node.nodeid)
+                artifact_dir = artifacts_root / f"{nodeid}__{timestamp}"
+                artifact_dir.mkdir(parents=True, exist_ok=True)
+                artifact_dir.chmod(0o700)
+                (artifact_dir / "dns-server.log").write_text(logs, encoding="utf-8")
+                await capture_live_topology_artifacts(topology, artifact_dir, "0")
+        finally:
+            await terminate_all([bob, alice])
 
 
 @pytest_asyncio.fixture
@@ -2567,20 +2572,22 @@ async def _remove_contact_while_parked(
     )
     await park(alice, carol)
 
-    teardown_index = len(alice.stdout_lines())
+    # Removal retires only bob and leaves the manager running, so there is no
+    # teardown to wait out: the ack means bob is gone, and the release lands
+    # right after it, while the parked call is still in flight.
+    removal_index = len(alice.stdout_lines())
     await _send_ok(
         alice,
         "alice",
         {"cmd": "remove_contact", "args": {"id": "bob", "stop_session": True}},
         timeout=TEARDOWN_ACK_BOUND_SECONDS,
     )
-    await _aim_after_manager_teardown(alice, teardown_index)
     release_index = len(alice.stdout_lines())
     await _release_stall(alice, "alice", stall_kind)
     await _expect_no_ghost_session(alice, bob_peer_id, finding, release_index)
 
-    # The manager is running (a removal no longer restarts it): start_session
-    # returns promptly and a session to carol connects.
+    # The manager kept running: start_session returns promptly and the parked
+    # bystander's session to carol connects.
     carol_index = len(alice.stdout_lines())
     try:
         response = await asyncio.wait_for(
@@ -2589,11 +2596,10 @@ async def _remove_contact_while_parked(
     except asyncio.TimeoutError as exc:
         raise AssertionError(
             "alice start_session to carol did not return within 30s after deleting "
-            f"bob: the manager never came back from the teardown ({finding})"
+            f"bob ({finding})"
         ) from exc
     assert response.get("ok") is True, (
-        f"alice start_session to carol failed after deleting bob: the manager "
-        f"did not come back from the teardown ({finding}). ack={response}"
+        f"alice start_session to carol failed after deleting bob ({finding}). ack={response}"
     )
     await _wait_for_message_since(
         alice,
@@ -2601,6 +2607,14 @@ async def _remove_contact_while_parked(
         lambda message: _is_session_status(message, carol_peer_id, "Connected"),
         timeout=60.0,
         description=f"alice session to carol Connected after deleting bob ({finding})",
+    )
+    stops = [
+        message
+        for message in alice.stdout_lines()[removal_index:]
+        if _manager_state_from_event(message) == "Stopped"
+    ]
+    assert not stops, (
+        f"deleting bob stopped alice's manager under the parked call ({finding}): {stops}"
     )
 
 

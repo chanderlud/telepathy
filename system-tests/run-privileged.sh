@@ -67,7 +67,7 @@ export TELEPATHY_DISCOVERY_LOG_DIR="${RUN_ROOT}"
 # Some sudo policies (including GitHub-hosted runners) reject -E, so forward the
 # variables tests depend on explicitly.
 FORWARDED_ENV=()
-for name in RUST_LOG SYSTEM_TEST_ORDER_SEED; do
+for name in RUST_LOG SYSTEM_TEST_ORDER_SEED SYSTEM_TEST_WORKERS TELEPATHY_CLI_WORKER_THREADS; do
   if [[ -n "${!name:-}" ]]; then
     FORWARDED_ENV+=("${name}=${!name}")
   fi

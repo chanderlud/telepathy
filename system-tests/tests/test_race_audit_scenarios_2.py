@@ -35,9 +35,13 @@ async def _start_host_cli(
     )
     await cli.start()
     if wait_for_ready:
-        await cli.expect_event(
-            lambda event: event.get("type") == "ready", timeout=COMMAND_BOUND_SECONDS
-        )
+        try:
+            await cli.expect_event(
+                lambda event: event.get("type") == "ready", timeout=COMMAND_BOUND_SECONDS
+            )
+        except BaseException:
+            await cli.terminate()
+            raise
     return cli
 
 

@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from harness.process import CliProcess
+from harness.process import CliProcess, kill_leftover_cli_processes
 from harness.topology import TopologyManager
 
 
@@ -41,6 +41,34 @@ TEST_OUTCOMES_FILE = "test-outcomes.json"
 SYSTEM_TEST_RERUNS = 2
 SYSTEM_TEST_ORDER_SEED_ENV = "SYSTEM_TEST_ORDER_SEED"
 SYSTEM_TEST_ORDER_SEED_PROPERTY = "system_test_order_seed"
+SYSTEM_TEST_WORKERS_ENV = "SYSTEM_TEST_WORKERS"
+DEFAULT_SYSTEM_TEST_WORKERS = 16
+
+
+def system_test_workers(environ: dict[str, str] | os._Environ[str] = os.environ) -> int:
+    """The xdist worker count: SYSTEM_TEST_WORKERS, else the default.
+
+    0 runs every test in the pytest process itself.
+    """
+    raw = environ.get(SYSTEM_TEST_WORKERS_ENV, "").strip()
+    if not raw:
+        return DEFAULT_SYSTEM_TEST_WORKERS
+    try:
+        workers = int(raw)
+    except ValueError:
+        workers = -1
+    if workers < 0:
+        raise pytest.UsageError(
+            f"{SYSTEM_TEST_WORKERS_ENV} must be a non-negative integer, got {raw!r}"
+        )
+    return workers
+
+
+def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
+    """Answers pytest.ini's `-n auto`."""
+    _ = config
+    return system_test_workers()
+
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
@@ -211,6 +239,10 @@ def build_test_outcomes(order_seed: str | None) -> dict[str, Any]:
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     _ = exitstatus
+    # Runs on every xdist worker too, including after an interrupt.
+    leftovers = kill_leftover_cli_processes()
+    if leftovers:
+        print(f"killed CLI processes still running at session end: {leftovers}")
     if hasattr(session.config, "workerinput"):
         return
 
@@ -340,6 +372,23 @@ def _resolve_order_seed(config: pytest.Config) -> str | None:
         return seed
 
     return None
+
+
+@pytest.fixture(autouse=True)
+def no_cli_outlives_its_test() -> Any:
+    """Kills any CLI still running once the test's fixtures are torn down.
+
+    Autouse fixtures set up before the fixtures a test requests, so this
+    teardown runs after theirs. A CLI found here is a harness bug: the fixture
+    or test that started it did not stop it, so the test errors in teardown.
+    """
+    yield
+    leftovers = kill_leftover_cli_processes()
+    if leftovers:
+        pytest.fail(
+            f"CLI processes outlived their test and were killed: pids {leftovers}",
+            pytrace=False,
+        )
 
 
 @pytest.fixture(autouse=True)

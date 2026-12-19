@@ -24,8 +24,26 @@ use runner::RunOptions;
 use serde_json::json;
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main(flavor = "multi_thread")]
-async fn main() -> Result<()> {
+/// Runtime worker threads unless --worker-threads or
+/// TELEPATHY_CLI_WORKER_THREADS says otherwise. One CLI drives one frontend's
+/// sessions and calls, which needs little parallelism, while system tests run
+/// dozens of CLIs side by side; a worker per core would spend the container's
+/// thread budget on idle workers.
+const DEFAULT_WORKER_THREADS: usize = 2;
+/// Cap on the runtime's blocking pool on top of the workers. Blocking work here
+/// is short (stdout writes, DNS lookups, socket closes) apart from a parked
+/// audio stall, whose block_in_place hands its worker to a pool thread until
+/// the stall is released, so this leaves ample room for every stall kind at
+/// once while bounding a burst.
+const MAX_BLOCKING_THREADS: usize = 16;
+
+#[derive(Debug)]
+struct CliArgs {
+    run: RunOptions,
+    worker_threads: usize,
+}
+
+fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_ansi(false)
         .with_writer(std::io::stderr)
@@ -37,11 +55,24 @@ async fn main() -> Result<()> {
         .init();
 
     let args = parse_args(std::env::args().collect())?;
-    runner::run(args).await
+    build_runtime(args.worker_threads)?.block_on(runner::run(args.run))
 }
 
-fn parse_args(args: Vec<String>) -> Result<RunOptions> {
+fn build_runtime(worker_threads: usize) -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_threads)
+        .max_blocking_threads(MAX_BLOCKING_THREADS)
+        .enable_all()
+        .build()
+        .map_err(|err| startup_failure(format!("failed to start the async runtime: {err}")))
+}
+
+fn parse_args(args: Vec<String>) -> Result<CliArgs> {
     let mut listen_port = listen_port_from_env()?;
+    let mut worker_threads = match std::env::var("TELEPATHY_CLI_WORKER_THREADS") {
+        Ok(raw) => parse_worker_threads(&raw, "TELEPATHY_CLI_WORKER_THREADS")?,
+        Err(_) => DEFAULT_WORKER_THREADS,
+    };
     let mut bind_addresses: Vec<String> = std::env::var("TELEPATHY_BIND_ADDRESSES")
         .ok()
         .map(|raw| {
@@ -69,6 +100,14 @@ fn parse_args(args: Vec<String>) -> Result<RunOptions> {
                     .cloned()
                     .ok_or_else(|| startup_failure("missing value for --listen-port"))?;
                 listen_port = parse_listen_port(&value, "--listen-port")?;
+            }
+            "--worker-threads" => {
+                idx += 1;
+                let value = args
+                    .get(idx)
+                    .cloned()
+                    .ok_or_else(|| startup_failure("missing value for --worker-threads"))?;
+                worker_threads = parse_worker_threads(&value, "--worker-threads")?;
             }
             "--bind-address" => {
                 idx += 1;
@@ -122,15 +161,18 @@ fn parse_args(args: Vec<String>) -> Result<RunOptions> {
         bind_addresses.push("0.0.0.0".to_string());
     }
 
-    Ok(RunOptions {
-        listen_port,
-        bind_addresses,
-        relay_url,
-        dns_endpoint,
-        dns_origin_domain,
-        pkarr_relay,
-        system_test_audio,
-        capture_audio_frame_indices,
+    Ok(CliArgs {
+        run: RunOptions {
+            listen_port,
+            bind_addresses,
+            relay_url,
+            dns_endpoint,
+            dns_origin_domain,
+            pkarr_relay,
+            system_test_audio,
+            capture_audio_frame_indices,
+        },
+        worker_threads,
     })
 }
 
@@ -145,6 +187,15 @@ fn parse_listen_port(value: &str, source: &str) -> Result<u16> {
     value
         .parse::<u16>()
         .map_err(|_| startup_failure(format!("invalid value for {source}: {value}")))
+}
+
+fn parse_worker_threads(value: &str, source: &str) -> Result<usize> {
+    match value.parse::<usize>() {
+        Ok(threads) if threads > 0 => Ok(threads),
+        _ => Err(startup_failure(format!(
+            "invalid value for {source}: {value} (expected a positive integer)"
+        ))),
+    }
 }
 
 fn startup_failure(message: impl Into<String>) -> anyhow::Error {
@@ -275,7 +326,7 @@ mod tests {
     fn valid_listen_port_sources_apply() {
         let _guard = EnvVarGuard::set("TELEPATHY_LISTEN_PORT", "40142");
         let from_env = parse_args(base_args()).expect("valid env listen port should succeed");
-        assert_eq!(from_env.listen_port, 40142);
+        assert_eq!(from_env.run.listen_port, 40142);
 
         let from_flag = parse_args(vec![
             "telepathy-cli".to_string(),
@@ -283,31 +334,88 @@ mod tests {
             "7777".to_string(),
         ])
         .expect("valid flag listen port should succeed");
-        assert_eq!(from_flag.listen_port, 7777);
+        assert_eq!(from_flag.run.listen_port, 7777);
     }
 
     #[test]
     fn test_audio_flags_are_independent_and_explicit() {
         let _guard = EnvVarGuard::clear("TELEPATHY_LISTEN_PORT");
         let defaults = parse_args(base_args()).unwrap();
-        assert!(!defaults.system_test_audio);
-        assert!(!defaults.capture_audio_frame_indices);
+        assert!(!defaults.run.system_test_audio);
+        assert!(!defaults.run.capture_audio_frame_indices);
 
         let mock_audio = parse_args(vec![
             "telepathy-cli".to_string(),
             "--system-test-audio".to_string(),
         ])
         .unwrap();
-        assert!(mock_audio.system_test_audio);
-        assert!(!mock_audio.capture_audio_frame_indices);
+        assert!(mock_audio.run.system_test_audio);
+        assert!(!mock_audio.run.capture_audio_frame_indices);
 
         let capture_audio = parse_args(vec![
             "telepathy-cli".to_string(),
             "--capture-audio-frame-indices".to_string(),
         ])
         .unwrap();
-        assert!(!capture_audio.system_test_audio);
-        assert!(capture_audio.capture_audio_frame_indices);
+        assert!(!capture_audio.run.system_test_audio);
+        assert!(capture_audio.run.capture_audio_frame_indices);
+    }
+
+    #[test]
+    fn worker_threads_default_env_and_flag_precedence() {
+        let unset = EnvVarGuard::clear("TELEPATHY_CLI_WORKER_THREADS");
+        assert_eq!(
+            parse_args(base_args()).unwrap().worker_threads,
+            DEFAULT_WORKER_THREADS
+        );
+        drop(unset);
+
+        let _env = EnvVarGuard::set("TELEPATHY_CLI_WORKER_THREADS", "3");
+        assert_eq!(parse_args(base_args()).unwrap().worker_threads, 3);
+        let from_flag = parse_args(vec![
+            "telepathy-cli".to_string(),
+            "--worker-threads".to_string(),
+            "1".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(from_flag.worker_threads, 1);
+    }
+
+    #[test]
+    fn worker_threads_must_be_a_positive_integer() {
+        let unset = EnvVarGuard::clear("TELEPATHY_CLI_WORKER_THREADS");
+        for value in ["0", "-2", "two", "", "１"] {
+            let err = parse_args(vec![
+                "telepathy-cli".to_string(),
+                "--worker-threads".to_string(),
+                value.to_string(),
+            ])
+            .err()
+            .unwrap_or_else(|| panic!("--worker-threads {value:?} should fail"));
+            assert!(
+                err.to_string()
+                    .contains(&format!("invalid value for --worker-threads: {value} ")),
+                "unexpected error for {value:?}: {err}"
+            );
+        }
+        let missing = parse_args(vec![
+            "telepathy-cli".to_string(),
+            "--worker-threads".to_string(),
+        ])
+        .expect_err("missing --worker-threads value should fail");
+        assert!(
+            missing
+                .to_string()
+                .contains("missing value for --worker-threads")
+        );
+        drop(unset);
+
+        let _env = EnvVarGuard::set("TELEPATHY_CLI_WORKER_THREADS", "0");
+        let err = parse_args(base_args()).expect_err("TELEPATHY_CLI_WORKER_THREADS=0 should fail");
+        assert!(
+            err.to_string()
+                .contains("invalid value for TELEPATHY_CLI_WORKER_THREADS: 0")
+        );
     }
 
     #[test]
@@ -327,14 +435,17 @@ mod tests {
             ("TELEPATHY_PKARR_RELAY", Some("http://10.0.0.1:8080/pkarr")),
         ]);
         let from_env = parse_args(base_args()).expect("discovery env vars should succeed");
-        assert_eq!(from_env.relay_url.as_deref(), Some("http://10.0.0.1:3340"));
-        assert_eq!(from_env.dns_endpoint.as_deref(), Some("10.0.0.1:5300"));
         assert_eq!(
-            from_env.dns_origin_domain.as_deref(),
+            from_env.run.relay_url.as_deref(),
+            Some("http://10.0.0.1:3340")
+        );
+        assert_eq!(from_env.run.dns_endpoint.as_deref(), Some("10.0.0.1:5300"));
+        assert_eq!(
+            from_env.run.dns_origin_domain.as_deref(),
             Some("dns.iroh.test.")
         );
         assert_eq!(
-            from_env.pkarr_relay.as_deref(),
+            from_env.run.pkarr_relay.as_deref(),
             Some("http://10.0.0.1:8080/pkarr")
         );
 
@@ -351,16 +462,19 @@ mod tests {
         ])
         .expect("discovery flags should succeed");
         assert_eq!(
-            from_flags.relay_url.as_deref(),
+            from_flags.run.relay_url.as_deref(),
             Some("http://10.0.10.1:3340")
         );
-        assert_eq!(from_flags.dns_endpoint.as_deref(), Some("10.0.10.1:5300"));
         assert_eq!(
-            from_flags.dns_origin_domain.as_deref(),
+            from_flags.run.dns_endpoint.as_deref(),
+            Some("10.0.10.1:5300")
+        );
+        assert_eq!(
+            from_flags.run.dns_origin_domain.as_deref(),
             Some("dns.iroh.test.")
         );
         assert_eq!(
-            from_flags.pkarr_relay.as_deref(),
+            from_flags.run.pkarr_relay.as_deref(),
             Some("http://10.0.10.1:8080/pkarr")
         );
     }
