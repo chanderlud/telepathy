@@ -58,6 +58,7 @@ After changing public `telepathy-core` members, use the frb-bindings skill.
 
 - Tests must verify real behavior through the full stack where possible
 - Test production paths only. Never add test-only production code, feature-gated test hooks, or runtime switches solely to make tests possible.
+- A Cargo feature may pull test-only dependencies and gate files under `tests/` (as `integration-testing` does); it must never add `cfg`-gated branches inside `src/`. Tests configure production code through its public configuration, not feature flags.
 - Mocks are ONLY acceptable for external services (third-party APIs, email, payment providers)
 - If you mock a database query or internal service, justify WHY in a code comment
 - NEVER mock the thing you are testing

@@ -40,8 +40,24 @@ The script (`scripts/run-linux-debug.sh`) handles the environment pitfalls:
 - `--print-dtd` — prints the Dart Tooling Daemon URI for
   `dart-mcp-server_dtd connect`.
 - `--no-enable-impeller` — Flutter 3.50 renders Linux with Impeller by
-  default, which never presents a frame on Xvfb software GL (black window,
-  `Timed out waiting for OpenGL frame` in the log). Skia renders fine.
+  default (engine commit `fa137457bad`; `fl_dart_project.cc` sets
+  `enable_impeller = TRUE`). Impeller does present frames on Xvfb software
+  GL, but its shader compilation on llvmpipe delays Telepathy's first frame
+  by roughly 30s after engine start (Skia's arrives in 5–20s) and animates
+  more slowly, so keep the flag for screenshot-driven work. Both renderers
+  log `Timed out waiting for OpenGL frame ... (have 0x0)` until the first
+  frame lands; that warning alone does not indicate a renderer problem.
+
+### Startup pitfalls in this workspace
+
+- The window sits at 10x10 for ~25s before the engine starts, under both
+  renderers: GTK's D-Bus registration times out in the container. Wait for
+  the window to reach 1280x720 before driving it.
+- If the app dies instantly with `[FATAL:flutter/fml/thread.cc(80)] Check
+  failed`, the workspace cgroup has no pids left for the app's ~220
+  threads. Compare `pids.current` with `pids.max` under
+  `/sys/fs/cgroup/system.slice/codex-workspace-maintenance.service/` and
+  wait for other sessions' test runs to finish.
 
 ### Finding the display and authority
 
