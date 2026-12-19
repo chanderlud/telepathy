@@ -1,3 +1,7 @@
+// Rust 1.99 overflows the default limit of 128 while computing the layout of
+// the deeply nested call and session futures.
+#![recursion_limit = "256"]
+
 use telepathy_audio::devices::AudioDeviceInfo;
 
 #[cfg(feature = "flutter")]

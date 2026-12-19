@@ -80,10 +80,13 @@ jobs:
             rpm patchelf dpkg-cross ca-certificates curl unzip "$LLD_PACKAGE" \
             gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
 
-          # Cargokit builds with RUSTUP_TOOLCHAIN. Install it inside each fresh container.
+          # Our Cargokit builds with RUSTUP_TOOLCHAIN, but super_native_extensions
+          # ships its own Cargokit that always builds with stable. Install both
+          # inside each fresh container.
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
             sh -s -- -y --profile minimal --default-toolchain "$RUSTUP_TOOLCHAIN" --no-modify-path
           export PATH="$HOME/.cargo/bin:/flutter/bin:$HOME/.pub-cache/bin:$PATH"
+          rustup toolchain install stable --profile minimal
           rustc --version --verbose
 
           git config --global --add safe.directory /workspace
