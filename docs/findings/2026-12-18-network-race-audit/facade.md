@@ -232,3 +232,9 @@ error acknowledgement and that shutdown can follow it.
 - Two concurrent `prepare_identity_switch` calls: the session gate serializes
   them and the second waits for the first to commit or drop.
 
+
+## Resolution: facade-1
+
+Fixed in core by phase 3 of the [fix plan](../../plans/2026-12-18-002-fix-network-race-audit-findings-plan.md#phase-3-removing-a-contact-retires-only-that-contact): removing a contact retires only that contact. `stop_session` moves the contact's peer revision on and cancels its peer token instead of replacing the runtime, so a call with another peer and every other session keep running. The peer revision keeps a start recorded before the removal from submitting, and the peer token ends the removed contact's dial, accept and lookup. See [contact-removal-replaced-the-runtime](../../solutions/runtime-errors/contact-removal-replaced-the-runtime-2026-12-18.md).
+
+Regression tests: `race_audit_facade_removing_bystander_contact_ends_active_call` and `test_race_audit_removing_bystander_contact_keeps_active_call` (both pass unchanged), plus `contact_removal_supersedes_a_start_recorded_before_it`, `contact_removal_with_a_dial_in_flight_then_re_add_connects`, `contact_removal_refuses_the_removed_contacts_parked_accept` and `race_session_collision_restart_lets_parked_incoming_session_survive` (rewritten from the `stop_session` collision test). The UI-layer recreation (ux-2) was deleted, as this section's "after fixing one layer" note anticipated.

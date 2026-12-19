@@ -56,14 +56,10 @@ impl<H> ClientHarness<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    pub(super) async fn stop_session_and_wait_for_runtime(&mut self, contact: &Contact) {
+    /// Removes `contact`. Removal retires only that peer: its session and any
+    /// call with it end, while the runtime and every other session keep running.
+    pub(super) async fn remove_contact(&self, contact: &Contact) {
         self.telepathy.stop_session(contact).await;
-        // Starting an already running manager is idempotent. Wait for the
-        // revision selected by removal, even if it applied before stop returned.
-        self.telepathy
-            .start_manager_and_wait()
-            .await
-            .expect("apply contact removal");
     }
 }
 

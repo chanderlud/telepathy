@@ -87,6 +87,10 @@ impl AcceptedAnswerRegistry {
     pub(crate) fn clear(&self) {
         self.inner.lock().unwrap().clear();
     }
+
+    pub(crate) fn clear_peer(&self, peer: PublicKey) {
+        self.inner.lock().unwrap().remove(&peer);
+    }
 }
 
 /// Owns a pending accept prompt while the session waits on it. Dropping the guard (the
@@ -251,6 +255,14 @@ impl PendingAcceptTransferRegistry {
     pub(crate) fn cancel_all(&self) {
         let transfers: Vec<_> = self.inner.lock().unwrap().drain().map(|(_, t)| t).collect();
         for transfer in transfers {
+            transfer.cancel.notify_one();
+        }
+    }
+
+    /// Cancels the prompt parked for `peer`, if any.
+    pub(crate) fn cancel_peer(&self, peer: PublicKey) {
+        let transfer = self.inner.lock().unwrap().remove(&peer);
+        if let Some(transfer) = transfer {
             transfer.cancel.notify_one();
         }
     }

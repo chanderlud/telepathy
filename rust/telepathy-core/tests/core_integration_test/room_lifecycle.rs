@@ -1074,7 +1074,7 @@ async fn room_peer_disconnect_then_rejoin_emits_leave_then_join() {
     )
     .await;
 
-    let mut client_b = build_client_with_options(
+    let client_b = build_client_with_options(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -1087,7 +1087,7 @@ async fn room_peer_disconnect_then_rejoin_emits_leave_then_join() {
         ),
         Arc::new(Mutex::new(Vec::new())),
         None,
-        ManagerLifecycle::RevisionCycles(2),
+        ManagerLifecycle::Single,
     )
     .await;
 
@@ -1110,16 +1110,11 @@ async fn room_peer_disconnect_then_rejoin_emits_leave_then_join() {
     wait_for_room_join_count(&call_states_a, &peer_b, 1).await;
 
     client_b.is_active.store(false, Relaxed);
-    client_b.stop_session_and_wait_for_runtime(&contact_a).await;
+    client_b.remove_contact(&contact_a).await;
     wait_for_room_leave_count(&call_states_a, &peer_b, 1).await;
     client_b.telepathy.start_session(&contact_a).await;
 
     wait_for_sessions(&client_b, &contact_a, &client_a, &contact_b).await;
-    client_b
-        .telepathy
-        .join_room(room_members)
-        .await
-        .expect("client b should rejoin room");
     wait_for_room_join_count(&call_states_a, &peer_b, 2).await;
     wait_for_no_extra_room_leave(&call_states_a, &peer_b, 1, Duration::from_secs(1)).await;
 
@@ -1176,7 +1171,7 @@ async fn room_multiple_quick_reconnects_do_not_emit_stale_room_leave() {
     )
     .await;
 
-    let mut client_b = build_client_with_options(
+    let client_b = build_client_with_options(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -1189,7 +1184,7 @@ async fn room_multiple_quick_reconnects_do_not_emit_stale_room_leave() {
         ),
         Arc::new(Mutex::new(Vec::new())),
         None,
-        ManagerLifecycle::RevisionCycles(3),
+        ManagerLifecycle::Single,
     )
     .await;
 
@@ -1212,25 +1207,15 @@ async fn room_multiple_quick_reconnects_do_not_emit_stale_room_leave() {
     wait_for_room_join_count(&call_states_a, &peer_b, 1).await;
 
     client_b.is_active.store(false, Relaxed);
-    client_b.stop_session_and_wait_for_runtime(&contact_a).await;
+    client_b.remove_contact(&contact_a).await;
     client_b.telepathy.start_session(&contact_a).await;
     wait_for_sessions(&client_b, &contact_a, &client_a, &contact_b).await;
-    client_b
-        .telepathy
-        .join_room(room_members.clone())
-        .await
-        .expect("client b should rejoin room");
     wait_for_room_join_count(&call_states_a, &peer_b, 2).await;
 
     client_b.is_active.store(false, Relaxed);
-    client_b.stop_session_and_wait_for_runtime(&contact_a).await;
+    client_b.remove_contact(&contact_a).await;
     client_b.telepathy.start_session(&contact_a).await;
     wait_for_sessions(&client_b, &contact_a, &client_a, &contact_b).await;
-    client_b
-        .telepathy
-        .join_room(room_members)
-        .await
-        .expect("client b should rejoin room");
     wait_for_room_join_count(&call_states_a, &peer_b, 3).await;
 
     wait_for_no_extra_room_leave(&call_states_a, &peer_b, 2, Duration::from_secs(2)).await;
@@ -1294,7 +1279,7 @@ async fn room_reconnect_does_not_emit_stale_room_leave() {
     )
     .await;
 
-    let mut client_b = build_client_with_options(
+    let client_b = build_client_with_options(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -1307,7 +1292,7 @@ async fn room_reconnect_does_not_emit_stale_room_leave() {
         ),
         Arc::new(Mutex::new(Vec::new())),
         None,
-        ManagerLifecycle::RevisionCycles(2),
+        ManagerLifecycle::Single,
     )
     .await;
 
@@ -1337,14 +1322,9 @@ async fn room_reconnect_does_not_emit_stale_room_leave() {
 
     // Simulate a transport drop and reconnect while the room call stays active.
     client_b.is_active.store(false, Relaxed);
-    client_b.stop_session_and_wait_for_runtime(&contact_a).await;
+    client_b.remove_contact(&contact_a).await;
     client_b.telepathy.start_session(&contact_a).await;
     wait_for_sessions(&client_b, &contact_a, &client_a, &contact_b).await;
-    client_b
-        .telepathy
-        .join_room(room_members)
-        .await
-        .expect("client b should rejoin room");
 
     wait_for_room_join_count(&call_states_a, &peer_b, 2).await;
     wait_for_no_extra_room_leave(&call_states_a, &peer_b, 1, Duration::from_secs(2)).await;
@@ -2069,7 +2049,7 @@ async fn room_peer_leave_and_rejoin_reestablishes_mesh() {
     )
     .await;
 
-    let mut client_c = build_client_with_options(
+    let client_c = build_client_with_options(
         relay_map,
         key_c,
         vec![contact_a.clone(), contact_b.clone()],
@@ -2082,7 +2062,7 @@ async fn room_peer_leave_and_rejoin_reestablishes_mesh() {
         ),
         call_states_c.clone(),
         None,
-        ManagerLifecycle::RevisionCycles(2),
+        ManagerLifecycle::Single,
     )
     .await;
 
@@ -2152,10 +2132,10 @@ async fn room_peer_leave_and_rejoin_reestablishes_mesh() {
         "client b should observe exactly one RoomLeave(C) after C's end_call; got states={after_leave_b:?}"
     );
 
-    // The manager revision refreshes every transport, giving the new `Join` a
-    // different `connection_id` from the old `Leave` on both sides.
+    // Removing A retires C's session with A, so the new `Join` arrives on a
+    // new connection, with a different `connection_id` from the old `Leave`.
     client_c.is_active.store(false, Relaxed);
-    client_c.stop_session_and_wait_for_runtime(&contact_a).await;
+    client_c.remove_contact(&contact_a).await;
     client_c.telepathy.start_session(&contact_a).await;
     wait_for_sessions(&client_c, &contact_a, &client_a, &contact_c).await;
     wait_for_sessions(&client_c, &contact_b, &client_b, &contact_c).await;

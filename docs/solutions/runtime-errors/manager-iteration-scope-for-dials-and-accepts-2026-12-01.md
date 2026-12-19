@@ -47,6 +47,12 @@ the UI showed a connected session on a dead endpoint.
 
 ## Fix
 
+> **Update (2026-12-18).** `stop_session()` no longer replaces the desired
+> runtime: removing a contact retires only that peer. Dial, accept and room
+> workers now race a per-peer token alongside the iteration scope, and `admit`
+> refuses a cancelled one. See
+> [contact-removal-replaced-the-runtime](contact-removal-replaced-the-runtime-2026-12-18.md).
+
 - `session_manager` creates `iteration_scope`, a child of the runtime's
   `CancellationToken`, and cancels it as the first teardown step. It is
   therefore cancelled by a runtime replacement, by the teardown, and (via the

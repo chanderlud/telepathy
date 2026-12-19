@@ -102,6 +102,7 @@ impl DirectCall {
                     None,
                     None,
                     &CancellationToken::new(),
+                    &CancellationToken::new(),
                     &directory,
                 )
                 .await

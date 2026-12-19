@@ -43,14 +43,20 @@ where
         };
 
         let peer_id = connection.remote_id();
+        // Captured before the lookup: removing this contact cancels it, so an accept
+        // that was waiting for the frontend cannot publish the removed contact.
+        let peer_scope = self.runtime.peer_scope(peer_id);
         let contact = select! {
             biased;
             _ = self.runtime.stop_manager.cancelled() => None,
             _ = iteration_cancellation.cancelled() => None,
+            _ = peer_scope.cancelled() => None,
             contact = self.callbacks.get_contact(peer_id.to_vec()) => Some(contact),
         };
         let Some(contact) = contact.filter(|_| {
-            !iteration_cancellation.is_cancelled() && !self.runtime.stop_manager.is_cancelled()
+            !iteration_cancellation.is_cancelled()
+                && !self.runtime.stop_manager.is_cancelled()
+                && !peer_scope.is_cancelled()
         }) else {
             connection.close(VarInt::from_u32(0), b"manager stopped");
             return;
@@ -80,6 +86,7 @@ where
                 candidate_attempt,
                 None,
                 &iteration_cancellation,
+                &peer_scope,
                 &directory,
             )
             .await
@@ -97,6 +104,9 @@ where
         directory: DirectoryHandle,
     ) {
         let peer = launch.peer;
+        // Room dials are not keyed by the contact list: a removal before this
+        // launch does not affect it, one after it ends it.
+        let peer_scope = self.runtime.peer_scope(peer);
         self.emit_outbound_status(
             &directory,
             peer,
@@ -114,6 +124,9 @@ where
             _ = iteration_scope.cancelled() => {
                 debug!(event = "room_outbound_connection_manager_canceled", peer.id = %peer);
             }
+            _ = peer_scope.cancelled() => {
+                debug!(event = "room_outbound_connection_peer_retired", peer.id = %peer);
+            }
             result = endpoint.connect(peer, ALPN) => {
                 match result {
                     Ok(connection) => {
@@ -130,6 +143,7 @@ where
                                 None,
                                 None,
                                 &iteration_scope,
+                                &peer_scope,
                             &directory,
                         )
                             .await
@@ -158,6 +172,7 @@ where
         peer: PublicKey,
         endpoint: Endpoint,
         iteration_scope: CancellationToken,
+        peer_scope: CancellationToken,
         directory: DirectoryHandle,
     ) {
         // Held until the dial fails or its session has resolved any collision.
@@ -171,7 +186,7 @@ where
             peer,
             generation,
             SessionStatus::Connecting,
-            Some(&iteration_scope),
+            Some([&iteration_scope, &peer_scope]),
         )
         .await;
 
@@ -214,6 +229,10 @@ where
             _ = iteration_scope.cancelled() => {
                 warn!(event = "outbound_connection_canceled", peer = %peer);
             }
+            // Removing the contact ends its dial; the worker still completes its attempt.
+            _ = peer_scope.cancelled() => {
+                info!(event = "outbound_connection_peer_retired", peer.id = %peer);
+            }
             result = connect_future => {
                 if let Some(connection) = result {
                     info!(event = "connect_succeeded", peer.id = %peer);
@@ -225,6 +244,7 @@ where
                             None,
                             Some(in_flight),
                             &iteration_scope,
+                            &peer_scope,
                         &directory,
                     )
                         .await
@@ -247,20 +267,20 @@ where
 
     /// Emits the session status for an outbound connection unless a newer
     /// attempt superseded it or a live session makes `Inactive` stale. With
-    /// `answer_within`, waits for the frontend to answer until that scope ends.
+    /// `answer_within`, waits for the frontend to answer until either scope ends.
     async fn emit_outbound_status(
         &self,
         directory: &DirectoryHandle,
         peer: PublicKey,
         generation: u64,
         status: SessionStatus,
-        answer_within: Option<&CancellationToken>,
+        answer_within: Option<[&CancellationToken; 2]>,
     ) {
         let inactive = matches!(status, SessionStatus::Inactive);
         match directory.outbound_status(peer, generation, inactive).await {
             StatusDecision::Emit => match answer_within {
                 None => self.events.session_status(status, peer),
-                Some(scope) => {
+                Some([scope, peer_scope]) => {
                     let answered = self
                         .events
                         .emit_and_wait(Observation::Session(status, peer));
@@ -269,6 +289,7 @@ where
                         biased;
                         _ = self.runtime.stop_manager.cancelled() => {}
                         _ = scope.cancelled() => {}
+                        _ = peer_scope.cancelled() => {}
                         _ = answered => {}
                     }
                 }

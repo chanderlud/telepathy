@@ -10,6 +10,7 @@ use super::{
 use crate::internal::call::slot::CallSlot;
 use crate::internal::directory::CurrentDirectory;
 use crate::internal::frontend_events::FrontendEvents;
+use crate::internal::runtime::intent::RecordedStart;
 use crate::internal::session::Sessions;
 use crate::internal::{
     Result, call::slot::CallSlotState, callbacks::CoreCallbacks, error::ErrorKind,
@@ -112,7 +113,12 @@ impl ManagerHandle {
         contact: &Contact,
     ) -> Result<()> {
         runtime.require_manager_started()?;
-        let (revision, superseded, ready) = runtime.record_start(contact).await?;
+        let RecordedStart {
+            revision,
+            peer_revision,
+            superseded,
+            ready,
+        } = runtime.record_start(contact).await?;
         let ReadyRuntime { queue, directory } = match ready {
             Some(ready) => ready,
             None => match runtime.await_runtime_applied(Some(revision), None).await? {
@@ -146,6 +152,7 @@ impl ManagerHandle {
                 .submit_start(
                     Arc::clone(runtime),
                     revision,
+                    peer_revision,
                     queue.clone(),
                     permit,
                     contact.peer_id,

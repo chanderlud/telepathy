@@ -2425,10 +2425,11 @@ async def test_session_remove_contact_with_parked_outgoing_dial(
     """manager_dials-1 through stop_session: deleting a contact while another dial is parked.
 
     alice has a live session to bob and a dial to carol parked in her
-    Connecting callback. She deletes bob, which tears down the manager
-    iteration; the parked dial misses that teardown. Afterwards bob must have
-    no session (he never dials back) and the manager must come back: a session
-    to carol connects.
+    Connecting callback. She deletes bob. Since removal retires only the
+    removed contact (fix plan phase 3), the parked dial to carol is a
+    bystander that must survive it; before, removal tore the manager iteration
+    down and the parked dial missed that teardown. Afterwards bob must have no
+    session (he never dials back) and a session to carol connects.
     """
     _ = profile
     await _remove_contact_while_parked(
@@ -2507,9 +2508,11 @@ async def test_session_remove_contact_with_parked_incoming_accept(
     """session_collision-2: deleting a contact while another contact's accept is parked.
 
     alice has a live session to bob; carol dials her and the accept parks in
-    alice's get_contact lookup for carol. alice deletes bob. The released accept
-    must not publish a session on the torn-down iteration: bob has no session
-    afterwards and the manager comes back, so a session to carol connects.
+    alice's get_contact lookup for carol. alice deletes bob, which retires only
+    bob (fix plan phase 3; before, it tore the iteration down under the parked
+    accept). bob has no session afterwards and a session to carol connects.
+    The torn-down-iteration case is covered in core by
+    race_session_collision_restart_lets_parked_incoming_session_survive.
     """
     _ = profile
     await _remove_contact_while_parked(
@@ -2576,8 +2579,8 @@ async def _remove_contact_while_parked(
     await _release_stall(alice, "alice", stall_kind)
     await _expect_no_ghost_session(alice, bob_peer_id, finding, release_index)
 
-    # The removal's runtime must have been applied: start_session waits for
-    # it (bounded) and a session to carol connects.
+    # The manager is running (a removal no longer restarts it): start_session
+    # returns promptly and a session to carol connects.
     carol_index = len(alice.stdout_lines())
     try:
         response = await asyncio.wait_for(

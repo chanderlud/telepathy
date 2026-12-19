@@ -432,10 +432,11 @@ where
         Ok(())
     }
 
-    /// Stops a specific session (called when a contact is deleted)
+    /// Retires one contact (called when it is deleted). Its session, dial,
+    /// accept and pending call end; every other session, including a call with
+    /// another peer, keeps running, and the runtime is not replaced.
     pub async fn stop_session(&self, contact: &Contact) {
-        self.runtime
-            .remove_desired_contact_infallible(contact.peer_id);
+        self.runtime.retire_contact(contact.peer_id);
         // clear volume cache entry for contact
         if let Err(error) = self.audio.reset_peer_output_volume(&contact.peer_id) {
             error!("reset_peer_output_volume failed: {}", error);

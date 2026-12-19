@@ -175,6 +175,15 @@ impl PendingSessionCandidateRegistry {
             .is_none_or(|candidate| candidate.id != id || candidate.cancellation.is_cancelled())
     }
 
+    /// Cancels `peer`'s candidate and completes its resolution, as
+    /// [`Self::cancel_all`] does for every peer.
+    pub(crate) fn cancel_peer(&self, peer: PublicKey) {
+        if let Some(candidate) = self.inner.lock().unwrap().get(&peer) {
+            candidate.cancellation.cancel();
+            candidate.resolution.completion.cancel();
+        }
+    }
+
     pub(crate) fn promote(&self, peer: PublicKey, id: Uuid) {
         let mut candidates = self.inner.lock().unwrap();
         if let Some(candidate) = candidates.get(&peer).filter(|candidate| candidate.id == id) {

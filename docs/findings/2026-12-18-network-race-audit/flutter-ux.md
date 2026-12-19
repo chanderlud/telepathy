@@ -370,3 +370,7 @@ forced with held-open `Completer`s (asset loads) and `runZonedGuarded`
 (unhandled errors), never with sleeps. Determinism: the file was run five
 times (three consecutive, once with every core saturated by busy loops, once
 after formatting); every test failed on every run at its named assertion.
+
+## Resolution: ux-2
+
+Fixed in core, not in the UI (phase 3 of the [fix plan](../../plans/2026-12-18-002-fix-network-race-audit-findings-plan.md#phase-3-removing-a-contact-retires-only-that-contact)): removing a contact no longer replaces the runtime, so deleting a contact during a call with someone else leaves that call running. The UI keeps its lock on deleting the call's own contact. The Flutter test `ux-2: deleting a contact while on a call with someone else is refused` asserted the UI-lock contract and was deleted; the core and system recreations of facade-1 guard the behavior. See [facade.md](facade.md#resolution-facade-1).
