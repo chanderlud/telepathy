@@ -3,10 +3,11 @@
 
 use super::common;
 use super::common::{
-    ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, PendingAcceptProbe,
-    TwoClientShutdownGuard, assert_call_slot_idle, build_client, build_client_with_accept_probe,
-    build_client_with_lookup_contacts, build_client_with_options_and_initial_contacts,
-    call_state_snapshot, init_test_tracing, log_lines_containing, shared_relay_map,
+    ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, Observe, PendingAcceptProbe,
+    RecordingCoreCallbacks, TwoClientShutdownGuard, accept_call, assert_call_slot_idle,
+    build_client, build_client_with_accept_probe, build_client_with_lookup_contacts,
+    build_client_with_options_and_initial_contacts, call_state_snapshot, in_process_network_config,
+    init_test_tracing, log_lines_containing, observe, resolve_contact, shared_relay_map,
     start_ready_manager, wait_for_connected, wait_for_initial_sessions, wait_for_log_line,
     wait_for_log_line_count, wait_for_sessions, wait_for_stable_session_pair,
 };
@@ -18,11 +19,10 @@ use std::time::Duration;
 use telepathy_audio::devices::{AudioHost, MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::call::slot::CallSlotState;
-use telepathy_core::internal::callbacks::{MockCoreCallbacks, MockCoreStatisticsCallback};
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{
-    CallState, CodecConfig, NetworkConfig, ScreenshareConfig, SessionStatus,
+    CallState, ChatMessage, CodecConfig, ScreenshareConfig, SessionStatus, Statistics,
 };
 use tokio::sync::Notify;
 
@@ -81,9 +81,9 @@ impl CallbackPark {
     }
 }
 
-/// Minimal callback mock for the client whose call teardown must be parked: every
+/// Minimal callback set for the client whose call teardown must be parked: every
 /// observation resolves immediately except `statistics_callback().post` and
-/// `message_received` once their park is armed. Mirrors `construct_mock_callbacks` in
+/// `message_received` once their park is armed. Mirrors `recording_callbacks` in
 /// `common.rs` minus the probes this module does not need (the shared constructor has no
 /// control point for `post` or chat delivery).
 fn stats_parked_callbacks(
@@ -92,48 +92,17 @@ fn stats_parked_callbacks(
     park: CallbackPark,
     chat_park: CallbackPark,
     accept_handle: fn() -> tokio::task::JoinHandle<bool>,
-) -> MockCoreCallbacks {
-    let mut mock = MockCoreCallbacks::new();
+) -> RecordingCoreCallbacks {
     let lookup_contacts = contacts.clone();
 
-    mock.expect_session_status()
-        .returning(|_, _| Box::pin(async {}));
-
-    mock.expect_manager_state()
-        .times(..)
-        .returning(|_| Box::pin(async {}));
-
-    mock.expect_get_contacts().returning(move || {
-        let contacts = contacts.clone();
-        Box::pin(async move { contacts })
-    });
-
-    mock.expect_get_contact()
-        .returning(move |peer_id: Vec<u8>| {
-            let contacts = lookup_contacts.clone();
-            Box::pin(async move {
-                contacts
-                    .iter()
-                    .find(|contact| contact.get_peer_id().as_bytes() == peer_id.as_slice())
-                    .cloned()
-            })
-        });
-
-    mock.expect_video_lifecycle()
-        .times(..)
-        .returning(|_| Box::pin(async {}));
-
-    mock.expect_get_accept_handle()
-        .returning(move |_, _, _| accept_handle());
-
-    mock.expect_call_state().returning(move |state| {
+    let call_state: Observe<CallState> = observe(move |state| {
         let call_states = call_states.clone();
         Box::pin(async move {
             call_states.lock().unwrap().push(state);
         })
     });
 
-    mock.expect_message_received().returning(move |_| {
+    let message_received: Observe<ChatMessage> = observe(move |_| {
         let chat_park = chat_park.clone();
         Box::pin(async move {
             if chat_park.armed.load(Relaxed) {
@@ -142,21 +111,39 @@ fn stats_parked_callbacks(
         })
     });
 
-    mock.expect_statistics_callback().returning(move || {
-        let park = park.clone();
-        let mut mock = MockCoreStatisticsCallback::new();
-        mock.expect_post().returning(move |_| {
-            let park = park.clone();
-            Box::pin(async move {
-                if park.armed.load(Relaxed) {
-                    park.wait_released().await;
-                }
-            })
-        });
-        mock
+    let get_contact = resolve_contact(move |peer_id| {
+        let contacts = lookup_contacts.clone();
+        Box::pin(async move {
+            contacts
+                .iter()
+                .find(|contact| contact.get_peer_id().as_bytes() == peer_id.as_slice())
+                .cloned()
+        })
     });
 
-    mock
+    let get_accept_handle = accept_call(move |_, _, _| accept_handle());
+
+    let statistics: Observe<Statistics> = observe(move |_| {
+        let park = park.clone();
+        Box::pin(async move {
+            if park.armed.load(Relaxed) {
+                park.wait_released().await;
+            }
+        })
+    });
+
+    RecordingCoreCallbacks {
+        contacts,
+        call_state: Some(call_state),
+        message_received: Some(message_received),
+        get_contact: Some(get_contact),
+        get_accept_handle: Some(get_accept_handle),
+        statistics: Some(statistics),
+        session_status: None,
+        manager_state: None,
+        video_lifecycle: None,
+        exact_lifecycle: None,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -174,16 +161,9 @@ async fn build_client_with_stats_park<H>(
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    let network_config = NetworkConfig::mock(
-        0,
-        relay_map,
-        None,
-        None,
-        None,
-        Some(common::shared_address_lookup().clone()),
-    );
+    let network_config = in_process_network_config(0, relay_map);
     let mock = stats_parked_callbacks(contacts, call_states, park, chat_park, accept_handle);
-    let mut telepathy: common::MockTelepathyHandle<H> = TelepathyHandle::new(
+    let mut telepathy: common::RecordingTelepathyHandle<H> = TelepathyHandle::new(
         host,
         &network_config,
         &ScreenshareConfig::default(),

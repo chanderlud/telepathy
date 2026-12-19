@@ -6,8 +6,8 @@ use atomic_float::AtomicF32;
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use iroh::RelayMap;
 use iroh::RelayUrl;
-#[cfg(feature = "integration-testing")]
 use iroh::address_lookup::memory::MemoryLookup;
+use iroh::tls::CaTlsConfig;
 pub use iroh::{PublicKey, SecretKey};
 use serde::{Serialize, Serializer};
 use speedy::{Readable, Writable};
@@ -392,9 +392,16 @@ pub struct NetworkConfig {
 
     pub(crate) pkarr_relay: Arc<StdRwLock<Option<Url>>>,
 
-    /// Test-only in-process address discovery.
-    #[cfg(feature = "integration-testing")]
+    /// Replaces PKARR / DNS address discovery when set. `None` (the default) uses
+    /// the production lookups configured above. In-process multi-peer setups install
+    /// a shared [`MemoryLookup`] so peers resolve each other without touching DNS or
+    /// a PKARR relay.
     pub(crate) address_lookup: Arc<StdRwLock<Option<MemoryLookup>>>,
+
+    /// TLS configuration for relay connections. `None` (the default) verifies relay
+    /// certificates against the platform roots. Peers that reach their relay through
+    /// a private CA or a self-signed certificate pass a matching configuration here.
+    pub(crate) tls_config: Arc<StdRwLock<Option<CaTlsConfig>>>,
 }
 
 impl NetworkConfig {
@@ -435,29 +442,9 @@ impl NetworkConfig {
             dns_endpoint: Arc::new(StdRwLock::new(dns_endpoint_value)),
             dns_origin_domain: Arc::new(StdRwLock::new(dns_origin_domain)),
             pkarr_relay: Arc::new(StdRwLock::new(pkarr_relay_value)),
-            #[cfg(feature = "integration-testing")]
             address_lookup: Arc::new(StdRwLock::new(None)),
+            tls_config: Arc::new(StdRwLock::new(None)),
         })
-    }
-
-    #[cfg(feature = "integration-testing")]
-    pub fn mock(
-        listen_port: u16,
-        relay_map: &RelayMap,
-        dns_endpoint: Option<&str>,
-        dns_origin_domain: Option<&str>,
-        pkarr_relay: Option<Url>,
-        address_lookup: Option<MemoryLookup>,
-    ) -> Self {
-        Self {
-            listen_port: Arc::new(AtomicU16::new(listen_port)),
-            bind_addresses: Arc::new(StdRwLock::new(vec![IpAddr::V4(Ipv4Addr::UNSPECIFIED)])),
-            relays: Arc::new(StdRwLock::new(Some(relay_map.clone()))),
-            dns_endpoint: Arc::new(StdRwLock::new(dns_endpoint.and_then(|s| s.parse().ok()))),
-            dns_origin_domain: Arc::new(StdRwLock::new(dns_origin_domain.map(String::from))),
-            pkarr_relay: Arc::new(StdRwLock::new(pkarr_relay)),
-            address_lookup: Arc::new(StdRwLock::new(address_lookup)),
-        }
     }
 
     /// Atomically validate every field and apply the new configuration.
@@ -602,22 +589,31 @@ impl NetworkConfig {
             .collect()
     }
 
-    /// Returns a clone of the test-only address lookup
-    #[cfg(feature = "integration-testing")]
-    pub fn get_address_lookup(&self) -> Option<MemoryLookup> {
-        self.address_lookup
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+    /// Replaces the relay map with `relays` as given, keeping per-relay settings a URL
+    /// alone cannot carry (the QUIC address-discovery port in particular); `None`
+    /// removes every relay. Applies to every endpoint built afterwards. [`Self::update`]
+    /// is the string-based, multi-field path the frontend uses.
+    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
+    pub fn set_relay_map(&self, relays: Option<RelayMap>) {
+        *self.relays.write().expect("relays lock poisoned") = relays;
     }
 
-    /// Replaces the test-only address lookup
-    #[cfg(feature = "integration-testing")]
+    /// Replaces PKARR / DNS address discovery with `lookup`; `None` restores the
+    /// production lookups. Applies to every endpoint built afterwards.
+    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
     pub fn set_address_lookup(&self, lookup: Option<MemoryLookup>) {
         *self
             .address_lookup
             .write()
             .expect("address_lookup lock poisoned") = lookup;
+    }
+
+    /// Sets the TLS configuration used for relay connections; `None` restores
+    /// verification against the platform roots. Applies to every endpoint built
+    /// afterwards.
+    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
+    pub fn set_tls_config(&self, config: Option<CaTlsConfig>) {
+        *self.tls_config.write().expect("tls_config lock poisoned") = config;
     }
 }
 
@@ -630,8 +626,8 @@ impl Default for NetworkConfig {
             dns_endpoint: Arc::new(StdRwLock::new(None)),
             dns_origin_domain: Arc::new(StdRwLock::new(None)),
             pkarr_relay: Arc::new(StdRwLock::new(None)),
-            #[cfg(feature = "integration-testing")]
             address_lookup: Arc::new(StdRwLock::new(None)),
+            tls_config: Arc::new(StdRwLock::new(None)),
         }
     }
 }

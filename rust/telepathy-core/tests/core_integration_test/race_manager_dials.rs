@@ -2,8 +2,9 @@
 //! See docs/findings/2026-12-01-core-race-hunt/manager_dials.md
 
 use super::common::{
-    DEFAULT_SAMPLE_RATE, ManagerLifecycle, build_client_with_options, init_test_tracing,
-    shared_address_lookup, shared_relay_map, start_ready_manager,
+    DEFAULT_SAMPLE_RATE, ManagerLifecycle, Observe, RecordingCoreCallbacks, accept_call,
+    build_client_with_options, in_process_network_config, init_test_tracing, observe,
+    resolve_contact, shared_relay_map, start_ready_manager,
 };
 use iroh::{PublicKey, RelayMap, SecretKey};
 use std::collections::HashMap;
@@ -13,11 +14,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::TelepathyHandle;
-use telepathy_core::internal::callbacks::{MockCoreCallbacks, MockCoreStatisticsCallback};
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{
-    CallState, CodecConfig, ManagerState, NetworkConfig, ScreenshareConfig, SessionStatus,
+    CallState, CodecConfig, ManagerState, ScreenshareConfig, SessionStatus,
 };
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
@@ -25,7 +25,7 @@ use tokio::time::sleep;
 use tracing::info;
 
 type Host = MockAudioHost<MockAudioInput, MockAudioOutput>;
-type MockHandle = TelepathyHandle<MockCoreCallbacks, Host>;
+type RecordingHandle = super::common::RecordingTelepathyHandle<Host>;
 
 /// Cloneable record of `session_status` callbacks that can park the dial task
 /// inside its `Connecting` emission. Copied from `common.rs`'s
@@ -220,58 +220,42 @@ impl ManagerStoppedGate {
 }
 
 struct GatedClient {
-    telepathy: MockHandle,
+    telepathy: RecordingHandle,
     status_probe: ParkedStatusProbe,
     lookup_park: ContactLookupPark,
 }
 
-fn construct_mock_callbacks_with_stopped_gate(
+fn callbacks_with_stopped_gate(
     contacts: Vec<Contact>,
     call_states: Arc<Mutex<Vec<CallState>>>,
     status_probe: ParkedStatusProbe,
     lookup_park: ContactLookupPark,
     stopped_gate: ManagerStoppedGate,
-) -> MockCoreCallbacks {
-    let mut mock = MockCoreCallbacks::new();
+) -> RecordingCoreCallbacks {
+    let session_status: Observe<(SessionStatus, PublicKey)> =
+        observe(move |(status, peer): (SessionStatus, PublicKey)| {
+            info!("session status got called {status:?} {peer}");
+            let park_connecting = status_probe.record(peer.as_bytes(), status.clone());
+            let status_probe = status_probe.clone();
+            Box::pin(async move {
+                if park_connecting {
+                    status_probe.wait_for_connecting_release().await;
+                }
+            })
+        });
 
-    mock.expect_session_status().returning(move |status, peer| {
-        info!("session status got called {status:?} {peer}");
-        let park_connecting = status_probe.record(peer.as_bytes(), status.clone());
-        let status_probe = status_probe.clone();
+    let manager_state: Observe<ManagerState> = observe(move |state| {
+        let gate = stopped_gate.clone();
         Box::pin(async move {
-            if park_connecting {
-                status_probe.wait_for_connecting_release().await;
+            if matches!(state, ManagerState::Stopped) {
+                gate.wait_released().await;
             }
         })
     });
 
-    let gate = stopped_gate;
-    mock.expect_manager_state()
-        .withf(|state| matches!(state, ManagerState::Stopped))
-        .times(..)
-        .returning(move |_| {
-            let gate = gate.clone();
-            Box::pin(async move { gate.wait_released().await })
-        });
-
-    mock.expect_manager_state()
-        .withf(|state| {
-            matches!(
-                state,
-                ManagerState::Starting | ManagerState::Active | ManagerState::Failed
-            )
-        })
-        .times(..)
-        .returning(|_| Box::pin(async move {}));
-
-    let contacts_for_list = contacts.clone();
-    mock.expect_get_contacts().returning(move || {
-        let contacts = contacts_for_list.clone();
-        Box::pin(async move { contacts })
-    });
-
-    mock.expect_get_contact().returning(move |peer_id| {
-        let contacts = contacts.clone();
+    let contacts_for_lookup = contacts.clone();
+    let get_contact = resolve_contact(move |peer_id| {
+        let contacts = contacts_for_lookup.clone();
         let lookup_park = lookup_park.clone();
         Box::pin(async move {
             lookup_park.wait_if_parked(&peer_id).await;
@@ -282,16 +266,9 @@ fn construct_mock_callbacks_with_stopped_gate(
         })
     });
 
-    mock.expect_video_lifecycle()
-        .times(..)
-        .returning(move |_| Box::pin(async move {}));
+    let get_accept_handle = accept_call(|_, _, _| tokio::spawn(async { true }));
 
-    mock.expect_get_accept_handle().returning(move |_, _, _| {
-        info!("accept call called");
-        tokio::spawn(async move { true })
-    });
-
-    mock.expect_call_state().returning(move |state| {
+    let call_state: Observe<CallState> = observe(move |state| {
         info!("got call state: {state:?}");
         let call_states = call_states.clone();
         Box::pin(async move {
@@ -299,14 +276,18 @@ fn construct_mock_callbacks_with_stopped_gate(
         })
     });
 
-    mock.expect_statistics_callback().returning(|| {
-        let mut mock = MockCoreStatisticsCallback::new();
-        mock.expect_post()
-            .returning(move |_| Box::pin(async move {}));
-        mock
-    });
-
-    mock
+    RecordingCoreCallbacks {
+        contacts,
+        session_status: Some(session_status),
+        manager_state: Some(manager_state),
+        call_state: Some(call_state),
+        get_contact: Some(get_contact),
+        get_accept_handle: Some(get_accept_handle),
+        video_lifecycle: None,
+        message_received: None,
+        statistics: None,
+        exact_lifecycle: None,
+    }
 }
 
 async fn build_gated_client(
@@ -317,19 +298,12 @@ async fn build_gated_client(
     host: Host,
     stopped_gate: ManagerStoppedGate,
 ) -> GatedClient {
-    let network_config = NetworkConfig::mock(
-        0,
-        relay_map,
-        None,
-        None,
-        None,
-        Some(shared_address_lookup().clone()),
-    );
+    let network_config = in_process_network_config(0, relay_map);
     let screenshare = ScreenshareConfig::default();
     let overlay = Overlay::default();
     let status_probe = ParkedStatusProbe::default();
     let lookup_park = ContactLookupPark::default();
-    let mock = construct_mock_callbacks_with_stopped_gate(
+    let mock = callbacks_with_stopped_gate(
         contacts,
         Arc::new(Mutex::new(Vec::new())),
         status_probe.clone(),
@@ -337,7 +311,7 @@ async fn build_gated_client(
         stopped_gate,
     );
 
-    let mut telepathy: MockHandle = TelepathyHandle::new(
+    let mut telepathy: RecordingHandle = TelepathyHandle::new(
         host,
         &network_config,
         &screenshare,
@@ -377,7 +351,7 @@ async fn build_peer_client(
     identity: SecretKey,
     contacts: Vec<Contact>,
     codec_config: &CodecConfig,
-) -> MockHandle {
+) -> RecordingHandle {
     build_client_with_options(
         relay_map,
         identity,
@@ -393,7 +367,7 @@ async fn build_peer_client(
 }
 
 /// Polls the authoritative session map until `peer` has a session.
-async fn wait_until_session_installed(telepathy: &MockHandle, peer: &PublicKey) {
+async fn wait_until_session_installed(telepathy: &RecordingHandle, peer: &PublicKey) {
     loop {
         if telepathy.session(peer).await.is_some() {
             return;
@@ -458,7 +432,7 @@ async fn restart_with_parked_task_released_after_teardown(
 
 /// Polls the live directory (the same idiom as common::wait_for_sessions)
 /// until the iteration's drain has removed the pre-existing session for peer.
-async fn wait_until_session_drained(telepathy: &MockHandle, peer: &PublicKey) {
+async fn wait_until_session_drained(telepathy: &RecordingHandle, peer: &PublicKey) {
     let mut poll = tokio::time::interval(Duration::from_millis(20));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {

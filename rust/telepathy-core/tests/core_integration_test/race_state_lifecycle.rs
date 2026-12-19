@@ -4,27 +4,25 @@
 //! these tests reproduce. Every test here FAILS on the current code.
 
 use super::common::{
-    DEFAULT_SAMPLE_RATE, ManagerLifecycle, build_client, build_client_with_options,
-    call_state_snapshot, init_test_tracing, shared_address_lookup, shared_relay_map,
-    wait_for_connected, wait_for_sessions, wait_for_slot_idle,
+    DEFAULT_SAMPLE_RATE, ManagerLifecycle, Observe, RecordingCoreCallbacks,
+    RecordingTelepathyHandle, accept_call, build_client, build_client_with_options,
+    call_state_snapshot, in_process_network_config, init_test_tracing, observe,
+    shared_address_lookup, shared_relay_map, wait_for_connected, wait_for_sessions,
+    wait_for_slot_idle,
 };
-use iroh::SecretKey;
+use iroh::{PublicKey, SecretKey};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::TelepathyHandle;
-use telepathy_core::internal::callbacks::{MockCoreCallbacks, MockCoreStatisticsCallback};
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::{
-    CallState, CodecConfig, Contact, ManagerState, NetworkConfig, ScreenshareConfig,
+    CallState, CodecConfig, Contact, ManagerState, NetworkConfig, ScreenshareConfig, SessionStatus,
 };
 use tokio::sync::Notify;
 use tokio::time::{Duration, timeout};
 
-type MockHandle = TelepathyHandle<
-    telepathy_core::internal::callbacks::MockCoreCallbacks,
-    MockAudioHost<MockAudioInput, MockAudioOutput>,
->;
+type RecordingHandle = RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>;
 
 /// Parks the manager task inside a `manager_state` delivery until the test
 /// releases it. Models a frontend that stops servicing callbacks exactly when
@@ -75,14 +73,7 @@ impl CallbackGate {
 }
 
 fn runtime_config() -> NetworkConfig {
-    NetworkConfig::mock(
-        0,
-        shared_relay_map(),
-        None,
-        None,
-        None,
-        Some(shared_address_lookup().clone()),
-    )
+    in_process_network_config(0, shared_relay_map())
 }
 
 /// Records every `manager_state` invocation (the moment the callback is called,
@@ -127,7 +118,7 @@ impl ManagerStateLog {
     }
 }
 
-/// Minimal callback set mirroring `construct_mock_callbacks` (single manager
+/// Minimal callback set mirroring `recording_callbacks` (single manager
 /// lifecycle, no contacts) with the `Stopped` observation parked on `stopped`
 /// and, when given, the `Starting` observation parked on `starting`.
 /// Every other observation resolves immediately so the only stall in the
@@ -137,91 +128,46 @@ fn gated_callbacks(
     starting: Option<CallbackGate>,
     stopped: CallbackGate,
     log: ManagerStateLog,
-) -> MockCoreCallbacks {
-    let mut mock = MockCoreCallbacks::new();
+) -> RecordingCoreCallbacks {
+    let session_status: Observe<(SessionStatus, PublicKey)> = observe(|_| Box::pin(async {}));
 
-    mock.expect_session_status()
-        .returning(|_, _| Box::pin(async {}));
-
-    match starting {
-        Some(gate) => {
-            let log = log.clone();
-            mock.expect_manager_state()
-                .withf(|state| matches!(state, ManagerState::Starting))
-                .times(..)
-                .returning(move |state| {
-                    log.record(&state);
-                    let gate = gate.clone();
-                    Box::pin(async move { gate.wait_released().await })
-                });
-        }
-        None => {
-            let log = log.clone();
-            mock.expect_manager_state()
-                .withf(|state| matches!(state, ManagerState::Starting))
-                .times(..)
-                .returning(move |state| {
-                    log.record(&state);
-                    Box::pin(async {})
-                });
-        }
-    }
-
-    let active_log = log.clone();
-    mock.expect_manager_state()
-        .withf(|state| matches!(state, ManagerState::Active))
-        .times(..)
-        .returning(move |state| {
-            active_log.record(&state);
-            Box::pin(async {})
-        });
-
-    let stopped_log = log.clone();
-    mock.expect_manager_state()
-        .withf(|state| matches!(state, ManagerState::Stopped))
-        .times(..)
-        .returning(move |state| {
-            stopped_log.record(&state);
-            let gate = stopped.clone();
-            Box::pin(async move { gate.wait_released().await })
-        });
-
-    mock.expect_manager_state()
-        .withf(|state| matches!(state, ManagerState::Failed))
-        .times(..)
-        .returning(move |state| {
-            log.record(&state);
-            Box::pin(async {})
-        });
-
-    mock.expect_get_contacts()
-        .returning(|| Box::pin(async { Vec::new() }));
-    mock.expect_get_contact()
-        .returning(|_| Box::pin(async { None }));
-
-    mock.expect_video_lifecycle()
-        .times(..)
-        .returning(|_| Box::pin(async {}));
-
-    mock.expect_get_accept_handle()
-        .returning(|_, _, _| tokio::spawn(async { true }));
-
-    mock.expect_call_state().returning(|_| Box::pin(async {}));
-
-    mock.expect_statistics_callback().returning(|| {
-        let mut mock = MockCoreStatisticsCallback::new();
-        mock.expect_post().returning(move |_| Box::pin(async {}));
-        mock
+    let manager_state: Observe<ManagerState> = observe(move |state| {
+        log.record(&state);
+        let gate = match state {
+            ManagerState::Starting => starting.clone(),
+            ManagerState::Stopped => Some(stopped.clone()),
+            ManagerState::Active | ManagerState::Failed => None,
+        };
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.wait_released().await;
+            }
+        })
     });
 
-    mock
+    let get_accept_handle = accept_call(|_, _, _| tokio::spawn(async { true }));
+
+    let call_state: Observe<CallState> = observe(|_| Box::pin(async {}));
+
+    RecordingCoreCallbacks {
+        session_status: Some(session_status),
+        manager_state: Some(manager_state),
+        call_state: Some(call_state),
+        get_accept_handle: Some(get_accept_handle),
+        contacts: Vec::new(),
+        video_lifecycle: None,
+        message_received: None,
+        get_contact: None,
+        statistics: None,
+        exact_lifecycle: None,
+    }
 }
 
 fn gated_handle(
     starting: Option<&CallbackGate>,
     stopped: &CallbackGate,
     log: &ManagerStateLog,
-) -> MockHandle {
+) -> RecordingHandle {
     TelepathyHandle::new(
         MockAudioHost::new(
             MockAudioInput::default(),
@@ -237,7 +183,7 @@ fn gated_handle(
     )
 }
 
-async fn start_ready(handle: &mut MockHandle) {
+async fn start_ready(handle: &mut RecordingHandle) {
     let identity = SecretKey::generate();
     handle
         .set_identity(&identity.to_bytes())
@@ -661,7 +607,7 @@ async fn race_state_lifecycle_stop_session_during_active_call_emits_no_call_ende
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
 
-    // `stop_session` restarts the manager, so client a needs the multi-lifecycle mock.
+    // `stop_session` restarts the manager, so client a needs the multi-lifecycle recorder.
     let mut client_a = build_client_with_options(
         relay_map,
         key_a,
