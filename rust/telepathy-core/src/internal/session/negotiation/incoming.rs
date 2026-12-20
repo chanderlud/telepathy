@@ -431,6 +431,7 @@ where
                                         &mut pending_slot,
                                         call_state,
                                         args.room,
+                                        Some(args.offer_id),
                                     )
                                     .await?
                                 {

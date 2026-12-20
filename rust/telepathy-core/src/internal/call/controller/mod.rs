@@ -100,6 +100,10 @@ where
     }
 
     /// Gets everything ready for the call
+    ///
+    /// `accepted_offer` is the peer's offer this side answered with `HelloAck`. A
+    /// caller that hung up before the answer reached it withdraws that offer, and
+    /// the withdrawal ends this call.
     #[instrument(
         name = "call.handshake",
         skip_all,
@@ -109,6 +113,7 @@ where
         &self,
         io: &mut SessionIo<'_>,
         call_state: EarlyCallState,
+        accepted_offer: Option<u64>,
     ) -> Result<()> {
         let state = io.state;
         let call_slot = &self.call_slot;
@@ -141,7 +146,9 @@ where
         // show the overlay
         self.overlay.show();
 
-        let result = self.run_direct_call(io, call_state, expected_active).await;
+        let result = self
+            .run_direct_call(io, call_state, expected_active, accepted_offer)
+            .await;
 
         info!(event = "call_handshake_ended");
         // the call has ended; release only against the snapshot captured before the call ran.
@@ -198,6 +205,7 @@ where
         io: &mut SessionIo<'_>,
         call_state: EarlyCallState,
         owner: CallSlotSnapshot,
+        accepted_offer: Option<u64>,
     ) -> Result<Option<(String, bool)>> {
         let mut audio = self
             .devices
@@ -228,8 +236,11 @@ where
         let outcome = self
             .call_controller(
                 io,
-                owner,
-                call_state.peer,
+                ControlledCall {
+                    owner,
+                    peer: call_state.peer,
+                    accepted_offer,
+                },
                 audio.stream_errors(),
                 &mut chat_queue,
                 &mut video,
@@ -280,12 +291,16 @@ where
     async fn call_controller(
         &self,
         io: &mut SessionIo<'_>,
-        owner: CallSlotSnapshot,
-        peer: PublicKey,
+        call: ControlledCall,
         stream_errors: &mut UnboundedReceiver<AudioStreamError>,
         chat_queue: &mut Receiver<OutgoingChat>,
         video: &mut CallVideo<'_>,
     ) -> Result<CallControllerOutcome> {
+        let ControlledCall {
+            owner,
+            peer,
+            accepted_offer,
+        } = call;
         let state = io.state;
         let directory = io.directory;
         let identity = self.runtime.peer_id().await;
@@ -388,6 +403,20 @@ where
                                 write_message(io.send, &ProtocolMessage::video(reply)).await?;
                             }
                         }
+                        // The caller hung up while this side's HelloAck was in flight, so
+                        // it withdrew the offer this call answered and never joined. End
+                        // the call like a remote hang-up. The caller has already left, so
+                        // no goodbye follows.
+                        ProtocolMessage::Withdraw { offer_id } if Some(offer_id) == accepted_offer => {
+                            info!(event = "call_offer_withdrawn", peer.id = %peer, offer.id = offer_id);
+                            directory.incoming_offers().withdraw(peer, offer_id);
+                            let message = CallEndMessage::from_goodbye_reason(GoodbyeReason::None)
+                                .into_string();
+                            break Ok(CallControllerOutcome::Notify {
+                                message,
+                                remote: true,
+                            });
+                        }
                         _ => error!(event = "call_controller_unexpected_message", ?message),
                     }
                 },
@@ -403,6 +432,15 @@ where
 enum CallControllerOutcome {
     Silent,
     Notify { message: String, remote: bool },
+}
+
+/// The call a controller runs: the slot snapshot it owns, its peer and, when
+/// this side is the callee, the offer it answered.
+#[derive(Clone, Copy)]
+struct ControlledCall {
+    owner: CallSlotSnapshot,
+    peer: PublicKey,
+    accepted_offer: Option<u64>,
 }
 
 /// How a direct call ends when a teardown signal won over the controller. A call whose

@@ -115,6 +115,7 @@ where
                         pending_slot,
                         call_state.clone(),
                         args.room,
+                        None,
                     )
                     .await?
                 {
@@ -251,6 +252,7 @@ where
                                 pending_slot,
                                 call_state.clone(),
                                 args.room,
+                                Some(their_offer),
                             )
                             .await?
                         {
