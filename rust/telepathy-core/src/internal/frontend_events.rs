@@ -64,8 +64,10 @@ impl From<CallState> for Observation {
 /// binding posts the message to Dart. Completion is tracked separately, so a
 /// callback the frontend never answers delays neither later observations nor
 /// the task that emitted it. A peer's newer session status abandons its older
-/// unanswered one, so a stalled frontend retains one status per peer however
-/// often the connection monitor reports it.
+/// unanswered one that nobody waits for, so a stalled frontend retains one such
+/// status per peer however often the connection monitor reports it. A status
+/// emitted with [`Self::emit_and_wait`] (a dial waiting for its `Connecting`
+/// to be answered) is bounded by its waiter and is never abandoned this way.
 #[derive(Clone)]
 pub(crate) struct FrontendEvents {
     inner: Arc<Inner>,
@@ -281,8 +283,11 @@ where
                 Some(Dispatch::Deliver { observation, answered, mut cancellation, charge }) => {
                     // A session status's own token: a newer status for the peer
                     // cancels it, and so does its end, so the entry can be forgotten.
+                    // A status someone waits for keeps its delivery.
                     let mut session_token = None;
-                    if let Observation::Session(_, peer) = &observation {
+                    if let Observation::Session(_, peer) = &observation
+                        && answered.is_none()
+                    {
                         let superseded = cancellation
                             .as_ref()
                             .map_or_else(CancellationToken::new, CancellationToken::child_token);
@@ -415,6 +420,11 @@ mod tests {
         let amara = SecretKey::generate().public();
         let bjorn = SecretKey::generate().public();
 
+        // A dial waits for its Connecting to be answered; later statuses must
+        // not abandon that wait.
+        let mut dial_answered =
+            events.emit_and_wait(Observation::Session(SessionStatus::Connecting, amara));
+
         // The connection monitor reports one peer every second while the
         // frontend is stalled; the other peer reported once.
         for _ in 0..300 {
@@ -429,11 +439,11 @@ mod tests {
 
         assert_eq!(
             invoked.lock().unwrap().len(),
-            301,
+            302,
             "every status still reaches the frontend in order"
         );
         let settled = async {
-            while retained.load(SeqCst) > 2 {
+            while retained.load(SeqCst) > 3 {
                 sleep(Duration::from_millis(10)).await;
             }
         };
@@ -441,10 +451,17 @@ mod tests {
             .await
             .unwrap_or_else(|_| {
                 panic!(
-                    "{} unanswered statuses retained; expected one per peer",
+                    "{} unanswered statuses retained; expected the dial's and one per peer",
                     retained.load(SeqCst)
                 )
             });
-        assert_eq!(retained.load(SeqCst), 2);
+        assert_eq!(retained.load(SeqCst), 3);
+        assert!(
+            matches!(
+                dial_answered.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ),
+            "the dial's wait for its Connecting answer must stay open"
+        );
     }
 }
