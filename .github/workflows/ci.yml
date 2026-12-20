@@ -16,6 +16,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # CI's pinned Rust toolchain. rustup, cargo and Cargokit all read it. Keep
+  # the copies in build-flutter.yml, build-linux-arm64.yml, smoke.yml and
+  # system-tests.yml in sync.
+  RUSTUP_TOOLCHAIN: '1.99.1'
 
 jobs:
   lint_rust:
@@ -31,7 +35,7 @@ jobs:
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: 'stable'
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           components: rustfmt, clippy
           cache: true
           cache-workspaces: rust
@@ -87,7 +91,7 @@ jobs:
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: 'stable'
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           components: rustfmt
           cache: true
           cache-workspaces: rust
@@ -152,7 +156,7 @@ jobs:
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: 'stable'
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           cache: true
           cache-workspaces: rust
 
@@ -187,7 +191,7 @@ jobs:
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: 'stable'
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           cache: true
           cache-workspaces: rust
 
@@ -279,7 +283,7 @@ jobs:
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          toolchain: 'stable'
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           target: ${{ matrix.info.target }}
           cache: true
           cache-workspaces: rust

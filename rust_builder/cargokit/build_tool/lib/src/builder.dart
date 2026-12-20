@@ -1,6 +1,8 @@
 /// This is copied from Cargokit (which is the official way to use it currently)
 /// Details: https://fzyzcjy.github.io/flutter_rust_bridge/manual/integrate/builtin
 
+import 'dart:io';
+
 import 'package:collection/collection.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
@@ -133,7 +135,14 @@ class RustBuilder {
   CargoBuildOptions? get _buildOptions =>
       environment.crateOptions.cargo[environment.configuration];
 
-  String get _toolchain => _buildOptions?.toolchain.name ?? 'stable';
+  // Telepathy: without a cargokit.yaml toolchain, follow RUSTUP_TOOLCHAIN so
+  // CI's pinned Rust version also builds the Flutter plugin.
+  String get _toolchain =>
+      _buildOptions?.toolchain.name ??
+      switch (Platform.environment['RUSTUP_TOOLCHAIN']) {
+        final String toolchain when toolchain.isNotEmpty => toolchain,
+        _ => 'stable',
+      };
 
   /// Returns the path of directory containing build artifacts.
   Future<String> build() async {

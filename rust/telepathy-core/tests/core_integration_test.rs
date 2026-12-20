@@ -1,4 +1,7 @@
 #![cfg(feature = "integration-testing")]
+// Rust 1.99 overflows the default limit of 128 while computing the layout of
+// the deeply nested call and session futures.
+#![recursion_limit = "256"]
 
 #[path = "core_integration_test/audio_streams.rs"]
 mod audio_streams;
