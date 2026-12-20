@@ -211,6 +211,8 @@ impl ContactLookupProbe {
 pub(super) struct SessionStatusProbe {
     statuses: Arc<Mutex<HashMap<Vec<u8>, SessionStatus>>>,
     connected_counts: Arc<Mutex<HashMap<Vec<u8>, usize>>>,
+    /// Connecting statuses per peer: each outbound dial reports one before it connects.
+    connecting_counts: Arc<Mutex<HashMap<Vec<u8>, usize>>>,
     changed: Arc<Notify>,
     park_connecting: Arc<AtomicBool>,
     connecting_released: watch::Sender<bool>,
@@ -222,6 +224,7 @@ impl Default for SessionStatusProbe {
         Self {
             statuses: Arc::default(),
             connected_counts: Arc::default(),
+            connecting_counts: Arc::default(),
             changed: Arc::new(Notify::new()),
             park_connecting: Arc::new(AtomicBool::new(false)),
             connecting_released,
@@ -232,6 +235,16 @@ impl Default for SessionStatusProbe {
 impl SessionStatusProbe {
     pub(super) fn connected_count(&self, peer_id: &[u8]) -> usize {
         self.connected_counts
+            .lock()
+            .unwrap()
+            .get(peer_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// How many outbound dials to `peer_id` have started.
+    pub(super) fn connecting_count(&self, peer_id: &[u8]) -> usize {
+        self.connecting_counts
             .lock()
             .unwrap()
             .get(peer_id)
@@ -266,6 +279,14 @@ impl SessionStatusProbe {
 
     fn record(&self, peer_id: &[u8], status: SessionStatus) -> bool {
         let is_connecting = matches!(status, SessionStatus::Connecting);
+        if is_connecting {
+            *self
+                .connecting_counts
+                .lock()
+                .unwrap()
+                .entry(peer_id.to_vec())
+                .or_default() += 1;
+        }
         if matches!(status, SessionStatus::Connected { .. }) {
             *self
                 .connected_counts
