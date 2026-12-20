@@ -469,7 +469,9 @@ where
     /// The test is registered when this is called, before the returned future
     /// first runs, so an `end_call` that follows the request stops it even
     /// while the test is still waiting for the runtime or has not been polled.
-    pub fn audio_test(&self) -> impl Future<Output = Result<()>> + Send + use<C, H> {
+    ///
+    /// The future is `Send` on native targets; the web build's audio setup is not.
+    pub fn audio_test(&self) -> impl Future<Output = Result<()>> + use<C, H> {
         let registration = self.audio.register_audio_test();
         let runtime = Arc::clone(&self.runtime);
         let call_slot = self.call_slot.clone();
