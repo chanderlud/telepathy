@@ -11,6 +11,7 @@ use crate::types::{CallState, ChatMessage, ManagerState, SessionStatus};
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use iroh::PublicKey;
+use std::collections::HashMap;
 use std::future::{Future, pending, poll_fn};
 use std::pin::Pin;
 use std::sync::atomic::AtomicUsize;
@@ -62,7 +63,9 @@ impl From<CallState> for Observation {
 /// callback is called and its future polled once, which is when the Flutter
 /// binding posts the message to Dart. Completion is tracked separately, so a
 /// callback the frontend never answers delays neither later observations nor
-/// the task that emitted it.
+/// the task that emitted it. A peer's newer session status abandons its older
+/// unanswered one, so a stalled frontend retains one status per peer however
+/// often the connection monitor reports it.
 #[derive(Clone)]
 pub(crate) struct FrontendEvents {
     inner: Arc<Inner>,
@@ -269,17 +272,43 @@ where
     C: CoreCallbacks + Send + Sync + 'static,
 {
     let mut in_flight = FuturesUnordered::new();
+    // The cancellation of each peer's latest unanswered session status.
+    let mut session_statuses: HashMap<PublicKey, CancellationToken> = HashMap::new();
     loop {
         select! {
             biased;
             next = receiver.recv() => match next {
-                Some(Dispatch::Deliver { observation, answered, cancellation, charge }) => {
-                    let mut delivery = Box::pin(deliver(
+                Some(Dispatch::Deliver { observation, answered, mut cancellation, charge }) => {
+                    // A session status's own token: a newer status for the peer
+                    // cancels it, and so does its end, so the entry can be forgotten.
+                    let mut session_token = None;
+                    if let Observation::Session(_, peer) = &observation {
+                        let superseded = cancellation
+                            .as_ref()
+                            .map_or_else(CancellationToken::new, CancellationToken::child_token);
+                        session_statuses.retain(|_, delivery| !delivery.is_cancelled());
+                        if let Some(older) = session_statuses.insert(*peer, superseded.clone()) {
+                            older.cancel();
+                        }
+                        cancellation = Some(superseded.clone());
+                        session_token = Some(superseded);
+                    }
+                    let delivery = deliver(
                         invoke(&*callbacks, observation),
                         answered,
                         cancellation,
                         charge,
-                    ));
+                    );
+                    // Exempt from the task's cooperative budget: an exhausted budget
+                    // would make the first poll below return before invoking the
+                    // callback, invoking it out of order later, or never once a newer
+                    // session status supersedes it.
+                    let mut delivery: Delivery<'_> = Box::pin(tokio::task::unconstrained(async move {
+                        delivery.await;
+                        if let Some(session_token) = session_token {
+                            session_token.cancel();
+                        }
+                    }));
                     // Poll once before taking the next observation, so invocations
                     // happen in emission order even when an earlier callback is
                     // still waiting for the frontend.
@@ -333,5 +362,89 @@ async fn deliver(
     drop(charge);
     if completed && let Some(answered) = answered {
         let _ = answered.send(());
+    }
+}
+
+#[cfg(all(test, feature = "native"))]
+mod tests {
+    use super::*;
+    use crate::native::NativeCallbacks;
+    use iroh::SecretKey;
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::time::Duration;
+    use tokio::time::{sleep, timeout};
+
+    /// A status callback the frontend has not answered, counted while the
+    /// dispatcher retains it.
+    struct Unanswered(Arc<AtomicUsize>);
+
+    impl Drop for Unanswered {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stalled_frontend_retains_one_session_status_per_peer() {
+        let invoked = Arc::new(Mutex::new(Vec::new()));
+        let retained = Arc::new(AtomicUsize::new(0));
+        let session_status = {
+            let (invoked, retained) = (Arc::clone(&invoked), Arc::clone(&retained));
+            move |(peer, status): (String, SessionStatus)| -> Delivery<'static> {
+                invoked.lock().unwrap().push((peer, status));
+                retained.fetch_add(1, SeqCst);
+                let unanswered = Unanswered(Arc::clone(&retained));
+                Box::pin(async move {
+                    let _unanswered = unanswered;
+                    pending::<()>().await
+                })
+            }
+        };
+        let callbacks = NativeCallbacks::new(
+            |_, _, _, _| {},
+            |_| Box::pin(async { None }),
+            |_| Box::pin(async {}),
+            session_status,
+            |_| Box::pin(async { Vec::new() }),
+            |_| Box::pin(async {}),
+            |_| Box::pin(async {}),
+            |_| Box::pin(async {}),
+            |_| Box::pin(async {}),
+        );
+        let events = FrontendEvents::new(Arc::new(callbacks));
+        let amara = SecretKey::generate().public();
+        let bjorn = SecretKey::generate().public();
+
+        // The connection monitor reports one peer every second while the
+        // frontend is stalled; the other peer reported once.
+        for _ in 0..300 {
+            let status = SessionStatus::Connected {
+                relayed: false,
+                remote_address: "203.0.113.7:4433".into(),
+            };
+            events.session_status(status, amara);
+        }
+        events.session_status(SessionStatus::Inactive, bjorn);
+        events.flush_invocations().await;
+
+        assert_eq!(
+            invoked.lock().unwrap().len(),
+            301,
+            "every status still reaches the frontend in order"
+        );
+        let settled = async {
+            while retained.load(SeqCst) > 2 {
+                sleep(Duration::from_millis(10)).await;
+            }
+        };
+        timeout(Duration::from_secs(5), settled)
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "{} unanswered statuses retained; expected one per peer",
+                    retained.load(SeqCst)
+                )
+            });
+        assert_eq!(retained.load(SeqCst), 2);
     }
 }
