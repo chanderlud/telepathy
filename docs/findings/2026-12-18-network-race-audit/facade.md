@@ -18,9 +18,9 @@ Reproductions (all FAIL on `master` @ cbbe3e6e):
 
 | Test | Surface |
 |---|---|
-| `core_integration_test/race_audit_facade.rs` | Rust API, two real peers over a shared relay |
-| `telepathy-cli/tests/race_audit_cli.rs` | the CLI process over stdio |
-| `system-tests/scenarios/race_audit_remove_bystander_contact_during_call.yaml` | two CLIs in network namespaces, through relay and DNS |
+| `core_integration_test/contact_removal.rs` (facade-1) and `runtime/identity_switch.rs` (facade-2) | Rust API, two real peers over a shared relay |
+| `telepathy-cli/tests/cli_integration_test/commands.rs` | the CLI process over stdio |
+| `system-tests/scenarios/call_survives_removing_bystander_contact.yaml` | two CLIs in network namespaces, through relay and DNS |
 
 Each was validated against a candidate fix applied locally and reverted; the
 commit contains no production change.

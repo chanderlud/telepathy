@@ -46,7 +46,7 @@ Two independent blockers, both verified on this host (ffmpeg 6.1.1 with `x11grab
    is dead end to end, and `request_video_source` on Linux is always
    `VideoStartOutcome::Unavailable(..)`. No offer means no `start_local`, no `admit`, no
    `launch`, no worker, no media stream — every race-prone line in scope is unreachable.
-   (Existing `video_sessions.rs::idle_session_rejects_video_before_active_call_uses_existing_behavior`
+   (Existing `media/video_sessions.rs::idle_session_rejects_video_before_active_call_uses_existing_behavior`
    already tolerates exactly this outcome.)
 2. **The harness cannot observe video events.** `construct_mock_callbacks_with_contact_lookup`
    is private to `common.rs` (`common.rs:1549`) and pins `video_lifecycle` to an unbounded

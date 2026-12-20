@@ -169,7 +169,7 @@ The `Acquire`/`Release` ordering on the generation counter is mandatory: `Releas
 
 ### Test coverage
 
-**Race / integration (room_lifecycle.rs):**
+**Race / integration (room/lifecycle.rs):**
 - `concurrent_room_end_immediately_rejoins_without_direct_negotiation` — three peers tear down and rejoin concurrently; asserts no ghost direct prompts (`accept_probe.opened == 0`), no `CallEnded` states, exactly two Join events per peer pair.
 - `room_reconciles_a_missing_session_without_another_join` — a missing session is reconciled into existence without re-issuing `join_room`.
 - `room_reconcile_discards_stale_generation_after_teardown` — directly targets the generation-stamped Notify: a stale notify after teardown must not latch a direct call.

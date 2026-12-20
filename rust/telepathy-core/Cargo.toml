@@ -12,7 +12,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 [features]
 flutter = ["dep:flutter_rust_bridge"]
 native = []
-# Pulls in iroh's in-process relay server for `tests/core_integration_test.rs`, the
+# Pulls in iroh's in-process relay server for `tests/core_integration_test/`, the
 # only place gated on this feature. Nothing under `src/` may branch on it; tests
 # configure peers through the same `NetworkConfig` API production uses.
 integration-testing = ["iroh/test-utils"]

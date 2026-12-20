@@ -1,6 +1,7 @@
 """Process lifecycle regressions for the NDJSON harness."""
 
 import asyncio
+import base64
 import errno
 import os
 import signal
@@ -18,6 +19,7 @@ from harness.process import (
     start_all,
     terminate_all,
 )
+from harness.scenario import ScenarioRunner
 
 SYSTEM_TEST_ROOT = Path(__file__).resolve().parents[1]
 # A live contact peer id cannot be predicted, so the failing setup step uses a
@@ -293,3 +295,154 @@ def test_loop_close_during_cli_start_finishes_and_kills_the_cli(
     survivors = _running_children("telepathy-cli") + _running_children("setpriv")
     assert not survivors, f"the cancelled start left CLIs running: {survivors}"
     assert kill_leftover_cli_processes() == []
+
+
+# How long a correct CLI needs to answer one command, or to exit after shutdown.
+COMMAND_BOUND_SECONDS = 10.0
+# The malformed command is rejected locally; a correct CLI answers at once.
+REPLY_BOUND_SECONDS = 5.0
+
+
+async def _start_host_cli(
+    binaries: dict[str, str], *, wait_for_ready: bool = True
+) -> CliProcess:
+    """A CLI on the host with an ephemeral port: no network namespace is needed."""
+    cli = CliProcess(
+        binary_path=binaries["cli"],
+        namespace=None,
+        listen_port=0,
+        bind_addresses=["127.0.0.1"],
+    )
+    await cli.start()
+    if wait_for_ready:
+        try:
+            await cli.expect_event(
+                lambda event: event.get("type") == "ready", timeout=COMMAND_BOUND_SECONDS
+            )
+        except BaseException:
+            await cli.terminate()
+            raise
+    return cli
+
+
+@pytest.mark.asyncio
+async def test_race_audit_command_unanswered_when_cli_exits_settles(
+    binaries: dict[str, str],
+) -> None:
+    """sys-1: a command the CLI exits without answering must settle its sender."""
+    cli = await _start_host_cli(binaries)
+    try:
+        # The command loop breaks on shutdown and the dispatcher is aborted
+        # with whatever is still queued, so `list_devices` is never answered.
+        # This stands in for any CLI that exits with a command outstanding,
+        # such as a crash during fixture setup.
+        shutdown = asyncio.create_task(cli.send({"cmd": "shutdown"}))
+        queued = asyncio.create_task(cli.send({"cmd": "list_devices"}))
+        done, pending = await asyncio.wait(
+            {shutdown, queued}, timeout=COMMAND_BOUND_SECONDS
+        )
+        exit_code = await cli.wait_exit(COMMAND_BOUND_SECONDS)
+        assert shutdown in done and queued not in pending, (
+            "BUG sys-1: the CLI exited with a command unanswered and left the sender of "
+            "that command pending forever; a test that awaits send() directly hangs until "
+            f"the job timeout instead of failing with the exit (exit code {exit_code})"
+        )
+    finally:
+        await cli.terminate()
+
+
+@pytest.mark.asyncio
+async def test_race_audit_scenario_malformed_command_is_answered_by_id(
+    binaries: dict[str, str],
+) -> None:
+    """cli-2-1 through the scenario runner: the step must get a failed ack."""
+    # The scenario itself waits for `ready`, so leave that event in the queue.
+    cli = await _start_host_cli(binaries, wait_for_ready=False)
+    try:
+        runner = ScenarioRunner()
+        scenario = runner.load(
+            SYSTEM_TEST_ROOT / "scenarios" / "cli_malformed_command_answered.yaml"
+        )
+        try:
+            await runner.run(scenario, {"alice": cli}, initial_variables={})
+        except AssertionError as error:
+            pytest.fail(
+                "BUG cli-2-1: the scenario step for a malformed command timed out waiting "
+                f"for its reply, because the CLI answers with an error event whose id is "
+                f"null and never acks the request: {error}",
+                pytrace=False,
+            )
+    finally:
+        await cli.terminate()
+
+
+@pytest.mark.asyncio
+async def test_race_audit_events_emitted_before_exit_stay_observable(
+    binaries: dict[str, str],
+) -> None:
+    """sys-2-1: `expect_event` must not fail on exit while stdout is undrained."""
+    cli = await _start_host_cli(binaries)
+    try:
+        # Bring a manager up so shutdown has a `Stopped` state to emit: it is
+        # written before the shutdown ack and before the process exits.
+        key = base64.b64encode(os.urandom(32)).decode("ascii")
+        await cli.send({"cmd": "set_identity", "args": {"key_b64": key}})
+        await cli.send({"cmd": "start_manager"})
+        await cli.expect_event(
+            lambda event: event.get("type") == "manager_active" and "Starting" in event,
+            timeout=COMMAND_BOUND_SECONDS,
+        )
+        await cli.send({"cmd": "shutdown"})
+        exit_code = await cli.wait_exit(COMMAND_BOUND_SECONDS)
+
+        stopped = None
+        reason = ""
+        try:
+            stopped = await cli.expect_event(
+                lambda event: event.get("type") == "manager_active"
+                and "Stopped" in event,
+                timeout=COMMAND_BOUND_SECONDS,
+            )
+        except RuntimeError as error:
+            reason = str(error)
+        assert stopped is not None, (
+            "BUG sys-2-1: expect_event raised as soon as the exit code was reaped "
+            f"({reason}); the manager_active(Stopped) event the CLI wrote before exiting "
+            f"could not be observed (exit code {exit_code})"
+        )
+    finally:
+        await cli.terminate()
+
+
+@pytest.mark.asyncio
+async def test_race_audit_duplicate_request_id_settles_both_senders(
+    binaries: dict[str, str],
+) -> None:
+    """sys-2-2: a second command reusing an in-flight request id must not orphan the first."""
+    cli = await _start_host_cli(binaries)
+    try:
+        senders = [
+            asyncio.ensure_future(cli.send({"id": "dup-1", "cmd": "list_devices"}))
+            for _ in range(2)
+        ]
+        done, pending = await asyncio.wait(senders, timeout=REPLY_BOUND_SECONDS)
+        outcomes = [_settled_outcome(task) for task in senders]
+        for task in pending:
+            task.cancel()
+        assert not pending, (
+            "BUG sys-2-2: two commands sent with the same request id left the first sender "
+            f"pending forever (settled={len(done)}/2); the second send() overwrote the "
+            "pending future in CliProcess._pending, so a test awaiting it hangs until the "
+            f"job timeout; outcomes={outcomes!r}"
+        )
+    finally:
+        await cli.terminate()
+
+
+def _settled_outcome(task: asyncio.Future) -> str:
+    if not task.done():
+        return "pending"
+    if task.cancelled():
+        return "cancelled"
+    error = task.exception()
+    return repr(error) if error is not None else "ok"

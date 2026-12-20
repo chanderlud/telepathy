@@ -50,7 +50,7 @@ select! {
 }
 ```
 
-The integration regression [`shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap`](../../../rust/telepathy-core/tests/core_integration_test/session_lifecycle.rs) locks the remote session map before releasing its connecting callback. It waits for deferred-candidate registration, bounds target shutdown, releases the lock before cleanup, then verifies both clients shut down and the target call slot is idle.
+The integration regression [`shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap`](../../../rust/telepathy-core/tests/core_integration_test/session/lifecycle.rs) locks the remote session map before releasing its connecting callback. It waits for deferred-candidate registration, bounds target shutdown, releases the lock before cleanup, then verifies both clients shut down and the target call slot is idle.
 
 ## Why This Works
 

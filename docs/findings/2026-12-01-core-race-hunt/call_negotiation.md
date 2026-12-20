@@ -12,7 +12,7 @@ Scope: `perform_call_handshake_dispatch`, `acquire_incoming_call_slot`,
 `handle_outgoing_hello_response`, `negotiate_incoming_call`, `negotiate_outgoing_call`,
 `call`/`call_controller`, `PendingDirectCallSlot`, the accept-prompt transfer
 registries and `TelepathyHandle::start_call`/`end_call`. Tests live in
-`rust/telepathy-core/tests/core_integration_test/race_call_negotiation.rs`.
+`rust/telepathy-core/tests/core_integration_test/call/negotiation_races.rs`.
 
 | ID | status | location | mechanism | test | observed failure |
 |---|---|---|---|---|---|

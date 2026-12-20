@@ -16,8 +16,9 @@ Reproductions (all FAIL on `master` @ cbbe3e6e):
 
 | Test | Needs |
 |---|---|
-| `rust/telepathy-cli/tests/race_audit_cli.rs` | the CLI binary and an ephemeral port |
-| `system-tests/tests/test_race_audit_scenarios.py` | the system-test stack (`test_race_audit_command_unanswered_when_cli_exits_settles` needs only the binary) |
+| `rust/telepathy-cli/tests/cli_integration_test/` (`commands.rs`, `shutdown.rs`) | the CLI binary and an ephemeral port |
+| `system-tests/tests/test_teardown_scenarios.py` | the system-test stack |
+| `system-tests/tests/test_cli_process.py` (`test_race_audit_command_unanswered_when_cli_exits_settles`) | only the binary |
 
 Each was validated against a candidate fix applied locally and reverted; the
 commit contains no production or harness change.
@@ -161,7 +162,7 @@ answering"))` on each pending sender. The test passes in 0.3 s. Reverted.
 Phase 8 dispatches `audio_test` in the background and reports its completion as
 `audio_test_result`. The sequential loop stays available for `end_call` and
 `shutdown`, and SIGINT can interrupt any command. The two cli-1 reproductions
-in `race_audit_cli.rs` and `test_race_audit_end_call_stops_audio_test_and_shutdown_exits`
+in `cli_integration_test/commands.rs` and `test_race_audit_end_call_stops_audio_test_and_shutdown_exits`
 cover the original failures. `audio_test_acks_dispatch_and_reports_completion`
 checks the reply contract and `sigint_interrupts_shutdown_while_audio_input_is_parked`
 covers interruption during the shutdown arm (C21).

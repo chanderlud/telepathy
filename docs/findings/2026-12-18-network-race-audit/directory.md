@@ -13,7 +13,7 @@ prompts.rs, availability.rs, continuity.rs, collision.rs), read together with th
 (`internal.rs` `start_call_with_operation`, `end_call`, `stop_session`, `shutdown`) and
 `runtime/manager/iteration.rs` that drive it. Branch `codex/network-race-audit-directory`
 on `master` @ `cbbe3e6e` (the actor refactor, PRs #134–#136, merged the same day).
-Tests: `rust/telepathy-core/tests/core_integration_test/race_audit_directory.rs`.
+Tests: `rust/telepathy-core/tests/core_integration_test/call/public_start.rs`.
 
 All three confirmed findings live in the same window the plan calls the *provisional*
 reservation: `DirectoryState::reserve_call` has acquired the pending slot for a public

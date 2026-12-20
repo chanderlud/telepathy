@@ -64,7 +64,7 @@ Revision-specific readiness prevents stale requests from succeeding and prevents
 
 `ProfilesController` keeps its pending flag set through `await prepared.commit()`, so competing profile actions remain blocked until a successful runtime application or terminal failure. See `lib/controllers/profiles_controller.dart`.
 
-Integration coverage exercises setup failure, supersession, shutdown, and token readiness in `rust/telepathy-core/tests/core_integration_test/runtime_readiness.rs`.
+Integration coverage exercises setup failure, supersession, shutdown, and token readiness in `rust/telepathy-core/tests/core_integration_test/runtime/readiness.rs`.
 
 ## Related
 

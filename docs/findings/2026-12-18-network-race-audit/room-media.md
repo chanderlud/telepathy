@@ -4,7 +4,7 @@ Date: 2026-12-18. Base: `master` @ cbbe3e6e (after the actor refactor, PRs #134â
 Scope: `rust/telepathy-core/src/internal/room/` (registry, join, controller) and
 `rust/telepathy-core/src/internal/media/` (connections, controls, audio,
 call_audio, statistics). Reproductions live in
-`rust/telepathy-core/tests/core_integration_test/race_audit_room-media.rs`:
+`rust/telepathy-core/tests/core_integration_test/frontend/parked_callbacks.rs`:
 
 ```sh
 cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core --test core_integration_test \

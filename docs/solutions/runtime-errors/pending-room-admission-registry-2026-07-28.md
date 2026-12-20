@@ -121,9 +121,9 @@ The `Drop`-based abort guard converts a class of "remember to clean up at every 
 
 ### Test coverage
 
-- `cold_room_join_admits_member_before_room_state_publication` (room_lifecycle.rs) — gates peer B's `setup_call` via `InputSampleRateGate`, then has peer A dial in while B is parked. Asserts A's dial is admitted and B's `current_room_generation()` is still `None` (proving admission precedes publication). Releases the gate and asserts both reach `RoomCall` with no spurious leaves.
-- `reciprocal_room_joins_use_one_canonical_session_without_churn` (room_lifecycle.rs) — both peers issue `join_room` concurrently and end up with exactly one canonical session per peer, no churn.
-- `room_session_collision_handoff_keeps_membership_until_replacement_is_admitted` (room_lifecycle.rs) — covers the `Drop`-guard path: a cancelled replacement does not leak queued joins.
+- `cold_room_join_admits_member_before_room_state_publication` (room/lifecycle.rs) — gates peer B's `setup_call` via `InputSampleRateGate`, then has peer A dial in while B is parked. Asserts A's dial is admitted and B's `current_room_generation()` is still `None` (proving admission precedes publication). Releases the gate and asserts both reach `RoomCall` with no spurious leaves.
+- `reciprocal_room_joins_use_one_canonical_session_without_churn` (room/lifecycle.rs) — both peers issue `join_room` concurrently and end up with exactly one canonical session per peer, no churn.
+- `room_session_collision_handoff_keeps_membership_until_replacement_is_admitted` (room/lifecycle.rs) — covers the `Drop`-guard path: a cancelled replacement does not leak queued joins.
 
 ## Related Issues
 

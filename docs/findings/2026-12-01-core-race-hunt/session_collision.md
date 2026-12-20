@@ -15,7 +15,7 @@ Scope: `accept_incoming_session`, `initialize_session`, `session_outer` teardown
 `rust/telepathy-core/src/internal/{core,helpers,state}.rs` and `internal.rs`.
 
 Reproductions live in
-`rust/telepathy-core/tests/core_integration_test/race_session_collision.rs`:
+`rust/telepathy-core/tests/core_integration_test/session/collision_races.rs`:
 
 ```sh
 cd rust

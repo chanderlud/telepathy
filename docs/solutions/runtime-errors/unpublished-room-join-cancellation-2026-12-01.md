@@ -114,7 +114,7 @@ snapshot, so a stale `end_call` cannot cancel a newer join.
   `shutdown` for its whole lifetime. A handle published "later" leaves a gap.
 - Futures that own resources need a drop guard, not only cancellation-token
   branches; a dropped future runs none of its `select!` arms.
-- Regression tests in `tests/core_integration_test/race_room_controller.rs`:
+- Regression tests in `tests/core_integration_test/room/join_races.rs`:
   `race_room_controller_end_call_during_pre_publication_join_is_dropped`,
   `race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot`,
   `race_room_controller_shutdown_never_returns_while_join_controller_is_in_setup`,

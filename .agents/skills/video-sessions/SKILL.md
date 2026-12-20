@@ -54,7 +54,7 @@ This skill lists the rules that keep the video designs intact. The reasoning is 
 
 ```sh
 cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core --no-default-features --features native --lib -E 'test(/video/)'
-cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core --test core_integration_test --features integration-testing video_sessions::
+cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core --test core_integration_test --features integration-testing media::video_sessions::
 flutter test test/controllers/state_controller_test.dart test/widgets/call/call_controls_test.dart
 ```
 

@@ -13,7 +13,7 @@
 //! `AudioHeader` as its fields in order, so the flattened variants below
 //! encode and decode exactly as the real ones do.
 
-use super::common;
+use crate::common;
 use futures_util::{SinkExt, StreamExt};
 use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
 use iroh::{Endpoint, PublicKey, RelayMap, RelayMode, SecretKey};

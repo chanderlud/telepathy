@@ -6,7 +6,7 @@
 //! fail against a version of the phase that only stops removal from replacing
 //! the runtime. C12 is
 //! `race_session_collision_restart_lets_parked_incoming_session_survive`.
-use super::common::*;
+use crate::common::*;
 use iroh::SecretKey;
 use std::future::{Future, poll_fn};
 use std::sync::atomic::AtomicBool;
@@ -15,6 +15,7 @@ use std::task::Poll;
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::TelepathyHandle;
+use telepathy_core::internal::call::slot::CallSlotState;
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::{CallState, CodecConfig, Contact, ScreenshareConfig};
 use tokio::time::{Instant, sleep, timeout};
@@ -242,4 +243,146 @@ async fn contact_removal_refuses_the_removed_contacts_parked_accept() {
     .await;
     alice.telepathy.shutdown().await;
     bob.telepathy.shutdown().await;
+}
+
+/// Polls the call-state transcript for a `CallEnded` at or after `after`.
+/// Bounded, so a terminal event that the backend emits is found
+/// deterministically and a missing one costs only the poll window.
+async fn call_ended_after(
+    call_states: &Arc<Mutex<Vec<CallState>>>,
+    after: usize,
+) -> Option<(usize, String, bool)> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let states = call_state_snapshot(call_states);
+        let found = states
+            .iter()
+            .skip(after)
+            .position(|state| matches!(state, CallState::CallEnded(..)));
+        if let Some(offset) = found {
+            let CallState::CallEnded(reason, by_remote) = &states[after + offset] else {
+                unreachable!("position matched CallEnded");
+            };
+            return Some((after + offset, reason.clone(), *by_remote));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Index of the first `Connected` observation in the transcript.
+fn connected_index(call_states: &Arc<Mutex<Vec<CallState>>>, label: &str) -> usize {
+    call_state_snapshot(call_states)
+        .iter()
+        .position(|state| matches!(state, CallState::Connected))
+        .unwrap_or_else(|| panic!("{label} transcript must contain the Connected observation"))
+}
+
+/// Finding `facade-1`: removing a contact replaces the whole desired runtime
+/// (`RuntimeIntent::remove_desired_contact_infallible` advances the revision),
+/// which cancels the manager iteration and tears down every session, including
+/// the one carrying a call with a different peer.
+///
+/// The contact editor only locks deletion of the call target
+/// (`ContactWidgetState::_isCallTarget`), so deleting any other contact while a
+/// call is connected is a supported user action.
+///
+/// Interleaving forced by the test:
+/// 1. A saves the bystander C (offline) and is in a connected call with B.
+/// 2. A deletes C through the same entry point the editor uses:
+///    `stop_session(C)`, then waits for the replacement runtime to be applied.
+/// 3. The test requires no `CallEnded` on either side and the slot still
+///    `ActiveDirect`.
+#[tokio::test(flavor = "multi_thread")]
+async fn race_audit_facade_removing_bystander_contact_ends_active_call() {
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+    let codec_config = CodecConfig::new(true, true, 5.0);
+
+    let key_a = SecretKey::generate();
+    let key_b = SecretKey::generate();
+    let contact_a = Contact::new("client-a".to_string(), key_a.public().to_string())
+        .expect("contact a invalid");
+    let contact_b = Contact::new("client-b".to_string(), key_b.public().to_string())
+        .expect("contact b invalid");
+    let contact_c = Contact::new(
+        "client-c".to_string(),
+        SecretKey::generate().public().to_string(),
+    )
+    .expect("contact c invalid");
+
+    let call_states_a = Arc::new(Mutex::new(Vec::new()));
+    let call_states_b = Arc::new(Mutex::new(Vec::new()));
+
+    // Any number of manager cycles is accepted: today the removal replaces the
+    // runtime (two cycles); a fix that keeps the call must not depend on whether
+    // the manager restarts.
+    let client_a = build_client_with_options(
+        relay_map,
+        key_a,
+        vec![contact_b.clone(), contact_c.clone()],
+        &codec_config,
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        call_states_a.clone(),
+        None,
+        ManagerLifecycle::Restartable,
+    )
+    .await;
+    let client_b = build_client(
+        relay_map,
+        key_b,
+        vec![contact_a.clone()],
+        &codec_config,
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        call_states_b.clone(),
+    )
+    .await;
+
+    client_a.telepathy.start_session(&contact_b).await;
+    client_a.telepathy.start_session(&contact_c).await;
+    client_b.telepathy.start_session(&contact_a).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+
+    client_a
+        .telepathy
+        .start_call(&contact_b)
+        .await
+        .expect("client a should start the outgoing call");
+    wait_for_connected(&call_states_a, "client a").await;
+    wait_for_connected(&call_states_b, "client b").await;
+    let after_connected_a = connected_index(&call_states_a, "client a") + 1;
+    let after_connected_b = connected_index(&call_states_b, "client b") + 1;
+
+    // Delete the bystander through the "contact deleted" entry point and wait
+    // for the replacement runtime to be applied: by then the superseded
+    // iteration has joined its workers, so a torn-down call is already terminal.
+    client_a.remove_contact(&contact_c).await;
+
+    let ended_a = call_ended_after(&call_states_a, after_connected_a).await;
+    let ended_b = call_ended_after(&call_states_b, after_connected_b).await;
+    let slot = client_a
+        .telepathy
+        .call_slot()
+        .snapshot()
+        .expect("call slot snapshot should succeed");
+
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
+
+    assert!(
+        ended_a.is_none() && ended_b.is_none() && slot.state == CallSlotState::ActiveDirect,
+        "BUG facade-1: deleting bystander contact C ended the active call with B; expected the call to stay connected: client_a={ended_a:?} client_b={ended_b:?} slot={slot:?}"
+    );
 }

@@ -12,7 +12,7 @@ Scope: `rust/telepathy-core/src/internal/runtime/` (`intent.rs`, `manager/mod.rs
 `manager/iteration.rs`, `manager_states.rs`, `endpoint.rs`, `room_dials.rs`,
 `retry.rs`) and the facade `rust/telepathy-core/src/internal.rs`, audited on
 `master` @ `cbbe3e6e` (after the actor refactor, PRs #134–#136). Reproductions live
-in `rust/telepathy-core/tests/core_integration_test/race_audit_runtime.rs`. The
+in `rust/telepathy-core/tests/core_integration_test/runtime/start_and_restart.rs`. The
 repo nextest profile uses `retries = 4`, so a test must fail five consecutive
 attempts to be reported FAILED.
 

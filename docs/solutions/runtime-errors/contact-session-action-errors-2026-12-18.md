@@ -34,4 +34,4 @@ contact list remains usable.
 The ux-1 tests check error dialogs on all three actions. C23 holds the
 session request open until the Add Contact form has unmounted, then rejects
 the request and checks for the backend message. Flutter analysis enforces
-`discarded_futures` and `unawaited_futures` (C24). [Widget tests](../../../test/network_race_audit_test.dart)
+`discarded_futures` and `unawaited_futures` (C24). [Widget tests](../../../test/widgets/contacts/session_errors_test.dart)

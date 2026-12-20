@@ -79,5 +79,5 @@ the session is busy, without a drain at every long-running branch exit.
   (a permit whose generation no longer holds the slot is discarded, and discarding
   it does not swallow the next start); `aborted_room_admission_discards_latched_start_call_permit`
   and `concurrent_room_end_immediately_rejoins_without_direct_negotiation`
-  (`room_lifecycle.rs`) inject a bare notification and stay green through the
+  (`room/lifecycle.rs`) inject a bare notification and stay green through the
   consumer's check.

@@ -57,7 +57,7 @@ panic. The captured log shows a room controller processing a `Leave`
 re-establishing ten seconds later, so the two-client setup is not parking the controller
 where the test assumes. A test that never reaches its assertion is not evidence, so it is
 not on the audit branch. The next attempt should start from the `OutputOpenGate` test in
-`room_lifecycle.rs`; the assertion it needs is:
+`room/lifecycle.rs`; the assertion it needs is:
 
     room-2-1: an input stream error must end the room while a member's output open is still pending; observed slot=RoomCall CallEnded_while_parked=false
 

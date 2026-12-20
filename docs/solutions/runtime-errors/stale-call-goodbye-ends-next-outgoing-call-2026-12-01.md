@@ -110,7 +110,7 @@ unexpected `HelloAck` no longer comes from this race, so the defense was not add
 ## Tests
 
 - `race_call_negotiation_crossing_hang_up_goodbye_ends_next_call_on_one_side_only`
-  (`race_call_negotiation.rs`) forces the ordering in-process. Bob is a scripted peer
+  (`call/negotiation_races.rs`) forces the ordering in-process. Bob is a scripted peer
   (`scripted_peer.rs`) that reads nothing while Alice hangs up and redials up to her
   second `outgoing_negotiation_waiting_hello_ack`. Bob then writes his goodbye for the
   first call into her negotiation, reads her goodbye and accepts her new offer. The test

@@ -1,0 +1,128 @@
+name: shutdown_acked_while_call_ended_callback_is_parked
+# Covers session-3 (docs/findings/2026-12-18-network-race-audit/session.md);
+# room-media-1 is the same mechanism on the room controller.
+# A frontend that stops answering the terminal CallEnded must not pin
+# shutdown(). The session worker delivers that callback inline and the manager
+# drain joins every worker, so today the shutdown ack never arrives.
+steps:
+  - actor: alice
+    expect_event:
+      type: ready
+      timeout: 10.0
+      match:
+        version: "*"
+  - actor: bob
+    expect_event:
+      type: ready
+      timeout: 10.0
+      match:
+        version: "*"
+  - concurrent:
+      - actor: alice
+        send:
+          cmd: add_contact
+          args:
+            contact_id: bob
+            peer_id: ${bob.peer_id}
+        expect_ack:
+          ok: true
+      - actor: bob
+        send:
+          cmd: add_contact
+          args:
+            contact_id: alice
+            peer_id: ${alice.peer_id}
+        expect_ack:
+          ok: true
+  - concurrent:
+      - actor: alice
+        send:
+          cmd: start_session
+          args:
+            contact_id: bob
+        expect_ack:
+          ok: true
+      - actor: bob
+        send:
+          cmd: start_session
+          args:
+            contact_id: alice
+        expect_ack:
+          ok: true
+  - actor: alice
+    expect_event:
+      type: session_status
+      timeout: 45.0
+      match:
+        status: Connected
+        peer: ${bob.peer_id}
+  - actor: bob
+    expect_event:
+      type: session_status
+      timeout: 45.0
+      match:
+        status: Connected
+        peer: ${alice.peer_id}
+
+  # --- active call ---
+  - actor: alice
+    send:
+      cmd: start_call
+      args:
+        contact_id: bob
+    expect_ack:
+      ok: true
+  - actor: bob
+    expect_event:
+      type: accept_call_prompt
+      timeout: 20.0
+      match:
+        contact_id: alice
+  - actor: bob
+    send:
+      cmd: accept_call
+      args:
+        request_id: ${bob.request_id}
+        accept: true
+    expect_ack:
+      ok: true
+  - actor: alice
+    expect_event:
+      type: call_state
+      timeout: 20.0
+      match:
+        state: Connected
+  - actor: bob
+    expect_event:
+      type: call_state
+      timeout: 20.0
+      match:
+        state: Connected
+
+  # --- alice's frontend stops answering CallEnded; bob hangs up ---
+  - actor: alice
+    send:
+      cmd: stall_callback
+      args:
+        kind: call_ended
+    expect_ack:
+      ok: true
+  - actor: bob
+    send:
+      cmd: end_call
+    expect_ack:
+      ok: true
+  - actor: alice
+    expect_event:
+      type: callback_stalled
+      timeout: 20.0
+      match:
+        callback: call_ended
+  # Shutdown must be acknowledged while the delivery is still parked.
+  - actor: alice
+    send:
+      cmd: shutdown
+    send_timeout: 15.0
+    expect_ack:
+      ok: true
+

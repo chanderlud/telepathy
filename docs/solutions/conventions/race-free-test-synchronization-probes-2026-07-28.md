@@ -21,7 +21,7 @@ tags: [test-infrastructure, race-free, probes, deterministic-tests, mock-callbac
 
 ## Context
 
-The room-race fix work added substantial integration coverage under `rust/telepathy-core/tests/core_integration_test/room_lifecycle.rs`. The first cut of these tests used `tokio::time::sleep` to wait for the session manager to dial, for contact lookups to occur, and for session statuses to propagate. Three problems surfaced immediately:
+The room-race fix work added substantial integration coverage under `rust/telepathy-core/tests/core_integration_test/room/lifecycle.rs`. The first cut of these tests used `tokio::time::sleep` to wait for the session manager to dial, for contact lookups to occur, and for session statuses to propagate. Three problems surfaced immediately:
 
 1. **Flakes on slow CI.** A sleep short enough to keep the suite fast (e.g., 250ms) would occasionally fire before the session manager's dial task was scheduled. The test would assert state that had not yet converged.
 2. **Slowness on local runs.** A sleep long enough to be reliable (e.g., 2s) made the suite noticeably slow and made stress runs (`--stress-count 10`) painful.
