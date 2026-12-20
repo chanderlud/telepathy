@@ -325,25 +325,40 @@ impl RuntimeIntent {
         }
     }
 
-    pub(super) async fn record_start(&self, contact: &Contact) -> Result<RecordedStart> {
+    pub(super) async fn record_start(self: &Arc<Self>, contact: &Contact) -> Result<RecordedStart> {
         // A request already waiting behind a prepared switch must not add
         // the old identity's contact to the replacement when the gate opens.
-        let (expected, superseded, original_queue) = {
-            let runtime = self.desired()?;
+        // The peer's revision is held from before the wait, so a removal of the
+        // contact while the start waits supersedes it instead of the start
+        // adding the contact back.
+        let (expected, superseded, original_queue, peer_scope) = {
+            let mut runtime = self.desired()?;
+            let peer_scope = self.hold_peer_scope(&mut runtime, contact.peer_id);
             (
                 runtime.snapshot.revision,
                 runtime.snapshot.cancellation.clone(),
                 runtime.ready().cloned(),
+                peer_scope,
             )
         };
         let _gate = select! {
             biased;
             _ = superseded.cancelled() => return Err(ErrorKind::RuntimeSuperseded.into()),
             _ = self.stop_manager.cancelled() => return Err(ErrorKind::RuntimeNotReady.into()),
+            _ = peer_scope.cancelled() => return Err(ErrorKind::RuntimeSuperseded.into()),
             gate = self.identity_session_gate.lock() => gate,
         };
         let mut runtime = self.desired()?;
         if runtime.snapshot.revision != expected {
+            return Err(ErrorKind::RuntimeSuperseded.into());
+        }
+        let peer_revision = peer_scope.revision;
+        if runtime
+            .peers
+            .get(&contact.peer_id)
+            .map(|intent| intent.revision)
+            != Some(peer_revision)
+        {
             return Err(ErrorKind::RuntimeSuperseded.into());
         }
         if let Some(original) = original_queue.as_ref() {
@@ -356,13 +371,16 @@ impl RuntimeIntent {
         {
             contacts.push(contact.clone());
         }
-        let peer_revision = runtime.peer(contact.peer_id).revision;
-        Ok(RecordedStart {
+        let recorded = RecordedStart {
             revision: expected,
             peer_revision,
             superseded,
             ready: runtime.ready().cloned(),
-        })
+        };
+        // The scope's release takes this lock.
+        drop(runtime);
+        drop(peer_scope);
+        Ok(recorded)
     }
 
     pub(super) fn mark_runtime_applied(
@@ -635,7 +653,7 @@ mod prepared_switch_tests {
 
     #[tokio::test]
     async fn readiness_rejects_stale_revisions_and_queues_from_same_revision_retries() {
-        let state = RuntimeIntent::new(&Default::default());
+        let state = Arc::new(RuntimeIntent::new(&Default::default()));
         let directory = || {
             crate::internal::directory::DirectoryHandle::new(
                 CallSlot::default(),
@@ -796,6 +814,56 @@ mod prepared_switch_tests {
         assert_eq!(contacts.len(), 1);
         assert_eq!(contacts[0].peer_id, kept.peer_id);
         assert!(state.desired_peer_scope(removed.peer_id).is_none());
+    }
+
+    #[tokio::test]
+    async fn removing_a_contact_while_its_start_waits_on_a_switch_supersedes_the_start() {
+        let state = Arc::new(RuntimeIntent::default());
+        let contact = Contact::new(
+            "Mei Tanaka".into(),
+            SecretKey::generate().public().to_string(),
+        )
+        .unwrap();
+        let revision =
+            state.replace_desired_runtime_infallible(SecretKey::generate(), vec![contact.clone()]);
+        let (queue, _receiver) = tokio::sync::mpsc::channel(8);
+        let directory = crate::internal::directory::DirectoryHandle::new(
+            CallSlot::default(),
+            Default::default(),
+        )
+        .0;
+        assert!(
+            state
+                .mark_runtime_applied(revision, queue, directory)
+                .unwrap()
+        );
+
+        // A switch is prepared, a start for the existing contact waits behind it,
+        // the contact is removed and the switch is dropped without committing.
+        let switch = state
+            .prepare_switch(&CallSlot::default(), SecretKey::generate(), Vec::new())
+            .await
+            .unwrap();
+        let mut start = std::pin::pin!(state.record_start(&contact));
+        tokio::select! {
+            biased;
+            _ = &mut start => panic!("a prepared switch must hold the start"),
+            _ = std::future::ready(()) => {}
+        }
+        state.retire_contact(contact.peer_id);
+        drop(switch);
+
+        let error = start
+            .await
+            .err()
+            .expect("the removal must supersede the start");
+        assert!(matches!(error.kind, ErrorKind::RuntimeSuperseded));
+        assert!(
+            state.desired_runtime().unwrap().contacts.is_empty(),
+            "the waiting start must not add the removed contact back"
+        );
+        assert!(state.desired_peer_scope(contact.peer_id).is_none());
+        assert_eq!(state.desired_infallible().peers.len(), 0);
     }
 
     #[tokio::test]
