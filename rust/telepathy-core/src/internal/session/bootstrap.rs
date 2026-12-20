@@ -22,10 +22,14 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
+#[cfg(not(target_family = "wasm"))]
+use tokio::time::Instant;
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
 use tracing::{Span, debug, error, field, info, instrument, warn};
 use uuid::Uuid;
+#[cfg(target_family = "wasm")]
+use wasmtimer::std::Instant;
 
 impl<C, H> Sessions<C, H>
 where
@@ -227,6 +231,7 @@ where
                                         directory.incoming_offers().withdraw(peer, offer_id);
                                         if offer_id == buffered {
                                             transport.buffered_message.clear();
+                                            transport.buffered_offer_deadline = None;
                                             info!(
                                                 event = "session_candidate_offer_withdrawn",
                                                 peer.id = %peer,
@@ -281,7 +286,8 @@ where
                                     // An offer's deadline runs from its first receipt, so
                                     // the time it waits here counts against it.
                                     let is_offer = if let ProtocolMessage::Hello { offer_id, .. } = &message {
-                                        directory.incoming_offers().receive(peer, *offer_id);
+                                        let offer = directory.incoming_offers().receive(peer, *offer_id);
+                                        transport.buffered_offer_deadline = Some((*offer_id, offer.deadline));
                                         true
                                     } else {
                                         false
@@ -477,6 +483,10 @@ pub(super) struct SessionTransport {
     pub(super) recv: FramedRead<RecvStream, LengthDelimitedCodec>,
     /// Messages read before promotion: at most an offer and the message after it.
     pub(super) buffered_message: VecDeque<ProtocolMessage>,
+    /// The deadline the buffered offer got when it arrived. The wait for
+    /// promotion can outlast the offer registry's memory of it, and the offer
+    /// must not get a fresh deadline then.
+    pub(super) buffered_offer_deadline: Option<(u64, Instant)>,
 }
 
 impl SessionTransport {
@@ -491,6 +501,7 @@ impl SessionTransport {
                 .length_field_type::<u64>()
                 .new_read(recv),
             buffered_message: VecDeque::new(),
+            buffered_offer_deadline: None,
         }
     }
 }

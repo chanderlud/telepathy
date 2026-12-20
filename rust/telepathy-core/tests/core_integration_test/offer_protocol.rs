@@ -712,6 +712,84 @@ async fn offer_protocol_withdrawn_offer_buffered_on_a_candidate_never_prompts() 
     assert_eq!(slot, CallSlotState::Idle);
 }
 
+/// C15 (expired while buffered): an offer buffered on a parked candidate keeps
+/// the deadline it got when it arrived, even after the callee's offer registry
+/// forgot it during the wait. Before the fix the promoted candidate recorded the
+/// offer afresh, with a new window, and prompted for an offer the caller had
+/// already given up on.
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_protocol_offer_that_expired_while_buffered_never_prompts() {
+    init_test_tracing();
+    let mut fixture = ScriptedCallerSession::new().await;
+    let peer = fixture.caller.get_peer_id().to_string();
+    let probe = fixture.accept_probe.clone();
+    let (candidate, mut candidate_send, mut candidate_recv) = fixture.open_candidate().await;
+
+    let buffered_offer = 0xb0ff_e2ed_0000_0001;
+    send_scripted_control(&mut candidate_send, ScriptedControl::hello(buffered_offer)).await;
+    wait_for_log_line(
+        &["session_candidate_message_buffered", &peer],
+        "the offer is buffered on the parked candidate",
+    )
+    .await;
+    let buffered_at = Instant::now();
+
+    // The callee remembers four offers per peer. Four later offers on the live
+    // session, each withdrawn, push the buffered one out of its registry, as a
+    // wait past the registry's 30-second retention would.
+    for later_offer in 0xb0ff_e2ed_0000_0002..=0xb0ff_e2ed_0000_0005 {
+        send_scripted_control(&mut fixture.send, ScriptedControl::hello(later_offer)).await;
+        send_scripted_control(
+            &mut fixture.send,
+            ScriptedControl::Withdraw {
+                offer_id: later_offer,
+            },
+        )
+        .await;
+        assert!(
+            holds_within(|| log_settled(&peer, later_offer), Duration::from_secs(3)).await,
+            "offer {later_offer:#x} must settle on the live session"
+        );
+    }
+    wait_for_slot_idle(&fixture.callee, &peer).await;
+    let prompts_before = probe.opened.load(Relaxed);
+
+    // The buffered offer's window passes while its candidate waits.
+    sleep((CALLEE_OFFER_WINDOW + DEADLINE_SLACK).saturating_sub(buffered_at.elapsed())).await;
+    fixture
+        .predecessor
+        .close(0u32.into(), b"predecessor path lost");
+    wait_for_log_line(
+        &[
+            "session_collision_candidate_promoted",
+            &fixture.predecessor_id.to_string(),
+        ],
+        "the candidate takes over",
+    )
+    .await;
+    let answer = read_scripted_control_within(&mut candidate_recv, Duration::from_secs(5)).await;
+    let prompted = probe.opened.load(Relaxed) > prompts_before;
+    let slot = slot_state(&fixture.callee);
+
+    fixture.callee.telepathy.shutdown().await;
+    candidate.close(0u32.into(), b"test done");
+    fixture.endpoint.close().await;
+
+    assert!(
+        !prompted,
+        "a promoted candidate prompted for offer {buffered_offer:#x}, whose window had passed"
+    );
+    assert_eq!(
+        answer,
+        Some(ScriptedControl::Reject {
+            offer_id: buffered_offer,
+            reason: ScriptedRejectReason::Unanswered,
+        }),
+        "an offer that expired while buffered goes unanswered"
+    );
+    assert_eq!(slot, CallSlotState::Idle);
+}
+
 /// C15 (delayed `Hello`) and offer-scoped withdrawal on the callee: a
 /// `Hello` that arrives late is still followed on the same stream by the
 /// caller's `Withdraw`, which closes the prompt as soon as it is read. A
