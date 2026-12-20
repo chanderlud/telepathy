@@ -6,7 +6,7 @@ use std::io::Write;
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 use std::path::Path;
 use std::sync::{Once, OnceLock};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
@@ -17,6 +17,34 @@ static INIT_LOGGER_ONCE: Once = Once::new();
 #[cfg(not(target_family = "wasm"))]
 static TRACING_GUARD: OnceLock<tracing_appender::non_blocking::WorkerGuard> = OnceLock::new();
 static SEND_TO_DART_LOG_STREAM: OnceLock<StreamSink<String>> = OnceLock::new();
+
+/// Log levels when `RUST_LOG` is unset.
+const DEBUG_FILTER: &str = "telepathy_core=debug,telepathy_audio=info,tracing_panic=error";
+const RELEASE_FILTER: &str = "telepathy_core=warn,telepathy_audio=warn,tracing_panic=error";
+
+/// Target of the records the frontend sends with [log_frontend]. It sits under
+/// `telepathy_core` so the default filters keep them.
+const FRONTEND_TARGET: &str = "telepathy_core::frontend";
+
+/// Severity of a record the frontend writes to the trace.
+pub enum FrontendLogLevel {
+    Warning,
+    Error,
+}
+
+/// Records a frontend warning or error, such as a Flutter framework error, in
+/// the trace so release builds keep it beside the backend's events.
+#[frb(sync)]
+pub fn log_frontend(level: FrontendLogLevel, message: String) {
+    match level {
+        FrontendLogLevel::Warning => {
+            warn!(target: FRONTEND_TARGET, event = "frontend_warning", "{message}");
+        }
+        FrontendLogLevel::Error => {
+            error!(target: FRONTEND_TARGET, event = "frontend_error", "{message}");
+        }
+    }
+}
 
 /// The daily trace file in [dir], or [`None`] when no file can be created
 /// there. An iOS app's working directory is read-only, and so is the one an
@@ -33,6 +61,21 @@ fn rolling_file_appender(dir: impl AsRef<Path>) -> Option<RollingFileAppender> {
             eprintln!("trace file unavailable: {error}");
         })
         .ok()
+}
+
+/// One JSON object per line, with the event's fields at the top level.
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+fn trace_file_layer<S, W>(writer: W) -> impl tracing_subscriber::Layer<S>
+where
+    S: tracing::Subscriber + for<'span> tracing_subscriber::registry::LookupSpan<'span>,
+    W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
+{
+    tracing_subscriber::fmt::layer()
+        .json()
+        .flatten_event(true)
+        .with_current_span(true)
+        .with_span_list(true)
+        .with_writer(writer)
 }
 
 #[derive(Clone, Copy)]
@@ -98,9 +141,9 @@ pub fn rust_set_up() {
     // https://stackoverflow.com/questions/30177845/how-to-initialize-the-logger-for-integration-tests
     INIT_LOGGER_ONCE.call_once(|| {
         let default_level = if cfg!(debug_assertions) {
-            "telepathy_core=debug,telepathy_audio=info,tracing_panic=error"
+            DEBUG_FILTER
         } else {
-            "telepathy_core=warn,telepathy_audio=warn,tracing_panic=error"
+            RELEASE_FILTER
         };
         cfg_if::cfg_if! {
             if #[cfg(target_family = "wasm")] {
@@ -117,10 +160,16 @@ pub fn rust_set_up() {
                     );
                 }
             } else {
+                use tracing_subscriber::Layer;
+
+                // The frontend already shows its own records in its console.
                 let dart_layer = tracing_subscriber::fmt::layer()
                     .compact()
                     .with_ansi(false)
-                    .with_writer(DartWriter);
+                    .with_writer(DartWriter)
+                    .with_filter(tracing_subscriber::filter::filter_fn(|metadata| {
+                        metadata.target() != FRONTEND_TARGET
+                    }));
 
                 let env_filter =
                     EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_level));
@@ -133,17 +182,11 @@ pub fn rust_set_up() {
                         let (non_blocking_writer, guard) =
                             tracing_appender::non_blocking(rolling);
                         let _ = TRACING_GUARD.set(guard);
-                        let json_layer = tracing_subscriber::fmt::layer()
-                            .json()
-                            .flatten_event(true)
-                            .with_current_span(true)
-                            .with_span_list(true)
-                            .with_writer(non_blocking_writer);
                         Box::new(
                             tracing_subscriber::registry()
                                 .with(env_filter)
                                 .with(dart_layer)
-                                .with(json_layer),
+                                .with(trace_file_layer(non_blocking_writer)),
                         ) as Box<dyn tracing::Subscriber + Send + Sync>
                     }
                     None => Box::new(
@@ -173,8 +216,97 @@ pub fn rust_set_up() {
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
-    use super::rolling_file_appender;
+    use super::{
+        FrontendLogLevel, RELEASE_FILTER, log_frontend, rolling_file_appender, trace_file_layer,
+    };
     use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::EnvFilter;
+    use tracing_subscriber::fmt::MakeWriter;
+    use tracing_subscriber::prelude::__tracing_subscriber_SubscriberExt;
+
+    /// Collects what a layer writes, standing in for the trace file.
+    #[derive(Clone, Default)]
+    struct CapturedTrace(Arc<Mutex<Vec<u8>>>);
+
+    impl CapturedTrace {
+        fn records(&self) -> Vec<serde_json::Value> {
+            String::from_utf8(self.0.lock().unwrap().clone())
+                .expect("utf-8 trace")
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("one JSON record per line"))
+                .collect()
+        }
+    }
+
+    impl std::io::Write for CapturedTrace {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for CapturedTrace {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    #[test]
+    fn release_trace_keeps_frontend_warnings_and_errors() {
+        let trace = CapturedTrace::default();
+        let subscriber = tracing_subscriber::registry()
+            .with(EnvFilter::new(RELEASE_FILTER))
+            .with(trace_file_layer(trace.clone()));
+
+        tracing::subscriber::with_default(subscriber, || {
+            log_frontend(
+                FrontendLogLevel::Warning,
+                "invalid stored network config, using defaults: FormatException".to_string(),
+            );
+            log_frontend(
+                FrontendLogLevel::Error,
+                "RenderFlex overflowed by 42 pixels on the right.\n#0 RenderFlex.paint (\u{1F4FA})"
+                    .to_string(),
+            );
+        });
+
+        let records = trace.records();
+        let summary: Vec<_> = records
+            .iter()
+            .map(|record| {
+                (
+                    record["level"].as_str().unwrap(),
+                    record["target"].as_str().unwrap(),
+                    record["event"].as_str().unwrap(),
+                    record["message"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (
+                    "WARN",
+                    "telepathy_core::frontend",
+                    "frontend_warning",
+                    "invalid stored network config, using defaults: FormatException",
+                ),
+                (
+                    "ERROR",
+                    "telepathy_core::frontend",
+                    "frontend_error",
+                    "RenderFlex overflowed by 42 pixels on the right.\n#0 RenderFlex.paint (\u{1F4FA})",
+                ),
+            ]
+        );
+    }
 
     /// A fresh directory, removed with whatever it holds when dropped.
     struct ScratchDir(PathBuf);
