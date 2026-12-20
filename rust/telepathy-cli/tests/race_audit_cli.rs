@@ -144,7 +144,9 @@ impl Cli {
         loop {
             match self.child.try_wait() {
                 Ok(Some(status)) => {
-                    while let Ok(line) = self.lines.try_recv() {
+                    // The reader thread may still hold the last lines: read
+                    // through its EOF, which disconnects the channel.
+                    while let Ok(line) = self.lines.recv_timeout(EXIT_BOUND) {
                         if let Ok(value) = serde_json::from_str(&line) {
                             seen.push(value);
                         }
@@ -181,7 +183,7 @@ impl Cli {
         self.wait_for(
             "the manager reaching Active",
             STARTUP_BOUND,
-            |value| value["type"] == "manager_active" && value["Active"] == Value::Null,
+            |value| value["type"] == "manager_active" && value.get("Active").is_some(),
             None,
         );
     }
