@@ -139,11 +139,16 @@ where
                     }
                     Command::AudioTest => {
                         let telepathy = Arc::clone(&telepathy).read_owned().await;
+                        // Requesting the test registers it before the next command
+                        // is handled, so an end_call right behind it stops the test
+                        // even before the task below first runs.
+                        let test = telepathy.audio_test();
                         let events = hub.event_tx.clone();
                         let request_id = envelope.id;
                         send_ack_ok(&output_tx, request_id.clone());
                         audio_tests.spawn(async move {
-                            let result = telepathy.audio_test().await;
+                            let result = test.await;
+                            drop(telepathy);
                             let _ = events.send(Event::AudioTestResult {
                                 request_id,
                                 ok: result.is_ok(),

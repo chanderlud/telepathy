@@ -623,6 +623,11 @@ impl StreamErrorProbe {
         self.ready.notified().await;
     }
 
+    /// Whether a stream has installed its error callback, that is, was opened.
+    pub(super) fn captured(&self) -> bool {
+        self.callback.lock().unwrap().is_some()
+    }
+
     pub(super) fn signal_setup_attempt(&self) {
         self.ready.notify_one();
     }
