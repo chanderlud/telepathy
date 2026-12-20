@@ -17,6 +17,10 @@ the bindings and fails on any diff, so stale output blocks merge.
   Check with `flutter_rust_bridge_codegen --version`.
 - Generated output is never hand-edited: `lib/core/rust/*` and
   `rust/telepathy-core/src/frb_generated.rs`.
+- Run codegen and `cargo fmt` with `RUSTUP_TOOLCHAIN` set to the Rust
+  version CI pins (`RUSTUP_TOOLCHAIN` in `.github/workflows/ci.yml`), e.g.
+  `export RUSTUP_TOOLCHAIN=1.99.1`. CI regenerates and formats the bindings
+  with that toolchain, and a different rustc or rustfmt can produce a diff.
 
 ## Procedure
 
