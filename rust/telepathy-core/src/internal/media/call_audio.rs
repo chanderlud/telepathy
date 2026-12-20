@@ -91,6 +91,7 @@ impl<H: AudioHost + Clone> AudioDevices<H> {
             stop.clone(),
             self.controls.efficiency_mode.load(Relaxed),
             Arc::clone(&self.controls.statistics_paused),
+            self.controls.statistics_posts.clone(),
         ));
 
         Ok(CallAudio {

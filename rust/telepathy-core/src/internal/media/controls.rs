@@ -1,3 +1,4 @@
+use super::statistics::StatisticsPosts;
 use crate::internal::Result;
 use crate::internal::error::ErrorKind;
 use crate::types::{CodecConfig, Contact};
@@ -46,6 +47,10 @@ pub(crate) struct AudioControls {
 
     /// Pauses statistics callbacks when window is minimized
     pub(crate) statistics_paused: Arc<AtomicBool>,
+
+    /// Orders statistics posts across calls, so a call that ended never posts
+    /// after the call that followed it.
+    pub(crate) statistics_posts: StatisticsPosts,
 
     /// configuration for audio codec, or lack thereof
     pub(crate) codec_config: CodecConfig,
