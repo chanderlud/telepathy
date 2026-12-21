@@ -4568,6 +4568,7 @@ dependencies = [
  "rustls",
  "rustls-pure",
  "serde",
+ "serde_json",
  "speedy",
  "telepathy-audio",
  "tokio",

@@ -6,11 +6,24 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `flush_lines`, `rolling_file_appender`, `send_line`
+// These functions are ignored because they are not marked as `pub`: `flush_lines`, `rolling_file_appender`, `send_line`, `trace_file_layer`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `DartLogWrite`, `DartWriter`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `flush`, `make_writer`, `write`
+
+/// Records a frontend warning or error, such as a Flutter framework error, in
+/// the trace so release builds keep it beside the backend's events.
+void logFrontend({required FrontendLogLevel level, required String message}) =>
+    RustLib.instance.api
+        .crateFlutterLoggingLogFrontend(level: level, message: message);
 
 Stream<String> createLogStream() =>
     RustLib.instance.api.crateFlutterLoggingCreateLogStream();
 
 void rustSetUp() => RustLib.instance.api.crateFlutterLoggingRustSetUp();
+
+/// Severity of a record the frontend writes to the trace.
+enum FrontendLogLevel {
+  warning,
+  error,
+  ;
+}

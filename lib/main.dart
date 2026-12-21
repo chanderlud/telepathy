@@ -39,6 +39,9 @@ Future<void> main(List<String> args) async {
   createLogStream().listen((message) {
     DebugConsole.log(message);
   });
+  // keep frontend failures in the trace file beside the backend's events
+  reportFrontendErrorsTo(
+      (level, message) => logFrontend(level: level, message: message));
 
   if (kIsWeb) {
     PermissionStatus status = await Permission.microphone.request();
