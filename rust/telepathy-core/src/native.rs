@@ -133,8 +133,12 @@ where
         self.handle.stop_session(contact).await;
     }
 
-    pub async fn audio_test(&self) -> Result<(), String> {
-        self.handle.audio_test().await.map_err(|e| e.to_string())
+    /// Runs an audio test until [`Self::end_call`] ends it. The test is
+    /// registered when this is called, so an `end_call` made after this call
+    /// returns stops it even before the returned future first runs.
+    pub fn audio_test(&self) -> impl Future<Output = Result<(), String>> + use<H> {
+        let test = self.handle.audio_test();
+        async move { test.await.map_err(|e| e.to_string()) }
     }
 
     pub fn build_chat(

@@ -3,6 +3,7 @@ use super::{RoomController, RoomRegistry};
 use crate::internal::Result;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::RoomSessions;
+use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::media::audio::AudioDevices;
 use crate::internal::runtime::{JoinHandle, spawn_task};
 use iroh::SecretKey;
@@ -10,7 +11,7 @@ use std::sync::Arc;
 use telepathy_audio::devices::AudioHost;
 use tokio::sync::{Mutex, Notify, mpsc::channel, oneshot};
 use tokio_util::sync::CancellationToken;
-use tracing::{Instrument, error};
+use tracing::{Instrument, error, info};
 
 /// Runs each room join on its caller's task until the controller takes over,
 /// and keeps every controller it spawned so shutdown can join them.
@@ -23,6 +24,7 @@ where
     sessions: RoomSessions,
     devices: AudioDevices<H>,
     callbacks: Arc<C>,
+    events: FrontendEvents,
     /// The handle's shutdown signal. A join that starts after shutdown has
     /// cancelled unpublished joins cancels itself.
     stopped: CancellationToken,
@@ -39,6 +41,7 @@ where
         sessions: RoomSessions,
         devices: AudioDevices<H>,
         callbacks: Arc<C>,
+        events: FrontendEvents,
         stopped: CancellationToken,
     ) -> Self {
         Self {
@@ -46,17 +49,26 @@ where
             sessions,
             devices,
             callbacks,
+            events,
             stopped,
             controllers: Mutex::default(),
         }
     }
 
     /// Joins every room controller spawned so far. Shutdown calls this after
-    /// sealing registration, so no controller can be added behind it.
+    /// sealing registration, so no controller can be added behind it. A
+    /// controller never waits for the frontend, so this waits only for teardown.
+    ///
+    /// Cancel-safe: each controller stays registered until it has finished,
+    /// so a shutdown that is dropped while it waits here leaves the rest for
+    /// the next `shutdown()` to join instead of detaching them.
     pub(crate) async fn join_controllers(&self) {
-        let handles: Vec<_> = self.controllers.lock().await.drain(..).collect();
-        for handle in handles {
-            if let Err(error) = handle.await {
+        let mut controllers = self.controllers.lock().await;
+        log_joining_room_controllers(controllers.len());
+        while let Some(handle) = controllers.first_mut() {
+            let joined = handle.await;
+            controllers.remove(0);
+            if let Err(error) = joined {
                 error!(event = "shutdown_task_join_failed", error = %error);
             }
         }
@@ -124,6 +136,7 @@ where
             sessions: sessions.clone(),
             devices: self.devices.clone(),
             callbacks: self.callbacks.clone(),
+            events: self.events.clone(),
             end_sessions: cancel.clone(),
             end_call: end_call.clone(),
             operation: operation.clone(),
@@ -227,6 +240,13 @@ async fn abort_room_generation(
     cancel.cancel();
     end_call.notify_one();
     let _ = completion.await;
+}
+
+/// Logged from a plain function: a `tracing` call inside `join_controllers`
+/// becomes part of the `shutdown()` future, which is deep enough already that
+/// crates instantiating it overflow rustc's query depth limit.
+fn log_joining_room_controllers(count: usize) {
+    info!(event = "shutdown_joining_room_controllers", count);
 }
 
 #[cfg(test)]

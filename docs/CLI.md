@@ -17,6 +17,8 @@ Startup networking configuration can be provided in two ways:
 
 Discovery flags configure the iroh relay, DNS address lookup, and pkarr publisher used for endpoint discovery. `--relay-url` / `TELEPATHY_RELAY_URL` is an HTTP relay URL (for example `http://10.0.10.1:3340`). `--dns-endpoint` / `TELEPATHY_DNS_ENDPOINT` is a host:port DNS resolver address (for example `10.0.10.1:5300`). `--pkarr-relay` / `TELEPATHY_PKARR_RELAY` is an HTTP pkarr relay URL (for example `http://10.0.10.1:8080/pkarr`). Omit any discovery flag to leave that setting unset.
 
+`--worker-threads <n>` / `TELEPATHY_CLI_WORKER_THREADS` sets the number of tokio runtime worker threads. It must be a positive integer and defaults to `2`; invalid values are startup failures. The runtime's blocking pool is capped at 16 threads on top of the workers. System tests run dozens of CLIs in one container, so the CLI keeps a small fixed set of threads instead of a worker per core: an idle CLI runs 4 to 5 threads (main, the stdin reader, two workers and a transient blocking thread). A stalled audio host call (`audio_input_sample_rate`, `audio_input_open`) hands its worker to a blocking-pool thread while it is parked, so the runtime keeps running commands even with one worker.
+
 Ordinary startup uses the Cpal audio host. `--system-test-audio` is a test-only option for the
 system-test harness; it substitutes the basic mock input and output for physical audio.
 `--capture-audio-frame-indices` instead selects the CLI-local sequenced input and capture output
@@ -57,7 +59,7 @@ For unit variants, `args` may be `{}` or may be omitted.
 | `accept_call` | `request_id: string`, `accept: bool` |
 | `join_room` | `members: [string]` (array of peer ID strings), `wait?: bool` (default `true`; `false` acks on dispatch and reports the outcome as a `join_room_result` event) |
 | `send_chat` | `contact_id: string`, `text: string`, `attachments: [{name: string, data_b64: string}]` |
-| `audio_test` | _(none)_ |
+| `audio_test` | _(none; acks on dispatch and reports the outcome as an `audio_test_result` event)_ |
 | `set_muted` | `value: bool` |
 | `set_deafened` | `value: bool` |
 | `set_input_volume_db` | `value: f32` |
@@ -79,8 +81,9 @@ Commands run one at a time in arrival order, except `stall_callback`,
 `release_callback` and `crash_accept_prompt`, which are answered as soon as
 they are read, even while another command (for example a blocked
 `restart_manager`) is still running.
-A `join_room` dispatched with `wait: false` holds a read lock on the client,
-so a later `start_manager` waits for it.
+A `join_room` dispatched with `wait: false` and an `audio_test` each hold a read
+lock on the client for the duration of the operation. A later `start_manager`
+waits for them. Use `end_call` to stop a running audio test.
 
 ### Frontend stalls
 
@@ -98,6 +101,9 @@ frontend.
 | `get_contact` | the contact lookup; the answer is taken when the call arrives | optional filter |
 | `audio_input_sample_rate` | the audio host's input format query (call and room setup) | not allowed |
 | `audio_input_open` | the audio host's input open (call and room controller setup) | not allowed |
+| `call_ended` | the terminal `call_state` `CallEnded` delivery; every other call state is delivered at once | not allowed |
+| `statistics` | the statistics callback | not allowed |
+| `message_received` | the chat `message_received` callback | not allowed |
 
 A parked callback is delivered when it is released, so its own event (for
 example `manager_active`) appears after the release.
@@ -135,6 +141,8 @@ Notes:
 - `error` is omitted on successful `ack` lines.
 - `id` is the request id from the input envelope.
 - Most commands emit an `ack` line.
+- A valid JSON line with a string `id` that fails command validation receives
+  a failed `ack` carrying that id.
 - `list_devices` emits only a `result` line (no `ack`).
 - `drain_audio_frame_indices` emits a `result` when audio frame capture is enabled; otherwise it
   emits a failed `ack` explaining that `--capture-audio-frame-indices` is required. Basic mock
@@ -192,6 +200,11 @@ All variants:
 ```
 
 `Active` means the iroh endpoint is online (relay reachable). Wait for this state before starting sessions or calls.
+
+`restart_manager` before `start_manager` returns an error ack immediately.
+After startup, a command's wait for runtime readiness is capped at 30 seconds.
+An elapsed readiness wait returns an error indicating the session manager has
+yet to apply the runtime configuration.
 
 #### `session_status`
 
@@ -293,10 +306,22 @@ the command's `id`; `error` is present only when `ok` is `false`:
 {"kind":"event","type":"join_room_result","request_id":"7","ok":false,"error":"A call is already active"}
 ```
 
+#### `audio_test_result`
+
+`audio_test` acknowledges dispatch before starting the loopback in the
+background. The completion event carries the command's `id` as `request_id`
+and includes `error` when `ok` is `false`. An audio test still in progress
+when the CLI exits is aborted and may have no completion event.
+
+```json
+{"kind":"event","type":"audio_test_result","request_id":"audio-1","ok":true}
+{"kind":"event","type":"audio_test_result","request_id":"audio-2","ok":false,"error":"A call is already active"}
+```
+
 #### `error`
 
-Emitted for parse errors, stdin errors, and startup failures.
-`id` is `null` for protocol-level errors:
+Emitted for invalid JSON, invalid envelopes without a string request id,
+stdin errors, and startup failures. These events carry `id: null`.
 
 ```json
 {"kind":"event","type":"error","id":null,"message":"<string>"}
@@ -312,6 +337,12 @@ Expected high-level interaction:
 4. CLI emits an `ack` for most requests; `list_devices` and enabled test-audio capture emit `result`.
 5. CLI emits asynchronous `event` lines at any time.
 6. On fatal startup failure, CLI emits one `error` event and exits.
+
+SIGINT interrupts command execution, including an in-progress `shutdown`. The CLI
+then releases every stall and shuts the manager down before exiting, so peers get a
+goodbye; that includes a shutdown SIGINT interrupted, which the core's cancel-safe
+`shutdown()` resumes. A second SIGINT exits without waiting for it.
+An interrupted command may have no reply.
 
 ```mermaid
 sequenceDiagram

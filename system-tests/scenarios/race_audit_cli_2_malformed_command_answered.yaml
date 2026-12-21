@@ -1,0 +1,23 @@
+name: race_audit_cli_2_malformed_command_answered
+# Covers cli-2-1 (docs/findings/2026-12-18-network-race-audit/cli-system-2.md).
+# A command whose arguments do not match the protocol must be answered with a
+# failed ack carrying the request id, like every other rejected command, so a
+# frontend awaiting that reply can correlate it. Today the CLI only emits an
+# error event with id null and the sender is never answered.
+steps:
+  - actor: alice
+    expect_event:
+      type: ready
+      timeout: 10.0
+      match:
+        version: "*"
+  # `send_chat` requires `attachments`; omitting it is a deserialize error.
+  - actor: alice
+    send:
+      cmd: send_chat
+      args:
+        contact_id: bob
+        text: hello
+    send_timeout: 5.0
+    expect_ack:
+      ok: false

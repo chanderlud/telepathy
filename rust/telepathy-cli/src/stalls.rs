@@ -36,6 +36,13 @@ pub enum StallKind {
     AudioInputSampleRate,
     /// The audio host's open_input (call and room controller setup).
     AudioInputOpen,
+    /// The terminal `call_state(CallEnded)` delivery. Every other call state
+    /// is delivered at once, so a call still connects while this is armed.
+    CallEnded,
+    /// The statistics `post`.
+    Statistics,
+    /// The chat `message_received` delivery.
+    MessageReceived,
 }
 
 impl StallKind {
@@ -182,7 +189,9 @@ impl Stalls {
     /// The audio host is called on a runtime worker. Blocking that worker
     /// outright would strand the tasks it already queued (tokio's LIFO slot
     /// cannot be stolen), including the event forwarder woken by the
-    /// callback_stalled event, so the wait hands the worker off first.
+    /// callback_stalled event, and with a one-worker runtime it would stop
+    /// the runtime altogether, so the wait hands the worker off first. The
+    /// replacement worker comes from the blocking pool, which main sizes for it.
     pub fn hold_blocking(&self, kind: StallKind) {
         if let Some(gate) = self.parked_gate(kind, &StallTarget::Any) {
             match tokio::runtime::Handle::try_current() {

@@ -4,7 +4,7 @@ use super::{
     join_room_io_tasks_bounded, join_room_task_bounded, record_room_terminal_error, timeout,
 };
 use crate::internal::Result;
-use crate::internal::callbacks::{CoreCallbacks, deliver_callback_against_teardown};
+use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::error::{CALL_END_GENERIC, CallEndMessage, Error};
 #[cfg(target_os = "ios")]
 use crate::internal::media::audio::{configure_audio_session, deactivate_audio_session};
@@ -18,6 +18,7 @@ use crate::internal::messages::{GoodbyeReason, RoomControl, RoomJoinAdmission, R
 use crate::internal::runtime::{JoinHandle, spawn_task};
 use crate::overlay::CONNECTED;
 use crate::types::CallState;
+use futures_util::FutureExt;
 use iroh::PublicKey;
 use iroh::endpoint::{Connection, VarInt};
 use std::collections::HashMap;
@@ -51,10 +52,9 @@ struct RoomWorkers<O> {
 #[derive(Clone, PartialEq, Eq)]
 enum RoomControllerOutcome {
     Silent,
-    /// Terminal room observation. The `message` is delivered to the frontend
-    /// from the outer controller task AFTER `cleanup_room_controller` has
-    /// released `room_state` and the call slot, so a stalled Dart callback
-    /// cannot wedge backend ownership.
+    /// Terminal room observation. The `message` is emitted from the outer
+    /// controller task AFTER `cleanup_room_controller` has released
+    /// `room_state` and the call slot.
     Notify {
         message: String,
     },
@@ -107,10 +107,9 @@ where
             .await;
         self.cleanup_room_controller(&stop_io, workers).await;
         let _ = completion.send(());
+        // Emitted, never awaited: shutdown joins this task.
         if let Some(message) = outcome.into_message() {
-            self.callbacks
-                .call_state(CallState::CallEnded(message, false))
-                .await;
+            self.events.call_state(CallState::CallEnded(message, false));
         }
     }
 
@@ -223,26 +222,17 @@ where
             stop_io.clone(),
             self.devices.controls.efficiency_mode.load(Relaxed),
             self.devices.controls.statistics_paused.clone(),
+            self.devices.controls.statistics_posts.clone(),
         )));
 
         // kick the UI out of connecting mode
         if end_sessions.is_cancelled() || operation.is_cancelled() {
             return RoomControllerOutcome::Silent;
         }
-        // Frontend callback delivery must not block authoritative teardown.
-        // If teardown is signaled while the Waiting observation is pending,
-        // abandon it and proceed straight to clean up so the call slot and
-        // room_state are released; otherwise the local hangup is consumed
-        // here and the controller never exits.
-        if !deliver_callback_against_teardown(
-            end_call,
-            &[end_sessions, operation],
-            self.callbacks.call_state(CallState::Waiting),
-        )
-        .await
-        {
+        if self.teardown_pending() {
             return RoomControllerOutcome::Silent;
         }
+        self.observe(CallState::Waiting, stop_io);
         let mut outcome = RoomControllerOutcome::Silent;
 
         loop {
@@ -365,18 +355,11 @@ where
                             };
                             if connections.is_empty() {
                                 CONNECTED.store(true, Relaxed);
-                                // Frontend callback delivery must not block authoritative
-                                // teardown; abandon Connected and break to cleanup.
-                                if !deliver_callback_against_teardown(
-                                    end_call,
-                                    &[end_sessions, operation],
-                                    self.callbacks.call_state(CallState::Connected),
-                                )
-                                .await
-                                {
+                                if self.teardown_pending() {
                                     let _ = admission_sender.send(RoomJoinAdmission::Aborted);
                                     break;
                                 }
+                                self.observe(CallState::Connected, stop_io);
                             }
                             connection_sender.push(connection.clone());
                             // begin sending. The wrapper reports completion to
@@ -479,18 +462,10 @@ where
                                     }
                                 }
                             }
-                            // Frontend callback delivery must not block authoritative
-                            // teardown; abandon RoomJoin and break to cleanup.
-                            if !deliver_callback_against_teardown(
-                                end_call,
-                                &[end_sessions, operation],
-                                self.callbacks
-                                    .call_state(CallState::RoomJoin(state.peer.to_string())),
-                            )
-                            .await
-                            {
+                            if self.teardown_pending() {
                                 break;
                             }
+                            self.observe(CallState::RoomJoin(state.peer.to_string()), stop_io);
                         }
                         Some(RoomMessage::Leave {
                             peer,
@@ -500,18 +475,10 @@ where
                                 Some(active_connection_id)
                                     if active_connection_id == connection_id =>
                                 {
-                                    // Frontend callback delivery must not block authoritative
-                                    // teardown; abandon RoomLeave and break to cleanup.
-                                    if !deliver_callback_against_teardown(
-                                        end_call,
-                                        &[end_sessions, operation],
-                                        self.callbacks
-                                            .call_state(CallState::RoomLeave(peer.to_string())),
-                                    )
-                                    .await
-                                    {
+                                    if self.teardown_pending() {
                                         break;
                                     }
+                                    self.observe(CallState::RoomLeave(peer.to_string()), stop_io);
                                     peer_connections.remove(&peer);
                                     if let Some(connection) = connections.remove(&connection_id) {
                                         connection_sender.remove(&connection.connection);
@@ -615,6 +582,23 @@ where
         outcome
     }
 
+    /// Whether the room is ending: teardown has begun or a local hang-up is
+    /// pending. A pending hang-up has stored its permit, which one poll consumes,
+    /// so a caller that sees `true` must end the room. Checked before each
+    /// observation, so the frontend never sees a room state after it hung up.
+    fn teardown_pending(&self) -> bool {
+        self.end_sessions.is_cancelled()
+            || self.operation.is_cancelled()
+            || self.end_call.notified().now_or_never().is_some()
+    }
+
+    /// Emits a non-terminal room observation without waiting for the frontend.
+    /// It is abandoned when the controller's I/O stops, so an observation the
+    /// frontend has not answered by teardown is never delivered late.
+    fn observe(&self, state: CallState, stop_io: &CancellationToken) {
+        self.events.emit_until(state, stop_io.clone());
+    }
+
     async fn cleanup_room_controller(
         &self,
         stop_io: &CancellationToken,
@@ -632,7 +616,7 @@ where
         deactivate_audio_session();
         #[cfg(target_family = "wasm")]
         {
-            self.devices.clear_web_input().await;
+            self.devices.clear_web_input();
         }
         stop_io.cancel();
         let mut terminal_error = terminal_error;

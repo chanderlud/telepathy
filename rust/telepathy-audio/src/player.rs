@@ -76,6 +76,13 @@ const MAX_DECODED_SEA_FRAMES: usize = 60 * 48_000 / FRAME_SIZE;
 /// This prevents audio pops/clicks when stopping playback abruptly.
 const FADE_FRAMES: usize = 60;
 
+/// Gain of the `frame`th frame of the cancel fade: a linear ramp from just
+/// below full scale down to silence on the last faded frame, so the switch to
+/// zero-filled frames afterwards is continuous.
+fn fade_gain(frame: usize) -> f32 {
+    (1_f32 - (frame + 1) as f32 / FADE_FRAMES as f32).max(0_f32)
+}
+
 /// Iterator-like source of interleaved `f32` audio frames.
 ///
 /// Implementations encapsulate format-specific decoding (for example WAV
@@ -850,8 +857,6 @@ async fn play_sound_with_device(
         let mut last_samples = vec![0_f32; output_channels];
         // A counter used for fading out the last samples when the sound is canceled
         let mut i = 0;
-        // Used to provide a fade to 0 when the sound is canceled
-        let f32_sample_rate = output_config.sample_rate() as f32;
 
         let processor_canceled_for_stream = processor_canceled.clone();
         let processor_finished_for_stream = processor_finished.clone();
@@ -871,13 +876,12 @@ async fn play_sound_with_device(
                                 continue;
                             }
 
-                            // Fade each sample
-                            for sample in &mut last_samples {
-                                *sample *= (1_f32 - i as f32 / f32_sample_rate).max(0_f32);
+                            // Play the last samples on a linear ramp that
+                            // reaches silence on the last faded frame
+                            let gain = fade_gain(i);
+                            for (out, sample) in frame.iter_mut().zip(&last_samples) {
+                                *out = sample * gain;
                             }
-
-                            // Play the samples
-                            frame.copy_from_slice(&last_samples);
                             // Advance the counter
                             i += 1;
                             // Notify main thread once after the full fade has occurred
@@ -1318,6 +1322,31 @@ mod tests {
                 "sample {idx} mismatch: expected {expected}, got {actual}"
             );
         }
+    }
+
+    /// audio-3 (network race audit, 2026-12-18): the cancel fade must end in
+    /// silence. The old ramp divided by the sample rate, so after
+    /// `FADE_FRAMES` frames the signal was still at about 95 % and the switch
+    /// to zero-filled frames was the click the fade exists to prevent.
+    #[test]
+    fn cancel_fade_ramps_monotonically_to_silence_within_fade_frames() {
+        let gains: Vec<f32> = (0..FADE_FRAMES).map(fade_gain).collect();
+        assert!(gains[0] < 1.0 && gains[0] > 0.9, "first gain {}", gains[0]);
+        assert!(
+            gains.windows(2).all(|pair| pair[1] < pair[0]),
+            "the fade must decrease every frame: {gains:?}"
+        );
+        assert_eq!(
+            gains[FADE_FRAMES - 1],
+            0.0,
+            "the last faded frame must be silent so the zero fill that follows is continuous"
+        );
+        // The largest step between frames stays a small fraction of full scale.
+        let max_step = gains
+            .windows(2)
+            .map(|pair| pair[0] - pair[1])
+            .fold(0_f32, f32::max);
+        assert!(max_step <= 1.0 / FADE_FRAMES as f32 + f32::EPSILON);
     }
 
     #[test]

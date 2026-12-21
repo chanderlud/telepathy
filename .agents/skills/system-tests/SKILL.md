@@ -221,6 +221,24 @@ SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/replay-nodeid \
 
 ## Validation Guidance
 
+Install `system-tests/requirements.txt` before collection. It includes
+`pytest-timeout`, which gives each test attempt 240 seconds for setup, the
+test body, and teardown using the signal method. Two automatic reruns can
+consume up to 12 minutes of timeouts per iteration, plus rerun delays.
+`--test-iterations` repeats that budget, so use one iteration for targeted runs.
+
+Coder workspaces cap the cgroup at 8192 processes and threads (`pids.max`),
+shared by everything in the workspace. The suite's default of 16 xdist workers
+fits: each CLI runs a two-worker tokio runtime, and a full one-iteration run
+peaks near 1800 container tasks. `SYSTEM_TEST_WORKERS` sets the worker count
+(`run-privileged.sh` forwards it through sudo; an explicit `-n` wins); lower it
+when other heavy builds or test runs share the workspace. A failure showing
+`EAGAIN`, "can't start new thread" or a CLI exit code 101 is the task cap, not
+the product: check `/sys/fs/cgroup/pids.current` and rerun at lower concurrency.
+A teardown error "CLI processes outlived their test" is a harness bug: the
+fixture or test that started that CLI did not stop it. See the Concurrency
+section of `docs/SYSTEM-TESTS.md` for measurements.
+
 Regular local validation is one run with one test iteration and retained failure
 artifacts; name the runner in the handoff. For optional ten-pass validation,
 list each seed, artifact root, pass or failure result, skips, and

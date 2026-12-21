@@ -133,45 +133,6 @@ impl CallSlot {
         }
     }
 
-    /// Variant of [`try_acquire_or_match_with_snapshot`] that returns the
-    /// [`CallSlotSnapshot`] captured under the same mutex acquisition only when it
-    /// records this call's own acquisition.
-    ///
-    /// The returned snapshot is `Some(_)` only on [`CallSlotAcquireResult::Acquired`]:
-    /// it reflects precisely the ownership this call established (the new pending
-    /// state, the requesting peer, and the freshly bumped generation). A concurrent
-    /// caller (for example a handshake thread transitioning the slot from pending
-    /// to active) cannot leak its transition into this snapshot because both the
-    /// acquisition and the snapshot read happen under a single lock hold.
-    ///
-    /// [`CallSlotAcquireResult::MatchedPendingIncoming`] and
-    /// [`CallSlotAcquireResult::MatchedPendingOutgoing`] deliberately return `None`:
-    /// the matcher does not own the slot (the original acquirer does) and must not
-    /// be able to release it through the snapshot-based path. [`Failed`] likewise
-    /// returns `None`.
-    ///
-    /// Callers that observe the operation they used to acquire the slot (e.g.
-    /// cancellation of a `start_call` operation) must release through
-    /// [`release_if_match`] using the snapshot returned here. Deriving the snapshot
-    /// from a later [`snapshot`] call re-acquires the mutex and can observe a state
-    /// that was transitioned or replaced after acquisition, which would let the
-    /// cancellation release a call this operation never owned.
-    ///
-    /// [`Failed`]: CallSlotAcquireResult::Failed
-    pub(crate) fn try_acquire_or_match_with_owner(
-        &self,
-        state: CallSlotState,
-        peer: PublicKey,
-    ) -> Result<(CallSlotAcquireResult, Option<CallSlotSnapshot>)> {
-        let (result, snapshot) = self.try_acquire_or_match_with_snapshot(state, peer)?;
-        Ok((
-            result,
-            (result == CallSlotAcquireResult::Acquired)
-                .then_some(snapshot)
-                .flatten(),
-        ))
-    }
-
     /// Atomically claims the slot from idle, or confirms it is already compatible for `peer`.
     ///
     /// Succeeds when:
@@ -190,6 +151,12 @@ impl CallSlot {
     /// Also returns the exact snapshot of either the newly acquired or the matched
     /// state. Callers decide whether matched state represents releasable ownership
     /// for their protocol path.
+    ///
+    /// The snapshot is taken under the same lock hold as the acquisition or match,
+    /// so a later transition (for example a handshake moving the slot to active,
+    /// which preserves the generation) cannot leak into it. A caller that releases
+    /// against the snapshot it received here therefore never releases a call this
+    /// call did not observe; a snapshot read later could.
     pub(crate) fn try_acquire_or_match_with_snapshot(
         &self,
         state: CallSlotState,
@@ -540,7 +507,9 @@ impl PendingDirectCallSlot {
 
 #[cfg(test)]
 mod tests {
-    use super::{CallSlot, CallSlotAcquireResult, CallSlotState};
+    use super::{
+        CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState, PendingDirectCallSlot,
+    };
     use iroh::SecretKey;
 
     impl CallSlot {
@@ -994,17 +963,15 @@ mod tests {
     }
 
     #[test]
-    fn call_slot_try_acquire_or_match_with_owner_acquired_carries_snapshot() {
-        use super::CallSlotSnapshot;
-
+    fn call_slot_try_acquire_or_match_acquired_carries_the_new_ownership() {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
 
         let (result, owner) = slot
-            .try_acquire_or_match_with_owner(CallSlotState::PendingOutgoing, peer)
+            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
             .unwrap();
         assert_eq!(result, CallSlotAcquireResult::Acquired);
-        let owner = owner.expect("Acquired must carry an ownership snapshot");
+        let owner = owner.expect("Acquired must carry the ownership it established");
         assert_eq!(
             owner,
             CallSlotSnapshot {
@@ -1016,33 +983,43 @@ mod tests {
     }
 
     #[test]
-    fn call_slot_try_acquire_or_match_with_owner_matched_is_non_owning() {
+    fn call_slot_try_acquire_or_match_matched_carries_the_held_generation() {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
 
-        assert!(
-            slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer))
-                .unwrap()
-        );
+        let (_, acquired) = slot
+            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
+            .unwrap();
+        let acquired = acquired.expect("Acquired must carry the ownership it established");
 
-        let (result, owner) = slot
-            .try_acquire_or_match_with_owner(CallSlotState::PendingIncoming, peer)
+        let (result, matched) = slot
+            .try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)
             .unwrap();
         assert_eq!(result, CallSlotAcquireResult::MatchedPendingOutgoing);
-        assert!(
-            owner.is_none(),
-            "Matched* must be explicitly non-owning: the original acquirer owns the slot"
+        assert_eq!(
+            matched,
+            Some(acquired),
+            "a match names the held generation so the caller can tag what it issues for it"
         );
 
-        let (result, owner) = slot
-            .try_acquire_or_match_with_owner(CallSlotState::PendingOutgoing, peer)
+        let (result, matched) = slot
+            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
             .unwrap();
         assert_eq!(result, CallSlotAcquireResult::MatchedPendingOutgoing);
-        assert!(owner.is_none());
+        assert_eq!(matched, Some(acquired));
+        // Whether a match may release the slot is the caller's protocol rule:
+        // an incoming match against pending outgoing owns no release.
+        let incoming = PendingDirectCallSlot::try_acquire_incoming(&slot, peer)
+            .unwrap()
+            .expect("the incoming match must be acquired");
+        assert!(
+            incoming.release_snapshot().is_none(),
+            "an incoming match against pending outgoing must carry no release right"
+        );
     }
 
     #[test]
-    fn call_slot_try_acquire_or_match_with_owner_failed_is_non_owning() {
+    fn call_slot_try_acquire_or_match_failed_carries_no_ownership() {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
         let other = SecretKey::generate().public();
@@ -1053,7 +1030,7 @@ mod tests {
         );
 
         let (result, owner) = slot
-            .try_acquire_or_match_with_owner(CallSlotState::PendingOutgoing, other)
+            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, other)
             .unwrap();
         assert_eq!(result, CallSlotAcquireResult::Failed);
         assert!(owner.is_none());
@@ -1076,7 +1053,7 @@ mod tests {
         let peer = SecretKey::generate().public();
 
         let (result, owner) = slot
-            .try_acquire_or_match_with_owner(CallSlotState::PendingOutgoing, peer)
+            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
             .unwrap();
         assert_eq!(result, CallSlotAcquireResult::Acquired);
         let acquisition_snapshot = owner.expect("Acquired must carry an ownership snapshot");
@@ -1122,14 +1099,14 @@ mod tests {
         let peer_b = SecretKey::generate().public();
 
         let (result, owner_a) = slot
-            .try_acquire_or_match_with_owner(CallSlotState::PendingOutgoing, peer_a)
+            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer_a)
             .unwrap();
         assert_eq!(result, CallSlotAcquireResult::Acquired);
         let acquisition_snapshot = owner_a.expect("Acquired must carry an ownership snapshot");
 
         slot.release().unwrap();
         let (result, owner_b) = slot
-            .try_acquire_or_match_with_owner(CallSlotState::PendingOutgoing, peer_b)
+            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer_b)
             .unwrap();
         assert_eq!(result, CallSlotAcquireResult::Acquired);
         let replacement = owner_b.expect("replacement must carry an ownership snapshot");

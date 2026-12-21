@@ -8,7 +8,7 @@ use super::candidates::{
     PendingSessionCandidateLease, PendingSessionCandidateRegistry,
     PendingSessionCandidateResolution, PendingSessionCandidateResolutionOutcome,
 };
-use super::continuity::{InFlightDials, OutgoingOffers, WithdrawnOffers};
+use super::continuity::{InFlightDials, IncomingOffers, OutgoingOffers, WithdrawnOffers};
 use super::prompts::{AcceptedAnswerRegistry, PendingAcceptTransferRegistry};
 use crate::internal::Result;
 use crate::internal::call::slot::{
@@ -16,6 +16,7 @@ use crate::internal::call::slot::{
     PendingDirectCallSlot,
 };
 use crate::internal::media::AudioControls;
+use crate::internal::media::audio::StagedCallInput;
 use crate::internal::session::SessionState;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
@@ -23,7 +24,7 @@ use iroh::PublicKey;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{oneshot, watch};
-use tracing::{debug, warn};
+use tracing::warn;
 use uuid::Uuid;
 
 /// How a session relates to the current entry for its peer.
@@ -74,21 +75,22 @@ pub(crate) enum IncomingReservation {
     Busy(CallSlotSnapshot),
 }
 
-/// Slot decision for a public `start_call`.
-pub(crate) enum CallReservation {
+/// Outcome of a public start's directory turn.
+pub(crate) enum CallStart {
+    /// The operation was cancelled before the turn ran. Nothing changed.
+    Cancelled,
     /// No session, and nothing in flight can publish one.
     NoSession,
     /// No session yet, but an attempt can still publish one. The receiver was
     /// subscribed in the same turn as this decision.
     Wait(watch::Receiver<u64>),
     Busy,
-    /// An outgoing negotiation already owns this call.
+    /// A session already owns an outgoing call to this peer.
     InProgress,
-    /// The slot is reserved for the handoff. `owner` is set only when this
-    /// request acquired it and therefore owns its release.
-    Reserved {
-        owner: Option<CallSlotSnapshot>,
-    },
+    /// The start acquired the slot, or matched the peer's pending offer, and
+    /// the current session was notified with that generation. The session
+    /// owns the call from here; the user ends it with `end_call`.
+    Started,
 }
 
 /// Which pending or active call a session error ended.
@@ -140,11 +142,8 @@ pub(crate) struct DirectoryState {
     pub(super) answers: AcceptedAnswerRegistry,
     pub(super) offers: OutgoingOffers,
     pub(super) withdrawn: WithdrawnOffers,
+    pub(super) incoming_offers: IncomingOffers,
     pub(super) dials: InFlightDials,
-    /// A public start that reserved the slot but has not handed it to a
-    /// session. A replacement session must not re-drive it. A marker left by
-    /// an abandoned start is harmless: its released generation never recurs.
-    provisional_start: Option<CallSlotSnapshot>,
     /// Set by the drain: cleanup continues, new admissions and starts do not.
     draining: bool,
     closed: bool,
@@ -165,8 +164,8 @@ impl DirectoryState {
             answers: Default::default(),
             offers: Default::default(),
             withdrawn: Default::default(),
+            incoming_offers: Default::default(),
             dials: Default::default(),
-            provisional_start: None,
             draining: false,
             closed: false,
             completions: FuturesUnordered::new(),
@@ -477,12 +476,22 @@ impl DirectoryState {
         })
     }
 
-    /// Removes the session for a deleted contact and releases its pending call.
+    /// Retires a deleted contact in one turn: removes its session, releases its
+    /// pending call, and clears its candidate, parked prompt, accepted answer,
+    /// withdrawn and received offers, and direct attempt. Every other peer is
+    /// untouched.
     pub(crate) fn stop_peer(&mut self, peer: PublicKey) -> Option<Arc<SessionState>> {
         let removed = self.sessions.remove(&peer);
         if let Err(error) = self.call_slot.release_if_pending_for_peer(peer) {
             warn!(event = "stop_peer_pending_release_failed", error = %error);
         }
+        self.candidates.cancel_peer(peer);
+        self.prompts.cancel_peer(peer);
+        self.answers.clear_peer(peer);
+        self.withdrawn.clear_peer(peer);
+        self.incoming_offers.clear_peer(peer);
+        let changed = self.availability.terminalize(peer);
+        self.changed(removed.is_some() || changed.0);
         removed
     }
 
@@ -500,7 +509,7 @@ impl DirectoryState {
         self.prompts.cancel_all();
         self.answers.clear();
         self.withdrawn.clear_all();
-        self.provisional_start = None;
+        self.incoming_offers.clear_all();
         if let Err(error) = self.call_slot.clear_pending_direct() {
             warn!(event = "reset_sessions_pending_clear_failed", error = %error);
         }
@@ -621,22 +630,18 @@ impl DirectoryState {
     }
 
     /// Re-drives the user's pending outgoing call on a replacement session.
-    /// A public start that has not handed off yet is not eligible.
     pub(crate) fn rearm_pending_outgoing(
         &self,
         peer: PublicKey,
         session_id: Uuid,
     ) -> Result<Rearm> {
         let snapshot = self.call_slot.snapshot()?;
-        if snapshot.state != CallSlotState::PendingOutgoing
-            || snapshot.direct_peer != Some(peer)
-            || self.provisional_start == Some(snapshot)
-        {
+        if snapshot.state != CallSlotState::PendingOutgoing || snapshot.direct_peer != Some(peer) {
             return Ok(Rearm::NotPending);
         }
         Ok(match self.sessions.get(&peer) {
             Some(session) if session.id == session_id => {
-                session.start_call.notify_one();
+                session.request_start_call(snapshot);
                 Rearm::Notified
             }
             _ => Rearm::NotCurrent,
@@ -645,70 +650,49 @@ impl DirectoryState {
 
     // Public starts.
 
-    /// Validates the current session and reserves or matches the slot in the
-    /// same turn.
-    pub(crate) fn reserve_call(&mut self, peer: PublicKey) -> Result<CallReservation> {
-        if !self.is_accepting() {
-            return Ok(CallReservation::NoSession);
-        }
-        if !self.sessions.contains_key(&peer) {
-            return Ok(if self.availability.is_waiting(peer) {
-                CallReservation::Wait(self.changes.subscribe())
-            } else {
-                CallReservation::NoSession
-            });
-        }
-        let (result, owner) = self
-            .call_slot
-            .try_acquire_or_match_with_owner(CallSlotState::PendingOutgoing, peer)?;
-        Ok(match result {
-            CallSlotAcquireResult::Failed => CallReservation::Busy,
-            CallSlotAcquireResult::MatchedPendingOutgoing => CallReservation::InProgress,
-            CallSlotAcquireResult::MatchedPendingIncoming => CallReservation::Reserved { owner },
-            CallSlotAcquireResult::Acquired => {
-                self.provisional_start = owner;
-                CallReservation::Reserved { owner }
-            }
-        })
-    }
-
-    /// Hands a reserved start to the current session. Without one, releases
-    /// the reservation and reports false.
-    pub(crate) fn hand_off_call(
+    /// Starts a public call in one turn: validates the current session,
+    /// acquires or matches the slot, installs the staged input and notifies
+    /// the session with the slot generation. Nothing is left to undo, so a
+    /// start cannot be displaced between deciding and handing off.
+    pub(crate) fn start_call(
         &mut self,
         peer: PublicKey,
-        owner: Option<CallSlotSnapshot>,
-    ) -> Result<bool> {
-        self.clear_provisional(owner);
-        if let Some(session) = self.sessions.get(&peer) {
-            session.start_call.notify_one();
-            return Ok(true);
+        cancelled: bool,
+        input: &StagedCallInput,
+    ) -> Result<CallStart> {
+        if cancelled {
+            return Ok(CallStart::Cancelled);
         }
-        warn!(event = "start_call_no_current_session_releasing_slot", peer.id = %peer);
-        if let Some(owner) = owner {
-            self.call_slot.release_if_match(owner)?;
+        if !self.is_accepting() {
+            return Ok(CallStart::NoSession);
         }
-        Ok(false)
-    }
-
-    /// Abandons a reservation before handoff. Only the acquiring request owns
-    /// a release; a matched retry cannot undo the original.
-    pub(crate) fn cancel_call(&mut self, owner: Option<CallSlotSnapshot>) -> Result<()> {
-        self.clear_provisional(owner);
-        if let Some(owner) = owner {
-            debug!(
-                event = "start_call_reservation_cancelled",
-                generation = owner.generation
-            );
-            self.call_slot.release_if_match(owner)?;
-        }
-        Ok(())
-    }
-
-    fn clear_provisional(&mut self, owner: Option<CallSlotSnapshot>) {
-        if owner.is_some() && self.provisional_start == owner {
-            self.provisional_start = None;
-        }
+        let Some(session) = self.sessions.get(&peer) else {
+            return Ok(if self.availability.is_waiting(peer) {
+                CallStart::Wait(self.changes.subscribe())
+            } else {
+                CallStart::NoSession
+            });
+        };
+        let (result, snapshot) = self
+            .call_slot
+            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)?;
+        Ok(match (result, snapshot) {
+            (CallSlotAcquireResult::Failed, _) => CallStart::Busy,
+            (CallSlotAcquireResult::MatchedPendingOutgoing, _) => CallStart::InProgress,
+            (
+                CallSlotAcquireResult::Acquired | CallSlotAcquireResult::MatchedPendingIncoming,
+                Some(owner),
+            ) => {
+                input.install();
+                session.request_start_call(owner);
+                CallStart::Started
+            }
+            // The slot reports a snapshot for every acquisition and match.
+            (_, None) => {
+                warn!(event = "start_call_slot_snapshot_missing", peer.id = %peer);
+                CallStart::Busy
+            }
+        })
     }
 }
 
@@ -729,8 +713,11 @@ impl Drop for DirectoryState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::internal::directory::PromptOffer;
+    use crate::internal::session::StartPermitUse;
     use crate::internal::video::VideoSessions;
     use iroh::SecretKey;
+    use std::future::Future;
     use tokio::sync::Notify;
     use tokio::sync::mpsc::unbounded_channel;
 
@@ -860,9 +847,17 @@ mod tests {
         // A parked prompt owns the pending generation, so retirement removes the
         // entry and leaves the slot. The accepted negotiation is now absent.
         let (handle, cancel) = parked_prompt();
-        directory
-            .prompts
-            .park(peer, Some(owner), handle, cancel, &slot);
+        directory.prompts.park(
+            peer,
+            PromptOffer {
+                offer_id: 0x0ff3_0000_0000_0001,
+                deadline: tokio::time::Instant::now() + crate::internal::HELLO_TIMEOUT,
+            },
+            Some(owner),
+            handle,
+            cancel,
+            &slot,
+        );
         assert!(matches!(
             directory.retire(peer, accepted.id, None).unwrap(),
             Retirement::Done {
@@ -887,9 +882,17 @@ mod tests {
         let pending_outgoing = outgoing(&directory, peer, caller.id);
         let outgoing_owner = slot.snapshot().unwrap();
         let (handle, cancel) = parked_prompt();
-        directory
-            .prompts
-            .park(peer, Some(outgoing_owner), handle, cancel, &slot);
+        directory.prompts.park(
+            peer,
+            PromptOffer {
+                offer_id: 0x0ff3_0000_0000_0001,
+                deadline: tokio::time::Instant::now() + crate::internal::HELLO_TIMEOUT,
+            },
+            Some(outgoing_owner),
+            handle,
+            cancel,
+            &slot,
+        );
         let _ = directory.retire(peer, caller.id, None).unwrap();
         assert!(
             directory
@@ -939,18 +942,8 @@ mod tests {
         let peer = SecretKey::generate().public();
         let predecessor = publish(&mut directory, peer);
 
-        let CallReservation::Reserved { owner } = directory.reserve_call(peer).unwrap() else {
-            panic!("an idle slot must be reserved for the start");
-        };
-        assert!(owner.is_some());
-        assert_eq!(
-            directory
-                .rearm_pending_outgoing(peer, predecessor.id)
-                .unwrap(),
-            Rearm::NotPending,
-            "a reservation that has not been handed off is not eligible for re-drive"
-        );
-        assert!(directory.hand_off_call(peer, owner).unwrap());
+        assert!(matches!(start(&mut directory, peer), CallStart::Started));
+        let owner = slot.snapshot().unwrap();
 
         let replacement = publish(&mut directory, peer);
         assert!(matches!(
@@ -975,61 +968,170 @@ mod tests {
                 .unwrap(),
             Rearm::Notified
         );
-        assert_eq!(slot.snapshot().unwrap(), owner.unwrap());
+        assert!(
+            permit_ready(&replacement, &slot, StartPermitUse::Dial),
+            "the re-drive carries the pending generation"
+        );
+        assert_eq!(slot.snapshot().unwrap(), owner);
+    }
+
+    fn start(directory: &mut DirectoryState, peer: PublicKey) -> CallStart {
+        directory
+            .start_call(peer, false, &StagedCallInput::default())
+            .unwrap()
+    }
+
+    /// Whether `session` holds a start permit it would act on for `purpose`.
+    /// A stale permit is consumed and discarded by the check.
+    fn permit_ready(session: &SessionState, slot: &CallSlot, purpose: StartPermitUse) -> bool {
+        let mut requested = std::pin::pin!(session.start_call_requested(slot, purpose));
+        requested
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            .is_ready()
     }
 
     #[test]
-    fn cancelled_retry_leaves_the_original_offer_live() {
+    fn start_on_an_idle_slot_acquires_and_notifies_the_session_with_its_generation() {
+        let (mut directory, slot) = directory();
+        let peer = SecretKey::generate().public();
+        let bystander = publish(&mut directory, SecretKey::generate().public());
+        let session = publish(&mut directory, peer);
+
+        assert!(matches!(start(&mut directory, peer), CallStart::Started));
+        let owner = slot.snapshot().unwrap();
+        assert_eq!(owner.state, CallSlotState::PendingOutgoing);
+        assert_eq!(owner.direct_peer, Some(peer));
+        assert!(
+            permit_ready(&session, &slot, StartPermitUse::Dial),
+            "the turn that acquired the slot must notify the current session"
+        );
+        assert!(
+            !permit_ready(&bystander, &slot, StartPermitUse::Dial),
+            "only the called peer's session is notified"
+        );
+
+        // A permit outlives its call only as a stale one.
+        assert!(matches!(start(&mut directory, peer), CallStart::InProgress));
+        assert!(slot.release_if_match(owner).unwrap());
+        session.request_start_call(owner);
+        assert!(
+            !permit_ready(&session, &slot, StartPermitUse::Dial),
+            "a permit whose generation no longer holds the slot must be discarded"
+        );
+        assert!(matches!(start(&mut directory, peer), CallStart::Started));
+        assert!(
+            permit_ready(&session, &slot, StartPermitUse::Dial),
+            "discarding the stale permit must not swallow the next start"
+        );
+        assert_eq!(slot.snapshot().unwrap().generation, owner.generation + 1);
+    }
+
+    #[test]
+    fn start_matching_pending_outgoing_reports_in_progress_without_a_second_permit() {
         let (mut directory, slot) = directory();
         let peer = SecretKey::generate().public();
         let session = publish(&mut directory, peer);
-        let CallReservation::Reserved { owner } = directory.reserve_call(peer).unwrap() else {
-            panic!("the first start must reserve the slot");
-        };
-        assert!(directory.hand_off_call(peer, owner).unwrap());
-        assert!(matches!(
-            directory.reserve_call(peer).unwrap(),
-            CallReservation::InProgress
-        ));
+        let _dial = outgoing(&directory, peer, session.id);
+        let negotiating = slot.snapshot().unwrap();
 
-        assert!(slot.release_if_match(owner.unwrap()).unwrap());
+        assert!(matches!(start(&mut directory, peer), CallStart::InProgress));
+        assert_eq!(slot.snapshot().unwrap(), negotiating);
+        assert!(
+            !permit_ready(&session, &slot, StartPermitUse::Dial),
+            "a negotiation already owns the call, so nothing may start a second one"
+        );
+    }
+
+    #[test]
+    fn start_matching_a_pending_offer_answers_only_that_offer() {
+        let (mut directory, slot) = directory();
+        let peer = SecretKey::generate().public();
+        let session = publish(&mut directory, peer);
         let _offer = incoming(&directory, peer, session.id);
         let offer = slot.snapshot().unwrap();
-        let CallReservation::Reserved { owner: matched } = directory.reserve_call(peer).unwrap()
-        else {
-            panic!("a start must match the open offer from the same peer");
-        };
-        assert!(matched.is_none(), "a match carries no release right");
-        directory.cancel_call(matched).unwrap();
-        assert_eq!(slot.snapshot().unwrap(), offer);
 
+        assert!(matches!(start(&mut directory, peer), CallStart::Started));
+        assert_eq!(
+            slot.snapshot().unwrap(),
+            offer,
+            "matching the offer keeps its generation"
+        );
+        assert!(
+            !permit_ready(&session, &slot, StartPermitUse::Dial),
+            "the idle loop must not dial on a permit meant for the offer"
+        );
+
+        // The answer the start gave outlives the offer only as a stale permit:
+        // it must not answer a later offer from the same peer.
+        assert!(matches!(start(&mut directory, peer), CallStart::Started));
         assert!(slot.release_if_match(offer).unwrap());
-        let CallReservation::Reserved { owner } = directory.reserve_call(peer).unwrap() else {
-            panic!("an idle slot must be reserved");
-        };
-        directory.cancel_call(owner).unwrap();
+        let _later = incoming(&directory, peer, session.id);
+        assert!(
+            !permit_ready(&session, &slot, StartPermitUse::Accept),
+            "a start for an earlier offer must not answer a later one"
+        );
+        assert!(matches!(start(&mut directory, peer), CallStart::Started));
+        assert!(permit_ready(&session, &slot, StartPermitUse::Accept));
+    }
+
+    #[test]
+    fn start_without_a_session_or_slot_changes_nothing() {
+        let (mut directory, slot) = directory();
+        let peer = SecretKey::generate().public();
+        assert!(matches!(start(&mut directory, peer), CallStart::NoSession));
         assert_eq!(slot.current(), CallSlotState::Idle);
+
+        let session = publish(&mut directory, peer);
+        assert!(matches!(
+            directory
+                .start_call(peer, true, &StagedCallInput::default())
+                .unwrap(),
+            CallStart::Cancelled
+        ));
+        assert_eq!(slot.current(), CallSlotState::Idle);
+        assert!(!permit_ready(&session, &slot, StartPermitUse::Dial));
+
+        let other = SecretKey::generate().public();
+        publish(&mut directory, other);
+        assert!(matches!(start(&mut directory, other), CallStart::Started));
+        let busy = slot.snapshot().unwrap();
+        assert!(matches!(start(&mut directory, peer), CallStart::Busy));
+        assert_eq!(slot.snapshot().unwrap(), busy);
+        assert!(!permit_ready(&session, &slot, StartPermitUse::Dial));
+    }
+
+    #[test]
+    fn start_on_a_drained_or_closed_directory_reports_no_session() {
+        let (mut directory, slot) = directory();
+        let peer = SecretKey::generate().public();
+        let session = publish(&mut directory, peer);
+        directory.drain();
+        assert!(matches!(start(&mut directory, peer), CallStart::NoSession));
+        assert_eq!(slot.current(), CallSlotState::Idle);
+        assert!(!permit_ready(&session, &slot, StartPermitUse::Dial));
+
+        let (mut directory, slot) = self::directory();
+        let session = publish(&mut directory, peer);
+        directory.close();
+        assert!(matches!(start(&mut directory, peer), CallStart::NoSession));
+        assert_eq!(slot.current(), CallSlotState::Idle);
+        assert!(!permit_ready(&session, &slot, StartPermitUse::Dial));
     }
 
     #[test]
     fn waiting_start_is_woken_by_publication() {
         let (mut directory, _slot) = directory();
         let peer = SecretKey::generate().public();
-        assert!(matches!(
-            directory.reserve_call(peer).unwrap(),
-            CallReservation::NoSession
-        ));
+        assert!(matches!(start(&mut directory, peer), CallStart::NoSession));
         directory.begin_direct_attempt(peer);
-        let CallReservation::Wait(changes) = directory.reserve_call(peer).unwrap() else {
+        let CallStart::Wait(changes) = start(&mut directory, peer) else {
             panic!("a live direct attempt can still publish a session");
         };
         assert!(!changes.has_changed().unwrap());
         publish(&mut directory, peer);
         assert!(changes.has_changed().unwrap());
-        assert!(matches!(
-            directory.reserve_call(peer).unwrap(),
-            CallReservation::Reserved { .. }
-        ));
+        assert!(matches!(start(&mut directory, peer), CallStart::Started));
     }
 
     #[test]
@@ -1171,10 +1273,7 @@ mod tests {
                 ..
             }
         ));
-        assert!(matches!(
-            directory.reserve_call(other).unwrap(),
-            CallReservation::NoSession
-        ));
+        assert!(matches!(start(&mut directory, other), CallStart::NoSession));
 
         let active = slot
             .try_acquire(CallSlotState::ActiveDirect, Some(peer))

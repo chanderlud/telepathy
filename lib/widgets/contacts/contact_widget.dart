@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
@@ -105,8 +107,9 @@ class ContactWidgetState extends State<ContactWidget> {
                         }
 
                         profilesController.removeContact(widget.contact);
-                        telepathy.stopSession(contact: widget.contact);
-                        profilesController.saveContacts();
+                        unawaited(
+                            telepathy.stopSession(contact: widget.contact));
+                        unawaited(profilesController.saveContacts());
                         // Cancelling the confirmation keeps editing.
                         if (context.mounted) {
                           Navigator.pop(context);
@@ -155,7 +158,7 @@ class ContactWidgetState extends State<ContactWidget> {
                       );
                     },
                     onChangeEnd: (_) {
-                      profilesController.saveContacts();
+                      unawaited(profilesController.saveContacts());
                     },
                     min: -15,
                     max: 15,
@@ -172,7 +175,7 @@ class ContactWidgetState extends State<ContactWidget> {
         });
       },
     );
-    profilesController.saveContacts();
+    unawaited(profilesController.saveContacts());
   }
 
   Future<bool> _confirmDelete(BuildContext context) async {
@@ -257,9 +260,11 @@ class ContactWidgetState extends State<ContactWidget> {
               ),
               if (inactive) ...[
                 TpIconButton(
-                    onPressed: () {
-                      telepathy.startSession(contact: widget.contact);
-                    },
+                    onPressed: () => reportBackendError(
+                          context,
+                          'Session failed',
+                          () => telepathy.startSession(contact: widget.contact),
+                        ),
                     icon: const TpIcon(TpIcons.restart,
                         semanticLabel: 'Retry the session initiation')),
                 const SizedBox(width: 4)

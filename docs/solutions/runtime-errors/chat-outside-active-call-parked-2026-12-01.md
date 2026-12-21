@@ -87,9 +87,11 @@ binding regeneration is needed.
 - A channel that only one task reads must not be fed while that task is absent. Give the
   consumer the channel and close it when the consumer stops (here the per-call port),
   and never await capacity without racing that closure.
-- `race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_next_call` parks
-  A's `message_received` callback to hold the controller, fills the channel, hangs up, and
-  checks both the blocked send and the next call.
+- `race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_next_call` holds
+  A's controller in the write of a large chat to a scripted peer that stops reading
+  (`scripted_peer.rs`), fills the channel, hangs up, and checks both the blocked send and
+  the next call. It parked A's `message_received` callback until 2026-12-18, when chat
+  delivery stopped holding the controller.
 
 ## Related Issues
 

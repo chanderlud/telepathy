@@ -1,4 +1,4 @@
-use crate::internal::error::Error;
+use crate::internal::error::{Error, ErrorKind};
 use crate::internal::media::EarlyCallState;
 use crate::internal::video::{VideoControl, VideoEnvelope};
 use iroh::PublicKey;
@@ -21,6 +21,9 @@ pub enum GoodbyeReason {
     /// dial. The replacement connection is already established on the sender's side,
     /// so a pending call offer is re-driven on it rather than ended.
     SessionReplaced,
+    /// The sender's frontend stopped answering the call's observations, so the
+    /// sender ended the call. Added last so earlier reasons keep their encoding.
+    FrontendUnresponsive,
 }
 
 impl std::fmt::Display for GoodbyeReason {
@@ -29,12 +32,24 @@ impl std::fmt::Display for GoodbyeReason {
     }
 }
 
+/// Why a callee answered an offer with [`ProtocolMessage::Reject`].
+#[derive(Readable, Writable, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RejectReason {
+    /// The callee declined the offer, or could not take it (an invalid offer, or a
+    /// room offer for a room it is not in).
+    Declined,
+    /// The callee's prompt expired before the user answered.
+    Unanswered,
+}
+
 impl From<&Error> for GoodbyeReason {
     fn from(error: &Error) -> Self {
         if error.is_session_stopped() {
             Self::SessionStopped
         } else if error.is_audio_error() {
             Self::AudioDeviceError
+        } else if matches!(error.kind, ErrorKind::FrontendUnresponsive) {
+            Self::FrontendUnresponsive
         } else {
             Self::Error
         }
@@ -51,11 +66,21 @@ pub(crate) enum ProtocolMessage {
         /// it, so the callee can apply an answer it already gave to the same offer.
         offer_id: u64,
     },
+    /// Accepts the offer `offer_id`. Every answer names its offer, so a caller can
+    /// ignore one that arrives after it moved on to a newer offer.
     HelloAck {
         audio_header: AudioHeader,
+        offer_id: u64,
     },
-    Reject,
-    Busy,
+    /// Declines the offer `offer_id`, or reports that its prompt expired.
+    Reject {
+        offer_id: u64,
+        reason: RejectReason,
+    },
+    /// The callee is in another call and cannot take the offer `offer_id`.
+    Busy {
+        offer_id: u64,
+    },
     Goodbye {
         reason: GoodbyeReason,
     },
@@ -69,6 +94,12 @@ pub(crate) enum ProtocolMessage {
     Video {
         envelope: VideoEnvelope,
     },
+    /// The caller gave up on the offer `offer_id` before it was answered (it hung up
+    /// or its deadline passed). The callee closes the prompt for that offer, on
+    /// whichever session of the peer holds it.
+    Withdraw {
+        offer_id: u64,
+    },
 }
 
 impl ProtocolMessage {
@@ -81,6 +112,16 @@ impl ProtocolMessage {
     pub(crate) fn goodbye() -> Self {
         Self::Goodbye {
             reason: GoodbyeReason::None,
+        }
+    }
+
+    /// The offer this message answers, for `HelloAck`, `Reject` and `Busy`.
+    pub(crate) fn answered_offer(&self) -> Option<u64> {
+        match self {
+            Self::HelloAck { offer_id, .. }
+            | Self::Reject { offer_id, .. }
+            | Self::Busy { offer_id } => Some(*offer_id),
+            _ => None,
         }
     }
 

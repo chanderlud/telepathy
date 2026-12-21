@@ -1,5 +1,4 @@
 import 'dart:typed_data';
-import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -8,19 +7,14 @@ Future<ui.Image> decodeWithTarget(
   Uint8List bytes,
   int? cacheWidth,
   int? cacheHeight,
-) {
-  final completer = Completer<ui.Image>();
-  ui
-      .instantiateImageCodec(
-        bytes,
-        targetWidth: cacheWidth,
-        targetHeight: cacheHeight,
-      )
-      .then((codec) => codec.getNextFrame())
-      .then((frame) {
-    completer.complete(frame.image);
-  });
-  return completer.future;
+) async {
+  final codec = await ui.instantiateImageCodec(
+    bytes,
+    targetWidth: cacheWidth,
+    targetHeight: cacheHeight,
+  );
+  final frame = await codec.getNextFrame();
+  return frame.image;
 }
 
 void main() {

@@ -40,7 +40,7 @@ class _PngItem implements ClipboardDataReader {
     bool allowVirtualFiles = true,
     bool synthesizeFilesFromURIs = true,
   }) {
-    onFile(_Bytes());
+    unawaited(Future<void>.value(onFile(_Bytes())));
     return _Done();
   }
 

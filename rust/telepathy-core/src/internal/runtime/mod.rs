@@ -1,13 +1,14 @@
 mod endpoint;
 mod intent;
 mod manager;
-mod manager_states;
 mod peer_crypto;
 pub(crate) mod retry;
 pub(crate) mod room_dials;
 
 pub use intent::PreparedIdentitySwitch;
-pub(crate) use intent::{DialQueue, ReadyRuntime, RuntimeIntent, RuntimeSnapshot};
+pub(crate) use intent::{
+    DialQueue, PeerScope, ReadyRuntime, RuntimeIntent, RuntimeReadiness, RuntimeSnapshot,
+};
 pub(crate) use manager::ManagerHandle;
 
 #[cfg(feature = "flutter")]

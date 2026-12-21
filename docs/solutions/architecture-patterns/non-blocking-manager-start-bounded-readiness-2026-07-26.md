@@ -19,6 +19,10 @@ tags: [non-blocking-start, runtime-readiness, bounded-wait, session-manager, asy
 
 # Non-Blocking Manager Start with Bounded Downstream Readiness
 
+The actor implementation now shares one 30-second wait across runtime-dependent
+operations. The implementation excerpts below describe the July 2026 design.
+See [Bound facade waits for runtime readiness](../runtime-errors/facade-runtime-readiness-bound.md).
+
 ## Context
 
 `Telepathy::start_manager` blocked the calling thread until the session manager reached `ManagerState::Active`. On a fresh launch the manager performs iroh endpoint setup, relay negotiation, and pkarr publication — routinely 2–5 seconds. The Flutter UI (`runApp`) was scheduled *after* `await telepathy.startManager()` in `lib/main.dart`, so the window appeared blank for those seconds. The same blocking path also gated every CLI `start_manager` ack.

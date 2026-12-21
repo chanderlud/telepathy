@@ -164,10 +164,7 @@ impl AudioHost for CpalAudioHost {
         // Create condvar to wake input processor when the ring buffer changes
         let input_notify = Arc::new(Condvar::new());
         // Create sender for input stream to input processor
-        let input_sender = RingBufferSender {
-            producer: input_producer,
-            notify: input_notify.clone(),
-        };
+        let input_sender = RingBufferSender::new(input_producer, input_notify.clone());
         let processor_input = RingBufferInput::new(input_consumer, input_notify);
 
         // Build the audio stream with the appropriate sample format
@@ -537,15 +534,7 @@ fn input_stream_helper(
     data_len: usize,
     sample_iter: impl Iterator<Item = f32>,
 ) {
-    let Ok(chunk) = input_sender
-        .producer
-        .write_chunk_uninit(data_len / input_channels)
-    else {
-        return;
-    };
-
-    chunk.fill_from_iter(sample_iter);
-    input_sender.notify.notify_one();
+    input_sender.write(data_len / input_channels, sample_iter);
 }
 
 /// Builds an output stream with automatic sample format conversion.

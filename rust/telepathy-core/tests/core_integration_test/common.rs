@@ -60,14 +60,10 @@ impl<H> ClientHarness<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    pub(super) async fn stop_session_and_wait_for_runtime(&mut self, contact: &Contact) {
+    /// Removes `contact`. Removal retires only that peer: its session and any
+    /// call with it end, while the runtime and every other session keep running.
+    pub(super) async fn remove_contact(&self, contact: &Contact) {
         self.telepathy.stop_session(contact).await;
-        // Starting an already running manager is idempotent. Wait for the
-        // revision selected by removal, even if it applied before stop returned.
-        self.telepathy
-            .start_manager_and_wait()
-            .await
-            .expect("apply contact removal");
     }
 }
 
@@ -215,6 +211,8 @@ impl ContactLookupProbe {
 pub(super) struct SessionStatusProbe {
     statuses: Arc<Mutex<HashMap<Vec<u8>, SessionStatus>>>,
     connected_counts: Arc<Mutex<HashMap<Vec<u8>, usize>>>,
+    /// Connecting statuses per peer: each outbound dial reports one before it connects.
+    connecting_counts: Arc<Mutex<HashMap<Vec<u8>, usize>>>,
     changed: Arc<Notify>,
     park_connecting: Arc<AtomicBool>,
     connecting_released: watch::Sender<bool>,
@@ -226,6 +224,7 @@ impl Default for SessionStatusProbe {
         Self {
             statuses: Arc::default(),
             connected_counts: Arc::default(),
+            connecting_counts: Arc::default(),
             changed: Arc::new(Notify::new()),
             park_connecting: Arc::new(AtomicBool::new(false)),
             connecting_released,
@@ -236,6 +235,16 @@ impl Default for SessionStatusProbe {
 impl SessionStatusProbe {
     pub(super) fn connected_count(&self, peer_id: &[u8]) -> usize {
         self.connected_counts
+            .lock()
+            .unwrap()
+            .get(peer_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// How many outbound dials to `peer_id` have started.
+    pub(super) fn connecting_count(&self, peer_id: &[u8]) -> usize {
+        self.connecting_counts
             .lock()
             .unwrap()
             .get(peer_id)
@@ -270,6 +279,14 @@ impl SessionStatusProbe {
 
     fn record(&self, peer_id: &[u8], status: SessionStatus) -> bool {
         let is_connecting = matches!(status, SessionStatus::Connecting);
+        if is_connecting {
+            *self
+                .connecting_counts
+                .lock()
+                .unwrap()
+                .entry(peer_id.to_vec())
+                .or_default() += 1;
+        }
         if matches!(status, SessionStatus::Connected { .. }) {
             *self
                 .connected_counts
@@ -485,10 +502,10 @@ impl OutputOpenGate {
     }
 }
 
-/// Parks the `Waiting` call-state observation inside the room controller's
-/// `deliver_room_observation` so a test can drive teardown while the
-/// controller is still mid-callback. Tests observe `wait_for_waiting` before
-/// triggering `end_call`, then `release` only after teardown has settled.
+/// Parks the frontend's answer to the room's `Waiting` observation so a test
+/// can drive teardown while the frontend has not answered it. Tests observe
+/// `wait_for_waiting` before triggering `end_call`, then `release` only after
+/// teardown has settled.
 #[derive(Clone, Default)]
 pub(super) struct WaitingCallbackGate {
     released: Arc<AtomicBool>,
@@ -527,10 +544,10 @@ impl WaitingCallbackGate {
     }
 }
 
-/// Parks the `Connected` call-state observation inside `call_controller`'s
-/// `deliver_callback_against_teardown` so a test can drive `end_call` while the
-/// controller is still mid-callback. Tests observe `wait_for_connected` before
-/// triggering `end_call`, then `release` only after teardown has settled.
+/// Parks the frontend's answer to a `Connected` observation so a test can
+/// drive `end_call` while the frontend has not answered it. Tests observe
+/// `wait_for_connected` before triggering `end_call`, then `release` only
+/// after teardown has settled.
 #[derive(Clone, Default)]
 pub(super) struct ConnectedCallbackGate {
     released: Arc<AtomicBool>,
@@ -627,6 +644,11 @@ impl StreamErrorProbe {
         self.ready.notified().await;
     }
 
+    /// Whether a stream has installed its error callback, that is, was opened.
+    pub(super) fn captured(&self) -> bool {
+        self.callback.lock().unwrap().is_some()
+    }
+
     pub(super) fn signal_setup_attempt(&self) {
         self.ready.notify_one();
     }
@@ -686,6 +708,7 @@ pub(super) struct CallbackCapturingAudioHost {
     pub(super) panic_input: Arc<AtomicBool>,
     input_sample_rate_gate: Option<InputSampleRateGate>,
     output_open_gate: Option<OutputOpenGate>,
+    input_close_gate: Option<OutputOpenGate>,
 }
 
 impl CallbackCapturingAudioHost {
@@ -703,6 +726,7 @@ impl CallbackCapturingAudioHost {
             panic_input: Arc::new(AtomicBool::new(false)),
             input_sample_rate_gate: None,
             output_open_gate: None,
+            input_close_gate: None,
         }
     }
 
@@ -719,6 +743,29 @@ impl CallbackCapturingAudioHost {
     pub(super) fn with_output_open_gate(mut self, gate: OutputOpenGate) -> Self {
         self.output_open_gate = Some(gate);
         self
+    }
+
+    /// Blocks every input stream close on `gate` until it is released, as a
+    /// platform device whose close is slow does. A call drops its streams in
+    /// teardown after the controller has exited and before it releases the call
+    /// slot, so this holds that window open.
+    pub(super) fn with_input_close_gate(mut self, gate: OutputOpenGate) -> Self {
+        self.input_close_gate = Some(gate);
+        self
+    }
+}
+
+/// The input stream of a `CallbackCapturingAudioHost`. Dropping it closes the
+/// device, which waits on the close gate when one is set.
+pub(super) struct GatedInputStream {
+    close_gate: Option<OutputOpenGate>,
+}
+
+impl Drop for GatedInputStream {
+    fn drop(&mut self) {
+        if let Some(gate) = &self.close_gate {
+            gate.wait();
+        }
     }
 }
 
@@ -792,7 +839,7 @@ impl DeviceSelectionProbe {
 }
 
 impl AudioHost for CallbackCapturingAudioHost {
-    type InputStream = ();
+    type InputStream = GatedInputStream;
     type OutputStream = ();
 
     fn list_input_devices(
@@ -877,7 +924,9 @@ impl AudioHost for CallbackCapturingAudioHost {
                 panic_on_read: self.panic_input.clone(),
             },
             DEFAULT_SAMPLE_RATE,
-            (),
+            GatedInputStream {
+                close_gate: self.input_close_gate.clone(),
+            },
         ))
     }
 
@@ -1284,8 +1333,8 @@ where
 
 /// Like `build_client`, but parks the `Waiting` call-state observation on
 /// `waiting_gate` until the test releases it. Used to reproduce the local
-/// hangup race where `end_call` arrives while the controller is still
-/// mid-Waiting.
+/// hangup race where `end_call` arrives while the frontend has not answered
+/// Waiting.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn build_client_with_waiting_gate<H>(
     relay_map: &RelayMap,
@@ -1339,8 +1388,8 @@ where
 
 /// Like `build_client`, but parks the `Connected` call-state observation on
 /// `connected_gate` until the test releases it. Used to reproduce the
-/// direct-call deadlock where `end_call` arrives while the controller is still
-/// mid-`Connected` delivery.
+/// direct-call deadlock where `end_call` arrives while the frontend has not
+/// answered `Connected`.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn build_client_with_connected_gate<H>(
     relay_map: &RelayMap,

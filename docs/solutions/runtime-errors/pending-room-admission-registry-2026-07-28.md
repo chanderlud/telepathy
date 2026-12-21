@@ -113,7 +113,7 @@ The `Drop`-based abort guard converts a class of "remember to clean up at every 
 
 ## Prevention
 
-- **Never separate slot acquisition from snapshot capture.** Use `try_acquire_with_snapshot` (or the matching `try_acquire_or_match_with_owner`) whenever downstream state is keyed to the owning generation. Treating them as separate operations resurrects the race.
+- **Never separate slot acquisition from snapshot capture.** Use `try_acquire_with_snapshot` (or `try_acquire_or_match_with_snapshot` for the pending direct-call states) whenever downstream state is keyed to the owning generation. Treating them as separate operations resurrects the race.
 - **Install intent before the first await.** Any state that other tasks will consult (registry entries, generation counters, pending flags) must be in place before the calling task yields. If the operation is cancelled, the intent's `Drop`/rollback path is responsible for cleanup.
 - **Prefer `Drop` guards over manual cleanup at exit sites.** When a function accumulates more than two early-return paths that all need the same cleanup, the cleanup belongs in a guard type. New exits then cannot forget.
 - **For any "is X authorized right now" check that spans an async window, consult both the in-flight intent and the realized state.** Checking only the realized state re-opens the cold-window race; checking only the intent leaks authorization after cancellation.

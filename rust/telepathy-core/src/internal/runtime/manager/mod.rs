@@ -4,11 +4,13 @@ mod iteration;
 mod tests;
 
 use super::{
-    JoinHandle, ReadyRuntime, RuntimeIntent, RuntimeSnapshot, manager_states::ManagerStates,
+    JoinHandle, ReadyRuntime, RuntimeIntent, RuntimeReadiness, RuntimeSnapshot,
     retry::manager_retry_delay_ms, spawn_task,
 };
 use crate::internal::call::slot::CallSlot;
-use crate::internal::directory::{CurrentDirectory, DirectoryHandle};
+use crate::internal::directory::CurrentDirectory;
+use crate::internal::frontend_events::FrontendEvents;
+use crate::internal::runtime::intent::RecordedStart;
 use crate::internal::session::Sessions;
 use crate::internal::{
     Result, call::slot::CallSlotState, callbacks::CoreCallbacks, error::ErrorKind,
@@ -21,25 +23,18 @@ use telepathy_audio::devices::AudioHost;
 use tokio::select;
 use tokio::sync::Mutex;
 #[cfg(not(target_family = "wasm"))]
-use tokio::time::{Instant, sleep_until, timeout};
-use tokio_util::sync::CancellationToken;
+use tokio::time::{Instant, sleep_until};
 use tracing::{Instrument, Span, error, field, info, instrument};
 use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
 #[cfg(target_family = "wasm")]
-use wasmtimer::tokio::{sleep_until, timeout};
+use wasmtimer::tokio::sleep_until;
 
 const START_QUEUE_CAPACITY: usize = 8;
 
-/// Upper bound on how long `try_start_session` will wait for the manager to
-/// apply the runtime before returning `RuntimeNotReady`. Bounds the damage of
-/// a stalled or panicked manager task that never calls `mark_runtime_applied`.
-const START_SESSION_RUNTIME_TIMEOUT: Duration = Duration::from_secs(30);
-
 #[derive(Default)]
 pub(crate) struct ManagerHandle {
-    started: bool,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -53,15 +48,15 @@ impl ManagerHandle {
         C: CoreCallbacks + Send + Sync + 'static,
         H: AudioHost + Send + Sync + Clone + 'static,
     {
-        if self.started || sessions.runtime.stop_manager.is_cancelled() {
+        if sessions.runtime.stop_manager.is_cancelled() || !sessions.runtime.mark_manager_started()
+        {
             return;
         }
-        self.started = true;
         *self.task.get_mut() = Some(spawn_task(
             Manager {
                 sessions: sessions.clone(),
                 directories: Arc::clone(directories),
-                states: ManagerStates::spawn(Arc::clone(&sessions.callbacks)),
+                states: sessions.events.clone(),
             }
             .run()
             .in_current_span(),
@@ -78,9 +73,9 @@ impl ManagerHandle {
         H: AudioHost + Send + Sync + Clone + 'static,
     {
         self.start(sessions, directories);
-        let runtime = &sessions.runtime;
-        runtime
-            .wait_for_runtime_applied(runtime.revision()?)
+        sessions
+            .runtime
+            .await_runtime_applied(None, None)
             .await
             .map(drop)
     }
@@ -101,11 +96,15 @@ impl ManagerHandle {
         runtime: &RuntimeIntent,
         call_slot: &CallSlot,
     ) -> Result<()> {
+        runtime.require_manager_started()?;
         if call_slot.current() != CallSlotState::Idle {
             return Err(ErrorKind::ManagerRestartDuringCall.into());
         }
         let revision = runtime.restart_desired_runtime_infallible();
-        runtime.wait_for_runtime_applied(revision).await.map(drop)
+        runtime
+            .await_runtime_applied(Some(revision), None)
+            .await
+            .map(drop)
     }
 
     pub(crate) async fn start_session(
@@ -113,18 +112,21 @@ impl ManagerHandle {
         runtime: &Arc<RuntimeIntent>,
         contact: &Contact,
     ) -> Result<()> {
-        let (revision, superseded, ready) = runtime.record_start(contact).await?;
-        if !self.started {
-            return Err(ErrorKind::RuntimeNotReady.into());
-        }
+        runtime.require_manager_started()?;
+        let RecordedStart {
+            revision,
+            peer_revision,
+            superseded,
+            ready,
+        } = runtime.record_start(contact).await?;
         let ReadyRuntime { queue, directory } = match ready {
             Some(ready) => ready,
-            None => timeout(
-                START_SESSION_RUNTIME_TIMEOUT,
-                runtime.wait_for_runtime_applied(revision),
-            )
-            .await
-            .map_err(|_| ErrorKind::RuntimeNotReady)??,
+            None => match runtime.await_runtime_applied(Some(revision), None).await? {
+                RuntimeReadiness::Ready(ready) => ready,
+                RuntimeReadiness::Cancelled => {
+                    unreachable!("session starts have no operation token")
+                }
+            },
         };
 
         let submit = async {
@@ -150,6 +152,7 @@ impl ManagerHandle {
                 .submit_start(
                     Arc::clone(runtime),
                     revision,
+                    peer_revision,
                     queue.clone(),
                     permit,
                     contact.peer_id,
@@ -164,31 +167,6 @@ impl ManagerHandle {
             result = submit => result,
         }
     }
-
-    /// Waits for the current revision and returns its directory, or `None`
-    /// when `operation` is cancelled first.
-    pub(crate) async fn await_runtime_applied(
-        &self,
-        runtime: &RuntimeIntent,
-        operation: &CancellationToken,
-    ) -> Result<Option<DirectoryHandle>> {
-        if !self.started {
-            return Err(ErrorKind::RuntimeNotReady.into());
-        }
-        let revision = runtime.revision()?;
-        let wait = async {
-            select! {
-                biased;
-                _ = operation.cancelled() => Ok(None),
-                result = runtime.wait_for_runtime_applied(revision) => {
-                    result.map(|ready| Some(ready.directory))
-                }
-            }
-        };
-        timeout(START_SESSION_RUNTIME_TIMEOUT, wait)
-            .await
-            .unwrap_or_else(|_| Err(ErrorKind::RuntimeNotReady.into()))
-    }
 }
 
 /// Supervises successive endpoint lifetimes. Only the supervisor survives a retry.
@@ -200,7 +178,7 @@ where
     sessions: Sessions<C, H>,
     /// Where public operations find this manager's live iteration directory.
     directories: Arc<CurrentDirectory>,
-    states: ManagerStates,
+    states: FrontendEvents,
 }
 
 impl<C, H> Manager<C, H>

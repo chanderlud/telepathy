@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
@@ -84,8 +86,8 @@ class TpPageRoute<T> extends PageRouteBuilder<T> {
       ..onEnd = (DragEndDetails details) {
         _trackedPointer = null;
         final double velocity = details.primaryVelocity! / signedWidth;
-        _finishSwipe(
-            pop: velocity.abs() >= 1 ? velocity > 0 : animation!.value < 0.5);
+        unawaited(_finishSwipe(
+            pop: velocity.abs() >= 1 ? velocity > 0 : animation!.value < 0.5));
       }
       ..addPointer(event);
   }
@@ -130,7 +132,9 @@ class TpPageRoute<T> extends PageRouteBuilder<T> {
             _trackSwipe(event, rtl ? -width : width);
           },
           onPointerCancel: (event) {
-            if (event.pointer == _trackedPointer) _finishSwipe(pop: false);
+            if (event.pointer == _trackedPointer) {
+              unawaited(_finishSwipe(pop: false));
+            }
           },
         ),
       ),

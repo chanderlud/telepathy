@@ -23,6 +23,7 @@ use crate::error::Error;
 use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
 use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 #[cfg(target_family = "wasm")]
 use wasm_sync::{Condvar, Mutex};
 
@@ -34,6 +35,14 @@ use wasm_sync::{Condvar, Mutex};
 ///
 /// At 48kHz sample rate, this represents 50ms of audio (2400 / 48000 = 0.05s).
 pub const CHANNEL_SIZE: usize = 2_400;
+
+/// Longest time [`RingBufferInput::read_into`] parks before it re-checks the
+/// ring for samples and for an abandoned producer.
+///
+/// Producers notify after every write and on drop, so the bound only matters
+/// when a notification is lost: it then costs one poll instead of parking the
+/// processor thread forever.
+const READ_WAIT_BOUND: Duration = Duration::from_millis(50);
 
 /// Trait for reading audio samples from an input source.
 pub trait AudioInput {
@@ -70,7 +79,10 @@ pub trait AudioOutput {
 /// ## EOF Detection
 ///
 /// When the producer is dropped, `is_abandoned()` returns `true`, signaling
-/// end-of-stream.
+/// end-of-stream. The reader never relies on a notification to observe it:
+/// each wait is bounded by [`READ_WAIT_BOUND`] and is followed by a re-check,
+/// so a notification that lands before the producer is abandoned, or between
+/// the reader's check and its wait, delays EOF by at most one bound.
 pub struct RingBufferInput {
     /// The consumer end of the ring buffer for audio samples.
     consumer: rtrb::Consumer<f32>,
@@ -112,8 +124,8 @@ impl AudioInput for RingBufferInput {
                 return Ok(0); // EOF
             }
             let guard = self.mutex.lock().unwrap();
-            drop(self.notify.wait(guard).unwrap());
-            continue;
+            // Bounded so that a lost wake-up costs one poll (audio-1).
+            drop(self.notify.wait_timeout(guard, READ_WAIT_BOUND).unwrap());
         }
         // read at most the number of samples that will fit in dst
         let chunk = self.consumer.read_chunk(target)?;
@@ -191,6 +203,7 @@ mod tests {
     use rtrb::RingBuffer;
     use std::sync::Arc;
     use std::thread;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn ring_buffer_output_not_full_when_empty() {
@@ -284,5 +297,113 @@ mod tests {
         let mut dst = vec![0.0; 480];
         let read = input.read_into(&mut dst).unwrap();
         assert_eq!(read, 0);
+    }
+
+    /// audio-1 (network race audit, 2026-12-18): a reader that re-parks after a
+    /// wake-up delivered *before* its producer is abandoned is never woken
+    /// again, although the producer is gone.
+    ///
+    /// `Drop for RingBufferSender` runs `notify_one()` in its body and only
+    /// then drops the `producer` field, which is what sets `is_abandoned()`.
+    /// A woken reader that re-checks in between sees no data and a live
+    /// producer and parks again; nothing notifies it afterwards, so the input
+    /// processor thread stays parked for the rest of the process. The test
+    /// reproduces that interleaving with the gap widened: the reader is
+    /// woken, settles back onto the condvar, and only then is the producer
+    /// abandoned, exactly the order the drop produces.
+    #[test]
+    fn ring_buffer_input_reader_woken_before_abandon_still_reaches_eof() {
+        let (producer, consumer) = RingBuffer::<f32>::new(480);
+        let notify = Arc::new(Condvar::new());
+        let mut input = RingBufferInput::new(consumer, notify.clone());
+
+        let reader = thread::spawn(move || {
+            let mut dst = vec![0.0; 480];
+            input.read_into(&mut dst)
+        });
+
+        // The reader has no data and parks. Whether or not it is parked yet,
+        // it is parked by the time the producer is abandoned below.
+        thread::sleep(Duration::from_millis(100));
+        // Step one of `Drop for RingBufferSender`: notify_one(). The woken
+        // reader finds `slots() < 480` and `is_abandoned() == false` and parks.
+        notify.notify_one();
+        thread::sleep(Duration::from_millis(100));
+        // Step two: the `producer` field is dropped. No notification follows.
+        drop(producer);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !reader.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "audio-1: the input reader must observe EOF once its producer is \
+                 abandoned; expected read_into to return Ok(0) after the wake-up \
+                 that precedes the abandon, observed the reader still parked 3 s \
+                 later (lost wake-up: the drop notifies before abandoning)"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            reader
+                .join()
+                .unwrap()
+                .expect("audio-1: read_into must end with EOF"),
+            0
+        );
+    }
+
+    /// audio-1, drop path: dropping the real input sender wakes a reader that
+    /// is parked *without* a bound, and the producer is abandoned when it
+    /// wakes. A drop that stopped notifying would leave this reader parked and
+    /// make every teardown wait out `READ_WAIT_BOUND`. The order inside the
+    /// drop (abandon, then notify) cannot be forced from outside; the
+    /// bounded-wait test above covers a notification that arrives too early.
+    #[test]
+    fn dropping_the_input_sender_wakes_a_parked_reader_at_end_of_stream() {
+        use crate::io::input::RingBufferSender;
+
+        let (producer, consumer) = RingBuffer::<f32>::new(480);
+        let notify = Arc::new(Condvar::new());
+        let gate = Arc::new(Mutex::new(false));
+        let mut sender = RingBufferSender::new(producer, notify.clone());
+
+        // Prove the sender is live: a write reaches the consumer.
+        sender.write(4, [0.5_f32; 4].into_iter());
+        assert_eq!(consumer.slots(), 4);
+
+        let (parked_tx, parked_rx) = std::sync::mpsc::channel();
+        let reader_gate = gate.clone();
+        let reader = thread::spawn(move || {
+            let mut parked = reader_gate.lock().unwrap();
+            parked_tx.send(()).unwrap();
+            // Unbounded waits; `*parked` filters spurious wake-ups.
+            while !*parked {
+                parked = notify.wait(parked).unwrap();
+            }
+            consumer.is_abandoned()
+        });
+
+        parked_rx.recv().unwrap();
+        // Once the gate is free again the reader is inside `wait`.
+        {
+            let mut flag = gate.lock().unwrap();
+            *flag = true;
+            // Dropped while holding the gate, so the notification cannot fire
+            // before the reader is parked.
+            drop(sender);
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !reader.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "audio-1: dropping the input sender must wake a parked reader"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            reader.join().unwrap(),
+            "audio-1: the reader woken by the sender's drop must see the producer abandoned"
+        );
     }
 }

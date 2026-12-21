@@ -10,6 +10,7 @@ use crate::internal::call::DirectCalls;
 use crate::internal::call::port::{CallInbox, CallPort};
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
 use crate::internal::callbacks::CoreCallbacks;
+use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::media::AudioControls;
 use crate::internal::messages::ProtocolMessage;
 use crate::internal::room::RoomRegistry;
@@ -33,7 +34,7 @@ use tokio::sync::{Mutex, Notify};
 use tokio::time::interval;
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::interval;
@@ -52,6 +53,7 @@ where
     pub(crate) audio: Arc<AudioControls>,
     pub(crate) rooms: Arc<RoomRegistry>,
     pub(crate) callbacks: Arc<C>,
+    pub(crate) events: FrontendEvents,
     calls: DirectCalls<C, H>,
 }
 
@@ -66,6 +68,7 @@ where
         audio: Arc<AudioControls>,
         rooms: Arc<RoomRegistry>,
         callbacks: Arc<C>,
+        events: FrontendEvents,
         calls: DirectCalls<C, H>,
     ) -> Self {
         Self {
@@ -74,6 +77,7 @@ where
             audio,
             rooms,
             callbacks,
+            events,
             calls,
         }
     }
@@ -91,9 +95,19 @@ where
             audio: Arc::clone(&self.audio),
             rooms: Arc::clone(&self.rooms),
             callbacks: Arc::clone(&self.callbacks),
+            events: self.events.clone(),
             calls: self.calls.clone(),
         }
     }
+}
+
+/// What a session does with a start permit it reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StartPermitUse {
+    /// The idle loop places the outgoing call the start acquired.
+    Dial,
+    /// An open accept prompt treats the user's start as answering the offer.
+    Accept,
 }
 
 /// shared values for a single session
@@ -102,8 +116,16 @@ pub struct SessionState {
     /// identifies a unique session state
     pub(crate) id: Uuid,
 
-    /// signals the session to initiate a call
+    /// Signals the session to start a call. The directory records the slot
+    /// generation the start was issued for before it notifies (see
+    /// [`Self::request_start_call`]), and consumers honor a permit only while
+    /// that generation still holds the slot pending (see
+    /// [`Self::start_call_requested`]). A bare notification carries no
+    /// generation and is discarded.
     pub start_call: Notify,
+
+    /// Call-slot generation the latest start on this session was issued for.
+    start_call_generation: AtomicU64,
 
     pub(crate) reconcile_room_call: Notify,
 
@@ -156,6 +178,7 @@ impl SessionState {
         Self {
             id: Uuid::new_v4(),
             start_call: Notify::new(),
+            start_call_generation: AtomicU64::new(0),
             reconcile_room_call: Notify::new(),
             stop_session: Default::default(),
             latency: Default::default(),
@@ -285,6 +308,50 @@ impl SessionState {
         self.end_call.notify_one();
     }
 
+    /// Hands a public start, or a re-driven pending outgoing call, to this
+    /// session. `owner` is the pending slot the start acquired or matched.
+    pub(crate) fn request_start_call(&self, owner: CallSlotSnapshot) {
+        self.start_call_generation.store(owner.generation, Release);
+        self.start_call.notify_one();
+    }
+
+    /// Resolves once a start permit names the pending call that holds
+    /// `call_slot` in a state `purpose` can use.
+    ///
+    /// A permit can outlive its call: a start that matched an offer the user
+    /// had already answered is stored while no prompt listens, and is read
+    /// only after that call ended. Such permits name a generation that no
+    /// longer holds the slot pending, and are consumed and dropped here so
+    /// they cannot place a call or answer a later offer.
+    pub(crate) async fn start_call_requested(&self, call_slot: &CallSlot, purpose: StartPermitUse) {
+        loop {
+            self.start_call.notified().await;
+            let target = self.start_call_generation.load(Acquire);
+            let current = match call_slot.snapshot() {
+                Ok(current) => current,
+                Err(error) => {
+                    warn!(event = "start_call_permit_unverified", %error);
+                    continue;
+                }
+            };
+            let usable = match purpose {
+                StartPermitUse::Dial => current.state == CallSlotState::PendingOutgoing,
+                StartPermitUse::Accept => matches!(
+                    current.state,
+                    CallSlotState::PendingOutgoing | CallSlotState::PendingIncoming
+                ),
+            };
+            if usable && current.generation == target {
+                return;
+            }
+            debug!(
+                event = "stale_start_call_discarded",
+                target_generation = target,
+                current = ?current,
+            );
+        }
+    }
+
     /// Resolves once a local hang-up targets the call that currently owns `call_slot`.
     ///
     /// A hang-up that lands after its call stopped polling (between the controller exiting
@@ -338,14 +405,12 @@ impl SessionState {
     }
 
     /// monitors the session connection to update bandwidth, latency, and push session statuses
-    pub(crate) async fn connection_monitor<C>(
+    pub(crate) async fn connection_monitor(
         &self,
         connection: Connection,
-        callbacks: Arc<C>,
+        events: FrontendEvents,
         peer: PublicKey,
-    ) where
-        C: CoreCallbacks + Send + Sync + 'static,
-    {
+    ) {
         let mut interval = interval(Duration::from_secs(1));
         interval.tick().await;
 
@@ -389,20 +454,18 @@ impl SessionState {
                     if let Some(primary_connection) = primary_connection {
                         self.latency.store(primary_connection.rtt().as_millis() as usize, Relaxed);
 
-                        callbacks
-                            .session_status(
-                                SessionStatus::Connected {
-                                    relayed: primary_connection.is_relay(),
-                                    remote_address: match primary_connection.remote_addr() {
-                                        TransportAddr::Ip(socket) => socket.ip().to_string(),
-                                        TransportAddr::Relay(relay_url) => relay_identifier(relay_url),
-                                        TransportAddr::Custom(_) => "custom".to_string(),
-                                        _ => "unknown".to_string(),
-                                    },
+                        events.session_status(
+                            SessionStatus::Connected {
+                                relayed: primary_connection.is_relay(),
+                                remote_address: match primary_connection.remote_addr() {
+                                    TransportAddr::Ip(socket) => socket.ip().to_string(),
+                                    TransportAddr::Relay(relay_url) => relay_identifier(relay_url),
+                                    TransportAddr::Custom(_) => "custom".to_string(),
+                                    _ => "unknown".to_string(),
                                 },
-                                peer,
-                            )
-                            .await;
+                            },
+                            peer,
+                        );
                     } else {
                         info!(event = "no_primary_connection", peer.id = %peer)
                     }

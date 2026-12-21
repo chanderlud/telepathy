@@ -11,13 +11,32 @@ mod call_end_copy;
 mod call_lifecycle;
 #[path = "core_integration_test/common.rs"]
 mod common;
+#[path = "core_integration_test/contact_removal.rs"]
+mod contact_removal;
 #[path = "core_integration_test/device_failures.rs"]
 mod device_failures;
+#[path = "core_integration_test/frontend_events.rs"]
+mod frontend_events;
 #[path = "core_integration_test/identity_switch.rs"]
 mod identity_switch;
-#[cfg(not(target_family = "wasm"))]
+#[path = "core_integration_test/offer_protocol.rs"]
+mod offer_protocol;
 #[path = "core_integration_test/peer_crypto.rs"]
 mod peer_crypto;
+#[path = "core_integration_test/race_audit_call-video.rs"]
+mod race_audit_call_video;
+#[path = "core_integration_test/race_audit_call-video-2.rs"]
+mod race_audit_call_video_2;
+#[path = "core_integration_test/race_audit_directory.rs"]
+mod race_audit_directory;
+#[path = "core_integration_test/race_audit_facade.rs"]
+mod race_audit_facade;
+#[path = "core_integration_test/race_audit_room-media.rs"]
+mod race_audit_room_media;
+#[path = "core_integration_test/race_audit_runtime.rs"]
+mod race_audit_runtime;
+#[path = "core_integration_test/race_audit_session.rs"]
+mod race_audit_session;
 #[path = "core_integration_test/race_call_negotiation.rs"]
 mod race_call_negotiation;
 #[path = "core_integration_test/race_manager_dials.rs"]
@@ -36,6 +55,8 @@ mod race_video_transport;
 mod room_lifecycle;
 #[path = "core_integration_test/runtime_readiness.rs"]
 mod runtime_readiness;
+#[path = "core_integration_test/scripted_peer.rs"]
+mod scripted_peer;
 #[path = "core_integration_test/session_lifecycle.rs"]
 mod session_lifecycle;
 #[path = "core_integration_test/video_sessions.rs"]

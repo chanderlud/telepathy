@@ -120,6 +120,52 @@ runners use for their own networks. Before probing forwarding, setup checks that
 each client address routes to its own veth and fails with the conflicting host
 route if anything else captures it.
 
+## Per-Test Timeout
+
+`pytest-timeout` gives each test attempt 240 seconds for setup, the test body,
+and teardown. The signal method reports the timeout from the pytest worker
+so the runner can continue with teardown and collect failure artifacts. This
+bound leaves room for slow room-mesh waits and still bounds a stuck fixture
+or command. Two automatic reruns allow up to three attempts per iteration
+(12 minutes in timeouts, plus rerun delays). Each `--test-iterations` repeat
+gets its own attempts. Use `--test-iterations 1` for targeted validation.
+
+## Concurrency
+
+`pytest.ini` passes `-n auto`, and `system-tests/conftest.py` answers it with
+`SYSTEM_TEST_WORKERS`: the xdist worker count, `16` when unset (the CI setting).
+`SYSTEM_TEST_WORKERS=0` runs every test in the pytest process. An explicit `-n` on
+the command line still wins. `run-privileged.sh` forwards `SYSTEM_TEST_WORKERS`
+and `TELEPATHY_CLI_WORKER_THREADS` (the CLI's runtime size, see
+[CLI.md](CLI.md)) through `sudo`; the local namespace runner inherits them.
+
+Each CLI runs a two-worker tokio runtime: about 4 threads when idle and under 30
+in a call or a room. Coder workspaces cap the container at 8192 processes and
+threads (`/sys/fs/cgroup/pids.max`), and the default fits well inside it.
+Container-wide `pids.current` peaks measured during full runs, on a workspace
+idling near 800 tasks:
+
+| Run | Result | Peak `pids.current` |
+| --- | --- | --- |
+| 16 workers, 1 iteration | 124 passed, 1 skipped in 85 s | 1761 |
+| 6 workers, 1 iteration | 124 passed, 1 skipped in 108 s | 1576 |
+| 16 workers, 8 iterations (CI default) | 992 passed, 8 skipped in 263 s | 1827 |
+
+Before the CLI runtime was sized, one CLI held 23 threads idle and up to 46 in a
+call, and full runs at 6 workers exhausted the cap.
+
+Lower `SYSTEM_TEST_WORKERS` when other heavy builds or test runs share the
+workspace. A setup failure with `EAGAIN`, `can't start new thread` or a CLI
+exit code 101 means the container ran out of tasks: check `pids.current` and
+rerun at lower concurrency before treating it as a product failure.
+
+The harness stops every CLI it starts. Fixtures stop the CLIs they started even
+when setup fails part way, an autouse fixture kills any CLI still running after
+a test's fixtures are torn down and fails that test's teardown with `CLI
+processes outlived their test` (a harness bug), each worker kills leftovers at
+session end, and CLIs start under `setpriv --pdeathsig KILL` so they die with
+the pytest worker that started them.
+
 ## Artifacts
 
 Each entrypoint creates a mode `0700` `run-*` directory under

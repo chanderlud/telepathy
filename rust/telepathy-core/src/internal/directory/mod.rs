@@ -16,20 +16,21 @@ mod state;
 mod tests;
 
 pub(crate) use availability::IncomingCandidateLease;
-pub(crate) use continuity::{InFlightDial, InFlightDials, OutgoingOffers, WithdrawnOffers};
+pub(crate) use continuity::{
+    InFlightDial, InFlightDials, IncomingOffers, OutgoingOffers, WithdrawnOffers,
+};
 pub(crate) use prompts::{
-    AcceptPromptGuard, AcceptedAnswerRegistry, PendingAcceptTransferRegistry,
+    AcceptPromptGuard, AcceptedAnswerRegistry, PendingAcceptTransferRegistry, PromptOffer,
 };
 pub(crate) use state::{
-    Admission, CallReservation, DirectoryState, IncomingReservation, Rearm, ReplacementProgress,
+    Admission, CallStart, DirectoryState, IncomingReservation, Rearm, ReplacementProgress,
     Retirement, SessionErrorEnd, SessionRelation, StatusDecision,
 };
 
 use crate::internal::Result;
-use crate::internal::call::slot::{
-    CallSlot, CallSlotSnapshot, OutgoingSlotDecision, PendingDirectCallSlot,
-};
+use crate::internal::call::slot::{CallSlot, OutgoingSlotDecision, PendingDirectCallSlot};
 use crate::internal::media::AudioControls;
+use crate::internal::media::audio::StagedCallInput;
 use crate::internal::runtime::{DialQueue, RuntimeIntent};
 use crate::internal::session::SessionState;
 use futures_util::StreamExt;
@@ -58,11 +59,11 @@ pub(crate) struct DirectoryClosed;
 pub(crate) struct DirectoryHandle {
     turns: mpsc::Sender<Turn>,
     exited: CancellationToken,
-    call_slot: CallSlot,
     prompts: PendingAcceptTransferRegistry,
     answers: AcceptedAnswerRegistry,
     offers: OutgoingOffers,
     withdrawn: WithdrawnOffers,
+    incoming_offers: IncomingOffers,
     dials: InFlightDials,
 }
 
@@ -76,17 +77,17 @@ pub(crate) struct DirectoryTask {
 
 impl DirectoryHandle {
     pub(crate) fn new(call_slot: CallSlot, audio: Arc<AudioControls>) -> (Self, DirectoryTask) {
-        let state = DirectoryState::new(call_slot.clone(), audio);
+        let state = DirectoryState::new(call_slot, audio);
         let (turns, receiver) = mpsc::channel(DIRECTORY_QUEUE_CAPACITY);
         let exited = CancellationToken::new();
         let handle = Self {
             turns,
             exited: exited.clone(),
-            call_slot,
             prompts: state.prompts.clone(),
             answers: state.answers.clone(),
             offers: state.offers.clone(),
             withdrawn: state.withdrawn.clone(),
+            incoming_offers: state.incoming_offers.clone(),
             dials: state.dials.clone(),
         };
         let task = DirectoryTask {
@@ -157,6 +158,10 @@ impl DirectoryHandle {
 
     pub(crate) fn withdrawn(&self) -> &WithdrawnOffers {
         &self.withdrawn
+    }
+
+    pub(crate) fn incoming_offers(&self) -> &IncomingOffers {
+        &self.incoming_offers
     }
 
     pub(crate) fn dials(&self) -> &InFlightDials {
@@ -261,11 +266,13 @@ impl DirectoryHandle {
     }
 
     /// Records a public start's attempt and enqueues its dial in one turn,
-    /// provided `revision` and `queue` still identify the live iteration.
+    /// provided `revision` and `queue` still identify the live iteration and
+    /// `peer_revision` shows the contact was not removed since the start recorded it.
     pub(crate) async fn submit_start(
         &self,
         runtime: Arc<RuntimeIntent>,
         revision: u64,
+        peer_revision: u64,
         queue: DialQueue,
         permit: OwnedPermit<(PublicKey, u64)>,
         peer: PublicKey,
@@ -274,7 +281,7 @@ impl DirectoryHandle {
             if !state.is_accepting() {
                 return Err(crate::internal::error::ErrorKind::RuntimeNotReady.into());
             }
-            runtime.submit_if_current(revision, &queue, || {
+            runtime.submit_if_current(revision, peer, peer_revision, &queue, || {
                 let attempt_id = state.begin_direct_attempt(peer);
                 permit.send((peer, attempt_id));
             })
@@ -316,7 +323,7 @@ impl DirectoryHandle {
         peer: PublicKey,
         session: Arc<SessionState>,
         keep_new: bool,
-        scopes: [CancellationToken; 2],
+        scopes: [CancellationToken; 3],
     ) -> Admission {
         self.turn(move |state| {
             let stopped = scopes.iter().any(CancellationToken::is_cancelled);
@@ -494,61 +501,32 @@ impl DirectoryHandle {
 
     // Public starts.
 
-    /// Validates the current session and reserves or matches the slot in one
-    /// turn. A reservation whose requester has gone is released at once.
-    /// Releasing the exact generation is enough: the directory's provisional
-    /// marker for it can never match a later call.
-    pub(crate) async fn reserve_call(&self, peer: PublicKey) -> Result<CallReservation> {
-        let call_slot = self.call_slot.clone();
-        self.turn_or_undo(
-            move |state| state.reserve_call(peer),
-            move |reservation| {
-                if let Ok(CallReservation::Reserved { owner: Some(owner) }) = reservation {
-                    debug!(
-                        event = "start_call_reservation_abandoned",
-                        generation = owner.generation
-                    );
-                    if let Err(error) = call_slot.release_if_match(owner) {
-                        warn!(event = "start_call_abandoned_release_failed", error = %error);
-                    }
-                }
-            },
-        )
-        .await
-        .unwrap_or(Ok(CallReservation::NoSession))
-    }
-
-    /// Hands a reserved start to the current session, or releases the
-    /// reservation when there is none. A closed directory has no session.
-    pub(crate) async fn hand_off_call(
+    /// Starts a public call in one turn (see [`DirectoryState::start_call`]).
+    /// A cancellation or a requester that went away before the turn ran
+    /// changes nothing. Once the turn ran, the session owns the call, so a
+    /// requester dropped after it leaves nothing to undo. A closed directory
+    /// has no session.
+    pub(crate) async fn start_call(
         &self,
         peer: PublicKey,
-        owner: Option<CallSlotSnapshot>,
-    ) -> Result<bool> {
-        match self
-            .turn(move |state| state.hand_off_call(peer, owner))
-            .await
-        {
-            Ok(result) => result,
-            Err(DirectoryClosed) => {
-                if let Some(owner) = owner {
-                    self.call_slot.release_if_match(owner)?;
+        operation: CancellationToken,
+        input: StagedCallInput,
+    ) -> Result<CallStart> {
+        let (reply, response) = oneshot::channel();
+        let sent = self
+            .turns
+            .send(Box::new(move |state| {
+                if reply.is_closed() {
+                    debug!(event = "start_call_abandoned_before_turn", peer.id = %peer);
+                    return;
                 }
-                Ok(false)
-            }
+                _ = reply.send(state.start_call(peer, operation.is_cancelled(), &input));
+            }))
+            .await;
+        if sent.is_err() {
+            return Ok(CallStart::NoSession);
         }
-    }
-
-    pub(crate) async fn cancel_call(&self, owner: Option<CallSlotSnapshot>) -> Result<()> {
-        match self.turn(move |state| state.cancel_call(owner)).await {
-            Ok(result) => result,
-            Err(DirectoryClosed) => {
-                if let Some(owner) = owner {
-                    self.call_slot.release_if_match(owner)?;
-                }
-                Ok(())
-            }
-        }
+        response.await.unwrap_or(Ok(CallStart::NoSession))
     }
 }
 
@@ -657,10 +635,13 @@ impl CurrentDirectory {
         self.get()?.session(peer).await
     }
 
-    /// Records that the user hung up on the pending outgoing call to `peer`.
-    pub(crate) fn record_withdrawn_offer(&self, peer: PublicKey) {
-        if let Some(directory) = self.get() {
-            directory.withdrawn().record(peer);
+    /// Records that the user hung up on the pending outgoing call to `peer` with
+    /// slot `generation`, once its negotiation has assigned the offer an id.
+    pub(crate) fn record_withdrawn_offer(&self, peer: PublicKey, generation: u64) {
+        if let Some(directory) = self.get()
+            && let Some(offer_id) = directory.offers().offer_id_for(generation)
+        {
+            directory.withdrawn().record(peer, offer_id);
         }
     }
 }

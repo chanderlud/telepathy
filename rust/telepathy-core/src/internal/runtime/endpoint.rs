@@ -1,6 +1,6 @@
 use crate::internal::error::ErrorKind;
+use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::runtime::RuntimeIntent;
-use crate::internal::runtime::manager_states::ManagerStates;
 use crate::internal::runtime::peer_crypto;
 use crate::internal::{ALPN, Result};
 use crate::types::ManagerState;
@@ -23,7 +23,7 @@ impl RuntimeIntent {
         &self,
         identity: &SecretKey,
         iteration_cancellation: &CancellationToken,
-        manager_states: &ManagerStates,
+        manager_states: &FrontendEvents,
     ) -> Result<Option<Endpoint>> {
         trace!(event = "endpoint_launch", config = ?self.network_config);
         let starting = manager_states.emit_and_wait(ManagerState::Starting);

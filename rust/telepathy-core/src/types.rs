@@ -200,7 +200,7 @@ impl ChatMessage {
 
 /// processed statistics for the frontend
 // TODO add packet loss & other connection stats
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct Statistics {
     /// a percentage of the max input volume in the window
     pub input_level: f32,
@@ -1013,6 +1013,9 @@ impl From<String> for DartError {
 /// so the user-facing wording stays in sync.
 pub const IDENTITY_KEY_LENGTH_MESSAGE: &str = "Key must be 32 bytes";
 
+/// Lifecycle state of the session manager.
+///
+/// Leaving `Active` ends every session from that manager iteration.
 #[derive(Debug, Clone, Serialize)]
 pub enum ManagerState {
     Stopped,

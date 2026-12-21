@@ -110,13 +110,16 @@ unexpected `HelloAck` no longer comes from this race, so the defense was not add
 ## Tests
 
 - `race_call_negotiation_crossing_hang_up_goodbye_ends_next_call_on_one_side_only`
-  (`race_call_negotiation.rs`) forces the ordering in-process. Bob's controller is parked
-  inside a chat delivery (`message_received`), so it reads nothing. Bob's `end_call`
-  latches his hang-up. Alice hangs up and redials up to her second
-  `outgoing_negotiation_waiting_hello_ack`. Releasing Bob then writes his goodbye into
-  her negotiation. The test requires both sides to reach `Connected`, the ignore event to
-  fire exactly once, and a later hang-up to reach Bob. Before the fix it failed 5/5 with
-  `alice: CallEnded("… did not accept the call"), bob: Connected`.
+  (`race_call_negotiation.rs`) forces the ordering in-process. Bob is a scripted peer
+  (`scripted_peer.rs`) that reads nothing while Alice hangs up and redials up to her
+  second `outgoing_negotiation_waiting_hello_ack`. Bob then writes his goodbye for the
+  first call into her negotiation, reads her goodbye and accepts her new offer. The test
+  requires Alice to reach `Connected`, the ignore event to fire exactly once, and a
+  later hang-up to reach Bob. Before the fix it failed 5/5 with
+  `alice: CallEnded("… did not accept the call"), bob: Connected`. It used to park Bob's
+  chat delivery to hold his controller; since 2026-12-18 a parked frontend callback
+  no longer holds a controller, so the callee's side of this ordering is covered by the
+  system test below.
 - System test `test_call_double_hang_up_then_next_call_connects` passed 10/10 twice with
   the privileged runner and no reruns. In the run that kept all artifacts, one iteration
   logged `stale_call_goodbye_ignored` and still connected.

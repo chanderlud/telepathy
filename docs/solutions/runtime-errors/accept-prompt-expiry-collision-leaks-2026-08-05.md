@@ -52,6 +52,12 @@ offers had no expiry at all.
 
 ## Solution
 
+> **Updated 2026-12-18.** Both expiries now read the offer's one deadline, fixed when
+> the callee first received the `Hello`, instead of starting a fresh `HELLO_TIMEOUT`
+> when the prompt opens or parks, and the negotiation's expiry tells the caller with
+> `Reject { reason: Unanswered }`. See
+> [An Offer's Deadline Restarted With Every Session That Handled It](offer-deadline-restarted-per-session-2026-12-18.md).
+
 Two expiries, both anchored to the caller's own offer window (`HELLO_TIMEOUT`,
 10s — after which no re-driven Hello can legitimately arrive):
 

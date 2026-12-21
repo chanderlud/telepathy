@@ -7,6 +7,7 @@ use super::common::{
     in_process_network_config, init_test_tracing, recording_callbacks, shared_relay_map,
     start_ready_manager, wait_for_connected, wait_for_initial_sessions,
 };
+use super::scripted_peer::{ScriptedFrame, ScriptedPeer};
 use iroh::SecretKey;
 use std::future::Future;
 use std::pin::Pin;
@@ -18,7 +19,7 @@ use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::{CallState, CodecConfig, ScreenshareConfig};
 use telepathy_core::types::{ChatMessage, Contact};
-use tokio::sync::{Notify, Semaphore, mpsc};
+use tokio::sync::Notify;
 
 /// Capacity of one call's chat queue (`call::port::CALL_CHAT_CAPACITY`).
 const SESSION_CHAT_CHANNEL_CAPACITY: usize = 8;
@@ -369,19 +370,20 @@ async fn race_protocol_transport_stale_chat_is_flushed_on_the_next_call() {
 /// ended, must not be flushed into the next call on the same session; a send
 /// still waiting for channel capacity must fail when the call ends.
 ///
-/// Interleaving forced: A calls B. B sends A a chat and A's `message_received`
-/// callback parks, holding A's call controller inside its read arm. While it is
-/// parked A fills the session chat channel (eight accepted sends) and starts a
-/// ninth that waits for capacity. A hangs up: `end_call` notifies the controller
-/// and returns after its bounded slot-release wait because the controller is
-/// still parked. Releasing the callback lets the controller take the hang-up arm,
-/// which is biased ahead of the chat arm, so it exits with all eight messages
-/// unread. A then calls B again on the same session and sends one message.
+/// Interleaving forced: B is a scripted peer that stops reading its control stream.
+/// A calls B and B accepts. A sends a chat carrying a large attachment; B reads
+/// nothing, so A's controller blocks writing it once the stream's flow-control
+/// window is full, as it would behind a stalled network. While it is blocked A fills
+/// the call's chat queue (eight accepted sends) and starts one more send that waits
+/// for capacity. A hangs up: `end_call` notifies the controller and returns after
+/// its bounded slot-release wait because the controller is still writing. B then
+/// reads: the write completes and the controller takes the hang-up arm, which is
+/// biased ahead of the chat arm, so it exits with all eight messages unread. A then
+/// calls B again on the same session and sends one message.
 ///
-/// Contract: the ninth send fails with `NoActiveCall` once the first call ends,
-/// and B receives only the message sent during the second call. Without the
-/// controller-start drain B received the eight stale messages first; without the
-/// call-end check the ninth send stayed blocked into the second call.
+/// Contract: the waiting send fails with `NoActiveCall` once the first call ends,
+/// and B reads the large message, A's hang-up, and then only the message sent during
+/// the second call.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_next_call() {
     init_test_tracing();
@@ -389,78 +391,64 @@ async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_
 
     let key_a = SecretKey::generate();
     let key_b = SecretKey::generate();
-    let contact_a = Contact::new("Ana Lucía Ferreira".to_string(), key_a.public().to_string())
-        .expect("contact a invalid");
+    let peer_a = key_a.public();
     let contact_b = Contact::new("Bjørn Ødegård".to_string(), key_b.public().to_string())
         .expect("contact b invalid");
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
-    let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let (entered_sender, mut entered) = mpsc::unbounded_channel::<String>();
-    let release_a = Arc::new(Semaphore::new(0));
-    let client_a = build_chat_client(
+    let client_a = build_client_with_lookup_contacts(
+        shared_relay_map(),
         key_a,
         vec![contact_b.clone()],
         &codec_config,
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
         call_states_a.clone(),
-        {
-            let release_a = Arc::clone(&release_a);
-            move |message: ChatMessage| -> ChatCallbackFuture {
-                let _ = entered_sender.send(message.text.clone());
-                let release = Arc::clone(&release_a);
-                Box::pin(async move {
-                    // Holds A's call controller in its read arm until released.
-                    let _permit = release.acquire().await;
-                })
-            }
-        },
     )
     .await;
-    let chat_probe_b = ChatProbe::default();
-    let client_b = build_chat_probed_client(
-        key_b,
-        vec![contact_a.clone()],
-        &codec_config,
-        call_states_b.clone(),
-        chat_probe_b.clone(),
-    )
-    .await;
-
-    client_a.telepathy.start_session(&contact_b).await;
-    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    let mut peer_b = ScriptedPeer::dial(shared_relay_map(), key_b, peer_a).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while client_a
+        .telepathy
+        .session_id(&contact_b.get_peer_id())
+        .await
+        .is_none()
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "a never admitted b's session"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
     client_a
         .telepathy
         .start_call(&contact_b)
         .await
         .expect("client a starts the first call");
+    peer_b.accept_call().await;
     wait_for_connected(&call_states_a, "hang-up-chat client_a").await;
-    wait_for_connected(&call_states_b, "hang-up-chat client_b").await;
     let first_owner_a = client_a
         .telepathy
         .call_slot()
         .snapshot()
         .expect("snapshot a");
-    let first_owner_b = client_b
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("snapshot b");
 
-    let parking_text = "Can you hear me? 🎧";
-    let mut from_b = client_b
-        .telepathy
-        .build_chat(&contact_a, parking_text.to_string(), vec![]);
-    tokio::time::timeout(SEND_CHAT_BOUND, client_b.telepathy.send_chat(&mut from_b))
+    // Larger than the stream's receive window, so the write blocks while B is not reading.
+    let large_text = "Holiday photos from Ålesund 📷";
+    let mut large = client_a.telepathy.build_chat(
+        &contact_b,
+        large_text.to_string(),
+        vec![("strand.raw".to_string(), vec![0x5a; 6 * 1024 * 1024])],
+    );
+    tokio::time::timeout(SEND_CHAT_BOUND, client_a.telepathy.send_chat(&mut large))
         .await
-        .expect("b's send_chat returns promptly")
-        .expect("b is in the call");
-    let parked = tokio::time::timeout(Duration::from_secs(10), entered.recv())
-        .await
-        .expect("a's message_received callback is invoked")
-        .expect("callback channel open");
-    assert_eq!(parked, parking_text);
-
+        .expect("the large send is queued promptly")
+        .expect("a is in the call");
     for i in 0..SESSION_CHAT_CHANNEL_CAPACITY {
         let mut message = client_a.telepathy.build_chat(
             &contact_b,
@@ -473,27 +461,37 @@ async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_
             .expect("chat is accepted while the call is live");
     }
 
-    let mut ninth = client_a.telepathy.build_chat(
+    let mut waiting = client_a.telepathy.build_chat(
         &contact_b,
-        "Ninth message, waiting for capacity".to_string(),
+        "One more, waiting for capacity".to_string(),
         vec![],
     );
-    let ninth_send = client_a.telepathy.send_chat(&mut ninth);
-    tokio::pin!(ninth_send);
-    // end_call notifies the parked controller, then gives up waiting for the
-    // slot after its bounded timeout because the controller cannot run yet.
-    let ninth_before_hang_up = tokio::select! {
+    let waiting_send = client_a.telepathy.send_chat(&mut waiting);
+    tokio::pin!(waiting_send);
+    // end_call notifies the blocked controller, then gives up waiting for the
+    // slot after its bounded timeout because the controller is still writing.
+    let waiting_before_hang_up = tokio::select! {
         biased;
-        result = &mut ninth_send => Some(result.map_err(|error| error.to_string())),
+        result = &mut waiting_send => Some(result.map_err(|error| error.to_string())),
         () = client_a.telepathy.end_call() => None,
     };
     assert_eq!(
-        ninth_before_hang_up, None,
-        "precondition: the ninth send waits for capacity while a's controller is parked"
+        waiting_before_hang_up, None,
+        "precondition: the send waits for capacity while a's controller is blocked writing"
     );
 
-    release_a.add_permits(1);
-    let ninth_result = tokio::time::timeout(SEND_CHAT_BOUND, &mut ninth_send)
+    // B reads again: the large message, then A's hang-up, and none of the queued chat.
+    assert_eq!(
+        peer_b.next_frame().await,
+        ScriptedFrame::Chat(large_text.to_string()),
+        "the large message was being written when a hung up"
+    );
+    assert_eq!(
+        peer_b.next_frame().await,
+        ScriptedFrame::Goodbye,
+        "BUG protocol_transport-2: chat queued at the hang-up was written ahead of the goodbye"
+    );
+    let waiting_result = tokio::time::timeout(SEND_CHAT_BOUND, &mut waiting_send)
         .await
         .map(|result| result.map_err(|error| error.to_string()));
     tokio::time::timeout(
@@ -506,36 +504,21 @@ async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_
     .await
     .expect("a's first call releases its slot after the hang-up")
     .expect("a's slot release");
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        client_b
-            .telepathy
-            .call_slot()
-            .wait_for_release(first_owner_b),
-    )
-    .await
-    .expect("b's first call releases its slot after a's goodbye")
-    .expect("b's slot release");
     assert_eq!(
-        ninth_result,
+        waiting_result,
         Ok(Err(NO_ACTIVE_CALL.to_string())),
         "BUG protocol_transport-2: a send waiting for capacity when the call ended must fail \
          (Err(Elapsed) here means it stayed blocked and would land in the next call)"
     );
-    assert!(
-        chat_probe_b.snapshot().is_empty(),
-        "precondition: a's controller wrote nothing to b before the hang-up"
-    );
 
     call_states_a.lock().unwrap().clear();
-    call_states_b.lock().unwrap().clear();
     client_a
         .telepathy
         .start_call(&contact_b)
         .await
         .expect("client a starts the second call on the same session");
+    peer_b.accept_call().await;
     wait_for_connected(&call_states_a, "hang-up-chat second call client_a").await;
-    wait_for_connected(&call_states_b, "hang-up-chat second call client_b").await;
 
     let second_text = "Second call — fresh message ✓";
     let mut second = client_a
@@ -545,17 +528,16 @@ async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_
         .await
         .expect("send_chat in the second call returns promptly")
         .expect("chat in the second call is accepted");
-    // FIFO channel: any flushed stale message would arrive before this one.
-    let delivered = chat_probe_b.wait_for_count(1).await;
+    // FIFO stream: any flushed stale message would arrive before this one.
+    let delivered = peer_b.next_frame().await;
 
     client_a.telepathy.end_call().await;
+    peer_b.close();
     client_a.telepathy.shutdown().await;
-    client_b.telepathy.shutdown().await;
 
-    assert!(delivered, "the second call's chat must reach b");
     assert_eq!(
-        chat_probe_b.snapshot(),
-        vec![second_text.to_string()],
+        delivered,
+        ScriptedFrame::Chat(second_text.to_string()),
         "BUG protocol_transport-2: chat queued before the first call ended was flushed into the \
          second call"
     );

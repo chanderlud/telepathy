@@ -46,6 +46,8 @@ linter:
 
     # Code quality
     avoid_unnecessary_containers: true
+    discarded_futures: true
+    unawaited_futures: true
     use_key_in_widget_constructors: true
     unnecessary_const: true
     prefer_final_fields: true

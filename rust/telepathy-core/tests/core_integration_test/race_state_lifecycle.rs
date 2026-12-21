@@ -608,7 +608,7 @@ async fn race_state_lifecycle_stop_session_during_active_call_emits_no_call_ende
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
 
     // `stop_session` restarts the manager, so client a needs the multi-lifecycle recorder.
-    let mut client_a = build_client_with_options(
+    let client_a = build_client_with_options(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -621,7 +621,7 @@ async fn race_state_lifecycle_stop_session_during_active_call_emits_no_call_ende
         ),
         call_states_a.clone(),
         None,
-        ManagerLifecycle::RevisionCycles(2),
+        ManagerLifecycle::Single,
     )
     .await;
     let client_b = build_client(
@@ -656,10 +656,10 @@ async fn race_state_lifecycle_stop_session_during_active_call_emits_no_call_ende
         .position(|state| matches!(state, CallState::Connected))
         .expect("client a transcript must contain the Connected observation");
 
-    // Stop the session of the peer client a is in a call with, then wait for the
-    // restart to re-apply the runtime and for the backend to release the call slot:
-    // by then teardown has fully converged and any terminal event must be visible.
-    client_a.stop_session_and_wait_for_runtime(&contact_b).await;
+    // Remove the peer client a is in a call with, then wait for the backend to
+    // release the call slot: by then teardown has fully converged and any terminal
+    // event must be visible.
+    client_a.remove_contact(&contact_b).await;
     wait_for_slot_idle(&client_a, &peer_id_b.to_string()).await;
 
     let ended = call_ended_recorded_after(&call_states_a, connected_index + 1).await;

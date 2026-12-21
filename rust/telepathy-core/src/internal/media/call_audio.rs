@@ -91,6 +91,7 @@ impl<H: AudioHost + Clone> AudioDevices<H> {
             stop.clone(),
             self.controls.efficiency_mode.load(Relaxed),
             Arc::clone(&self.controls.statistics_paused),
+            self.controls.statistics_posts.clone(),
         ));
 
         Ok(CallAudio {
@@ -177,7 +178,7 @@ impl<H: AudioHost> CallAudio<H> {
         deactivate_audio_session();
         // cleanup web input on WASM
         #[cfg(target_family = "wasm")]
-        devices.clear_web_input().await;
+        devices.clear_web_input();
         statistics.await?;
         // dropping the input and output helpers closes the device streams
         debug!(event = "call_teardown_done");

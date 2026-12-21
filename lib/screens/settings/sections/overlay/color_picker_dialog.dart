@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/ui.dart';
 
@@ -6,7 +8,7 @@ void colorPicker(
   void Function(Color) changeColor,
   Color currentColor,
 ) {
-  showTpDialog<void>(
+  unawaited(showTpDialog<void>(
     context: context,
     builder: (BuildContext context) {
       return TpDialog(
@@ -25,5 +27,5 @@ void colorPicker(
         ],
       );
     },
-  );
+  ));
 }

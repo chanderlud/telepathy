@@ -8,13 +8,14 @@ use crate::internal::call::slot::CallSlotState;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{DirectoryHandle, Rearm, SessionErrorEnd};
 use crate::internal::error::{CallEndMessage, peer_goodbye_reason_message};
-use crate::internal::messages::{GoodbyeReason, ProtocolMessage};
+use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::session::Sessions;
-use crate::internal::session::{SessionState, read_message, write_message};
+use crate::internal::session::{SessionState, StartPermitUse, read_message, write_message};
 use crate::internal::{KEEP_ALIVE, MAX_RINGTONE_LENGTH, Result};
 use crate::types::{CallState, Contact};
 use iroh::PublicKey;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use telepathy_audio::devices::AudioHost;
@@ -85,15 +86,18 @@ where
             mut send,
             mut recv,
             buffered_message,
+            buffered_offer_deadline,
         } = transport;
 
         // The user hung up on an offer to this peer while a collision was replacing the
         // session that carried it, so the hang-up may never have reached the peer, whose
         // prompt is then parked waiting for a re-drive. Withdraw the offer first thing.
-        if directory.withdrawn().take(peer) {
-            info!(event = "withdrawn_offer_goodbye_sent", peer.id = %peer, session.id = %state.id);
-            if let Err(error) = write_message(&mut send, &ProtocolMessage::goodbye()).await {
-                warn!(event = "withdrawn_offer_goodbye_failed", ?error, peer.id = %peer);
+        for offer_id in directory.withdrawn().take(peer) {
+            info!(event = "withdrawn_offer_sent", peer.id = %peer, session.id = %state.id, offer.id = offer_id);
+            if let Err(error) =
+                write_message(&mut send, &ProtocolMessage::Withdraw { offer_id }).await
+            {
+                warn!(event = "withdrawn_offer_send_failed", ?error, peer.id = %peer);
             }
         }
 
@@ -122,6 +126,7 @@ where
             state,
             keep_alive: &mut keep_alive,
             buffered_message,
+            buffered_offer_deadline,
             directory,
         };
 
@@ -193,9 +198,8 @@ where
                     };
                     if let Some((message, remote, event)) = call_ended {
                         warn!(event, ?error);
-                        self.callbacks
-                            .call_state(CallState::CallEnded(message.into_string(), remote))
-                            .await;
+                        self.events
+                            .call_state(CallState::CallEnded(message.into_string(), remote));
                     }
 
                     if room_only || error.is_session_critical() {
@@ -232,14 +236,20 @@ where
                 let remote_audio_header;
                 let peer_room_hash;
                 let offer_id;
+                let offer_deadline;
                 let message = result?;
                 io.state.observe_peer_message(&message);
+                let peer = contact.peer_id;
 
                 match message {
                     ProtocolMessage::Hello { ringtone, audio_header, room_hash, offer_id: offered } => {
+                        let reject = ProtocolMessage::Reject {
+                            offer_id: offered,
+                            reason: RejectReason::Declined,
+                        };
                         if !audio_header.is_valid() {
                             warn!(event = "invalid_audio_header_rejected");
-                            write_message(io.send, &ProtocolMessage::Reject).await?;
+                            write_message(io.send, &reject).await?;
                             return Ok(false);
                         }
                         if !ringtone_is_within_limit(&ringtone) {
@@ -248,26 +258,66 @@ where
                                 size = ringtone.as_ref().map_or(0, Vec::len),
                                 limit = MAX_RINGTONE_LENGTH
                             );
-                            write_message(io.send, &ProtocolMessage::Reject).await?;
+                            write_message(io.send, &reject).await?;
                             return Ok(false);
+                        }
+
+                        // One deadline per offer, from its first receipt on any session
+                        // of this peer: a re-drive, a prompt transfer or a Hello that
+                        // waited on a deferred candidate keeps it.
+                        let offer = io.directory.incoming_offers().receive(peer, offered);
+                        // An offer a deferred candidate buffered keeps the deadline it got
+                        // on arrival, even if the registry forgot it during the wait.
+                        let offer_deadline_on_arrival = io
+                            .buffered_offer_deadline
+                            .take_if(|(buffered, _)| *buffered == offered)
+                            .map_or(offer.deadline, |(_, deadline)| deadline.min(offer.deadline));
+                        if offer.withdrawn {
+                            info!(event = "incoming_offer_withdrawn_discarded", peer.id = %peer, offer.id = offered);
+                            return Ok(true);
+                        }
+                        if Instant::now() >= offer_deadline_on_arrival
+                            && !io.directory.answers().holds(peer, offered)
+                        {
+                            info!(event = "incoming_offer_expired_discarded", peer.id = %peer, offer.id = offered);
+                            _ = write_message(
+                                io.send,
+                                &ProtocolMessage::Reject {
+                                    offer_id: offered,
+                                    reason: RejectReason::Unanswered,
+                                },
+                            )
+                            .await;
+                            return Ok(true);
                         }
 
                         remote_audio_header = audio_header;
                         peer_room_hash = room_hash;
                         offer_id = offered;
+                        offer_deadline = offer_deadline_on_arrival;
                         if self.audio.play_custom_ringtones.load(Relaxed) {
                             other_ringtone = ringtone;
                         }
                     },
                     ProtocolMessage::KeepAlive => return Ok(true),
-                    // A goodbye outside any negotiation withdraws an offer whose hang-up
-                    // was sent after a collision replaced the session carrying it.
-                    ProtocolMessage::Goodbye { .. }
-                        if io.directory
-                            .prompts()
-                            .withdraw(contact.peer_id, &self.call_slot) =>
-                    {
-                        info!(event = "parked_accept_transfer_withdrawn", peer.id = %contact.peer_id);
+                    // A withdrawal outside any negotiation names an offer whose prompt
+                    // is parked for a replacement session, or one not yet seen here (its
+                    // Hello may still be in flight on another connection).
+                    ProtocolMessage::Withdraw { offer_id } => {
+                        io.directory.incoming_offers().withdraw(peer, offer_id);
+                        if io.directory.prompts().withdraw(peer, offer_id, &self.call_slot) {
+                            info!(event = "parked_accept_transfer_withdrawn", peer.id = %peer, offer.id = offer_id);
+                        } else {
+                            debug!(event = "offer_withdrawn_without_prompt", peer.id = %peer, offer.id = offer_id);
+                        }
+                        return Ok(true);
+                    }
+                    // An answer the peer sent after this side's negotiation for that
+                    // offer had already ended.
+                    message @ (ProtocolMessage::HelloAck { .. }
+                    | ProtocolMessage::Reject { .. }
+                    | ProtocolMessage::Busy { .. }) => {
+                        info!(event = "stale_offer_answer_ignored", peer.id = %peer, offer.id = message.answered_offer());
                         return Ok(true);
                     }
                     message => {
@@ -295,12 +345,13 @@ where
                             other_ringtone,
                             room,
                             offer_id,
+                            offer_deadline,
                         },
                     )
                     .await?;
                 Ok(outcome.to_outcome())
             }
-            _ = io.state.start_call.notified() => {
+            _ = io.state.start_call_requested(&self.call_slot, StartPermitUse::Dial) => {
                 let room = self.rooms.active_for(&contact.peer_id).await;
                 if let Some(room) = room {
                     Span::current().record("room.hash", room.hash);
@@ -358,16 +409,19 @@ pub(crate) struct SessionIo<'a> {
     pub(crate) connection: &'a Connection,
     pub(crate) state: &'a Arc<SessionState>,
     pub(crate) keep_alive: &'a mut Interval,
-    pub(super) buffered_message: Option<ProtocolMessage>,
+    /// Messages a deferred candidate read before promotion, oldest first.
+    pub(super) buffered_message: VecDeque<ProtocolMessage>,
+    /// The arrival deadline of the offer in `buffered_message`, if any.
+    pub(super) buffered_offer_deadline: Option<(u64, Instant)>,
     /// The directory of the iteration this session belongs to.
     pub(crate) directory: &'a DirectoryHandle,
 }
 
 pub(super) async fn read_session_message(
-    buffered_message: &mut Option<ProtocolMessage>,
+    buffered_message: &mut VecDeque<ProtocolMessage>,
     recv: &mut FramedRead<RecvStream, LengthDelimitedCodec>,
 ) -> Result<ProtocolMessage> {
-    if let Some(message) = buffered_message.take() {
+    if let Some(message) = buffered_message.pop_front() {
         Ok(message)
     } else {
         read_message(recv).await

@@ -31,7 +31,13 @@ Focused test:
 cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core --test core_integration_test --features integration-testing <module>::<test>
 ```
 
-Each file in `rust/telepathy-core/tests/core_integration_test/` other than `common.rs` is a module.
+Each file in `rust/telepathy-core/tests/core_integration_test/` other than `common.rs` and
+`scripted_peer.rs` is a test module.
+
+`scripted_peer` is a helper module, not a test module: a peer that speaks the session
+control protocol directly, for tests that need exact control over what a peer sends
+or when it reads. Update its mirrored messages whenever `ProtocolMessage` or the
+session ALPN changes.
 
 ## Package Tests
 
@@ -54,6 +60,18 @@ For session, call, room, network, teardown, or related lifecycle changes:
 ```sh
 cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core --test core_integration_test --features integration-testing --stress-count 10
 ```
+
+Tasks (processes and threads) are capped in Coder workspaces: 8,192 for the
+container, and less for the systemd service an agent runs in unless that service sets
+`TasksMax=infinity` (check `systemctl show <service> -p TasksMax` for the unit in
+`/proc/self/cgroup`). A run that hits a cap fails tests with `EAGAIN` on thread
+spawn, which looks like a flake. Treat a failure that logs `failed to spawn thread`
+as an environment failure, and lower `-j` when other builds or test runs share the
+workspace.
+
+Before trusting a green incremental build after a change to async code, check a clean
+one (`cargo clean -p telepathy_core`, then `CARGO_INCREMENTAL=0`): incremental builds
+can hide a `queries overflow the depth limit` error that CI will hit.
 
 ## System Tests
 

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
@@ -192,12 +194,12 @@ class ChatInputController {
 
       // Reading the clipboard can outlast the call the paste started in.
       final int generation = chatStateController.callGeneration;
-      reading.then(
+      unawaited(reading.then(
         (ClipboardReader reader) => handlePaste(reader, generation: generation),
         onError: (Object error) {
           DebugConsole.error('Failed to read the clipboard: $error');
         },
-      );
+      ));
       return true;
     }
 

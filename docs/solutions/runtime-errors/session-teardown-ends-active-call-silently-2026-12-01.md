@@ -31,6 +31,11 @@ local hang-up where the frontend already knows. `call_handshake` released the sl
 stopped audio but emitted nothing, so the frontend stayed on the call screen
 (`lib/main.dart` only leaves it on `CallState_CallEnded`).
 
+Since 2026-12-18 `stop_session` tears down only the removed contact's session
+(`DirectoryState::stop_peer`), so it ends a call only with that contact; the
+outcome described here still applies to it
+([contact-removal-replaced-the-runtime](contact-removal-replaced-the-runtime-2026-12-18.md)).
+
 ## Solution
 
 - Teardown no longer raises `end_call` (see [A Hang-Up Permit Must Not Outlive the Call It Was Raised For](end-call-permit-outlives-its-call-2026-12-01.md)),

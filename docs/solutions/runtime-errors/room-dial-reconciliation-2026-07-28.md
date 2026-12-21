@@ -106,7 +106,7 @@ The consumer in `session_outer` calls `take_room_reconcile_generation()` before 
 
 The generation-stamp on the produce side (component 4) is necessary but not sufficient. A reconcile permit latched *during* `room_handshake` — while the session is busy running the long-running handshake branch — is still current-generation from the consumer's view. When `room_handshake` exits and the session re-enters its select loop, `session_inner` consumes the stale permit and re-launches `negotiate_outgoing_call` against a peer that has already moved on to a different session for the same generation.
 
-The fix mirrors the existing `start_call` drain four lines above it:
+The fix installs the drain at the end of `room_handshake`:
 
 ```rust
 // Discard any `reconcile_room_call` permit latched on this session
@@ -153,7 +153,7 @@ The stale-permit race has **two** load-bearing pieces, both required:
 
 1. **Produce-side generation-stamp** (component 4). Plain `Notify::notify_one()` latches one permit; if no consumer is waiting, the next `notified()` call returns immediately. Without a generation check, a permit latched during teardown would dispatch a ghost direct call on the next session. The generation counter converts the notify into a "this specific generation wants reconciliation" signal, and the consumer-side swap-then-check converts consume into a CAS. This closes the *stale-generation* case.
 
-2. **Consume-side drain at long-branch exit** (component 5). The generation-stamp does *not* close the *current-generation-permit-latched-during-handshake* case. A `Notify` permit consumed after a long-running branch (`room_handshake`) exits will re-launch the branch's caller (`negotiate_outgoing_call`) even though the peer has already moved on within the same generation. The drain at branch exit — `timeout(Duration::ZERO, notified())` — is the only way to drop a latched permit without a reader being currently parked on `notified()`. This mirrors the existing `start_call` drain pattern and is a general requirement for any Notify-driven select loop with a long-running branch.
+2. **Consume-side drain at long-branch exit** (component 5). The generation-stamp does *not* close the *current-generation-permit-latched-during-handshake* case. A `Notify` permit consumed after a long-running branch (`room_handshake`) exits will re-launch the branch's caller (`negotiate_outgoing_call`) even though the peer has already moved on within the same generation. The drain at branch exit — `timeout(Duration::ZERO, notified())` — is the only way to drop a latched permit without a reader being currently parked on `notified()`. This is a general requirement for any Notify-driven select loop with a long-running branch whose permit has no token of its own. Start permits no longer need it: since 2026-12-18 they carry the call-slot generation they were issued for and are discarded at consumption ([A Start Permit Must Carry the Call-Slot Generation It Was Issued For](start-permit-carries-its-slot-generation-2026-12-18.md)).
 
 The `Acquire`/`Release` ordering on the generation counter is mandatory: `Release` on the producer side ensures the `notify_one()` is not reordered before the store; `Acquire` on the consumer side ensures the load is not reordered before the `Notify::notified()` future is polled. Relaxed ordering on both sides would permit the notify to fire before the generation is visible, defeating the guard.
 
@@ -162,7 +162,7 @@ The `Acquire`/`Release` ordering on the generation counter is mandatory: `Releas
 - **For any cross-task signaling that must be conditional ("reconcile only if X is still true"), use a version-stamped Notify, not a bare Notify.** The version (generation, revision, epoch) is the consumer's discard predicate.
 - **Track in-flight dial tasks in memory, not just realized sessions.** Two dials for the same peer can both complete before either inserts a session; the resulting collision is a symptom, not a fix.
 - **Use one reconciler for one resource type.** Multiple ad-hoc "should I dial now?" checks in different code paths will drift apart. Routing every trigger through one function makes the policy explicit.
-- **Bound retries.** A peer that flaps forever should not produce load forever. `ROOM_DIAL_MAX_RETRIES = 10` with a 30s cap gives ~80 seconds of active retrying before the dial is exhausted, after which human intervention is required.
+- **Bound consecutive dial failures.** `ROOM_DIAL_MAX_RETRIES = 10` and the 30-second backoff cap bound the work for an unreachable peer. An admitted room leg clears the failure count. Dropping a connected leg schedules a reconnect backoff without consuming the failure budget. [Room dial retries count failed attempts](room-dial-success-resets-retries.md)
 - **Apply the same backoff curve to re-arm notifications as to dial launches.** Otherwise the re-arm path becomes a churn amplifier even when the dial path is bounded.
 - **For any Notify-driven select loop with a long-running branch, drain the Notify at branch exit.** `timeout(Duration::ZERO, notified())` drops a pending permit non-blockingly. Without this drain, a permit latched during the branch is consumed after exit, re-launching the branch against stale state. The generation-stamp on the produce side does not help when the permit's generation is still current.
 - **Cancel room task groups before any await in teardown.** `end_sessions.cancel()` runs as the first line of `cleanup_room_controller`, before I/O teardown. This prevents the room tasks from issuing stale reconciles or consuming queued messages during the teardown window.
@@ -179,7 +179,7 @@ The `Acquire`/`Release` ordering on the generation counter is mandatory: `Releas
 - `reciprocal_room_joins_use_one_canonical_session_without_churn` — both sides `join_room` concurrently without churn.
 
 **Unit (core.rs `#[cfg(test)] mod tests`):**
-- `stops_redialing_a_peer_after_the_retry_bound` — `RoomDialScheduler` halts after `ROOM_DIAL_MAX_RETRIES` attempts.
+- `stops_redialing_a_peer_after_the_retry_bound` — `RoomDialScheduler` halts after `ROOM_DIAL_MAX_RETRIES` failed attempts.
 - `throttles_session_rearms_with_backoff_per_room_generation` — `rearm()` gate throttles per-generation re-arms at 100ms → 30s and resets on generation change.
 
 **System test (system-tests/scenarios/call_timeout_then_room_join.yaml):** extended to assert the dialer's `accept_call_canceled` event precedes the subsequent room join, covering the timeout-then-rejoin path end-to-end.

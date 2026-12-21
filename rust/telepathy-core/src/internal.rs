@@ -3,6 +3,7 @@ pub mod call;
 pub mod callbacks;
 mod directory;
 pub mod error;
+mod frontend_events;
 mod media;
 pub(crate) mod messages;
 mod room;
@@ -14,14 +15,17 @@ use crate::AudioDevice;
 use crate::internal::call::slot::{CallSlot, CallSlotState};
 use crate::internal::call::{CallPorts, DirectCalls};
 use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::directory::{CallReservation, CurrentDirectory, RoomSessions};
+use crate::internal::directory::{CallStart, CurrentDirectory, RoomSessions};
 use crate::internal::error::{Error, ErrorKind};
+use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::media::AudioControls;
 use crate::internal::media::audio::AudioDevices;
 use crate::internal::messages::Attachment;
 use crate::internal::room::{RoomJoins, RoomRegistry};
 pub(crate) use crate::internal::runtime::{JoinHandle, spawn_task};
-use crate::internal::runtime::{ManagerHandle, PreparedIdentitySwitch, RuntimeIntent};
+use crate::internal::runtime::{
+    ManagerHandle, PreparedIdentitySwitch, ReadyRuntime, RuntimeIntent, RuntimeReadiness,
+};
 use crate::internal::session::{SessionState, Sessions};
 use crate::overlay::Overlay;
 use crate::types::{
@@ -29,6 +33,7 @@ use crate::types::{
     VideoSessionIdentity, VideoSource, VideoStartOutcome, VideoStopOutcome,
 };
 use chrono::Local;
+use futures_util::FutureExt;
 use iroh::{PublicKey, SecretKey};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -54,14 +59,22 @@ type Result<T> = std::result::Result<T, Error>;
 /// parked frontend callback cannot hang the public API.
 const END_CALL_SLOT_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A timeout used when initializing the call
+/// How long a callee keeps an offer open, from when it first receives the
+/// `Hello`. The callee decides expiry and tells the caller.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How much longer than the callee a caller waits for an answer, measured from
+/// its first `Hello` write. It covers the `Hello`'s transit to the callee and the
+/// expiry `Reject`'s way back, so expiry is normally decided by the callee.
+const OFFER_ANSWER_MARGIN: Duration = Duration::from_secs(2);
 
 /// How often to keep-alive iroh session streams
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
 /// the protocol identifier for Telepathy sessions
 /// Version 2 replaced the screenshare header with versioned video envelopes.
-const ALPN: &[u8] = b"telepathy/session/2";
+/// Version 3 names the offer in every answer (`HelloAck`, `Reject`, `Busy`) and
+/// adds the caller's `Withdraw`.
+const ALPN: &[u8] = b"telepathy/session/3";
 /// Maximum allowed size for a single length-delimited control/message frame on the session stream.
 /// Attachments larger than this require a separately bounded or streamed transport.
 pub(crate) const SESSION_MAX_FRAME_LENGTH: usize = 8 * 1024 * 1024;
@@ -90,6 +103,8 @@ where
     sessions: Sessions<C, H>,
     screenshare_config: ScreenshareConfig,
     callbacks: Arc<C>,
+    /// Delivers every frontend observation, so no resource owner awaits the frontend.
+    events: FrontendEvents,
     manager: ManagerHandle,
 }
 
@@ -113,10 +128,12 @@ where
         let rooms = Arc::new(RoomRegistry::new(&call_slot));
         let directories = Arc::new(CurrentDirectory::default());
         let callbacks = Arc::new(callbacks);
+        let events = FrontendEvents::new(Arc::clone(&callbacks));
         let direct_calls = DirectCalls::new(
             call_slot.clone(),
             Arc::clone(&runtime),
             Arc::clone(&callbacks),
+            events.clone(),
             devices.clone(),
             overlay.clone(),
             screenshare_config.clone(),
@@ -127,6 +144,7 @@ where
                 RoomSessions::new(Arc::clone(&directories)),
                 devices.clone(),
                 Arc::clone(&callbacks),
+                events.clone(),
                 runtime.stop_manager.clone(),
             ),
             call_ports: CallPorts::new(call_slot.clone(), Arc::clone(&directories)),
@@ -136,6 +154,7 @@ where
                 Arc::clone(&audio),
                 Arc::clone(&rooms),
                 Arc::clone(&callbacks),
+                events.clone(),
                 direct_calls,
             ),
             runtime,
@@ -146,6 +165,7 @@ where
             directories,
             screenshare_config: screenshare_config.clone(),
             callbacks,
+            events,
             manager: Default::default(),
         }
     }
@@ -205,8 +225,9 @@ where
     /// Attempts to start a call through an existing session.
     ///
     /// [operation] is scoped to this request: a cancellation observed before
-    /// the session task is notified releases its pending slot without affecting
-    /// a later call attempt.
+    /// the directory turn that starts the call is a successful no-op. After
+    /// that turn the session owns the call, and the user ends it with
+    /// [`Self::end_call`].
     pub async fn start_call(&self, contact: &Contact) -> Result<()> {
         self.start_call_with_operation(contact, &CancellationToken::new())
             .await
@@ -227,9 +248,9 @@ where
         if self.runtime.stop_manager.is_cancelled() {
             return Err(ErrorKind::NoSessionForContact.into());
         }
-        let Some(directory) = self
-            .manager
-            .await_runtime_applied(&self.runtime, operation)
+        let RuntimeReadiness::Ready(ReadyRuntime { directory, .. }) = self
+            .runtime
+            .await_runtime_applied(None, Some(operation))
             .await?
         else {
             return Ok(());
@@ -238,12 +259,32 @@ where
             return Ok(());
         }
 
-        // The directory validates the current session and acquires or matches the
-        // slot in one turn, capturing the exact owner this request established. Only
-        // an acquisition owns a release: a match leaves the original owner in charge.
-        let owner = loop {
-            match directory.reserve_call(contact.peer_id).await? {
-                CallReservation::NoSession => {
+        // The web build opens the microphone before the turn, which installs it,
+        // so the session never sets up a call without it. A start the slot
+        // obviously refuses never opens it.
+        #[cfg(target_family = "wasm")]
+        {
+            let snapshot = self.call_slot.snapshot()?;
+            let compatible = snapshot.state == CallSlotState::Idle
+                || (matches!(
+                    snapshot.state,
+                    CallSlotState::PendingIncoming | CallSlotState::PendingOutgoing
+                ) && snapshot.direct_peer == Some(contact.peer_id));
+            if !compatible {
+                return Err(ErrorKind::CallAlreadyActive.into());
+            }
+        }
+        let input = self.devices.stage_call_input().await?;
+
+        // One directory turn validates the current session, acquires or matches
+        // the slot and notifies the session with that slot generation.
+        loop {
+            match directory
+                .start_call(contact.peer_id, operation.clone(), input.clone())
+                .await?
+            {
+                CallStart::Cancelled => return Ok(()),
+                CallStart::NoSession => {
                     if operation.is_cancelled() {
                         return Ok(());
                     }
@@ -251,77 +292,54 @@ where
                 }
                 // An attempt can still publish a session. The view was subscribed in
                 // the same turn as this decision, so no publication is missed.
-                CallReservation::Wait(mut changes) => {
+                CallStart::Wait(mut changes) => {
                     tokio::select! {
                         biased;
                         _ = operation.cancelled() => return Ok(()),
                         _ = changes.changed() => {}
                     }
                 }
-                CallReservation::Busy => return Err(ErrorKind::CallAlreadyActive.into()),
-                // The session task has already consumed the original notification and is
-                // negotiating this outgoing call. No additional notification is needed.
-                CallReservation::InProgress => return Ok(()),
-                CallReservation::Reserved { owner } => break owner,
+                CallStart::Busy => return Err(ErrorKind::CallAlreadyActive.into()),
+                // A session already owns an outgoing call to this peer.
+                CallStart::InProgress | CallStart::Started => return Ok(()),
             }
-        };
-
-        if operation.is_cancelled() {
-            directory.cancel_call(owner).await?;
-            return Ok(());
-        }
-
-        #[cfg(target_family = "wasm")]
-        {
-            if let Err(error) = self.devices.init_web_audio().await {
-                directory.cancel_call(owner).await?;
-                return Err(error);
-            }
-            if operation.is_cancelled() {
-                directory.cancel_call(owner).await?;
-                return Ok(());
-            }
-        }
-
-        // Revalidate at handoff: notify the current session, or release this
-        // request's own acquisition when none remains.
-        if directory.hand_off_call(contact.peer_id, owner).await? {
-            Ok(())
-        } else {
-            Err(ErrorKind::NoSessionForContact.into())
         }
     }
 
     /// Ends the current audio test, room, or call in that order
     pub async fn end_call(&self) {
         let owner = match self.call_slot.snapshot() {
-            Ok(owner) if owner.state != CallSlotState::Idle => owner,
-            Ok(_) => {
-                warn!("end_call failed to end anything");
-                return;
-            }
+            Ok(owner) => owner,
             Err(error) => {
                 error!("end_call could not snapshot call slot: {error}");
                 return;
             }
         };
 
-        // An offer that has not been answered yet may be parked on the callee's side by
-        // a dial collision; remember the hang-up so a replacement session can deliver it.
-        if owner.state == CallSlotState::PendingOutgoing
-            && let Some(peer) = owner.direct_peer
-        {
-            self.directories.record_withdrawn_offer(peer);
-        }
-
-        if let Some(end_audio_test) = self.audio.end_audio_test.lock().await.as_ref() {
+        // An audio test can be ended from its request on, including while it
+        // waits for the runtime and has not taken the slot yet.
+        let audio_test = matches!(owner.state, CallSlotState::Idle | CallSlotState::AudioTest)
+            && self.audio.end_audio_test();
+        if audio_test {
             debug!("ending audio test");
-            end_audio_test.notify_one();
+            if owner.state == CallSlotState::Idle {
+                return;
+            }
+        } else if owner.state == CallSlotState::Idle {
+            warn!("end_call failed to end anything");
+            return;
         } else if owner.state == CallSlotState::RoomCall && self.rooms.end_call(owner).await {
             debug!("ending room");
         } else if let Some(peer) = owner.direct_peer
             && let Some(session_state) = self.directories.session(&peer).await
         {
+            // An offer that has not been answered yet may be parked on the callee's side
+            // by a dial collision; remember the hang-up so a replacement session can
+            // deliver it.
+            if owner.state == CallSlotState::PendingOutgoing {
+                self.directories
+                    .record_withdrawn_offer(peer, owner.generation);
+            }
             debug!("ending call");
             session_state.request_end_call(owner);
         } else {
@@ -375,9 +393,15 @@ where
         if operation.is_cancelled() {
             return Ok(());
         }
-        self.manager
-            .await_runtime_applied(&self.runtime, operation)
-            .await?;
+        if matches!(
+            self.runtime
+                .await_runtime_applied(None, Some(operation))
+                .await?,
+            RuntimeReadiness::Cancelled
+        ) || operation.is_cancelled()
+        {
+            return Ok(());
+        }
 
         self.room_joins.join(member_strings, operation).await
     }
@@ -407,6 +431,10 @@ where
         self.rooms.cancel_unpublished();
         self.wait_for_manager_exit().await;
         self.room_joins.join_controllers().await;
+        // Room controllers emit their terminal state after cleanup, so this runs
+        // last. It proves every observation was handed to the frontend, never that
+        // the frontend answered one.
+        self.events.flush_invocations().await;
         info!("shutdown complete");
     }
 
@@ -417,10 +445,11 @@ where
         Ok(())
     }
 
-    /// Stops a specific session (called when a contact is deleted)
+    /// Retires one contact (called when it is deleted). Its session, dial,
+    /// accept and pending call end; every other session, including a call with
+    /// another peer, keeps running, and the runtime is not replaced.
     pub async fn stop_session(&self, contact: &Contact) {
-        self.runtime
-            .remove_desired_contact_infallible(contact.peer_id);
+        self.runtime.retire_contact(contact.peer_id);
         // clear volume cache entry for contact
         if let Err(error) = self.audio.reset_peer_output_volume(&contact.peer_id) {
             error!("reset_peer_output_volume failed: {}", error);
@@ -435,29 +464,70 @@ where
         self.rooms.request_reconcile();
     }
 
-    /// Blocks while an audio test is running
-    pub async fn audio_test(&self) -> Result<()> {
-        self.manager
-            .await_runtime_applied(&self.runtime, &CancellationToken::new())
-            .await?;
-        if !self.call_slot.try_acquire(CallSlotState::AudioTest, None)? {
-            return Err(ErrorKind::CallAlreadyActive.into());
+    /// Runs an audio test until `end_call` ends it.
+    ///
+    /// The test is registered when this is called, before the returned future
+    /// first runs, so an `end_call` that follows the request stops it even
+    /// while the test is still waiting for the runtime or has not been polled.
+    ///
+    /// The future is `Send` on native targets; the web build's audio setup is not.
+    pub fn audio_test(&self) -> impl Future<Output = Result<()>> + use<C, H> {
+        let registration = self.audio.register_audio_test();
+        let runtime = Arc::clone(&self.runtime);
+        let call_slot = self.call_slot.clone();
+        let audio = Arc::clone(&self.audio);
+        let devices = self.devices.clone();
+        let rooms = Arc::clone(&self.rooms);
+        let callbacks = Arc::clone(&self.callbacks);
+        async move {
+            let Some(registration) = registration else {
+                return Err(ErrorKind::CallAlreadyActive.into());
+            };
+            let end_call = Arc::clone(registration.end());
+            // A test ended before it takes the slot never opens a device.
+            tokio::select! {
+                biased;
+                _ = end_call.notified() => return Ok(()),
+                ready = runtime.await_runtime_applied(None, None) => {
+                    ready?;
+                }
+            }
+            if !call_slot.try_acquire(CallSlotState::AudioTest, None)? {
+                return Err(ErrorKind::CallAlreadyActive.into());
+            }
+            if end_call.notified().now_or_never().is_some() {
+                drop(registration);
+                call_slot.release()?;
+                return Ok(());
+            }
+
+            #[cfg(target_family = "wasm")]
+            if let Err(error) = devices.init_web_audio().await {
+                drop(registration);
+                call_slot.release()?;
+                return Err(error);
+            }
+
+            let peer_id = SecretKey::generate().public();
+            let result =
+                Self::run_audio_test(&devices, &rooms, &callbacks, peer_id, &end_call).await;
+
+            let reset = audio.reset_peer_output_volume(&peer_id);
+            drop(registration);
+            call_slot.release()?;
+            reset?;
+            result
         }
+    }
 
-        // update state right away to handle the test being ended quickly
-        let end_call = Arc::new(Notify::new());
-        *self.audio.end_audio_test.lock().await = Some(end_call.clone());
-
-        #[cfg(target_family = "wasm")]
-        if let Err(error) = self.devices.init_web_audio().await {
-            // clean up state before propagating error
-            self.audio.end_audio_test.lock().await.take();
-            self.call_slot.release()?;
-            return Err(error);
-        }
-
-        let peer_id = SecretKey::generate().public();
-        let result = match self.devices.setup_direct_call(&self.rooms, peer_id).await {
+    async fn run_audio_test(
+        devices: &AudioDevices<H>,
+        rooms: &RoomRegistry,
+        callbacks: &C,
+        peer_id: PublicKey,
+        end_call: &Arc<Notify>,
+    ) -> Result<()> {
+        match devices.setup_direct_call(rooms, peer_id).await {
             Ok(mut audio_config) => {
                 audio_config.remote_configuration = audio_config.local_configuration.clone();
                 let call_span = info_span!(
@@ -468,16 +538,15 @@ where
                     sample_rate = audio_config.remote_configuration.sample_rate
                 );
                 async {
-                    let mut audio = self
-                        .devices
+                    let mut audio = devices
                         .start_call_audio(
                             &audio_config,
                             None,
-                            &end_call,
-                            self.callbacks.statistics_callback(),
+                            end_call,
+                            callbacks.statistics_callback(),
                         )
                         .await?;
-                    let result = audio.loopback(&end_call).await;
+                    let result = audio.loopback(end_call).await;
                     audio.stop().await?;
                     result
                 }
@@ -485,12 +554,7 @@ where
                 .await
             }
             Err(error) => Err(error),
-        };
-
-        self.audio.reset_peer_output_volume(&peer_id)?;
-        self.audio.end_audio_test.lock().await.take();
-        self.call_slot.release()?;
-        result
+        }
     }
 
     pub fn build_chat(

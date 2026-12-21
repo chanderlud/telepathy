@@ -1,3 +1,4 @@
+use super::statistics::StatisticsPosts;
 use crate::internal::Result;
 use crate::internal::error::ErrorKind;
 use crate::types::{CodecConfig, Contact};
@@ -12,6 +13,9 @@ use tokio::sync::{Mutex, Notify, RwLock};
 
 /// Shared by all streams and sessions on a handle. Open streams retain their
 /// atomic controls while new streams read the latest device preferences.
+///
+/// An audio test's registration lives in `end_audio_test` and is only locked
+/// synchronously, so a request registers before its future first runs.
 #[derive(Default)]
 pub(crate) struct AudioControls {
     /// Enables rnnoise denoising
@@ -26,8 +30,9 @@ pub(crate) struct AudioControls {
     /// Manually set the output device
     pub(crate) output_device: Mutex<Option<String>>,
 
-    /// used to end an audio test, if there is one
-    pub(crate) end_audio_test: Mutex<Option<Arc<Notify>>>,
+    /// Ends the registered audio test, from its request until it has released
+    /// the call slot.
+    end_audio_test: StdMutex<Option<Arc<Notify>>>,
 
     /// Disables the output stream
     pub(crate) deafened: Arc<AtomicBool>,
@@ -46,6 +51,10 @@ pub(crate) struct AudioControls {
 
     /// Pauses statistics callbacks when window is minimized
     pub(crate) statistics_paused: Arc<AtomicBool>,
+
+    /// Orders statistics posts across calls, so a call that ended never posts
+    /// after the call that followed it.
+    pub(crate) statistics_posts: StatisticsPosts,
 
     /// configuration for audio codec, or lack thereof
     pub(crate) codec_config: CodecConfig,
@@ -75,6 +84,33 @@ impl AudioControls {
             codec_config: codec_config.clone(),
             input_multiplier: Arc::new(AtomicF32::new(1.0)),
             ..Self::default()
+        }
+    }
+
+    /// Registers a requested audio test, so `end_call` can stop it before it
+    /// takes the call slot. Returns `None` while another test is registered.
+    pub(crate) fn register_audio_test(self: &Arc<Self>) -> Option<AudioTestRegistration> {
+        let mut registered = lock_audio_test(&self.end_audio_test);
+        if registered.is_some() {
+            return None;
+        }
+        let end = Arc::new(Notify::new());
+        *registered = Some(Arc::clone(&end));
+        Some(AudioTestRegistration {
+            controls: Arc::clone(self),
+            end,
+        })
+    }
+
+    /// Asks the registered audio test to end. Returns false when none is.
+    pub(crate) fn end_audio_test(&self) -> bool {
+        let registered = lock_audio_test(&self.end_audio_test);
+        match registered.as_ref() {
+            Some(end) => {
+                end.notify_one();
+                true
+            }
+            None => false,
         }
     }
 
@@ -182,6 +218,35 @@ impl PeerVolume {
             multiplier: Arc::new(AtomicF32::new(db_to_multiplier(decibel))),
         }
     }
+}
+
+/// A registered audio test. `end_call` notifies [`Self::end`]; dropping the
+/// registration, on any path out of the test, clears it.
+pub(crate) struct AudioTestRegistration {
+    controls: Arc<AudioControls>,
+    end: Arc<Notify>,
+}
+
+impl AudioTestRegistration {
+    /// Notified when `end_call` asks the test to end.
+    pub(crate) fn end(&self) -> &Arc<Notify> {
+        &self.end
+    }
+}
+
+impl Drop for AudioTestRegistration {
+    fn drop(&mut self) {
+        lock_audio_test(&self.controls.end_audio_test)
+            .take_if(|registered| Arc::ptr_eq(registered, &self.end));
+    }
+}
+
+fn lock_audio_test(
+    registered: &StdMutex<Option<Arc<Notify>>>,
+) -> std::sync::MutexGuard<'_, Option<Arc<Notify>>> {
+    registered
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(test)]

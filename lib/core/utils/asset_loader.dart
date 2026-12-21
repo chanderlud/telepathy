@@ -15,10 +15,10 @@ Future<List<int>> readAssetBytes(String assetName) async {
 
 Future<void> updateDenoiseModel(String? model, Telepathy telepathy) async {
   if (model == null || model == 'Vanilla') {
-    telepathy.setModel(model: null);
+    await telepathy.setModel(model: null);
     return;
   }
 
   List<int> bytes = await readAssetBytes('models/$model.rnn');
-  telepathy.setModel(model: Uint8List.fromList(bytes));
+  await telepathy.setModel(model: Uint8List.fromList(bytes));
 }
