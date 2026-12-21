@@ -321,6 +321,10 @@ jobs:
     with:
       skip-cache: false
 
+  browser_tests:
+    needs: build_flutter
+    uses: ./.github/workflows/browser-tests.yml
+
   smoke:
     needs: build_flutter
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}

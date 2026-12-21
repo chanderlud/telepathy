@@ -11,6 +11,11 @@ Run Iroh relay and DNS through Docker Compose. Local agents use
 `system-tests/run-privileged.sh`. Both paths preserve nested client
 namespaces, veth routing, forwarding rules, reachability checks, and `tc netem`.
 
+Browser end-to-end tests (`system-tests/browser`: the web build in headless
+Chromium calling other browsers and `telepathy-cli`) use the same Compose stack
+on the host network through `system-tests/browser/run.sh`; see
+`docs/BROWSER-TESTS.md`.
+
 ## Choose a Runner
 
 Use the local runner when `unshare --user --map-root-user true` succeeds.
