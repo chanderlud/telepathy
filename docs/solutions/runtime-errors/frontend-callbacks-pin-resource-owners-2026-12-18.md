@@ -106,7 +106,7 @@ still exist in production:
   so the real controller blocks on the stream's flow control, as behind a stalled
   network.
 
-The mock callbacks in `frontend_events.rs` record a call state on first poll,
+The mock callbacks in `frontend/stalled_frontend.rs` record a call state on first poll,
 which is when the Flutter binding calls Dart.
 
 ## Prevention
@@ -124,7 +124,7 @@ All in `rust/telepathy-core/tests/core_integration_test/`:
   observation kind parked at once through a call, a room and shutdown.
 - `frontend_events_shutdown_abandons_contact_lookup_parked_in_accept_worker` and
   `..._in_dial_worker` (C2), and the system scenario
-  `race_audit_shutdown_during_accept_lookup.yaml`.
+  `shutdown_during_accept_lookup.yaml`.
 - `frontend_events_hang_up_during_device_setup_never_emits_connected` (C3, guard).
 - `frontend_events_outgoing_setup_failure_releases_slot_before_call_ended` (C4,
   see [terminal-call-state-before-slot-release](terminal-call-state-before-slot-release-2026-08-05.md)).

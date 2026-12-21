@@ -12,7 +12,7 @@ Scope: rust/telepathy-core/src/internal/core.rs (pending admission helpers,
 room_handshake, room_controller, admission registry, PendingRoomJoinGuard),
 RoomState, RoomConnectionRegistry, and the join_room / end_call paths in
 internal.rs. Reproductions live in
-rust/telepathy-core/tests/core_integration_test/race_room_controller.rs.
+rust/telepathy-core/tests/core_integration_test/room/join_races.rs.
 
 Resolution status (2026-12-01, branch `codex/race-fix-room-join`):
 room_controller-1, -2 and -3 (both variants) share one root cause and are
@@ -180,7 +180,7 @@ Two interleavings:
   returned and publishes a room no manager will ever reconcile.
 
 Reproduced (post-spawn variant) by `race_room_controller_shutdown_never_returns_while_join_controller_is_in_setup` in
-`race_room_controller.rs`, using the input-open gate that file defines
+`room/join_races.rs`, using the input-open gate that file defines
 (`InputOpenGatedHost`):
 1. The join parks in `setup_call` on the `InputSampleRateGate` (observed through
    the `DeviceSelectionProbe`); the slot is `RoomCall` and no `RoomState` exists.

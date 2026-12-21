@@ -30,4 +30,4 @@ take effect while sound playback from an earlier press is still pending.
 
 The ux-4 tests hold sound loads open and check the controls and bridge
 calls before releasing them. The deafen test also checks the two sound
-paths and presses Undeafen while the first sound is still loading. [Widget tests](../../../test/network_race_audit_test.dart)
+paths and presses Undeafen while the first sound is still loading. [Widget tests](../../../test/widgets/call/mute_deafen_sounds_test.dart)

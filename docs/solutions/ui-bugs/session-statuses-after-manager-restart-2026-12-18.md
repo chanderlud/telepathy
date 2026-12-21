@@ -29,4 +29,4 @@ New session updates rebuild the cache as the manager starts sessions again.
 
 The ux-3 test connects a contact, drives the manager through
 `Stopped` and `Starting`, and verifies the row goes offline and loses its
-call button. [Widget test](../../../test/network_race_audit_test.dart)
+call button. [Widget test](../../../test/widgets/contacts/session_errors_test.dart)

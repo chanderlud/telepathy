@@ -31,8 +31,12 @@ Focused test:
 cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core --test core_integration_test --features integration-testing <module>::<test>
 ```
 
-Each file in `rust/telepathy-core/tests/core_integration_test/` other than `common.rs` and
-`scripted_peer.rs` is a test module.
+`rust/telepathy-core/tests/core_integration_test/main.rs` lists the test modules. They are
+grouped by area (`call`, `room`, `session`, `runtime`, `media`, `frontend`, `chat`,
+`contact_removal`), so a module filter is a path such as `call::` or `room::join_races::`.
+Add a test to the module for the behavior it asserts, and keep a finding ID such as
+`race_audit_session_` in the test name rather than in the file name. `common` holds the
+shared harness.
 
 `scripted_peer` is a helper module, not a test module: a peer that speaks the session
 control protocol directly, for tests that need exact control over what a peer sends
@@ -52,6 +56,11 @@ Focused test:
 ```sh
 cargo nextest run --manifest-path rust/Cargo.toml -p <package> <test>
 ```
+
+`telepathy-audio` and `telepathy-cli` follow the same layout: one integration binary each,
+`audio_integration_test` and `cli_integration_test`, with modules under
+`tests/<binary>/`. The CLI tests share one process harness in
+`tests/cli_integration_test/harness.rs`.
 
 ## Stress Tests
 

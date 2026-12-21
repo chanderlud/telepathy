@@ -12,7 +12,8 @@ Scope: `lib/**/*.dart` except the generated bridge — controllers, screens,
 widgets, `main.dart`/`app.dart`, the mock backend — read against the actor
 plan's boundary rules (`docs/plans/2026-12-12-001-refactor-telepathy-core-actors-plan.md`)
 and the callback wiring in `lib/main.dart`. Reproductions live in
-`test/network_race_audit_test.dart`; all of them FAIL on the audited code
+`test/widgets/contacts/session_errors_test.dart` (ux-1, ux-3) and
+`test/widgets/call/mute_deafen_sounds_test.dart` (ux-4); all of them FAIL on the audited code
 (`master` @ cbbe3e6e) and pass with the candidate fixes described below,
 which were applied locally and reverted (the commit contains no production
 change).
@@ -76,7 +77,7 @@ after Add Contact the user has no idea the session was never requested.
 
 ### Reproduction
 
-`test/network_race_audit_test.dart`, group `ux-1`. The fake `Telepathy`
+`test/widgets/contacts/session_errors_test.dart`, group `ux-1`. The fake `Telepathy`
 throws the backend's own error text from `startSession`/`restartManager`; the
 tap and its microtasks run inside `runZonedGuarded` because the test binding
 fails a test outright on an unhandled future error, and the verdict must be
@@ -213,7 +214,7 @@ with a misleading "No session found for contact" after a long "Connecting".
 
 ### Reproduction
 
-`test/network_race_audit_test.dart`, `ux-3: a manager restart retires the
+`test/widgets/contacts/session_errors_test.dart`, `ux-3: a manager restart retires the
 session statuses the rows show`: Alice connected, row pumped, then
 `setSessionManager(Stopped)` and `setSessionManager(Starting)`.
 
@@ -271,7 +272,7 @@ double press leaves it open while the user believes it is muted.
 
 ### Reproduction
 
-`test/network_race_audit_test.dart`, `ux-4: mute applies to the state and
+`test/widgets/call/mute_deafen_sounds_test.dart`, `ux-4: mute applies to the state and
 backend before the sound loads` and the deafen twin. `rootBundle` loads are
 served through a mock message handler; the mute/deafen sound `Completer` is
 held open while the rest resolve at once.
@@ -319,7 +320,7 @@ Both ux-4 tests passed; fix reverted.
   immediate updates. The deafen test also checks both sound choices and
   a second press while the first sound is loading.
 
-The regression tests are in [network_race_audit_test.dart](../../../test/network_race_audit_test.dart).
+The regression tests are in [session_errors_test.dart](../../../test/widgets/contacts/session_errors_test.dart) and [mute_deafen_sounds_test.dart](../../../test/widgets/call/mute_deafen_sounds_test.dart).
 
 ## Suspected
 

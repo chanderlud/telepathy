@@ -11,7 +11,7 @@ problem_type: race-condition
 Scope: `start_manager`, `session_manager` (teardown), `open_session`,
 `open_room_session`, `reconcile_room_dials`, `RoomDialScheduler`,
 `InFlightDials`, `SessionAvailability`. Tests live in
-`rust/telepathy-core/tests/core_integration_test/race_manager_dials.rs`.
+`rust/telepathy-core/tests/core_integration_test/runtime/manager_teardown.rs`.
 
 ## Summary
 

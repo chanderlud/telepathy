@@ -12,7 +12,8 @@ Scope: `rust/telepathy-core/src/internal/session/` (`mod.rs`, `bootstrap.rs`,
 `connect.rs`, `idle.rs`, `negotiation/{mod,incoming,outgoing}.rs`,
 `room_handshake.rs`) on `master` @ cbbe3e6e, after the actor refactor (PRs #134 to
 #136). Reproductions live in
-`rust/telepathy-core/tests/core_integration_test/race_audit_session.rs`; every
+`rust/telepathy-core/tests/core_integration_test/call/offer_protocol.rs` (session-1, session-2) and
+`frontend/parked_callbacks.rs` (session-3); every
 test FAILS on the code it was written against.
 
 ```sh
@@ -260,8 +261,8 @@ the hang is the parked callback and nothing else: the same shutdown future
 completed within the cleanup bound once the callback was released.
 
 End to end:
-`system-tests/tests/test_race_audit_scenarios.py::test_race_audit_shutdown_acked_while_call_ended_callback_is_parked`
-runs `race_audit_shutdown_acked_while_call_ended_callback_is_parked.yaml`: two
+`system-tests/tests/test_teardown_scenarios.py::test_race_audit_shutdown_acked_while_call_ended_callback_is_parked`
+runs `shutdown_acked_while_call_ended_callback_is_parked.yaml`: two
 CLIs in network namespaces, with Alice parking the terminal `CallEnded` through
 the `call_ended` stall this audit added to `telepathy-cli`. Bob hangs up,
 Alice's `callback_stalled` event confirms the delivery is parked, and the
@@ -376,8 +377,8 @@ Fixed by phase 4 of the
   receipt; the caller's is 2 s longer (plus 10 s with a ringtone). Solution:
   [offer-answers-not-scoped-to-their-offer](../../solutions/runtime-errors/offer-answers-not-scoped-to-their-offer-2026-12-18.md).
 
-Both reproductions in `race_audit_session.rs` now pass unchanged apart from sharing
-the scripted peer (`scripted_peer.rs`). Regression tests in `offer_protocol.rs`:
+Both reproductions in `call/offer_protocol.rs` now pass unchanged apart from sharing
+the scripted peer (`scripted_peer.rs`). Regression tests in `call/offer_protocol.rs`:
 `offer_protocol_redriven_offer_keeps_the_callers_first_deadline`,
 `offer_protocol_transferred_prompt_keeps_the_callees_first_deadline`,
 `offer_protocol_parked_prompt_expires_at_the_offers_first_deadline` (C13);

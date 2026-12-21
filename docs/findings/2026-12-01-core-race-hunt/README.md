@@ -59,13 +59,13 @@ place every `race_*` test passes and stays as a regression test.
 
 | Scope | Tests | Findings |
 |---|---|---|
-| manager_dials — session manager loop, direct/room dial scheduler, in-flight dial + availability tracking | `race_manager_dials.rs` | [manager_dials.md](manager_dials.md) |
-| session_collision — session initialization, collision resolution, candidate registry, teardown | `race_session_collision.rs` | [session_collision.md](session_collision.md) |
-| call_negotiation — glare, accept prompt transfers, slot acquire/release, call controller | `race_call_negotiation.rs` | [call_negotiation.md](call_negotiation.md) |
-| room_controller — room handshake/admission, controller teardown, rejoin races | `race_room_controller.rs` | [room_controller.md](room_controller.md) |
-| state_lifecycle — CallSlot, identity switch, manager lifecycle, SessionState Drop, Notify pairs | `race_state_lifecycle.rs` | [state_lifecycle.md](state_lifecycle.md) |
-| video_transport — video control envelope, offers, media task teardown | `race_video_transport.rs` (no test: the path is unreachable on Linux, see the doc) | [video_transport.md](video_transport.md) |
-| protocol_transport — chat channel, framing/decoding, room audio registry | `race_protocol_transport.rs` | [protocol_transport.md](protocol_transport.md) |
+| manager_dials — session manager loop, direct/room dial scheduler, in-flight dial + availability tracking | `runtime/manager_teardown.rs` | [manager_dials.md](manager_dials.md) |
+| session_collision — session initialization, collision resolution, candidate registry, teardown | `session/collision_races.rs` | [session_collision.md](session_collision.md) |
+| call_negotiation — glare, accept prompt transfers, slot acquire/release, call controller | `call/negotiation_races.rs` | [call_negotiation.md](call_negotiation.md) |
+| room_controller — room handshake/admission, controller teardown, rejoin races | `room/join_races.rs` | [room_controller.md](room_controller.md) |
+| state_lifecycle — CallSlot, identity switch, manager lifecycle, SessionState Drop, Notify pairs | `runtime/manager_states.rs` | [state_lifecycle.md](state_lifecycle.md) |
+| video_transport — video control envelope, offers, media task teardown | none: the path is unreachable on Linux, see the doc | [video_transport.md](video_transport.md) |
+| protocol_transport — chat channel, framing/decoding, room audio registry | `chat.rs` | [protocol_transport.md](protocol_transport.md) |
 
 ## Consolidated findings
 

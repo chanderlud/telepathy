@@ -16,7 +16,7 @@ five function-oriented hunts — `internal/messages.rs`, the length-delimited fr
 (`send_chat` → `message_channel` → `call_controller`), and the room audio
 transport registry in `internal/connections.rs`.
 
-Reproducing tests: `rust/telepathy-core/tests/core_integration_test/race_protocol_transport.rs`
+Reproducing tests: `rust/telepathy-core/tests/core_integration_test/chat.rs`
 
 Run:
 

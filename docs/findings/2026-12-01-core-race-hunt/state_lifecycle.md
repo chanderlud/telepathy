@@ -15,7 +15,7 @@ wrappers in `helpers.rs` / `internal.rs` (`start_manager`, `restart_manager`,
 `shutdown`, `set_identity`, `stop_session`, `end_call`, `start_call`).
 
 Reproductions live in
-`rust/telepathy-core/tests/core_integration_test/race_state_lifecycle.rs`. All of
+`rust/telepathy-core/tests/core_integration_test/runtime/manager_states.rs`. All of
 them FAIL on the current code; the nextest profile here uses `retries = 4`, so a
 test has to fail five consecutive tries to be reported FAILED.
 

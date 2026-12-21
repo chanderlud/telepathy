@@ -65,7 +65,7 @@ Deadlines stay local to each side, so the clocks never need to agree.
 
 ## Tests
 
-In `rust/telepathy-core/tests/core_integration_test/offer_protocol.rs`, against a
+In `rust/telepathy-core/tests/core_integration_test/call/offer_protocol.rs`, against a
 scripted peer (`scripted_peer.rs`):
 
 - `offer_protocol_redriven_offer_keeps_the_callers_first_deadline` (ended at 15.0 s
@@ -73,8 +73,8 @@ scripted peer (`scripted_peer.rs`):
 - `offer_protocol_transferred_prompt_keeps_the_callees_first_deadline` and
   `offer_protocol_parked_prompt_expires_at_the_offers_first_deadline` (both closed at
   14.0 s before the fix, 10 s after);
-- the audit's `race_audit_session_promoted_candidate_prompts_for_offer_abandoned_while_parked`
-  in `race_audit_session.rs`.
+- the audit's `race_audit_session_promoted_candidate_prompts_for_offer_abandoned_while_parked`,
+  in the same file.
 
 ## Prevention
 

@@ -18,18 +18,18 @@ Reproductions (all FAIL on `codex/network-race-audit` @ `30bf034a`):
 
 | Test | Needs |
 |---|---|
-| `rust/telepathy-cli/tests/race_audit_cli_2.rs` | the CLI binary |
-| `system-tests/tests/test_race_audit_scenarios_2.py` | the CLI binary and the system-test stack; none of the four tests needs a network namespace |
+| `rust/telepathy-cli/tests/cli_integration_test/commands.rs` | the CLI binary |
+| `system-tests/tests/test_cli_process.py` | the CLI binary and the system-test stack; none of the four tests needs a network namespace |
 
 Each was validated against a candidate fix applied locally and reverted; the
 commit contains no production or harness change.
 
 ```sh
-cargo nextest run --manifest-path rust/Cargo.toml -p telepathy-cli --test race_audit_cli_2 --no-fail-fast
+cargo nextest run --manifest-path rust/Cargo.toml -p telepathy-cli --test cli_integration_test -E 'test(race_audit_cli_2)' --no-fail-fast
 bash system-tests/build.sh
 SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/wave2 \
   system-tests/run-privileged.sh <venv>/bin/python -m pytest \
-  system-tests/tests/test_race_audit_scenarios_2.py --test-iterations 1 --save-artifacts failures
+  system-tests/tests/test_cli_process.py -k race_audit --test-iterations 1 --save-artifacts failures
 ```
 
 The system run used `run-privileged.sh`, as the first wave did: the

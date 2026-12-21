@@ -14,7 +14,7 @@ Scope: `rust/telepathy-core/src/internal/call/` (`slot.rs`, `port.rs`, `chat.rs`
 `codex/network-race-audit` @ `30bf034a` (master @ `cbbe3e6e` plus the first wave's
 tests). The first wave's results are in [call-video.md](call-video.md) and are not
 repeated here. Tests live in
-`rust/telepathy-core/tests/core_integration_test/race_audit_call-video-2.rs`.
+`rust/telepathy-core/tests/core_integration_test/frontend/parked_callbacks.rs`.
 
 | ID | Status | Where | Mechanism | Test |
 |---|---|---|---|---|
@@ -131,7 +131,7 @@ unbounded per-call channel drained by a `spawn_task` forwarder
 turns both tests green; reverted with
 `git checkout -- rust/telepathy-core/src/internal/call/controller/mod.rs`.
 
-End to end: `system-tests/tests/test_race_audit_scenarios.py::test_race_audit_call_controller_not_pinned_by_parked_chat_delivery` runs `race_audit_call_controller_not_pinned_by_parked_chat_delivery.yaml`: two CLIs in network namespaces, with Alice parking her chat callback through the `message_received` stall this audit added to `telepathy-cli`. Bob sends a chat message and hangs up; Alice must then observe `CallEnded` and get her `shutdown` acknowledged with the delivery still parked. It failed 3/3 attempts on the audited code (no `CallEnded` within 10 s) and passes with the candidate fix.
+End to end: `system-tests/tests/test_teardown_scenarios.py::test_race_audit_call_controller_not_pinned_by_parked_chat_delivery` runs `call_controller_not_pinned_by_parked_chat_delivery.yaml`: two CLIs in network namespaces, with Alice parking her chat callback through the `message_received` stall this audit added to `telepathy-cli`. Bob sends a chat message and hangs up; Alice must then observe `CallEnded` and get her `shutdown` acknowledged with the delivery still parked. It failed 3/3 attempts on the audited code (no `CallEnded` within 10 s) and passes with the candidate fix.
 
 ### Test runs
 

@@ -62,7 +62,7 @@ Ship the app and the CLI together.
 
 ## Tests
 
-In `rust/telepathy-core/tests/core_integration_test/offer_protocol.rs`:
+In `rust/telepathy-core/tests/core_integration_test/call/offer_protocol.rs`:
 
 - `offer_protocol_late_answers_for_an_earlier_offer_leave_the_current_offer_ringing`
   (before the fix a stale `Reject` ended the live offer);

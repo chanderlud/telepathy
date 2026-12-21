@@ -135,17 +135,17 @@ cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core -E 'test(kee
 cargo nextest run --manifest-path rust/Cargo.toml -p telepathy-audio --lib -E 'test(ring_buffer_input_reader_woken_before_abandon)'
 
 # the CLI process reproductions (4 tests)
-cargo nextest run --manifest-path rust/Cargo.toml -p telepathy-cli --test race_audit_cli --test race_audit_cli_2 \
-  --no-fail-fast
+cargo nextest run --manifest-path rust/Cargo.toml -p telepathy-cli --test cli_integration_test \
+  -E 'test(race_audit_cli)' --no-fail-fast
 
 # the Flutter widget reproductions (7 tests)
-flutter test test/network_race_audit_test.dart
+flutter test test/widgets/contacts/session_errors_test.dart test/widgets/call/mute_deafen_sounds_test.dart
 
 # the system recreations (10 tests), through the system-tests skill
 bash system-tests/build.sh
 SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/audit \
   system-tests/run-in-user-namespace.sh <venv>/bin/python -m pytest \
-  system-tests/tests/test_race_audit_scenarios.py system-tests/tests/test_race_audit_scenarios_2.py \
+  system-tests/tests/test_teardown_scenarios.py system-tests/tests/test_cli_process.py -k race_audit \
   --test-iterations 1 --save-artifacts failures
 ```
 
@@ -159,17 +159,17 @@ core and deleted the Flutter recreation; see [facade.md](facade.md#resolution-fa
 
 | Scope | Tests | Findings |
 |---|---|---|
-| directory: the peer-map actor, reservations, availability, drain | `race_audit_directory.rs` | [directory.md](directory.md) |
-| runtime: manager handle, intent and readiness, room dial scheduler | `race_audit_runtime.rs`; unit test in `runtime/room_dials.rs` | [runtime.md](runtime.md) |
-| session: bootstrap, deferred candidates, negotiation, room handshake | `race_audit_session.rs` | [session.md](session.md) |
-| room-media: room registry, join, controller; audio controls | `race_audit_room-media.rs` | [room-media.md](room-media.md) |
-| call-video: call slot, controller, ports; video sessions | `race_audit_call-video.rs` | [call-video.md](call-video.md) |
-| call-video, second wave: the controller's chat arm and the paths the first pass could not reach | `race_audit_call-video-2.rs` | [call-video-2.md](call-video-2.md) |
-| facade: operations that cross owners through `TelepathyHandle` | `race_audit_facade.rs` | [facade.md](facade.md) |
-| flutter-ux: controllers, screens, widgets | `test/network_race_audit_test.dart` | [flutter-ux.md](flutter-ux.md) |
+| directory: the peer-map actor, reservations, availability, drain | `call/public_start.rs` | [directory.md](directory.md) |
+| runtime: manager handle, intent and readiness, room dial scheduler | `runtime/start_and_restart.rs`; unit test in `runtime/room_dials.rs` | [runtime.md](runtime.md) |
+| session: bootstrap, deferred candidates, negotiation, room handshake | `call/offer_protocol.rs`, `frontend/parked_callbacks.rs` | [session.md](session.md) |
+| room-media: room registry, join, controller; audio controls | `frontend/parked_callbacks.rs` | [room-media.md](room-media.md) |
+| call-video: call slot, controller, ports; video sessions | `frontend/parked_callbacks.rs` | [call-video.md](call-video.md) |
+| call-video, second wave: the controller's chat arm and the paths the first pass could not reach | `frontend/parked_callbacks.rs` | [call-video-2.md](call-video-2.md) |
+| facade: operations that cross owners through `TelepathyHandle` | `contact_removal.rs`, `runtime/identity_switch.rs` | [facade.md](facade.md) |
+| flutter-ux: controllers, screens, widgets | `test/widgets/contacts/session_errors_test.dart`, `test/widgets/call/mute_deafen_sounds_test.dart` | [flutter-ux.md](flutter-ux.md) |
 | audio: the `telepathy-audio` crate (second wave) | unit test in `telepathy-audio/src/internal/traits.rs` | [audio.md](audio.md) |
-| cli-system: the CLI protocol and the system-test harness | `telepathy-cli/tests/race_audit_cli.rs`; `test_race_audit_scenarios.py` and five `race_audit_*.yaml` scenarios | [cli-system.md](cli-system.md) |
-| cli-system, second wave: malformed commands and the harness's sender and event paths | `telepathy-cli/tests/race_audit_cli_2.rs`; `test_race_audit_scenarios_2.py` and one `race_audit_*_2.yaml` scenario | [cli-system-2.md](cli-system-2.md) |
+| cli-system: the CLI protocol and the system-test harness | `telepathy-cli/tests/cli_integration_test/` (`commands.rs`, `shutdown.rs`); `test_teardown_scenarios.py`, `test_cli_process.py` and five scenarios | [cli-system.md](cli-system.md) |
+| cli-system, second wave: malformed commands and the harness's sender and event paths | `telepathy-cli/tests/cli_integration_test/commands.rs`; `test_cli_process.py` and the `cli_malformed_command_answered.yaml` scenario | [cli-system-2.md](cli-system-2.md) |
 | room, third wave: registry, controller reconcile, connection registry and audio tasks | no reproduction kept (two suspected) | [room-2.md](room-2.md) |
 | flutter, third wave: screens, call and chat widgets, room and settings flows | no reproduction kept (three suspected) | [flutter-2.md](flutter-2.md) |
 

@@ -74,7 +74,7 @@ several orderings where the offer was lost:
 
 ## Tests
 
-All in `call_lifecycle.rs`, each built to force one ordering deterministically
+All in `call/lifecycle.rs`, each built to force one ordering deterministically
 with probes and gates:
 
 - `callee_replacement_keeps_caller_offer_until_slow_replacement_installs` (1)
