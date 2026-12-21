@@ -38,6 +38,9 @@ where
 {
     /// Routes a negotiated call into [`room_handshake`] or [`call_handshake`] depending on call kind.
     ///
+    /// `accepted_offer` is the peer's offer this side answered, when this side is
+    /// the callee: the peer may still withdraw it after the answer was sent.
+    ///
     /// On [`HandshakeDispatch::Completed`] the caller must call [`finalize_handshake_success`].
     ///
     /// Both handshakes are boxed. A session's future otherwise embeds the whole
@@ -50,6 +53,7 @@ where
         pending_slot: &mut Option<PendingDirectCallSlot>,
         call_state: EarlyCallState,
         expected_room: Option<RoomIdentity>,
+        accepted_offer: Option<u64>,
     ) -> Result<HandshakeDispatch> {
         if let Some(expected_room) = expected_room {
             Box::pin(self.room_handshake(
@@ -63,7 +67,7 @@ where
             .await?;
             Ok(HandshakeDispatch::Completed)
         } else if let Some(_slot) = pending_slot.take() {
-            match Box::pin(self.calls.call_handshake(io, call_state)).await {
+            match Box::pin(self.calls.call_handshake(io, call_state, accepted_offer)).await {
                 Ok(()) => Ok(HandshakeDispatch::Completed),
                 Err(error) if error.is_session_stopped() => Ok(HandshakeDispatch::SessionStopped),
                 Err(error) => Err(error),

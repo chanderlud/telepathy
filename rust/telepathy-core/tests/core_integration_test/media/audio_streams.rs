@@ -190,6 +190,52 @@ async fn audio_test_output_stream_error_propagates_and_clears_state() {
     client.telepathy.shutdown().await;
 }
 
+/// An `end_call` made right after an audio test is requested stops the test
+/// before it opens a device, although the test has not run yet. Before the fix
+/// the request registered nothing until its future ran, so the `end_call` found
+/// nothing to end and the loopback then ran with nobody left to stop it.
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_test_ended_before_it_runs_never_opens_a_device() {
+    init_test_tracing();
+    let key = SecretKey::generate();
+    let contact = Contact::new("Ingrid Bergström".to_string(), key.public().to_string())
+        .expect("contact invalid");
+    let input_probe = StreamErrorProbe::new();
+    let client = build_client_with_options(
+        shared_relay_map(),
+        key,
+        vec![contact],
+        &CodecConfig::new(false, false, 5.0),
+        CallbackCapturingAudioHost::new(input_probe.clone(), StreamErrorProbe::new()),
+        Arc::new(Mutex::new(Vec::new())),
+        None,
+        ManagerLifecycle::Restartable,
+    )
+    .await;
+
+    let requested = client.telepathy.audio_test();
+    client.telepathy.end_call().await;
+    let result = tokio::time::timeout(Duration::from_secs(10), requested)
+        .await
+        .expect("an audio test ended before it ran must return");
+    result.expect("an audio test ended by end_call reports success");
+    assert!(
+        !input_probe.captured(),
+        "the ended audio test opened the microphone"
+    );
+    assert_call_slot_idle(&client, "the ended audio test never holds the slot");
+
+    // The ended request leaves nothing registered: the next test runs and stops.
+    let (result, ()) = tokio::join!(client.telepathy.audio_test(), async {
+        input_probe.wait_captured().await;
+        client.telepathy.end_call().await;
+    });
+    result.expect("a later audio test runs until end_call");
+    assert_call_slot_idle(&client, "the later audio test releases the slot");
+
+    client.telepathy.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn normal_call_input_stream_error_surfaces_local_message() {
     normal_call_stream_error_surfaces_local_message(true).await;

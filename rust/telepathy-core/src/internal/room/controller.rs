@@ -222,6 +222,7 @@ where
             stop_io.clone(),
             self.devices.controls.efficiency_mode.load(Relaxed),
             self.devices.controls.statistics_paused.clone(),
+            self.devices.controls.statistics_posts.clone(),
         )));
 
         // kick the UI out of connecting mode

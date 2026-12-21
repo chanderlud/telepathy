@@ -199,7 +199,9 @@ impl Cli {
             }
             match self.child.try_wait() {
                 Ok(Some(status)) => {
-                    while let Ok(line) = self.lines.try_recv() {
+                    // The reader thread may still hold the last lines: read
+                    // through its EOF, which disconnects the channel.
+                    while let Ok(line) = self.lines.recv_timeout(COMMAND_BOUND) {
                         if let Ok(value) = serde_json::from_str(&line) {
                             seen.push(value);
                         }

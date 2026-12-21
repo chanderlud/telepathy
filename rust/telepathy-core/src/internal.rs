@@ -33,6 +33,7 @@ use crate::types::{
     VideoSessionIdentity, VideoSource, VideoStartOutcome, VideoStopOutcome,
 };
 use chrono::Local;
+use futures_util::FutureExt;
 use iroh::{PublicKey, SecretKey};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -308,34 +309,37 @@ where
     /// Ends the current audio test, room, or call in that order
     pub async fn end_call(&self) {
         let owner = match self.call_slot.snapshot() {
-            Ok(owner) if owner.state != CallSlotState::Idle => owner,
-            Ok(_) => {
-                warn!("end_call failed to end anything");
-                return;
-            }
+            Ok(owner) => owner,
             Err(error) => {
                 error!("end_call could not snapshot call slot: {error}");
                 return;
             }
         };
 
-        // An offer that has not been answered yet may be parked on the callee's side by
-        // a dial collision; remember the hang-up so a replacement session can deliver it.
-        if owner.state == CallSlotState::PendingOutgoing
-            && let Some(peer) = owner.direct_peer
-        {
-            self.directories
-                .record_withdrawn_offer(peer, owner.generation);
-        }
-
-        if let Some(end_audio_test) = self.audio.end_audio_test.lock().await.as_ref() {
+        // An audio test can be ended from its request on, including while it
+        // waits for the runtime and has not taken the slot yet.
+        let audio_test = matches!(owner.state, CallSlotState::Idle | CallSlotState::AudioTest)
+            && self.audio.end_audio_test();
+        if audio_test {
             debug!("ending audio test");
-            end_audio_test.notify_one();
+            if owner.state == CallSlotState::Idle {
+                return;
+            }
+        } else if owner.state == CallSlotState::Idle {
+            warn!("end_call failed to end anything");
+            return;
         } else if owner.state == CallSlotState::RoomCall && self.rooms.end_call(owner).await {
             debug!("ending room");
         } else if let Some(peer) = owner.direct_peer
             && let Some(session_state) = self.directories.session(&peer).await
         {
+            // An offer that has not been answered yet may be parked on the callee's side
+            // by a dial collision; remember the hang-up so a replacement session can
+            // deliver it.
+            if owner.state == CallSlotState::PendingOutgoing {
+                self.directories
+                    .record_withdrawn_offer(peer, owner.generation);
+            }
             debug!("ending call");
             session_state.request_end_call(owner);
         } else {
@@ -460,27 +464,70 @@ where
         self.rooms.request_reconcile();
     }
 
-    /// Blocks while an audio test is running
-    pub async fn audio_test(&self) -> Result<()> {
-        self.runtime.await_runtime_applied(None, None).await?;
-        if !self.call_slot.try_acquire(CallSlotState::AudioTest, None)? {
-            return Err(ErrorKind::CallAlreadyActive.into());
+    /// Runs an audio test until `end_call` ends it.
+    ///
+    /// The test is registered when this is called, before the returned future
+    /// first runs, so an `end_call` that follows the request stops it even
+    /// while the test is still waiting for the runtime or has not been polled.
+    ///
+    /// The future is `Send` on native targets; the web build's audio setup is not.
+    pub fn audio_test(&self) -> impl Future<Output = Result<()>> + use<C, H> {
+        let registration = self.audio.register_audio_test();
+        let runtime = Arc::clone(&self.runtime);
+        let call_slot = self.call_slot.clone();
+        let audio = Arc::clone(&self.audio);
+        let devices = self.devices.clone();
+        let rooms = Arc::clone(&self.rooms);
+        let callbacks = Arc::clone(&self.callbacks);
+        async move {
+            let Some(registration) = registration else {
+                return Err(ErrorKind::CallAlreadyActive.into());
+            };
+            let end_call = Arc::clone(registration.end());
+            // A test ended before it takes the slot never opens a device.
+            tokio::select! {
+                biased;
+                _ = end_call.notified() => return Ok(()),
+                ready = runtime.await_runtime_applied(None, None) => {
+                    ready?;
+                }
+            }
+            if !call_slot.try_acquire(CallSlotState::AudioTest, None)? {
+                return Err(ErrorKind::CallAlreadyActive.into());
+            }
+            if end_call.notified().now_or_never().is_some() {
+                drop(registration);
+                call_slot.release()?;
+                return Ok(());
+            }
+
+            #[cfg(target_family = "wasm")]
+            if let Err(error) = devices.init_web_audio().await {
+                drop(registration);
+                call_slot.release()?;
+                return Err(error);
+            }
+
+            let peer_id = SecretKey::generate().public();
+            let result =
+                Self::run_audio_test(&devices, &rooms, &callbacks, peer_id, &end_call).await;
+
+            let reset = audio.reset_peer_output_volume(&peer_id);
+            drop(registration);
+            call_slot.release()?;
+            reset?;
+            result
         }
+    }
 
-        // update state right away to handle the test being ended quickly
-        let end_call = Arc::new(Notify::new());
-        *self.audio.end_audio_test.lock().await = Some(end_call.clone());
-
-        #[cfg(target_family = "wasm")]
-        if let Err(error) = self.devices.init_web_audio().await {
-            // clean up state before propagating error
-            self.audio.end_audio_test.lock().await.take();
-            self.call_slot.release()?;
-            return Err(error);
-        }
-
-        let peer_id = SecretKey::generate().public();
-        let result = match self.devices.setup_direct_call(&self.rooms, peer_id).await {
+    async fn run_audio_test(
+        devices: &AudioDevices<H>,
+        rooms: &RoomRegistry,
+        callbacks: &C,
+        peer_id: PublicKey,
+        end_call: &Arc<Notify>,
+    ) -> Result<()> {
+        match devices.setup_direct_call(rooms, peer_id).await {
             Ok(mut audio_config) => {
                 audio_config.remote_configuration = audio_config.local_configuration.clone();
                 let call_span = info_span!(
@@ -491,16 +538,15 @@ where
                     sample_rate = audio_config.remote_configuration.sample_rate
                 );
                 async {
-                    let mut audio = self
-                        .devices
+                    let mut audio = devices
                         .start_call_audio(
                             &audio_config,
                             None,
-                            &end_call,
-                            self.callbacks.statistics_callback(),
+                            end_call,
+                            callbacks.statistics_callback(),
                         )
                         .await?;
-                    let result = audio.loopback(&end_call).await;
+                    let result = audio.loopback(end_call).await;
                     audio.stop().await?;
                     result
                 }
@@ -508,12 +554,7 @@ where
                 .await
             }
             Err(error) => Err(error),
-        };
-
-        self.audio.reset_peer_output_volume(&peer_id)?;
-        self.audio.end_audio_test.lock().await.take();
-        self.call_slot.release()?;
-        result
+        }
     }
 
     pub fn build_chat(

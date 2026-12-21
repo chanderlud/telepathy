@@ -86,6 +86,7 @@ where
             mut send,
             mut recv,
             buffered_message,
+            buffered_offer_deadline,
         } = transport;
 
         // The user hung up on an offer to this peer while a collision was replacing the
@@ -125,6 +126,7 @@ where
             state,
             keep_alive: &mut keep_alive,
             buffered_message,
+            buffered_offer_deadline,
             directory,
         };
 
@@ -264,11 +266,17 @@ where
                         // of this peer: a re-drive, a prompt transfer or a Hello that
                         // waited on a deferred candidate keeps it.
                         let offer = io.directory.incoming_offers().receive(peer, offered);
+                        // An offer a deferred candidate buffered keeps the deadline it got
+                        // on arrival, even if the registry forgot it during the wait.
+                        let offer_deadline_on_arrival = io
+                            .buffered_offer_deadline
+                            .take_if(|(buffered, _)| *buffered == offered)
+                            .map_or(offer.deadline, |(_, deadline)| deadline.min(offer.deadline));
                         if offer.withdrawn {
                             info!(event = "incoming_offer_withdrawn_discarded", peer.id = %peer, offer.id = offered);
                             return Ok(true);
                         }
-                        if Instant::now() >= offer.deadline
+                        if Instant::now() >= offer_deadline_on_arrival
                             && !io.directory.answers().holds(peer, offered)
                         {
                             info!(event = "incoming_offer_expired_discarded", peer.id = %peer, offer.id = offered);
@@ -286,7 +294,7 @@ where
                         remote_audio_header = audio_header;
                         peer_room_hash = room_hash;
                         offer_id = offered;
-                        offer_deadline = offer.deadline;
+                        offer_deadline = offer_deadline_on_arrival;
                         if self.audio.play_custom_ringtones.load(Relaxed) {
                             other_ringtone = ringtone;
                         }
@@ -403,6 +411,8 @@ pub(crate) struct SessionIo<'a> {
     pub(crate) keep_alive: &'a mut Interval,
     /// Messages a deferred candidate read before promotion, oldest first.
     pub(super) buffered_message: VecDeque<ProtocolMessage>,
+    /// The arrival deadline of the offer in `buffered_message`, if any.
+    pub(super) buffered_offer_deadline: Option<(u64, Instant)>,
     /// The directory of the iteration this session belongs to.
     pub(crate) directory: &'a DirectoryHandle,
 }

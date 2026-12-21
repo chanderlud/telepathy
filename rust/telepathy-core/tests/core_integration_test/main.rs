@@ -19,6 +19,9 @@
 //! so `-E 'test(race_audit_)'` still selects every recreation from an audit.
 //! `common` and `scripted_peer` hold the shared harness.
 #![cfg(feature = "integration-testing")]
+// Rust 1.99 overflows the default limit of 128 while computing the layout of
+// the deeply nested call and session futures.
+#![recursion_limit = "256"]
 
 mod call;
 mod chat;

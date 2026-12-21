@@ -28,6 +28,24 @@ use tokio_util::sync::CancellationToken;
 
 type TestHandle = TelepathyHandle<NativeCallbacks, MockAudioHost<MockAudioInput, MockAudioOutput>>;
 
+/// The offer the scripted peer's call is accepted for.
+const ACCEPTED_OFFER: u64 = 0x9b2e_41d7_c03a_6f58;
+
+/// A direct call offer from the scripted peer.
+fn hello(offer_id: u64) -> ProtocolMessage {
+    ProtocolMessage::Hello {
+        ringtone: None,
+        audio_header: AudioHeader {
+            sample_rate: 48_000,
+            codec_enabled: false,
+            vbr: false,
+            residual_bits: 5.0,
+        },
+        room_hash: None,
+        offer_id,
+    }
+}
+
 /// A real direct call between a local core and a scripted remote peer.
 struct DirectCall {
     handle: TestHandle,
@@ -113,22 +131,9 @@ impl DirectCall {
             .new_codec();
         let mut send = FramedWrite::new(send, frame.clone());
         let recv = FramedRead::new(recv, frame);
-        write_message(
-            &mut send,
-            &ProtocolMessage::Hello {
-                ringtone: None,
-                audio_header: AudioHeader {
-                    sample_rate: 48_000,
-                    codec_enabled: false,
-                    vbr: false,
-                    residual_bits: 5.0,
-                },
-                room_hash: None,
-                offer_id: 0x9b2e_41d7_c03a_6f58,
-            },
-        )
-        .await
-        .unwrap();
+        write_message(&mut send, &hello(ACCEPTED_OFFER))
+            .await
+            .unwrap();
         timeout(Duration::from_secs(10), connected.notified())
             .await
             .expect("the local core accepts the scripted call");
@@ -219,6 +224,58 @@ async fn newer_video_offer_is_rejected_without_ending_the_call() {
         })
         .await;
     assert_eq!(received, text);
+    call.finish().await;
+}
+
+/// A caller that hangs up while the callee's `HelloAck` is in flight withdraws
+/// the offer the callee already answered. The callee's call ends quietly, and a
+/// withdrawal of any other offer leaves it running.
+#[tokio::test(flavor = "multi_thread")]
+async fn withdrawing_the_answered_offer_ends_the_call() {
+    let mut call = DirectCall::connect(None).await;
+
+    write_message(
+        &mut call.send,
+        &ProtocolMessage::Withdraw {
+            offer_id: 0x51c0_7e2a_d4f9_0b36,
+        },
+    )
+    .await
+    .unwrap();
+    // The controller handles messages in order, so a reply to this video offer
+    // shows that the unrelated withdrawal left the call running.
+    let session_id = VideoSessionId::new();
+    let offer = VideoControl::offer(session_id, display(1920, 1080));
+    call.send
+        .send(Bytes::from(from_newer_peer(offer)))
+        .await
+        .unwrap();
+    assert_eq!(
+        call.expect(video_control).await,
+        VideoControl::reject(session_id, VideoRejectReason::UnsupportedRevision)
+    );
+
+    write_message(
+        &mut call.send,
+        &ProtocolMessage::Withdraw {
+            offer_id: ACCEPTED_OFFER,
+        },
+    )
+    .await
+    .unwrap();
+    // The withdrawn call released the slot without a goodbye (`expect` fails on
+    // one), so the session answers the peer's next offer.
+    let next_offer = 0x2f6d_93a1_08ce_b475;
+    write_message(&mut call.send, &hello(next_offer))
+        .await
+        .unwrap();
+    let answered = call
+        .expect(|message| match message {
+            ProtocolMessage::HelloAck { offer_id, .. } => Some(offer_id),
+            _ => None,
+        })
+        .await;
+    assert_eq!(answered, next_offer);
     call.finish().await;
 }
 

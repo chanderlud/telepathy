@@ -45,8 +45,13 @@ The revision mechanism is scoped to one peer (`runtime/intent.rs`):
 
 - `RuntimeIntent` keeps a peer revision and a peer token per peer, the token a
   child of the runtime revision's token. `retire_contact` (called by
-  `stop_session`) drops the contact, moves its peer revision on and cancels its
-  token, without calling `advance`.
+  `stop_session`) drops the contact and its peer entry and cancels its token,
+  without calling `advance`. Peer revisions come from a counter that never
+  resets, so a recreated entry never matches a start recorded before the removal.
+- A peer's entry lives only while the peer is a desired contact or a worker
+  holds its `PeerScope` guard. Accepts take the scope before the contact check,
+  so a refused stranger's entry is dropped with its worker instead of staying
+  until the next runtime replacement.
 - `record_start` captures the peer revision and `submit_if_current` checks it,
   exactly as it checks the runtime revision.
 - Dial workers take their token when launched (only while the contact is still

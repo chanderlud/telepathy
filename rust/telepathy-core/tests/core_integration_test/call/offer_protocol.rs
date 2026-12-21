@@ -719,6 +719,84 @@ async fn offer_protocol_withdrawn_offer_buffered_on_a_candidate_never_prompts() 
     assert_eq!(slot, CallSlotState::Idle);
 }
 
+/// C15 (expired while buffered): an offer buffered on a parked candidate keeps
+/// the deadline it got when it arrived, even after the callee's offer registry
+/// forgot it during the wait. Before the fix the promoted candidate recorded the
+/// offer afresh, with a new window, and prompted for an offer the caller had
+/// already given up on.
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_protocol_offer_that_expired_while_buffered_never_prompts() {
+    init_test_tracing();
+    let mut fixture = ScriptedCallerSession::new().await;
+    let peer = fixture.caller.get_peer_id().to_string();
+    let probe = fixture.accept_probe.clone();
+    let (candidate, mut candidate_send, mut candidate_recv) = fixture.open_candidate().await;
+
+    let buffered_offer = 0xb0ff_e2ed_0000_0001;
+    send_scripted_control(&mut candidate_send, ScriptedControl::hello(buffered_offer)).await;
+    wait_for_log_line(
+        &["session_candidate_message_buffered", &peer],
+        "the offer is buffered on the parked candidate",
+    )
+    .await;
+    let buffered_at = Instant::now();
+
+    // The callee remembers four offers per peer. Four later offers on the live
+    // session, each withdrawn, push the buffered one out of its registry, as a
+    // wait past the registry's 30-second retention would.
+    for later_offer in 0xb0ff_e2ed_0000_0002..=0xb0ff_e2ed_0000_0005 {
+        send_scripted_control(&mut fixture.send, ScriptedControl::hello(later_offer)).await;
+        send_scripted_control(
+            &mut fixture.send,
+            ScriptedControl::Withdraw {
+                offer_id: later_offer,
+            },
+        )
+        .await;
+        assert!(
+            holds_within(|| log_settled(&peer, later_offer), Duration::from_secs(3)).await,
+            "offer {later_offer:#x} must settle on the live session"
+        );
+    }
+    wait_for_slot_idle(&fixture.callee, &peer).await;
+    let prompts_before = probe.opened.load(Relaxed);
+
+    // The buffered offer's window passes while its candidate waits.
+    sleep((CALLEE_OFFER_WINDOW + DEADLINE_SLACK).saturating_sub(buffered_at.elapsed())).await;
+    fixture
+        .predecessor
+        .close(0u32.into(), b"predecessor path lost");
+    wait_for_log_line(
+        &[
+            "session_collision_candidate_promoted",
+            &fixture.predecessor_id.to_string(),
+        ],
+        "the candidate takes over",
+    )
+    .await;
+    let answer = read_scripted_control_within(&mut candidate_recv, Duration::from_secs(5)).await;
+    let prompted = probe.opened.load(Relaxed) > prompts_before;
+    let slot = slot_state(&fixture.callee);
+
+    fixture.callee.telepathy.shutdown().await;
+    candidate.close(0u32.into(), b"test done");
+    fixture.endpoint.close().await;
+
+    assert!(
+        !prompted,
+        "a promoted candidate prompted for offer {buffered_offer:#x}, whose window had passed"
+    );
+    assert_eq!(
+        answer,
+        Some(ScriptedControl::Reject {
+            offer_id: buffered_offer,
+            reason: ScriptedRejectReason::Unanswered,
+        }),
+        "an offer that expired while buffered goes unanswered"
+    );
+    assert_eq!(slot, CallSlotState::Idle);
+}
+
 /// C15 (delayed `Hello`) and offer-scoped withdrawal on the callee: a
 /// `Hello` that arrives late is still followed on the same stream by the
 /// caller's `Withdraw`, which closes the prompt as soon as it is read. A
@@ -826,6 +904,13 @@ fn log_settled(peer: &str, offer: u64) -> bool {
 /// the dialer treats as final: it reports the contact `Inactive` after a
 /// bounded number of attempts, publishes no session and does not retry.
 /// Both directions run at once so the two handshake timeouts overlap.
+///
+/// Dial attempts are counted on the dialer's side. The old peer refuses the
+/// new peer's handshake, but the dialer keeps retransmitting its Initial packet
+/// until its own timeout, and each retransmission that arrives after a refusal
+/// is a fresh incoming connection at the old peer. How many of those land in
+/// the 30-second window depends on scheduling, so the old peer's count only
+/// shows that the dial reached it.
 #[tokio::test(flavor = "multi_thread")]
 async fn offer_protocol_session_2_peer_is_refused_in_both_directions() {
     init_test_tracing();
@@ -837,19 +922,19 @@ async fn offer_protocol_session_2_peer_is_refused_in_both_directions() {
     shared_address_lookup().add_endpoint_info(old.addr());
     let old_contact = Contact::new("Þórunn on an old build".into(), old_id.to_string()).unwrap();
 
-    // Count every connection attempt the new peer makes to the old one.
-    let attempts = Arc::new(AtomicUsize::new(0));
+    // Count the connections the old peer sees from the new one.
+    let incoming = Arc::new(AtomicUsize::new(0));
     let completed = Arc::new(AtomicUsize::new(0));
     let acceptor = {
         let old = old.clone();
-        let attempts = Arc::clone(&attempts);
+        let incoming = Arc::clone(&incoming);
         let completed = Arc::clone(&completed);
         tokio::spawn(async move {
-            while let Some(incoming) = old.accept().await {
-                attempts.fetch_add(1, Ordering::SeqCst);
+            while let Some(connection) = old.accept().await {
+                incoming.fetch_add(1, Ordering::SeqCst);
                 let completed = Arc::clone(&completed);
                 tokio::spawn(async move {
-                    if incoming.await.is_ok() {
+                    if connection.await.is_ok() {
                         completed.fetch_add(1, Ordering::SeqCst);
                     }
                 });
@@ -900,13 +985,22 @@ async fn offer_protocol_session_2_peer_is_refused_in_both_directions() {
     )
     .await
     .expect("the new peer must report the old peer as unreachable");
-    let attempts_at_inactive = attempts.load(Ordering::SeqCst);
+    let peer = old_id.to_string();
+    let dials_at_inactive = client
+        .session_status_probe
+        .connecting_count(old_id.as_bytes());
+    let connects_at_inactive =
+        crate::common::log_lines_containing(&["connect_failed", &peer]).len() + 1;
     let old_dial = tokio::time::timeout(Duration::from_secs(45), old_dial)
         .await
         .expect("the old peer's dial must settle")
         .expect("the old peer's dial task");
     sleep(Duration::from_secs(3)).await;
-    let attempts_later = attempts.load(Ordering::SeqCst);
+    let dials_later = client
+        .session_status_probe
+        .connecting_count(old_id.as_bytes());
+    let abandoned = crate::common::log_lines_containing(&["connect_abandoned", &peer]).len();
+    let reached_old_peer = incoming.load(Ordering::SeqCst);
     let lookups = client.contact_lookup_probe.count(old_id.as_bytes());
     let session = client.telepathy.session_id(&old_id).await;
     let call = client.telepathy.start_call(&old_contact).await;
@@ -927,11 +1021,18 @@ async fn offer_protocol_session_2_peer_is_refused_in_both_directions() {
         "a session/3 dial must not complete a session/2 handshake"
     );
     assert!(
-        (1..=5).contains(&attempts_at_inactive),
-        "the new peer's dial must make a bounded number of attempts, made {attempts_at_inactive}"
+        reached_old_peer > 0,
+        "the new peer's dial must reach the old peer"
+    );
+    assert_eq!(dials_at_inactive, 1, "the new peer dials the old peer once");
+    assert!(
+        (1..=5).contains(&connects_at_inactive),
+        "the new peer's dial must make a bounded number of connect attempts, made \
+         {connects_at_inactive}"
     );
     assert_eq!(
-        attempts_later, attempts_at_inactive,
+        (dials_later, abandoned),
+        (dials_at_inactive, 1),
         "the new peer must not keep re-dialing an unreachable old peer"
     );
     assert_eq!(lookups, 0, "no session is admitted for the old peer");

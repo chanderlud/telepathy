@@ -6,6 +6,7 @@ use crate::types::{Contact, NetworkConfig};
 use iroh::{PublicKey, SecretKey};
 use std::collections::HashMap;
 use std::future::pending;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
 use std::time::Duration;
@@ -87,14 +88,45 @@ struct DesiredRuntime {
     snapshot: RuntimeSnapshot,
     readiness: Readiness,
     /// Per-peer revision and scope within the current runtime revision. Removing
-    /// a contact retires only that peer: its revision moves on and its token is
-    /// cancelled, while the rest of the runtime keeps running.
+    /// a contact retires only that peer: its token is cancelled and its entry
+    /// dropped, while the rest of the runtime keeps running. An entry lives only
+    /// while the peer is a desired contact or a worker holds its [`PeerScope`],
+    /// so a refused stranger leaves nothing behind.
     peers: HashMap<PublicKey, PeerIntent>,
+    /// Source of peer revisions. It never resets, so an entry created after a
+    /// removal or eviction never repeats a revision a start recorded earlier.
+    last_peer_revision: u64,
 }
 
 struct PeerIntent {
     revision: u64,
     token: CancellationToken,
+    /// Live [`PeerScope`]s taken from this entry.
+    holders: usize,
+}
+
+/// A worker's hold on one peer's scope in the current runtime revision. It
+/// dereferences to the peer token and keeps the peer's entry, so removing the
+/// contact still cancels it, until the worker drops it.
+pub(crate) struct PeerScope {
+    runtime: Arc<RuntimeIntent>,
+    peer: PublicKey,
+    revision: u64,
+    token: CancellationToken,
+}
+
+impl Deref for PeerScope {
+    type Target = CancellationToken;
+
+    fn deref(&self) -> &CancellationToken {
+        &self.token
+    }
+}
+
+impl Drop for PeerScope {
+    fn drop(&mut self) {
+        self.runtime.release_peer_scope(self.peer, self.revision);
+    }
 }
 
 /// What a public start captured when it recorded its contact.
@@ -108,14 +140,22 @@ pub(crate) struct RecordedStart {
 impl DesiredRuntime {
     fn peer(&mut self, peer: PublicKey) -> &mut PeerIntent {
         let cancellation = &self.snapshot.cancellation;
-        self.peers.entry(peer).or_insert_with(|| PeerIntent {
-            revision: 0,
-            token: cancellation.child_token(),
+        let last_revision = &mut self.last_peer_revision;
+        self.peers.entry(peer).or_insert_with(|| {
+            *last_revision = last_revision.wrapping_add(1);
+            PeerIntent {
+                revision: *last_revision,
+                token: cancellation.child_token(),
+                holders: 0,
+            }
         })
     }
 
-    fn peer_scope(&mut self, peer: PublicKey) -> CancellationToken {
-        self.peer(peer).token.clone()
+    fn is_desired(&self, peer: PublicKey) -> bool {
+        self.snapshot
+            .contacts
+            .iter()
+            .any(|contact| contact.peer_id == peer)
     }
 
     fn ready(&self) -> Option<&ReadyRuntime> {
@@ -148,6 +188,7 @@ impl Default for DesiredRuntime {
                 cancellation: CancellationToken::new(),
             },
             peers: HashMap::new(),
+            last_peer_revision: 0,
         }
     }
 }
@@ -220,60 +261,104 @@ impl RuntimeIntent {
     }
 
     /// Retires one contact without replacing the runtime: drops it from the
-    /// desired contacts, moves its peer revision on so a start recorded before
-    /// the removal cannot submit, and cancels its peer token, which ends that
-    /// peer's dial, accept and lookup work. Every other session keeps running.
+    /// desired contacts and drops its peer entry, so a start recorded before the
+    /// removal cannot submit, and cancels its peer token, which ends that peer's
+    /// dial, accept and lookup work. Every other session keeps running.
     pub(crate) fn retire_contact(&self, peer: PublicKey) {
         let mut runtime = self.desired_infallible();
         runtime
             .snapshot
             .contacts
             .retain(|contact| contact.peer_id != peer);
-        let cancellation = runtime.snapshot.cancellation.child_token();
-        let intent = runtime.peer(peer);
-        intent.revision = intent.revision.wrapping_add(1);
-        intent.token.cancel();
-        intent.token = cancellation;
+        if let Some(intent) = runtime.peers.remove(&peer) {
+            intent.token.cancel();
+        }
     }
 
     /// The scope of work for `peer` in the current revision, whether or not it
     /// is a desired contact (rooms admit peers that are not contacts). It is
     /// cancelled when the peer is removed or the runtime is replaced.
-    pub(crate) fn peer_scope(&self, peer: PublicKey) -> CancellationToken {
-        self.desired_infallible().peer_scope(peer)
+    pub(crate) fn peer_scope(self: &Arc<Self>, peer: PublicKey) -> PeerScope {
+        let mut runtime = self.desired_infallible();
+        self.hold_peer_scope(&mut runtime, peer)
     }
 
     /// The scope of a direct dial for `peer`, or `None` once the contact is no
     /// longer desired, so a dial queued before a removal is never launched.
-    pub(crate) fn desired_peer_scope(&self, peer: PublicKey) -> Option<CancellationToken> {
+    pub(crate) fn desired_peer_scope(self: &Arc<Self>, peer: PublicKey) -> Option<PeerScope> {
         let mut runtime = self.desired_infallible();
         runtime
-            .snapshot
-            .contacts
-            .iter()
-            .any(|contact| contact.peer_id == peer)
-            .then(|| runtime.peer_scope(peer))
+            .is_desired(peer)
+            .then(|| self.hold_peer_scope(&mut runtime, peer))
     }
 
-    pub(super) async fn record_start(&self, contact: &Contact) -> Result<RecordedStart> {
+    fn hold_peer_scope(
+        self: &Arc<Self>,
+        runtime: &mut DesiredRuntime,
+        peer: PublicKey,
+    ) -> PeerScope {
+        let intent = runtime.peer(peer);
+        intent.holders += 1;
+        PeerScope {
+            runtime: Arc::clone(self),
+            peer,
+            revision: intent.revision,
+            token: intent.token.clone(),
+        }
+    }
+
+    /// Releases one hold on the entry `revision` identifies. The last hold on a
+    /// peer that is not a desired contact drops the entry. A removal or runtime
+    /// replacement since the hold was taken already dropped it.
+    fn release_peer_scope(&self, peer: PublicKey, revision: u64) {
+        let mut runtime = self.desired_infallible();
+        let Some(intent) = runtime
+            .peers
+            .get_mut(&peer)
+            .filter(|intent| intent.revision == revision)
+        else {
+            return;
+        };
+        intent.holders = intent.holders.saturating_sub(1);
+        if intent.holders == 0 && !runtime.is_desired(peer) {
+            runtime.peers.remove(&peer);
+        }
+    }
+
+    pub(super) async fn record_start(self: &Arc<Self>, contact: &Contact) -> Result<RecordedStart> {
         // A request already waiting behind a prepared switch must not add
         // the old identity's contact to the replacement when the gate opens.
-        let (expected, superseded, original_queue) = {
-            let runtime = self.desired()?;
+        // The peer's revision is held from before the wait, so a removal of the
+        // contact while the start waits supersedes it instead of the start
+        // adding the contact back.
+        let (expected, superseded, original_queue, peer_scope) = {
+            let mut runtime = self.desired()?;
+            let peer_scope = self.hold_peer_scope(&mut runtime, contact.peer_id);
             (
                 runtime.snapshot.revision,
                 runtime.snapshot.cancellation.clone(),
                 runtime.ready().cloned(),
+                peer_scope,
             )
         };
         let _gate = select! {
             biased;
             _ = superseded.cancelled() => return Err(ErrorKind::RuntimeSuperseded.into()),
             _ = self.stop_manager.cancelled() => return Err(ErrorKind::RuntimeNotReady.into()),
+            _ = peer_scope.cancelled() => return Err(ErrorKind::RuntimeSuperseded.into()),
             gate = self.identity_session_gate.lock() => gate,
         };
         let mut runtime = self.desired()?;
         if runtime.snapshot.revision != expected {
+            return Err(ErrorKind::RuntimeSuperseded.into());
+        }
+        let peer_revision = peer_scope.revision;
+        if runtime
+            .peers
+            .get(&contact.peer_id)
+            .map(|intent| intent.revision)
+            != Some(peer_revision)
+        {
             return Err(ErrorKind::RuntimeSuperseded.into());
         }
         if let Some(original) = original_queue.as_ref() {
@@ -286,13 +371,16 @@ impl RuntimeIntent {
         {
             contacts.push(contact.clone());
         }
-        let peer_revision = runtime.peer(contact.peer_id).revision;
-        Ok(RecordedStart {
+        let recorded = RecordedStart {
             revision: expected,
             peer_revision,
             superseded,
             ready: runtime.ready().cloned(),
-        })
+        };
+        // The scope's release takes this lock.
+        drop(runtime);
+        drop(peer_scope);
+        Ok(recorded)
     }
 
     pub(super) fn mark_runtime_applied(
@@ -392,12 +480,12 @@ impl RuntimeIntent {
         queue: &DialQueue,
         submit: impl FnOnce(),
     ) -> Result<()> {
-        let mut runtime = self.desired()?;
+        let runtime = self.desired()?;
         if runtime.snapshot.revision != revision {
             return Err(ErrorKind::RuntimeSuperseded.into());
         }
         // A removal of this contact after the start recorded it supersedes the start.
-        if runtime.peer(peer).revision != peer_revision {
+        if runtime.peers.get(&peer).map(|intent| intent.revision) != Some(peer_revision) {
             return Err(ErrorKind::RuntimeSuperseded.into());
         }
         if self.stop_manager.is_cancelled() {
@@ -565,7 +653,7 @@ mod prepared_switch_tests {
 
     #[tokio::test]
     async fn readiness_rejects_stale_revisions_and_queues_from_same_revision_retries() {
-        let state = RuntimeIntent::new(&Default::default());
+        let state = Arc::new(RuntimeIntent::new(&Default::default()));
         let directory = || {
             crate::internal::directory::DirectoryHandle::new(
                 CallSlot::default(),
@@ -611,16 +699,28 @@ mod prepared_switch_tests {
         ));
         assert!(state.desired_runtime().unwrap().contacts.is_empty());
 
+        // A start recorded against the retry still cannot use the retired queue.
+        let recorded = state.record_start(&contact).await.unwrap();
         let mut submissions = 0;
-        let stale = state.submit_if_current(first, contact.peer_id, 0, &captured.queue, || {
-            submissions += 1
-        });
+        let stale = state.submit_if_current(
+            first,
+            contact.peer_id,
+            recorded.peer_revision,
+            &captured.queue,
+            || submissions += 1,
+        );
         assert!(matches!(
             stale.unwrap_err().kind,
             super::ErrorKind::RuntimeNotReady
         ));
         state
-            .submit_if_current(first, contact.peer_id, 0, &retry, || submissions += 1)
+            .submit_if_current(
+                first,
+                contact.peer_id,
+                recorded.peer_revision,
+                &retry,
+                || submissions += 1,
+            )
             .unwrap();
         assert_eq!(submissions, 1);
 
@@ -651,7 +751,7 @@ mod prepared_switch_tests {
 
     #[tokio::test]
     async fn retiring_a_contact_supersedes_only_its_own_recorded_start() {
-        let state = RuntimeIntent::default();
+        let state = Arc::new(RuntimeIntent::default());
         let directory = || {
             crate::internal::directory::DirectoryHandle::new(
                 CallSlot::default(),
@@ -714,5 +814,124 @@ mod prepared_switch_tests {
         assert_eq!(contacts.len(), 1);
         assert_eq!(contacts[0].peer_id, kept.peer_id);
         assert!(state.desired_peer_scope(removed.peer_id).is_none());
+    }
+
+    #[tokio::test]
+    async fn removing_a_contact_while_its_start_waits_on_a_switch_supersedes_the_start() {
+        let state = Arc::new(RuntimeIntent::default());
+        let contact = Contact::new(
+            "Mei Tanaka".into(),
+            SecretKey::generate().public().to_string(),
+        )
+        .unwrap();
+        let revision =
+            state.replace_desired_runtime_infallible(SecretKey::generate(), vec![contact.clone()]);
+        let (queue, _receiver) = tokio::sync::mpsc::channel(8);
+        let directory = crate::internal::directory::DirectoryHandle::new(
+            CallSlot::default(),
+            Default::default(),
+        )
+        .0;
+        assert!(
+            state
+                .mark_runtime_applied(revision, queue, directory)
+                .unwrap()
+        );
+
+        // A switch is prepared, a start for the existing contact waits behind it,
+        // the contact is removed and the switch is dropped without committing.
+        let switch = state
+            .prepare_switch(&CallSlot::default(), SecretKey::generate(), Vec::new())
+            .await
+            .unwrap();
+        let mut start = std::pin::pin!(state.record_start(&contact));
+        tokio::select! {
+            biased;
+            _ = &mut start => panic!("a prepared switch must hold the start"),
+            _ = std::future::ready(()) => {}
+        }
+        state.retire_contact(contact.peer_id);
+        drop(switch);
+
+        let error = start
+            .await
+            .err()
+            .expect("the removal must supersede the start");
+        assert!(matches!(error.kind, ErrorKind::RuntimeSuperseded));
+        assert!(
+            state.desired_runtime().unwrap().contacts.is_empty(),
+            "the waiting start must not add the removed contact back"
+        );
+        assert!(state.desired_peer_scope(contact.peer_id).is_none());
+        assert_eq!(state.desired_infallible().peers.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn peer_entries_outlive_only_their_holders_and_desired_contacts() {
+        let state = Arc::new(RuntimeIntent::default());
+        let contact = crate::types::Contact::new(
+            "Amara Okafor".into(),
+            SecretKey::generate().public().to_string(),
+        )
+        .unwrap();
+        state.replace_desired_runtime_infallible(SecretKey::generate(), vec![contact.clone()]);
+        let entries = || state.desired_infallible().peers.len();
+
+        // Refused strangers: each accept takes a scope before the contact check
+        // and drops it when the connection is closed.
+        for _ in 0..64 {
+            drop(state.peer_scope(SecretKey::generate().public()));
+        }
+        assert_eq!(entries(), 0, "refused strangers must leave no entries");
+
+        // A room peer's entry lives while any worker holds its scope.
+        let room_peer = SecretKey::generate().public();
+        let room_dial = state.peer_scope(room_peer);
+        let room_accept = state.peer_scope(room_peer);
+        drop(room_dial);
+        assert_eq!(entries(), 1);
+        assert!(!room_accept.is_cancelled());
+        drop(room_accept);
+        assert_eq!(entries(), 0);
+
+        // A desired contact keeps its entry, and so its revision, without holders.
+        drop(state.desired_peer_scope(contact.peer_id).unwrap());
+        assert_eq!(entries(), 1);
+        let recorded = state.record_start(&contact).await.unwrap();
+
+        // Removal cancels a held scope and drops the entry. The holder's later
+        // release and a re-created entry must not revive the recorded start.
+        let accept = state.peer_scope(contact.peer_id);
+        state.retire_contact(contact.peer_id);
+        assert!(accept.is_cancelled());
+        assert_eq!(entries(), 0);
+        let fresh = state.peer_scope(contact.peer_id);
+        drop(accept);
+        assert_eq!(entries(), 1, "a stale release must not drop a newer entry");
+        assert!(!fresh.is_cancelled());
+        let (queue, _receiver) = tokio::sync::mpsc::channel(8);
+        let directory = crate::internal::directory::DirectoryHandle::new(
+            CallSlot::default(),
+            Default::default(),
+        )
+        .0;
+        assert!(
+            state
+                .mark_runtime_applied(recorded.revision, queue.clone(), directory)
+                .unwrap()
+        );
+        let stale = state.submit_if_current(
+            recorded.revision,
+            contact.peer_id,
+            recorded.peer_revision,
+            &queue,
+            || panic!("a start recorded before the removal must not submit"),
+        );
+        assert!(matches!(
+            stale.unwrap_err().kind,
+            super::ErrorKind::RuntimeSuperseded
+        ));
+        drop(fresh);
+        assert_eq!(entries(), 0);
     }
 }
