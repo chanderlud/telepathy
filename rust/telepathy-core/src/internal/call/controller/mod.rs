@@ -4,6 +4,7 @@
 //! then reports how the call ended.
 
 use crate::internal::Result;
+use crate::internal::call::chat::chat_is_within_limits;
 use crate::internal::call::port::{CallInbox, OutgoingChat};
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot};
 use crate::internal::callbacks::CoreCallbacks;
@@ -446,6 +447,20 @@ where
                                 CallControllerOutcome::Notify { message, remote: true }
                             });
                         },
+                        // A peer that does not limit what it sends loses that message
+                        // and keeps its call.
+                        ProtocolMessage::Chat { text, attachments }
+                            if !chat_is_within_limits(&text, &attachments) =>
+                        {
+                            let longest_name = attachments.iter().map(|attachment| attachment.name.len()).max();
+                            warn!(
+                                event = "call_chat_over_limits",
+                                peer.id = %peer,
+                                text_bytes = text.len(),
+                                attachments = attachments.len(),
+                                longest_name_bytes = longest_name
+                            );
+                        }
                         ProtocolMessage::Chat { text, attachments } => {
                             self.events.chat(&chat_backlog, ChatMessage {
                                 text,

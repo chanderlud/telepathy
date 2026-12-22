@@ -1,6 +1,7 @@
 //! Chat admission for the active direct call. A message is checked against the
-//! session frame limit before its attachment bytes are taken, then queued on the
-//! call's port for its controller to write.
+//! chat limits and the session frame limit before its attachment bytes are taken,
+//! then queued on the call's port for its controller to write. The controller
+//! checks the chat limits again on what the peer sends.
 
 use crate::internal::SESSION_MAX_FRAME_LENGTH;
 use crate::internal::call::port::{CallPorts, OutgoingChat};
@@ -11,6 +12,15 @@ use speedy::{LittleEndian, Writable, Writer};
 use std::mem;
 use tracing::warn;
 
+/// The most text one message can have, in bytes. The frontend lays out all of it
+/// at once, and the time that takes grows faster than the text.
+const MAX_CHAT_TEXT_LENGTH: usize = 64 * 1024;
+/// An empty attachment takes only a few bytes, so the frame limit alone would
+/// admit hundreds of thousands.
+const MAX_CHAT_ATTACHMENTS: usize = 50;
+/// The longest attachment name, in bytes.
+const MAX_ATTACHMENT_NAME_LENGTH: usize = 1024;
+
 impl CallPorts {
     /// Sends a chat message to the peer of the active direct call.
     ///
@@ -19,6 +29,9 @@ impl CallPorts {
     /// of queueing the message for some later call, and a send waiting for
     /// capacity fails the same way when the call ends underneath it.
     pub(crate) async fn send_chat(&self, message: &mut ChatMessage) -> Result<(), Error> {
+        if !chat_is_within_limits(&message.text, &message.attachments) {
+            return Err(ErrorKind::ChatOverLimits.into());
+        }
         if !chat_message_fits_frame(&message.text, &message.attachments) {
             return Err(ErrorKind::AttachmentsTooLarge.into());
         }
@@ -120,6 +133,15 @@ fn chat_message_fits_frame(text: &str, attachments: &[Attachment]) -> bool {
     ChatFrame { text, attachments }
         .write_to(&mut BoundedSizeWriter::new())
         .is_ok()
+}
+
+/// Whether a message is small enough for a frontend to show, on either side.
+pub(crate) fn chat_is_within_limits(text: &str, attachments: &[Attachment]) -> bool {
+    text.len() <= MAX_CHAT_TEXT_LENGTH
+        && attachments.len() <= MAX_CHAT_ATTACHMENTS
+        && attachments
+            .iter()
+            .all(|attachment| attachment.name.len() <= MAX_ATTACHMENT_NAME_LENGTH)
 }
 
 #[cfg(test)]

@@ -342,6 +342,8 @@ async fn raw_internal_error_strings_never_reach_call_ended() {
         "Cannot restart manager",
         // `ErrorKind::AttachmentsTooLarge` wording
         "Attachments too large",
+        // `ErrorKind::ChatOverLimits` wording
+        "attachment name is too long",
         // `ErrorKind::AudioError` raw "Audio error: ..." prefix from
         // the legacy `Display` impl
         "Audio error:",

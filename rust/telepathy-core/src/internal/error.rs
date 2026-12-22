@@ -74,6 +74,9 @@ pub enum ErrorKind {
     RuntimeManagerStopped,
     SessionDirectoryStopped,
     AttachmentsTooLarge,
+    /// A chat message has too much text, too many attachments or too long an
+    /// attachment name.
+    ChatOverLimits,
     MpscSend,
     InvalidModel,
     /// The frontend fell too far behind on a call's observations (unanswered
@@ -277,6 +280,9 @@ impl Display for Error {
                 ErrorKind::SessionDirectoryStopped =>
                     "Session directory stopped unexpectedly".to_string(),
                 ErrorKind::AttachmentsTooLarge => "Attachments too large".to_string(),
+                ErrorKind::ChatOverLimits =>
+                    "The message or an attachment name is too long, or it has too many attachments"
+                        .to_string(),
                 ErrorKind::MpscSend => "Channel closed (mpsc send failed)".to_string(),
                 ErrorKind::InvalidModel => "Invalid RNN model".to_string(),
                 ErrorKind::FrontendUnresponsive =>
