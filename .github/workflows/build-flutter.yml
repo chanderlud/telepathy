@@ -8,6 +8,10 @@ on:
         type: boolean
         default: false
         required: false
+      builds:
+        description: "JSON array of FLUTTER_BUILDS entries from select_jobs.py"
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -26,21 +30,7 @@ jobs:
       fail-fast: false
 
       matrix:
-        info:
-          - image: windows-2022
-            target: windows
-          - image: macos-15
-            target: macos
-          - image: ubuntu-24.04
-            target: linux
-          - image: ubuntu-22.04
-            target: linux
-          - image: windows-2022
-            target: apk
-          - image: macos-15
-            target: ios
-          - image: ubuntu-24.04
-            target: web
+        info: ${{ fromJSON(inputs.builds) }}
 
     steps:
       - uses: actions/checkout@v7

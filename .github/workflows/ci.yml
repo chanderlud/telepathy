@@ -6,6 +6,8 @@ on:
     tags:
       - 'v*'
   pull_request:
+  # Runs every job on a branch, whatever it changes.
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -22,7 +24,34 @@ env:
   RUSTUP_TOOLCHAIN: '1.99.1'
 
 jobs:
+  # Pull requests run only the jobs their changed files need. Pushes to master,
+  # tags and manual runs run every job. docs/CI.md explains the rules and how to
+  # add a job.
+  select_jobs:
+    runs-on: ubuntu-24.04
+    name: Select Jobs
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.select.outputs.jobs }}
+      flutter_builds: ${{ steps.select.outputs.flutter_builds }}
+
+    steps:
+      # A pull request checks out its merge commit. Depth 2 includes the base
+      # branch commit it was merged into, HEAD^1.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Test job selection
+        run: python3 .github/scripts/test_select_jobs.py
+
+      - name: Select jobs
+        id: select
+        run: python3 .github/scripts/select_jobs.py ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+
   lint_rust:
+    needs: select_jobs
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'lint_rust') }}
     runs-on: ubuntu-latest
     name: Lint Rust
 
@@ -47,6 +76,8 @@ jobs:
         run: cd rust && cargo clippy -- -D warnings
 
   lint_flutter:
+    needs: select_jobs
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'lint_flutter') }}
     runs-on: ubuntu-latest
     name: Lint Flutter
 
@@ -69,6 +100,8 @@ jobs:
         run: flutter analyze --fatal-infos --fatal-warnings
 
   check_frb_bindings:
+    needs: select_jobs
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'check_frb_bindings') }}
     runs-on: ubuntu-latest
     name: Check FRB Bindings
     timeout-minutes: 15
@@ -142,7 +175,8 @@ jobs:
           fi
 
   test_flutter:
-    needs: lint_flutter
+    needs: [select_jobs, lint_flutter]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'test_flutter') }}
     runs-on: ubuntu-latest
     name: Test Flutter
     timeout-minutes: 30
@@ -177,7 +211,8 @@ jobs:
         run: flutter test test
 
   test_rust:
-    needs: lint_rust
+    needs: [select_jobs, lint_rust]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'test_rust') }}
     runs-on: ubuntu-latest
     name: Test Rust
     timeout-minutes: 40
@@ -225,7 +260,8 @@ jobs:
           if-no-files-found: ignore
 
   build_rust:
-    needs: [lint_rust, test_rust]
+    needs: [select_jobs, lint_rust, test_rust]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'build_rust') }}
     runs-on: ${{ matrix.info.image }}
     name: Build Rust [${{ matrix.info.image }} ${{ matrix.info.target }}]
 
@@ -310,22 +346,28 @@ jobs:
         run: cd rust && cargo build --verbose --target ${{ matrix.info.target }}
 
   system_tests:
-    needs: lint_rust
+    needs: [select_jobs, lint_rust]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'system_tests') }}
     uses: ./.github/workflows/system-tests.yml
     with:
       sweep_indices: '[0,1,2]'
 
   build_flutter:
-    needs: [lint_rust, lint_flutter]
+    needs: [select_jobs, lint_rust, lint_flutter]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'build_flutter') }}
     uses: ./.github/workflows/build-flutter.yml
     with:
       skip-cache: false
+      builds: ${{ needs.select_jobs.outputs.flutter_builds }}
 
   browser_tests:
-    needs: build_flutter
+    needs: [select_jobs, build_flutter]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'browser_tests') }}
     uses: ./.github/workflows/browser-tests.yml
 
   smoke:
-    needs: build_flutter
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    needs: [select_jobs, build_flutter]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'smoke') && !startsWith(github.ref, 'refs/tags/') }}
     uses: ./.github/workflows/smoke.yml
+    with:
+      builds: ${{ needs.select_jobs.outputs.flutter_builds }}
