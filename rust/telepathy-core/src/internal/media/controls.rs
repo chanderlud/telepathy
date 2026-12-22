@@ -1,5 +1,5 @@
 use super::statistics::StatisticsPosts;
-use crate::internal::error::{Error, ErrorKind};
+use crate::internal::error::ErrorKind;
 use crate::internal::{MAX_RINGTONE_LENGTH, Result};
 use crate::types::{CodecConfig, Contact};
 use atomic_float::AtomicF32;
@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex as StdMutex};
 use telepathy_audio::RnnModel;
+use telepathy_audio::error::AudioFileError;
 use telepathy_audio::internal::utils::db_to_multiplier;
-use telepathy_audio::sea::codec::file::SeaFileHeader;
+use telepathy_audio::player::check_sea_file;
 use tokio::sync::{Mutex, Notify, RwLock};
 
 /// Shared by all streams and sessions on a handle. Open streams retain their
@@ -115,8 +116,8 @@ impl AudioControls {
         }
     }
 
-    /// Contacts receive the ringtone as it is, so anything but a SEA file is
-    /// refused and the current ringtone stays in use.
+    /// Contacts receive the ringtone as it is, so anything but a SEA file they can play
+    /// is refused and the current ringtone stays in use.
     pub(crate) fn set_custom_ringtone(&self, ringtone: Option<Vec<u8>>) -> Result<()> {
         if let Some(ringtone) = &ringtone {
             check_ringtone(ringtone)?;
@@ -223,14 +224,19 @@ impl AudioControls {
     }
 }
 
-/// Checks that a ringtone is a SEA file small enough to send.
+/// Checks that a ringtone is a SEA file that is small enough to send and that the
+/// contact's player accepts.
 pub(crate) fn check_ringtone(ringtone: &[u8]) -> Result<()> {
     if ringtone.len() > MAX_RINGTONE_LENGTH {
         return Err(ErrorKind::RingtoneTooLarge.into());
     }
-    SeaFileHeader::from_frame(ringtone)
-        .map_err(|error| Error::from(telepathy_audio::Error::from(error)))?;
-    Ok(())
+    match check_sea_file(ringtone) {
+        Ok(_) => Ok(()),
+        Err(telepathy_audio::Error::AudioFile(AudioFileError::TooLarge { .. })) => {
+            Err(ErrorKind::RingtoneTooLong.into())
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 #[derive(Clone, Default)]

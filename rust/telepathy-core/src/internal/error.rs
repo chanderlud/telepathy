@@ -81,6 +81,8 @@ pub enum ErrorKind {
     /// A room was joined with more members than a room can have.
     RoomTooLarge,
     RingtoneTooLarge,
+    /// The player refuses a ringtone with this much sound.
+    RingtoneTooLong,
     MpscSend,
     InvalidModel,
     /// The frontend fell too far behind on a call's observations (unanswered
@@ -290,6 +292,8 @@ impl Display for Error {
                 ErrorKind::RoomTooLarge =>
                     format!("A room can have at most {MAX_ROOM_MEMBERS} members"),
                 ErrorKind::RingtoneTooLarge => "Encoded ringtone is too large".to_string(),
+                ErrorKind::RingtoneTooLong =>
+                    "This ringtone is too long. Choose a shorter sound file.".to_string(),
                 ErrorKind::MpscSend => "Channel closed (mpsc send failed)".to_string(),
                 ErrorKind::InvalidModel => "Invalid RNN model".to_string(),
                 ErrorKind::FrontendUnresponsive =>
