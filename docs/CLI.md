@@ -47,7 +47,7 @@ For unit variants, `args` may be `{}` or may be omitted.
 | `cmd` | `args` fields |
 |---|---|
 | `set_identity` | `key_b64: string` (standard base64 of the raw key bytes) |
-| `add_contact` | `id: string`, `nickname: string`, `peer_id: string` |
+| `add_contact` | `id: string`, `nickname: string`, `peer_id: string`. The same `id` again updates the contact. A second `id` for a peer that already has one is refused |
 | `remove_contact` | `id: string`. Deletes the contact as the app does, which ends its session. A peer that is not a contact is refused when it dials |
 | `start_manager` | _(none)_ |
 | `restart_manager` | _(none)_ |

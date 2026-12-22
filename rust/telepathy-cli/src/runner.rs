@@ -435,8 +435,19 @@ where
             peer_id,
         } => match Contact::from_parts(id.clone(), nickname, peer_id, 0_f32) {
             Ok(contact) => {
+                let mut contacts = hub.contacts.write().await;
+                // The core knows a contact by its peer, so removing one of two IDs would
+                // also remove the other one's contact.
+                let known_as = contacts.iter().find(|(known_id, known)| {
+                    **known_id != id && known.get_peer_id() == contact.get_peer_id()
+                });
+                if let Some((known_id, _)) = known_as {
+                    return CommandOutcome::AckErr(format!(
+                        "this peer is already the contact {known_id}"
+                    ));
+                }
                 telepathy.update_contact(&contact);
-                hub.contacts.write().await.insert(id, contact);
+                contacts.insert(id, contact);
                 CommandOutcome::AckOk
             }
             Err(err) => CommandOutcome::AckErr(err.message),
