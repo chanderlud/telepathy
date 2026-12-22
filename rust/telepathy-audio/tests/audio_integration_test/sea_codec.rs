@@ -385,6 +385,37 @@ fn live_stream_round_trips_above_the_file_rate_range() {
     assert!(max_abs_diff(&input, &decoded) <= 500);
 }
 
+/// A frame carries its own predictor state, so a peer can pick values whose
+/// products overflow. They wrap in release builds and must not panic in debug.
+#[test]
+fn extreme_predictor_state_decodes_by_wrapping() {
+    const PREDICTOR_STATE: std::ops::Range<usize> = 4..20;
+    let mut encoder = SeaEncoder::new(1, SAMPLE_RATE, EncoderSettings::default()).unwrap();
+    let mut encoded = BytesMut::new();
+    encoder
+        .encode_frame(sine_frame(FRAME_SIZE, 1, 440.0), &mut encoded)
+        .unwrap();
+    let decode_with_state = |state: [u8; 16]| {
+        let mut frame = encoded.to_vec();
+        frame[PREDICTOR_STATE].copy_from_slice(&state);
+        let header = header_from_encoder(1, FRAME_SIZE as u16, SAMPLE_RATE, encoder.chunk_size());
+        let mut decoded = [0_i16; FRAME_SIZE];
+        SeaDecoder::new(header)
+            .unwrap()
+            .decode_frame(&frame, &mut decoded)
+            .unwrap();
+        decoded
+    };
+
+    let lowest_values: [u8; 16] = std::array::from_fn(|index| i16::MIN.to_le_bytes()[index % 2]);
+    let extreme = decode_with_state(lowest_values);
+    let zeroed = decode_with_state([0; 16]);
+
+    // Four products of 2^30 add up to 2^32, which wraps to the same first
+    // prediction as an empty state.
+    assert_eq!(extreme[0], zeroed[0]);
+}
+
 #[test]
 fn bitpacker_bitunpacker_round_trip() {
     for width in 1_u8..=8 {

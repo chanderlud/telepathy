@@ -30,11 +30,16 @@ impl SeaLMS {
         }
         lms_vec
     }
+
+    /// Predicts the next sample.
+    ///
+    /// A received frame supplies the history and weights, so the arithmetic
+    /// here and in `update` wraps instead of panicking on extreme values.
     pub fn predict(&self) -> i32 {
         let mut prediction: i32 = 0;
 
         for i in 0..LMS_LEN {
-            prediction += self.weights[i] * self.history[i];
+            prediction = prediction.wrapping_add(self.weights[i].wrapping_mul(self.history[i]));
         }
 
         prediction >> (16 - FLOATING_BITS)
@@ -44,7 +49,7 @@ impl SeaLMS {
         let delta = residual >> (FLOATING_BITS + 1);
         for i in 0..LMS_LEN {
             let sign = (self.history[i] >> 31) | 1;
-            self.weights[i] += delta * sign;
+            self.weights[i] = self.weights[i].wrapping_add(delta * sign);
         }
 
         self.history.copy_within(1.., 0);
