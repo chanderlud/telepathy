@@ -14,13 +14,16 @@ class ChatEntry {
 
 /// A file attached to a message, as its row shows it.
 class ChatAttachment {
-  ChatAttachment(this.name, {this.file});
+  ChatAttachment(this.name, {this.file, this.notSaved = false});
 
   /// The name the file has on this device, or would have.
   String name;
 
   /// The file on this device, or null while there is none.
   File? file;
+
+  /// Whether the app received the file but kept no copy of it.
+  bool notSaved;
 
   /// The picture shown in place of the name.
   Image? preview;

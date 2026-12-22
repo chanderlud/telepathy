@@ -47,7 +47,21 @@ class AttachmentList extends StatelessWidget {
         isButton: false,
         onSecondaryTapDown: (details) =>
             onShowAttachmentMenu(details.globalPosition, attachment.file),
-        child: Text('Attachment: ${attachment.name}'),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Flexible(child: Text('Attachment: ${attachment.name}')),
+            if (attachment.notSaved) ...[
+              SizedBox(width: context.tp.space.sm),
+              Text(
+                'Not saved',
+                style: context.tp.type.micro
+                    .copyWith(color: context.tp.colors.textMuted),
+              ),
+            ],
+          ],
+        ),
       );
     }).toList();
 

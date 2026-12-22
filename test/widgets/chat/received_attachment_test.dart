@@ -1,10 +1,13 @@
+import 'dart:io' show FileSystemException;
 import 'dart:math' show min;
 import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/chat_controller.dart';
+import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/chat/chat_widget.dart';
 
 import '../../support/downloads_directory.dart';
@@ -73,5 +76,27 @@ void main() {
     expect(_visualOrder(row), endsWith('.exe'));
     expect(downloads.savedNames, ['invoicefdp.exe']);
     expect(row.text.toPlainText(), 'Attachment: invoicefdp.exe');
+    expect(find.text('Not saved'), findsNothing);
+  });
+
+  testWidgets('a file that could not be saved says so, and cannot be copied',
+      (WidgetTester tester) async {
+    downloads.available = Future<void>.error(
+        const FileSystemException('The Downloads folder is gone'))
+      ..ignore();
+    await receive(tester, 'minutes.pdf');
+
+    expect(find.text('Attachment: minutes.pdf'), findsOneWidget);
+    expect(find.text('Not saved'), findsOneWidget);
+
+    await tester.tap(find.text('Attachment: minutes.pdf'),
+        buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    expect(
+        tester
+            .widget<TpMenuItem>(find.ancestor(
+                of: find.text('Copy'), matching: find.byType(TpMenuItem)))
+            .onPressed,
+        isNull);
   });
 }

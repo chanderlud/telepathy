@@ -144,6 +144,74 @@ void main() {
     expect(await _savedContent(chat, 0), 'grace');
   });
 
+  test('a contact past the file limit saves nothing more, also in a new call',
+      () async {
+    await receive([
+      for (int i = 0; i < 4; i++)
+        _message('batch $i', attachments: [
+          for (int j = 0; j < ChatStateController.maxAutoSavedFiles ~/ 4; j++)
+            ('scan-$i-$j.txt', _bytes('scan')),
+        ]),
+    ]);
+    expect(
+        downloads.savedNames, hasLength(ChatStateController.maxAutoSavedFiles));
+    expect(
+        chat.messages
+            .expand((ChatEntry entry) => entry.attachments)
+            .any((ChatAttachment attachment) => attachment.notSaved),
+        isFalse);
+
+    Future<void> receiveOneMore(FakeContact from) => receive([
+          _message('one more',
+              from: from, attachments: [('extra.txt', _bytes('extra'))]),
+        ]);
+
+    await receiveOneMore(_ada);
+    expect(chat.messages.last.attachments.single.notSaved, isTrue);
+
+    calls.endOfCall();
+    startCall(_ada);
+    await receiveOneMore(_ada);
+    expect(_attachment(chat, 0).notSaved, isTrue);
+    expect(downloads.savedNames, isNot(contains('extra.txt')));
+
+    calls.endOfCall();
+    startCall(_grace);
+    await receiveOneMore(_grace);
+    expect(_attachment(chat, 0).notSaved, isFalse);
+    expect(await _savedContent(chat, 0), 'extra');
+  });
+
+  test('files still being saved count towards the size limit', () async {
+    // The saves are held and then fail, so nothing this large is written.
+    final Completer<void> available = Completer<void>();
+    downloads.available = available.future;
+    final Uint8List chunk = Uint8List(8 * 1024 * 1024);
+    final Future<void> handled = receive([
+      _message('disk image', attachments: [
+        for (int i = 0;
+            i < ChatStateController.maxAutoSavedBytes ~/ chunk.length;
+            i++)
+          ('part-$i.bin', chunk),
+      ]),
+      _message('checksum', attachments: [('sum.txt', _bytes('1'))]),
+    ]);
+
+    expect(
+        chat.messages.first.attachments
+            .any((ChatAttachment attachment) => attachment.notSaved),
+        isFalse);
+    expect(_attachment(chat, 1).notSaved, isTrue);
+
+    available.completeError(const io.FileSystemException('unplugged'));
+    await handled;
+    expect(
+        chat.messages.first.attachments
+            .every((ChatAttachment attachment) => attachment.notSaved),
+        isTrue,
+        reason: 'a file that could not be written is not saved either');
+  });
+
   test(
       'the oldest message goes with its attachment, and later rows keep theirs',
       () async {

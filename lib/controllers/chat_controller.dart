@@ -29,6 +29,15 @@ class ChatStateController extends ChangeNotifier {
   static const int _maxCachedImages = 50;
   static const int _maxMessages = 500;
 
+  /// What one contact can have saved without the user asking, for as long as
+  /// the app runs.
+  static const int maxAutoSavedFiles = 200;
+  static const int maxAutoSavedBytes = 512 * 1024 * 1024;
+
+  /// What each contact has used of that, by contact id. It outlasts the call,
+  /// or a contact could call again to start over.
+  final Map<String?, ({int files, int bytes})> _autoSaved = {};
+
   /// a list of messages in the chat
   List<ChatEntry> messages = [];
 
@@ -118,8 +127,12 @@ class ChatStateController extends ChangeNotifier {
   void messageReceived(ChatMessage message) async {
     final List<(String, Uint8List)> received = message.attachments();
     final ChatEntry entry = ChatEntry(message, [
-      for (final (String name, _) in received)
-        ChatAttachment(sanitizeFileName(name)),
+      // Counted before the first save starts, because messages overlap.
+      for (final (String name, Uint8List data) in received)
+        ChatAttachment(
+          sanitizeFileName(name),
+          notSaved: !_reserveAutoSave(data.length),
+        ),
     ]);
     _addEntry(entry);
 
@@ -127,13 +140,18 @@ class ChatStateController extends ChangeNotifier {
     // what is recorded on it reaches nobody.
     for (final (int index, (String name, Uint8List data)) in received.indexed) {
       final ChatAttachment attachment = entry.attachments[index];
+      if (attachment.notSaved) continue;
       final File? file = await saveToDownloads(data, name);
       if (file != null) {
         attachment.file = file;
         attachment.name = p.basename(file.path);
       }
       // The web has no file to report, whether or not the download worked.
-      if (kIsWeb || file != null) _showPreview(attachment, data);
+      if (kIsWeb || file != null) {
+        _showPreview(attachment, data);
+      } else {
+        attachment.notSaved = true;
+      }
     }
 
     // remove attachment data from memory
@@ -230,6 +248,18 @@ class ChatStateController extends ChangeNotifier {
 
     attachments.add((newName, data, file: null));
     notifyListeners();
+  }
+
+  /// Counts a file of [size] bytes against what the contact in this call can
+  /// have saved. Returns false when it does not fit.
+  bool _reserveAutoSave(int size) {
+    final (:int files, :int bytes) =
+        _autoSaved[_callContactId] ?? (files: 0, bytes: 0);
+    if (files >= maxAutoSavedFiles || bytes + size > maxAutoSavedBytes) {
+      return false;
+    }
+    _autoSaved[_callContactId] = (files: files + 1, bytes: bytes + size);
+    return true;
   }
 
   /// Adds [entry] to the conversation, which drops its oldest message once
