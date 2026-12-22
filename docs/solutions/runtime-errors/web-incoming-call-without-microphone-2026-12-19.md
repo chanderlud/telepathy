@@ -32,6 +32,10 @@ and sessions run on `Send` tasks.
 
 ## Solution
 
+> **Updated 2026-12-22.** The input now lives in `CallSlot`, for the owner that opened it, and closes
+> when that call ends. Room joins and the audio test open theirs in `setup_call` too. See
+> [The Web Build Left the Microphone Open](web-microphone-owned-by-the-call-slot-2026-12-22.md).
+
 - `setup_call` calls `ensure_web_input` first. If no input is installed it
   opens one on a local task (`spawn_local_task`) and receives
   the wrapper, which is `Send`, over a oneshot channel. An input installed by

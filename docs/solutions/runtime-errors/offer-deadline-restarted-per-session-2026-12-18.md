@@ -48,8 +48,8 @@ Each side keeps one deadline per offer and every path reuses it.
   `directory/continuity.rs`): the first receipt of an `offer_id`, on any session of the
   peer, fixes its deadline at `HELLO_TIMEOUT`. The deferred candidate records the
   buffered `Hello` when it reads it. The idle loop looks the offer up for every
-  `Hello`; an offer past its deadline (with no accepted answer waiting for its
-  re-drive) is discarded with `Reject { reason: Unanswered }`
+  `Hello`; an offer past its deadline (unless the user accepted it and it can still be
+  re-driven) is discarded with `Reject { reason: Unanswered }`
   (`incoming_offer_expired_discarded`) before any prompt or slot.
 - The prompt sleeps until that deadline (`sleep_until`), and so does the parked
   prompt's reaper, which now carries the offer (`PromptOffer`). Adoption also requires

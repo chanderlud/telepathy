@@ -25,7 +25,7 @@ Generic video sessions retain serializable internal `Device`, `Encoder`, and `De
 
 ## Guidance
 
-Select one private adapter at compile time in `rust/telepathy-core/src/internal/video/platform.rs`: the desktop FFmpeg adapter for Windows, macOS, and Linux, or the unsupported adapter elsewhere. Keep the coordinator and public contract independent of that selection.
+Select one private adapter at compile time in `rust/telepathy-core/src/internal/video/platform/mod.rs`: the desktop FFmpeg adapter for Windows, macOS, and Linux, or the unsupported adapter elsewhere. Keep the coordinator and public contract independent of that selection.
 
 Probe once and cache the result in `CapabilityCache`, owned by `ScreenshareConfig`. The cache is warmed when the configuration loads, so starting a share or answering an offer never waits for FFmpeg. The settings page refreshes it. A probe that found no FFmpeg runtime is not kept, so installing FFmpeg takes effect without a restart.
 
@@ -59,7 +59,7 @@ if !capabilities.encoders.contains(&config.encoder)
 }
 ```
 
-The [desktop adapter tests](../../../rust/telepathy-core/src/internal/video/platform/desktop_ffmpeg.rs) cover backend discovery, stale settings, local window sizing, process exit, readiness, and the embedded decode samples. The [platform tests](../../../rust/telepathy-core/src/internal/video/platform.rs) cover unsupported targets, caching, and decoder preference.
+The [desktop adapter tests](../../../rust/telepathy-core/src/internal/video/platform/desktop_ffmpeg.rs) cover backend discovery, stale settings, local window sizing, process exit, readiness, and the embedded decode samples. The [platform tests](../../../rust/telepathy-core/src/internal/video/platform/mod.rs) cover unsupported targets, caching, and decoder preference.
 
 ## Related
 

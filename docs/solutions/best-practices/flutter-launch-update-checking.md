@@ -21,6 +21,11 @@ tags: [update-check, version-compare, github-releases, startup, preferences, flu
 
 # Launch-Time Update Checking Against GitHub Releases
 
+Findings: [SEC-035](../../findings/2026-12-19-security-audit/SEC-035-update-checker-accepts-off-origin-and-plain-http.md)
+and [SEC-055](../../findings/2026-12-19-security-audit/SEC-055-default-launch-time-update-check-sends-an-app-id.md),
+fixed on 2026-12-22. The dialog used to open the `html_url` of the response, the privacy policy did not
+mention the request, and the web app made it too.
+
 ## Context
 
 Telepathy needed a way to notify desktop users when a newer release exists
@@ -36,10 +41,10 @@ The implementation has four parts, each with a deliberate shape:
 **1. A result type, never a thrown exception** (`lib/core/utils/update_checker.dart`).
 `UpdateChecker.check()` returns an `UpdateCheckResult` that is one of
 `upToDate`, `updateAvailable`, or `failed`. Every failure path — non-200
-status, malformed JSON, missing `tag_name`/`html_url`, invalid release URL,
+status, malformed JSON, missing `tag_name`,
 timeout, transport error — is funnelled into `UpdateCheckResult.failed` and
 logged via `DebugConsole.warn`. The UI can then stay simple: show the dialog
-only when `availableUpdate != null`, and the launch path ignores failures
+only when `availableVersion != null`, and the launch path ignores failures
 entirely.
 
 **2. Injectable seams for the network and the installed version.**
@@ -65,11 +70,16 @@ HTTP. The check reads `PreferencesController.automaticUpdateChecks`
 (persisted via the options store, default `true`) and shows
 `showUpdateAvailableDialog` through the global `navigatorKey`, since the
 post-frame `context` is not reliable for navigation. The dialog's "View
-Release" action opens the release page with `url_launcher` in
-`LaunchMode.externalApplication` mode. The same checker backs a manual
+Release" action opens `UpdateChecker.releasePage` with `url_launcher` in
+`LaunchMode.externalApplication` mode. That address is constant, and the
+response supplies only the version. The same checker backs a manual
 "check now" button and an opt-out toggle in Settings → General
 (`lib/screens/settings/sections/general.dart`). `lib/mock_main.dart` seeds the
 preference off so mock-mode QA never hits the network or opens the dialog.
+
+`UpdateChecker.supported` is false on the web, where the host serves the current
+version. That skips the check at launch and hides its settings. `PRIVACY.md`
+describes the request, so update it when the request changes.
 
 ## Why This Matters
 
@@ -93,7 +103,7 @@ implementation — a fix to any of them applies everywhere.
   `package_info_plus` reports the bare version.
 - Any external-URL action: prefer `url_launcher` with
   `LaunchMode.externalApplication` and handle a `false` return (log, don't
-  throw).
+  throw). Do not open an address taken from a response.
 
 ## Examples
 
@@ -105,14 +115,16 @@ WidgetsBinding.instance.addPostFrameCallback((_) {
 });
 
 Future<void> _checkForUpdates() async {
-  if (!context.read<PreferencesController>().automaticUpdateChecks) {
+  if (!mounted ||
+      !UpdateChecker.supported ||
+      !context.read<PreferencesController>().automaticUpdateChecks) {
     return;
   }
 
-  final update = (await UpdateChecker().check()).availableUpdate;
+  final version = (await UpdateChecker().check()).availableVersion;
   final navigator = navigatorKey.currentState;
-  if (update != null && navigator?.mounted == true) {
-    await showUpdateAvailableDialog(navigator!.context, update);
+  if (version != null && navigator?.mounted == true) {
+    await showUpdateAvailableDialog(navigator!.context, version);
   }
 }
 ```
@@ -122,10 +134,7 @@ Test seam in `test/core/utils/update_checker_test.dart`:
 ```dart
 final checker = UpdateChecker(
   client: MockClient((request) async {
-    return http.Response(
-      '{"tag_name":"v2.9.0","html_url":"https://github.com/chanderlud/telepathy/releases/tag/v2.9.0"}',
-      200,
-    );
+    return http.Response('{"tag_name":"v2.9.0"}', 200);
   }),
   installedVersion: () async => '2.8.1',
 );

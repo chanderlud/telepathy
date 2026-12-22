@@ -21,7 +21,7 @@ tags: [test-infrastructure, race-free, probes, deterministic-tests, mock-callbac
 
 ## Context
 
-The room-race fix work added substantial integration coverage under `rust/telepathy-core/tests/core_integration_test/room/lifecycle.rs`. The first cut of these tests used `tokio::time::sleep` to wait for the session manager to dial, for contact lookups to occur, and for session statuses to propagate. Three problems surfaced immediately:
+The room-race fix work added substantial integration coverage under `rust/telepathy-core/tests/core_integration_test/room/lifecycle.rs`. The first cut of these tests used `tokio::time::sleep` to wait for the session manager to dial and for session statuses to propagate. Three problems surfaced immediately:
 
 1. **Flakes on slow CI.** A sleep short enough to keep the suite fast (e.g., 250ms) would occasionally fire before the session manager's dial task was scheduled. The test would assert state that had not yet converged.
 2. **Slowness on local runs.** A sleep long enough to be reliable (e.g., 2s) made the suite noticeably slow and made stress runs (`--stress-count 10`) painful.
@@ -33,31 +33,15 @@ A code-review finding on the branch (P2: "Sleep-synchronized race test") made th
 
 **Inject cloneable probe objects into mock callbacks. Each probe records the events the test cares about and exposes a bounded `wait_for(...)` API. Tests await specific conditions, never arbitrary durations.**
 
-Three probes were added in `rust/telepathy-core/tests/core_integration_test/common.rs` and threaded through `construct_mock_callbacks_with_contact_lookup`:
+The probes live in `rust/telepathy-core/tests/core_integration_test/common.rs` and are passed to `recording_callbacks`:
 
-### `ContactLookupProbe` — counts `get_contact` invocations per peer
+### Holding a connection before its session exists
 
-```rust
-#[derive(Clone, Default)]
-pub(super) struct ContactLookupProbe {
-    counts: Arc<Mutex<HashMap<Vec<u8>, usize>>>,
-    changed: Arc<Notify>,
-}
+The core used to ask the frontend for each peer's contact, and `ContactLookupProbe` counted and parked those calls. The core decides alone since 2026-12-22, so there is no lookup to park ([details](../runtime-errors/core-decides-who-may-open-a-session-2026-12-22.md)). Use one of these instead:
 
-impl ContactLookupProbe {
-    fn record(&self, peer_id: &[u8]) {
-        *self.counts.lock().unwrap().entry(peer_id.to_vec()).or_default() += 1;
-        self.changed.notify_waiters();
-    }
-
-    pub(super) async fn wait_for(&self, peer_id: &[u8], expected: usize) {
-        // loop on `Notify::notified()` until count >= expected,
-        // bounded by a 60s timeout that panics with observed vs expected
-    }
-}
-```
-
-Injected into the `get_contact` mock callback. A test that needs peer A to have been looked up twice (e.g., once during contact-list iteration, once during room handshake) calls `probe.wait_for(&peer_a, 2).await` and proceeds the moment the second lookup happens.
+- `StalledRoute` in `session/admission.rs` forwards what a dialer sends and withholds the replies, which holds a real handshake open.
+- A scripted peer (`scripted_peer.rs`) decides when each connection, stream and message happens.
+- An unanswered `session_status(Connecting)` holds an outgoing dial.
 
 ### `SessionStatusProbe` — records the latest `SessionStatus` per peer
 
@@ -128,12 +112,11 @@ The 500ms is a guess. Under load, the dials may not have completed; the assertio
 
 ```rust
 client_a.telepathy.join_room(room_members).await.unwrap();
-contact_lookup_a.wait_for(&peer_b.to_vec(), 2).await;  // exactly two lookups
-assert!(core_a.current_room_generation().await.is_none(),
-        "B must admit A before publishing RoomState");
+wait_for_room_join_count(&call_states_a, &peer_b_str, 1).await;
+wait_for_room_join_count(&call_states_a, &peer_c_str, 1).await;
 ```
 
-The test proceeds the instant the second lookup happens. If the implementation is broken and the second lookup never fires, the probe times out at 60s with a panic that names the expected count and the observed count. The assertion that follows (`current_room_generation().is_none()`) is now a *precondition check*, not a race-sensitive observation.
+The test proceeds once each peer has joined. If one never does, the helper times out at 60s and names the peer. Wait for the state the test asserts. A connected session does not show that the peer has joined the room.
 
 **Negative assertion (no ghost direct call):**
 
@@ -155,7 +138,7 @@ The `accept_probe.opened == 0` check is taken *after* positive convergence on th
 
 - The probes were added in commit `9204217` (initial room-race coverage) and refined in commit `7f77964` (review-feedback pass: P2 finding "Sleep-synchronized race test" became a `SessionStatusProbe` precondition + 2.5s bounded negative poll).
 - All four bug-track docs on this branch rely on these probes for their regression tests:
-  - [Pending Room Admission Registry](../runtime-errors/pending-room-admission-registry-2026-07-28.md) — uses `ContactLookupProbe` to verify the cold-join window.
+  - [Pending Room Admission Registry](../runtime-errors/pending-room-admission-registry-2026-07-28.md) — uses `InputSampleRateGate` to hold a join in the cold-join window.
   - [Room Dial Reconciliation](../runtime-errors/room-dial-reconciliation-2026-07-28.md) — uses `PendingAcceptProbe` for the ghost-direct-call negative assertion.
   - [Deferred Room Predecessor Teardown](../runtime-errors/deferred-room-predecessor-teardown-2026-07-28.md) — uses `wait_for_stable_session_pair` (built on the same probe pattern).
 - The `Notify`-loop `enable()` discipline is documented inline in `wait_for` implementations; copy those rather than re-deriving.

@@ -80,14 +80,13 @@ session.
 
 ## Testing the ordering
 
-`caller_cancel_during_glare_allows_immediate_room_join_without_second_prompt`
-forces the lost-hang-up ordering with `ContactLookupProbe::park_next` on
-Alice. The contact lookup runs before a new session is installed, so parking
-it holds Bob's winning dial on her side until after `end_call`. The test then
-requires Bob's prompt to close within 3 s and both peers to join the room with
-no second prompt.
+`offer_protocol_hang_up_between_sessions_is_withdrawn_on_the_replacement` in
+`call/offer_protocol.rs` forces the lost-hang-up ordering with a scripted callee.
+It ends the session that carried the offer, lets the caller hang up, and only then
+dials the replacement. The withdrawal must be the first thing the caller says on it,
+and the caller can join a room at once.
 
-The previous version of this test called `join_room` on Bob immediately after
+An early version of the test, with two real peers, called `join_room` on Bob immediately after
 Alice's `end_call` returned. That races network delivery of the hang-up even
 without glare: `end_call` only waits for the caller's own slot. Wait for the
 callee to observe cancellation (as the system scenario does with

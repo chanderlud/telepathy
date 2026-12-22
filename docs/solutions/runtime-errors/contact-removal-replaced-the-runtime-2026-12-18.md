@@ -57,12 +57,11 @@ The revision mechanism is scoped to one peer (`runtime/intent.rs`):
 - Dial workers take their token when launched (only while the contact is still
   desired), accept workers when the connection arrives, and room dials at launch
   (rooms admit non-contacts, so a removal before the launch does not affect it).
-  Each races its token through connect, the `Connecting` wait and the contact
-  lookup, and `admit` refuses a session whose token was cancelled.
+  Each races its token through connect and the `Connecting` wait, and `admit` refuses a session whose token was cancelled.
 - `stop_peer` still removes the session and releases a pending slot for the
   peer in one directory turn, and now also cancels the peer's deferred
-  candidate and parked prompt and clears its accepted answer, withdrawn offer
-  and direct attempt.
+  candidate and parked prompt, ends a call held for it, and clears its received and
+  withdrawn offers and its direct attempt.
 - Because the removed peer's attempt is cleared, adding the contact back starts
   a new attempt while the old dial may still be exiting. The iteration defers
   that start (`dial_deferred_behind_retiring_worker`) and launches it when the
@@ -78,7 +77,8 @@ are calling would end that call through the peer-scoped path anyway.
 `RevisionCycles(n)` counts no longer include removals. Tests that used a
 removal to restart a client during a room now rely on the room re-dialing the
 removed member, which is what a transport drop looks like. The collision test
-for a parked bystander accept drains through `restart_manager`. The Flutter
+for a parked bystander accept drained through `restart_manager` until the contact
+lookup it parked in was removed on 2026-12-22. The Flutter
 ux-2 test was deleted: it asserted the UI-lock fix this change makes unnecessary.
 
 ## Prevention
@@ -96,8 +96,8 @@ In `rust/telepathy-core/tests/core_integration_test/`:
   reproductions, now passing).
 - `contact_removal_supersedes_a_start_recorded_before_it` (C9),
   `contact_removal_with_a_dial_in_flight_then_re_add_connects` (C10) and
-  `contact_removal_refuses_the_removed_contacts_parked_accept` (C11). Each fails
-  against a version that only skips `advance`.
-- `race_session_collision_restart_lets_parked_incoming_session_survive` (C12).
+  `a_contact_removed_during_its_handshake_is_refused` in `session/admission.rs`
+  (C11).
+- `a_session_whose_scope_was_cancelled_is_not_published` in `directory/tests.rs` (C12).
 - The unit test `retiring_a_contact_supersedes_only_its_own_recorded_start` in
   `runtime/intent.rs`.

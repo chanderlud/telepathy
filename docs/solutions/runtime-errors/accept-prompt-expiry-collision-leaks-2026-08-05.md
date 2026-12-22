@@ -74,7 +74,7 @@ Two expiries, both anchored to the caller's own offer window (`HELLO_TIMEOUT`,
    negotiation timeout.
 
 Both are covered by deterministic integration tests
-(`parked_accept_prompt_expires_when_caller_hangs_up_before_adoption`,
+(`offer_protocol_parked_prompt_expires_at_the_offers_first_deadline`,
 `reset_sessions_cancels_parked_accept_prompt`,
 `unanswered_accept_prompt_expires_with_caller_offer_window`); the first fails
 without the reaper (the prompt is never cancelled).

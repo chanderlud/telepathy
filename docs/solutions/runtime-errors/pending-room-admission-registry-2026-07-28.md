@@ -127,6 +127,6 @@ The `Drop`-based abort guard converts a class of "remember to clean up at every 
 
 ## Related Issues
 
-- [Room Dial Reconciliation](../room-dial-reconciliation-2026-07-28.md) — the admission registry is one of three coordination mechanisms (alongside `RoomDialScheduler` and `room_reconcile`) that closes room-race classes on this branch.
-- [Deferred Room Predecessor Teardown](../deferred-room-predecessor-teardown-2026-07-28.md) — the registry's owner snapshot is what `release_if_match` uses to release the slot against the exact acquirer.
+- [Room Dial Reconciliation](room-dial-reconciliation-2026-07-28.md) — the admission registry is one of three coordination mechanisms (alongside `RoomDialScheduler` and `room_reconcile`) that closes room-race classes on this branch.
+- [Deferred Room Predecessor Teardown](deferred-room-predecessor-teardown-2026-07-28.md) — the registry's owner snapshot is what `release_if_match` uses to release the slot against the exact acquirer.
 - Branch commit `9204217` ("resolves race conditions in rooms") introduced the registry; commit `7f77964` ("resolves review feedback") added the `PendingRoomJoinGuard` `Drop` guard and removed the 16 manual abort sites.
