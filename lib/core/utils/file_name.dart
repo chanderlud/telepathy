@@ -34,6 +34,8 @@ String sanitizeFileName(String fileName) {
   // The sender may be on any platform, so both separators count.
   String name = p.posix
       .basename(fileName.replaceAll(r'\', '/'))
+      // The base name of a root is a separator.
+      .replaceAll('/', '')
       .replaceAll(_hidden, '')
       .replaceAll(_forbiddenOnWindows, '_')
       .replaceAll(_trailingDotsAndSpaces, '');

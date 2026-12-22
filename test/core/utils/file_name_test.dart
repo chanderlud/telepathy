@@ -95,6 +95,9 @@ void main() {
       '..': 'attachment',
       ' . ': 'attachment',
       '\u202E': 'attachment',
+      '/': 'attachment',
+      '//': 'attachment',
+      r'\': 'attachment',
     });
   });
 
