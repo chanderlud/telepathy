@@ -1,19 +1,17 @@
-import 'dart:typed_data';
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/core/utils/index.dart';
+import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 
-/// Renders attachments for a [ChatMessage].
+/// Renders the attachments of a message.
 class AttachmentList extends StatelessWidget {
-  final List<(String, Uint8List)> attachments;
-  final Map<String, (File?, Image?)> files;
+  final List<ChatAttachment> attachments;
   final void Function(Offset position, File? file) onShowAttachmentMenu;
   final void Function(Image image) onShowImagePreview;
 
   const AttachmentList({
     super.key,
     required this.attachments,
-    required this.files,
     required this.onShowAttachmentMenu,
     required this.onShowImagePreview,
   });
@@ -21,30 +19,23 @@ class AttachmentList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final widgets = attachments.map((attachment) {
-      final file = files[attachment.$1];
-
-      if (file == null) {
-        DebugConsole.debug('Attachment file is null');
-        return Text('Attachment: ${attachment.$1}');
-      }
-
-      // Image preview.
-      if (file.$2 != null) {
+      final Image? preview = attachment.preview;
+      if (preview != null) {
         return Container(
           width: 500,
           margin: const EdgeInsets.symmetric(vertical: 5),
           child: TpPressable(
-            semanticLabel: 'Preview ${attachment.$1}',
+            semanticLabel: 'Preview ${attachment.name}',
             borderRadius: BorderRadius.circular(context.tp.radii.sm),
             // The image is its own affordance; a tint over it would only
             // wash out the picture.
             showStateOverlay: false,
-            onPressed: () => onShowImagePreview(file.$2!),
+            onPressed: () => onShowImagePreview(preview),
             onSecondaryTapDown: (details) =>
-                onShowAttachmentMenu(details.globalPosition, file.$1),
+                onShowAttachmentMenu(details.globalPosition, attachment.file),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(context.tp.radii.sm),
-              child: file.$2!,
+              child: preview,
             ),
           ),
         );
@@ -55,8 +46,8 @@ class AttachmentList extends StatelessWidget {
       return TpPressable(
         isButton: false,
         onSecondaryTapDown: (details) =>
-            onShowAttachmentMenu(details.globalPosition, file.$1),
-        child: Text('Attachment: ${attachment.$1}'),
+            onShowAttachmentMenu(details.globalPosition, attachment.file),
+        child: Text('Attachment: ${attachment.name}'),
       );
     }).toList();
 

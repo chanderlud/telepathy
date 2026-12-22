@@ -1,6 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:telepathy/core/utils/io_shim.dart';
+import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/chat/message_item.dart';
 
@@ -17,13 +17,15 @@ const String _longMessage =
 
 Widget _message(String text, {required bool isSender}) {
   return MessageItem(
-    message: FakeChatMessage(
-      text: text,
-      senderPeerId: isSender ? 'me' : 'ada-lovelace',
-      time: '14:06',
+    entry: ChatEntry(
+      FakeChatMessage(
+        text: text,
+        senderPeerId: isSender ? 'me' : 'ada-lovelace',
+        time: '14:06',
+      ),
+      const <ChatAttachment>[],
     ),
     isSender: isSender,
-    files: const <String, (File?, Image?)>{},
     onShowAttachmentMenu: (_, __) {},
     onShowImagePreview: (_) {},
   );
