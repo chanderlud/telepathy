@@ -483,7 +483,7 @@ impl DirectoryState {
     }
 
     /// Retires a deleted contact in one turn: removes its session, releases its
-    /// pending call, and clears its candidate, parked prompt, withdrawn
+    /// pending call, and clears its candidate, parked prompt, prompt pause, withdrawn
     /// and received offers, and direct attempt. Every other peer is
     /// untouched.
     pub(crate) fn stop_peer(&mut self, peer: PublicKey) -> Option<Arc<SessionState>> {
@@ -493,6 +493,7 @@ impl DirectoryState {
         }
         self.candidates.cancel_peer(peer);
         self.prompts.cancel_peer(peer);
+        self.prompts.lift_limit(peer);
         self.withdrawn.clear_peer(peer);
         self.held_calls.end_peer(peer);
         self.incoming_offers.clear_peer(peer);
@@ -1302,6 +1303,23 @@ mod tests {
             .expect("the current session activates its call");
         assert_eq!(active.state, CallSlotState::ActiveDirect);
         assert_eq!(active.generation, owner.generation);
+    }
+
+    #[test]
+    fn a_removed_contact_starts_without_its_prompt_pause() {
+        let (mut directory, _slot) = directory();
+        let peer = SecretKey::generate().public();
+        let other = SecretKey::generate().public();
+        for declined in [peer, other] {
+            assert!(directory.prompts.may_open(declined));
+            directory.prompts.declined(declined);
+            assert!(!directory.prompts.may_open(declined));
+        }
+
+        directory.stop_peer(peer);
+
+        assert!(directory.prompts.may_open(peer));
+        assert!(!directory.prompts.may_open(other));
     }
 
     #[tokio::test]
