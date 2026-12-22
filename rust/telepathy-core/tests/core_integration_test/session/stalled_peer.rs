@@ -337,3 +337,41 @@ async fn a_rejection_that_ends_the_session_reaches_the_peer() {
     );
     peer.shut_down_promptly().await;
 }
+
+/// A session flushes its last messages after its loop has ended. A call handed to it then
+/// would be dropped without a word.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_is_refused_while_the_contacts_only_session_finishes() {
+    let mut peer = ScriptedContact::dial(STALLING_WINDOW).await;
+    let mut offer = ScriptedControl::hello(OFFER);
+    if let ScriptedControl::Hello { sample_rate, .. } = &mut offer {
+        *sample_rate = 0;
+    }
+    // The client refuses this offer and ends the session. The refusal does not fit the
+    // window, so the session keeps waiting for it to arrive.
+    send_scripted_control(&mut peer.send, offer).await;
+    wait_for_log_line(
+        &[
+            "invalid_audio_header_rejected",
+            &peer.contact.get_peer_id().to_string(),
+        ],
+        "the client ends the session",
+    )
+    .await;
+    assert!(
+        peer.client
+            .telepathy
+            .session_id(&peer.contact.get_peer_id())
+            .await
+            .is_some(),
+        "precondition: the session has not finished its last write"
+    );
+
+    let started = timeout(PROMPTLY, peer.client.telepathy.start_call(&peer.contact))
+        .await
+        .expect("the start is answered");
+
+    assert!(started.is_err(), "no session can place this call");
+    assert_eq!(peer.slot(), CallSlotState::Idle);
+    peer.shut_down_promptly().await;
+}
