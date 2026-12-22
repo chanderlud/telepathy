@@ -130,18 +130,9 @@ Future<void> main(List<String> args) async {
       return false;
     }
 
-    List<int> bytes;
-
-    if (ringtone == null) {
-      bytes = await readSeaBytes('incoming');
-    } else {
-      bytes = ringtone;
-    }
-
-    FlutterSoundHandle? handle = await playSoundEffect(
+    FlutterSoundHandle? handle = await playIncomingRingtone(
       player: soundPlayer,
-      bytes: bytes,
-      sound: 'incoming',
+      customRingtone: ringtone,
     );
 
     if (navigatorKey.currentState == null ||
