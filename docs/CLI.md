@@ -98,7 +98,6 @@ frontend.
 |---|---|---|
 | `manager_stopped` | the `manager_active(Stopped)` callback | not allowed |
 | `session_connecting` | the `session_status(Connecting)` callback | optional filter |
-| `get_contact` | the contact lookup; the answer is taken when the call arrives | optional filter |
 | `audio_input_sample_rate` | the audio host's input format query (call and room setup) | not allowed |
 | `audio_input_open` | the audio host's input open (call and room controller setup) | not allowed |
 | `call_ended` | the terminal `call_state` `CallEnded` delivery; every other call state is delivered at once | not allowed |
@@ -287,7 +286,7 @@ Emitted if the caller hangs up before the prompt is answered:
 Emitted when a frontend callback or audio host call parks on an armed stall:
 
 ```json
-{"kind":"event","type":"callback_stalled","callback":"get_contact","contact_id":"bob"}
+{"kind":"event","type":"callback_stalled","callback":"session_connecting","contact_id":"bob"}
 ```
 
 #### `callback_crashed`

@@ -2380,15 +2380,6 @@ async def _park_outgoing_dial(alice: CliProcess) -> None:
     await _wait_for_stall(alice, index, "session_connecting", "bob")
 
 
-async def _park_incoming_accept(alice: CliProcess, bob: CliProcess) -> None:
-    """bob dials alice; her accept parks in the get_contact lookup, after the
-    QUIC handshake and before the session is installed (manager_dials-2)."""
-    index = len(alice.stdout_lines())
-    await _arm_stall(alice, "alice", "get_contact", "bob")
-    await _send_ok(bob, "bob", {"cmd": "start_session", "args": {"contact_id": "alice"}})
-    await _wait_for_stall(alice, index, "get_contact", "bob")
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
 async def test_session_restart_manager_with_parked_outgoing_dial(
@@ -2472,75 +2463,12 @@ async def test_session_shutdown_with_parked_outgoing_dial(
     await _expect_clean_exit(alice, "alice")
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
-async def test_session_restart_manager_with_parked_incoming_accept(
-    topology: TopologyManager,
-    cli_pair: dict[str, CliProcess],
-    profile: NetworkProfile,
-) -> None:
-    """manager_dials-2, session_collision-1: an accept parked in get_contact across restart.
-
-    The released accept must not install a session on the torn-down manager
-    iteration: restart_manager returns and a fresh session connects.
-    """
-    _ = topology, profile
-    alice = cli_pair["alice"]
-    bob = cli_pair["bob"]
-    alice_peer_id, bob_peer_id = await _add_pair_contacts(alice, bob)
-    await _park_incoming_accept(alice, bob)
-
-    teardown_index = len(alice.stdout_lines())
-    restart = _start_teardown(alice, {"cmd": "restart_manager"})
-    await _aim_after_manager_teardown(alice, teardown_index)
-    await _release_stall(alice, "alice", "get_contact")
-    await _expect_teardown_ack(
-        restart,
-        "alice",
-        "restart_manager",
-        finding="manager_dials-2 / session_collision-1",
-        situation="after the accept parked in get_contact was released",
-    )
-    await _expect_fresh_session(alice, bob, alice_peer_id, bob_peer_id)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
-async def test_session_remove_contact_with_parked_incoming_accept(
-    room_cli_three: RoomCliGroup,
-    profile: NetworkProfile,
-) -> None:
-    """session_collision-2: deleting a contact while another contact's accept is parked.
-
-    alice has a live session to bob; carol dials her and the accept parks in
-    alice's get_contact lookup for carol. alice deletes bob, which retires only
-    bob (fix plan phase 3; before, it tore the iteration down under the parked
-    accept). bob has no session afterwards and a session to carol connects.
-    The torn-down-iteration case is covered in core by
-    race_session_collision_restart_lets_parked_incoming_session_survive.
-    """
-    _ = profile
-    await _remove_contact_while_parked(
-        room_cli_three.actors,
-        stall_kind="get_contact",
-        park=_park_accept_from_carol,
-        finding="session_collision-2",
-    )
-
-
 async def _park_dial_to_carol(alice: CliProcess, carol: CliProcess) -> None:
     _ = carol
     index = len(alice.stdout_lines())
     await _arm_stall(alice, "alice", "session_connecting", "carol")
     await _send_ok(alice, "alice", {"cmd": "start_session", "args": {"contact_id": "carol"}})
     await _wait_for_stall(alice, index, "session_connecting", "carol")
-
-
-async def _park_accept_from_carol(alice: CliProcess, carol: CliProcess) -> None:
-    index = len(alice.stdout_lines())
-    await _arm_stall(alice, "alice", "get_contact", "carol")
-    await _send_ok(carol, "carol", {"cmd": "start_session", "args": {"contact_id": "alice"}})
-    await _wait_for_stall(alice, index, "get_contact", "carol")
 
 
 async def _remove_contact_while_parked(

@@ -162,12 +162,12 @@ mod tests {
     #[test]
     fn stall_commands_parse_and_are_control_commands() {
         let stall = parse(
-            r#"{"id":"3","cmd":"stall_callback","args":{"kind":"get_contact","contact_id":"bob"}}"#,
+            r#"{"id":"3","cmd":"stall_callback","args":{"kind":"session_connecting","contact_id":"bob"}}"#,
         );
         assert!(stall.is_control());
         assert!(matches!(
             stall,
-            Command::StallCallback { kind: StallKind::GetContact, contact_id: Some(ref id) } if id == "bob"
+            Command::StallCallback { kind: StallKind::SessionConnecting, contact_id: Some(ref id) } if id == "bob"
         ));
 
         let release =

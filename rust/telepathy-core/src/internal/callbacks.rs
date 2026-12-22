@@ -1,6 +1,6 @@
 use crate::internal::runtime::JoinHandle;
 use crate::types::{
-    CallState, ChatMessage, Contact, ManagerState, SessionStatus, Statistics, VideoLifecycleEvent,
+    CallState, ChatMessage, ManagerState, SessionStatus, Statistics, VideoLifecycleEvent,
 };
 use iroh::PublicKey;
 use std::future::Future;
@@ -18,13 +18,9 @@ pub trait CoreCallbacks {
 
     fn call_state(&self, status: CallState) -> impl Future<Output = ()> + Send;
 
-    fn get_contacts(&self) -> impl Future<Output = Vec<Contact>> + Send;
-
     fn manager_state(&self, state: ManagerState) -> impl Future<Output = ()> + Send;
 
     fn video_lifecycle(&self, event: VideoLifecycleEvent) -> impl Future<Output = ()> + Send;
-
-    fn get_contact(&self, peer_id: Vec<u8>) -> impl Future<Output = Option<Contact>> + Send;
 
     fn get_accept_handle(
         &self,

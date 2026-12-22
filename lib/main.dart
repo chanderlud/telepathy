@@ -168,17 +168,6 @@ Future<void> main(List<String> args) async {
     return result;
   }
 
-  /// called when a contact is needed in the backend
-  Contact? getContact(Uint8List peerId) {
-    try {
-      Contact? contact = profilesController.contacts.values
-          .firstWhere((Contact contact) => contact.idEq(id: peerId));
-      return contact.pubClone();
-    } catch (_) {
-      return null;
-    }
-  }
-
   /// called when the call state changes
   FutureOr<void> callState(CallState state) async {
     if (await isForUnseenCall(state,
@@ -248,17 +237,10 @@ Future<void> main(List<String> args) async {
     );
   }
 
-  /// called when the backend wants to start sessions
-  List<Contact> getContacts(_) {
-    return profilesController.contacts.values.map((c) => c.pubClone()).toList();
-  }
-
   FlutterCallbacks callbacks = FlutterCallbacks(
       acceptCall: acceptCall,
-      getContact: getContact,
       callState: callState,
       sessionStatus: stateController.updateSession,
-      getContacts: getContacts,
       statistics: statisticsController.setStatistics,
       messageReceived: chatStateController.messageReceived,
       managerActive: stateController.setSessionManager,

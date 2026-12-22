@@ -28,10 +28,6 @@ pub enum StallKind {
     ManagerStopped,
     /// The session_status(Connecting) callback, optionally for one contact.
     SessionConnecting,
-    /// The get_contact lookup, optionally for one contact. The lookup result
-    /// is taken when the call arrives, so a parked lookup answers with what
-    /// the frontend knew at that time.
-    GetContact,
     /// The audio host's input_sample_rate query (call and room setup).
     AudioInputSampleRate,
     /// The audio host's open_input (call and room controller setup).
@@ -47,7 +43,7 @@ pub enum StallKind {
 
 impl StallKind {
     pub fn accepts_contact(self) -> bool {
-        matches!(self, Self::SessionConnecting | Self::GetContact)
+        matches!(self, Self::SessionConnecting)
     }
 }
 
@@ -55,7 +51,6 @@ impl StallKind {
 pub enum StallTarget<'a> {
     Any,
     PeerId(&'a str),
-    PeerBytes(&'a [u8]),
 }
 
 struct Gate {
@@ -82,7 +77,6 @@ impl Gate {
         match target {
             StallTarget::Any => true,
             StallTarget::PeerId(peer) => contact.peer_id() == *peer,
-            StallTarget::PeerBytes(peer) => contact.id_eq(peer.to_vec()),
         }
     }
 
@@ -292,13 +286,6 @@ mod tests {
             .expect("valid contact")
     }
 
-    fn peer_bytes(peer: &str) -> Vec<u8> {
-        (0..peer.len())
-            .step_by(2)
-            .map(|index| u8::from_str_radix(&peer[index..index + 2], 16).expect("hex"))
-            .collect()
-    }
-
     fn stalls() -> (Stalls, UnboundedReceiver<Event>) {
         let (tx, rx) = unbounded_channel();
         (Stalls::new(tx), rx)
@@ -331,46 +318,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn contact_stall_parks_only_that_contact_until_released() {
-        let (stalls, mut events) = stalls();
-        stalls.arm(StallKind::GetContact, Some(contact("bob", BOB_PEER)));
-
-        let carol = peer_bytes(CAROL_PEER);
-        timeout(
-            Duration::from_secs(1),
-            stalls.hold(StallKind::GetContact, StallTarget::PeerBytes(&carol)),
-        )
-        .await
-        .expect("another contact's lookup must not park");
-        assert!(events.try_recv().is_err());
-
-        let parked = {
-            let stalls = stalls.clone();
-            tokio::spawn(async move {
-                let bob = peer_bytes(BOB_PEER);
-                stalls
-                    .hold(StallKind::GetContact, StallTarget::PeerBytes(&bob))
-                    .await;
-            })
-        };
-        let event = timeout(Duration::from_secs(1), events.recv())
-            .await
-            .expect("parked call is announced")
-            .expect("event channel open");
-        assert_eq!(
-            stalled(event),
-            (StallKind::GetContact, Some("bob".to_string()))
-        );
-        assert!(!parked.is_finished());
-
-        assert!(stalls.release(StallKind::GetContact));
-        timeout(Duration::from_secs(1), parked)
-            .await
-            .expect("release unparks the lookup")
-            .expect("task ran");
-    }
-
-    #[tokio::test]
     async fn session_stall_matches_peer_id_strings() {
         let (stalls, mut events) = stalls();
         stalls.arm(StallKind::SessionConnecting, Some(contact("bob", BOB_PEER)));
@@ -394,7 +341,11 @@ mod tests {
             })
         };
         let event = events.recv().await.expect("announced");
-        assert_eq!(stalled(event).0, StallKind::SessionConnecting);
+        assert_eq!(
+            stalled(event),
+            (StallKind::SessionConnecting, Some("bob".to_string()))
+        );
+        assert!(!parked.is_finished());
         stalls.release_all();
         timeout(Duration::from_secs(1), parked)
             .await

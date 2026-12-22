@@ -18,8 +18,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::error;
 
 type DartVoid<A> = Arc<Mutex<dyn Fn(A) -> DartFnFuture<anyhow::Result<()>> + Send>>;
-type DartMethod<A, R> = Arc<Mutex<dyn Fn(A) -> DartFnFuture<R> + Send>>;
 type AcceptCallArgs = (String, Option<Vec<u8>>, FrontendNotify);
+type AcceptCall = Arc<Mutex<dyn Fn(AcceptCallArgs) -> DartFnFuture<bool> + Send>>;
 type SessionStatusArgs = (String, SessionStatus);
 type ManagerActiveArgs = ManagerState;
 
@@ -316,19 +316,13 @@ impl Telepathy {
 #[frb(opaque)]
 pub struct FlutterCallbacks {
     /// Prompts the user to accept a call
-    accept_call: DartMethod<AcceptCallArgs, bool>,
-
-    /// Fetches a contact from the front end
-    get_contact: DartMethod<Vec<u8>, Option<Contact>>,
+    accept_call: AcceptCall,
 
     /// Notifies the frontend that the call has disconnected or reconnected
     call_state: DartVoid<CallState>,
 
     /// Alerts the UI when the status of a session changes
     session_status: DartVoid<SessionStatusArgs>,
-
-    /// Starts a session for each of the UI's contacts
-    get_contacts: DartMethod<(), Vec<Contact>>,
 
     /// Used to report statistics to the frontend
     statistics: DartVoid<Statistics>,
@@ -344,13 +338,10 @@ pub struct FlutterCallbacks {
 
 impl FlutterCallbacks {
     #[frb(sync)]
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         accept_call: impl Fn(AcceptCallArgs) -> DartFnFuture<bool> + Send + 'static,
-        get_contact: impl Fn(Vec<u8>) -> DartFnFuture<Option<Contact>> + Send + 'static,
         call_state: impl Fn(CallState) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
         session_status: impl Fn(SessionStatusArgs) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
-        get_contacts: impl Fn(()) -> DartFnFuture<Vec<Contact>> + Send + 'static,
         statistics: impl Fn(Statistics) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
         message_received: impl Fn(ChatMessage) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
         manager_active: impl Fn(ManagerActiveArgs) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
@@ -360,10 +351,8 @@ impl FlutterCallbacks {
     ) -> Self {
         Self {
             accept_call: Arc::new(Mutex::new(accept_call)),
-            get_contact: Arc::new(Mutex::new(get_contact)),
             call_state: Arc::new(Mutex::new(call_state)),
             session_status: Arc::new(Mutex::new(session_status)),
-            get_contacts: Arc::new(Mutex::new(get_contacts)),
             statistics: Arc::new(Mutex::new(statistics)),
             message_received: Arc::new(Mutex::new(message_received)),
             manager_active: Arc::new(Mutex::new(manager_active)),
@@ -384,8 +373,4 @@ async fn notify<A>(void: &DartVoid<A>, args: A) {
     if let Err(error) = (void.lock().await)(args).await {
         error!(event = "frontend_callback_failed", %error);
     }
-}
-
-async fn invoke<A, R>(method: &DartMethod<A, R>, args: A) -> R {
-    (method.lock().await)(args).await
 }

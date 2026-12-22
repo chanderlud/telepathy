@@ -60,9 +60,6 @@ class MockContact implements Contact {
   Future<PublicKey> getPeerId() async => MockPublicKey();
 
   @override
-  bool idEq({required List<int> id}) => false;
-
-  @override
   String nickname() => _nickname;
 
   @override

@@ -1486,10 +1486,6 @@ impl CoreCallbacks for RecordingCoreCallbacks {
         }
     }
 
-    async fn get_contacts(&self) -> Vec<Contact> {
-        Vec::new()
-    }
-
     async fn manager_state(&self, state: ManagerState) {
         if let Some(exact) = &self.exact_lifecycle {
             exact.observe(&state);
@@ -1503,10 +1499,6 @@ impl CoreCallbacks for RecordingCoreCallbacks {
         if let Some(observe) = &self.video_lifecycle {
             observe(event).await;
         }
-    }
-
-    async fn get_contact(&self, _peer_id: Vec<u8>) -> Option<Contact> {
-        None
     }
 
     fn get_accept_handle(

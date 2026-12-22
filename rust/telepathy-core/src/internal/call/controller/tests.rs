@@ -80,7 +80,6 @@ impl DirectCall {
         let (chat_sender, chats) = unbounded_channel();
         let callbacks = NativeCallbacks::new(
             |_, _, response, _| response.send(true).unwrap(),
-            |_| Box::pin(async { None }),
             {
                 let connected = connected.clone();
                 move |state| {
@@ -97,7 +96,6 @@ impl DirectCall {
                 }
             },
             |_| Box::pin(async {}),
-            |_| Box::pin(async { Vec::new() }),
             |_| Box::pin(async {}),
             move |message| {
                 let chat_sender = chat_sender.clone();

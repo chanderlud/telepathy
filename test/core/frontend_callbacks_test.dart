@@ -20,10 +20,8 @@ void main() {
     final List<ManagerState> received = <ManagerState>[];
     final FlutterCallbacks callbacks = FlutterCallbacks(
       acceptCall: (_) => false,
-      getContact: (_) => null,
       callState: (_) {},
       sessionStatus: (_) {},
-      getContacts: (_) => <Contact>[],
       statistics: (_) {},
       messageReceived: (_) {},
       managerActive: (ManagerState state) {

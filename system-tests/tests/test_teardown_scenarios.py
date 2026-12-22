@@ -31,7 +31,6 @@ __all__ = [
     "test_race_audit_end_call_stops_audio_test_and_shutdown_exits",
     "test_race_audit_removing_bystander_contact_keeps_active_call",
     "test_race_audit_shutdown_acked_while_call_ended_callback_is_parked",
-    "test_race_audit_shutdown_during_accept_lookup",
 ]
 
 SCENARIOS_ROOT = Path(__file__).resolve().parents[1] / "scenarios"
@@ -193,21 +192,4 @@ async def test_race_audit_call_controller_not_pinned_by_parked_chat_delivery(
         "call-video-2-1",
         "the call controller waited on a parked chat delivery, so the peer's hang-up was "
         "never read and CallEnded and the shutdown ack did not arrive",
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
-async def test_race_audit_shutdown_during_accept_lookup(
-    topology: TopologyManager,
-    cli_pair: dict[str, CliProcess],
-    profile: NetworkProfile,
-) -> None:
-    """C2 (fix plan phase 1): a contact lookup parked in the accept worker must not pin shutdown."""
-    _ = topology, profile
-    await _run_scenario_or_fail(
-        "shutdown_during_accept_lookup.yaml",
-        cli_pair,
-        "C2",
-        "shutdown waited for the frontend to identify the incoming peer",
     )

@@ -40,8 +40,6 @@ impl Hub {
     }
 
     pub fn build_callbacks(&self) -> NativeCallbacks {
-        let contacts_for_get_contact = Arc::clone(&self.contacts);
-        let contacts_for_get_contacts = Arc::clone(&self.contacts);
         let prompts_for_accept = Arc::clone(&self.pending_prompts);
         let tx_for_accept = self.event_tx.clone();
         let tx_for_call_state = self.event_tx.clone();
@@ -50,7 +48,6 @@ impl Hub {
         let tx_for_message = self.event_tx.clone();
         let tx_for_manager = self.event_tx.clone();
         let tx_for_video = self.event_tx.clone();
-        let stalls_for_get_contact = self.stalls.clone();
         let stalls_for_session_status = self.stalls.clone();
         let stalls_for_call_state = self.stalls.clone();
         let stalls_for_statistics = self.stalls.clone();
@@ -103,20 +100,6 @@ impl Hub {
                     }
                 });
             },
-            move |peer_id| {
-                let contacts = Arc::clone(&contacts_for_get_contact);
-                let stalls = stalls_for_get_contact.clone();
-                Box::pin(async move {
-                    let found = {
-                        let guard = contacts.read().await;
-                        guard.values().find(|c| c.id_eq(peer_id.clone())).cloned()
-                    };
-                    stalls
-                        .hold(StallKind::GetContact, StallTarget::PeerBytes(&peer_id))
-                        .await;
-                    found
-                })
-            },
             move |state| {
                 let tx = tx_for_call_state.clone();
                 let stalls = stalls_for_call_state.clone();
@@ -137,13 +120,6 @@ impl Hub {
                             .await;
                     }
                     let _ = tx.send(Event::SessionStatus { peer, status });
-                })
-            },
-            move |_| {
-                let contacts = Arc::clone(&contacts_for_get_contacts);
-                Box::pin(async move {
-                    let guard = contacts.read().await;
-                    guard.values().cloned().collect()
                 })
             },
             move |stats| {

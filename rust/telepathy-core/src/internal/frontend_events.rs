@@ -398,13 +398,11 @@ pub(crate) mod tests {
         let recorded = Arc::clone(&states);
         let events = FrontendEvents::new(Arc::new(NativeCallbacks::new(
             |_, _, _, _| {},
-            |_| Box::pin(async { None }),
             move |state| {
                 recorded.lock().unwrap().push(state);
                 Box::pin(async {})
             },
             |_| Box::pin(async {}),
-            |_| Box::pin(async { Vec::new() }),
             |_| Box::pin(async {}),
             |_| Box::pin(async {}),
             |_| Box::pin(async {}),
@@ -441,10 +439,8 @@ pub(crate) mod tests {
         };
         let callbacks = NativeCallbacks::new(
             |_, _, _, _| {},
-            |_| Box::pin(async { None }),
             |_| Box::pin(async {}),
             session_status,
-            |_| Box::pin(async { Vec::new() }),
             |_| Box::pin(async {}),
             |_| Box::pin(async {}),
             |_| Box::pin(async {}),

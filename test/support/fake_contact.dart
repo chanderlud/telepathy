@@ -19,9 +19,6 @@ class FakeContact implements Contact {
   Future<PublicKey> getPeerId() async => FakePublicKey();
 
   @override
-  bool idEq({required List<int> id}) => false;
-
-  @override
   String nickname() => _contactNickname;
 
   @override
