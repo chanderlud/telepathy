@@ -21,7 +21,7 @@ impl CoreCallbacks for FlutterCallbacks {
     }
 
     fn call_state(&self, status: CallState) -> impl Future<Output = ()> + Send {
-        invoke(&self.call_state, status)
+        notify(&self.call_state, status)
     }
 
     fn get_contacts(&self) -> impl Future<Output = Vec<Contact>> + Send {
@@ -53,7 +53,7 @@ impl CoreCallbacks for FlutterCallbacks {
     }
 
     fn message_received(&self, chat_message: ChatMessage) -> impl Future<Output = ()> + Send {
-        invoke(&self.message_received, chat_message)
+        notify(&self.message_received, chat_message)
     }
 
     fn statistics_callback(&self) -> FlutterStatisticsCallback {
@@ -65,6 +65,6 @@ impl CoreCallbacks for FlutterCallbacks {
 
 impl CoreStatisticsCallback for FlutterStatisticsCallback {
     fn post(&self, stats: Statistics) -> impl Future<Output = ()> + Send {
-        invoke(&self.inner, stats)
+        notify(&self.inner, stats)
     }
 }

@@ -5947,10 +5947,17 @@ fn wire__crate__flutter__utils__validate_peer_id_impl(
 
 fn decode_DartFn_Inputs_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerChatMessage_Output_unit_AnyhowException(
     dart_opaque: flutter_rust_bridge::DartOpaque,
-) -> impl Fn(ChatMessage) -> flutter_rust_bridge::DartFnFuture<()> {
+) -> impl Fn(
+    ChatMessage,
+) -> flutter_rust_bridge::DartFnFuture<
+    std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error>,
+> {
     use flutter_rust_bridge::IntoDart;
 
-    async fn body(dart_opaque: flutter_rust_bridge::DartOpaque, arg0: ChatMessage) -> () {
+    async fn body(
+        dart_opaque: flutter_rust_bridge::DartOpaque,
+        arg0: ChatMessage,
+    ) -> std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error> {
         let args = vec![arg0.into_into_dart().into_dart()];
         let message = FLUTTER_RUST_BRIDGE_HANDLER
             .dart_fn_invoke(dart_opaque, args)
@@ -5966,7 +5973,6 @@ fn decode_DartFn_Inputs_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRu
             _ => unreachable!(),
         };
         deserializer.end();
-        let ans = ans.expect("Dart throws exception but Rust side assume it is not failable");
         ans
     }
 
@@ -5979,13 +5985,17 @@ fn decode_DartFn_Inputs_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRu
 }
 fn decode_DartFn_Inputs_call_state_Output_unit_AnyhowException(
     dart_opaque: flutter_rust_bridge::DartOpaque,
-) -> impl Fn(crate::types::CallState) -> flutter_rust_bridge::DartFnFuture<()> {
+) -> impl Fn(
+    crate::types::CallState,
+) -> flutter_rust_bridge::DartFnFuture<
+    std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error>,
+> {
     use flutter_rust_bridge::IntoDart;
 
     async fn body(
         dart_opaque: flutter_rust_bridge::DartOpaque,
         arg0: crate::types::CallState,
-    ) -> () {
+    ) -> std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error> {
         let args = vec![arg0.into_into_dart().into_dart()];
         let message = FLUTTER_RUST_BRIDGE_HANDLER
             .dart_fn_invoke(dart_opaque, args)
@@ -6001,7 +6011,6 @@ fn decode_DartFn_Inputs_call_state_Output_unit_AnyhowException(
             _ => unreachable!(),
         };
         deserializer.end();
-        let ans = ans.expect("Dart throws exception but Rust side assume it is not failable");
         ans
     }
 
@@ -6046,13 +6055,17 @@ fn decode_DartFn_Inputs_list_prim_u_8_strict_Output_opt_box_autoadd_Auto_Owned_R
 }
 fn decode_DartFn_Inputs_manager_state_Output_unit_AnyhowException(
     dart_opaque: flutter_rust_bridge::DartOpaque,
-) -> impl Fn(crate::types::ManagerState) -> flutter_rust_bridge::DartFnFuture<()> {
+) -> impl Fn(
+    crate::types::ManagerState,
+) -> flutter_rust_bridge::DartFnFuture<
+    std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error>,
+> {
     use flutter_rust_bridge::IntoDart;
 
     async fn body(
         dart_opaque: flutter_rust_bridge::DartOpaque,
         arg0: crate::types::ManagerState,
-    ) -> () {
+    ) -> std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error> {
         let args = vec![arg0.into_into_dart().into_dart()];
         let message = FLUTTER_RUST_BRIDGE_HANDLER
             .dart_fn_invoke(dart_opaque, args)
@@ -6068,7 +6081,6 @@ fn decode_DartFn_Inputs_manager_state_Output_unit_AnyhowException(
             _ => unreachable!(),
         };
         deserializer.end();
-        let ans = ans.expect("Dart throws exception but Rust side assume it is not failable");
         ans
     }
 
@@ -6116,13 +6128,17 @@ fn decode_DartFn_Inputs_record_string_opt_list_prim_u_8_strict_auto_owned_rust_o
 }
 fn decode_DartFn_Inputs_record_string_session_status_Output_unit_AnyhowException(
     dart_opaque: flutter_rust_bridge::DartOpaque,
-) -> impl Fn((String, crate::types::SessionStatus)) -> flutter_rust_bridge::DartFnFuture<()> {
+) -> impl Fn(
+    (String, crate::types::SessionStatus),
+) -> flutter_rust_bridge::DartFnFuture<
+    std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error>,
+> {
     use flutter_rust_bridge::IntoDart;
 
     async fn body(
         dart_opaque: flutter_rust_bridge::DartOpaque,
         arg0: (String, crate::types::SessionStatus),
-    ) -> () {
+    ) -> std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error> {
         let args = vec![arg0.into_into_dart().into_dart()];
         let message = FLUTTER_RUST_BRIDGE_HANDLER
             .dart_fn_invoke(dart_opaque, args)
@@ -6138,7 +6154,6 @@ fn decode_DartFn_Inputs_record_string_session_status_Output_unit_AnyhowException
             _ => unreachable!(),
         };
         deserializer.end();
-        let ans = ans.expect("Dart throws exception but Rust side assume it is not failable");
         ans
     }
 
@@ -6151,13 +6166,17 @@ fn decode_DartFn_Inputs_record_string_session_status_Output_unit_AnyhowException
 }
 fn decode_DartFn_Inputs_statistics_Output_unit_AnyhowException(
     dart_opaque: flutter_rust_bridge::DartOpaque,
-) -> impl Fn(crate::types::Statistics) -> flutter_rust_bridge::DartFnFuture<()> {
+) -> impl Fn(
+    crate::types::Statistics,
+) -> flutter_rust_bridge::DartFnFuture<
+    std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error>,
+> {
     use flutter_rust_bridge::IntoDart;
 
     async fn body(
         dart_opaque: flutter_rust_bridge::DartOpaque,
         arg0: crate::types::Statistics,
-    ) -> () {
+    ) -> std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error> {
         let args = vec![arg0.into_into_dart().into_dart()];
         let message = FLUTTER_RUST_BRIDGE_HANDLER
             .dart_fn_invoke(dart_opaque, args)
@@ -6173,7 +6192,6 @@ fn decode_DartFn_Inputs_statistics_Output_unit_AnyhowException(
             _ => unreachable!(),
         };
         deserializer.end();
-        let ans = ans.expect("Dart throws exception but Rust side assume it is not failable");
         ans
     }
 
@@ -6218,13 +6236,17 @@ fn decode_DartFn_Inputs_unit_Output_list_Auto_Owned_RustOpaque_flutter_rust_brid
 }
 fn decode_DartFn_Inputs_video_lifecycle_event_Output_unit_AnyhowException(
     dart_opaque: flutter_rust_bridge::DartOpaque,
-) -> impl Fn(crate::types::VideoLifecycleEvent) -> flutter_rust_bridge::DartFnFuture<()> {
+) -> impl Fn(
+    crate::types::VideoLifecycleEvent,
+) -> flutter_rust_bridge::DartFnFuture<
+    std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error>,
+> {
     use flutter_rust_bridge::IntoDart;
 
     async fn body(
         dart_opaque: flutter_rust_bridge::DartOpaque,
         arg0: crate::types::VideoLifecycleEvent,
-    ) -> () {
+    ) -> std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error> {
         let args = vec![arg0.into_into_dart().into_dart()];
         let message = FLUTTER_RUST_BRIDGE_HANDLER
             .dart_fn_invoke(dart_opaque, args)
@@ -6240,7 +6262,6 @@ fn decode_DartFn_Inputs_video_lifecycle_event_Output_unit_AnyhowException(
             _ => unreachable!(),
         };
         deserializer.end();
-        let ans = ans.expect("Dart throws exception but Rust side assume it is not failable");
         ans
     }
 

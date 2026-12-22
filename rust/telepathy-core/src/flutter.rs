@@ -8,14 +8,16 @@ use crate::internal::TelepathyHandle;
 use crate::internal::runtime::PreparedIdentitySwitch as InternalPreparedIdentitySwitch;
 use crate::overlay::Overlay;
 pub use crate::types::*;
+use flutter_rust_bridge::for_generated::anyhow;
 use flutter_rust_bridge::{DartFnFuture, frb};
 use std::sync::Arc;
 pub use telepathy_audio::Host;
 use telepathy_audio::devices::CpalAudioHost;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+use tracing::error;
 
-type DartVoid<A> = Arc<Mutex<dyn Fn(A) -> DartFnFuture<()> + Send>>;
+type DartVoid<A> = Arc<Mutex<dyn Fn(A) -> DartFnFuture<anyhow::Result<()>> + Send>>;
 type DartMethod<A, R> = Arc<Mutex<dyn Fn(A) -> DartFnFuture<R> + Send>>;
 type AcceptCallArgs = (String, Option<Vec<u8>>, FrontendNotify);
 type SessionStatusArgs = (String, SessionStatus);
@@ -333,13 +335,15 @@ impl FlutterCallbacks {
     pub fn new(
         accept_call: impl Fn(AcceptCallArgs) -> DartFnFuture<bool> + Send + 'static,
         get_contact: impl Fn(Vec<u8>) -> DartFnFuture<Option<Contact>> + Send + 'static,
-        call_state: impl Fn(CallState) -> DartFnFuture<()> + Send + 'static,
-        session_status: impl Fn(SessionStatusArgs) -> DartFnFuture<()> + Send + 'static,
+        call_state: impl Fn(CallState) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
+        session_status: impl Fn(SessionStatusArgs) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
         get_contacts: impl Fn(()) -> DartFnFuture<Vec<Contact>> + Send + 'static,
-        statistics: impl Fn(Statistics) -> DartFnFuture<()> + Send + 'static,
-        message_received: impl Fn(ChatMessage) -> DartFnFuture<()> + Send + 'static,
-        manager_active: impl Fn(ManagerActiveArgs) -> DartFnFuture<()> + Send + 'static,
-        video_lifecycle: impl Fn(VideoLifecycleEvent) -> DartFnFuture<()> + Send + 'static,
+        statistics: impl Fn(Statistics) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
+        message_received: impl Fn(ChatMessage) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
+        manager_active: impl Fn(ManagerActiveArgs) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
+        video_lifecycle: impl Fn(VideoLifecycleEvent) -> DartFnFuture<anyhow::Result<()>>
+        + Send
+        + 'static,
     ) -> Self {
         Self {
             accept_call: Arc::new(Mutex::new(accept_call)),
@@ -360,8 +364,13 @@ pub struct FlutterStatisticsCallback {
     inner: DartVoid<Statistics>,
 }
 
+/// Delivers one observation. The bridge returns an exception the callback threw
+/// as an error, which costs that observation alone. A signature without the
+/// `Result` would make the bridge panic in the task that delivers all of them.
 async fn notify<A>(void: &DartVoid<A>, args: A) {
-    (void.lock().await)(args).await
+    if let Err(error) = (void.lock().await)(args).await {
+        error!(event = "frontend_callback_failed", %error);
+    }
 }
 
 async fn invoke<A, R>(method: &DartMethod<A, R>, args: A) -> R {
