@@ -131,7 +131,6 @@ where
         let mut cancel_prompt = None;
         let mut accept_handle = None;
         let mut prompt_generation = None;
-        let mut answer_transferred = false;
         let declined = ProtocolMessage::Reject {
             offer_id: args.offer_id,
             reason: RejectReason::Declined,
@@ -190,12 +189,15 @@ where
                     let (handle, cancel) = transfer.into_prompt();
                     cancel_prompt = Some(cancel);
                     accept_handle = Some(handle);
-                } else if io.directory.answers().take_matching(peer, args.offer_id) {
+                } else if io.directory.incoming_offers().carry_acceptance(
+                    peer,
+                    args.offer_id,
+                    io.state.id,
+                ) {
                     // The user already accepted this same offer on a session that a dial
                     // collision replaced; answer the caller's re-driven offer instead of
                     // prompting again.
                     info!(event = "accepted_answer_transferred", peer.id = %peer);
-                    answer_transferred = true;
                 } else {
                     // Only direct calls show an accept prompt; room calls auto-accept.
                     let cancel = Arc::new(Notify::new());
@@ -361,8 +363,10 @@ where
                         // Keep the user's answer to this offer: if a dial collision replaces this
                         // session, the caller re-drives the same offer on the replacement, which
                         // applies this answer.
-                        if prompt_guard.is_some() || answer_transferred {
-                            io.directory.answers().record(peer, args.offer_id);
+                        if prompt_guard.is_some() {
+                            io.directory
+                                .incoming_offers()
+                                .accept(peer, args.offer_id, io.state.id);
                         }
 
                         match self.calls.setup(&self.rooms, peer).await {
@@ -438,6 +442,10 @@ where
                                     HandshakeDispatch::Completed => {
                                         io.keep_alive.reset();
                                         Ok(IncomingNegotiationOutcome::HandshakeComplete)
+                                    }
+                                    HandshakeDispatch::SessionLost => {
+                                        io.keep_alive.reset();
+                                        Ok(IncomingNegotiationOutcome::SessionLost)
                                     }
                                     HandshakeDispatch::SessionStopped => {
                                         Ok(IncomingNegotiationOutcome::SessionStopped)
@@ -584,6 +592,9 @@ struct IncomingRoomDecision {
 pub(in crate::internal::session) enum IncomingNegotiationOutcome {
     /// Handshake finished; session loop continues (`Ok(true)`).
     HandshakeComplete,
+    /// The accepted call ran until its session went away; the session loop
+    /// continues (`Ok(true)`) and reads the transport's own ending.
+    SessionLost,
     /// Negotiation ended without handshake; session loop continues (`Ok(true)`).
     ContinueSession,
     /// Session was stopped during negotiation; exit session loop (`Ok(false)`).
@@ -593,6 +604,12 @@ pub(in crate::internal::session) enum IncomingNegotiationOutcome {
 impl IncomingNegotiationOutcome {
     pub(in crate::internal::session) fn to_outcome(&self) -> bool {
         !matches!(self, Self::SessionStopped)
+    }
+
+    /// Whether the session went away under the offer, so the caller may re-drive
+    /// it on a replacement.
+    pub(in crate::internal::session) fn session_lost(&self) -> bool {
+        matches!(self, Self::SessionStopped | Self::SessionLost)
     }
 }
 

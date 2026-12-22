@@ -9,6 +9,7 @@ pub(super) use outgoing::OutgoingCallArgs;
 
 use super::idle::SessionIo;
 use crate::internal::Result;
+use crate::internal::call::CallClose;
 use crate::internal::call::slot::{CallSlotState, PendingDirectCallSlot};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::collision::should_keep_new_session;
@@ -68,7 +69,8 @@ where
             Ok(HandshakeDispatch::Completed)
         } else if let Some(_slot) = pending_slot.take() {
             match Box::pin(self.calls.call_handshake(io, call_state, accepted_offer)).await {
-                Ok(()) => Ok(HandshakeDispatch::Completed),
+                Ok(CallClose::Ended) => Ok(HandshakeDispatch::Completed),
+                Ok(CallClose::SessionLost) => Ok(HandshakeDispatch::SessionLost),
                 Err(error) if error.is_session_stopped() => Ok(HandshakeDispatch::SessionStopped),
                 Err(error) => Err(error),
             }
@@ -130,6 +132,8 @@ where
 /// Result of routing a negotiated call into room or direct handshake.
 pub(super) enum HandshakeDispatch {
     Completed,
+    /// The call ran and ended because its session went away.
+    SessionLost,
     SessionStopped,
 }
 

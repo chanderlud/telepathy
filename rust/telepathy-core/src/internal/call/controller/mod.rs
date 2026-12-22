@@ -114,7 +114,7 @@ where
         io: &mut SessionIo<'_>,
         call_state: EarlyCallState,
         accepted_offer: Option<u64>,
-    ) -> Result<()> {
+    ) -> Result<CallClose> {
         let state = io.state;
         let call_slot = &self.call_slot;
         let Some(expected_active) = call_slot.activate_direct_call(call_state.peer)? else {
@@ -165,8 +165,7 @@ where
         // `HandshakeDispatch::SessionStopped`); every other error path emits the
         // user-facing copy here.
         let terminal_payload = match result.as_ref() {
-            Ok(Some((message, remote))) => Some((message.clone(), *remote)),
-            Ok(None) => None,
+            Ok(ending) => ending.notice.clone(),
             Err(error) if !error.is_session_stopped() => {
                 let message = CallEndMessage::from_error(error);
                 Some((message.into_string(), false))
@@ -186,7 +185,7 @@ where
             write_message(io.send, &message).await?;
         }
 
-        result.map(|_| ())
+        result.map(|ending| ending.close)
     }
 
     /// Runs the call's audio and controller, then stops video and audio. Returns
@@ -206,7 +205,7 @@ where
         call_state: EarlyCallState,
         owner: CallSlotSnapshot,
         accepted_offer: Option<u64>,
-    ) -> Result<Option<(String, bool)>> {
+    ) -> Result<CallEnding> {
         let mut audio = self
             .devices
             .start_call_audio(
@@ -263,17 +262,30 @@ where
             );
         }
 
-        let call_ended = match outcome {
+        let ending = match outcome {
             Ok(CallControllerOutcome::Notify { message, remote }) => {
                 info!(event = "call_controller_result", remote, message = %message);
-                Some((message, remote))
+                CallEnding::notify(message, remote, CallClose::Ended)
             }
+            Ok(CallControllerOutcome::PeerLostSession { message }) => {
+                info!(event = "call_controller_peer_lost_session", message = %message);
+                CallEnding::notify(message, true, CallClose::SessionLost)
+            }
+            Ok(CallControllerOutcome::Silent) => CallEnding::silent(CallClose::Ended),
+            Ok(CallControllerOutcome::Replaced) => CallEnding::silent(CallClose::SessionLost),
             Err(error) => {
                 error!(event = "call_controller_error", error = %error);
-                let message = CallEndMessage::from_error(&error);
-                Some((message.into_string(), false))
+                let close = if error.is_session_critical() {
+                    CallClose::SessionLost
+                } else {
+                    CallClose::Ended
+                };
+                CallEnding::notify(
+                    CallEndMessage::from_error(&error).into_string(),
+                    false,
+                    close,
+                )
             }
-            _ => None,
         };
 
         // Video before audio: its workers share the connection, and every video
@@ -283,7 +295,7 @@ where
         info!(event = "call_controller_done_notifying_stop_io");
         audio.stop().await?;
         info!(event = "call_controller_returned");
-        Ok(call_ended)
+        Ok(ending)
     }
 
     /// Controller for normal calls
@@ -385,9 +397,10 @@ where
                         ProtocolMessage::Goodbye { reason } => {
                             debug!(event = "call_goodbye_received", ?reason);
                             let message = CallEndMessage::from_goodbye_reason(reason).into_string();
-                            break Ok(CallControllerOutcome::Notify {
-                                message,
-                                remote: true,
+                            break Ok(if reason.is_session_loss() {
+                                CallControllerOutcome::PeerLostSession { message }
+                            } else {
+                                CallControllerOutcome::Notify { message, remote: true }
                             });
                         },
                         ProtocolMessage::Chat { text, attachments } => {
@@ -431,7 +444,50 @@ where
 
 enum CallControllerOutcome {
     Silent,
-    Notify { message: String, remote: bool },
+    Notify {
+        message: String,
+        remote: bool,
+    },
+    /// The peer's session went away under the call.
+    PeerLostSession {
+        message: String,
+    },
+    /// A collision winner replaced this session.
+    Replaced,
+}
+
+/// Why a direct call is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CallClose {
+    /// A side ended the call, or it failed.
+    Ended,
+    /// The session under the call went away. The caller may re-drive the call on
+    /// a replacement.
+    SessionLost,
+}
+
+/// How a call ended and what the frontend hears about it.
+struct CallEnding {
+    /// The end message and whether the remote side caused it. A silent ending
+    /// has none.
+    notice: Option<(String, bool)>,
+    close: CallClose,
+}
+
+impl CallEnding {
+    fn notify(message: String, remote: bool, close: CallClose) -> Self {
+        Self {
+            notice: Some((message, remote)),
+            close,
+        }
+    }
+
+    fn silent(close: CallClose) -> Self {
+        Self {
+            notice: None,
+            close,
+        }
+    }
 }
 
 /// The call a controller runs: the slot snapshot it owns, its peer and, when
@@ -453,15 +509,15 @@ async fn session_teardown_outcome(
     peer: PublicKey,
     state: &SessionState,
 ) -> CallControllerOutcome {
-    if state.stop_session.is_cancelled()
-        && directory.relation(peer, state.id).await != SessionRelation::Replaced
-    {
+    if !state.stop_session.is_cancelled() {
+        CallControllerOutcome::Silent
+    } else if directory.relation(peer, state.id).await == SessionRelation::Replaced {
+        CallControllerOutcome::Replaced
+    } else {
         CallControllerOutcome::Notify {
             message: CallEndMessage::from_error(&ErrorKind::SessionStopped.into()).into_string(),
             remote: false,
         }
-    } else {
-        CallControllerOutcome::Silent
     }
 }
 

@@ -9,7 +9,7 @@ use super::candidates::{
     PendingSessionCandidateResolution, PendingSessionCandidateResolutionOutcome,
 };
 use super::continuity::{InFlightDials, IncomingOffers, OutgoingOffers, WithdrawnOffers};
-use super::prompts::{AcceptedAnswerRegistry, PendingAcceptTransferRegistry};
+use super::prompts::PendingAcceptTransferRegistry;
 use crate::internal::Result;
 use crate::internal::call::slot::{
     CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState, OutgoingSlotDecision,
@@ -139,7 +139,6 @@ pub(crate) struct DirectoryState {
     changes: watch::Sender<u64>,
     pub(super) candidates: PendingSessionCandidateRegistry,
     pub(super) prompts: PendingAcceptTransferRegistry,
-    pub(super) answers: AcceptedAnswerRegistry,
     pub(super) offers: OutgoingOffers,
     pub(super) withdrawn: WithdrawnOffers,
     pub(super) incoming_offers: IncomingOffers,
@@ -161,7 +160,6 @@ impl DirectoryState {
             changes: watch::channel(0).0,
             candidates: Default::default(),
             prompts: Default::default(),
-            answers: Default::default(),
             offers: Default::default(),
             withdrawn: Default::default(),
             incoming_offers: Default::default(),
@@ -477,8 +475,8 @@ impl DirectoryState {
     }
 
     /// Retires a deleted contact in one turn: removes its session, releases its
-    /// pending call, and clears its candidate, parked prompt, accepted answer,
-    /// withdrawn and received offers, and direct attempt. Every other peer is
+    /// pending call, and clears its candidate, parked prompt, withdrawn
+    /// and received offers, and direct attempt. Every other peer is
     /// untouched.
     pub(crate) fn stop_peer(&mut self, peer: PublicKey) -> Option<Arc<SessionState>> {
         let removed = self.sessions.remove(&peer);
@@ -487,7 +485,6 @@ impl DirectoryState {
         }
         self.candidates.cancel_peer(peer);
         self.prompts.cancel_peer(peer);
-        self.answers.clear_peer(peer);
         self.withdrawn.clear_peer(peer);
         self.incoming_offers.clear_peer(peer);
         let changed = self.availability.terminalize(peer);
@@ -507,7 +504,6 @@ impl DirectoryState {
         }
         self.candidates.cancel_all();
         self.prompts.cancel_all();
-        self.answers.clear();
         self.withdrawn.clear_all();
         self.incoming_offers.clear_all();
         if let Err(error) = self.call_slot.clear_pending_direct() {

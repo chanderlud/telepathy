@@ -19,9 +19,7 @@ pub(crate) use availability::IncomingCandidateLease;
 pub(crate) use continuity::{
     InFlightDial, InFlightDials, IncomingOffers, OutgoingOffers, WithdrawnOffers,
 };
-pub(crate) use prompts::{
-    AcceptPromptGuard, AcceptedAnswerRegistry, PendingAcceptTransferRegistry, PromptOffer,
-};
+pub(crate) use prompts::{AcceptPromptGuard, PendingAcceptTransferRegistry, PromptOffer};
 pub(crate) use state::{
     Admission, CallStart, DirectoryState, IncomingReservation, Rearm, ReplacementProgress,
     Retirement, SessionErrorEnd, SessionRelation, StatusDecision,
@@ -60,7 +58,6 @@ pub(crate) struct DirectoryHandle {
     turns: mpsc::Sender<Turn>,
     exited: CancellationToken,
     prompts: PendingAcceptTransferRegistry,
-    answers: AcceptedAnswerRegistry,
     offers: OutgoingOffers,
     withdrawn: WithdrawnOffers,
     incoming_offers: IncomingOffers,
@@ -84,7 +81,6 @@ impl DirectoryHandle {
             turns,
             exited: exited.clone(),
             prompts: state.prompts.clone(),
-            answers: state.answers.clone(),
             offers: state.offers.clone(),
             withdrawn: state.withdrawn.clone(),
             incoming_offers: state.incoming_offers.clone(),
@@ -146,10 +142,6 @@ impl DirectoryHandle {
 
     pub(crate) fn prompts(&self) -> &PendingAcceptTransferRegistry {
         &self.prompts
-    }
-
-    pub(crate) fn answers(&self) -> &AcceptedAnswerRegistry {
-        &self.answers
     }
 
     pub(crate) fn offers(&self) -> &OutgoingOffers {

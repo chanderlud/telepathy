@@ -1,5 +1,4 @@
-//! Accept prompts parked across a collision replacement and answers kept for a
-//! re-driven offer.
+//! Accept prompts parked across a collision replacement.
 use crate::internal::HELLO_TIMEOUT;
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
 use crate::internal::runtime::{JoinHandle, spawn_task};
@@ -58,57 +57,6 @@ impl PendingAcceptTransfer {
 #[derive(Clone, Default)]
 pub(crate) struct PendingAcceptTransferRegistry {
     inner: Arc<StdMutex<HashMap<PublicKey, PendingAcceptTransfer>>>,
-}
-
-/// The user's accepted answer to one of a peer's call offers.
-pub(crate) struct AcceptedAnswer {
-    offer_id: u64,
-    accepted_at: Instant,
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct AcceptedAnswerRegistry {
-    inner: Arc<StdMutex<HashMap<PublicKey, AcceptedAnswer>>>,
-}
-
-impl AcceptedAnswerRegistry {
-    /// Records that the user accepted `peer`'s offer `offer_id`.
-    pub(crate) fn record(&self, peer: PublicKey, offer_id: u64) {
-        self.inner.lock().unwrap().insert(
-            peer,
-            AcceptedAnswer {
-                offer_id,
-                accepted_at: Instant::now(),
-            },
-        );
-    }
-
-    /// Takes the answer for `peer` and reports whether it answers `offer_id`: the same
-    /// offer re-driven after a collision replaced the session it was accepted on,
-    /// within the caller's offer window. A different offer is a new call and prompts.
-    pub(crate) fn take_matching(&self, peer: PublicKey, offer_id: u64) -> bool {
-        let Some(answer) = self.inner.lock().unwrap().remove(&peer) else {
-            return false;
-        };
-        answer.offer_id == offer_id && answer.accepted_at.elapsed() < PARKED_ACCEPT_TRANSFER_TIMEOUT
-    }
-
-    /// Whether the user's recorded answer for `peer` accepts `offer_id`, without
-    /// taking it.
-    pub(crate) fn holds(&self, peer: PublicKey, offer_id: u64) -> bool {
-        self.inner.lock().unwrap().get(&peer).is_some_and(|answer| {
-            answer.offer_id == offer_id
-                && answer.accepted_at.elapsed() < PARKED_ACCEPT_TRANSFER_TIMEOUT
-        })
-    }
-
-    pub(crate) fn clear(&self) {
-        self.inner.lock().unwrap().clear();
-    }
-
-    pub(crate) fn clear_peer(&self, peer: PublicKey) {
-        self.inner.lock().unwrap().remove(&peer);
-    }
 }
 
 /// Owns a pending accept prompt while the session waits on it. Dropping the guard (the

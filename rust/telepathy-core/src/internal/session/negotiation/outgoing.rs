@@ -119,7 +119,7 @@ where
                     )
                     .await?
                 {
-                    HandshakeDispatch::Completed => {
+                    HandshakeDispatch::Completed | HandshakeDispatch::SessionLost => {
                         io.keep_alive.reset();
                         Ok(HelloResponse::Completed)
                     }
@@ -256,7 +256,7 @@ where
                             )
                             .await?
                         {
-                            HandshakeDispatch::Completed => {
+                            HandshakeDispatch::Completed | HandshakeDispatch::SessionLost => {
                                 io.keep_alive.reset();
                                 Ok(HelloResponse::Completed)
                             }

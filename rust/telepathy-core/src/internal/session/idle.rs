@@ -272,12 +272,12 @@ where
                             .buffered_offer_deadline
                             .take_if(|(buffered, _)| *buffered == offered)
                             .map_or(offer.deadline, |(_, deadline)| deadline.min(offer.deadline));
-                        if offer.withdrawn {
+                        if offer.is_withdrawn() {
                             info!(event = "incoming_offer_withdrawn_discarded", peer.id = %peer, offer.id = offered);
                             return Ok(true);
                         }
                         if Instant::now() >= offer_deadline_on_arrival
-                            && !io.directory.answers().holds(peer, offered)
+                            && !offer.is_accepted()
                         {
                             info!(event = "incoming_offer_expired_discarded", peer.id = %peer, offer.id = offered);
                             _ = write_message(
@@ -348,8 +348,20 @@ where
                             offer_deadline,
                         },
                     )
-                    .await?;
-                Ok(outcome.to_outcome())
+                    .await;
+                // An acceptance ends with the call it was given for. Only a session lost
+                // under that call leaves it standing, for the caller to re-drive the offer
+                // on the replacement.
+                let session_lost = match &outcome {
+                    Ok(outcome) => outcome.session_lost(),
+                    Err(error) => error.is_session_critical(),
+                };
+                if !session_lost {
+                    io.directory
+                        .incoming_offers()
+                        .retire_acceptance(peer, offer_id);
+                }
+                Ok(outcome?.to_outcome())
             }
             _ = io.state.start_call_requested(&self.call_slot, StartPermitUse::Dial) => {
                 let room = self.rooms.active_for(&contact.peer_id).await;
