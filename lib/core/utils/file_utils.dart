@@ -13,4 +13,5 @@
 /// - Web: Returns `null` (no `dart:io` `File`), and also returns `null` on error.
 library;
 
+export 'file_name.dart';
 export 'file_utils_web.dart' if (dart.library.io) 'file_utils_native.dart';

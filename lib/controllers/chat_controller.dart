@@ -117,7 +117,8 @@ class ChatStateController extends ChangeNotifier {
   void messageReceived(ChatMessage message) async {
     final List<(String, Uint8List)> received = message.attachments();
     final ChatEntry entry = ChatEntry(message, [
-      for (final (String name, _) in received) ChatAttachment(name),
+      for (final (String name, _) in received)
+        ChatAttachment(sanitizeFileName(name)),
     ]);
     _addEntry(entry);
 

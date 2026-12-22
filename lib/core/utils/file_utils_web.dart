@@ -2,6 +2,7 @@ import 'dart:js_interop';
 import 'dart:typed_data';
 
 import 'package:telepathy/core/utils/console.dart';
+import 'package:telepathy/core/utils/file_name.dart';
 import 'package:telepathy/core/utils/io_shim.dart';
 import 'package:web/web.dart' as web;
 
@@ -27,7 +28,7 @@ Future<File?> saveToDownloads(Uint8List fileBytes, String fileName) async {
     try {
       final anchor = web.HTMLAnchorElement()
         ..href = url
-        ..download = fileName
+        ..download = sanitizeFileName(fileName)
         ..style.display = 'none';
 
       web.document.body?.append(anchor);
