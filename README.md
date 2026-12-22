@@ -108,3 +108,9 @@ enables high quality real-time performance on any device with remarkably low res
 ## Learn More
 - Article: [chanchan.dev](https://chanchan.dev/work/telepathy)
 - Contact: [me@chanchan.dev](mailto:me@chanchan.dev)
+
+## Star History
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chanderlud/telepathy/star-history/star-history-dark.svg">
+  <img alt="Star history chart" src="https://raw.githubusercontent.com/chanderlud/telepathy/star-history/star-history-light.svg">
+</picture>
