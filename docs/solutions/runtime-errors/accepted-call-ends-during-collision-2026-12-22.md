@@ -1,0 +1,63 @@
+---
+title: A Dial Collision Ended an Accepted Call on Screen While It Went On
+date: 2026-12-22
+category: docs/solutions/runtime-errors/
+module: telepathy-core call slot and session directory
+problem_type: runtime_error
+component: service_object
+severity: high
+symptoms:
+  - "The callee's frontend receives Connected, CallEnded and Connected for one accepted call"
+  - "The call screen closes but the microphone stays open"
+root_cause: async_timing
+resolution_type: code_fix
+related_components:
+  - rust/telepathy-core/src/internal/directory/held_call.rs
+  - rust/telepathy-core/src/internal/directory/state.rs
+  - rust/telepathy-core/src/internal/call/slot.rs
+  - rust/telepathy-core/src/internal/call/controller/mod.rs
+  - lib/core/utils/unseen_call.dart
+tags: [session-collision, glare, call-slot, call-state, re-drive]
+---
+
+# A Dial Collision Ended an Accepted Call on Screen While It Went On
+
+Finding: [SEC-001](../../findings/2026-12-19-security-audit/SEC-001-replaying-an-accepted-offer-id-after-the-call-en.md).
+
+## Problem
+
+When a dial collision replaced the session under an accepted call, the callee reported the call as
+ended, then answered the caller's re-driven offer and reported it connected. The app returns to idle
+on `CallEnded` and ignored a `Connected` while it showed no call. The call went on with nothing on
+screen. No attacker was needed.
+
+## Solution
+
+An accepted call whose session is lost keeps its slot in `AwaitingRedrive`, under the same
+generation. `HeldCalls` owns the wait and the end message, and whoever takes the call out resolves
+it, so that happens once.
+
+| What happens | Result |
+|---|---|
+| The caller sends the same offer on another session | The call continues and the frontend hears nothing |
+| The user hangs up | The slot is free when `end_call` returns, with no event |
+| The acceptance expires, the caller withdraws, the contact is removed or the manager stops | The slot is released, then the frontend gets one `CallEnded` |
+
+- The wait ends with the acceptance, at most ten seconds after the user's answer. A fixed two seconds
+  was too short, because over a relay the caller can take longer to finish the replacement. A session
+  lost after that ends the call at once.
+- The wait runs on a task of its own. A deferred candidate that carries the re-driven offer is
+  promoted only after the old session has finished.
+- An offer on the session that was reported lost gets `Busy`.
+- As a last resort, `isForUnseenCall` ends a call that connects while the app shows none.
+
+## Tests
+
+`a_call_moves_to_the_replacement_session_without_ending` and the `a_held_call_ends_once_*` tests in
+`call/accepted_offers.rs`, and `test/core/utils/unseen_call_test.dart`. No test covers a session lost
+after the acceptance expired.
+
+## Prevention
+
+Give a gap between two owners an owner of its own. Releasing the slot and reporting the end later
+would let another call start during the wait and then be ended by the late event.
