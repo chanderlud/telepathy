@@ -1,4 +1,5 @@
 use crate::internal::Result;
+use crate::internal::call::slot::{CallSlot, CallSlotSnapshot};
 use crate::internal::error::AudioStreamError;
 use crate::internal::media::{AudioControls, EarlyCallState, StatisticsCollectorState};
 use crate::internal::messages::AudioHeader;
@@ -24,19 +25,15 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, warn};
 
 /// Device access for a call or room. Workers share live controls without
-/// retaining the runtime, session directory or call slot.
+/// retaining the runtime or session directory.
 #[derive(Clone)]
 pub(crate) struct AudioDevices<H> {
     host: H,
     pub(crate) controls: Arc<AudioControls>,
+    /// Holds the web build's microphone until the owning call's audio starts.
     #[cfg(target_family = "wasm")]
-    web_input: WebInput,
+    call_slot: CallSlot,
 }
-
-/// The web build's microphone input for the next call. Directory turns install
-/// into it, so it is locked synchronously and never across an await.
-#[cfg(target_family = "wasm")]
-type WebInput = Arc<std::sync::Mutex<Option<WebAudioWrapper>>>;
 
 /// The error a call gets when the web build has no microphone input to use.
 #[cfg(target_family = "wasm")]
@@ -45,46 +42,45 @@ fn web_input_missing() -> crate::internal::error::Error {
         .into()
 }
 
-#[cfg(target_family = "wasm")]
-fn lock_web_input(
-    input: &std::sync::Mutex<Option<WebAudioWrapper>>,
-) -> std::sync::MutexGuard<'_, Option<WebAudioWrapper>> {
-    input
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 /// Audio input a public start opened before its directory turn. The turn
-/// installs it just before it notifies the session, so the session never sets
-/// up a call without it, and an input that was never installed closes when the
-/// start drops it. Native builds open their input during call setup and stage
-/// nothing.
+/// that acquires the call slot also installs it there, before it notifies the
+/// session, so the session never sets up a call without it. An input that was
+/// never installed closes when the start drops it. Native builds open their
+/// input during call setup and stage nothing.
 #[derive(Clone, Default)]
 pub(crate) struct StagedCallInput {
     #[cfg(target_family = "wasm")]
-    staged: Option<(Arc<std::sync::Mutex<Option<WebAudioWrapper>>>, WebInput)>,
+    staged: Arc<std::sync::Mutex<Option<WebAudioWrapper>>>,
 }
 
 impl StagedCallInput {
-    /// Installs the staged input as the next call's input. Runs inside a
-    /// directory turn, so it never waits.
-    pub(crate) fn install(&self) {
+    /// Moves the staged input into the call slot `owner` just acquired. Runs
+    /// inside a directory turn, so it never waits.
+    #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
+    pub(crate) fn install(&self, call_slot: &CallSlot, owner: CallSlotSnapshot) -> Result<()> {
         #[cfg(target_family = "wasm")]
-        if let Some((staged, target)) = &self.staged
-            && let Some(wrapper) = lock_web_input(staged).take()
         {
-            *lock_web_input(target) = Some(wrapper);
+            let staged = self
+                .staged
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(input) = staged {
+                call_slot.install_web_input(owner, input)?;
+            }
         }
+        Ok(())
     }
 }
 
 impl<H: AudioHost> AudioDevices<H> {
-    pub(crate) fn new(host: H, controls: Arc<AudioControls>) -> Self {
+    #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
+    pub(crate) fn new(host: H, controls: Arc<AudioControls>, call_slot: &CallSlot) -> Self {
         Self {
             host,
             controls,
             #[cfg(target_family = "wasm")]
-            web_input: Default::default(),
+            call_slot: call_slot.clone(),
         }
     }
 
@@ -92,14 +88,13 @@ impl<H: AudioHost> AudioDevices<H> {
         Ok(self.host.list_all_devices()?)
     }
 
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn clear_web_input(&self) {
-        *lock_web_input(&self.web_input) = None;
-    }
-
     /// helper method to set up audio input stack using the telepathy-audio library
+    ///
+    /// `owner` is the call slot this input belongs to.
+    #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
     pub(crate) async fn setup_input(
         &self,
+        owner: CallSlotSnapshot,
         codec_options: (bool, bool, f32),
         statistics_state: &StatisticsCollectorState,
         end_call: &Arc<Notify>,
@@ -157,8 +152,9 @@ impl<H: AudioHost> AudioDevices<H> {
             // `setup_call` opens the input for every call kind, so it is
             // present here; a call that reaches this without it ends with an
             // input error instead of a panic that would take down the app.
-            let wrapper = lock_web_input(&self.web_input)
-                .take()
+            let wrapper = self
+                .call_slot
+                .take_web_input(owner)?
                 .ok_or_else(web_input_missing)?;
 
             builder = builder.web_audio_wrapper(wrapper);
@@ -211,14 +207,20 @@ impl<H: AudioHost> AudioDevices<H> {
     }
 
     /// helper method to set up EarlyCallState
-    pub(crate) async fn setup_call(&self, peer: PublicKey) -> Result<EarlyCallState> {
-        // The web build opens the microphone on demand. Outgoing starts, room
-        // joins and the audio test install it before they get here; an
-        // accepted incoming call does not, so open it now. A failure (no
-        // device, permission refused) is a setup error the negotiation
-        // already reports to both sides.
+    ///
+    /// `owner` is the call slot the setup is for. A member's leg of a room call
+    /// passes none, because the room owns the slot and its input.
+    #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
+    pub(crate) async fn setup_call(
+        &self,
+        peer: PublicKey,
+        owner: Option<CallSlotSnapshot>,
+    ) -> Result<EarlyCallState> {
+        // The web build opens the microphone here, except for an outgoing start,
+        // which installed it already. A failure (no device, permission refused)
+        // is a setup error the caller already reports.
         #[cfg(target_family = "wasm")]
-        self.ensure_web_input().await?;
+        let input_sample_rate = self.ensure_web_input(owner).await?;
 
         let audio = &self.controls;
         // rnnoise requires a 48kHz sample rate
@@ -227,10 +229,7 @@ impl<H: AudioHost> AudioDevices<H> {
         } else {
             cfg_if::cfg_if! {
                 if #[cfg(target_family = "wasm")] {
-                    lock_web_input(&self.web_input)
-                        .as_ref()
-                        .ok_or_else(web_input_missing)?
-                        .sample_rate as u32
+                    input_sample_rate
                 } else {
                     let device_id = audio.input_device.lock().await;
                     self.host.input_sample_rate(device_id.as_deref())?
@@ -250,35 +249,29 @@ impl<H: AudioHost> AudioDevices<H> {
         })
     }
 
-    #[cfg(target_family = "wasm")]
-    pub(crate) async fn init_web_audio(&self) -> Result<()> {
-        let wrapper = WebAudioWrapper::new().await?;
-        *lock_web_input(&self.web_input) = Some(wrapper);
-        Ok(())
-    }
-
-    /// Opens the microphone unless an input is already installed. The open
-    /// awaits outside the lock, so an input that a start installed meanwhile
-    /// wins and the one opened here is closed.
+    /// Opens the microphone for `owner` unless the call slot already holds one,
+    /// and returns its sample rate. Without an owner the microphone closes again
+    /// once its rate is known. An owner that lost the slot meanwhile gets no
+    /// error: its negotiation checks that itself and ends as the loss requires.
     ///
     /// The browser calls behind `WebAudioWrapper::new` are not `Send`, and
     /// the session that sets up an incoming call runs on a `Send` task, so the
     /// wrapper is opened on a local task and handed back over a channel.
     #[cfg(target_family = "wasm")]
-    async fn ensure_web_input(&self) -> Result<()> {
-        if lock_web_input(&self.web_input).is_some() {
-            return Ok(());
+    async fn ensure_web_input(&self, owner: Option<CallSlotSnapshot>) -> Result<u32> {
+        if let Some(sample_rate) = self.call_slot.web_input_sample_rate()? {
+            return Ok(sample_rate);
         }
         let (opened, receiver) = tokio::sync::oneshot::channel();
         crate::internal::runtime::spawn_local_task(async move {
             let _ = opened.send(WebAudioWrapper::new().await);
         });
         let wrapper = receiver.await.map_err(|_| web_input_missing())??;
-        let mut input = lock_web_input(&self.web_input);
-        if input.is_none() {
-            *input = Some(wrapper);
+        let sample_rate = wrapper.sample_rate as u32;
+        if let Some(owner) = owner {
+            self.call_slot.install_web_input(owner, wrapper)?;
         }
-        Ok(())
+        Ok(sample_rate)
     }
 
     /// Opens the input a public start needs before its directory turn, which
@@ -288,10 +281,7 @@ impl<H: AudioHost> AudioDevices<H> {
             if #[cfg(target_family = "wasm")] {
                 let wrapper = WebAudioWrapper::new().await?;
                 Ok(StagedCallInput {
-                    staged: Some((
-                        Arc::new(std::sync::Mutex::new(Some(wrapper))),
-                        Arc::clone(&self.web_input),
-                    )),
+                    staged: Arc::new(std::sync::Mutex::new(Some(wrapper))),
                 })
             } else {
                 Ok(StagedCallInput::default())
@@ -307,12 +297,13 @@ impl<H: AudioHost> AudioDevices<H> {
         &self,
         rooms: &RoomRegistry,
         peer: PublicKey,
+        owner: Option<CallSlotSnapshot>,
     ) -> Result<EarlyCallState> {
         if let Some(mut state) = rooms.early_state().await {
             state.peer = peer;
             return Ok(state);
         }
-        self.setup_call(peer).await
+        self.setup_call(peer, owner).await
     }
 }
 

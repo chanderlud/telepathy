@@ -457,7 +457,7 @@ where
             return Ok(IncomingNegotiationOutcome::SessionStopped);
         }
 
-        let mut call_state = match self.calls.setup(&self.rooms, peer).await {
+        let mut call_state = match self.calls.setup(&self.rooms, peer, prompt_generation).await {
             Ok(call_state) => call_state,
             Err(error) => {
                 error!(event = "setup_call_failed", ?error);

@@ -17,12 +17,15 @@ UI_TIMEOUT_MS = 15_000
 # released it. The page looks these functions up on every call, so replacing them
 # after it loaded is enough.
 WATCH_MICROPHONE = """() => {
-  const watch = { tracks: [], contexts: [] };
+  const watch = { tracks: [], contexts: [], ready: Promise.resolve() };
   const devices = navigator.mediaDevices;
   const open = devices.getUserMedia.bind(devices);
   devices.getUserMedia = async (constraints) => {
+    const ready = watch.ready;
+    watch.ready = Promise.resolve();
     const stream = await open(constraints);
     watch.tracks.push(...stream.getTracks());
+    await ready;
     return stream;
   };
   const createSource = AudioContext.prototype.createMediaStreamSource;
@@ -125,6 +128,28 @@ class WebApp:
         """Fails every later attempt to load one of the app's sounds."""
         await self.page.route(f"**/sounds/{name}.sea", lambda route: route.abort())
 
+    async def add_room(self, name: str, member_peer_id: str) -> None:
+        page = self.page
+        await page.get_by_role("button", name="Add contact or room").click()
+        await page.get_by_role("button", name=re.compile(r"^Room")).click()
+        await self._type_into(page.get_by_role("textbox", name="Room name"), name)
+        await self._type_into(page.get_by_role("textbox", name="Peer ID"), member_peer_id)
+        await page.get_by_role("button", name="Add peer ID").click()
+        await page.get_by_role("button", name="Create Room").click()
+        await expect(self.call_button()).to_be_visible(timeout=UI_TIMEOUT_MS)
+
+    async def leave_room(self) -> None:
+        await self.page.get_by_role("button", name="Leave room").click()
+
+    async def start_audio_test(self) -> None:
+        page = self.page
+        await page.get_by_role("button", name="Settings").click()
+        await page.get_by_role("button", name="Audio & Video").click()
+        await page.get_by_role("button", name="Sound Test").click()
+
+    async def end_audio_test(self) -> None:
+        await self.page.get_by_role("button", name="End Test").click()
+
     async def _type_into(self, field, text: str) -> None:
         """Focuses a Flutter text field and types, so the text reaches Flutter's
         editing state the way keystrokes do; setting the DOM value does not.
@@ -188,6 +213,16 @@ class WebApp:
 
     async def watch_microphone(self) -> None:
         await self.page.evaluate(WATCH_MICROPHONE)
+
+    async def hold_microphone(self) -> None:
+        """Keeps the app waiting for the next microphone it opens, but not for later ones."""
+        await self.page.evaluate(
+            "() => { microphoneWatch.ready ="
+            " new Promise(resolve => { microphoneWatch.release = resolve; }); }"
+        )
+
+    async def release_microphone(self) -> None:
+        await self.page.evaluate("() => microphoneWatch.release()")
 
     async def fail_audio_worklet(self) -> None:
         await self.page.evaluate(

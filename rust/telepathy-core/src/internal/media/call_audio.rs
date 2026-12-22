@@ -2,6 +2,7 @@
 //! network workers and the statistics collector, and stops and joins them as one.
 
 use crate::internal::Result;
+use crate::internal::call::slot::CallSlotSnapshot;
 use crate::internal::callbacks::CoreStatisticsCallback;
 use crate::internal::error::{AudioStreamError, Error};
 use crate::internal::media::audio::{AudioDevices, InputHelper, OutputHelper, loopback};
@@ -37,16 +38,16 @@ pub(crate) struct CallAudio<H: AudioHost> {
     statistics: JoinHandle<()>,
     stop: CancellationToken,
     network: Option<(NetworkWorker, NetworkWorker)>,
-    #[cfg(target_family = "wasm")]
-    devices: AudioDevices<H>,
 }
 
 impl<H: AudioHost + Clone> AudioDevices<H> {
     /// Opens the input and output streams for a call and starts its statistics.
+    /// `owner` is the call slot the call holds.
     /// A direct call passes its session so statistics report the connection's
     /// latency and bandwidth.
     pub(crate) async fn start_call_audio<S>(
         &self,
+        owner: CallSlotSnapshot,
         call_state: &EarlyCallState,
         session: Option<&Arc<SessionState>>,
         end_call: &Arc<Notify>,
@@ -67,6 +68,7 @@ impl<H: AudioHost + Clone> AudioDevices<H> {
 
         let input = self
             .setup_input(
+                owner,
                 codec_config,
                 &statistics_state,
                 end_call,
@@ -104,8 +106,6 @@ impl<H: AudioHost + Clone> AudioDevices<H> {
             statistics,
             stop,
             network: None,
-            #[cfg(target_family = "wasm")]
-            devices: self.clone(),
         })
     }
 }
@@ -154,8 +154,6 @@ impl<H: AudioHost> CallAudio<H> {
             statistics,
             stop,
             network,
-            #[cfg(target_family = "wasm")]
-            devices,
             ..
         } = self;
         stop.cancel();
@@ -176,9 +174,6 @@ impl<H: AudioHost> CallAudio<H> {
         // on ios the audio session must be deactivated
         #[cfg(target_os = "ios")]
         deactivate_audio_session();
-        // cleanup web input on WASM
-        #[cfg(target_family = "wasm")]
-        devices.clear_web_input();
         statistics.await?;
         // dropping the input and output helpers closes the device streams
         debug!(event = "call_teardown_done");

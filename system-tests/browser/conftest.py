@@ -222,7 +222,7 @@ async def start_cli(
     request: pytest.FixtureRequest,
     discovery: Discovery,
     artifact_dir: Callable[[], Path],
-) -> AsyncIterator[Callable[[str], Awaitable[NativePeer]]]:
+) -> AsyncIterator[Callable[..., Awaitable[NativePeer]]]:
     binary = os.environ.get(
         "TELEPATHY_CLI_BINARY", str(REPO_ROOT / "rust" / "target" / "debug" / "telepathy-cli")
     )
@@ -230,7 +230,7 @@ async def start_cli(
         raise pytest.UsageError(f"telepathy-cli not found at {binary}; run system-tests/build.sh")
     peers: list[NativePeer] = []
 
-    async def start(name: str) -> NativePeer:
+    async def start(name: str, sorts_before: str | None = None) -> NativePeer:
         process = CliProcess(
             binary,
             namespace=None,
@@ -241,7 +241,7 @@ async def start_cli(
             dns_origin_domain=DNS_ORIGIN_DOMAIN,
             pkarr_relay=discovery.pkarr_relay,
         )
-        key, peer_id = new_identity()
+        key, peer_id = new_identity(sorts_before)
         peer = NativePeer(name, process, peer_id)
         peers.append(peer)
         await process.start()
