@@ -7,7 +7,7 @@ use super::negotiation::{IncomingCallArgs, OutgoingCallArgs, PENDING_OUTGOING_RE
 use crate::internal::call::slot::CallSlotState;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{DirectoryHandle, Rearm, SessionErrorEnd};
-use crate::internal::error::{CallEndMessage, peer_goodbye_reason_message};
+use crate::internal::error::{CallEndMessage, Error, peer_goodbye_reason_message};
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::session::Sessions;
 use crate::internal::session::{ControlWriter, SessionState, StartPermitUse, read_message};
@@ -69,10 +69,11 @@ where
                     }
                 };
                 // A peer that connects and never opens the stream must not hold the
-                // session's teardown.
+                // session's teardown or a call the user has already ended.
                 let stream_result = select! {
                     biased;
                     _ = state.stop_session.cancelled() => return Ok(()),
+                    error = self.end_unplaced_calls(peer) => return Err(error),
                     result = opened => result,
                 };
 
@@ -226,6 +227,23 @@ where
         state.mark_finished();
         send.finish().await;
         Ok(())
+    }
+
+    /// Ends each outgoing call to `peer` that the user hangs up on while this session has
+    /// no control stream to place it on. Returns only when the call slot fails.
+    async fn end_unplaced_calls(&self, peer: PublicKey) -> Error {
+        loop {
+            let call = self.call_slot.hang_up_requested(peer).await;
+            let ended = if call.state == CallSlotState::PendingOutgoing {
+                self.call_slot.release_if_match(call).map(|_| ())
+            } else {
+                // The call runs on a session that this one replaced, which ends it.
+                self.call_slot.wait_for_change(call).await
+            };
+            if let Err(error) = ended {
+                return error;
+            }
+        }
     }
 
     /// The inner logic of a session that may execute many times

@@ -11,8 +11,8 @@ use crate::common::{
 };
 use crate::scripted_peer::{
     SESSION_ALPN, ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend,
-    bind_scripted_peer, open_scripted_session_with_window, read_scripted_control,
-    send_scripted_control,
+    bind_scripted_peer, open_scripted_session_with_window, open_scripted_stream,
+    read_scripted_control, send_scripted_control,
 };
 use futures_util::{SinkExt, StreamExt};
 use iroh::endpoint::Connection;
@@ -428,9 +428,9 @@ async fn a_redriven_offer_that_is_never_sent_expires_with_the_first_one() {
     peer.shut_down_promptly().await;
 }
 
-/// A contact can connect and never open the control stream a session starts with.
-#[tokio::test(flavor = "multi_thread")]
-async fn shutdown_does_not_wait_for_a_contact_to_open_its_stream() {
+/// A contact can connect and never open the control stream a session starts with. Returns
+/// the contact and such a connection, which the client has made the contact's session.
+async fn silent_session() -> (ScriptedContact, Connection) {
     let contact = ScriptedContact::dial(OPEN_WINDOW).await;
     let peer = contact.contact.get_peer_id();
     let first_session = contact.client.telepathy.session_id(&peer).await;
@@ -451,6 +451,12 @@ async fn shutdown_does_not_wait_for_a_contact_to_open_its_stream() {
     })
     .await
     .expect("the silent connection becomes the contact's session");
+    (contact, silent)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_does_not_wait_for_a_contact_to_open_its_stream() {
+    let (contact, silent) = silent_session().await;
 
     let stopped = timeout(PROMPTLY, contact.client.telepathy.shutdown()).await;
 
@@ -460,4 +466,34 @@ async fn shutdown_does_not_wait_for_a_contact_to_open_its_stream() {
         stopped.is_ok(),
         "shutdown waited for a stream the contact never opened"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hang_up_does_not_wait_for_a_contact_to_open_its_stream() {
+    let (peer, silent) = silent_session().await;
+    let telepathy = &peer.client.telepathy;
+    telepathy.start_call(&peer.contact).await.unwrap();
+    assert_eq!(peer.slot(), CallSlotState::PendingOutgoing);
+
+    let hung_up = timeout(Duration::from_secs(2), telepathy.end_call()).await;
+
+    assert!(hung_up.is_ok(), "end_call waited for the contact");
+    assert_eq!(peer.slot(), CallSlotState::Idle);
+    // The next call belongs to the user again, and is the only one the contact gets.
+    telepathy.start_call(&peer.contact).await.unwrap();
+    let next = telepathy.call_slot().snapshot().unwrap();
+    let (mut send, mut recv) = open_scripted_stream(&silent, ScriptedControl::KeepAlive).await;
+    let ScriptedControl::Hello { offer_id, .. } = read_scripted_control(&mut recv).await else {
+        panic!("the client offers the second call");
+    };
+    assert_eq!(telepathy.call_slot().snapshot().unwrap(), next);
+    send_scripted_control(&mut send, ScriptedControl::hello_ack(offer_id)).await;
+    wait_for_connected(&peer.states, "the second call").await;
+    assert!(
+        !call_state_snapshot(&peer.states)
+            .iter()
+            .any(|state| matches!(state, CallState::CallEnded(..))),
+        "the user ended the first call and needs no notice"
+    );
+    peer.shut_down_promptly().await;
 }

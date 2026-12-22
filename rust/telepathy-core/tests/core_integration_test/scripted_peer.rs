@@ -203,13 +203,23 @@ async fn connect_scripted_session(
             .unwrap()
             .await
             .unwrap();
-        let (send, recv) = connection.open_bi().await.unwrap();
-        let mut send = FramedWrite::new(send, codec());
-        send_scripted_control(&mut send, first).await;
-        (connection, send, FramedRead::new(recv, codec()))
+        let (send, recv) = open_scripted_stream(&connection, first).await;
+        (connection, send, recv)
     })
     .await
     .expect("open a scripted control stream")
+}
+
+/// Opens the control stream on a connection the test dialed, with `first` as its first
+/// message. A real session starts with a `KeepAlive`.
+pub(super) async fn open_scripted_stream(
+    connection: &Connection,
+    first: ScriptedControl,
+) -> (ScriptedSend, ScriptedRecv) {
+    let (send, recv) = connection.open_bi().await.unwrap();
+    let mut send = FramedWrite::new(send, codec());
+    send_scripted_control(&mut send, first).await;
+    (send, FramedRead::new(recv, codec()))
 }
 
 /// Accepts the control stream a real dialer opens on `connection`.
