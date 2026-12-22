@@ -13,17 +13,12 @@ cd "$(dirname "$0")/.."
 export GDK_BACKEND=x11
 export LIBGL_ALWAYS_SOFTWARE=1
 
-KEYRING_DAEMON="${GNOME_KEYRING_DAEMON:-$(command -v gnome-keyring-daemon || true)}"
-if [[ -z "$KEYRING_DAEMON" && -x /tmp/xvfb-local/root/usr/bin/gnome-keyring-daemon ]]; then
-  KEYRING_DAEMON=/tmp/xvfb-local/root/usr/bin/gnome-keyring-daemon
-  export LD_LIBRARY_PATH="/tmp/xvfb-local/root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-fi
-export KEYRING_DAEMON
+export KEYRING_DAEMON="${GNOME_KEYRING_DAEMON:-$(command -v gnome-keyring-daemon || true)}"
 
 # gnome-keyring fails with a cryptic "Permission denied" when XDG_RUNTIME_DIR
 # points at an unwritable dir (e.g. /run/user/0 outside a login session).
 if [[ -z "${XDG_RUNTIME_DIR:-}" || ! -w "${XDG_RUNTIME_DIR:-/nonexistent}" ]]; then
-  export XDG_RUNTIME_DIR=/tmp/runtime-telepathy
+  export XDG_RUNTIME_DIR="$HOME/.cache/telepathy-runtime"
   mkdir -p "$XDG_RUNTIME_DIR"
   chmod 700 "$XDG_RUNTIME_DIR"
 fi

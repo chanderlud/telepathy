@@ -97,8 +97,11 @@ Inside the namespace, host discovery is `192.0.2.2`: relay TCP/UDP `3340`, DNS U
 `5300`, and PKARR HTTP `8080`. Nested `100.80.0.0/12` client traffic is masqueraded
 through the Slirp TAP interface.
 
-A fixed lock serializes runs because Compose services bind fixed host ports. A
-second invocation fails clearly instead of stopping an active run.
+A lock in `~/.cache/telepathy-system-tests.lock` serializes one account's runs,
+because Compose services bind fixed host ports. A second invocation fails clearly
+instead of stopping an active run. The lock does not cover other accounts, and all
+of them share one Compose project, so do not run the tests from two accounts on one
+machine at the same time. One run could stop the other's services.
 
 ## Privileged CI Run
 

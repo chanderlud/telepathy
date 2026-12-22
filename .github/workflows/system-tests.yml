@@ -53,6 +53,11 @@ jobs:
       - name: Install system test dependencies
         run: python -m pip install --require-hashes -r system-tests/requirements.txt
 
+      # The system tests below run as root, where the privileged launcher's tests
+      # skip themselves because that launcher refuses to start as root.
+      - name: Test the launchers
+        run: python -m pytest system-tests/tests/test_namespace_runner.py --test-iterations 1
+
       - name: Build CLI binary
         run: bash system-tests/build.sh
 

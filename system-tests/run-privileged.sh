@@ -33,7 +33,9 @@ chmod 700 "${RUN_ROOT}"
 STATE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/telepathy-system-tests-XXXXXX")"
 OLD_IP_FORWARD="$(sysctl -n net.ipv4.ip_forward)"
 
-LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/telepathy-system-tests.lock"
+# Under the home directory, where another account cannot create the file first.
+LOCK_FILE="${HOME}/.cache/telepathy-system-tests.lock"
+mkdir -p "${HOME}/.cache"
 exec 9>"${LOCK_FILE}"
 if ! flock -n 9; then
   printf 'system tests failed: another discovery Compose run holds %s.\n' "${LOCK_FILE}" >&2

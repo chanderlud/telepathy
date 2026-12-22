@@ -21,7 +21,9 @@ mkdir -p "${ARTIFACTS_PARENT}"
 RUN_ROOT="$(mktemp -d "${ARTIFACTS_PARENT}/run-XXXXXX")"
 STATE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/telepathy-browser-tests-XXXXXX")"
 
-LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/telepathy-system-tests.lock"
+# Under the home directory, where another account cannot create the file first.
+LOCK_FILE="${HOME}/.cache/telepathy-system-tests.lock"
+mkdir -p "${HOME}/.cache"
 exec 9>"${LOCK_FILE}"
 if ! flock -n 9; then
   printf 'browser tests failed: another discovery Compose run holds %s.\n' "${LOCK_FILE}" >&2

@@ -3,15 +3,16 @@
 Start the first with `./scripts/run-linux-debug.sh`. Start the second from the bundle that run built. A second `flutter run` in the same worktree corrupts `build/`.
 
 ```sh
-mkdir -p /tmp/inst2home /tmp/inst2/config /tmp/inst2/data
-install -d -m 700 /tmp/runtime-t2
-printf 'pcm.!default { type null }\nctl.!default { type null }\n' > /tmp/inst2home/.asoundrc
-local_packages=/tmp/xvfb-local/root/usr
+second=~/.cache/telepathy-second
+mkdir -p "$second/home" "$second/config" "$second/data"
+install -d -m 700 "$second/runtime"
+printf 'pcm.!default { type null }\nctl.!default { type null }\n' > "$second/home/.asoundrc"
+local_packages=~/.cache/xvfb-local/root/usr
 
-HOME=/tmp/inst2home \
-XDG_CONFIG_HOME=/tmp/inst2/config \
-XDG_DATA_HOME=/tmp/inst2/data \
-XDG_RUNTIME_DIR=/tmp/runtime-t2 \
+HOME="$second/home" \
+XDG_CONFIG_HOME="$second/config" \
+XDG_DATA_HOME="$second/data" \
+XDG_RUNTIME_DIR="$second/runtime" \
 KEYRING_DAEMON="$(command -v gnome-keyring-daemon || echo "$local_packages/bin/gnome-keyring-daemon")" \
 LD_LIBRARY_PATH="$local_packages/lib/x86_64-linux-gnu" \
 FLUTTER_ENGINE_SWITCHES=1 FLUTTER_ENGINE_SWITCH_1=enable-impeller=false \
