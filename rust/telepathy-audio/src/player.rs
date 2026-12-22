@@ -49,7 +49,6 @@ use cpal::{DeviceId, Host, SampleFormat};
 use nnnoiseless::FRAME_SIZE;
 use rtrb::RingBuffer;
 use rubato::{FixedSync, Resampler};
-use std::mem;
 use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
 use std::sync::Condvar;
@@ -429,14 +428,9 @@ impl AudioPlayer {
     /// - Stream configuration cannot be obtained
     /// - Stream creation fails
     pub async fn play(&self, bytes: Vec<u8>) -> Result<SoundHandle, Error> {
-        // Preflight validation: reject clearly invalid inputs
-        // SEA codec files need at least 14 bytes for header
-        if bytes.len() < 14 {
-            return Err(Error::AudioFile(AudioFileError::TooShort {
-                actual: bytes.len(),
-                required: 14,
-            }));
-        }
+        // Parse the whole file first, so a file that cannot be played is
+        // reported here instead of after the output stream has started.
+        let (source, input_rate) = spawn_cpu_task(move || open_frame_source(bytes)).await?;
 
         // Get output device and config before spawning to catch device errors early
         let output_device = get_output_device(&self.output_device, self.host.inner()).await?;
@@ -459,7 +453,8 @@ impl AudioPlayer {
         #[cfg(not(target_family = "wasm"))]
         let handle = tokio::spawn(async move {
             if let Err(e) = play_sound_with_device(
-                bytes,
+                source,
+                input_rate,
                 cancel_clone,
                 output_device,
                 output_config,
@@ -477,7 +472,8 @@ impl AudioPlayer {
         #[cfg(target_family = "wasm")]
         spawn_local(async move {
             if let Err(e) = play_sound_with_device(
-                bytes,
+                source,
+                input_rate,
                 cancel_clone,
                 output_device,
                 output_config,
@@ -735,6 +731,39 @@ pub async fn wav_to_sea(bytes: Vec<u8>, residual_bits: f32) -> Result<Vec<u8>, E
     .await
 }
 
+/// Parses a WAV or SEA file into a source of frames and its sample rate.
+///
+/// SEA files are decoded here in full, so call this from a blocking context.
+fn open_frame_source(bytes: Vec<u8>) -> Result<(Box<dyn AudioFrameSource + Send>, u32), Error> {
+    if let Ok(header) = AudioHeader::try_from(&bytes[..]) {
+        let source = WavFrameSource::new(bytes, header.sample_format, header.channels as usize);
+        return Ok((Box::new(source), header.sample_rate));
+    }
+
+    let started = Instant::now();
+    let codec_error = |error| Error::AudioFile(AudioFileError::Codec(error));
+    let header = SeaFileHeader::from_frame(&bytes).map_err(codec_error)?;
+    info!("loaded header {:?}", header);
+    let channels = header.channels as usize;
+    let sample_rate = header.sample_rate;
+    let chunks = bytes[14..].chunks(header.chunk_size as usize);
+    validate_sea_frame_count(chunks.len())?;
+
+    let mut decoder = SeaDecoder::new(header).map_err(codec_error)?;
+    let mut decoded = Vec::with_capacity(chunks.len());
+    let mut buffer = [0_i16; FRAME_SIZE];
+    for chunk in chunks {
+        decoder
+            .decode_frame(chunk, &mut buffer)
+            .map_err(codec_error)?;
+        decoded.push(buffer);
+    }
+    info!("decoding sound took {:?}", started.elapsed());
+
+    let source = DecodedFrameSource::new(decoded, channels);
+    Ok((Box::new(source), sample_rate))
+}
+
 /// Gets the output device based on the configured device ID.
 ///
 /// Falls back to the system default when the persisted device ID no longer
@@ -755,11 +784,12 @@ async fn get_output_device(
 
 /// Internal play sound function with pre-obtained device and config.
 ///
-/// This function is called after preflight validation and device acquisition
+/// This function is called after parsing the file and device acquisition
 /// have been completed by the caller. It signals initialization success or failure
 /// via the `init_tx` channel before continuing with playback.
 async fn play_sound_with_device(
-    mut bytes: Vec<u8>,
+    source: Box<dyn AudioFrameSource + Send>,
+    input_rate: u32,
     cancel: Arc<Notify>,
     output_device: cpal::Device,
     output_config: cpal::SupportedStreamConfig,
@@ -769,69 +799,8 @@ async fn play_sound_with_device(
     // Perform initialization and signal result to caller
     // This inner async block allows us to use ? while still signaling errors
     let init_result: Result<_, Error> = async {
-        // Parse the input spec (only attempt WAV parsing if we have enough bytes)
-        let spec_result = if bytes.len() >= 44 {
-            AudioHeader::try_from(&bytes[0..44])
-        } else {
-            Err(Error::AudioFile(AudioFileError::TooShort {
-                actual: bytes.len(),
-                required: 44,
-            }))
-        };
-        let is_valid_wav = spec_result.is_ok();
-        let mut spec = spec_result.unwrap_or(AudioHeader {
-            channels: 0,
-            sample_rate: 0,
-            sample_format: SampleFormat::I16,
-        });
-        let mut samples = None;
-
-        // If not valid WAV, try to handle as SEA codec file
-        if !is_valid_wav {
-            let now = Instant::now();
-            let local_bytes = mem::take(&mut bytes);
-            let header = SeaFileHeader::from_frame(&local_bytes[..14])
-                .map_err(|e| Error::AudioFile(AudioFileError::Codec(e)))?;
-            info!("loaded header {:?}", header);
-            let chunk_size = header.chunk_size as usize;
-            spec.channels = header.channels as u32;
-            spec.sample_rate = header.sample_rate;
-            let mut decoder =
-                SeaDecoder::new(header).map_err(|e| Error::AudioFile(AudioFileError::Codec(e)))?;
-
-            let frame_count = local_bytes[14..].chunks(chunk_size).len();
-            validate_sea_frame_count(frame_count)?;
-
-            samples = Some(
-                spawn_cpu_task(move || {
-                    let mut decoded = Vec::with_capacity(frame_count);
-                    let mut buffer = [0_i16; FRAME_SIZE];
-
-                    for chunk in local_bytes[14..].chunks(chunk_size) {
-                        decoder
-                            .decode_frame(chunk, &mut buffer)
-                            .map_err(|e| Error::AudioFile(AudioFileError::Codec(e)))?;
-                        decoded.push(buffer);
-                    }
-
-                    Ok::<Vec<[i16; FRAME_SIZE]>, Error>(decoded)
-                })
-                .await?,
-            );
-            info!("decoding sound took {:?}", now.elapsed());
-        }
-
-        // Validate that we have valid audio parameters before proceeding
-        // This prevents divide-by-zero and buffer panics from malformed input
-        if spec.channels == 0 {
-            return Err(Error::AudioFile(AudioFileError::ZeroChannels));
-        }
-        if spec.sample_rate == 0 {
-            return Err(Error::AudioFile(AudioFileError::ZeroSampleRate));
-        }
-
         // sample rates used for resampling
-        let input_rate = spec.sample_rate as usize;
+        let input_rate = input_rate as usize;
         let output_rate = output_config.sample_rate() as usize;
 
         // Shared cancellation/finish state between control flow, processor, and stream callback
@@ -926,15 +895,6 @@ async fn play_sound_with_device(
         let processor_finished_for_processor = processor_finished.clone();
 
         let processor_future = spawn_cpu_task(move || {
-            let source: Box<dyn AudioFrameSource> = if let Some(samples) = samples {
-                Box::new(DecodedFrameSource::new(samples, spec.channels as usize))
-            } else {
-                Box::new(WavFrameSource::new(
-                    bytes,
-                    spec.sample_format,
-                    spec.channels as usize,
-                ))
-            };
             let result = processor(
                 source,
                 output_volume,
