@@ -15,7 +15,9 @@
 
 use crate::common;
 use futures_util::{SinkExt, StreamExt};
-use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
+use iroh::endpoint::{
+    ConnectOptions, Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets,
+};
 use iroh::{Endpoint, PublicKey, RelayMap, RelayMode, SecretKey};
 use speedy::{Readable, Writable};
 use std::sync::Arc;
@@ -161,8 +163,36 @@ pub(super) async fn open_scripted_session_with(
     peer: PublicKey,
     first: ScriptedControl,
 ) -> (Connection, ScriptedSend, ScriptedRecv) {
+    connect_scripted_session(endpoint, peer, first, QuicTransportConfig::default()).await
+}
+
+/// Like [open_scripted_session], but the peer can write only `window` bytes of the
+/// control stream ahead of what the test has read.
+pub(super) async fn open_scripted_session_with_window(
+    endpoint: &Endpoint,
+    peer: PublicKey,
+    window: u32,
+) -> (Connection, ScriptedSend, ScriptedRecv) {
+    let config = QuicTransportConfig::builder()
+        .stream_receive_window(VarInt::from_u32(window))
+        .build();
+    connect_scripted_session(endpoint, peer, ScriptedControl::KeepAlive, config).await
+}
+
+async fn connect_scripted_session(
+    endpoint: &Endpoint,
+    peer: PublicKey,
+    first: ScriptedControl,
+    config: QuicTransportConfig,
+) -> (Connection, ScriptedSend, ScriptedRecv) {
     tokio::time::timeout(Duration::from_secs(15), async {
-        let connection = endpoint.connect(peer, SESSION_ALPN).await.unwrap();
+        let options = ConnectOptions::new().with_transport_config(config);
+        let connection = endpoint
+            .connect_with_opts(peer, SESSION_ALPN, options)
+            .await
+            .unwrap()
+            .await
+            .unwrap();
         let (send, recv) = connection.open_bi().await.unwrap();
         let mut send = FramedWrite::new(send, codec());
         send_scripted_control(&mut send, first).await;

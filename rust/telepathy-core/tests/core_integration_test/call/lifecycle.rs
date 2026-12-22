@@ -938,7 +938,7 @@ async fn stale_incoming_owner_cannot_release_replacement_matched_generation() {
 
 // The session control protocol is crate-private. Script only the messages these
 // tests need, over the same Iroh ALPN and length-delimited stream as a real peer.
-use crate::scripted_peer::SESSION_ALPN;
+use crate::scripted_peer::{SESSION_ALPN, open_scripted_session_with_window};
 const CONTROL_HELLO: u32 = 0;
 const CONTROL_GOODBYE: u32 = 4;
 const CONTROL_KEEP_ALIVE: u32 = 6;
@@ -3695,7 +3695,10 @@ async fn setup_scripted_prompt_glare(
         .session_status_probe
         .wait_for(peer_a.as_bytes(), SessionStatus::Connecting)
         .await;
-    let (predecessor, mut old_send, old_recv) = open_scripted_session(&endpoint_a, peer_b).await;
+    // The goodbye of the replaced session needs several round trips through this window,
+    // so it only arrives if that session waits for it.
+    let (predecessor, mut old_send, old_recv) =
+        open_scripted_session_with_window(&endpoint_a, peer_b, 4).await;
     let offer = ScriptedControl::Hello {
         ringtone: None,
         sample_rate: DEFAULT_SAMPLE_RATE,
