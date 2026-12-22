@@ -22,6 +22,7 @@ use speedy::Writable;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::timeout;
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
@@ -66,6 +67,8 @@ struct DirectCall {
     send: FramedWrite<SendStream, LengthDelimitedCodec>,
     recv: FramedRead<RecvStream, LengthDelimitedCodec>,
     session: tokio::task::JoinHandle<Result<()>>,
+    /// The text of every chat message the frontend was given.
+    chats: UnboundedReceiver<String>,
 }
 
 impl DirectCall {
@@ -75,6 +78,7 @@ impl DirectCall {
         let contact = Contact::new("Søren Ødegård".into(), client.id().to_string()).unwrap();
         let lookup_contact = contact.clone();
         let connected = Arc::new(Notify::new());
+        let (chat_sender, chats) = unbounded_channel();
         let callbacks = NativeCallbacks::new(
             |_, _, response, _| response.send(true).unwrap(),
             move |_| {
@@ -99,7 +103,12 @@ impl DirectCall {
             |_| Box::pin(async {}),
             |_| Box::pin(async { Vec::new() }),
             |_| Box::pin(async {}),
-            |_| Box::pin(async {}),
+            move |message| {
+                let chat_sender = chat_sender.clone();
+                Box::pin(async move {
+                    let _ = chat_sender.send(message.text);
+                })
+            },
             |_| Box::pin(async {}),
             |_| Box::pin(async {}),
         );
@@ -156,6 +165,7 @@ impl DirectCall {
             send,
             recv,
             session,
+            chats,
         }
     }
 
@@ -195,6 +205,10 @@ impl DirectCall {
         })
         .await
         .expect("the local core says goodbye");
+        self.close().await;
+    }
+
+    async fn close(self) {
         self.outbound.close(VarInt::from_u32(0), b"call finished");
         let _ = timeout(Duration::from_secs(10), self.session).await;
         self.client.close().await;
@@ -390,6 +404,33 @@ async fn incoming_share_and_queued_chat_both_progress_in_a_direct_call() {
             .collect::<Vec<_>>()
     );
     call.finish().await;
+}
+
+/// A peer that hangs up right after its last message sends both at once. On one
+/// thread the controller reads both, and ends the call, before the frontend is
+/// given the message.
+#[tokio::test]
+async fn a_chat_followed_at_once_by_a_goodbye_is_delivered() {
+    let mut call = DirectCall::connect(None).await;
+    let text = "Bis morgen — je t'appelle 👋";
+    let chat = ProtocolMessage::Chat {
+        text: text.into(),
+        attachments: Vec::new(),
+    };
+    let goodbye = ProtocolMessage::Goodbye {
+        reason: GoodbyeReason::None,
+    };
+    for message in [chat, goodbye] {
+        let frame = Bytes::from(message.write_to_vec().unwrap());
+        call.send.feed(frame).await.unwrap();
+    }
+    SinkExt::<Bytes>::flush(&mut call.send).await.unwrap();
+
+    let delivered = timeout(Duration::from_secs(10), call.chats.recv())
+        .await
+        .expect("the message reaches the frontend although its call has ended");
+    assert_eq!(delivered.as_deref(), Some(text));
+    call.close().await;
 }
 
 /// Hanging up closes the call's port before the slot is released: a video

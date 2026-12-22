@@ -91,6 +91,24 @@ struct StalledFrontend {
     parked_statuses: AtomicUsize,
     parked_statistics: AtomicUsize,
     chats: AtomicUsize,
+    /// Chat deliveries the core still holds. Each owns its message.
+    unanswered_chats: Arc<AtomicUsize>,
+}
+
+/// Counts one chat delivery until the core drops it.
+struct UnansweredChat(Arc<AtomicUsize>);
+
+impl UnansweredChat {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Relaxed);
+        Self(Arc::clone(count))
+    }
+}
+
+impl Drop for UnansweredChat {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
 }
 
 impl StalledFrontend {
@@ -180,7 +198,12 @@ impl StalledFrontend {
         let message_received: Observe<ChatMessage> = observe(move |_| {
             frontend.chats.fetch_add(1, Relaxed);
             let parked = frontend.park_all.load(Relaxed) || frontend.park_chat.load(Relaxed);
-            Box::pin(frontend.hold(parked))
+            let hold = frontend.hold(parked);
+            let unanswered = UnansweredChat::new(&frontend.unanswered_chats);
+            Box::pin(async move {
+                let _unanswered = unanswered;
+                hold.await;
+            })
         });
 
         let frontend = Arc::clone(self);
@@ -509,8 +532,8 @@ async fn frontend_events_outgoing_setup_failure_releases_slot_before_call_ended(
 }
 
 /// C5: Bob floods chat while Alice's frontend answers none of it. The call ends
-/// with FrontendUnresponsive on both sides, Alice's slot is idle, and the next
-/// call between them works.
+/// with FrontendUnresponsive on both sides, Alice's slot is idle, the core drops
+/// the messages it was still holding, and the next call between them works.
 #[tokio::test(flavor = "multi_thread")]
 async fn frontend_events_chat_flood_ends_call_as_frontend_unresponsive() {
     let (alice_key, alice_contact) = identity("Alice Nakamura");
@@ -567,7 +590,19 @@ async fn frontend_events_chat_flood_ends_call_as_frontend_unresponsive() {
     assert_eq!(frontend.slot_state(), CallSlotState::Idle);
     wait_for_slot_idle(&bob, "bob").await;
 
-    // The earlier deliveries are still unanswered; a new call has its own backlog.
+    // The frontend never answers, so nothing else would free these messages.
+    eventually(
+        || frontend.unanswered_chats.load(Relaxed) == 0,
+        || {
+            format!(
+                "the ended call left {} unanswered chat messages in memory",
+                frontend.unanswered_chats.load(Relaxed)
+            )
+        },
+    )
+    .await;
+
+    // A new call has a backlog of its own.
     frontend.call_states.lock().unwrap().clear();
     bob_states.lock().unwrap().clear();
     alice

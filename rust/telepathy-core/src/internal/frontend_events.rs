@@ -149,10 +149,18 @@ impl FrontendEvents {
     /// message counts against that call's backlog until the frontend answers;
     /// a backlog past its bound reports the frontend unresponsive through
     /// [`ChatBacklog::overflowed`], so the call ends instead of buffering
-    /// without limit what a remote peer sends.
+    /// without limit what a remote peer sends. That also abandons the call's
+    /// unanswered messages. Any other end of the call leaves them to be
+    /// delivered, because a peer can hang up right after its last message.
     pub(crate) fn chat(&self, backlog: &ChatBacklog, message: ChatMessage) {
         let charge = backlog.charge(&message);
-        self.send(Observation::Chat(message), None, None, Some(charge));
+        let abandoned = backlog.inner.overflowed.clone();
+        self.send(
+            Observation::Chat(message),
+            None,
+            Some(abandoned),
+            Some(charge),
+        );
     }
 
     /// Resolves once every observation emitted before this call has been
