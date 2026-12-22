@@ -165,8 +165,6 @@ pub enum ProcessingError {
     Codec(SeaError),
     /// Resampler factory rejected zero channels.
     ResamplerZeroChannels,
-    /// An internal frame source was constructed with zero channels.
-    ZeroChannelFrameSource,
 }
 
 impl std::fmt::Display for ProcessingError {
@@ -182,9 +180,6 @@ impl std::fmt::Display for ProcessingError {
             ProcessingError::ResamplerZeroChannels => {
                 write!(f, "resampler requires > 0 channels")
             }
-            ProcessingError::ZeroChannelFrameSource => {
-                write!(f, "audio frame source has zero channels")
-            }
         }
     }
 }
@@ -196,9 +191,7 @@ impl std::error::Error for ProcessingError {
             ProcessingError::Resample(err) => Some(err),
             ProcessingError::Slice(err) => Some(err),
             ProcessingError::Codec(err) => Some(err),
-            ProcessingError::Buffer(_)
-            | ProcessingError::ResamplerZeroChannels
-            | ProcessingError::ZeroChannelFrameSource => None,
+            ProcessingError::Buffer(_) | ProcessingError::ResamplerZeroChannels => None,
         }
     }
 }
@@ -354,6 +347,15 @@ pub enum AudioFileError {
     ZeroChannels,
     /// The WAV header advertises zero sample rate.
     ZeroSampleRate,
+    /// The channel count or sample rate is outside the range playback supports.
+    UnsupportedFormat {
+        /// Channel count from the file header.
+        channels: u16,
+        /// Sample rate in Hz from the file header.
+        sample_rate: u32,
+    },
+    /// The file ends before its first complete audio frame.
+    NoAudio,
     /// A WAV sample is shorter than the bytes-per-sample for its declared format.
     InvalidSampleBytes {
         /// The declared WAV sample format.
@@ -395,6 +397,15 @@ impl std::fmt::Display for AudioFileError {
             ),
             AudioFileError::ZeroChannels => write!(f, "WAV header reports zero channels"),
             AudioFileError::ZeroSampleRate => write!(f, "WAV header reports zero sample rate"),
+            AudioFileError::UnsupportedFormat {
+                channels,
+                sample_rate,
+            } => write!(
+                f,
+                "unsupported audio format: {} channels at {} Hz",
+                channels, sample_rate
+            ),
+            AudioFileError::NoAudio => write!(f, "audio file contains no audio"),
             AudioFileError::InvalidSampleBytes {
                 sample_format,
                 bytes_per_sample,

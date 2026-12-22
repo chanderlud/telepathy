@@ -30,9 +30,8 @@
 use crate::devices::CpalAudioHost;
 use crate::devices::DeviceDirection;
 use crate::devices::DeviceError;
-use crate::error::{
-    AudioFileError, ChannelError, Error, ProcessingError, StreamDirection, StreamError, TaskError,
-};
+use crate::error::{AudioFileError, ChannelError, Error, StreamDirection, StreamError, TaskError};
+use crate::format::AudioFormat;
 use crate::internal::processing::wide_mul;
 #[cfg(target_family = "wasm")]
 use crate::internal::thread::safe_spawn;
@@ -99,8 +98,8 @@ trait AudioFrameSource {
     /// Total number of sample frames per channel in the source.
     fn total_frame_count(&self) -> usize;
 
-    /// Number of audio channels.
-    fn channels(&self) -> usize;
+    /// Channel count and sample rate of the frames.
+    fn format(&self) -> AudioFormat;
 }
 
 impl<T: AudioFrameSource + ?Sized> AudioFrameSource for Box<T> {
@@ -112,8 +111,8 @@ impl<T: AudioFrameSource + ?Sized> AudioFrameSource for Box<T> {
         (**self).total_frame_count()
     }
 
-    fn channels(&self) -> usize {
-        (**self).channels()
+    fn format(&self) -> AudioFormat {
+        (**self).format()
     }
 }
 
@@ -197,17 +196,15 @@ impl SampleConversion for f32 {
 
 struct WavFrameSource {
     bytes: Vec<u8>,
-    sample_format: SampleFormat,
-    channels: usize,
+    header: AudioHeader,
     position: usize, // Current byte offset in the data section
 }
 
 impl WavFrameSource {
-    fn new(bytes: Vec<u8>, sample_format: SampleFormat, channels: usize) -> Self {
+    fn new(bytes: Vec<u8>, header: AudioHeader) -> Self {
         Self {
             bytes,
-            sample_format,
-            channels,
+            header,
             position: 0,
         }
     }
@@ -215,23 +212,22 @@ impl WavFrameSource {
 
 impl AudioFrameSource for WavFrameSource {
     fn next_frame(&mut self, output: &mut [f32]) -> Result<Option<usize>, Error> {
-        if self.channels == 0 {
-            return Err(Error::Processing(ProcessingError::ZeroChannelFrameSource));
-        }
-
         let data_start = 44usize.saturating_add(self.position);
         if data_start >= self.bytes.len() {
             return Ok(None);
         }
 
-        let chunk_size = FRAME_SIZE * self.sample_format.sample_size();
+        // Only whole frames, so that every chunk starts at the first channel.
+        let channels = self.format().channels();
+        let samples_per_chunk = FRAME_SIZE / channels * channels;
+        let chunk_size = samples_per_chunk * self.header.sample_format.sample_size();
         let data_end = (data_start + chunk_size).min(self.bytes.len());
         let chunk = &self.bytes[data_start..data_end];
 
         self.position = self.position.saturating_add(chunk_size);
 
         let frame_count =
-            unpack_wav_frame::<f32>(chunk, self.sample_format, self.channels, output)?;
+            unpack_wav_frame::<f32>(chunk, self.header.sample_format, channels, output)?;
         if frame_count == 0 {
             Ok(None)
         } else {
@@ -240,30 +236,26 @@ impl AudioFrameSource for WavFrameSource {
     }
 
     fn total_frame_count(&self) -> usize {
-        if self.channels == 0 {
-            return 0;
-        }
-
         let data_len = self.bytes.len().saturating_sub(44);
-        data_len / self.sample_format.sample_size() / self.channels
+        data_len / self.header.sample_format.sample_size() / self.format().channels()
     }
 
-    fn channels(&self) -> usize {
-        self.channels
+    fn format(&self) -> AudioFormat {
+        self.header.format
     }
 }
 
 struct DecodedFrameSource {
     samples: Vec<[i16; FRAME_SIZE]>,
-    channels: usize,
+    format: AudioFormat,
     position: usize, // Current frame index
 }
 
 impl DecodedFrameSource {
-    fn new(samples: Vec<[i16; FRAME_SIZE]>, channels: usize) -> Self {
+    fn new(samples: Vec<[i16; FRAME_SIZE]>, format: AudioFormat) -> Self {
         Self {
             samples,
-            channels,
+            format,
             position: 0,
         }
     }
@@ -271,10 +263,6 @@ impl DecodedFrameSource {
 
 impl AudioFrameSource for DecodedFrameSource {
     fn next_frame(&mut self, output: &mut [f32]) -> Result<Option<usize>, Error> {
-        if self.channels == 0 {
-            return Err(Error::Processing(ProcessingError::ZeroChannelFrameSource));
-        }
-
         if self.position >= self.samples.len() {
             return Ok(None);
         }
@@ -287,28 +275,22 @@ impl AudioFrameSource for DecodedFrameSource {
             *output = (*sample as f32) * scale;
         }
 
-        Ok(Some(FRAME_SIZE / self.channels))
+        Ok(Some(FRAME_SIZE / self.format.channels()))
     }
 
     fn total_frame_count(&self) -> usize {
-        if self.channels == 0 {
-            return 0;
-        }
-
-        self.samples.len() * FRAME_SIZE / self.channels
+        self.samples.len() * FRAME_SIZE / self.format.channels()
     }
 
-    fn channels(&self) -> usize {
-        self.channels
+    fn format(&self) -> AudioFormat {
+        self.format
     }
 }
 
 /// Audio file header information parsed from WAV format.
 struct AudioHeader {
-    /// Number of audio channels (1 for mono, 2 for stereo).
-    channels: u32,
-    /// Sample rate in Hz (e.g., 44100, 48000).
-    sample_rate: u32,
+    /// Channel count and sample rate.
+    format: AudioFormat,
     /// Sample format (U8, I16, I32, F32, F64).
     sample_format: SampleFormat,
 }
@@ -320,7 +302,8 @@ impl TryFrom<&[u8]> for AudioHeader {
     ///
     /// Expects at least 44 bytes (standard WAV header size).
     /// Supports PCM (format 1) and IEEE float (format 3) formats.
-    /// Validates WAV signature (RIFF/WAVE) and ensures channels/sample_rate are non-zero.
+    /// Validates WAV signature (RIFF/WAVE) and ensures playback supports the
+    /// channel count and sample rate.
     fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
         if value.len() < 44 {
             return Err(Error::AudioFile(AudioFileError::TooShort {
@@ -351,20 +334,12 @@ impl TryFrom<&[u8]> for AudioHeader {
             }
         };
 
-        let channels = u16::from_le_bytes([value[22], value[23]]) as u32;
+        let channels = u16::from_le_bytes([value[22], value[23]]);
         let sample_rate = u32::from_le_bytes([value[24], value[25], value[26], value[27]]);
-
-        // Validate channels and sample_rate are non-zero to prevent divide-by-zero
-        if channels == 0 {
-            return Err(Error::AudioFile(AudioFileError::ZeroChannels));
-        }
-        if sample_rate == 0 {
-            return Err(Error::AudioFile(AudioFileError::ZeroSampleRate));
-        }
+        let format = AudioFormat::new(channels, sample_rate).map_err(Error::AudioFile)?;
 
         Ok(Self {
-            channels,
-            sample_rate,
+            format,
             sample_format,
         })
     }
@@ -410,7 +385,7 @@ impl AudioPlayer {
     /// Plays audio from the provided bytes.
     ///
     /// Supports both WAV files (with standard 44-byte header) and SEA codec files.
-    /// The format is auto-detected based on header validation.
+    /// Files that start with a RIFF signature are read as WAV, others as SEA.
     ///
     /// # Arguments
     ///
@@ -423,14 +398,15 @@ impl AudioPlayer {
     /// # Errors
     ///
     /// Returns `AudioError` if:
-    /// - The file is too short (< 44 bytes for WAV, < 14 bytes for SEA)
+    /// - The file is truncated, malformed or contains no audio
+    /// - The file has more than 8 channels or a sample rate outside 8 to 192 kHz
     /// - No output device is available
     /// - Stream configuration cannot be obtained
     /// - Stream creation fails
     pub async fn play(&self, bytes: Vec<u8>) -> Result<SoundHandle, Error> {
         // Parse the whole file first, so a file that cannot be played is
         // reported here instead of after the output stream has started.
-        let (source, input_rate) = spawn_cpu_task(move || open_frame_source(bytes)).await?;
+        let source = spawn_cpu_task(move || open_frame_source(bytes)).await?;
 
         // Get output device and config before spawning to catch device errors early
         let output_device = get_output_device(&self.output_device, self.host.inner()).await?;
@@ -454,7 +430,6 @@ impl AudioPlayer {
         let handle = tokio::spawn(async move {
             if let Err(e) = play_sound_with_device(
                 source,
-                input_rate,
                 cancel_clone,
                 output_device,
                 output_config,
@@ -473,7 +448,6 @@ impl AudioPlayer {
         spawn_local(async move {
             if let Err(e) = play_sound_with_device(
                 source,
-                input_rate,
                 cancel_clone,
                 output_device,
                 output_config,
@@ -664,8 +638,8 @@ pub async fn wav_to_sea(bytes: Vec<u8>, residual_bits: f32) -> Result<Vec<u8>, E
     }
 
     let spec = AudioHeader::try_from(&bytes[0..44])?;
-    let channels = spec.channels;
-    let sample_rate = spec.sample_rate;
+    let channels = spec.format.channels();
+    let sample_rate = spec.format.sample_rate();
 
     let sample_size = match spec.sample_format {
         SampleFormat::U8 => 1,
@@ -700,19 +674,14 @@ pub async fn wav_to_sea(bytes: Vec<u8>, residual_bits: f32) -> Result<Vec<u8>, E
         .to_vec();
 
         // Create an interleaved scratch buffer for channel-aware unpacking.
-        let mut buf: Vec<i16> = vec![0; FRAME_SIZE * channels as usize];
+        let mut buf: Vec<i16> = vec![0; FRAME_SIZE * channels];
 
-        for chunk in bytes[44..].chunks(FRAME_SIZE * sample_size * channels as usize) {
+        for chunk in bytes[44..].chunks(FRAME_SIZE * sample_size * channels) {
             // Unpack interleaved bytes into an interleaved sample buffer.
-            let frames = unpack_wav_frame(chunk, sample_format, channels as usize, &mut buf)?;
+            let frames = unpack_wav_frame(chunk, sample_format, channels, &mut buf)?;
 
             // Downmix all channels to mono by averaging
-            downmix_interleaved_to_mono(
-                &buf,
-                channels as usize,
-                FRAME_SIZE.min(frames),
-                &mut samples,
-            );
+            downmix_interleaved_to_mono(&buf, channels, FRAME_SIZE.min(frames), &mut samples);
 
             if frames < FRAME_SIZE {
                 for sample in samples.iter_mut().take(FRAME_SIZE).skip(frames) {
@@ -731,21 +700,30 @@ pub async fn wav_to_sea(bytes: Vec<u8>, residual_bits: f32) -> Result<Vec<u8>, E
     .await
 }
 
-/// Parses a WAV or SEA file into a source of frames and its sample rate.
+/// Parses a whole WAV or SEA file into a source of playable frames.
 ///
 /// SEA files are decoded here in full, so call this from a blocking context.
-fn open_frame_source(bytes: Vec<u8>) -> Result<(Box<dyn AudioFrameSource + Send>, u32), Error> {
-    if let Ok(header) = AudioHeader::try_from(&bytes[..]) {
-        let source = WavFrameSource::new(bytes, header.sample_format, header.channels as usize);
-        return Ok((Box::new(source), header.sample_rate));
-    }
+fn open_frame_source(bytes: Vec<u8>) -> Result<Box<dyn AudioFrameSource + Send>, Error> {
+    let source: Box<dyn AudioFrameSource + Send> = if bytes.starts_with(b"RIFF") {
+        let header = AudioHeader::try_from(&bytes[..])?;
+        Box::new(WavFrameSource::new(bytes, header))
+    } else {
+        Box::new(decode_sea(&bytes)?)
+    };
 
+    if source.total_frame_count() == 0 {
+        return Err(Error::AudioFile(AudioFileError::NoAudio));
+    }
+    Ok(source)
+}
+
+fn decode_sea(bytes: &[u8]) -> Result<DecodedFrameSource, Error> {
     let started = Instant::now();
     let codec_error = |error| Error::AudioFile(AudioFileError::Codec(error));
-    let header = SeaFileHeader::from_frame(&bytes).map_err(codec_error)?;
+
+    let header = SeaFileHeader::from_frame(bytes).map_err(codec_error)?;
     info!("loaded header {:?}", header);
-    let channels = header.channels as usize;
-    let sample_rate = header.sample_rate;
+    let format = header.audio_format().map_err(codec_error)?;
     let chunks = bytes[14..].chunks(header.chunk_size as usize);
     validate_sea_frame_count(chunks.len())?;
 
@@ -760,8 +738,7 @@ fn open_frame_source(bytes: Vec<u8>) -> Result<(Box<dyn AudioFrameSource + Send>
     }
     info!("decoding sound took {:?}", started.elapsed());
 
-    let source = DecodedFrameSource::new(decoded, channels);
-    Ok((Box::new(source), sample_rate))
+    Ok(DecodedFrameSource::new(decoded, format))
 }
 
 /// Gets the output device based on the configured device ID.
@@ -789,7 +766,6 @@ async fn get_output_device(
 /// via the `init_tx` channel before continuing with playback.
 async fn play_sound_with_device(
     source: Box<dyn AudioFrameSource + Send>,
-    input_rate: u32,
     cancel: Arc<Notify>,
     output_device: cpal::Device,
     output_config: cpal::SupportedStreamConfig,
@@ -799,8 +775,7 @@ async fn play_sound_with_device(
     // Perform initialization and signal result to caller
     // This inner async block allows us to use ? while still signaling errors
     let init_result: Result<_, Error> = async {
-        // sample rates used for resampling
-        let input_rate = input_rate as usize;
+        // sample rate used for resampling
         let output_rate = output_config.sample_rate() as usize;
 
         // Shared cancellation/finish state between control flow, processor, and stream callback
@@ -900,7 +875,6 @@ async fn play_sound_with_device(
                 output_volume,
                 processor_output,
                 output_channels,
-                input_rate,
                 output_rate,
                 processor_canceled_for_processor,
             );
@@ -1003,22 +977,20 @@ fn downmix_interleaved_to_mono(
 ///
 /// # Arguments
 ///
-/// * `input` - Audio input, either raw WAV bytes or pre-decoded samples
-/// * `sample_format` - Sample format for WAV bytes (ignored for decoded samples)
-/// * `spec` - Audio specification (channels, sample rate)
+/// * `source` - Audio input, which carries its channel count and sample rate
+/// * `output_channels` - Number of channels the output device plays
+/// * `output_rate` - Sample rate of the output device
 fn processor<S: AudioFrameSource>(
     mut source: S,
     output_volume: Arc<AtomicF32>,
     mut output: BlockingRingBufferOutput,
     output_channels: usize,
-    input_rate: usize,
     output_rate: usize,
     processor_canceled: Arc<AtomicBool>,
 ) -> Result<(), Error> {
-    let channels_usize = source.channels();
-    if channels_usize == 0 {
-        return Err(Error::Processing(ProcessingError::ZeroChannelFrameSource));
-    }
+    let format = source.format();
+    let channels_usize = format.channels();
+    let input_rate = format.sample_rate() as usize;
 
     // The number of sample frames in the file (per channel)
     let sample_count = source.total_frame_count();
@@ -1355,6 +1327,36 @@ mod tests {
         bytes
     }
 
+    /// A SEA file holding `chunk_count` chunks of a quiet ramp.
+    fn make_sea(channels: u8, sample_rate: u32, chunk_count: usize) -> Vec<u8> {
+        let frames_per_chunk = (FRAME_SIZE / channels as usize) as u16;
+        let settings = EncoderSettings {
+            frames_per_chunk,
+            scale_factor_frames: frames_per_chunk.min(20) as u8,
+            ..Default::default()
+        };
+        let mut encoder = SeaEncoder::new(channels, sample_rate, settings).unwrap();
+        let mut chunks = Vec::new();
+        let mut chunk = BytesMut::new();
+        for _ in 0..chunk_count {
+            let samples = std::array::from_fn(|index| index as i16);
+            encoder.encode_frame(samples, &mut chunk).unwrap();
+            chunks.extend_from_slice(&chunk);
+        }
+
+        let mut file = SeaFileHeader {
+            version: 1,
+            channels,
+            chunk_size: encoder.chunk_size(),
+            frames_per_chunk,
+            sample_rate,
+        }
+        .serialize()
+        .to_vec();
+        file.extend_from_slice(&chunks);
+        file
+    }
+
     fn assert_i16_close(actual: i16, expected: i16, tolerance: i16) {
         let diff = (actual as i32 - expected as i32).abs();
         assert!(
@@ -1364,7 +1366,7 @@ mod tests {
     }
 
     struct TestFrameSource {
-        channels: usize,
+        format: AudioFormat,
         total_frames: usize,
         data: Vec<f32>,
         yielded: bool,
@@ -1386,8 +1388,8 @@ mod tests {
             self.total_frames
         }
 
-        fn channels(&self) -> usize {
-            self.channels
+        fn format(&self) -> AudioFormat {
+            self.format
         }
     }
 
@@ -1408,8 +1410,8 @@ mod tests {
         let header = make_wav_header(2, 44_100, 1, 16);
 
         let parsed = AudioHeader::try_from(&header[..]).unwrap();
-        assert_eq!(parsed.channels, 2);
-        assert_eq!(parsed.sample_rate, 44100);
+        assert_eq!(parsed.format.channels(), 2);
+        assert_eq!(parsed.format.sample_rate(), 44_100);
         assert!(matches!(parsed.sample_format, SampleFormat::I16));
     }
 
@@ -1455,6 +1457,90 @@ mod tests {
                 bits_per_sample: 24
             }))
         ));
+    }
+
+    #[test]
+    fn open_frame_source_accepts_supported_formats() {
+        for sample_rate in [8_000, 44_100, 48_000, 96_000, 192_000] {
+            for channels in [1_u8, 2, 8] {
+                let samples = vec![1_000_i16; FRAME_SIZE];
+                let wav = make_i16_wav(channels.into(), sample_rate, &samples);
+                let sea = make_sea(channels, sample_rate, 1);
+
+                for (kind, bytes) in [("WAV", wav), ("SEA", sea)] {
+                    let source = open_frame_source(bytes).unwrap_or_else(|error| {
+                        panic!("{kind} at {sample_rate} Hz with {channels} channels: {error}")
+                    });
+                    assert_eq!(
+                        source.format(),
+                        AudioFormat::new(channels.into(), sample_rate).unwrap()
+                    );
+                    assert_eq!(source.total_frame_count(), FRAME_SIZE / channels as usize);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn open_frame_source_rejects_unplayable_files() {
+        let samples = vec![1_000_i16; FRAME_SIZE];
+        let wav = make_i16_wav(1, 48_000, &samples);
+        let sea = make_sea(1, 48_000, 2);
+
+        let cases = [
+            ("WAV at 1 Hz", make_i16_wav(1, 1, &samples)),
+            ("WAV below the range", make_i16_wav(1, 7_999, &samples)),
+            ("WAV above the range", make_i16_wav(1, 192_001, &samples)),
+            (
+                "WAV at the highest rate",
+                make_i16_wav(1, u32::MAX, &samples),
+            ),
+            ("nine-channel WAV", make_i16_wav(9, 48_000, &samples)),
+            ("480-channel WAV", make_i16_wav(480, 8_009, &samples)),
+            ("SEA at 1 Hz", make_sea(1, 1, 1)),
+            ("SEA above the range", make_sea(1, 192_001, 1)),
+            ("SEA at the highest rate", make_sea(1, u32::MAX, 1)),
+            ("twelve-channel SEA", make_sea(12, 48_000, 1)),
+            ("240-channel SEA", make_sea(240, 8_009, 1)),
+            ("empty file", Vec::new()),
+            ("WAV cut inside the header", wav[..43].to_vec()),
+            ("WAV cut after the header", wav[..44].to_vec()),
+            ("WAV cut inside the first frame", wav[..45].to_vec()),
+            ("SEA cut inside the header", sea[..13].to_vec()),
+            ("SEA cut after the header", sea[..14].to_vec()),
+            (
+                "SEA cut inside the last chunk",
+                sea[..sea.len() - 1].to_vec(),
+            ),
+        ];
+
+        let accepted: Vec<&str> = cases
+            .into_iter()
+            .filter(|(_, bytes)| open_frame_source(bytes.clone()).is_ok())
+            .map(|(name, _)| name)
+            .collect();
+        assert!(accepted.is_empty(), "accepted: {accepted:?}");
+    }
+
+    /// Seven channels do not divide the 480-sample buffer, so a chunk that ends
+    /// inside a frame would shift every later sample to another channel.
+    #[test]
+    fn seven_channel_wav_keeps_channels_in_place() {
+        const CHANNELS: usize = 7;
+        const FRAMES: usize = 200;
+        let samples: Vec<i16> = (0..FRAMES)
+            .flat_map(|_| (1..=CHANNELS as i16).map(|channel| channel * 1_000))
+            .collect();
+        let mut source = open_frame_source(make_i16_wav(7, 48_000, &samples)).unwrap();
+
+        let mut played = Vec::new();
+        let mut buffer = vec![0_f32; FRAME_SIZE];
+        while let Some(frames) = source.next_frame(&mut buffer).unwrap() {
+            played.extend_from_slice(&buffer[..frames * CHANNELS]);
+        }
+
+        let expected: Vec<f32> = samples.iter().map(|&s| f32::from_i16_sample(s)).collect();
+        assert_samples_close(&played, &expected);
     }
 
     // Tests for SampleConversion trait
@@ -1736,16 +1822,12 @@ mod tests {
     #[test]
     fn test_wav_frame_source_next_frame_and_eos() {
         // 2 frames, stereo I16: [L1, R1, L2, R2]
-        let mut bytes = vec![0_u8; 44];
-        bytes.extend_from_slice(&1000_i16.to_le_bytes());
-        bytes.extend_from_slice(&(-1000_i16).to_le_bytes());
-        bytes.extend_from_slice(&2000_i16.to_le_bytes());
-        bytes.extend_from_slice(&(-2000_i16).to_le_bytes());
-
-        let mut src = WavFrameSource::new(bytes, SampleFormat::I16, 2);
+        let bytes = make_i16_wav(2, 48_000, &[1000, -1000, 2000, -2000]);
+        let header = AudioHeader::try_from(&bytes[..]).unwrap();
+        let mut src = WavFrameSource::new(bytes, header);
         let mut out = vec![0.0_f32; FRAME_SIZE];
 
-        assert_eq!(src.channels(), 2);
+        assert_eq!(src.format().channels(), 2);
         assert_eq!(src.total_frame_count(), 2);
 
         let frames = src.next_frame(&mut out).unwrap().unwrap();
@@ -1771,10 +1853,10 @@ mod tests {
             *sample = if i % 2 == 0 { i as i16 } else { -(i as i16) };
         }
 
-        let mut src = DecodedFrameSource::new(vec![frame], 2);
+        let mut src = DecodedFrameSource::new(vec![frame], AudioFormat::new(2, 48_000).unwrap());
         let mut out = vec![0.0_f32; FRAME_SIZE];
 
-        assert_eq!(src.channels(), 2);
+        assert_eq!(src.format().channels(), 2);
         assert_eq!(src.total_frame_count(), FRAME_SIZE / 2);
 
         let frames = src.next_frame(&mut out).unwrap().unwrap();
@@ -1793,7 +1875,7 @@ mod tests {
     #[test]
     fn test_processor_preserves_interleaved_stereo_frames() {
         let source = TestFrameSource {
-            channels: 2,
+            format: AudioFormat::new(2, 48_000).unwrap(),
             total_frames: 4,
             data: vec![0.1, 0.9, 0.2, 0.8, 0.3, 0.7, 0.4, 0.6],
             yielded: false,
@@ -1809,7 +1891,6 @@ mod tests {
             output,
             2,
             48_000,
-            48_000,
             canceled,
         )
         .unwrap();
@@ -1819,6 +1900,56 @@ mod tests {
 
         for (frame, expected) in samples.chunks_exact(2).zip(expected_frames.iter()) {
             assert_samples_close(frame, expected);
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn processor_plays_every_channel_at_the_rate_limits() {
+        const CHANNELS: usize = 8;
+        const OUTPUT_RATE: usize = 48_000;
+        const FRAMES: usize = 1_200;
+
+        for input_rate in [8_000, 192_000] {
+            let samples: Vec<i16> = (0..FRAMES)
+                .flat_map(|_| (1..=CHANNELS as i16).map(|channel| channel * 1_000))
+                .collect();
+            let source = open_frame_source(make_i16_wav(8, input_rate, &samples)).unwrap();
+            let (producer, mut consumer) = RingBuffer::<f32>::new(128 * 1024);
+            let canceled = Arc::new(AtomicBool::new(false));
+            let output =
+                BlockingRingBufferOutput::new(producer, Arc::new(Condvar::new()), canceled.clone());
+
+            processor(
+                source,
+                Arc::new(AtomicF32::new(1.0)),
+                output,
+                CHANNELS,
+                OUTPUT_RATE,
+                canceled,
+            )
+            .unwrap();
+
+            let played: Vec<f32> = consumer
+                .read_chunk(consumer.slots())
+                .unwrap()
+                .into_iter()
+                .collect();
+            let expected_frames = FRAMES * OUTPUT_RATE / input_rate as usize;
+            let played_frames = played.len() / CHANNELS;
+            assert!(
+                played_frames.abs_diff(expected_frames) <= expected_frames / 10,
+                "{input_rate} Hz played {played_frames} frames, expected about {expected_frames}"
+            );
+            // Away from the fades, each channel still holds its own level.
+            let middle = &played[played_frames / 2 * CHANNELS..][..CHANNELS];
+            for (index, sample) in middle.iter().enumerate() {
+                let expected = f32::from_i16_sample((index as i16 + 1) * 1_000);
+                assert!(
+                    (sample - expected).abs() < 0.01,
+                    "{input_rate} Hz channel {index}: expected {expected}, got {sample}"
+                );
+            }
         }
     }
 
@@ -1844,6 +1975,22 @@ mod tests {
 
         assert_eq!(output[0], 750);
         assert_eq!(output[1], -1000);
+    }
+
+    #[tokio::test]
+    async fn wav_to_sea_rejects_unsupported_channel_count() {
+        let result = wav_to_sea(make_wav_header(u16::MAX, 48_000, 1, 16), 5.0).await;
+
+        assert!(
+            matches!(
+                result,
+                Err(Error::AudioFile(AudioFileError::UnsupportedFormat {
+                    channels: u16::MAX,
+                    sample_rate: 48_000
+                }))
+            ),
+            "65,535 channels must be rejected: {result:?}"
+        );
     }
 
     #[tokio::test]
