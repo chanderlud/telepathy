@@ -2579,7 +2579,7 @@ async def _remove_contact_while_parked(
     await _send_ok(
         alice,
         "alice",
-        {"cmd": "remove_contact", "args": {"id": "bob", "stop_session": True}},
+        {"cmd": "remove_contact", "args": {"id": "bob"}},
         timeout=TEARDOWN_ACK_BOUND_SECONDS,
     )
     release_index = len(alice.stdout_lines())

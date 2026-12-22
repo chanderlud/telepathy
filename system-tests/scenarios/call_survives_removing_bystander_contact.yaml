@@ -108,7 +108,6 @@ steps:
       cmd: remove_contact
       args:
         id: carol
-        stop_session: true
     send_timeout: 15.0
     expect_ack:
       ok: true

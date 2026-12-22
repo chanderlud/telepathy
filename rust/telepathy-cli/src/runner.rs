@@ -417,8 +417,15 @@ where
                 }
             };
 
-            match telepathy.set_identity(decoded).await {
-                Ok(()) => CommandOutcome::AckOk,
+            match telepathy.set_identity(decoded, Vec::new()).await {
+                Ok(()) => {
+                    // Contacts passed with the identity would be dialed at every
+                    // start. Here only start_session dials a contact.
+                    for contact in hub.contacts.read().await.values() {
+                        telepathy.update_contact(contact);
+                    }
+                    CommandOutcome::AckOk
+                }
                 Err(err) => CommandOutcome::AckErr(err),
             }
         }
@@ -428,22 +435,19 @@ where
             peer_id,
         } => match Contact::from_parts(id.clone(), nickname, peer_id, 0_f32) {
             Ok(contact) => {
+                telepathy.update_contact(&contact);
                 hub.contacts.write().await.insert(id, contact);
                 CommandOutcome::AckOk
             }
             Err(err) => CommandOutcome::AckErr(err.message),
         },
-        Command::RemoveContact { id, stop_session } => {
-            let removed = hub.contacts.write().await.remove(&id);
-            match (stop_session, removed) {
-                (false, _) => CommandOutcome::AckOk,
-                (true, Some(contact)) => {
-                    telepathy.stop_session(&contact).await;
-                    CommandOutcome::AckOk
-                }
-                (true, None) => CommandOutcome::AckErr(format!("unknown contact_id: {id}")),
+        Command::RemoveContact { id } => match hub.contacts.write().await.remove(&id) {
+            Some(contact) => {
+                telepathy.stop_session(&contact).await;
+                CommandOutcome::AckOk
             }
-        }
+            None => CommandOutcome::AckErr(format!("unknown contact_id: {id}")),
+        },
         Command::StartManager => unreachable!("handled before taking the read lock"),
         Command::RestartManager => match telepathy.restart_manager().await {
             Ok(()) => CommandOutcome::AckOk,

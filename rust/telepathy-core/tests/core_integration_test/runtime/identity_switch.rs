@@ -229,7 +229,7 @@ async fn manager_retries_after_missing_identity_until_latest_runtime_arrives() {
     handle.start_manager().await;
     sleep(Duration::from_millis(20)).await;
     let latest = SecretKey::generate();
-    let outcome = handle.set_identity(&latest.to_bytes()).await;
+    let outcome = handle.set_identity(&latest.to_bytes(), Vec::new()).await;
     if let Err(error) = outcome {
         panic!("identity update failed: {error}");
     }
@@ -283,7 +283,7 @@ async fn race_audit_facade_identity_switch_commit_before_first_start_never_retur
             RecordingCoreCallbacks::default(),
         );
     handle
-        .set_identity(&SecretKey::generate().to_bytes())
+        .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
         .await
         .expect("configure identity");
     let prepared = handle

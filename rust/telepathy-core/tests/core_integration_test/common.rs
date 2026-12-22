@@ -70,13 +70,19 @@ where
 pub(super) async fn start_ready_manager<H>(
     handle: &mut RecordingTelepathyHandle<H>,
     identity: &SecretKey,
+    contacts: &[Contact],
 ) where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     handle
-        .set_identity(&identity.to_bytes())
+        .set_identity(&identity.to_bytes(), Vec::new())
         .await
         .expect("configure client identity");
+    // Contacts passed with the identity would be dialed at once. The tests
+    // decide who dials whom.
+    for contact in contacts {
+        handle.update_contact(contact);
+    }
     handle
         .start_manager_and_wait()
         .await
@@ -1314,7 +1320,7 @@ where
     let is_relayed = Arc::new(AtomicBool::new(false));
     let session_status_probe = SessionStatusProbe::default();
     let callbacks = recording_callbacks(
-        contacts,
+        contacts.clone(),
         is_active.clone(),
         is_relayed.clone(),
         call_states,
@@ -1334,7 +1340,7 @@ where
         codec_config,
         callbacks,
     );
-    start_ready_manager(&mut telepathy, &identity).await;
+    start_ready_manager(&mut telepathy, &identity, &contacts).await;
 
     ClientHarness {
         telepathy,
@@ -1369,7 +1375,7 @@ where
     let is_relayed = Arc::new(AtomicBool::new(false));
     let session_status_probe = SessionStatusProbe::default();
     let callbacks = recording_callbacks(
-        contacts,
+        contacts.clone(),
         is_active.clone(),
         is_relayed.clone(),
         call_states,
@@ -1389,7 +1395,7 @@ where
         codec_config,
         callbacks,
     );
-    start_ready_manager(&mut telepathy, &identity).await;
+    start_ready_manager(&mut telepathy, &identity, &contacts).await;
 
     ClientHarness {
         telepathy,
@@ -1424,7 +1430,7 @@ where
     let is_relayed = Arc::new(AtomicBool::new(false));
     let session_status_probe = SessionStatusProbe::default();
     let callbacks = recording_callbacks(
-        contacts,
+        contacts.clone(),
         is_active.clone(),
         is_relayed.clone(),
         call_states,
@@ -1444,7 +1450,7 @@ where
         codec_config,
         callbacks,
     );
-    start_ready_manager(&mut telepathy, &identity).await;
+    start_ready_manager(&mut telepathy, &identity, &contacts).await;
 
     ClientHarness {
         telepathy,
@@ -1506,7 +1512,7 @@ where
     let contact_lookup_probe = ContactLookupProbe::default();
     let session_status_probe = SessionStatusProbe::default();
     let callbacks = recording_callbacks_with_contact_lookup(
-        contacts,
+        contacts.clone(),
         initial_contacts,
         is_active.clone(),
         is_relayed.clone(),
@@ -1528,7 +1534,7 @@ where
         codec_config,
         callbacks,
     );
-    start_ready_manager(&mut telepathy, &identity).await;
+    start_ready_manager(&mut telepathy, &identity, &contacts).await;
 
     ClientHarness {
         telepathy,

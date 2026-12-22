@@ -447,11 +447,19 @@ where
         info!("shutdown complete");
     }
 
-    /// Sets the signing key (called when the profile changes)
-    pub async fn set_identity(&self, key: &[u8; 32]) -> Result<()> {
+    /// Sets the signing key and the contacts that belong to it. The manager dials
+    /// all of them when it starts.
+    pub async fn set_identity(&self, key: &[u8; 32], contacts: Vec<Contact>) -> Result<()> {
         let identity = SecretKey::from_bytes(key);
-        self.runtime.set_identity(identity).await;
+        self.runtime.set_identity(identity, contacts).await;
         Ok(())
+    }
+
+    /// Records a contact that was added or changed: it is admitted when it
+    /// connects, and messages use its current name. [`Self::stop_session`] is the
+    /// way back.
+    pub fn update_contact(&self, contact: &Contact) {
+        self.runtime.update_contact(contact.clone());
     }
 
     /// Retires one contact (called when it is deleted). Its session, dial,

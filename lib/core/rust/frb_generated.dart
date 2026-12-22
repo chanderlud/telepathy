@@ -74,7 +74,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1812352311;
+  int get rustContentHash => -2080953408;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -371,7 +371,9 @@ abstract class RustLibApi extends BaseApi {
       {required Telepathy that, required bool enabled});
 
   Future<void> crateFlutterTelepathySetIdentity(
-      {required Telepathy that, required List<int> key});
+      {required Telepathy that,
+      required List<int> key,
+      required List<Contact> contacts});
 
   Future<void> crateFlutterTelepathySetInputDevice(
       {required Telepathy that, String? deviceId});
@@ -417,6 +419,9 @@ abstract class RustLibApi extends BaseApi {
 
   Future<VideoStopOutcome> crateFlutterTelepathyStopVideoSource(
       {required Telepathy that, required VideoSessionIdentity identity});
+
+  void crateFlutterTelepathyUpdateContact(
+      {required Telepathy that, required Contact contact});
 
   Future<VideoCapabilities> crateFlutterTelepathyVideoCapabilities(
       {required Telepathy that});
@@ -3199,13 +3204,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @override
   Future<void> crateFlutterTelepathySetIdentity(
-      {required Telepathy that, required List<int> key}) {
+      {required Telepathy that,
+      required List<int> key,
+      required List<Contact> contacts}) {
     return handler.executeNormal(NormalTask(
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerTelepathy(
             that, serializer);
         sse_encode_list_prim_u_8_loose(key, serializer);
+        sse_encode_list_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact(
+            contacts, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
             funcId: 93, port: port_);
       },
@@ -3214,7 +3223,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         decodeErrorData: sse_decode_dart_error,
       ),
       constMeta: kCrateFlutterTelepathySetIdentityConstMeta,
-      argValues: [that, key],
+      argValues: [that, key, contacts],
       apiImpl: this,
     ));
   }
@@ -3222,7 +3231,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateFlutterTelepathySetIdentityConstMeta =>
       const TaskConstMeta(
         debugName: 'Telepathy_set_identity',
-        argNames: ['that', 'key'],
+        argNames: ['that', 'key', 'contacts'],
       );
 
   @override
@@ -3643,6 +3652,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  void crateFlutterTelepathyUpdateContact(
+      {required Telepathy that, required Contact contact}) {
+    return handler.executeSync(SyncTask(
+      callFfi: () {
+        final serializer = SseSerializer(generalizedFrbRustBinding);
+        sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerTelepathy(
+            that, serializer);
+        sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact(
+            contact, serializer);
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 109)!;
+      },
+      codec: SseCodec(
+        decodeSuccessData: sse_decode_unit,
+        decodeErrorData: null,
+      ),
+      constMeta: kCrateFlutterTelepathyUpdateContactConstMeta,
+      argValues: [that, contact],
+      apiImpl: this,
+    ));
+  }
+
+  TaskConstMeta get kCrateFlutterTelepathyUpdateContactConstMeta =>
+      const TaskConstMeta(
+        debugName: 'Telepathy_update_contact',
+        argNames: ['that', 'contact'],
+      );
+
+  @override
   Future<VideoCapabilities> crateFlutterTelepathyVideoCapabilities(
       {required Telepathy that}) {
     return handler.executeNormal(NormalTask(
@@ -3651,7 +3688,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerTelepathy(
             that, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 109, port: port_);
+            funcId: 110, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_video_capabilities,
@@ -3676,7 +3713,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_StreamSink_String_Sse(s, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 110)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 111)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
@@ -3700,7 +3737,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 111)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 112)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_record_string_list_prim_u_8_strict,
@@ -3725,7 +3762,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_String(path, serializer);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 112, port: port_);
+            funcId: 113, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
@@ -3750,7 +3787,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_frontend_log_level(level, serializer);
         sse_encode_String(message, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 113)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 114)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
@@ -3774,7 +3811,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_list_String(peers, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 114)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 115)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_String,
@@ -3796,7 +3833,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return handler.executeSync(SyncTask(
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 115)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 116)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
@@ -3820,7 +3857,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 116, port: port_);
+            funcId: 117, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_bool,
@@ -3844,7 +3881,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: (port_) {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         pdeCallFfi(generalizedFrbRustBinding, serializer,
-            funcId: 117, port: port_);
+            funcId: 118, port: port_);
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_statistics,
@@ -3868,7 +3905,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       callFfi: () {
         final serializer = SseSerializer(generalizedFrbRustBinding);
         sse_encode_String(peerId, serializer);
-        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 118)!;
+        return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 119)!;
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_bool,
@@ -8526,9 +8563,12 @@ class TelepathyImpl extends RustOpaque implements Telepathy {
   void setEfficiencyMode({required bool enabled}) => RustLib.instance.api
       .crateFlutterTelepathySetEfficiencyMode(that: this, enabled: enabled);
 
-  /// Sets the signing key (called when the profile changes)
-  Future<void> setIdentity({required List<int> key}) => RustLib.instance.api
-      .crateFlutterTelepathySetIdentity(that: this, key: key);
+  /// Sets the signing key and the contacts that belong to it. The manager dials
+  /// all of them when it starts.
+  Future<void> setIdentity(
+          {required List<int> key, required List<Contact> contacts}) =>
+      RustLib.instance.api.crateFlutterTelepathySetIdentity(
+          that: this, key: key, contacts: contacts);
 
   Future<void> setInputDevice({String? deviceId}) => RustLib.instance.api
       .crateFlutterTelepathySetInputDevice(that: this, deviceId: deviceId);
@@ -8592,6 +8632,11 @@ class TelepathyImpl extends RustOpaque implements Telepathy {
           {required VideoSessionIdentity identity}) =>
       RustLib.instance.api
           .crateFlutterTelepathyStopVideoSource(that: this, identity: identity);
+
+  /// Records a contact that was added or changed, so the backend admits it when
+  /// it connects and uses its current name. It does not dial the contact.
+  void updateContact({required Contact contact}) => RustLib.instance.api
+      .crateFlutterTelepathyUpdateContact(that: this, contact: contact);
 
   Future<VideoCapabilities> videoCapabilities() =>
       RustLib.instance.api.crateFlutterTelepathyVideoCapabilities(

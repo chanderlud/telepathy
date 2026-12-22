@@ -159,16 +159,29 @@ impl Telepathy {
         self.handle.shutdown().await;
     }
 
-    /// Sets the signing key (called when the profile changes)
-    pub async fn set_identity(&self, key: Vec<u8>) -> Result<(), DartError> {
+    /// Sets the signing key and the contacts that belong to it. The manager dials
+    /// all of them when it starts.
+    pub async fn set_identity(
+        &self,
+        key: Vec<u8>,
+        contacts: Vec<Contact>,
+    ) -> Result<(), DartError> {
         self.handle
             .set_identity(
                 &(key
                     .try_into()
                     .map_err(|_| DartError::from(IDENTITY_KEY_LENGTH_MESSAGE.to_string()))?),
+                contacts,
             )
             .await
             .map_err(DartError::from)
+    }
+
+    /// Records a contact that was added or changed, so the backend admits it when
+    /// it connects and uses its current name. It does not dial the contact.
+    #[frb(sync)]
+    pub fn update_contact(&self, contact: &Contact) {
+        self.handle.update_contact(contact)
     }
 
     /// Retires one contact (called when it is deleted): its session, dial and

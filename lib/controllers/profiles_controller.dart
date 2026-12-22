@@ -223,9 +223,9 @@ class ProfilesController with ChangeNotifier {
     }
   }
 
-  /// This can still throw when the peer id is invalid because the historical API
-  /// returns a non-null [Contact]. Use [tryAddContact] when taking user input.
-  Contact addContact(String nickname, String peerId) {
+  /// Throws a [DartError] when the peer id is invalid.
+  Contact addContact(String nickname, String peerId,
+      {required Telepathy telepathy}) {
     final Profile profile = _currentProfile();
 
     late final Contact contact;
@@ -239,18 +239,8 @@ class ProfilesController with ChangeNotifier {
     }
 
     profile.contacts[contactId] = contact;
-    _safeNotifyListeners();
-    unawaited(_enqueue(() => _saveContactsFor(profile.id, notify: false)));
+    unawaited(saveContact(contact, telepathy: telepathy));
     return contact;
-  }
-
-  Contact? tryAddContact(String nickname, String peerId) {
-    try {
-      return addContact(nickname, peerId);
-    } catch (error) {
-      DebugConsole.warn('contact was not added: $error');
-      return null;
-    }
   }
 
   Contact? getContact(String id) {
@@ -275,11 +265,21 @@ class ProfilesController with ChangeNotifier {
     }
   }
 
-  /// Saves the contacts for the active profile at call time.
-  Future<void> saveContacts() {
-    final String profileId = _currentProfile().id;
+  /// Saves [contact] after it was added or changed, and gives the backend the
+  /// same version. The backend admits only the contacts it was given.
+  Future<void> saveContact(Contact contact, {required Telepathy telepathy}) {
+    final Profile profile = _currentProfile();
     _safeNotifyListeners();
-    return _enqueue(() => _saveContactsFor(profileId, notify: false));
+    return _enqueue(() {
+      // Profile switches run in this queue too, so the backend holds the active
+      // profile's identity here. By now that can be another profile, and the
+      // contact can have been deleted.
+      if (profile.id == _activeProfile &&
+          profile.contacts.containsValue(contact)) {
+        telepathy.updateContact(contact: contact);
+      }
+      return _saveContactsFor(profile.id, notify: false);
+    });
   }
 
   Room addRoom(String nickname, List<String> peerIds) {

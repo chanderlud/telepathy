@@ -69,7 +69,7 @@ where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     let network_config = in_process_network_config(0, relay_map);
-    let callbacks = callbacks_with_accept_handle(contacts, call_states, accept_handle);
+    let callbacks = callbacks_with_accept_handle(contacts.clone(), call_states, accept_handle);
     let mut telepathy: common::RecordingTelepathyHandle<H> = TelepathyHandle::new(
         host,
         &network_config,
@@ -78,7 +78,7 @@ where
         codec_config,
         callbacks,
     );
-    start_ready_manager(&mut telepathy, &identity).await;
+    start_ready_manager(&mut telepathy, &identity, &contacts).await;
 
     ClientHarness {
         telepathy,

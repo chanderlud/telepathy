@@ -28,6 +28,13 @@ class _RecordingTelepathy extends FakeTelepathy {
   final List<String> stoppedSessions = <String>[];
   int outputVolumeUpdates = 0;
 
+  /// The nickname and volume of each contact version the backend was given.
+  final List<(String, double)> updated = <(String, double)>[];
+
+  @override
+  void updateContact({required Contact contact}) =>
+      updated.add((contact.nickname(), contact.outputVolume()));
+
   @override
   Future<void> stopSession({required Contact contact}) async {
     stoppedSessions.add(contact.id());
@@ -155,13 +162,22 @@ void main() {
           reason: 'each change is pushed to the live session');
       expect(tester.getSemantics(slider), isSemantics(value: '7.50 db'));
 
-      // Esc closes the dialog like Save, and the change is saved.
+      // Esc closes the dialog like Save, and the changes are saved.
+      await tester.enterText(find.byType(TpTextField), 'Rear Admiral Hopper');
       int saves = 0;
       harness.profilesController.addListener(() => saves++);
       await pressEscape(tester);
       expect(find.text('Edit Contact'), findsNothing);
       expect(saves, greaterThan(0), reason: 'closing saves the contacts');
-      expect(grace.volumes.last, closeTo(7.5, 0.01));
+      // The controller's queue started outside this test's fake clock, so it
+      // moves on only when both clocks run.
+      for (int turn = 0; turn < 10; turn++) {
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+      }
+      expect(telepathy.updated.last.$1, 'Rear Admiral Hopper',
+          reason: 'the backend names the contact in its call messages');
+      expect(telepathy.updated.last.$2, closeTo(7.5, 0.01));
       expect(
           harness.profilesController.contacts, contains('peer-grace-hopper'));
 

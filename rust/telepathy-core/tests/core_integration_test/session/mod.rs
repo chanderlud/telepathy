@@ -1,4 +1,4 @@
-mod collision_races;
+mod admission;
 mod lifecycle;
 mod peer_crypto;
 mod stalled_peer;

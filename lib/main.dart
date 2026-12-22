@@ -272,18 +272,15 @@ Future<void> main(List<String> args) async {
       codecConfig: networkSettingsController.codecConfig,
       callbacks: callbacks);
 
-  await telepathy.setIdentity(key: profilesController.keypair);
+  // The manager dials these contacts itself. It needs them before it starts, or
+  // a contact that connects early would be refused.
+  await telepathy.setIdentity(
+    key: profilesController.keypair,
+    contacts: profilesController.contacts.values
+        .map((Contact contact) => contact.pubClone())
+        .toList(),
+  );
   await telepathy.startManager();
-
-  // attempt to open sessions with all contacts
-  for (Contact contact in profilesController.contacts.values) {
-    unawaited(telepathy.startSession(contact: contact).onError(
-      (DartError error, _) {
-        DebugConsole.warn(
-            'Could not start session with ${contact.nickname()}: ${error.message}');
-      },
-    ));
-  }
 
   final audioDevices = AudioDevices(telepathy: telepathy);
   audioDevices.addListener(() => audioSettingsController.rememberDeviceNames(

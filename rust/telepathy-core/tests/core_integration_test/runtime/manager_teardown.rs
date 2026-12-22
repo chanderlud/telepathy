@@ -4,7 +4,7 @@
 use crate::common::{
     DEFAULT_SAMPLE_RATE, ManagerLifecycle, Observe, RecordingCoreCallbacks, accept_call,
     build_client_with_options, in_process_network_config, init_test_tracing, observe,
-    resolve_contact, shared_relay_map, start_ready_manager,
+    shared_relay_map, start_ready_manager,
 };
 use iroh::{PublicKey, RelayMap, SecretKey};
 use std::collections::HashMap;
@@ -111,72 +111,6 @@ impl ParkedStatusProbe {
     }
 }
 
-/// One-shot park for the next `get_contact(peer)` call. Copied from
-/// `common.rs`'s `ContactLookupProbe` because its `wait_if_parked` is private.
-#[derive(Clone, Default)]
-struct ContactLookupPark {
-    park: Arc<Mutex<Option<Vec<u8>>>>,
-    parked: Arc<AtomicBool>,
-    parked_notify: Arc<Notify>,
-    released: Arc<AtomicBool>,
-    released_notify: Arc<Notify>,
-}
-
-impl ContactLookupPark {
-    fn park_next(&self, peer: &[u8]) {
-        *self.park.lock().unwrap() = Some(peer.to_vec());
-    }
-
-    /// Positive signal: a `get_contact` call for the armed peer has parked.
-    async fn wait_parked(&self) {
-        let wait = async {
-            loop {
-                let parked = self.parked_notify.notified();
-                tokio::pin!(parked);
-                parked.as_mut().enable();
-                if self.parked.load(Relaxed) {
-                    return;
-                }
-                parked.await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(60), wait)
-            .await
-            .expect("timed out waiting for a parked contact lookup");
-    }
-
-    fn release_parked(&self) {
-        self.released.store(true, Relaxed);
-        self.released_notify.notify_waiters();
-    }
-
-    async fn wait_if_parked(&self, peer: &[u8]) {
-        let armed = {
-            let mut park = self.park.lock().unwrap();
-            if park.as_deref() == Some(peer) {
-                park.take();
-                true
-            } else {
-                false
-            }
-        };
-        if !armed {
-            return;
-        }
-        self.parked.store(true, Relaxed);
-        self.parked_notify.notify_waiters();
-        loop {
-            let released = self.released_notify.notified();
-            tokio::pin!(released);
-            released.as_mut().enable();
-            if self.released.load(Relaxed) {
-                return;
-            }
-            released.await;
-        }
-    }
-}
-
 /// Parks the `manager_state(Stopped)` callback, which `session_manager` emits
 /// immediately before `cancel_outbound_connections.notify_waiters()`.
 #[derive(Clone, Default)]
@@ -222,14 +156,11 @@ impl ManagerStoppedGate {
 struct GatedClient {
     telepathy: RecordingHandle,
     status_probe: ParkedStatusProbe,
-    lookup_park: ContactLookupPark,
 }
 
 fn callbacks_with_stopped_gate(
-    contacts: Vec<Contact>,
     call_states: Arc<Mutex<Vec<CallState>>>,
     status_probe: ParkedStatusProbe,
-    lookup_park: ContactLookupPark,
     stopped_gate: ManagerStoppedGate,
 ) -> RecordingCoreCallbacks {
     let session_status: Observe<(SessionStatus, PublicKey)> =
@@ -253,19 +184,6 @@ fn callbacks_with_stopped_gate(
         })
     });
 
-    let contacts_for_lookup = contacts.clone();
-    let get_contact = resolve_contact(move |peer_id| {
-        let contacts = contacts_for_lookup.clone();
-        let lookup_park = lookup_park.clone();
-        Box::pin(async move {
-            lookup_park.wait_if_parked(&peer_id).await;
-            contacts
-                .iter()
-                .find(|contact| contact.get_peer_id().as_bytes() == peer_id.as_slice())
-                .cloned()
-        })
-    });
-
     let get_accept_handle = accept_call(|_, _, _| tokio::spawn(async { true }));
 
     let call_state: Observe<CallState> = observe(move |state| {
@@ -277,11 +195,11 @@ fn callbacks_with_stopped_gate(
     });
 
     RecordingCoreCallbacks {
-        contacts,
+        contacts: Vec::new(),
         session_status: Some(session_status),
         manager_state: Some(manager_state),
         call_state: Some(call_state),
-        get_contact: Some(get_contact),
+        get_contact: None,
         get_accept_handle: Some(get_accept_handle),
         video_lifecycle: None,
         message_received: None,
@@ -302,12 +220,9 @@ async fn build_gated_client(
     let screenshare = ScreenshareConfig::default();
     let overlay = Overlay::default();
     let status_probe = ParkedStatusProbe::default();
-    let lookup_park = ContactLookupPark::default();
     let mock = callbacks_with_stopped_gate(
-        contacts,
         Arc::new(Mutex::new(Vec::new())),
         status_probe.clone(),
-        lookup_park.clone(),
         stopped_gate,
     );
 
@@ -319,12 +234,11 @@ async fn build_gated_client(
         codec_config,
         mock,
     );
-    start_ready_manager(&mut telepathy, &identity).await;
+    start_ready_manager(&mut telepathy, &identity, &contacts).await;
 
     GatedClient {
         telepathy,
         status_probe,
-        lookup_park,
     }
 }
 
@@ -597,138 +511,6 @@ async fn race_manager_dials_parked_connecting_dial_survives_manager_teardown() {
     tokio::time::timeout(Duration::from_secs(15), client_b.shutdown())
         .await
         .expect("B shutdown should complete");
-    tokio::time::timeout(Duration::from_secs(15), client_c.telepathy.shutdown())
-        .await
-        .expect("C shutdown should complete");
-}
-
-/// Finding manager_dials-2 (confirmed): incoming-handshake variant of
-/// manager_dials-1.
-///
-/// Mechanism: Sessions::accept_incoming_session selects on
-/// stop_manager / iteration_cancellation only while the QUIC handshake is
-/// in flight. Once accepting resolves it awaits self.callbacks.get_contact
-/// (a platform-channel call in production, so arbitrarily slow) and then calls
-/// initialize_session with no further check of either cancellation token or
-/// of the manager iteration. Teardown's reset_sessions() drains the map
-/// before joining the accept task, so a task parked in get_contact at that
-/// moment installs its session AFTER the drain.
-///
-/// Interleaving forced by this test (every step is gated on an observed
-/// condition; no scheduling assumptions):
-///  1. B holds a live session with the helper peer C.
-///  2. A dials B; B's accept task completes the handshake and parks inside
-///     get_contact(A) (one-shot ContactLookupPark).
-///  3. restart_manager() on B; the teardown parks in manager_state(Stopped).
-///  4. Stopped is released; the manager runs notify_waiters() and starts
-///     reset_sessions(), which drains B's session with C.
-///  5. Once that session is gone from B's session map the accept task is
-///     released; initialize_session installs a session for A on the
-///     torn-down iteration and the task runs session_outer.
-///
-/// What fails on current code: a session for A appears in B's session_states
-/// while restart_manager() is still pending, and the restart never completes
-/// (assertion: "manager_dials-2: stale task installed a session ...").
-///
-/// Fix direction: re-check stop_manager.is_cancelled() and
-/// iteration_cancellation.is_cancelled() after get_contact resolves and
-/// close the connection if either is set, or select the lookup against the
-/// tokens as the handshake already does.
-#[tokio::test(flavor = "multi_thread")]
-async fn race_manager_dials_parked_incoming_accept_survives_manager_teardown() {
-    init_test_tracing();
-    let relay_map = shared_relay_map();
-    let codec_config = CodecConfig::new(true, true, 5.0);
-
-    let key_a = SecretKey::generate();
-    let key_b = SecretKey::generate();
-    let key_c = SecretKey::generate();
-    let contact_a = Contact::new(
-        "race-manager-dials-incoming-a".to_string(),
-        key_a.public().to_string(),
-    )
-    .expect("contact a invalid");
-    let contact_b = Contact::new(
-        "race-manager-dials-incoming-b".to_string(),
-        key_b.public().to_string(),
-    )
-    .expect("contact b invalid");
-    let contact_c = Contact::new(
-        "race-manager-dials-incoming-helper-c".to_string(),
-        key_c.public().to_string(),
-    )
-    .expect("contact c invalid");
-    let peer_a = contact_a.get_peer_id();
-    let peer_b = contact_b.get_peer_id();
-    let peer_c = contact_c.get_peer_id();
-
-    let stopped_gate = ManagerStoppedGate::default();
-    let client_b = Arc::new(
-        build_gated_client(
-            relay_map,
-            key_b,
-            vec![contact_a.clone(), contact_c.clone()],
-            &codec_config,
-            mock_host(),
-            stopped_gate.clone(),
-        )
-        .await,
-    );
-    let client_c = build_client_with_options(
-        relay_map,
-        key_c,
-        vec![contact_b.clone()],
-        &codec_config,
-        mock_host(),
-        Arc::new(Mutex::new(Vec::new())),
-        None,
-        ManagerLifecycle::Restartable,
-    )
-    .await;
-    let client_a =
-        build_peer_client(relay_map, key_a, vec![contact_b.clone()], &codec_config).await;
-
-    // 1. B holds a live session with C.
-    client_b.telepathy.start_session(&contact_c).await;
-    client_b
-        .status_probe
-        .wait_for(peer_c.as_bytes(), connected_status())
-        .await;
-    client_c
-        .session_status_probe
-        .wait_for(peer_b.as_bytes(), connected_status())
-        .await;
-
-    // 2. Hold B's next lookup of A, then have A dial B. B's accept task
-    //    completes the handshake and parks before initialize_session.
-    client_b.lookup_park.park_next(peer_a.as_bytes());
-    client_a.start_session(&contact_b).await;
-    client_b.lookup_park.wait_parked().await;
-    assert!(
-        client_b.telepathy.session(&peer_a).await.is_none(),
-        "precondition: the parked accept has not installed a session yet"
-    );
-
-    // 3-5. Restart B, run the teardown past reset_sessions while the accept
-    //      stays parked, then release it.
-    let restart = spawn_restart(&client_b);
-    let outcome = restart_with_parked_task_released_after_teardown(
-        &client_b,
-        peer_a,
-        peer_c,
-        stopped_gate,
-        restart,
-        || client_b.lookup_park.release_parked(),
-    )
-    .await;
-    assert_stale_task_rejected(outcome, "manager_dials-2", peer_a);
-
-    tokio::time::timeout(Duration::from_secs(15), client_b.telepathy.shutdown())
-        .await
-        .expect("B shutdown should complete once the accept observed the teardown");
-    tokio::time::timeout(Duration::from_secs(15), client_a.shutdown())
-        .await
-        .expect("A shutdown should complete");
     tokio::time::timeout(Duration::from_secs(15), client_c.telepathy.shutdown())
         .await
         .expect("C shutdown should complete");

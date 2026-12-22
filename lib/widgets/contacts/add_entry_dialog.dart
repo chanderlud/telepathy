@@ -266,7 +266,8 @@ class _AddContactFormState extends State<_AddContactForm> {
 
     final Contact contact;
     try {
-      contact = profilesController.addContact(nickname, peerId);
+      contact =
+          profilesController.addContact(nickname, peerId, telepathy: telepathy);
     } on DartError {
       setState(() => _error = 'Invalid peer ID');
       return;

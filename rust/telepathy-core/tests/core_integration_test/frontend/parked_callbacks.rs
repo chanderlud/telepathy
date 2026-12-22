@@ -159,7 +159,7 @@ async fn build_client_with_park(
     park: CallbackPark,
 ) -> ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>> {
     let network_config = in_process_network_config(0, relay_map);
-    let mock = parked_callbacks(contacts, call_states, park);
+    let mock = parked_callbacks(contacts.clone(), call_states, park);
     let mut telepathy: common::RecordingTelepathyHandle<_> = TelepathyHandle::new(
         mock_host(),
         &network_config,
@@ -168,7 +168,7 @@ async fn build_client_with_park(
         codec_config,
         mock,
     );
-    start_ready_manager(&mut telepathy, &identity).await;
+    start_ready_manager(&mut telepathy, &identity, &contacts).await;
 
     ClientHarness {
         telepathy,

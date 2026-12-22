@@ -109,7 +109,6 @@ class ContactWidgetState extends State<ContactWidget> {
                         profilesController.removeContact(widget.contact);
                         unawaited(
                             telepathy.stopSession(contact: widget.contact));
-                        unawaited(profilesController.saveContacts());
                         // Cancelling the confirmation keeps editing.
                         if (context.mounted) {
                           Navigator.pop(context);
@@ -158,7 +157,8 @@ class ContactWidgetState extends State<ContactWidget> {
                       );
                     },
                     onChangeEnd: (_) {
-                      unawaited(profilesController.saveContacts());
+                      unawaited(profilesController.saveContact(widget.contact,
+                          telepathy: telepathy));
                     },
                     min: -15,
                     max: 15,
@@ -175,7 +175,8 @@ class ContactWidgetState extends State<ContactWidget> {
         });
       },
     );
-    unawaited(profilesController.saveContacts());
+    unawaited(
+        profilesController.saveContact(widget.contact, telepathy: telepathy));
   }
 
   Future<bool> _confirmDelete(BuildContext context) async {

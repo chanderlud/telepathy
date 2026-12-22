@@ -257,7 +257,11 @@ class MockTelepathy implements Telepathy {
   void setEfficiencyMode({required bool enabled}) {}
 
   @override
-  Future<void> setIdentity({required List<int> key}) async {}
+  Future<void> setIdentity(
+      {required List<int> key, required List<Contact> contacts}) async {}
+
+  @override
+  void updateContact({required Contact contact}) {}
 
   @override
   Future<void> setInputDevice({String? deviceId}) async {}

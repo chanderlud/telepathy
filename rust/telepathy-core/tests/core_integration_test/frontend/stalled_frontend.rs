@@ -76,8 +76,8 @@ where
 }
 
 /// A frontend that records every observation when it is invoked and, once
-/// parked, stops answering: every later observation, statistics post and
-/// contact lookup waits until the test releases it.
+/// parked, stops answering: every later observation and statistics post waits
+/// until the test releases it.
 #[derive(Default)]
 struct StalledFrontend {
     contacts: Vec<Contact>,
@@ -87,7 +87,6 @@ struct StalledFrontend {
     call_states: States,
     slot: OnceLock<CallSlot>,
     slot_at_call_ended: Mutex<Vec<CallSlotState>>,
-    parked_lookups: AtomicUsize,
     parked_statuses: AtomicUsize,
     parked_statistics: AtomicUsize,
     chats: AtomicUsize,
@@ -161,20 +160,6 @@ impl StalledFrontend {
 
     fn callbacks(self: &Arc<Self>) -> RecordingCoreCallbacks {
         let frontend = Arc::clone(self);
-        let get_contact: ResolveContact = resolve_contact(move |peer_id| {
-            let contact = frontend
-                .contacts
-                .iter()
-                .find(|contact| contact.get_peer_id().as_bytes()[..] == peer_id[..])
-                .cloned();
-            let hold = frontend.hold(frontend.parks(&frontend.parked_lookups));
-            Box::pin(async move {
-                hold.await;
-                contact
-            })
-        });
-
-        let frontend = Arc::clone(self);
         let session_status: Observe<(SessionStatus, PublicKey)> =
             observe(move |_| Box::pin(frontend.hold(frontend.parks(&frontend.parked_statuses))));
 
@@ -212,15 +197,13 @@ impl StalledFrontend {
 
         // Manager states, video lifecycle events and accept prompts stay
         // answered: the manager waits for Starting, and parking manager states
-        // is covered by the manager-stopped regression tests. The contact list
-        // stays empty because Alice dials nobody; lookups go through
-        // `get_contact`.
+        // is covered by the manager-stopped regression tests.
         RecordingCoreCallbacks {
             contacts: Vec::new(),
             session_status: Some(session_status),
             call_state: Some(call_state),
             message_received: Some(message_received),
-            get_contact: Some(get_contact),
+            get_contact: None,
             statistics: Some(statistics),
             manager_state: None,
             video_lifecycle: None,
@@ -247,7 +230,7 @@ async fn stalled_client(
         frontend.callbacks(),
     );
     let _ = frontend.slot.set(handle.call_slot().clone());
-    start_ready_manager(&mut handle, key).await;
+    start_ready_manager(&mut handle, key, &frontend.contacts).await;
     handle
 }
 
@@ -276,8 +259,8 @@ async fn connect_call(
 }
 
 /// C1: every frontend observation is parked at once (call state, session
-/// status, chat, statistics and a contact lookup) through a direct call, a
-/// room and teardown. The call slot is released each time and shutdown
+/// status, chat and statistics) through a direct call, a room and teardown. A
+/// contact that connects meanwhile is admitted. The call slot is released each time and shutdown
 /// completes while all of them are still unanswered.
 #[tokio::test(flavor = "multi_thread")]
 async fn frontend_events_parked_frontend_holds_no_call_room_or_shutdown() {
@@ -302,6 +285,7 @@ async fn frontend_events_parked_frontend_holds_no_call_room_or_shutdown() {
     // From here on Alice's frontend answers nothing.
     frontend.park_everything();
     carol.telepathy.start_session(&alice_contact).await;
+    wait_for_session(&alice, &carol_contact, "C1: alice").await;
     let mut chat = bob.telepathy.build_chat(
         &alice_contact,
         "Are you still there? 👀".to_owned(),
@@ -316,16 +300,14 @@ async fn frontend_events_parked_frontend_holds_no_call_room_or_shutdown() {
         .expect("bob sends chat during the call");
     eventually(
         || {
-            frontend.parked_lookups.load(Relaxed) > 0
-                && frontend.parked_statuses.load(Relaxed) > 0
+            frontend.parked_statuses.load(Relaxed) > 0
                 && frontend.parked_statistics.load(Relaxed) > 0
                 && frontend.chats.load(Relaxed) > 0
         },
         || {
             format!(
-                "C1: every observation kind should be parked at once: lookups {}, statuses {}, \
+                "C1: every observation kind should be parked at once: statuses {}, \
                  statistics {}, chats {}",
-                frontend.parked_lookups.load(Relaxed),
                 frontend.parked_statuses.load(Relaxed),
                 frontend.parked_statistics.load(Relaxed),
                 frontend.chats.load(Relaxed),
@@ -389,64 +371,7 @@ async fn frontend_events_parked_frontend_holds_no_call_room_or_shutdown() {
     carol.telepathy.shutdown().await;
     assert!(
         shutdown.is_ok(),
-        "C1: shutdown() must complete while every observation and Carol's contact lookup \
-         are still parked"
-    );
-}
-
-/// C2, the accept worker: Bob dials Alice and her frontend never answers the
-/// lookup for him. Shutdown must abandon that lookup.
-#[tokio::test(flavor = "multi_thread")]
-async fn frontend_events_shutdown_abandons_contact_lookup_parked_in_accept_worker() {
-    init_test_tracing();
-    let (alice_key, alice_contact) = identity("Alice Nakamura");
-    let (bob_key, bob_contact) = identity("Bob Okafor");
-    let alice = peer(alice_key, &bob_contact, States::default()).await;
-    let bob = peer(bob_key, &alice_contact, States::default()).await;
-    alice
-        .contact_lookup_probe
-        .park_next(bob_contact.get_peer_id().as_bytes());
-    bob.telepathy.start_session(&alice_contact).await;
-    alice.contact_lookup_probe.wait_parked().await;
-
-    let shutdown = timeout(BOUND, alice.telepathy.shutdown()).await;
-    alice.contact_lookup_probe.release_parked();
-    if shutdown.is_err() {
-        alice.telepathy.shutdown().await;
-    }
-    bob.telepathy.shutdown().await;
-    assert!(
-        shutdown.is_ok(),
-        "C2: shutdown() waited for the frontend to answer the accept worker's get_contact; \
-         the lookup must be abandoned with the iteration"
-    );
-}
-
-/// C2, the dial worker: Alice dials Bob and her frontend never answers the
-/// lookup that precedes the session's admission.
-#[tokio::test(flavor = "multi_thread")]
-async fn frontend_events_shutdown_abandons_contact_lookup_parked_in_dial_worker() {
-    init_test_tracing();
-    let (alice_key, alice_contact) = identity("Alice Nakamura");
-    let (bob_key, bob_contact) = identity("Bob Okafor");
-    let alice = peer(alice_key, &bob_contact, States::default()).await;
-    let bob = peer(bob_key, &alice_contact, States::default()).await;
-    alice
-        .contact_lookup_probe
-        .park_next(bob_contact.get_peer_id().as_bytes());
-    alice.telepathy.start_session(&bob_contact).await;
-    alice.contact_lookup_probe.wait_parked().await;
-
-    let shutdown = timeout(BOUND, alice.telepathy.shutdown()).await;
-    alice.contact_lookup_probe.release_parked();
-    if shutdown.is_err() {
-        alice.telepathy.shutdown().await;
-    }
-    bob.telepathy.shutdown().await;
-    assert!(
-        shutdown.is_ok(),
-        "C2: shutdown() waited for the frontend to answer the dial worker's get_contact; \
-         the lookup must be abandoned with the iteration"
+        "C1: shutdown() must complete while every observation is still parked"
     );
 }
 

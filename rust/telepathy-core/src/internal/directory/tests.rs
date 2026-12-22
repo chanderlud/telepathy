@@ -204,6 +204,23 @@ async fn closed_directory_answers_as_if_every_session_were_absent() {
     );
 }
 
+/// A connection worker looks its contact up before the directory turn that
+/// publishes the session. Whatever ended the worker in between has to win.
+#[tokio::test]
+async fn a_session_whose_scope_was_cancelled_is_not_published() {
+    let directory = spawn_directory(&CallSlot::default());
+    let peer = SecretKey::generate().public();
+    for ended in 0..3 {
+        let scopes: [CancellationToken; 3] = Default::default();
+        scopes[ended].cancel();
+        assert!(matches!(
+            directory.admit(peer, session(), true, scopes).await,
+            Admission::Stopped
+        ));
+    }
+    assert!(directory.session(&peer).await.is_none());
+}
+
 #[tokio::test]
 async fn late_completion_from_a_previous_iteration_cannot_end_a_new_attempt() {
     let slot = CallSlot::default();

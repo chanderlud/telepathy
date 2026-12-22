@@ -76,15 +76,11 @@ impl DirectCall {
     async fn connect(release: Option<Arc<Notify>>) -> Self {
         let (client, server, outbound, inbound) = iroh_pair().await;
         let contact = Contact::new("Søren Ødegård".into(), client.id().to_string()).unwrap();
-        let lookup_contact = contact.clone();
         let connected = Arc::new(Notify::new());
         let (chat_sender, chats) = unbounded_channel();
         let callbacks = NativeCallbacks::new(
             |_, _, response, _| response.send(true).unwrap(),
-            move |_| {
-                let contact = lookup_contact.clone();
-                Box::pin(async move { Some(contact) })
-            },
+            |_| Box::pin(async { None }),
             {
                 let connected = connected.clone();
                 move |state| {
@@ -121,7 +117,7 @@ impl DirectCall {
             callbacks,
         );
         handle
-            .set_identity(&server.secret_key().to_bytes())
+            .set_identity(&server.secret_key().to_bytes(), vec![contact.clone()])
             .await
             .unwrap();
         let sessions = handle.sessions.clone();

@@ -10,22 +10,33 @@ use crate::internal::session::Sessions;
 use crate::types::SessionStatus;
 use iroh::endpoint::{Accepting, ConnectError, ConnectingError, ConnectionError, VarInt};
 use iroh::{Endpoint, PublicKey};
+use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
+use tokio::sync::OwnedSemaphorePermit;
+#[cfg(not(target_family = "wasm"))]
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
+#[cfg(target_family = "wasm")]
+use wasmtimer::tokio::timeout;
+
+/// How long an incoming connection may take to finish its handshake.
+const INCOMING_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 impl<C, H> Sessions<C, H>
 where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    /// Completes one incoming handshake and starts its session. `iteration_cancellation`
-    /// is the manager iteration's scope. The contact lookup below is raced against it,
-    /// so a frontend that never answers cannot hold the iteration's drain.
+    /// Completes one incoming handshake and starts its session if the peer is a
+    /// contact or a room member. `handshake` is the peer's place among the
+    /// connections that have not finished their handshake, and `iteration_cancellation`
+    /// the manager iteration's scope.
     pub(in crate::internal) async fn accept_incoming_session(
         &self,
         accepting: Accepting,
+        handshake: OwnedSemaphorePermit,
         iteration_cancellation: CancellationToken,
         directory: DirectoryHandle,
     ) {
@@ -33,35 +44,26 @@ where
             biased;
             _ = self.runtime.stop_manager.cancelled() => return,
             _ = iteration_cancellation.cancelled() => return,
-            result = accepting => match result {
-                Ok(connection) => connection,
-                Err(error) => {
+            result = timeout(INCOMING_HANDSHAKE_TIMEOUT, accepting) => match result {
+                Ok(Ok(connection)) => connection,
+                Ok(Err(error)) => {
                     warn!(event = "incoming_connection_failed", error = %error);
+                    return;
+                }
+                Err(_) => {
+                    warn!(event = "incoming_handshake_timed_out");
                     return;
                 }
             },
         };
+        drop(handshake);
 
         let peer_id = connection.remote_id();
-        // Captured before the lookup: removing this contact cancels it, so an accept
-        // that was waiting for the frontend cannot publish the removed contact.
+        // Captured before the contact is looked up. Removing the contact or replacing
+        // the identity from here on cancels the scope, and the directory then refuses
+        // the session, so the lookup never admits a peer under another identity.
         let peer_scope = self.runtime.peer_scope(peer_id);
-        let contact = select! {
-            biased;
-            _ = self.runtime.stop_manager.cancelled() => None,
-            _ = iteration_cancellation.cancelled() => None,
-            _ = peer_scope.cancelled() => None,
-            contact = self.callbacks.get_contact(peer_id.to_vec()) => Some(contact),
-        };
-        let Some(contact) = contact.filter(|_| {
-            !iteration_cancellation.is_cancelled()
-                && !self.runtime.stop_manager.is_cancelled()
-                && !peer_scope.is_cancelled()
-        }) else {
-            connection.close(VarInt::from_u32(0), b"manager stopped");
-            return;
-        };
-        if contact.is_none() {
+        if self.runtime.contact(peer_id).is_none() {
             match self.rooms.admits(&peer_id).await {
                 Ok(true) => {}
                 Ok(false) => {

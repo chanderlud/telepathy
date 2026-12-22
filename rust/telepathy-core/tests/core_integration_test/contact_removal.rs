@@ -1,11 +1,11 @@
 //! Removing a contact retires only that contact. A per-peer revision and token
 //! keep the protections a whole-runtime replacement used to give for free.
 //!
-//! Coverage rows C9 to C11 of phase 3 of
+//! Coverage rows C9 and C10 of phase 3 of
 //! docs/plans/2026-12-18-002-fix-network-race-audit-findings-plan.md. Each must
 //! fail against a version of the phase that only stops removal from replacing
-//! the runtime. C12 is
-//! `race_session_collision_restart_lets_parked_incoming_session_survive`.
+//! the runtime. A removal during an incoming handshake is covered in
+//! `session::admission`.
 use crate::common::*;
 use iroh::SecretKey;
 use std::future::{Future, poll_fn};
@@ -133,7 +133,7 @@ async fn contact_removal_supersedes_a_start_recorded_before_it() {
         mock,
     );
     alice
-        .set_identity(&alice_key.to_bytes())
+        .set_identity(&alice_key.to_bytes(), Vec::new())
         .await
         .expect("configure alice's identity");
     alice.start_manager().await;
@@ -219,37 +219,6 @@ async fn contact_removal_with_a_dial_in_flight_then_re_add_connects() {
     .await
     .expect("C10: the call to the re-added contact connects");
     alice.telepathy.end_call().await;
-    alice.telepathy.shutdown().await;
-    bob.telepathy.shutdown().await;
-}
-
-/// C11 (guard): Bob dials Alice and her accept waits for the frontend to look
-/// him up. Alice removes Bob, then the lookup answers. The accept must not
-/// publish a session for the removed contact. Without the peer token the
-/// accept resumes in the unchanged iteration and publishes it.
-#[tokio::test(flavor = "multi_thread")]
-async fn contact_removal_refuses_the_removed_contacts_parked_accept() {
-    init_test_tracing();
-    let (alice_key, alice_contact) = identity("Alice Nakamura");
-    let (bob_key, bob_contact) = identity("Bob Okafor");
-    let alice = peer(alice_key, &bob_contact, States::default()).await;
-    let bob = peer(bob_key, &alice_contact, States::default()).await;
-
-    alice
-        .contact_lookup_probe
-        .park_next(bob_contact.get_peer_id().as_bytes());
-    bob.telepathy.start_session(&alice_contact).await;
-    alice.contact_lookup_probe.wait_parked().await;
-
-    alice.remove_contact(&bob_contact).await;
-    alice.contact_lookup_probe.release_parked();
-
-    assert_no_session_for(
-        &alice.telepathy,
-        &bob_contact,
-        "C11: the removed contact's parked accept published a session",
-    )
-    .await;
     alice.telepathy.shutdown().await;
     bob.telepathy.shutdown().await;
 }

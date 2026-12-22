@@ -200,7 +200,7 @@ async fn build_chat_client(
     let is_active = Arc::new(AtomicBool::new(false));
     let is_relayed = Arc::new(AtomicBool::new(false));
     let callbacks = recording_callbacks(
-        contacts,
+        contacts.clone(),
         is_active.clone(),
         is_relayed.clone(),
         call_states,
@@ -231,7 +231,7 @@ async fn build_chat_client(
             codec_config,
             callbacks,
         );
-    start_ready_manager(&mut telepathy, &identity).await;
+    start_ready_manager(&mut telepathy, &identity, &contacts).await;
 
     ClientHarness {
         telepathy,

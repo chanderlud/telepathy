@@ -48,7 +48,7 @@ For unit variants, `args` may be `{}` or may be omitted.
 |---|---|
 | `set_identity` | `key_b64: string` (standard base64 of the raw key bytes) |
 | `add_contact` | `id: string`, `nickname: string`, `peer_id: string` |
-| `remove_contact` | `id: string`, `stop_session?: bool` (default `false`; `true` also stops the contact's session, as deleting a contact in the app does) |
+| `remove_contact` | `id: string`. Deletes the contact as the app does, which ends its session. A peer that is not a contact is refused when it dials |
 | `start_manager` | _(none)_ |
 | `restart_manager` | _(none)_ |
 | `shutdown` | _(none)_ |

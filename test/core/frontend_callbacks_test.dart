@@ -50,12 +50,14 @@ void main() {
       codecConfig: CodecConfig(enabled: false, vbr: false, residualBits: 4),
       callbacks: callbacks,
     );
-    await telepathy.setIdentity(key: List<int>.filled(32, 7));
+    await telepathy
+        .setIdentity(key: List<int>.filled(32, 7), contacts: <Contact>[]);
     await telepathy.startManager();
     await _waitForCount(received, 1);
 
     // A new identity stops the manager and starts it again.
-    await telepathy.setIdentity(key: List<int>.filled(32, 8));
+    await telepathy
+        .setIdentity(key: List<int>.filled(32, 8), contacts: <Contact>[]);
     await _waitForCount(received, 3);
     await telepathy.shutdown();
     await _waitForCount(received, 4);

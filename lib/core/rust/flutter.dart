@@ -114,8 +114,10 @@ abstract class Telepathy implements RustOpaqueInterface {
 
   void setEfficiencyMode({required bool enabled});
 
-  /// Sets the signing key (called when the profile changes)
-  Future<void> setIdentity({required List<int> key});
+  /// Sets the signing key and the contacts that belong to it. The manager dials
+  /// all of them when it starts.
+  Future<void> setIdentity(
+      {required List<int> key, required List<Contact> contacts});
 
   Future<void> setInputDevice({String? deviceId});
 
@@ -159,6 +161,10 @@ abstract class Telepathy implements RustOpaqueInterface {
 
   Future<VideoStopOutcome> stopVideoSource(
       {required VideoSessionIdentity identity});
+
+  /// Records a contact that was added or changed, so the backend admits it when
+  /// it connects and uses its current name. It does not dial the contact.
+  void updateContact({required Contact contact});
 
   Future<VideoCapabilities> videoCapabilities();
 }

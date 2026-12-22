@@ -10,6 +10,7 @@ import 'package:shared_preferences_platform_interface/shared_preferences_async_p
 import 'package:telepathy/controllers/profiles_controller.dart';
 import 'package:telepathy/core/rust/frb_generated.dart';
 import 'package:telepathy/core/rust/flutter.dart';
+import 'package:telepathy/core/rust/flutter/utils.dart';
 import 'package:telepathy/core/rust/types.dart';
 
 import '../support/native_rust_lib.dart';
@@ -197,6 +198,67 @@ void main() {
     expect(fixture.controller.isIdentitySwitchPending, isFalse);
     expect(fixture.controller.activeProfile, 'beta');
     expect(await fixture.options.getString('activeProfile'), 'beta');
+  });
+
+  test('the backend gets every contact as it was last saved', () async {
+    final fixture = await _fixture();
+    final (String peerId, _) = generateKeys();
+
+    final Contact contact = fixture.controller
+        .addContact('Zoe', peerId, telepathy: fixture.telepathy);
+    contact.setNickname(nickname: 'Zoë 🎧');
+    await fixture.controller.saveContact(contact, telepathy: fixture.telepathy);
+
+    expect(fixture.telepathy.updated.last, (peerId, 'Zoë 🎧'));
+    final String saved =
+        (await fixture.storage.read(key: 'alpha-contacts')) ?? '';
+    expect(saved, contains('Zoë 🎧'));
+  });
+
+  test('a contact deleted while its change waits is not given to the backend',
+      () async {
+    final fixture = await _fixture();
+    final (String peerId, _) = generateKeys();
+
+    final Contact contact = fixture.controller
+        .addContact('Tomás Ortega', peerId, telepathy: fixture.telepathy);
+    fixture.controller.removeContact(contact);
+    await fixture.controller.saveRooms();
+
+    expect(fixture.telepathy.updated, isEmpty);
+  });
+
+  test('contacts saved during a profile switch stay with their profile',
+      () async {
+    final fixture = await _fixture();
+    final (String colleague, _) = generateKeys();
+    final (String sister, _) = generateKeys();
+    fixture.telepathy
+      ..pausePrepare()
+      ..pauseCommit();
+    final switching = fixture.controller
+        .switchActiveProfile('beta', telepathy: fixture.telepathy);
+
+    await fixture.telepathy.prepareEntered.future;
+    fixture.controller
+        .addContact('Colleague', colleague, telepathy: fixture.telepathy);
+    fixture.telepathy.releasePrepare();
+    await fixture.telepathy.commitEntered.future;
+    fixture.controller
+        .addContact('Mei Tanaka', sister, telepathy: fixture.telepathy);
+    await pumpEventQueue();
+    expect(fixture.telepathy.updated, isEmpty,
+        reason: 'the backend still runs the previous identity');
+
+    fixture.telepathy.releaseCommit();
+    await switching;
+    await fixture.controller.saveRooms();
+
+    expect(fixture.telepathy.updated, <(String, String)>[
+      (sister, 'Mei Tanaka'),
+    ]);
+    expect(
+        await fixture.storage.read(key: 'alpha-contacts'), contains(colleague));
   });
 
   test('terminal commit failure keeps durable target and clears pending',
@@ -450,6 +512,9 @@ class _Prepared implements PreparedIdentitySwitch {
 class _Telepathy implements Telepathy {
   int commits = 0;
   int disposals = 0;
+
+  /// The peer id and nickname of each contact given to `updateContact`.
+  final List<(String, String)> updated = <(String, String)>[];
   Object? prepareError;
   Object? commitError;
   void Function()? onCommit;
@@ -482,6 +547,10 @@ class _Telepathy implements Telepathy {
     if (error != null) throw error;
     onCommit?.call();
   }
+
+  @override
+  void updateContact({required Contact contact}) =>
+      updated.add((contact.peerId(), contact.nickname()));
 
   @override
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

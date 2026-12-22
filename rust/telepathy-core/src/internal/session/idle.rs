@@ -186,7 +186,7 @@ where
                         )),
                         Some(SessionErrorEnd::PendingOutgoing) => Some((
                             CallEndMessage::from_text(peer_goodbye_reason_message(
-                                &contact.nickname,
+                                &self.current_contact(contact).nickname,
                                 GoodbyeReason::SessionStopped,
                             )),
                             true,
@@ -365,7 +365,7 @@ where
                     .negotiate_outgoing_call(
                         io,
                         OutgoingCallArgs {
-                            contact,
+                            contact: &self.current_contact(contact),
                             room,
                         },
                     )

@@ -817,7 +817,7 @@ async fn manager_iteration_change_during_input_setup_preserves_hangup() {
     let replacement = timeout(ORPHAN_STEP_BOUND, async {
         client
             .telepathy
-            .set_identity(&key.to_bytes())
+            .set_identity(&key.to_bytes(), Vec::new())
             .await
             .unwrap();
         client.telepathy.join_room(vec![]).await

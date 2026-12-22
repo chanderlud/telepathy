@@ -11,6 +11,7 @@ use crate::internal::session::Sessions;
 use crate::internal::{Result, callbacks::CoreCallbacks, error::ErrorKind};
 use crate::types::{CallState, ManagerState};
 use futures_util::{StreamExt, stream::FuturesUnordered};
+use iroh::endpoint::Incoming;
 use iroh::{Endpoint, PublicKey};
 use std::{
     collections::{HashMap, HashSet},
@@ -22,7 +23,10 @@ use telepathy_audio::devices::AudioHost;
 use tokio::time::{Instant, interval};
 use tokio::{
     select,
-    sync::mpsc::{Receiver, Sender, channel},
+    sync::{
+        OwnedSemaphorePermit, Semaphore,
+        mpsc::{Receiver, Sender, channel},
+    },
 };
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, error, info, warn};
@@ -30,6 +34,10 @@ use tracing::{Instrument, debug, error, info, warn};
 use wasmtimer::{std::Instant, tokio::interval};
 
 const ROOM_DIAL_RECONCILE_INTERVAL: Duration = Duration::from_secs(1);
+/// Incoming connections that may be in their handshake at once. Nobody is known
+/// before it completes, so later connections wait in the transport: refusing them
+/// would let strangers that stall their handshakes turn contacts away.
+const MAX_INCOMING_HANDSHAKES: usize = 64;
 
 /// All three workers can become the session task. A join reports the end
 /// of that whole lifetime, even when a handshake fails before publication.
@@ -37,6 +45,18 @@ enum WorkerExit {
     Incoming,
     Direct(PublicKey, u64),
     Room(RoomDialEvent),
+}
+
+/// The next incoming connection, taken once there is room for its handshake.
+async fn next_incoming(
+    endpoint: &Endpoint,
+    handshakes: &Arc<Semaphore>,
+) -> (OwnedSemaphorePermit, Option<Incoming>) {
+    let handshake = Arc::clone(handshakes)
+        .acquire_owned()
+        .await
+        .expect("nothing closes the semaphore");
+    (handshake, endpoint.accept().await)
 }
 
 pub(super) struct Iteration<'a, C, H>
@@ -52,6 +72,7 @@ where
     /// a late completion can only reach the iteration that started it.
     directory: DirectoryHandle,
     directory_task: Option<JoinHandle<()>>,
+    handshakes: Arc<Semaphore>,
     workers: FuturesUnordered<JoinHandle<WorkerExit>>,
     direct_dials: HashSet<PublicKey>,
     /// The attempt each running direct dial completes when it exits.
@@ -87,6 +108,7 @@ where
             scope,
             directory,
             directory_task: Some(directory_task),
+            handshakes: Arc::new(Semaphore::new(MAX_INCOMING_HANDSHAKES)),
             workers: FuturesUnordered::new(),
             direct_dials: HashSet::new(),
             in_flight_attempts: HashMap::new(),
@@ -123,11 +145,11 @@ where
         timer.tick().await;
 
         // Record every preload attempt before releasing readiness waiters.
-        for contact in &target.contacts {
+        for peer in target.dial_targets() {
             if self.scope.is_cancelled() || runtime.stop_manager.is_cancelled() {
                 return Ok(());
             }
-            self.dial(contact.peer_id, None).await;
+            self.dial(peer, None).await;
         }
         if self.scope.is_cancelled()
             || runtime.stop_manager.is_cancelled()
@@ -163,7 +185,7 @@ where
                         WorkerExit::Room(event) => self.room_dials.complete(event, Instant::now()),
                     }
                 }
-                Some(incoming) = self.endpoint.accept() => {
+                (handshake, Some(incoming)) = next_incoming(&self.endpoint, &self.handshakes) => {
                     info!(event = "incoming_connection", remote_addr = ?incoming.remote_addr());
                     match incoming.accept() {
                         Ok(accepting) => {
@@ -171,7 +193,9 @@ where
                             let scope = self.scope.clone();
                             let directory = self.directory.clone();
                             self.workers.push(spawn_task(async move {
-                                sessions.accept_incoming_session(accepting, scope, directory).await;
+                                sessions
+                                    .accept_incoming_session(accepting, handshake, scope, directory)
+                                    .await;
                                 WorkerExit::Incoming
                             }.in_current_span()));
                         }

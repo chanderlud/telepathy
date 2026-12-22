@@ -118,15 +118,20 @@ where
         self.handle.shutdown().await;
     }
 
-    pub async fn set_identity(&self, key: Vec<u8>) -> Result<(), String> {
+    pub async fn set_identity(&self, key: Vec<u8>, contacts: Vec<Contact>) -> Result<(), String> {
         self.handle
             .set_identity(
                 &(key
                     .try_into()
                     .map_err(|_| IDENTITY_KEY_LENGTH_MESSAGE.to_string())?),
+                contacts,
             )
             .await
             .map_err(|e| e.to_string())
+    }
+
+    pub fn update_contact(&self, contact: &Contact) {
+        self.handle.update_contact(contact);
     }
 
     pub async fn stop_session(&self, contact: &Contact) {
