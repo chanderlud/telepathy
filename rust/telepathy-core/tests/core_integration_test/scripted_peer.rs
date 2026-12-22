@@ -2,10 +2,9 @@
 //! that need exact control over what a peer sends (and when) speak it directly
 //! over the same Iroh ALPN and length-delimited stream as a real peer.
 //!
-//! [ScriptedPeer] also reads only when a test tells it to. A real controller
-//! that writes to it while it does not read blocks on the stream's flow
-//! control, the way it would behind a slow or stalled network; tests use that
-//! to hold a call controller between two events.
+//! [ScriptedPeer] also reads only when a test tells it to. What a real session
+//! writes to it meanwhile stalls once the stream's flow-control window is full,
+//! the way it would behind a slow or stalled network.
 //!
 //! [ScriptedControl] mirrors the wire layout of `ProtocolMessage` for the
 //! control messages these tests exchange. Speedy encodes an enum as a `u32`
@@ -339,6 +338,11 @@ impl ScriptedPeer {
         );
         let offer_id = self.last_offer.expect("the offer named its id");
         send_scripted_control(&mut self.send, ScriptedControl::hello_ack(offer_id)).await;
+    }
+
+    /// Withdraws an offer it never made, which a real peer only logs.
+    pub(super) async fn withdraw_unknown_offer(&mut self, offer_id: u64) {
+        send_scripted_control(&mut self.send, ScriptedControl::Withdraw { offer_id }).await;
     }
 
     /// Hangs up the current call.

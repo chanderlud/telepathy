@@ -7,8 +7,8 @@ use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{ProtocolMessage, RoomControl, RoomJoinAdmission, RoomMessage};
 use crate::internal::room::RoomIdentity;
 use crate::internal::session::Sessions;
-use crate::internal::session::{SessionState, read_message, write_message};
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use crate::internal::session::{ControlWriter, SessionState, read_message};
+use iroh::endpoint::{Connection, RecvStream};
 use std::sync::Arc;
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
@@ -17,7 +17,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::oneshot;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::timeout;
-use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
+use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 use tracing::{debug, info, instrument, warn};
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::timeout;
@@ -35,7 +35,7 @@ where
     )]
     pub(super) async fn room_handshake(
         &self,
-        send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
+        send: &mut ControlWriter,
         recv: &mut FramedRead<RecvStream, LengthDelimitedCodec>,
         connection: &Connection,
         call_state: EarlyCallState,
@@ -49,7 +49,7 @@ where
             .await_handshake(&session.stop_session, &peer_id, expected_room)
             .await?
         else {
-            self.abandon_room_handshake(send).await;
+            self.abandon_room_handshake(send);
             return Ok(());
         };
         let (terminal_sender, mut terminal_receiver) = unbounded_channel();
@@ -69,7 +69,7 @@ where
             }) => result.is_ok(),
         };
         if !join_sent {
-            self.abandon_room_handshake(send).await;
+            self.abandon_room_handshake(send);
             return Ok(());
         }
 
@@ -80,12 +80,12 @@ where
             result = admission_receiver => matches!(result, Ok(RoomJoinAdmission::Admitted)),
         };
         if !admitted {
-            self.abandon_room_handshake(send).await;
+            self.abandon_room_handshake(send);
             return Ok(());
         }
         session.complete_room_replacement().await;
         if self.rooms.active_for(&peer_id).await != Some(expected_room) {
-            self.abandon_room_handshake(send).await;
+            self.abandon_room_handshake(send);
             return Ok(());
         }
         let room_generation = expected_room.generation;
@@ -99,7 +99,7 @@ where
                     match control {
                         Some(RoomControl::Goodbye(reason)) => {
                             info!(event = "room_control_goodbye_sending", peer.id = %peer_id, ?reason);
-                            _ = write_message(send, &ProtocolMessage::Goodbye { reason }).await;
+                            _ = send.enqueue(&ProtocolMessage::Goodbye { reason });
                             break;
                         }
                         None => {
@@ -109,13 +109,13 @@ where
                 }
                 _ = session.stop_session.cancelled() => {
                     info!(event = "room_session_stopped_sending_goodbye", peer.id = %peer_id);
-                    _ = write_message(send, &ProtocolMessage::goodbye()).await;
+                    _ = send.enqueue(&ProtocolMessage::goodbye());
                     break
                 }
                 _ = cancel.cancelled() => {
                     // try to say goodbye
                     info!(event = "room_cancelled_sending_goodbye", peer.id = %peer_id);
-                    _ = write_message(send, &ProtocolMessage::goodbye()).await;
+                    _ = send.enqueue(&ProtocolMessage::goodbye());
                     break
                 }
                 result = read_message(recv) => {
@@ -174,11 +174,8 @@ where
     /// the slot generation it was issued for, so the idle session discards any
     /// permit the room's acquisition made stale. Reconciliation handles any
     /// room that still needs this peer.
-    async fn abandon_room_handshake(
-        &self,
-        send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
-    ) {
-        _ = write_message(send, &ProtocolMessage::goodbye()).await;
+    fn abandon_room_handshake(&self, send: &mut ControlWriter) {
+        _ = send.enqueue(&ProtocolMessage::goodbye());
         self.rooms.request_reconcile();
     }
 }

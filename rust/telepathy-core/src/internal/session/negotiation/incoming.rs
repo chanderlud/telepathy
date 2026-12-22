@@ -1,7 +1,7 @@
 //! Negotiates an offer the peer sent: slot reservation, the accept prompt
 //! and its continuity across collisions, and the answer.
 
-use super::{HandshakeDispatch, abort_negotiation_session_stopped, send_session_stopped_goodbye};
+use super::{HandshakeDispatch, abort_negotiation_session_stopped, session_stopped_goodbye};
 use crate::internal::Result;
 use crate::internal::call::session_stopped_notice;
 use crate::internal::call::slot::{CallSlotState, IncomingSlotDecision, PendingDirectCallSlot};
@@ -12,7 +12,6 @@ use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{AudioHeader, GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::room::RoomIdentity;
 use crate::internal::session::idle::{SessionIo, read_session_message};
-use crate::internal::session::write_message;
 use crate::internal::session::{Sessions, StartPermitUse};
 use crate::types::{CallState, Contact};
 use iroh::PublicKey;
@@ -59,14 +58,10 @@ where
             Ok(IncomingSlotDecision::RoomMatch)
         } else if room.peer_room_hash.is_some() {
             info!(event = "room_call_rejected_not_in_room");
-            write_message(
-                send,
-                &ProtocolMessage::Reject {
-                    offer_id,
-                    reason: RejectReason::Declined,
-                },
-            )
-            .await?;
+            send.enqueue(&ProtocolMessage::Reject {
+                offer_id,
+                reason: RejectReason::Declined,
+            })?;
             Ok(IncomingSlotDecision::RejectedNotInRoom)
         } else {
             // The directory validates this session and acquires the slot in one turn, so
@@ -115,7 +110,7 @@ where
                 }
             }
             info!(event = "call_busy_sent_call_already_active");
-            write_message(send, &ProtocolMessage::Busy { offer_id }).await?;
+            send.enqueue(&ProtocolMessage::Busy { offer_id })?;
             Ok(IncomingSlotDecision::Busy)
         }
     }
@@ -209,7 +204,7 @@ where
                     io.directory
                         .release_pending(peer, io.state.id, &mut pending_slot)
                         .await?;
-                    write_message(io.send, &declined).await?;
+                    io.send.enqueue(&declined)?;
                     return Ok(IncomingNegotiationOutcome::ContinueSession);
                 } else {
                     // Only direct calls show an accept prompt; room calls auto-accept.
@@ -305,15 +300,14 @@ where
                         if let Some(cancel) = cancel_prompt.as_ref() {
                             cancel.notify_one();
                         }
-                        write_message(io.send, &declined).await?;
+                        io.send.enqueue(&declined)?;
                         return Ok(IncomingNegotiationOutcome::ContinueSession);
                     }
                     _ = sleep_until(args.offer_deadline) => {
                         // The offer's one deadline, fixed when it first arrived: a prompt
                         // transferred to this session or re-driven on it keeps it. The
                         // callee decides expiry and tells the caller, whose own window
-                        // is longer. The slot is released before the write, so it never
-                        // waits on the network.
+                        // is longer.
                         info!(event = "accept_prompt_offer_expired", peer.id = %peer, offer.id = args.offer_id);
                         io.directory.prompts().declined(peer);
                         if let Some(cancel) = cancel_prompt.as_ref() {
@@ -327,14 +321,10 @@ where
                             &mut pending_slot,
                         )
                         .await?;
-                        _ = write_message(
-                            io.send,
-                            &ProtocolMessage::Reject {
-                                offer_id: args.offer_id,
-                                reason: RejectReason::Unanswered,
-                            },
-                        )
-                        .await;
+                        _ = io.send.enqueue(&ProtocolMessage::Reject {
+                            offer_id: args.offer_id,
+                            reason: RejectReason::Unanswered,
+                        });
                         return Ok(IncomingNegotiationOutcome::ContinueSession);
                     }
                     result = read_prompt_interruption(&mut io.buffered_message, io.recv, args.offer_id) => {
@@ -414,7 +404,7 @@ where
                 if let Some(cancel) = cancel_prompt.as_ref() {
                     cancel.notify_one();
                 }
-                _ = write_message(io.send, &declined).await;
+                _ = io.send.enqueue(&declined);
                 return Err(error.into());
             }
         };
@@ -431,7 +421,7 @@ where
                 return Ok(IncomingNegotiationOutcome::SessionStopped);
             }
             io.directory.prompts().declined(peer);
-            write_message(io.send, &declined).await?;
+            io.send.enqueue(&declined)?;
             io.directory
                 .release_pending(peer, io.state.id, &mut pending_slot)
                 .await?;
@@ -491,13 +481,9 @@ where
                     self.events
                         .call_state(CallState::CallEnded(message.into_string(), false));
                 }
-                _ = write_message(
-                    io.send,
-                    &ProtocolMessage::Goodbye {
-                        reason: GoodbyeReason::AudioDeviceError,
-                    },
-                )
-                .await;
+                _ = io.send.enqueue(&ProtocolMessage::Goodbye {
+                    reason: GoodbyeReason::AudioDeviceError,
+                });
                 return Err(error);
             }
         };
@@ -566,7 +552,7 @@ where
             if io.state.stop_session.is_cancelled()
                 || !io.directory.is_current(peer, io.state.id).await
             {
-                send_session_stopped_goodbye(io.send, io.state).await;
+                _ = io.send.enqueue(&session_stopped_goodbye(io.state));
                 return Ok(IncomingNegotiationOutcome::SessionStopped);
             }
         }

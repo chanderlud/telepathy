@@ -1,7 +1,7 @@
 use super::*;
 use crate::internal::call::port::CALL_VIDEO_CAPACITY;
 use crate::internal::session::SessionState;
-use crate::internal::session::read_message;
+use crate::internal::session::{control_codec, read_message};
 use crate::internal::video::platform::{Decoder, Device, Encoder};
 use crate::internal::video::{VIDEO_PROTOCOL_REVISION, VideoCodec};
 use crate::types::{VideoLifecycleEvent, VideoPhase};
@@ -9,7 +9,7 @@ use speedy::{Readable, Writable};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, channel};
 use tokio::time::timeout;
-use tokio_util::codec::FramedRead;
+use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 
 pub(in crate::internal) fn display(width: u32, height: u32) -> VideoMediaDescriptor {
     VideoMediaDescriptor::display(VideoCodec::H264, width, height)
@@ -72,7 +72,7 @@ struct Coordinator {
     state: SessionState,
     config: ScreenshareConfig,
     lifecycle: UnboundedReceiver<VideoLifecycleEvent>,
-    control: FramedWrite<SendStream, LengthDelimitedCodec>,
+    control: ControlWriter,
     peer_reads: Option<FramedRead<RecvStream, LengthDelimitedCodec>>,
 }
 
@@ -82,8 +82,7 @@ impl Coordinator {
         let peer = client.id();
         let (events, lifecycle) = unbounded_channel();
         let state = SessionState::new(VideoSessions::new(peer.to_string(), events));
-        let control =
-            FramedWrite::new(local.open_uni().await.unwrap(), LengthDelimitedCodec::new());
+        let control = ControlWriter::new(local.clone(), local.open_uni().await.unwrap());
         Self {
             client,
             server,
@@ -108,7 +107,7 @@ impl Coordinator {
                 .await
                 .unwrap()
                 .unwrap();
-            *reads = Some(FramedRead::new(stream, LengthDelimitedCodec::new()));
+            *reads = Some(FramedRead::new(stream, control_codec()));
         }
         let message = timeout(
             Duration::from_secs(5),
@@ -138,7 +137,7 @@ fn idle_port() -> Receiver<VideoCommand> {
 async fn start(
     video: &mut CallVideo<'_>,
     peer: PublicKey,
-    send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
+    send: &mut ControlWriter,
 ) -> VideoSessionId {
     let (result, outcome) = oneshot::channel();
     video

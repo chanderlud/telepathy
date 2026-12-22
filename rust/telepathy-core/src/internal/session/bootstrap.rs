@@ -2,6 +2,7 @@
 //! collision candidates, the control stream and retirement.
 
 use super::idle::ringtone_is_within_limit;
+use crate::internal::Result;
 use crate::internal::call::slot::CallSlotState;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::collision::should_keep_new_session;
@@ -12,9 +13,8 @@ use crate::internal::error::{CallEndMessage, peer_goodbye_reason_message};
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage};
 use crate::internal::runtime::spawn_task;
 use crate::internal::session::Sessions;
-use crate::internal::session::{SessionState, read_message, write_message};
+use crate::internal::session::{ControlWriter, SessionState, control_codec, read_message};
 use crate::internal::video::call::session_video;
-use crate::internal::{Result, SESSION_MAX_FRAME_LENGTH};
 use crate::types::{CallState, Contact, SessionStatus};
 use iroh::PublicKey;
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
@@ -24,7 +24,7 @@ use telepathy_audio::devices::AudioHost;
 use tokio::select;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::Instant;
-use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
+use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
 use tracing::{Span, debug, error, field, info, instrument, warn};
 use uuid::Uuid;
@@ -179,26 +179,16 @@ where
                     }
                 };
                 let mut transport = match stream_result {
-                    Ok(streams) => SessionTransport::new(streams),
+                    Ok(streams) => SessionTransport::new(&connection, streams),
                     Err(error) => {
                         error!(event = "session_candidate_stream_failure", error = ?error, peer.id = %peer);
                         return Ok(());
                     }
                 };
-                if is_client {
-                    select! {
-                        _ = candidate.cancelled() => {
-                            connection.close(VarInt::from_u32(0), b"session candidate canceled");
-                            return Ok(());
-                        }
-                        _ = connection.closed() => return Ok(()),
-                        result = write_message(&mut transport.send, &ProtocolMessage::KeepAlive) => {
-                            if let Err(error) = result {
-                                warn!(event = "session_candidate_bootstrap_write_failure", error = ?error, peer.id = %peer);
-                                return Ok(());
-                            }
-                        }
-                    }
+                if is_client && let Err(error) = transport.send.enqueue(&ProtocolMessage::KeepAlive)
+                {
+                    warn!(event = "session_candidate_bootstrap_write_failure", error = ?error, peer.id = %peer);
+                    return Ok(());
                 }
 
                 loop {
@@ -282,7 +272,7 @@ where
                                 ProtocolMessage::Busy { .. } => continue,
                                 ProtocolMessage::Hello { offer_id, .. } if can_reply_busy => {
                                     let busy = ProtocolMessage::Busy { offer_id: *offer_id };
-                                    if let Err(error) = write_message(&mut transport.send, &busy).await {
+                                    if let Err(error) = transport.send.enqueue(&busy) {
                                         warn!(event = "session_candidate_busy_write_failure", error = ?error, peer.id = %peer);
                                         return Ok(());
                                     }
@@ -484,7 +474,7 @@ where
 }
 
 pub(super) struct SessionTransport {
-    pub(super) send: FramedWrite<SendStream, LengthDelimitedCodec>,
+    pub(super) send: ControlWriter,
     pub(super) recv: FramedRead<RecvStream, LengthDelimitedCodec>,
     /// Messages read before promotion: at most an offer and the message after it.
     pub(super) buffered_message: VecDeque<ProtocolMessage>,
@@ -495,16 +485,10 @@ pub(super) struct SessionTransport {
 }
 
 impl SessionTransport {
-    pub(super) fn new((send, recv): (SendStream, RecvStream)) -> Self {
+    pub(super) fn new(connection: &Connection, (send, recv): (SendStream, RecvStream)) -> Self {
         Self {
-            send: LengthDelimitedCodec::builder()
-                .max_frame_length(SESSION_MAX_FRAME_LENGTH)
-                .length_field_type::<u64>()
-                .new_write(send),
-            recv: LengthDelimitedCodec::builder()
-                .max_frame_length(SESSION_MAX_FRAME_LENGTH)
-                .length_field_type::<u64>()
-                .new_read(recv),
+            send: ControlWriter::new(connection.clone(), send),
+            recv: FramedRead::new(recv, control_codec()),
             buffered_message: VecDeque::new(),
             buffered_offer_deadline: None,
         }

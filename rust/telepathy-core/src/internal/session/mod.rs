@@ -1,9 +1,11 @@
 mod bootstrap;
 mod connect;
+mod control_writer;
 mod idle;
 mod negotiation;
 mod room_handshake;
 
+pub(crate) use control_writer::{ControlWriter, control_codec};
 pub(crate) use idle::SessionIo;
 
 use crate::internal::call::DirectCalls;
@@ -18,11 +20,10 @@ use crate::internal::runtime::RuntimeIntent;
 use crate::internal::video::VideoSessions;
 use crate::internal::{Result, error::ErrorKind};
 use crate::types::{SessionStatus, VideoTerminalReason};
-use bytes::Bytes;
-use futures_util::{SinkExt, StreamExt};
-use iroh::endpoint::{Connection, Path, RecvStream, SendStream};
+use futures_util::StreamExt;
+use iroh::endpoint::{Connection, Path, RecvStream};
 use iroh::{PublicKey, TransportAddr};
-use speedy::{Readable, Writable};
+use speedy::Readable;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
@@ -32,7 +33,7 @@ use tokio::select;
 use tokio::sync::{Mutex, Notify};
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::interval;
-use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
+use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -466,18 +467,6 @@ fn relay_identifier(relay_url: &iroh::RelayUrl) -> String {
         },
         None => "unknown".to_string(),
     }
-}
-
-/// Writes a message to the stream
-pub(crate) async fn write_message(
-    transport: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
-    message: &ProtocolMessage,
-) -> Result<()> {
-    let buffer = message.write_to_vec()?;
-    transport
-        .send(Bytes::from(buffer))
-        .await
-        .map_err(|_| ErrorKind::TransportSend.into())
 }
 
 /// Reads a message from the stream

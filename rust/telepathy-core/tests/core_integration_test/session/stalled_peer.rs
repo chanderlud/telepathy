@@ -1,27 +1,36 @@
-//! Sessions with a contact that is slow to read its control stream.
+//! A contact that stops reading its control stream keeps nothing of ours waiting.
+//! Hang-ups, session teardown and shutdown finish without it, and the last message
+//! of a session still reaches a peer that does read.
 //!
 //! The contact is scripted. It gives the control stream a receive window of a few
 //! bytes, so a real session's write stalls until the test reads.
 
 use crate::common::{
     ClientHarness, DEFAULT_SAMPLE_RATE, build_client, call_state_snapshot, init_test_tracing,
-    shared_relay_map, wait_for_connected,
+    shared_relay_map, wait_for_connected, wait_for_log_line, wait_for_room_join_count,
 };
 use crate::scripted_peer::{
     ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, bind_scripted_peer,
     open_scripted_session_with_window, read_scripted_control, send_scripted_control,
 };
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use iroh::endpoint::Connection;
-use iroh::{Endpoint, SecretKey};
+use iroh::{Endpoint, PublicKey, SecretKey};
+use speedy::Writable;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
+use telepathy_core::internal::call::slot::CallSlotState;
 use telepathy_core::types::{CallState, CodecConfig, Contact, SessionStatus};
 use tokio::time::{sleep, timeout};
+use tokio_util::bytes::Bytes;
 
-/// Smaller than any control frame, so every write waits for the peer to read.
+/// Smaller than any control frame, even after [read_frame_start], so every write
+/// waits for the peer to read.
 const STALLING_WINDOW: u32 = 4;
+
+/// Holds every small control message these tests exchange.
+const OPEN_WINDOW: u32 = 64 * 1024;
 
 /// How long the caller waits for an answer (`HELLO_TIMEOUT` and `OFFER_ANSWER_MARGIN`
 /// in `internal.rs`), and a little more.
@@ -35,12 +44,28 @@ const OFFER: u64 = 0x7d1c_90ab_4e26_b358;
 /// `GoodbyeReason::None`, the reason of a plain hang-up.
 const HUNG_UP: u32 = 3;
 
+/// A video offer from a newer version, which the client answers with a rejection.
+#[derive(Writable)]
+struct NewerVideoEnvelope {
+    session_id: [u8; 16],
+    revision: u8,
+    opens_session: bool,
+    body: Vec<u8>,
+}
+
+#[derive(Writable)]
+enum NewerControl {
+    #[speedy(tag = 7)]
+    Video { envelope: NewerVideoEnvelope },
+}
+
 /// A real client and a scripted contact that has dialed it.
 struct ScriptedContact {
     client: ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>,
+    client_id: PublicKey,
     contact: Contact,
     states: Arc<Mutex<Vec<CallState>>>,
-    _endpoint: Endpoint,
+    endpoint: Endpoint,
     connection: Connection,
     send: ScriptedSend,
     recv: ScriptedRecv,
@@ -91,9 +116,10 @@ impl ScriptedContact {
             .await;
         Self {
             client,
+            client_id,
             contact,
             states,
-            _endpoint: endpoint,
+            endpoint,
             connection,
             send,
             recv,
@@ -110,11 +136,24 @@ impl ScriptedContact {
         wait_for_connected(&self.states, "the client answers the contact").await;
     }
 
+    fn slot(&self) -> CallSlotState {
+        self.client.telepathy.call_slot().snapshot().unwrap().state
+    }
+
     async fn shut_down_promptly(&self) {
         timeout(PROMPTLY, self.client.telepathy.shutdown())
             .await
             .expect("shutdown must not wait for the peer to read");
     }
+}
+
+/// Reads the start of a frame that does not fit the stream's window. The rest of it
+/// stays unwritten, which proves that the client is in the middle of writing it.
+async fn read_frame_start(recv: &mut ScriptedRecv) {
+    timeout(PROMPTLY, recv.get_mut().read_exact(&mut [0; 4]))
+        .await
+        .expect("the client writes a frame")
+        .expect("read the start of the frame");
 }
 
 /// Reads the keep-alive a session starts with, so the next frame is one the test caused.
@@ -124,6 +163,113 @@ async fn read_keep_alive(recv: &mut ScriptedRecv) {
         .expect("the session starts with a keep-alive")
         .expect("the control stream stays open")
         .expect("read the keep-alive");
+}
+
+/// Every video offer from a newer version gets a small rejection. A contact that sends
+/// many and reads none of the rejections must not keep the call from ending.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hang_up_ends_a_call_whose_peer_stopped_reading() {
+    let mut peer = ScriptedContact::dial(1024).await;
+    peer.call().await;
+    for index in 0..256_u64 {
+        let mut session_id = [0; 16];
+        session_id[..8].copy_from_slice(&index.to_le_bytes());
+        let offer = NewerControl::Video {
+            envelope: NewerVideoEnvelope {
+                session_id,
+                revision: 2,
+                opens_session: true,
+                body: vec![],
+            },
+        };
+        peer.send
+            .send(Bytes::from(offer.write_to_vec().unwrap()))
+            .await
+            .expect("send a video offer");
+    }
+
+    peer.client.telepathy.end_call().await;
+
+    assert_eq!(
+        peer.slot(),
+        CallSlotState::Idle,
+        "the hang-up must release the call slot"
+    );
+    peer.client
+        .telepathy
+        .start_call(&peer.contact)
+        .await
+        .expect("the next call can start");
+    peer.shut_down_promptly().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_does_not_wait_for_an_idle_peer_to_read() {
+    let mut peer = ScriptedContact::dial(STALLING_WINDOW).await;
+    // The session's first keep-alive.
+    read_frame_start(&mut peer.recv).await;
+
+    peer.shut_down_promptly().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_does_not_wait_for_a_called_peer_to_read() {
+    let mut peer = ScriptedContact::dial(STALLING_WINDOW).await;
+    read_keep_alive(&mut peer.recv).await;
+    peer.client
+        .telepathy
+        .start_call(&peer.contact)
+        .await
+        .unwrap();
+    // The call offer.
+    read_frame_start(&mut peer.recv).await;
+
+    peer.shut_down_promptly().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_does_not_wait_for_a_room_member_to_read() {
+    let mut peer = ScriptedContact::dial(STALLING_WINDOW).await;
+    let contact_id = peer.contact.get_peer_id().to_string();
+    peer.client
+        .telepathy
+        .join_room(vec![contact_id.clone()])
+        .await
+        .unwrap();
+    let ScriptedControl::Hello {
+        offer_id,
+        room_hash: Some(_),
+        ..
+    } = read_scripted_control(&mut peer.recv).await
+    else {
+        panic!("the client offers the room to its member");
+    };
+    send_scripted_control(&mut peer.send, ScriptedControl::hello_ack(offer_id)).await;
+    wait_for_room_join_count(&peer.states, &contact_id, 1).await;
+
+    // The goodbye does not fit the window either.
+    peer.shut_down_promptly().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_does_not_wait_for_a_deferred_candidate_to_read() {
+    let mut peer = ScriptedContact::dial(OPEN_WINDOW).await;
+    peer.call().await;
+    let (_candidate, mut send, mut recv) =
+        open_scripted_session_with_window(&peer.endpoint, peer.client_id, STALLING_WINDOW).await;
+    wait_for_log_line(
+        &[
+            "session_candidate_keepalive_received",
+            &peer.contact.get_peer_id().to_string(),
+        ],
+        "the second connection waits behind the call",
+    )
+    .await;
+    send_scripted_control(&mut send, ScriptedControl::hello(OFFER + 1)).await;
+    // The candidate answers that the client is busy.
+    read_frame_start(&mut recv).await;
+
+    peer.shut_down_promptly().await;
 }
 
 /// The callee's window starts when the offer has arrived, so the caller's must not run

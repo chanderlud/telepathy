@@ -15,7 +15,7 @@ use crate::internal::media::audio::AudioDevices;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::room::RoomRegistry;
 use crate::internal::runtime::RuntimeIntent;
-use crate::internal::session::{SessionIo, SessionState, read_message, write_message};
+use crate::internal::session::{SessionIo, SessionState, read_message};
 use crate::internal::video::call::CallVideo;
 use crate::overlay::{CONNECTED, Overlay};
 use crate::types::{CallState, ChatMessage, ScreenshareConfig};
@@ -129,13 +129,9 @@ where
                     event = "call_handshake_slot_released_session_stopped",
                     peer.id = %call_state.peer
                 );
-                write_message(
-                    io.send,
-                    &ProtocolMessage::Goodbye {
-                        reason: GoodbyeReason::SessionStopped,
-                    },
-                )
-                .await?;
+                io.send.enqueue(&ProtocolMessage::Goodbye {
+                    reason: GoodbyeReason::SessionStopped,
+                })?;
                 return Err(ErrorKind::SessionStopped.into());
             }
             // The user hung up first, so the call ends without having started.
@@ -153,7 +149,7 @@ where
                         ProtocolMessage::goodbye()
                     }
                 };
-                _ = write_message(io.send, &answer).await;
+                _ = io.send.enqueue(&answer);
                 return Ok(CallClose::Ended);
             }
             // Whoever took the slot away has reported the end.
@@ -230,7 +226,7 @@ where
         if let Err(error) = result.as_ref() {
             warn!(event = "call_handshake_sending_error_goodbye", ?error);
             let message = ProtocolMessage::error_goodbye(error);
-            write_message(io.send, &message).await?;
+            io.send.enqueue(&message)?;
         }
 
         result.map(|ending| ending.close)
@@ -255,7 +251,7 @@ where
         accepted_offer: Option<u64>,
     ) -> Result<CallEnding> {
         if let Some(offer_id) = accepted_offer
-            && let Err(error) = write_message(io.send, &call_state.hello_ack(offer_id)).await
+            && let Err(error) = io.send.enqueue(&call_state.hello_ack(offer_id))
         {
             warn!(event = "call_answer_failed", %error);
             return Ok(CallEnding::failed(&error));
@@ -381,7 +377,7 @@ where
                 event = "call_controller_teardown_during_connected",
                 peer.id = %peer
             );
-            _ = write_message(io.send, &ProtocolMessage::goodbye()).await;
+            _ = io.send.enqueue(&ProtocolMessage::goodbye());
             state.expect_crossing_goodbye();
             return Ok(session_teardown_outcome(directory, peer, state).await);
         }
@@ -399,13 +395,9 @@ where
                 error = stream_errors.recv(), if stream_errors_open => {
                     if let Some(error) = error {
                         let message = CallEndMessage::from_stream_error(&error).into_string();
-                        _ = write_message(
-                            io.send,
-                            &ProtocolMessage::Goodbye {
-                                reason: error.remote_reason(),
-                            },
-                        )
-                        .await;
+                        _ = io.send.enqueue(&ProtocolMessage::Goodbye {
+                            reason: error.remote_reason(),
+                        });
                         state.expect_crossing_goodbye();
                         break Ok(CallControllerOutcome::Notify { message, remote: false });
                     }
@@ -413,7 +405,7 @@ where
                 }
                 // ends the call
                 _ = call_slot.hang_up_requested(peer) => {
-                    write_message(io.send, &ProtocolMessage::goodbye()).await?;
+                    io.send.enqueue(&ProtocolMessage::goodbye())?;
                     state.expect_crossing_goodbye();
                     break Ok(CallControllerOutcome::Silent);
                 },
@@ -422,7 +414,7 @@ where
                     // identity switch, manager restart or shutdown); the frontend did not
                     // ask for this, so it must still learn that the call is over.
                     info!(event = "call_controller_session_stopped", peer.id = %peer);
-                    _ = write_message(io.send, &ProtocolMessage::goodbye()).await;
+                    _ = io.send.enqueue(&ProtocolMessage::goodbye());
                     break Ok(session_teardown_outcome(directory, peer, state).await);
                 }
                 // The frontend stopped answering chat deliveries. End the call like a
@@ -430,7 +422,7 @@ where
                 _ = chat_backlog.overflowed() => {
                     let error = ErrorKind::FrontendUnresponsive.into();
                     error!(event = "call_controller_frontend_unresponsive", peer.id = %peer);
-                    _ = write_message(io.send, &ProtocolMessage::error_goodbye(&error)).await;
+                    _ = io.send.enqueue(&ProtocolMessage::error_goodbye(&error));
                     state.expect_crossing_goodbye();
                     let message = CallEndMessage::from_error(&error).into_string();
                     break Ok(CallControllerOutcome::Notify { message, remote: false });
@@ -464,7 +456,7 @@ where
                         }
                         ProtocolMessage::Video { envelope } => {
                             if let Some(reply) = video.receive(&envelope).await {
-                                write_message(io.send, &ProtocolMessage::video(reply)).await?;
+                                io.send.enqueue(&ProtocolMessage::video(reply))?;
                             }
                         }
                         // The caller hung up while this side's HelloAck was in flight, so
@@ -484,9 +476,13 @@ where
                         _ => error!(event = "call_controller_unexpected_message", ?message),
                     }
                 },
-                // sends this call's chat to the peer
-                Some(chat) = chat_queue.recv() => {
-                    write_message(io.send, &chat.into_message()).await?;
+                // Sends this call's chat to the peer, one message at a time. A hang-up then
+                // follows the message being written and drops the ones behind it.
+                Some(chat) = async {
+                    io.send.drained().await;
+                    chat_queue.recv().await
+                } => {
+                    io.send.enqueue(&chat.into_message())?;
                 },
             }
         }
