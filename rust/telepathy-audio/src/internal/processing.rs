@@ -16,16 +16,15 @@
 //! | [`wide_f32_to_i16`] | N/A | 8 samples/iter | 4 samples/iter | 1 sample/iter |
 //! | [`calculate_rms`] | N/A | 8 floats/iter | 4 floats/iter | 4 floats/iter (unrolled) |
 //!
-//! ## Alignment Requirements
+//! ## Frame Lengths
 //!
-//! SIMD paths are only used when frame length meets alignment requirements:
-//! - AVX-512: frame length must be a multiple of 16
-//! - AVX2/AVX: frame length must be a multiple of 8
-//! - WASM SIMD (v128): frame length must be a multiple of 4
-//! - Scalar fallback handles any length
+//! Every function accepts any length. [`wide_mul`] uses SIMD only when the
+//! length is a multiple of the vector width. The others convert whole vectors
+//! with SIMD and finish the remaining samples with the scalar code. Conversions
+//! between two slices stop at the end of the shorter one.
 //!
-//! The standard `FRAME_SIZE` (480) is a multiple of 16, so SIMD paths are
-//! typically used for normal audio processing (480 % 4 = 0 for WASM SIMD).
+//! The standard `FRAME_SIZE` (480) is a multiple of 16, so normal audio
+//! processing has no remainder.
 //!
 //! ## WASM SIMD Support
 //!
@@ -181,29 +180,34 @@ pub fn calculate_rms(data: &[f32]) -> f32 {
 
     #[cfg(target_arch = "x86_64")]
     {
-        if is_x86_feature_detected!("avx2") && data.len() >= 8 {
+        if is_x86_feature_detected!("avx2") {
             let sum = unsafe { calculate_rms_avx2(data) };
             return (sum * inv_len).sqrt();
         }
     }
 
-    // Scalar fallback with loop unrolling
+    (sum_of_squares_scalar(data) * inv_len).sqrt()
+}
+
+/// Scalar sum of squares with loop unrolling.
+fn sum_of_squares_scalar(data: &[f32]) -> f32 {
+    let (blocks, remainder) = data.as_chunks::<4>();
     let mut sum1 = 0.0;
     let mut sum2 = 0.0;
     let mut sum3 = 0.0;
     let mut sum4 = 0.0;
 
-    let mut i = 0;
-    while i + 3 < data.len() {
-        sum1 += data[i] * data[i];
-        sum2 += data[i + 1] * data[i + 1];
-        sum3 += data[i + 2] * data[i + 2];
-        sum4 += data[i + 3] * data[i + 3];
-        i += 4;
+    for [a, b, c, d] in blocks {
+        sum1 += a * a;
+        sum2 += b * b;
+        sum3 += c * c;
+        sum4 += d * d;
+    }
+    for sample in remainder {
+        sum1 += sample * sample;
     }
 
-    let mean_of_squares = (sum1 + sum2 + sum3 + sum4) * inv_len;
-    mean_of_squares.sqrt()
+    sum1 + sum2 + sum3 + sum4
 }
 
 /// Scalar multiplication for any length input.
@@ -269,7 +273,7 @@ pub fn i16_to_f32_scalar(ints: &[i16], out: &mut [f32], scale: f32) {
 #[target_feature(enable = "avx2")]
 #[allow(unsafe_op_in_unsafe_fn)]
 pub unsafe fn i16_to_f32_avx2(ints: &[i16], out: &mut [f32], scale: f32) {
-    let n = ints.len();
+    let n = ints.len().min(out.len());
     let mut i = 0;
 
     let scale_ps = _mm256_set1_ps(scale);
@@ -299,6 +303,8 @@ pub unsafe fn i16_to_f32_avx2(ints: &[i16], out: &mut [f32], scale: f32) {
 
         i += 16;
     }
+
+    i16_to_f32_scalar(&ints[i..], &mut out[i..], scale);
 }
 
 /// Scalar implementation of float scaling with truncation.
@@ -333,6 +339,8 @@ pub unsafe fn avx_float_scaler(floats: &mut [f32], scale: f32) {
         _mm256_storeu_ps(floats.as_mut_ptr().add(i), v);
         i += 8;
     }
+
+    scalar_float_scaler(&mut floats[i..], scale);
 }
 
 /// AVX-512 implementation of float scaling with truncation.
@@ -367,6 +375,8 @@ pub unsafe fn avx512_float_scaler(floats: &mut [f32], scale: f32) {
 
         i += 16;
     }
+
+    scalar_float_scaler(&mut floats[i..], scale);
 }
 
 /// SIMD-accelerated RMS calculation using AVX2.
@@ -404,7 +414,14 @@ pub unsafe fn calculate_rms_avx2(data: &[f32]) -> f32 {
     let lo = _mm256_castps256_ps128(sum2);
     let hi = _mm256_extractf128_ps::<1>(sum2);
     let sum128 = _mm_add_ps(lo, hi);
-    _mm_cvtss_f32(sum128)
+    _mm_cvtss_f32(sum128) + sum_of_squares_scalar(&data[i..])
+}
+
+/// Scalar implementation of f32 to i16 conversion.
+fn f32_to_i16_scalar(floats: &[f32], output: &mut [i16]) {
+    for (out, &f) in output.iter_mut().zip(floats.iter()) {
+        *out = f as i16;
+    }
 }
 
 /// In-place f32 to i16 conversion using SIMD.
@@ -441,13 +458,15 @@ pub unsafe fn f32_to_i16_simd(floats: &[f32], output: &mut [i16]) {
         _mm_storeu_si128(output.as_mut_ptr().add(i) as *mut __m128i, packed);
         i += 8;
     }
+
+    f32_to_i16_scalar(&floats[i..], &mut output[i..]);
 }
 
 /// Wrapper for f32 to i16 conversion with automatic SIMD selection.
 pub fn wide_f32_to_i16(floats: &[f32], output: &mut [i16]) {
     #[cfg(target_arch = "x86_64")]
     {
-        if is_x86_feature_detected!("avx2") && floats.len() >= 8 {
+        if is_x86_feature_detected!("avx2") {
             unsafe { f32_to_i16_simd(floats, output) }
             return;
         }
@@ -455,16 +474,13 @@ pub fn wide_f32_to_i16(floats: &[f32], output: &mut [i16]) {
 
     #[cfg(target_arch = "wasm32")]
     {
-        if cfg!(target_feature = "simd128") && floats.len() >= 4 {
+        if cfg!(target_feature = "simd128") {
             wasm_simd_f32_to_i16(floats, output);
             return;
         }
     }
 
-    // Scalar fallback
-    for (out, &f) in output.iter_mut().zip(floats.iter()) {
-        *out = f as i16;
-    }
+    f32_to_i16_scalar(floats, output);
 }
 
 /// WASM SIMD multiplication: 4 floats per iteration via v128.
@@ -530,13 +546,14 @@ fn wasm_simd_i16_to_f32(ints: &[i16], out: &mut [f32], scale: f32) {
 
         i += 8;
     }
+
+    i16_to_f32_scalar(&ints[i..], &mut out[i..], scale);
 }
 
 /// WASM SIMD float scaling with truncation: 4 floats per iteration.
 ///
 /// Multiplies each sample by `scale`, truncates toward zero, and clamps to
-/// the i16 range [-32768.0, 32767.0]. The caller must ensure `floats.len()`
-/// is a multiple of 4.
+/// the i16 range [-32768.0, 32767.0].
 #[cfg(target_arch = "wasm32")]
 #[target_feature(enable = "simd128")]
 fn wasm_simd_float_scaler(floats: &mut [f32], scale: f32) {
@@ -560,6 +577,8 @@ fn wasm_simd_float_scaler(floats: &mut [f32], scale: f32) {
         }
         i += 4;
     }
+
+    scalar_float_scaler(&mut floats[i..], scale);
 }
 
 /// WASM SIMD f32->i16 conversion: 4 floats -> 4 i16 per iteration.
@@ -589,6 +608,8 @@ fn wasm_simd_f32_to_i16(floats: &[f32], output: &mut [i16]) {
         }
         i += 4;
     }
+
+    f32_to_i16_scalar(&floats[i..], &mut output[i..]);
 }
 
 /// Unit tests for SIMD processing functions.
@@ -752,6 +773,51 @@ mod tests {
         super::wide_f32_to_i16(&scaled, &mut simd_output);
 
         assert_eq!(scalar_output, simd_output);
+    }
+
+    /// The vector loops handle full blocks only, so lengths with a remainder
+    /// must still match the scalar result to the last sample.
+    #[test]
+    fn wide_conversions_match_scalar_at_every_length() {
+        const LENGTHS: [usize; 4] = [1, 7, 17, 479];
+        let mut mismatches = Vec::new();
+
+        for length in LENGTHS {
+            let ints: Vec<i16> = (1..=length as i16).map(|value| value * 50).collect();
+            let floats: Vec<f32> = ints.iter().map(|&value| f32::from(value) + 0.5).collect();
+
+            let scale = 1.0 / i16::MAX as f32;
+            let expected: Vec<f32> = ints.iter().map(|&value| f32::from(value) * scale).collect();
+            let mut converted = vec![0_f32; length];
+            super::wide_i16_to_f32(&ints, &mut converted, scale);
+            if converted != expected {
+                mismatches.push(("wide_i16_to_f32", length));
+            }
+
+            let expected: Vec<i16> = floats.iter().map(|&value| value as i16).collect();
+            let mut converted = vec![0_i16; length];
+            super::wide_f32_to_i16(&floats, &mut converted);
+            if converted != expected {
+                mismatches.push(("wide_f32_to_i16", length));
+            }
+
+            let mut expected = floats.clone();
+            super::scalar_float_scaler(&mut expected, 0.5);
+            let mut scaled = floats.clone();
+            super::wide_float_scaler(&mut scaled, 0.5);
+            if scaled != expected {
+                mismatches.push(("wide_float_scaler", length));
+            }
+
+            let sum: f32 = floats.iter().map(|value| value * value).sum();
+            let expected = (sum / length as f32).sqrt();
+            let rms = super::calculate_rms(&floats);
+            if (rms - expected).abs() > expected * 1e-5 {
+                mismatches.push(("calculate_rms", length));
+            }
+        }
+
+        assert!(mismatches.is_empty(), "differs from scalar: {mismatches:?}");
     }
 
     /// Verifies WASM SIMD multiplication produces identical output to scalar.
