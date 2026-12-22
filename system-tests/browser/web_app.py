@@ -161,3 +161,5 @@ class WebApp:
         await expect(self.end_call_button()).to_have_count(0, timeout=NETWORK_TIMEOUT_MS)
         await expect(self.call_button()).to_be_visible(timeout=NETWORK_TIMEOUT_MS)
         await expect(self.chat_box()).to_be_disabled(timeout=UI_TIMEOUT_MS)
+
+# Probe.

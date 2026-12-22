@@ -375,3 +375,4 @@ Consumers should implement both paths explicitly:
 
 - Encode bytes to base64 for `send_chat`.
 - Decode raw numeric arrays for `message_received`.
+
