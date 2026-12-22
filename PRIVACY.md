@@ -22,7 +22,7 @@ Profile private keys, Endpoint IDs, nicknames, contacts, and rooms are stored us
 
 Chat history is kept in application memory rather than a persistent chat database. Received attachments are saved to the platform's Downloads or browser download location and remain there until deleted.
 
-A selected custom-ringtone file remains in its original location, and its path is stored in application preferences. The ringtone data may be sent to the called peer during call setup.
+A selected custom-ringtone file remains in its original location, and its path is stored in application preferences. A converted copy is kept in the application's support directory until you remove the ringtone in the audio settings, and may be sent to the called peer during call setup.
 
 Native builds may write diagnostic log files, while web builds may log to the browser console. Logs can contain peer or connection metadata and may contain protocol payloads in some error or debug paths. Review and redact logs before sharing them. Operating-system backups and similar services may also copy local data.
 
@@ -44,7 +44,7 @@ Cloudflare Web Analytics is separate from Telepathy's peer-to-peer connections a
 
 Removing a profile deletes its identity, nickname, contacts, and rooms from Telepathy's secure-storage namespace. Removing the final profile creates a new blank profile and identity so the application remains usable.
 
-Profile removal does not delete downloaded attachments, diagnostic logs, the original ringtone file, ordinary preferences, copies retained by peers, backups, or metadata already processed by network and hosting services.
+Profile removal does not delete downloaded attachments, diagnostic logs, the original ringtone file or its converted copy, ordinary preferences, copies retained by peers, backups, or metadata already processed by network and hosting services.
 
 For a broader reset, manually delete downloads and logs, then clear the application's data or browser site storage. Telepathy has no centralized account or server-side message history to delete.
 

@@ -7,10 +7,9 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'types.dart';
 
-/// Loads a ringtone from a WAV file and converts it to SEA format.
+/// Converts a WAV file to the SEA file that is sent to contacts as a ringtone.
 ///
-/// This function reads a WAV file, encodes it to the SEA codec format,
-/// and saves it as "ringtone.sea" for efficient playback.
+/// The caller stores the returned bytes. Nothing is written here.
 ///
 /// # Arguments
 ///
@@ -19,8 +18,8 @@ import 'types.dart';
 /// # Platform Support
 ///
 /// - **Native**: Performs the file I/O and encoding.
-/// - **WASM**: No-op (returns Ok immediately).
-Future<void> loadRingtone({required String path}) =>
+/// - **WASM**: Not supported, always returns an error.
+Future<Uint8List> loadRingtone({required String path}) =>
     RustLib.instance.api.cratePlayerLoadRingtone(path: path);
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Arc < Host >>>

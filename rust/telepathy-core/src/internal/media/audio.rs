@@ -1,5 +1,3 @@
-#[cfg(not(target_family = "wasm"))]
-use crate::internal::MAX_RINGTONE_LENGTH;
 use crate::internal::Result;
 use crate::internal::error::AudioStreamError;
 use crate::internal::media::{AudioControls, EarlyCallState, StatisticsCollectorState};
@@ -8,8 +6,6 @@ use crate::internal::room::RoomRegistry;
 use bytes::Bytes;
 use iroh::PublicKey;
 use kanal::AsyncReceiver;
-#[cfg(not(target_family = "wasm"))]
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 #[cfg(target_family = "wasm")]
@@ -21,10 +17,6 @@ use telepathy_audio::io::{
     AudioOutputHandle, CodecBitrateMode, traits::ClosedOrFailed,
 };
 use telepathy_audio::{CpalError, CpalErrorKind};
-#[cfg(not(target_family = "wasm"))]
-use tokio::fs::File;
-#[cfg(not(target_family = "wasm"))]
-use tokio::io::AsyncReadExt;
 use tokio::select;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, error::TryRecvError};
@@ -321,53 +313,6 @@ impl<H: AudioHost> AudioDevices<H> {
             return Ok(state);
         }
         self.setup_call(peer).await
-    }
-}
-
-impl AudioControls {
-    /// helper method to load pre-encoded ringtone bytes
-    pub(crate) async fn load_ringtone(&self) -> Option<Vec<u8>> {
-        cfg_if::cfg_if! {
-            if #[cfg(target_family = "wasm")] {
-                None
-            } else {
-                if !self.send_custom_ringtone.load(Relaxed) {
-                    return None;
-                }
-                let path = PathBuf::from("ringtone.sea");
-                if !path.exists() {
-                    None
-                } else {
-                    match File::open("ringtone.sea").await {
-                        Ok(file) => {
-                            let mut buffer = Vec::new();
-
-                            if let Err(error) = file
-                                .take((MAX_RINGTONE_LENGTH + 1) as u64)
-                                .read_to_end(&mut buffer)
-                                .await
-                            {
-                                error!("failed to read ringtone: {:?}", error);
-                                None
-                            } else if buffer.len() > MAX_RINGTONE_LENGTH {
-                                warn!(
-                                    event = "custom_ringtone_too_large",
-                                    size = buffer.len(),
-                                    limit = MAX_RINGTONE_LENGTH
-                                );
-                                None
-                            } else {
-                                Some(buffer)
-                            }
-                        }
-                        Err(error) => {
-                            error!("failed to open ringtone: {:?}", error);
-                            None
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 

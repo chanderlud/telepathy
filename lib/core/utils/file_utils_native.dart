@@ -6,6 +6,44 @@ import 'package:path_provider/path_provider.dart';
 import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/core/utils/file_name.dart';
 
+/// Where the converted custom ringtone is kept between runs.
+Future<File> _ringtoneFile() async {
+  final Directory directory = await getApplicationSupportDirectory();
+  return File(p.join(directory.path, 'ringtone.sea'));
+}
+
+/// Replaces the stored custom ringtone with [ringtone].
+///
+/// The bytes go to a temporary file first, so a failed or interrupted write
+/// leaves the previous ringtone whole.
+Future<void> storeRingtone(Uint8List ringtone) async {
+  final File file = await _ringtoneFile();
+  final File temporary = File('${file.path}.tmp');
+  await temporary.writeAsBytes(ringtone, flush: true);
+  await temporary.rename(file.path);
+}
+
+/// Reads the stored custom ringtone, or returns `null` when there is none.
+Future<Uint8List?> readStoredRingtone() async {
+  final File file = await _ringtoneFile();
+  return await file.exists() ? await file.readAsBytes() : null;
+}
+
+/// Deletes the stored custom ringtone if there is one.
+///
+/// A failure is only logged. The preference decides whether a stored ringtone
+/// is used, so a file left behind has no effect.
+Future<void> deleteStoredRingtone() async {
+  try {
+    final File file = await _ringtoneFile();
+    if (await file.exists()) {
+      await file.delete();
+    }
+  } catch (error) {
+    DebugConsole.warn('Failed to delete the stored ringtone: $error');
+  }
+}
+
 /// Saves [fileBytes] to a Downloads location for the current platform.
 ///
 /// Native behavior:

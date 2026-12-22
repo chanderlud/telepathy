@@ -1,6 +1,6 @@
 use super::statistics::StatisticsPosts;
-use crate::internal::Result;
-use crate::internal::error::ErrorKind;
+use crate::internal::error::{Error, ErrorKind};
+use crate::internal::{MAX_RINGTONE_LENGTH, Result};
 use crate::types::{CodecConfig, Contact};
 use atomic_float::AtomicF32;
 use iroh::PublicKey;
@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex as StdMutex};
 use telepathy_audio::RnnModel;
 use telepathy_audio::internal::utils::db_to_multiplier;
+use telepathy_audio::sea::codec::file::SeaFileHeader;
 use tokio::sync::{Mutex, Notify, RwLock};
 
 /// Shared by all streams and sessions on a handle. Open streams retain their
@@ -43,8 +44,8 @@ pub(crate) struct AudioControls {
     /// Disables the playback of custom ringtones
     pub(crate) play_custom_ringtones: AtomicBool,
 
-    /// Enables sending your custom ringtone
-    pub(crate) send_custom_ringtone: AtomicBool,
+    /// The SEA file sent to a contact with each call, if any
+    custom_ringtone: StdMutex<Option<Vec<u8>>>,
 
     /// Decreases the statistics update rate
     pub(crate) efficiency_mode: AtomicBool,
@@ -112,6 +113,26 @@ impl AudioControls {
             }
             None => false,
         }
+    }
+
+    /// Contacts receive the ringtone as it is, so anything but a SEA file is
+    /// refused and the current ringtone stays in use.
+    pub(crate) fn set_custom_ringtone(&self, ringtone: Option<Vec<u8>>) -> Result<()> {
+        if let Some(ringtone) = &ringtone {
+            check_ringtone(ringtone)?;
+        }
+        *self
+            .custom_ringtone
+            .lock()
+            .map_err(|_| ErrorKind::Poison("custom ringtone mutex poisoned"))? = ringtone;
+        Ok(())
+    }
+
+    pub(crate) fn custom_ringtone(&self) -> Option<Vec<u8>> {
+        self.custom_ringtone
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     pub(crate) fn set_input_volume(&self, decibel: f32) {
@@ -200,6 +221,16 @@ impl AudioControls {
             .or_insert_with(|| PeerVolume::new(self.output_volume.load(Relaxed)))
             .clone())
     }
+}
+
+/// Checks that a ringtone is a SEA file small enough to send.
+pub(crate) fn check_ringtone(ringtone: &[u8]) -> Result<()> {
+    if ringtone.len() > MAX_RINGTONE_LENGTH {
+        return Err(ErrorKind::RingtoneTooLarge.into());
+    }
+    SeaFileHeader::from_frame(ringtone)
+        .map_err(|error| Error::from(telepathy_audio::Error::from(error)))?;
+    Ok(())
 }
 
 #[derive(Clone, Default)]

@@ -1,4 +1,4 @@
-/// Cross-platform file saving helpers.
+/// Cross-platform file saving helpers, and storage for the custom ringtone.
 ///
 /// This library uses conditional exports to provide a platform-specific
 /// implementation of [saveToDownloads] while keeping a stable import path.
