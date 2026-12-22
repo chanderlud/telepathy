@@ -19,7 +19,7 @@ use bytes::Bytes;
 use futures_util::SinkExt;
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
 use speedy::Writable;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use tokio::sync::{Notify, oneshot};
@@ -286,6 +286,60 @@ async fn withdrawing_the_answered_offer_ends_the_call() {
         })
         .await;
     assert_eq!(answered, next_offer);
+    call.finish().await;
+}
+
+/// Captures what the controller logs, which it does on the session's task.
+#[derive(Clone, Default)]
+struct CapturedLog(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedLog {
+    fn write(&mut self, record: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(record);
+        Ok(record.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A contact can send messages the call does not expect for as long as the
+/// call lasts, each as large as a frame.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unexpected_call_message_is_logged_without_its_payload() {
+    let log = CapturedLog::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::ERROR)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::set_global_default(subscriber)
+        .expect("nextest runs each test in its own process");
+    let mut call = DirectCall::connect(None).await;
+
+    let mut offer = hello(0x3c80_e5b7_196a_d24f);
+    if let ProtocolMessage::Hello { ringtone, .. } = &mut offer {
+        *ringtone = Some(vec![0x5a; 1024 * 1024]);
+    }
+    write_message(&mut call.send, &offer).await.unwrap();
+    // The controller handles messages in order, so its reply to this video offer
+    // follows the record.
+    let session_id = VideoSessionId::new();
+    let video_offer = VideoControl::offer(session_id, display(1920, 1080));
+    call.send
+        .send(Bytes::from(from_newer_peer(video_offer)))
+        .await
+        .unwrap();
+    call.expect(video_control).await;
+
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let record = log
+        .lines()
+        .find(|line| line.contains("call_controller_unexpected_message"))
+        .expect("the unexpected message is logged");
+    assert!(record.len() < 1024, "the record has {} bytes", record.len());
     call.finish().await;
 }
 

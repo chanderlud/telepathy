@@ -49,6 +49,12 @@ pub(super) enum ScriptedRejectReason {
 }
 
 #[derive(Clone, Debug, PartialEq, Readable, Writable)]
+pub(super) struct ScriptedAttachment {
+    pub(super) name: String,
+    pub(super) data: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Readable, Writable)]
 pub(super) enum ScriptedControl {
     #[speedy(tag = 0)]
     Hello {
@@ -78,6 +84,11 @@ pub(super) enum ScriptedControl {
     /// `reason` is the `GoodbyeReason` tag.
     #[speedy(tag = 4)]
     Goodbye { reason: u32 },
+    #[speedy(tag = 5)]
+    Chat {
+        text: String,
+        attachments: Vec<ScriptedAttachment>,
+    },
     #[speedy(tag = 6)]
     KeepAlive,
     #[speedy(tag = 8)]
@@ -342,7 +353,11 @@ impl ScriptedPeer {
 
     /// Withdraws an offer it never made, which a real peer only logs.
     pub(super) async fn withdraw_unknown_offer(&mut self, offer_id: u64) {
-        send_scripted_control(&mut self.send, ScriptedControl::Withdraw { offer_id }).await;
+        self.send(ScriptedControl::Withdraw { offer_id }).await;
+    }
+
+    pub(super) async fn send(&mut self, message: ScriptedControl) {
+        send_scripted_control(&mut self.send, message).await;
     }
 
     /// Hangs up the current call.

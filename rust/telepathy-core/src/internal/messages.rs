@@ -5,6 +5,7 @@ use iroh::PublicKey;
 use iroh::endpoint::Connection;
 use serde::Serialize;
 use speedy::{Readable, Writable};
+use std::fmt;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -64,7 +65,7 @@ impl From<&Error> for GoodbyeReason {
     }
 }
 
-#[derive(Readable, Writable, Debug, Clone)]
+#[derive(Readable, Writable, Clone)]
 pub(crate) enum ProtocolMessage {
     Hello {
         ringtone: Option<Vec<u8>>,
@@ -140,6 +141,59 @@ impl ProtocolMessage {
     }
 }
 
+/// Prints the size of everything a peer fills with content. A message the core
+/// does not expect is logged, and the log must neither keep that content nor
+/// grow with it.
+impl fmt::Debug for ProtocolMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Naming every variant and field makes a new one a decision here.
+        match self {
+            Self::Hello {
+                ringtone,
+                audio_header,
+                room_hash,
+                offer_id,
+            } => f
+                .debug_struct("Hello")
+                .field("ringtone_bytes", &ringtone.as_ref().map(Vec::len))
+                .field("audio_header", audio_header)
+                .field("room_hash", room_hash)
+                .field("offer_id", offer_id)
+                .finish(),
+            Self::HelloAck {
+                audio_header,
+                offer_id,
+            } => f
+                .debug_struct("HelloAck")
+                .field("audio_header", audio_header)
+                .field("offer_id", offer_id)
+                .finish(),
+            Self::Reject { offer_id, reason } => f
+                .debug_struct("Reject")
+                .field("offer_id", offer_id)
+                .field("reason", reason)
+                .finish(),
+            Self::Busy { offer_id } => f.debug_struct("Busy").field("offer_id", offer_id).finish(),
+            Self::Goodbye { reason } => f.debug_struct("Goodbye").field("reason", reason).finish(),
+            // One frame can hold hundreds of thousands of attachments, so print
+            // how many there are instead of each one.
+            Self::Chat { text, attachments } => f
+                .debug_struct("Chat")
+                .field("text_bytes", &text.len())
+                .field("attachments", &attachments.len())
+                .finish(),
+            Self::KeepAlive => f.write_str("KeepAlive"),
+            Self::Video { envelope } => {
+                f.debug_struct("Video").field("envelope", envelope).finish()
+            }
+            Self::Withdraw { offer_id } => f
+                .debug_struct("Withdraw")
+                .field("offer_id", offer_id)
+                .finish(),
+        }
+    }
+}
+
 #[derive(Readable, Writable, Debug, Clone, Default)]
 pub(crate) struct AudioHeader {
     pub(crate) sample_rate: u32,
@@ -157,10 +211,20 @@ impl AudioHeader {
     }
 }
 
-#[derive(Readable, Writable, Debug, Clone, Serialize)]
+#[derive(Readable, Writable, Clone, Serialize)]
 pub(crate) struct Attachment {
     pub(crate) name: String,
     pub(crate) data: Vec<u8>,
+}
+
+impl fmt::Debug for Attachment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { name, data } = self;
+        f.debug_struct("Attachment")
+            .field("name_bytes", &name.len())
+            .field("data_bytes", &data.len())
+            .finish()
+    }
 }
 
 pub(crate) enum RoomMessage {
@@ -197,12 +261,89 @@ pub(crate) enum RoomJoinAdmission {
 
 #[cfg(test)]
 mod tests {
-    use super::ProtocolMessage;
+    use super::{Attachment, AudioHeader, GoodbyeReason, ProtocolMessage, RejectReason};
     use crate::internal::video::{
         VideoCodec, VideoControl, VideoMediaDescriptor, VideoRejectReason, VideoSessionId,
         VideoTerminalReason,
     };
     use speedy::{Readable, Writable};
+
+    /// Every message with `length` bytes in each field that a peer sizes.
+    fn messages_with_payloads_of(length: usize) -> Vec<ProtocolMessage> {
+        let audio_header = AudioHeader {
+            sample_rate: u32::MAX,
+            codec_enabled: true,
+            vbr: true,
+            residual_bits: f64::MIN_POSITIVE,
+        };
+        let offer_id = u64::MAX;
+        // A video body has no constructor for content this build cannot read, so
+        // decode the envelope as it arrives: the message tag, the session, its
+        // revision and opens-session flag, and the body.
+        let mut video = 7_u32.to_le_bytes().to_vec();
+        video.extend([0xc4; 16]);
+        video.extend([u8::MAX, 1]);
+        video.extend((length as u32).to_le_bytes());
+        video.extend(vec![b'q'; length]);
+        vec![
+            ProtocolMessage::Hello {
+                ringtone: Some(vec![b'q'; length]),
+                audio_header: audio_header.clone(),
+                room_hash: Some(u64::MAX),
+                offer_id,
+            },
+            ProtocolMessage::HelloAck {
+                audio_header,
+                offer_id,
+            },
+            ProtocolMessage::Reject {
+                offer_id,
+                reason: RejectReason::Unanswered,
+            },
+            ProtocolMessage::Busy { offer_id },
+            ProtocolMessage::Goodbye {
+                reason: GoodbyeReason::FrontendUnresponsive,
+            },
+            ProtocolMessage::Chat {
+                text: "q".repeat(length),
+                attachments: vec![
+                    Attachment {
+                        name: "q".repeat(length),
+                        data: vec![b'q'; length],
+                    };
+                    100
+                ],
+            },
+            ProtocolMessage::KeepAlive,
+            ProtocolMessage::read_from_buffer(&video).unwrap(),
+            ProtocolMessage::Withdraw { offer_id },
+        ]
+    }
+
+    #[test]
+    fn debug_output_describes_payloads_without_copying_them() {
+        for message in messages_with_payloads_of(4096) {
+            let printed = format!("{message:?}");
+
+            assert!(
+                printed.len() <= 256,
+                "{} bytes: {}",
+                printed.len(),
+                &printed[..80]
+            );
+            for payload in ["qq", "113, 113"] {
+                assert!(!printed.contains(payload), "{printed}");
+            }
+        }
+        let attachment = Attachment {
+            name: "Gehaltsabrechnung März.pdf".into(),
+            data: b"%PDF".to_vec(),
+        };
+        assert_eq!(
+            format!("{attachment:?}"),
+            "Attachment { name_bytes: 27, data_bytes: 4 }"
+        );
+    }
 
     #[test]
     fn video_controls_round_trip_inside_call_messages() {
