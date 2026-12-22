@@ -129,24 +129,39 @@ async fn race_protocol_transport_send_chat_blocks_forever_without_active_call() 
     }
 }
 
+/// The text and the named attachments of a received message.
+type ReceivedChat = (String, Vec<(String, Vec<u8>)>);
+
 #[derive(Clone, Default)]
 struct ChatProbe {
-    texts: Arc<Mutex<Vec<String>>>,
+    messages: Arc<Mutex<Vec<ReceivedChat>>>,
     changed: Arc<Notify>,
 }
 
 impl ChatProbe {
-    fn record(&self, text: String) {
-        self.texts.lock().unwrap().push(text);
+    fn record(&self, message: &ChatMessage) {
+        self.messages
+            .lock()
+            .unwrap()
+            .push((message.text.clone(), message.attachments()));
         self.changed.notify_waiters();
     }
 
     fn len(&self) -> usize {
-        self.texts.lock().unwrap().len()
+        self.messages.lock().unwrap().len()
     }
 
     fn snapshot(&self) -> Vec<String> {
-        self.texts.lock().unwrap().clone()
+        let messages = self.messages.lock().unwrap();
+        messages.iter().map(|(text, _)| text.clone()).collect()
+    }
+
+    fn attachments(&self) -> Vec<Vec<(String, Vec<u8>)>> {
+        let messages = self.messages.lock().unwrap();
+        messages
+            .iter()
+            .map(|(_, attachments)| attachments.clone())
+            .collect()
     }
 
     /// Waits (bounded) until at least `expected` chat messages arrived.
@@ -225,7 +240,7 @@ async fn build_chat_client(
     }
 }
 
-/// Client whose `message_received` callback records chat text into `probe`.
+/// Client whose `message_received` callback records messages into `probe`.
 async fn build_chat_probed_client(
     identity: SecretKey,
     contacts: Vec<Contact>,
@@ -239,7 +254,7 @@ async fn build_chat_probed_client(
         codec_config,
         call_states,
         move |message: ChatMessage| -> ChatCallbackFuture {
-            probe.record(message.text.clone());
+            probe.record(&message);
             Box::pin(async {})
         },
     )
@@ -574,17 +589,28 @@ async fn large_attachments_sent_at_the_same_time_both_arrive() {
     wait_for_connected(&call_states_a, "crossing attachments client_a").await;
     wait_for_connected(&call_states_b, "crossing attachments client_b").await;
 
-    let attachment = vec![0x5a; 6 * 1024 * 1024];
+    // Neither the direction nor a lost or repeated part can go unnoticed.
+    let content = |seed: u32| -> Vec<u8> {
+        (0..6 * 1024 * 1024 / 4)
+            .flat_map(|index: u32| {
+                index
+                    .wrapping_mul(2_654_435_761)
+                    .wrapping_add(seed)
+                    .to_le_bytes()
+            })
+            .collect()
+    };
+    let coast = vec![("coast.raw".to_string(), content(1))];
+    let garden = vec![("jardín.raw".to_string(), content(2))];
     let mut to_b = client_a.telepathy.build_chat(
         &contact_b,
         "Photos from the coast".to_string(),
-        vec![("coast.raw".to_string(), attachment.clone())],
+        coast.clone(),
     );
-    let mut to_a = client_b.telepathy.build_chat(
-        &contact_a,
-        "Fotos del jardín".to_string(),
-        vec![("jardín.raw".to_string(), attachment)],
-    );
+    let mut to_a =
+        client_b
+            .telepathy
+            .build_chat(&contact_a, "Fotos del jardín".to_string(), garden.clone());
     let (sent_by_a, sent_by_b) = tokio::join!(
         client_a.telepathy.send_chat(&mut to_b),
         client_b.telepathy.send_chat(&mut to_a)
@@ -599,6 +625,15 @@ async fn large_attachments_sent_at_the_same_time_both_arrive() {
     assert!(
         arrived_at_a && arrived_at_b,
         "both attachments must arrive: at a {arrived_at_a}, at b {arrived_at_b}"
+    );
+    // `assert_eq!` would print the megabytes.
+    assert!(
+        chat_probe_b.attachments() == [coast],
+        "b gets a's file whole"
+    );
+    assert!(
+        chat_probe_a.attachments() == [garden],
+        "a gets b's file whole"
     );
     client_a.telepathy.end_call().await;
     client_a.telepathy.shutdown().await;
