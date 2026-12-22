@@ -99,14 +99,38 @@ pub struct WebAudioWrapper {
     consumer: Option<rtrb::Consumer<f32>>,
     notify: Arc<Condvar>,
     pub sample_rate: f32,
-    audio_ctx: web_sys::AudioContext,
     _source: web_sys::MediaStreamAudioSourceNode,
     _media_devices: web_sys::MediaDevices,
-    _stream: web_sys::MediaStream,
     /// Owns the ring's producer; dropped in `Drop` before the reader is
     /// notified, so the reader observes end-of-stream when it wakes.
     js_closure: Option<Closure<dyn FnMut(JsValue)>>,
     _worklet_node: web_sys::AudioWorkletNode,
+    _microphone: OpenMicrophone,
+    audio_ctx: OpenAudioContext,
+}
+
+/// A microphone stream that stops when dropped. The browser keeps recording
+/// until every track is stopped, even once nothing refers to the stream.
+struct OpenMicrophone(web_sys::MediaStream);
+
+impl Drop for OpenMicrophone {
+    fn drop(&mut self) {
+        let tracks = self.0.get_tracks();
+        for i in 0..tracks.length() {
+            if let Ok(track) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
+                track.stop();
+            }
+        }
+    }
+}
+
+/// An audio context that closes when dropped.
+struct OpenAudioContext(web_sys::AudioContext);
+
+impl Drop for OpenAudioContext {
+    fn drop(&mut self) {
+        let _ = self.0.close();
+    }
 }
 
 impl WebAudioWrapper {
@@ -140,14 +164,14 @@ impl WebAudioWrapper {
         let mut used_fallback_audio_context = false;
         let mut audio_ctx = match web_sys::AudioContext::new_with_context_options(&context_options)
         {
-            Ok(audio_ctx) => audio_ctx,
+            Ok(audio_ctx) => OpenAudioContext(audio_ctx),
             Err(error) => {
                 warn!(
                     "failed to create 48 kHz AudioContext, falling back to browser default sample rate: {:?}",
                     error
                 );
                 used_fallback_audio_context = true;
-                web_sys::AudioContext::new()?
+                OpenAudioContext(web_sys::AudioContext::new()?)
             }
         };
 
@@ -165,21 +189,21 @@ impl WebAudioWrapper {
 
         let stream_promise = media_devices.get_user_media_with_constraints(&constraints)?;
         let stream_value = JsFuture::from(stream_promise).await?;
-        let stream = stream_value.dyn_into::<web_sys::MediaStream>()?;
-        let source = match audio_ctx.create_media_stream_source(&stream) {
+        let microphone = OpenMicrophone(stream_value.dyn_into::<web_sys::MediaStream>()?);
+        let source = match audio_ctx.0.create_media_stream_source(&microphone.0) {
             Ok(source) => source,
             Err(error) if !used_fallback_audio_context => {
                 warn!(
                     "failed to attach media stream to 48 kHz AudioContext, retrying with browser default sample rate: {:?}",
                     error
                 );
-                let _ = audio_ctx.close();
-                audio_ctx = web_sys::AudioContext::new()?;
-                audio_ctx.create_media_stream_source(&stream)?
+                drop(audio_ctx);
+                audio_ctx = OpenAudioContext(web_sys::AudioContext::new()?);
+                audio_ctx.0.create_media_stream_source(&microphone.0)?
             }
             Err(error) => return Err(error.into()),
         };
-        let sample_rate = audio_ctx.sample_rate();
+        let sample_rate = audio_ctx.0.sample_rate();
 
         // Return about Float32Array
         // return first input's first channel's samples
@@ -209,13 +233,13 @@ impl WebAudioWrapper {
 
         let url = web_sys::Url::create_object_url_with_blob(&blob)?;
 
-        let processor = audio_ctx.audio_worklet()?.add_module(&url)?;
+        let processor = audio_ctx.0.audio_worklet()?.add_module(&url)?;
 
         JsFuture::from(processor).await?;
 
         web_sys::Url::revoke_object_url(&url)?;
 
-        let worklet_node = web_sys::AudioWorkletNode::new(&audio_ctx, "telepathy-processor")?;
+        let worklet_node = web_sys::AudioWorkletNode::new(&audio_ctx.0, "telepathy-processor")?;
 
         source.connect_with_audio_node(&worklet_node)?;
 
@@ -269,18 +293,18 @@ impl WebAudioWrapper {
             consumer: Some(input_consumer),
             notify,
             sample_rate,
-            audio_ctx,
             _source: source,
             _media_devices: media_devices,
-            _stream: stream,
             js_closure: Some(js_closure),
             _worklet_node: worklet_node,
+            _microphone: microphone,
+            audio_ctx,
         })
     }
 
     /// Resumes the audio context if it was suspended.
     pub fn resume(&self) {
-        _ = self.audio_ctx.resume();
+        _ = self.audio_ctx.0.resume();
     }
 
     pub fn get_input(&mut self) -> RingBufferInput {
@@ -301,17 +325,9 @@ impl Drop for WebAudioWrapper {
         // disconnect the audio graph
         let _ = self._source.disconnect();
         let _ = self._worklet_node.disconnect();
-        // stop mic tracks (releases the device and stops producing audio frames)
-        let tracks = self._stream.get_tracks();
-        for i in 0..tracks.length() {
-            if let Ok(t) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
-                t.stop();
-            }
-        }
-        // close context
-        let _ = self.audio_ctx.close();
         // Abandon the producer (owned by the closure, which JS can no longer
         // call), then wake the reader so it observes end-of-stream (audio-1).
+        // The microphone and the context close as their fields drop.
         drop(self.js_closure.take());
         self.notify.notify_one();
     }

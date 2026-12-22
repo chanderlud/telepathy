@@ -13,6 +13,26 @@ APP_START_TIMEOUT_MS = 90_000
 NETWORK_TIMEOUT_MS = 60_000
 UI_TIMEOUT_MS = 15_000
 
+# Records what each microphone request opened, so a test can check that the page
+# released it. The page looks these functions up on every call, so replacing them
+# after it loaded is enough.
+WATCH_MICROPHONE = """() => {
+  const watch = { tracks: [], contexts: [] };
+  const devices = navigator.mediaDevices;
+  const open = devices.getUserMedia.bind(devices);
+  devices.getUserMedia = async (constraints) => {
+    const stream = await open(constraints);
+    watch.tracks.push(...stream.getTracks());
+    return stream;
+  };
+  const createSource = AudioContext.prototype.createMediaStreamSource;
+  AudioContext.prototype.createMediaStreamSource = function (stream) {
+    watch.contexts.push(this);
+    return createSource.call(this, stream);
+  };
+  window.microphoneWatch = watch;
+}"""
+
 
 def network_settings(relay_url: str, pkarr_relay: str) -> dict[str, object]:
     """SharedPreferences values that point the app at the test relay and PKARR server.
@@ -165,3 +185,29 @@ class WebApp:
         await expect(self.end_call_button()).to_have_count(0, timeout=NETWORK_TIMEOUT_MS)
         await expect(self.call_button()).to_be_visible(timeout=NETWORK_TIMEOUT_MS)
         await expect(self.chat_box()).to_be_disabled(timeout=UI_TIMEOUT_MS)
+
+    async def watch_microphone(self) -> None:
+        await self.page.evaluate(WATCH_MICROPHONE)
+
+    async def fail_audio_worklet(self) -> None:
+        await self.page.evaluate(
+            "() => { AudioWorklet.prototype.addModule ="
+            " () => Promise.reject(new DOMException('blocked by the test', 'AbortError')); }"
+        )
+
+    async def expect_microphone_tracks(self, *states: str) -> None:
+        """Waits until the tracks of every microphone opened so far, oldest first, are in
+        these states."""
+        await self._expect_watched("tracks.map(track => track.readyState)", list(states))
+
+    async def expect_microphone_contexts(self, *states: str) -> None:
+        await self._expect_watched("contexts.map(context => context.state)", list(states))
+
+    async def _expect_watched(self, expression: str, expected: list[str]) -> None:
+        actual = None
+        for _ in range(UI_TIMEOUT_MS // 100):
+            actual = await self.page.evaluate(f"() => microphoneWatch.{expression}")
+            if actual == expected:
+                return
+            await self.page.wait_for_timeout(100)
+        raise AssertionError(f"{self.name}: {expression} is {actual}, expected {expected}")

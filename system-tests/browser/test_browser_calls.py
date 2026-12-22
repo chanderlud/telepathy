@@ -137,3 +137,18 @@ async def test_browser_calls_browser(open_app, discovery) -> None:
     await kenji.end_call()
     await ingrid.wait_for_call_ended()
     await kenji.wait_for_call_ended()
+
+
+async def test_failed_audio_worklet_releases_the_microphone(
+    open_app, start_cli, discovery
+) -> None:
+    cli = await start_cli("tomas-cli")
+    app = await open_app("ingrid-browser")
+    await _pair_with_cli(app, cli, discovery)
+    await app.watch_microphone()
+    await app.fail_audio_worklet()
+
+    await app.call()
+
+    await app.expect_microphone_tracks("ended")
+    await app.expect_microphone_contexts("closed")

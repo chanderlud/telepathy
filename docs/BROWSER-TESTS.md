@@ -11,11 +11,16 @@ up. Every peer uses the same Compose relay and DNS server as the system tests
 | `test_browser_calls_native_cli` | browser calls `telepathy-cli` | call connects on both sides, the CLI plays the browser's microphone audio, chat in both directions, hang-up reaches the CLI |
 | `test_native_cli_calls_browser` | `telepathy-cli` calls the browser | the browser answers through the accept dialog, its microphone audio reaches the CLI, chat from the CLI, hang-up reaches the browser |
 | `test_browser_calls_browser` | two browser profiles | the call connects in both pages, chat in both directions, hang-up ends both |
+| `test_failed_audio_worklet_releases_the_microphone` | browser calls the CLI, but its audio worklet fails to load | the track ends and the audio context closes |
 
 Chromium runs with a fake microphone that beeps once a second, so a call
 carries real audio. The CLI reports the level of the audio it plays in its
 `statistics` events, and a level above zero shows the browser's audio was
 encoded, relayed and decoded.
+
+The microphone tests replace `getUserMedia` in the page with a wrapper that
+records the tracks the real one returned, then read each track's `readyState`.
+The browser shows its recording indicator until every track is `ended`.
 
 A test also fails when a page reports an uncaught error. A Rust panic in the
 browser traps out of the current wasm call without running destructors, and
