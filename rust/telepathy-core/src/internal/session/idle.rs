@@ -59,12 +59,21 @@ where
         let transport = match retained_transport {
             Some(transport) => transport,
             None => {
-                let stream_result = if connection.side().is_client() {
-                    Span::current().record("session.role", "dialer");
-                    connection.open_bi().await
-                } else {
-                    Span::current().record("session.role", "listener");
-                    connection.accept_bi().await
+                let opened = async {
+                    if connection.side().is_client() {
+                        Span::current().record("session.role", "dialer");
+                        connection.open_bi().await
+                    } else {
+                        Span::current().record("session.role", "listener");
+                        connection.accept_bi().await
+                    }
+                };
+                // A peer that connects and never opens the stream must not hold the
+                // session's teardown.
+                let stream_result = select! {
+                    biased;
+                    _ = state.stop_session.cancelled() => return Ok(()),
+                    result = opened => result,
                 };
 
                 match stream_result {

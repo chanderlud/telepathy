@@ -10,8 +10,9 @@ use crate::common::{
     shared_relay_map, wait_for_connected, wait_for_log_line, wait_for_room_join_count,
 };
 use crate::scripted_peer::{
-    ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, bind_scripted_peer,
-    open_scripted_session_with_window, read_scripted_control, send_scripted_control,
+    SESSION_ALPN, ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend,
+    bind_scripted_peer, open_scripted_session_with_window, read_scripted_control,
+    send_scripted_control,
 };
 use futures_util::{SinkExt, StreamExt};
 use iroh::endpoint::Connection;
@@ -425,4 +426,38 @@ async fn a_redriven_offer_that_is_never_sent_expires_with_the_first_one() {
     );
     assert_eq!(peer.slot(), CallSlotState::Idle);
     peer.shut_down_promptly().await;
+}
+
+/// A contact can connect and never open the control stream a session starts with.
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_does_not_wait_for_a_contact_to_open_its_stream() {
+    let contact = ScriptedContact::dial(OPEN_WINDOW).await;
+    let peer = contact.contact.get_peer_id();
+    let first_session = contact.client.telepathy.session_id(&peer).await;
+    contact.connection.close(0u32.into(), b"reconnecting");
+    let silent = contact
+        .endpoint
+        .connect(contact.client_id, SESSION_ALPN)
+        .await
+        .unwrap();
+    timeout(PROMPTLY, async {
+        loop {
+            let session = contact.client.telepathy.session_id(&peer).await;
+            if session.is_some() && session != first_session {
+                break;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the silent connection becomes the contact's session");
+
+    let stopped = timeout(PROMPTLY, contact.client.telepathy.shutdown()).await;
+
+    silent.close(0u32.into(), b"test done");
+    contact.endpoint.close().await;
+    assert!(
+        stopped.is_ok(),
+        "shutdown waited for a stream the contact never opened"
+    );
 }
