@@ -9,6 +9,7 @@ use super::candidates::{
     PendingSessionCandidateResolution, PendingSessionCandidateResolutionOutcome,
 };
 use super::continuity::{InFlightDials, IncomingOffers, OutgoingOffers, WithdrawnOffers};
+use super::held_call::{HeldCall, HeldCalls};
 use super::prompts::PendingAcceptTransferRegistry;
 use crate::internal::Result;
 use crate::internal::call::slot::{
@@ -71,7 +72,11 @@ pub(crate) enum IncomingReservation {
     Stale {
         absent: bool,
     },
-    Acquired(PendingDirectCallSlot),
+    Acquired {
+        slot: PendingDirectCallSlot,
+        /// The user already accepted this offer on a session this one replaced.
+        accepted: bool,
+    },
     Busy(CallSlotSnapshot),
 }
 
@@ -142,6 +147,7 @@ pub(crate) struct DirectoryState {
     pub(super) offers: OutgoingOffers,
     pub(super) withdrawn: WithdrawnOffers,
     pub(super) incoming_offers: IncomingOffers,
+    pub(super) held_calls: HeldCalls,
     pub(super) dials: InFlightDials,
     /// Set by the drain: cleanup continues, new admissions and starts do not.
     draining: bool,
@@ -151,7 +157,9 @@ pub(crate) struct DirectoryState {
 
 impl DirectoryState {
     pub(crate) fn new(call_slot: CallSlot, audio: Arc<AudioControls>) -> Self {
+        let incoming_offers = IncomingOffers::default();
         Self {
+            held_calls: HeldCalls::new(call_slot.clone(), incoming_offers.clone()),
             call_slot,
             audio,
             sessions: HashMap::new(),
@@ -162,7 +170,7 @@ impl DirectoryState {
             prompts: Default::default(),
             offers: Default::default(),
             withdrawn: Default::default(),
-            incoming_offers: Default::default(),
+            incoming_offers,
             dials: Default::default(),
             draining: false,
             closed: false,
@@ -486,6 +494,7 @@ impl DirectoryState {
         self.candidates.cancel_peer(peer);
         self.prompts.cancel_peer(peer);
         self.withdrawn.clear_peer(peer);
+        self.held_calls.end_peer(peer);
         self.incoming_offers.clear_peer(peer);
         let changed = self.availability.terminalize(peer);
         self.changed(removed.is_some() || changed.0);
@@ -505,6 +514,7 @@ impl DirectoryState {
         self.candidates.cancel_all();
         self.prompts.cancel_all();
         self.withdrawn.clear_all();
+        self.held_calls.end_all();
         self.incoming_offers.clear_all();
         if let Err(error) = self.call_slot.clear_pending_direct() {
             warn!(event = "reset_sessions_pending_clear_failed", error = %error);
@@ -537,10 +547,14 @@ impl DirectoryState {
         )
     }
 
+    /// Claims the slot for an incoming offer. A held call resumes, and an offer the
+    /// user accepted on a session this one replaced carries that answer, in the same
+    /// turn, so neither can change between the claim and the answer.
     pub(crate) fn reserve_incoming(
         &self,
         peer: PublicKey,
         session_id: Uuid,
+        offer_id: u64,
     ) -> Result<IncomingReservation> {
         match self.relation(peer, session_id) {
             SessionRelation::Current => {}
@@ -550,12 +564,51 @@ impl DirectoryState {
                 });
             }
         }
-        Ok(
-            match PendingDirectCallSlot::try_acquire_incoming(&self.call_slot, peer)? {
-                Some(slot) => IncomingReservation::Acquired(slot),
-                None => IncomingReservation::Busy(self.call_slot.snapshot()?),
+        // The frontend still shows a held call, so only an offer that needs no prompt
+        // may take it over.
+        let resumed = self
+            .incoming_offers
+            .can_carry_acceptance(peer, offer_id, session_id)
+            .then(|| self.held_calls.resume(peer, offer_id))
+            .flatten()
+            .map(|pending| PendingDirectCallSlot::resumed(&self.call_slot, pending));
+        let slot = match resumed {
+            Some(slot) => Some(slot),
+            None => PendingDirectCallSlot::try_acquire_incoming(&self.call_slot, peer)?,
+        };
+        Ok(match slot {
+            Some(slot) => IncomingReservation::Acquired {
+                slot,
+                accepted: self
+                    .incoming_offers
+                    .carry_acceptance(peer, offer_id, session_id),
             },
-        )
+            None => IncomingReservation::Busy(self.call_slot.snapshot()?),
+        })
+    }
+
+    /// Holds an accepted call whose session `session_id` went away, for the caller to
+    /// re-drive. Refuses, and leaves the slot alone, when the acceptance is too old
+    /// for a re-drive or a replacement session already carries it.
+    pub(crate) fn hold_call(&self, session_id: Uuid, mut call: HeldCall) -> Result<bool> {
+        if !self.is_accepting() {
+            return Ok(false);
+        }
+        let Some(expiry) =
+            self.incoming_offers
+                .acceptance_expiry(call.peer, call.offer_id, session_id)
+        else {
+            return Ok(false);
+        };
+        let Some(waiting) = self
+            .call_slot
+            .transition_if_match(call.owner, CallSlotState::AwaitingRedrive)?
+        else {
+            return Ok(false);
+        };
+        call.owner = waiting;
+        self.held_calls.hold(call, expiry);
+        Ok(true)
     }
 
     /// Releases the exact pending generation a negotiation captured, if its
@@ -717,6 +770,8 @@ mod tests {
     use tokio::sync::Notify;
     use tokio::sync::mpsc::unbounded_channel;
 
+    const OFFER: u64 = 0x0ff3_0000_0000_0001;
+
     fn session() -> Arc<SessionState> {
         Arc::new(SessionState::new(VideoSessions::new(
             String::new(),
@@ -751,8 +806,8 @@ mod tests {
     }
 
     fn incoming(directory: &DirectoryState, peer: PublicKey, id: Uuid) -> PendingDirectCallSlot {
-        match directory.reserve_incoming(peer, id).unwrap() {
-            IncomingReservation::Acquired(slot) => slot,
+        match directory.reserve_incoming(peer, id, OFFER).unwrap() {
+            IncomingReservation::Acquired { slot, .. } => slot,
             _ => panic!("the current session must acquire the idle slot"),
         }
     }
@@ -908,7 +963,7 @@ mod tests {
         let replacement = publish(&mut directory, peer);
 
         assert!(matches!(
-            directory.reserve_incoming(peer, stale.id).unwrap(),
+            directory.reserve_incoming(peer, stale.id, OFFER).unwrap(),
             IncomingReservation::Stale { absent: false }
         ));
         assert!(matches!(
@@ -923,7 +978,7 @@ mod tests {
                 .is_some_and(|s| s.id == replacement.id)
         );
         assert!(matches!(
-            directory.reserve_incoming(peer, stale.id).unwrap(),
+            directory.reserve_incoming(peer, stale.id, OFFER).unwrap(),
             IncomingReservation::Stale { absent: true }
         ));
         assert!(matches!(

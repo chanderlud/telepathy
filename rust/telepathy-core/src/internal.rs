@@ -328,6 +328,11 @@ where
         } else if owner.state == CallSlotState::Idle {
             warn!("end_call failed to end anything");
             return;
+        } else if owner.state == CallSlotState::AwaitingRedrive {
+            if self.directories.hang_up_held_call() {
+                debug!("ending held call");
+            }
+            return;
         } else if owner.state == CallSlotState::RoomCall && self.rooms.end_call(owner).await {
             debug!("ending room");
         } else if let Some(peer) = owner.direct_peer

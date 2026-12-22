@@ -304,7 +304,7 @@ where
                     // is parked for a replacement session, or one not yet seen here (its
                     // Hello may still be in flight on another connection).
                     ProtocolMessage::Withdraw { offer_id } => {
-                        io.directory.incoming_offers().withdraw(peer, offer_id);
+                        io.directory.withdraw_incoming(peer, offer_id);
                         if io.directory.prompts().withdraw(peer, offer_id, &self.call_slot) {
                             info!(event = "parked_accept_transfer_withdrawn", peer.id = %peer, offer.id = offer_id);
                         } else {

@@ -70,9 +70,12 @@ where
             // The directory validates this session and acquires the slot in one turn, so
             // a replacement cannot become current between validation and taking over a
             // matching pending generation.
-            let owner = match directory.reserve_incoming(peer, session_id).await? {
-                IncomingReservation::Acquired(slot) => {
-                    return Ok(IncomingSlotDecision::Acquired(slot));
+            let owner = match directory
+                .reserve_incoming(peer, session_id, offer_id)
+                .await?
+            {
+                IncomingReservation::Acquired { slot, accepted } => {
+                    return Ok(IncomingSlotDecision::Acquired { slot, accepted });
                 }
                 IncomingReservation::Stale { absent } => {
                     // see IncomingSlotDecision::StaleSession
@@ -92,12 +95,15 @@ where
                 info!(event = "incoming_call_waiting_for_superseded_call", peer.id = %peer);
                 _ = timeout(
                     SUPERSEDED_CALL_RELEASE_TIMEOUT,
-                    call_slot.wait_for_release(owner),
+                    call_slot.wait_for_change(owner),
                 )
                 .await;
-                match directory.reserve_incoming(peer, session_id).await? {
-                    IncomingReservation::Acquired(slot) => {
-                        return Ok(IncomingSlotDecision::Acquired(slot));
+                match directory
+                    .reserve_incoming(peer, session_id, offer_id)
+                    .await?
+                {
+                    IncomingReservation::Acquired { slot, accepted } => {
+                        return Ok(IncomingSlotDecision::Acquired { slot, accepted });
                     }
                     IncomingReservation::Stale { .. } => {
                         info!(event = "incoming_call_skipped_stale_session", peer.id = %peer);
@@ -172,7 +178,7 @@ where
             IncomingSlotDecision::StaleSession => {
                 return Ok(IncomingNegotiationOutcome::SessionStopped);
             }
-            IncomingSlotDecision::Acquired(slot) => {
+            IncomingSlotDecision::Acquired { slot, accepted } => {
                 // An outbound collision winner may have displaced a prompt for this peer;
                 // adopt it so the user's open prompt continues on this session. Validate
                 // against the live slot snapshot: a matched generation carries no snapshot
@@ -189,11 +195,7 @@ where
                     let (handle, cancel) = transfer.into_prompt();
                     cancel_prompt = Some(cancel);
                     accept_handle = Some(handle);
-                } else if io.directory.incoming_offers().carry_acceptance(
-                    peer,
-                    args.offer_id,
-                    io.state.id,
-                ) {
+                } else if accepted {
                     // The user already accepted this same offer on a session that a dial
                     // collision replaced; answer the caller's re-driven offer instead of
                     // prompting again.
@@ -508,7 +510,7 @@ where
                         let withdrawn = matches!(result, Ok(ProtocolMessage::Withdraw { .. }));
                         if withdrawn {
                             info!(event = "accept_prompt_offer_withdrawn", peer.id = %peer, offer.id = args.offer_id);
-                            io.directory.incoming_offers().withdraw(peer, args.offer_id);
+                            io.directory.withdraw_incoming(peer, args.offer_id);
                         }
                         if withdrawn
                             || matches!(

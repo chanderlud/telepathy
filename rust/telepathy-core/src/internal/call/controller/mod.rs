@@ -7,7 +7,7 @@ use crate::internal::Result;
 use crate::internal::call::port::{CallInbox, OutgoingChat};
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot};
 use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::directory::{DirectoryHandle, SessionRelation};
+use crate::internal::directory::{DirectoryHandle, HeldCall, SessionRelation};
 use crate::internal::error::{AudioStreamError, CallEndMessage, ErrorKind};
 use crate::internal::frontend_events::{ChatBacklog, FrontendEvents};
 use crate::internal::media::EarlyCallState;
@@ -146,12 +146,36 @@ where
         // show the overlay
         self.overlay.show();
 
+        let peer = call_state.peer;
         let result = self
             .run_direct_call(io, call_state, expected_active, accepted_offer)
             .await;
 
         info!(event = "call_handshake_ended");
         // the call has ended; release only against the snapshot captured before the call ran.
+        let held = match (&result, accepted_offer) {
+            (Ok(ending), Some(offer_id)) if ending.close == CallClose::SessionLost => {
+                io.directory
+                    .hold_call(
+                        state.id,
+                        HeldCall {
+                            peer: expected_active.direct_peer.unwrap_or(peer),
+                            offer_id,
+                            owner: expected_active,
+                            notice: ending.notice.clone().unwrap_or_else(session_stopped_notice),
+                            events: self.events.clone(),
+                        },
+                    )
+                    .await?
+            }
+            _ => false,
+        };
+        if held {
+            // The caller may re-drive this call on a replacement session. Until then
+            // the frontend keeps showing it, and the held call owns the slot.
+            self.overlay.hide();
+            return Ok(CallClose::SessionLost);
+        }
         let slot_released = call_slot.release_if_match(expected_active)?;
         if slot_released {
             // hide the overlay
@@ -422,7 +446,7 @@ where
                         // no goodbye follows.
                         ProtocolMessage::Withdraw { offer_id } if Some(offer_id) == accepted_offer => {
                             info!(event = "call_offer_withdrawn", peer.id = %peer, offer.id = offer_id);
-                            directory.incoming_offers().withdraw(peer, offer_id);
+                            directory.withdraw_incoming(peer, offer_id);
                             let message = CallEndMessage::from_goodbye_reason(GoodbyeReason::None)
                                 .into_string();
                             break Ok(CallControllerOutcome::Notify {
@@ -514,11 +538,15 @@ async fn session_teardown_outcome(
     } else if directory.relation(peer, state.id).await == SessionRelation::Replaced {
         CallControllerOutcome::Replaced
     } else {
-        CallControllerOutcome::Notify {
-            message: CallEndMessage::from_error(&ErrorKind::SessionStopped.into()).into_string(),
-            remote: false,
-        }
+        let (message, remote) = session_stopped_notice();
+        CallControllerOutcome::Notify { message, remote }
     }
+}
+
+/// What the frontend hears when a session went away under its call.
+fn session_stopped_notice() -> (String, bool) {
+    let message = CallEndMessage::from_error(&ErrorKind::SessionStopped.into());
+    (message.into_string(), false)
 }
 
 #[cfg(all(test, feature = "native"))]

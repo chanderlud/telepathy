@@ -11,6 +11,9 @@ pub enum CallSlotState {
     PendingIncoming,
     PendingOutgoing,
     ActiveDirect,
+    /// Held for an accepted call whose session went away, until the caller
+    /// re-drives it on a replacement or the wait ends.
+    AwaitingRedrive,
     RoomCall,
     AudioTest,
     /// Held while prepared identity switching owns the call slot.
@@ -257,6 +260,43 @@ impl CallSlot {
         }
     }
 
+    /// Moves the slot to `state` under the same generation if `expected` still owns
+    /// it, and returns the new snapshot.
+    pub(crate) fn transition_if_match(
+        &self,
+        expected: CallSlotSnapshot,
+        state: CallSlotState,
+    ) -> Result<Option<CallSlotSnapshot>> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+        if inner.state != expected.state
+            || inner.direct_peer != expected.direct_peer
+            || inner.generation != expected.generation
+        {
+            return Ok(None);
+        }
+        inner.state = state;
+        drop(inner);
+        self.released.notify_waiters();
+        Ok(Some(CallSlotSnapshot { state, ..expected }))
+    }
+
+    /// Waits until the slot is no longer exactly `expected`, whether it was
+    /// released or moved to another state.
+    pub(crate) async fn wait_for_change(&self, expected: CallSlotSnapshot) -> Result<()> {
+        loop {
+            let changed = self.released.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.snapshot()? != expected {
+                return Ok(());
+            }
+            changed.await;
+        }
+    }
+
     pub(crate) fn release(&self) -> Result<()> {
         let mut inner = self
             .inner
@@ -421,7 +461,11 @@ pub(crate) enum IncomingSlotDecision {
     /// observes a transport close rather than waiting for a `HelloAck` that will
     /// never come.
     StaleSession,
-    Acquired(PendingDirectCallSlot),
+    Acquired {
+        slot: PendingDirectCallSlot,
+        /// The user already accepted this offer on a session this one replaced.
+        accepted: bool,
+    },
 }
 
 pub(crate) enum OutgoingSlotDecision {
@@ -466,6 +510,15 @@ impl PendingDirectCallSlot {
                 release_if_session_absent: false,
             })),
             CallSlotAcquireResult::Failed => Ok(None),
+        }
+    }
+
+    /// Takes over the slot of a held call that its caller re-drove.
+    pub(crate) fn resumed(call_slot: &CallSlot, pending: CallSlotSnapshot) -> Self {
+        Self {
+            call_slot: call_slot.clone(),
+            release_snapshot: Some(pending),
+            release_if_session_absent: true,
         }
     }
 

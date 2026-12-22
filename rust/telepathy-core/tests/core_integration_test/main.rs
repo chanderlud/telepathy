@@ -32,5 +32,4 @@ mod media;
 mod room;
 mod runtime;
 mod scripted_peer;
-mod sec;
 mod session;

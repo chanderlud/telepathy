@@ -211,23 +211,56 @@ impl IncomingOffers {
     /// on. Returns whether there was one. The acceptance keeps its original time,
     /// so carrying it over never extends it, and one session cannot use it twice.
     pub(crate) fn carry_acceptance(&self, peer: PublicKey, offer_id: u64, session: Uuid) -> bool {
-        let mut inner = self.inner.lock().unwrap();
-        let Some(record) = inner.get_mut(&peer).and_then(|records| {
-            records
-                .iter_mut()
-                .find(|record| record.offer_id == offer_id)
-        }) else {
-            return false;
-        };
-        if !record.offer.is_accepted() {
+        if !self.can_carry_acceptance(peer, offer_id, session) {
             return false;
         }
-        match &mut record.offer.state {
-            OfferState::Accepted { session: held, .. } if *held != session => {
+        self.upsert(peer, offer_id, |offer| {
+            if let OfferState::Accepted { session: held, .. } = &mut offer.state {
                 *held = session;
-                true
             }
-            _ => false,
+        });
+        true
+    }
+
+    /// Whether `session` may answer `offer_id` with the acceptance the user gave on
+    /// another session.
+    pub(crate) fn can_carry_acceptance(
+        &self,
+        peer: PublicKey,
+        offer_id: u64,
+        session: Uuid,
+    ) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.get(&peer).into_iter().flatten().any(|record| {
+            record.offer_id == offer_id
+                && record.offer.is_accepted()
+                && !matches!(
+                    record.offer.state,
+                    OfferState::Accepted { session: held, .. } if held == session
+                )
+        })
+    }
+
+    /// When the user's acceptance of `offer_id` expires, if `session` was the last to
+    /// use it and it has not expired yet.
+    pub(crate) fn acceptance_expiry(
+        &self,
+        peer: PublicKey,
+        offer_id: u64,
+        session: Uuid,
+    ) -> Option<Instant> {
+        let inner = self.inner.lock().unwrap();
+        let record = inner
+            .get(&peer)?
+            .iter()
+            .find(|record| record.offer_id == offer_id)?;
+        match record.offer.state {
+            OfferState::Accepted { at, session: held }
+                if held == session && record.offer.is_accepted() =>
+            {
+                Some(at + PARKED_ACCEPT_TRANSFER_TIMEOUT)
+            }
+            _ => None,
         }
     }
 

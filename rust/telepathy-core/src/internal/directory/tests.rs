@@ -10,6 +10,8 @@ use std::pin::pin;
 use std::task::Poll;
 use tokio::sync::mpsc::unbounded_channel;
 
+const OFFER: u64 = 0x0ff3_0000_0000_0001;
+
 fn session() -> Arc<SessionState> {
     Arc::new(SessionState::new(VideoSessions::new(
         String::new(),
@@ -166,8 +168,10 @@ async fn closed_directory_answers_as_if_every_session_were_absent() {
     let directory = spawn_directory(&slot);
     let peer = SecretKey::generate().public();
     let accepted = publish(&directory, peer).await;
-    let IncomingReservation::Acquired(incoming) =
-        directory.reserve_incoming(peer, accepted.id).await.unwrap()
+    let IncomingReservation::Acquired { slot: incoming, .. } = directory
+        .reserve_incoming(peer, accepted.id, OFFER)
+        .await
+        .unwrap()
     else {
         panic!("the current session must acquire the idle slot");
     };
@@ -224,8 +228,10 @@ async fn drain_rejects_new_work_and_keeps_serving_cleanup() {
     let directory = spawn_directory(&slot);
     let peer = SecretKey::generate().public();
     let drained = publish(&directory, peer).await;
-    let IncomingReservation::Acquired(incoming) =
-        directory.reserve_incoming(peer, drained.id).await.unwrap()
+    let IncomingReservation::Acquired { slot: incoming, .. } = directory
+        .reserve_incoming(peer, drained.id, OFFER)
+        .await
+        .unwrap()
     else {
         panic!("the current session must acquire the idle slot");
     };

@@ -228,7 +228,7 @@ where
                                 match message {
                                     ProtocolMessage::KeepAlive => continue,
                                     ProtocolMessage::Withdraw { offer_id } => {
-                                        directory.incoming_offers().withdraw(peer, offer_id);
+                                        directory.withdraw_incoming(peer, offer_id);
                                         if offer_id == buffered {
                                             transport.buffered_message.clear();
                                             transport.buffered_offer_deadline = None;

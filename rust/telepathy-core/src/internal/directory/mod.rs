@@ -10,6 +10,7 @@ mod availability;
 mod candidates;
 pub(crate) mod collision;
 mod continuity;
+mod held_call;
 mod prompts;
 mod state;
 #[cfg(test)]
@@ -19,6 +20,7 @@ pub(crate) use availability::IncomingCandidateLease;
 pub(crate) use continuity::{
     InFlightDial, InFlightDials, IncomingOffers, OutgoingOffers, WithdrawnOffers,
 };
+pub(crate) use held_call::{HeldCall, HeldCalls};
 pub(crate) use prompts::{AcceptPromptGuard, PendingAcceptTransferRegistry, PromptOffer};
 pub(crate) use state::{
     Admission, CallStart, DirectoryState, IncomingReservation, Rearm, ReplacementProgress,
@@ -61,6 +63,7 @@ pub(crate) struct DirectoryHandle {
     offers: OutgoingOffers,
     withdrawn: WithdrawnOffers,
     incoming_offers: IncomingOffers,
+    held_calls: HeldCalls,
     dials: InFlightDials,
 }
 
@@ -84,6 +87,7 @@ impl DirectoryHandle {
             offers: state.offers.clone(),
             withdrawn: state.withdrawn.clone(),
             incoming_offers: state.incoming_offers.clone(),
+            held_calls: state.held_calls.clone(),
             dials: state.dials.clone(),
         };
         let task = DirectoryTask {
@@ -154,6 +158,16 @@ impl DirectoryHandle {
 
     pub(crate) fn incoming_offers(&self) -> &IncomingOffers {
         &self.incoming_offers
+    }
+
+    /// Records that the caller withdrew `offer_id` and ends the call held for it.
+    pub(crate) fn withdraw_incoming(&self, peer: PublicKey, offer_id: u64) {
+        self.held_calls.withdraw(peer, offer_id);
+        self.incoming_offers.withdraw(peer, offer_id);
+    }
+
+    pub(crate) fn held_calls(&self) -> &HeldCalls {
+        &self.held_calls
     }
 
     pub(crate) fn dials(&self) -> &InFlightDials {
@@ -398,17 +412,26 @@ impl DirectoryHandle {
         &self,
         peer: PublicKey,
         session_id: Uuid,
+        offer_id: u64,
     ) -> Result<IncomingReservation> {
         self.turn_or_undo(
-            move |state| state.reserve_incoming(peer, session_id),
+            move |state| state.reserve_incoming(peer, session_id, offer_id),
             |reservation| {
-                if let Ok(IncomingReservation::Acquired(slot)) = reservation {
+                if let Ok(IncomingReservation::Acquired { slot, .. }) = reservation {
                     release_abandoned(slot);
                 }
             },
         )
         .await
         .unwrap_or(Ok(IncomingReservation::Stale { absent: true }))
+    }
+
+    /// Holds an accepted call for its caller to re-drive (see
+    /// [`DirectoryState::hold_call`]). A closed directory holds nothing.
+    pub(crate) async fn hold_call(&self, session_id: Uuid, call: HeldCall) -> Result<bool> {
+        self.turn(move |state| state.hold_call(session_id, call))
+            .await
+            .unwrap_or(Ok(false))
     }
 
     /// Releases a negotiation's exact pending generation when its session may.
@@ -625,6 +648,12 @@ impl CurrentDirectory {
     /// observes that session; it never authorizes a change to the directory.
     pub(crate) async fn session(&self, peer: &PublicKey) -> Option<Arc<SessionState>> {
         self.get()?.session(peer).await
+    }
+
+    /// Ends a call held for its caller to re-drive, because the user hung up.
+    pub(crate) fn hang_up_held_call(&self) -> bool {
+        self.get()
+            .is_some_and(|directory| directory.held_calls().hang_up())
     }
 
     /// Records that the user hung up on the pending outgoing call to `peer` with
