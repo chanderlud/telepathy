@@ -1,7 +1,7 @@
 ---
 title: "fix: Resolve the 2026-12-19 security audit findings"
 type: fix
-status: approved
+status: implemented
 date: 2026-12-22
 ---
 
@@ -690,22 +690,158 @@ let two accounts test on one machine at once, which no current setup needs.
 
 ## Implementation record
 
-| Phase | Branch | State |
+Built on 2026-12-22 as one stack on `master` @ `d08d378d`. The table lists it from the bottom up. The
+finding records, this plan and the solution notes are on top, in `codex/security-13-records`. The outcome
+of each finding is in the [audit's final status table](../findings/2026-12-19-security-audit/README.md#final-status).
+
+| Phase | Branch | Commits |
 |---|---|---|
-| 1 | `codex/security-1-consent` | Built, four commits |
-| 7 | `codex/security-7-audio` | Built, five commits |
+| 10 | `codex/security-10-build` | `d41753f9`, `b1993ebe`, `e373c34d`, `5842c010`, `c09f7582`, `a8ac4f85` |
+| 11 | `codex/security-11-tooling` | `a3c9e93f`, `8566ff15`, `6bdd1641`, `25d62578` |
+| 1 | `codex/security-1-consent` | `1b44ae2b`, `45d4a60b`, `25b360e7`, `84fdb8fc` |
+| 2 | `codex/security-2-writes` | `89e7149c`, `173f48d9` |
+| 3 | `codex/security-3-content` | `67099037`, `f4fbba9e`, `fbf4a26f`, `aa62d92d`, `5caccfe8` |
+| 4 | `codex/security-4-admission` | `232ea3ee`, `26b75404`, `d28a45b1`, `b406adfd`, `75f0c50f`, `a2672c18`, `b232e579` |
+| 5 | `codex/security-5-attachments` | `1e641f58`, `1ccf7a40`, `9836a322`, `a06160d5` |
+| 6 | `codex/security-6-local-input` | `ecd584d8`, `681160fd`, `98d6ab0c`, `72d7131f` |
+| 7 | `codex/security-7-audio` | `bcb9c6a5`, `56a636a9`, `085861aa`, `41e7b106`, `050ebd86` |
+| 8 | `codex/security-8-ringtone` | `1707c77e`, `8e26a280` |
+| 9 | `codex/security-9-web-mic` | `5946694a`, `c8321f4b` |
+| 12 (added) | `codex/security-12-silent-peer` | `02dfb9e2` |
+
+### Coverage rows
+
+The rows are those of the phase tables above.
+
+| Row | Test |
+|---|---|
+| S1 | `a_call_moves_to_the_replacement_session_without_ending` (`accepted_offers.rs`) |
+| S2 | `a_call_moves_to_the_replacement_session_without_ending` (`accepted_offers.rs`), `hanging_up_a_held_call_revokes_the_acceptance_silently` (`accepted_offers.rs`), `a_held_call_ends_once_when_the_caller_withdraws_it` (`accepted_offers.rs`), `a_held_call_ends_once_when_its_contact_is_removed` (`accepted_offers.rs`), `a_held_call_ends_once_at_shutdown` (`accepted_offers.rs`), `a_held_call_ends_once_when_nobody_redrives_it` (`accepted_offers.rs`). Only the hang-up test also replays the offer afterwards. |
+| S3 | No test. The code path is the acceptance check in `DirectoryState::hold_call`. |
+| S4 | No test. The code path is `retire_acceptance` in `session/idle.rs`. |
+| S5 | `a_replay_on_the_session_reported_lost_cannot_take_the_call_over` (`accepted_offers.rs`) |
+| S6 | `a_declined_contact_cannot_raise_the_next_prompt_at_once` (`accepted_offers.rs`), `offers_withdrawn_at_wire_speed_open_only_a_few_prompts` (`accepted_offers.rs`). Room offers during a pause have no test. |
+| S7 | `redriven_offer_reconnects_a_callee_that_already_accepted` (`lifecycle.rs`), `offer_protocol_caller_keeps_its_offer_until_a_slow_replacement_arrives` (`offer_protocol.rs`). With the unchanged re-drive tests in `call/lifecycle.rs` and `call/negotiation_races.rs`. These two replaced tests that parked the contact lookup. |
+| S8 | `an_acceptance_carries_over_to_each_replacement_once` (`continuity.rs`), `a_retired_acceptance_asks_again_and_keeps_the_first_deadline` (`continuity.rs`), `a_withdrawal_revokes_the_acceptance_and_a_late_accept_cannot_restore_it` (`continuity.rs`), `evicting_an_offer_forgets_its_acceptance` (`continuity.rs`), `an_acceptance_expires_from_the_first_answer_however_often_it_is_carried` (`continuity.rs`) |
+| S9 | `large_attachments_sent_at_the_same_time_both_arrive` (`chat.rs`) |
+| S10 | `shutdown_does_not_wait_for_an_idle_peer_to_read` (`stalled_peer.rs`), `shutdown_does_not_wait_for_a_called_peer_to_read` (`stalled_peer.rs`), `shutdown_does_not_wait_for_a_room_member_to_read` (`stalled_peer.rs`), `shutdown_does_not_wait_for_a_deferred_candidate_to_read` (`stalled_peer.rs`) |
+| S11 | `a_slow_peer_that_keeps_reading_gets_the_whole_frame` (`control_writer.rs`) |
+| S12 | `the_goodbye_of_a_shutdown_reaches_the_peer` (`stalled_peer.rs`), `a_rejection_that_ends_the_session_reaches_the_peer` (`stalled_peer.rs`). The replacement goodbye is read by the glare tests that use `setup_scripted_prompt_glare` in `call/lifecycle.rs`. |
+| S13 | `a_received_message_with_too_many_attachments_is_dropped` (`chat.rs`), `a_received_attachment_name_over_the_limit_drops_the_message` (`chat.rs`) |
+| S14 | `a_message_at_every_limit_is_sent_and_received` (`chat.rs`) |
+| S15 | `debug_output_describes_payloads_without_copying_them` (`messages.rs`) |
+| S16 | `an_unexpected_message_from_a_room_member_is_traced_without_its_content` (`trace_file.rs`) |
+| S17 | `old_trace_files_are_deleted_and_other_files_are_kept` (`logging.rs`), `a_trace_file_stops_growing_at_its_limit_across_restarts` (`logging.rs`) |
+| S18 | `an_oversized_frontend_message_is_cut_between_characters` (`logging.rs`), `a longer entry is cut without splitting a character` (`console_test.dart`) |
+| S19 | `a_room_at_the_member_limit_joins` (`lifecycle.rs`) |
+| S20 | `a_contact_that_dials_before_the_endpoint_is_up_is_admitted` (`admission.rs`) |
+| S21 | `a_renamed_contacts_next_call_message_uses_the_new_name` (`admission.rs`) |
+| S22 | `a_contact_gets_in_while_strangers_stall_their_handshakes` (`admission.rs`) |
+| S23 | `a_contact_whose_session_start_failed_is_admitted_when_it_dials` (`admission.rs`) |
+| S24 | `a_chat_followed_at_once_by_a_goodbye_is_delivered` (`tests.rs`) |
+| S25 | `observations after a throwing callback still arrive, in order` (`frontend_callbacks_test.dart`) |
+| S26 | `stalled_chat_output_holds_back_chat_and_nothing_else` (`tests.rs`) |
+| S27 | `two messages with one attachment name get a file each` (`chat_controller_test.dart`) |
+| S28 | `a peer attachment leaves the row of a sent file with its name alone` (`chat_controller_test.dart`) |
+| S29 | `a write that fails leaves no file, and its log omits the name` (`file_utils_native_test.dart`) |
+| S30 | `names Windows reserves for devices are prefixed` (`file_name_test.dart`), `dots and spaces at the end are removed` (`file_name_test.dart`), `long names are shortened to 200 bytes in front of the extension` (`file_name_test.dart`), `letters, joiners and emoji are kept` (`file_name_test.dart`) |
+| S31 | `a contact past the file limit saves nothing more, also in a new call` (`chat_controller_test.dart`), `a file that could not be saved says so, and cannot be copied` (`received_attachment_test.dart`) |
+| S32 | `the oldest message goes with its attachment, and later rows keep theirs` (`chat_controller_test.dart`) |
+| S33 | `one image offered in two formats is attached once` (`chat_paste_limits_test.dart`) |
+| S34 | `of two files that fit alone but not together, the first is kept` (`chat_pick_race_test.dart`) |
+| S35 | `an image of unknown size is read only up to the limit` (`chat_paste_limits_test.dart`) |
+| S36 | `a saved room over the member limit survives a load and a save` (`profiles_controller_test.dart`) |
+| S37 | `keeps its key, its contacts and its place in the list` (`profiles_controller_test.dart`) |
+| S38 | `open_frame_source_accepts_supported_formats` (`player.rs`), `open_frame_source_rejects_unplayable_files` (`player.rs`), `seven_channel_wav_keeps_channels_in_place` (`player.rs`) |
+| S39 | `wav_to_sea_rejects_unsupported_channel_count` (`player.rs`) |
+| S40 | `output_processor_counts_malformed_sea_frame_as_loss_and_continues` (`processors.rs`) |
+| S41 | `wide_conversions_match_scalar_at_every_length` (`processing.rs`) |
+| S42 | `a rejected custom ringtone falls back to the default sound` (`sound_effects_test.dart`) |
+| S43 | `a file that cannot be converted keeps the previous ringtone` (`custom_ringtone_test.dart`), `a ringtone that cannot be stored changes nothing` (`preferences_controller_test.dart`) |
+| S44 | `offer_protocol_never_carries_a_ringtone_that_is_not_sea` (`offer_protocol.rs`) |
+| S45 | `a selected ringtone is restored after its WAV file is gone` (`preferences_controller_test.dart`), `a ringtone chosen in an older version is converted again` (`preferences_controller_test.dart`) |
+| S46 | `test_declined_call_releases_the_microphone` (`test_browser_calls.py`) |
+| S47 | `test_hanging_up_while_ringing_releases_the_microphone` (`test_browser_calls.py`) |
+| S48 | `test_caller_leaving_during_setup_releases_the_microphone` (`test_browser_calls.py`) |
+| S49 | `test_failed_audio_worklet_releases_the_microphone` (`test_browser_calls.py`) |
+| S50 | `test_call_moved_to_a_replacement_session_sends_audio` (`test_browser_calls.py`) |
 
 ### Deviations
 
+- **Stack.** Phases 10 and 11 are at the bottom, because they change how the rest is built and tested. Phase
+  12 was added for a defect found while phase 4 was built. A contact that connected and never opened its
+  control stream held shutdown, a restart and an identity switch.
 - **Phase 1, held calls wait until the acceptance expires.** The plan said 2 s. Over a relay the
   caller's side can take longer to finish the replacement, and `outgoing.rs` already waits for
   the offer's own deadline there. The wait therefore ends at most ten seconds after the user
   accepted, and only a session lost inside that window is held.
 - **Phase 1, only declines pause at once.** Five existing tests redial after the caller withdrew
   or its session restarted, which is ordinary use. Declined and unanswered prompts pause for 2 s,
-  doubling to 60 s. Prompts the caller gave up on are free for the first three in a row.
+  doubling to 60 s. Prompts the caller gave up on start a pause with the third in a row.
+- **Phase 1, two planned tests are missing.** S3 and S4 have none.
+- **Phase 2, the limit on waiting bytes** also leaves 64 KiB for the small messages around one chat and one
+  `Hello`. The final flush waits up to 1 s, after a deferred candidate has been allowed to take over.
+- **Phase 3, the console limit** is 4,096 UTF-16 units, where the plan said 4 KiB.
+- **Phase 4, admission takes two steps.** The plan had one `admit_peer` under one lock. An accept takes the
+  peer's scope first and looks the contact up second. A removal or identity switch in between cancels the
+  scope, and the directory then refuses the session.
+- **Phase 4, no panic guard.** The bridge's fallible callback form returns a Dart exception as an error on
+  native and web alike, so callbacks without a return value no longer panic. The accept prompt still
+  returns a plain `bool`.
+- **Phase 4, the CLI's `remove_contact`** lost its `stop_session` option and always ends the session.
+- **Phase 6, the web app** also hides the update settings.
 - **Phase 7, the 8 to 192 kHz range applies to files.** Putting it in `SeaFileHeader::validate`
   would have rejected a 384 kHz microphone in the audio test.
 - **Phase 7, a file without one complete audio frame is rejected**, because it would play as
   silence without falling back to the default ringtone.
+- **Phase 8, an old `ringtone.sea` is not imported**, because its origin is unknown. The WAV file is converted
+  again. If that fails, or the stored ringtone is damaged, the setting is cleared and the user is told.
+- **Phase 9, room joins and the audio test** open their microphone in `setup_call` too, so one path owns it.
+  Three tests beyond the plan cover them and an input that opens after its call was replaced.
+- **Phase 10, release packaging** moved into `package_release.sh`, so its test runs the script. The phase also
+  carries the `skip ci` label and the comparison with `master`, and the ARM64 build moved into `ci.yml` to
+  follow them. The OSV scan accepts the unmaintained `chrono` until June 2027.
+- **Phase 11, the audit's tests for SEC-014 and SEC-015 were dropped.** They matched the text of the Compose
+  file and the workflows, which the testing rules forbid. The digests and `--require-hashes` are the check.
+- **Phase 11, the wait to come online** is limited to 20 s. The images are at 1.7.0.
 
+### Contact lookup compared with core admission
+
+Phase 4 required the core design to win every row, and it did. Times are the median of five release-build
+runs on one Linux machine over loopback. The browser build was not timed.
+
+| Measure | Callback | Core |
+|---|---|---|
+| Frontend calls per incoming contact | 2 | 0 |
+| Time to admit with 1, 100 and 1,000 contacts | 5.45, 5.69 and 7.30 ms | 3.22, 3.26 and 3.27 ms |
+| Until the last of 50 simultaneous connections, 100 contacts | 132.40 ms | 11.60 ms |
+| Time to admit while the frontend is busy, 100 contacts | 406.03 ms | 3.30 ms |
+| Contact lists that decide | 2 | 1 |
+| Lines of production code, net | | 2 fewer |
+| Lines of tests and fixtures, net | | 836 fewer |
+
+### Verification
+
+| Suite | Result | Run on |
+|---|---|---|
+| Rust main suite | 465 passed, 2 skipped | `c8321f4b` |
+| Core integration | 226 passed | `02dfb9e2` |
+| Core integration, stress | 5 of 5 passes | `02dfb9e2` |
+| `flutter test` | 570 passed, 2 skipped | `c8321f4b` |
+| System suite, eight iterations | 960 passed, 24 skipped | `02dfb9e2` |
+| Browser suite | 11 passed | `02dfb9e2` |
+
+The 24 skipped system tests are three launcher tests in each iteration, which cannot run as root. `c8321f4b`
+is the stack without phase 12, which changes one wait in `session/idle.rs` and adds one integration test.
+
+### Open follow-ups
+
+- Under heavy load a double dial can lose both paths at once. The caller's offer then goes to a dead session
+  and times out after 12 s. It was seen once in 615 stress runs of
+  `race_state_lifecycle_stop_session_during_active_call_emits_no_call_ended`, before any offer was received.
+  The test passed 150 of 150 runs on `master` and on phase 1.
+- S3 and S4 need tests, and so do room offers during a prompt pause.
+- SEC-038 still needs a check from another host while the test services run.
+- A Dart exception in the accept prompt would still end the core on the web.
+- If a peer's first valid SEA frame uses a different scale-factor width from the rest, all later frames count as
+  loss. Only that peer's audio is affected.
