@@ -1,0 +1,32 @@
+name: Dependency Scan
+
+# Checks the locked dependencies against the OSV database each day, because
+# an advisory can appear without a change to the repository. A finding fails
+# the run. To accept one, add it with a reason to an osv-scanner.toml beside
+# the lockfile.
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  osv:
+    runs-on: ubuntu-24.04
+    name: OSV Scan
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Scan lockfiles
+        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+        with:
+          scan-args: |-
+            --lockfile=rust/Cargo.lock
+            --lockfile=system-tests/relay/certgen/Cargo.lock
+            --lockfile=pubspec.lock
+            --lockfile=rust_builder/cargokit/build_tool/pubspec.lock
