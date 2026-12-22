@@ -16,7 +16,8 @@ class ChatEntry {
 class ChatAttachment {
   ChatAttachment(this.name, {this.file});
 
-  final String name;
+  /// The name the file has on this device, or would have.
+  String name;
 
   /// The file on this device, or null while there is none.
   File? file;

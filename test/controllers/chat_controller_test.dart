@@ -48,6 +48,7 @@ Future<String> _savedContent(ChatStateController chat, int index) =>
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  late TemporaryDownloads downloads;
   late StateController calls;
   late ChatStateController chat;
 
@@ -75,7 +76,7 @@ void main() {
   }
 
   setUp(() {
-    TemporaryDownloads.install();
+    downloads = TemporaryDownloads.install();
     calls = StateController();
     chat = ChatStateController(FakeSoundPlayer(), calls);
     addTearDown(calls.dispose);
@@ -99,6 +100,48 @@ void main() {
 
     expect(_attachment(chat, 0).file?.path, sent.path);
     expect(await _savedContent(chat, 1), 'theirs');
+  });
+
+  test('two messages with one attachment name get a file each', () async {
+    await receive([
+      _message('Monday', attachments: [('notes.txt', _bytes('monday'))]),
+      _message('Tuesday', attachments: [('notes.txt', _bytes('tuesday'))]),
+    ]);
+
+    expect(downloads.savedNames, ['notes (1).txt', 'notes.txt']);
+    expect(await _savedContent(chat, 0), 'monday');
+    expect(await _savedContent(chat, 1), 'tuesday');
+    expect({
+      _attachment(chat, 0).name,
+      _attachment(chat, 1).name
+    }, {
+      'notes.txt',
+      'notes (1).txt'
+    }, reason: 'each row shows the name its file was saved under');
+  });
+
+  test('a save that finishes after its call stays out of the next call',
+      () async {
+    final Completer<void> available = Completer<void>();
+    downloads.available = available.future;
+    final Future<void> late = receive([
+      _message('From Ada', attachments: [('notes.txt', _bytes('ada'))]),
+    ]);
+
+    calls.endOfCall();
+    startCall(_grace);
+    downloads.available = Future<void>.value();
+    await receive([
+      _message('From Grace',
+          from: _grace, attachments: [('notes.txt', _bytes('grace'))]),
+    ]);
+    available.complete();
+    await late;
+
+    expect(downloads.savedNames, ['notes (1).txt', 'notes.txt'],
+        reason: "Ada's file is saved all the same");
+    expect(chat.messages.single.message.text, 'From Grace');
+    expect(await _savedContent(chat, 0), 'grace');
   });
 
   test(

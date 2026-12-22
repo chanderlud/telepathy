@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:path/path.dart' as p;
 import 'package:telepathy/app.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/utils/index.dart';
@@ -126,9 +127,13 @@ class ChatStateController extends ChangeNotifier {
     // what is recorded on it reaches nobody.
     for (final (int index, (String name, Uint8List data)) in received.indexed) {
       final ChatAttachment attachment = entry.attachments[index];
-      attachment.file = await saveToDownloads(data, name);
+      final File? file = await saveToDownloads(data, name);
+      if (file != null) {
+        attachment.file = file;
+        attachment.name = p.basename(file.path);
+      }
       // The web has no file to report, whether or not the download worked.
-      if (kIsWeb || attachment.file != null) _showPreview(attachment, data);
+      if (kIsWeb || file != null) _showPreview(attachment, data);
     }
 
     // remove attachment data from memory
