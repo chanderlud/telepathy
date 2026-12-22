@@ -1,5 +1,9 @@
 # SEC-029 — Safe wide_i16_to_f32 overruns a shorter output slice on AVX2 because its loop bound ignores out.len()
 
+**Final status (2026-12-22): fixed.** Conversions stop at the shorter slice. Branch: `security-7-audio`. Regression test: `wide_i16_to_f32_stays_inside_the_shorter_slice` in `rust/telepathy-audio/tests/audio_integration_test/processing.rs`, `wide_conversions_match_scalar_at_every_length` in `rust/telepathy-audio/src/internal/processing.rs`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

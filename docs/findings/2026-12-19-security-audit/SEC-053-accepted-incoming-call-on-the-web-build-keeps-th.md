@@ -1,5 +1,9 @@
 # SEC-053 — Accepted incoming call on the web build keeps the microphone open when negotiation exits early
 
+**Final status (2026-12-22): fixed.** The call slot closes the microphone. Branch: `security-9-web-mic`. Regression test: `test_caller_leaving_during_setup_releases_the_microphone` in `system-tests/browser/test_browser_calls.py`, `test_declined_call_releases_the_microphone` in `system-tests/browser/test_browser_calls.py`, `test_hanging_up_while_ringing_releases_the_microphone` in `system-tests/browser/test_browser_calls.py`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: needs validation** — a fact outside this repository decides it. No severity is assigned.
 
 | | |

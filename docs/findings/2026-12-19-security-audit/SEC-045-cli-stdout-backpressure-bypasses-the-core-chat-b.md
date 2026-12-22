@@ -1,5 +1,9 @@
 # SEC-045 — CLI stdout backpressure bypasses the core chat backlog bound
 
+**Final status (2026-12-22): fixed.** The CLI counts a chat as delivered once its line is written. Branch: `security-4-admission`. Regression test: `stalled_chat_output_holds_back_chat_and_nothing_else` in `rust/telepathy-cli/src/runner/tests.rs`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

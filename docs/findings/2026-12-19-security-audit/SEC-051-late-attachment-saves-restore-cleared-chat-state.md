@@ -1,5 +1,9 @@
 # SEC-051 — Late attachment saves restore cleared chat state in another contact's call
 
+**Final status (2026-12-22): fixed.** A late save completes a record nobody shows. Branch: `security-5-attachments`. Regression test: `a save that finishes after its call stays out of the next call` in `test/controllers/chat_controller_test.dart`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

@@ -1,5 +1,9 @@
 # SEC-020 — Pub resolution in CI, release and Cargokit builds is not bound to the reviewed lockfiles
 
+**Final status (2026-12-22): fixed.** CI resolves Pub with `--enforce-lockfile`, which is the check. Branch: `security-10-build`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

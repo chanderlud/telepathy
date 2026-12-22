@@ -1,5 +1,9 @@
 # SEC-005 — Peer attachments are auto-saved to Downloads/Telepathy with no aggregate file-count or byte limit
 
+**Final status (2026-12-22): fixed.** A message carries at most 50 attachments, and a contact can have 200 files and 512 MiB saved while the app runs. Branch: `security-3-content`, `security-5-attachments`. Regression test: `a_received_message_with_too_many_attachments_is_dropped` in `rust/telepathy-core/tests/core_integration_test/chat.rs`, `a contact past the file limit saves nothing more, also in a new call` in `test/controllers/chat_controller_test.dart`, `files still being saved count towards the size limit` in `test/controllers/chat_controller_test.dart`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

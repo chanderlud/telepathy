@@ -1,5 +1,9 @@
 # SEC-007 — Mutable action tags reach release artifacts and publication credentials
 
+**Final status (2026-12-22): fixed.** Actions outside `actions/` are pinned to commits. Branch: `security-10-build`. Regression test: `test_no_third_party_action_uses_a_movable_name` in `.github/scripts/test_action_pins.py`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

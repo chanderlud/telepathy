@@ -1,5 +1,9 @@
 # SEC-033 — A declined saved contact can immediately raise another incoming-call prompt on the same session (no cooldown)
 
+**Final status (2026-12-22): fixed.** A decline pauses the contact for two seconds, doubling to a minute. Branch: `security-1-consent`. Regression test: `a_declined_contact_cannot_raise_the_next_prompt_at_once` in `rust/telepathy-core/tests/core_integration_test/call/accepted_offers.rs`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

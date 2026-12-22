@@ -1,5 +1,9 @@
 # SEC-027 — Stored profile peer id is loaded without being bound to the stored identity key
 
+**Final status (2026-12-22): fixed.** The peer ID is derived from the key. Branch: `security-6-local-input`. Regression test: `is shown with the peer ID of its own key` in `test/controllers/profiles_controller_test.dart`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

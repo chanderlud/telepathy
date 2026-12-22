@@ -1,5 +1,9 @@
 # SEC-046 — Peer attachment names keep Unicode bidi overrides, so a saved .exe is shown as invoiceexe.pdf in the chat row and on disk
 
+**Final status (2026-12-22): fixed.** Text direction marks are removed. Branch: `security-5-attachments`. Regression test: `control characters and text direction marks are removed` in `test/core/utils/file_name_test.dart`, `the row of a received file ends in its real extension` in `test/widgets/chat/received_attachment_test.dart`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

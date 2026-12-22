@@ -1,5 +1,9 @@
 # SEC-039 — No effective Strict-Transport-Security anywhere: web/_headers omits the header and every deployed host sends none or max-age=0, leaving the first http:// navigation substitutable by an on-path attacker
 
+**Final status (2026-12-22): closed without a change.** Chromium's preload list forces HTTPS for all of `.nexus` and `.dev`, so the header has no effect on the deployed hosts in browsers that use it.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

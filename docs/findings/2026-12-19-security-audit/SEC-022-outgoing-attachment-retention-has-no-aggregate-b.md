@@ -1,5 +1,9 @@
 # SEC-022 — Outgoing attachment retention has no aggregate byte or count limit
 
+**Final status (2026-12-22): fixed.** The composer accepts what one message can carry. Branch: `security-6-local-input`. Regression test: `one paste attaches no more files than a message can carry` in `test/widgets/chat/chat_paste_limits_test.dart`, `the images of one paste share the size limit` in `test/widgets/chat/chat_paste_limits_test.dart`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

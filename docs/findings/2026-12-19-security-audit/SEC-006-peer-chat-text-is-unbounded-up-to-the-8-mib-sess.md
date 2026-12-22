@@ -1,5 +1,9 @@
 # SEC-006 — Peer chat text is unbounded up to the 8 MiB session frame, retained for the whole call, and laid out in full on the UI thread
 
+**Final status (2026-12-22): fixed.** Chat text is limited to 64 KiB. Branch: `security-3-content`. Regression test: `received_text_over_the_limit_is_dropped` in `rust/telepathy-core/tests/core_integration_test/chat.rs`, `sending_a_message_over_a_limit_fails_and_keeps_its_attachments` in `rust/telepathy-core/tests/core_integration_test/chat.rs`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

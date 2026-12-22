@@ -1,5 +1,9 @@
 # SEC-017 — Telepathy accepts V2 relay handshakes whose signatures can be replayed across relays
 
+**Final status (2026-12-22): fixed.** The endpoint requires relay handshake V3. Branch: `security-11-tooling`. Regression test: `relay_without_the_url_bound_handshake_is_refused_with_its_reason` in `rust/telepathy-core/src/internal/runtime/endpoint/tests.rs`, `relay_with_the_url_bound_handshake_brings_the_endpoint_online` in `rust/telepathy-core/src/internal/runtime/endpoint/tests.rs`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

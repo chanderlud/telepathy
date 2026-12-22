@@ -1,5 +1,9 @@
 # SEC-049 — Unanswered chat deliveries survive call teardown and accumulate across calls
 
+**Final status (2026-12-22): fixed.** Unanswered chat is dropped when its call ends because the frontend stopped answering. Branch: `security-4-admission`. Regression test: `frontend_events_chat_flood_ends_call_as_frontend_unresponsive` in `rust/telepathy-core/tests/core_integration_test/frontend/stalled_frontend.rs`, `a_chat_followed_at_once_by_a_goodbye_is_delivered` in `rust/telepathy-core/src/internal/call/controller/tests.rs`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

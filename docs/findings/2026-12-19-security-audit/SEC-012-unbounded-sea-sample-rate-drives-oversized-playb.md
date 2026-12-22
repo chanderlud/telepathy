@@ -1,5 +1,9 @@
 # SEC-012 — Unbounded SEA sample rate drives oversized playback resampler allocations
 
+**Final status (2026-12-22): fixed.** Same change as SEC-011. Branch: `security-7-audio`. Regression test: `file_header_rejects_formats_outside_the_playback_range` in `rust/telepathy-audio/tests/audio_integration_test/sea_codec.rs`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

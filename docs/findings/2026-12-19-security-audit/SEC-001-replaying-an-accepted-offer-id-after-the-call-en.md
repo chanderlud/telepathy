@@ -1,5 +1,9 @@
 # SEC-001 — Replaying an accepted offer ID after the call ended starts a new call with no prompt and no visible Dart call state
 
+**Final status (2026-12-22): fixed.** An acceptance now belongs to the offer and ends with its call. Branch: `security-1-consent`. Regression test: `a_replayed_offer_asks_again_after_the_caller_hung_up` in `rust/telepathy-core/tests/core_integration_test/call/accepted_offers.rs`, `a_call_moves_to_the_replacement_session_without_ending` in `rust/telepathy-core/tests/core_integration_test/call/accepted_offers.rs`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

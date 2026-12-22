@@ -1,5 +1,9 @@
 # SEC-024 — Path-backed attachment picks are read whole into memory and retained with no size limit
 
+**Final status (2026-12-22): fixed.** A picked file uses the same bounded read. Branch: `security-6-local-input`. Regression test: `a file one byte over it is refused, and one that fills it is kept` in `test/widgets/chat/chat_pick_race_test.dart`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

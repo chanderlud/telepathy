@@ -1,5 +1,9 @@
 # SEC-036 — NTFS stream syntax survives attachment filename sanitization
 
+**Final status (2026-12-22): fixed.** A colon in a received name is replaced before saving. What Windows did with the old name was never observed, and the fix does not depend on it. Branch: `security-5-attachments`. Regression test: `characters Windows forbids are replaced` in `test/core/utils/file_name_test.dart`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: needs validation** — a fact outside this repository decides it. No severity is assigned.
 
 | | |

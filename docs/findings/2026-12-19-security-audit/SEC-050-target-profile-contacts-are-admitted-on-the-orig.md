@@ -1,5 +1,9 @@
 # SEC-050 — Target-profile contacts are admitted on the origin identity before an identity switch commits
 
+**Final status (2026-12-22): fixed.** The core admits only the contacts of the identity it runs. Branch: `security-4-admission`. Regression test: `a_contact_of_the_next_profile_is_refused_until_the_switch_commits` in `rust/telepathy-core/tests/core_integration_test/session/admission.rs`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

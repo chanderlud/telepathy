@@ -1,5 +1,7 @@
 # Security audit report — telepathy, 21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)
 
+> The outcome of each finding is in the [final status table](README.md#final-status). This document is the audit as written.
+
 ## 1. Run statement
 
 - Profile: standard. Scope: rust/, lib/, test/, system-tests/, scripts/, web/, pubspec.yaml, pubspec.lock, rust/Cargo.lock. Budget: none set; the owner asked for at least four hours.

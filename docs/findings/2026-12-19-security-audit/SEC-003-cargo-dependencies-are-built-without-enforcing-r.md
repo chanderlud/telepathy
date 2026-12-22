@@ -1,5 +1,9 @@
 # SEC-003 — Cargo dependencies are built without enforcing reviewed lockfiles
 
+**Final status (2026-12-22): fixed.** CI passes `--locked`, so a lockfile that does not match its manifest fails the build. That is the check. Branch: `security-10-build`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

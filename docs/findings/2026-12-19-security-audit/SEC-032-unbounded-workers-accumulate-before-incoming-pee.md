@@ -1,5 +1,9 @@
 # SEC-032 — Unbounded workers accumulate before incoming peer admission
 
+**Final status (2026-12-22): fixed.** At most 64 connections are in their handshake, for five seconds each, and admission no longer asks the frontend. Branch: `security-4-admission`. Regression test: `a_stalled_frontend_neither_holds_strangers_nor_keeps_contacts_out` in `rust/telepathy-core/tests/core_integration_test/session/admission.rs`, `a_contact_gets_in_while_strangers_stall_their_handshakes` in `rust/telepathy-core/tests/core_integration_test/session/admission.rs`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

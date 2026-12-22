@@ -1,5 +1,9 @@
 # SEC-011 — Peer WAV ringtone sample rate selects resampler buffers of hundreds of MiB from a 44-byte header before the accept prompt
 
+**Final status (2026-12-22): fixed.** Channels and sample rate are checked together. Branch: `security-7-audio`. Regression test: `open_frame_source_rejects_unplayable_files` in `rust/telepathy-audio/src/player.rs`, `wav_to_sea_rejects_unsupported_channel_count` in `rust/telepathy-audio/src/player.rs`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

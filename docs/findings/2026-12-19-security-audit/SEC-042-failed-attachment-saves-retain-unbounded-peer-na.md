@@ -1,5 +1,9 @@
 # SEC-042 — Failed attachment saves retain unbounded peer names in console and forward them to tracing
 
+**Final status (2026-12-22): fixed.** Names are limited to 1 KiB, and the log of a failed save omits them. Branch: `security-3-content`, `security-5-attachments`. Regression test: `a_received_attachment_name_over_the_limit_drops_the_message` in `rust/telepathy-core/tests/core_integration_test/chat.rs`, `a write that fails leaves no file, and its log omits the name` in `test/core/utils/file_utils_native_test.dart`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

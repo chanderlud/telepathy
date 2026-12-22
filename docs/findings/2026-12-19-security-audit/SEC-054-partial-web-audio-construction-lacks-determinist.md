@@ -1,5 +1,9 @@
 # SEC-054 — Partial web audio construction lacks deterministic microphone-track cleanup
 
+**Final status (2026-12-22): fixed.** The stream and the audio context release themselves when setup fails. Branch: `security-9-web-mic`. Regression test: `test_failed_audio_worklet_releases_the_microphone` in `system-tests/browser/test_browser_calls.py`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: needs validation** — a fact outside this repository decides it. No severity is assigned.
 
 | | |

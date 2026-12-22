@@ -1,5 +1,9 @@
 # SEC-004 — Peer attachment auto-save overwrites existing files in Downloads/Telepathy
 
+**Final status (2026-12-22): fixed.** A taken file name gets a number. Branch: `security-5-attachments`. Regression test: `a file that is already there is never replaced` in `test/core/utils/file_utils_native_test.dart`, `two messages with one attachment name get a file each` in `test/controllers/chat_controller_test.dart`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

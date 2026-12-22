@@ -1,5 +1,9 @@
 # SEC-052 — run-linux-debug.sh runs a keyring daemon from the predictable /tmp/xvfb-local tree after only an executability check
 
+**Final status (2026-12-22): fixed.** The `/tmp` keyring fallback is deleted. No test covers the script. Branch: `security-11-tooling`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: needs validation** — a fact outside this repository decides it. No severity is assigned.
 
 | | |

@@ -1,5 +1,9 @@
 # SEC-047 — Update checker buffers and decodes an unbounded GitHub release response
 
+**Final status (2026-12-22): closed without a change.** Accepted risk. The response has no size limit, but it comes from one trusted host within ten seconds.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

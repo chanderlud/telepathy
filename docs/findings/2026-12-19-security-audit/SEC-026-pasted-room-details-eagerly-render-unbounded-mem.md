@@ -1,5 +1,9 @@
 # SEC-026 — Pasted room details eagerly render unbounded members and nickname
 
+**Final status (2026-12-22): fixed.** The form accepts 256 members and a name of 256 characters. Branch: `security-3-content`, `security-6-local-input`. Regression test: `room details that are too large are refused before they show` in `test/widgets/contacts/add_entry_dialog_test.dart`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

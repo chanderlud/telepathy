@@ -1,5 +1,9 @@
 # SEC-038 — System-test discovery stack uses host-networked wildcard services without repository-defined ingress confinement
 
+**Final status (2026-12-22): still needs validation.** The test DNS server no longer joins the public DHT. Whether other hosts can reach the relay and DNS listeners is unknown, and limiting the listeners is deferred. Branch: `security-11-tooling`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: needs validation** — a fact outside this repository decides it. No severity is assigned.
 
 | | |

@@ -1,5 +1,9 @@
 # SEC-037 — Accepted incoming direct calls on the wasm build panicked in setup_input because the accept path never initialized the web audio wrapper (fixed in 7006f476)
 
+**Final status (2026-12-22): fixed.** Fixed on `master` by `7006f476` before this work. Regression test: `test_native_cli_calls_browser` in `system-tests/browser/test_browser_calls.py`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: FIXED in `7006f4764369e06b4f7f11d953d7af520bbae184`** — re-verified on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)` by `v56`: the test below is green on current master and stays as the regression test.
 
 | | |

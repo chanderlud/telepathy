@@ -1,5 +1,9 @@
 # SEC-018 — Unexpected active-call messages are logged with full peer payloads
 
+**Final status (2026-12-22): fixed.** Protocol messages print payload sizes. Branch: `security-3-content`. Regression test: `an_unexpected_call_message_is_logged_without_its_payload` in `rust/telepathy-core/src/internal/call/controller/tests.rs`, `debug_output_describes_payloads_without_copying_them` in `rust/telepathy-core/src/internal/messages.rs`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

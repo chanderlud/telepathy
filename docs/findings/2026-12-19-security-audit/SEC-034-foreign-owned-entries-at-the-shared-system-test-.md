@@ -1,5 +1,9 @@
 # SEC-034 — Foreign-owned entries at the shared system-test lock path can persistently deny runs
 
+**Final status (2026-12-22): fixed.** The launchers lock a file under the home directory. Branch: `security-11-tooling`. Regression test: `test_launchers_lock_a_file_only_their_user_can_replace` in `system-tests/tests/test_namespace_runner.py`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

@@ -1,5 +1,9 @@
 # SEC-016 — One malformed peer audio datagram terminates the SEA output processor and drops subsequent received audio
 
+**Final status (2026-12-22): fixed.** A malformed frame counts as lost audio. Branch: `security-7-audio`. Regression test: `output_processor_counts_malformed_sea_frame_as_loss_and_continues` in `rust/telepathy-audio/tests/audio_integration_test/processors.rs`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

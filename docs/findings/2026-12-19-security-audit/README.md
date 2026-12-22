@@ -2,7 +2,75 @@
 
 Full defensive security audit of the source at `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)` run by the owner with independent reviewers (three model families: GLM 5.4, Kimi k3.1-pro, abliteration large-v2), following the six-phase method of the security-audit skill: reconnaissance, coverage-led hunting, independent candidate validation, structured findings, final-record verification, report.
 
-Every confirmed finding below ships with a deterministic test that **fails on the current code** (`21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`) so a future change can implement the fix and flip it green. Findings that master fixed after the first pass are listed separately with the fix commit. Production code is unchanged on this branch. Details stay private until the patches land (SECURITY.md).
+Every confirmed finding below had a deterministic test on the audit branch that **failed on the audited code** (`21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`) for the fix to turn green. Findings that master fixed after the first pass are listed separately with the fix commit. The audit changed no production code.
+
+## Final status
+
+The [fix plan](../../plans/2026-12-22-001-fix-security-audit-findings-plan.md) reviewed every finding and
+its implementation record lists the branches. Branch names below omit the `codex/` prefix. Of the 56 records,
+50 are fixed, one is fixed in part, four are closed without a change and one still needs validation.
+
+| ID | Status | Branch | Outcome | Regression test |
+|---|---|---|---|---|
+| [SEC-001](SEC-001-replaying-an-accepted-offer-id-after-the-call-en.md) | Fixed | `security-1-consent` | An acceptance now belongs to the offer and ends with its call. | `a_replayed_offer_asks_again_after_the_caller_hung_up` in `accepted_offers.rs`, `a_call_moves_to_the_replacement_session_without_ending` in `accepted_offers.rs` |
+| [SEC-002](SEC-002-android-gradle-plugins-and-dependencies-are-reso.md) | Fixed in part | `security-10-build` | The Gradle download is verified by checksum and the unused Android Gradle Plugin 7.3.1 is gone. Per-artifact verification is closed without a change, because plugin versions are exact and the APK is debug-signed. | None |
+| [SEC-003](SEC-003-cargo-dependencies-are-built-without-enforcing-r.md) | Fixed | `security-10-build` | CI passes `--locked`, so a lockfile that does not match its manifest fails the build. That is the check. | None |
+| [SEC-004](SEC-004-peer-attachment-auto-save-overwrites-existing-fi.md) | Fixed | `security-5-attachments` | A taken file name gets a number. | `a file that is already there is never replaced` in `file_utils_native_test.dart`, `two messages with one attachment name get a file each` in `chat_controller_test.dart` |
+| [SEC-005](SEC-005-peer-attachments-are-auto-saved-to-downloads-tel.md) | Fixed | `security-3-content`, `security-5-attachments` | A message carries at most 50 attachments, and a contact can have 200 files and 512 MiB saved while the app runs. | `a_received_message_with_too_many_attachments_is_dropped` in `chat.rs`, `a contact past the file limit saves nothing more, also in a new call` in `chat_controller_test.dart`, `files still being saved count towards the size limit` in `chat_controller_test.dart` |
+| [SEC-006](SEC-006-peer-chat-text-is-unbounded-up-to-the-8-mib-sess.md) | Fixed | `security-3-content` | Chat text is limited to 64 KiB. | `received_text_over_the_limit_is_dropped` in `chat.rs`, `sending_a_message_over_a_limit_fails_and_keeps_its_attachments` in `chat.rs` |
+| [SEC-007](SEC-007-mutable-action-tags-reach-release-artifacts-and-.md) | Fixed | `security-10-build` | Actions outside `actions/` are pinned to commits. | `test_no_third_party_action_uses_a_movable_name` in `test_action_pins.py` |
+| [SEC-008](SEC-008-release-builds-execute-mutable-and-unbound-toolc.md) | Fixed | `security-10-build` | ARM64 Flutter, `wasm-pack`, `flutter_distributor` and the web nightly toolchain have fixed versions. No test, because it could only match workflow text. | None |
+| [SEC-009](SEC-009-saved-contact-can-grow-the-dart-in-memory-log-li.md) | Fixed | `security-3-content` | The console keeps 1,000 entries of 4,096 characters. | `the console keeps the newest entries in order` in `console_test.dart`, `a longer entry is cut without splitting a character` in `console_test.dart` |
+| [SEC-010](SEC-010-release-tag-name-is-text-substituted-into-a-bash.md) | Fixed | `security-10-build` | A script takes the tag as an argument. | `test_shell_syntax_in_a_tag_is_only_text` in `test_package_release.py` |
+| [SEC-011](SEC-011-peer-wav-ringtone-sample-rate-selects-resampler-.md) | Fixed | `security-7-audio` | Channels and sample rate are checked together. | `open_frame_source_rejects_unplayable_files` in `player.rs`, `wav_to_sea_rejects_unsupported_channel_count` in `player.rs` |
+| [SEC-012](SEC-012-unbounded-sea-sample-rate-drives-oversized-playb.md) | Fixed | `security-7-audio` | Same change as SEC-011. | `file_header_rejects_formats_outside_the_playback_range` in `sea_codec.rs` |
+| [SEC-013](SEC-013-accepted-offer-ids-can-authorize-later-calls-wit.md) | Fixed | `security-1-consent` | Same change as SEC-001. | `a_replayed_offer_asks_again_on_a_new_session_after_the_call_ended` in `accepted_offers.rs`, `accepting_a_replayed_offer_does_not_answer_the_next_replay` in `accepted_offers.rs` |
+| [SEC-014](SEC-014-system-test-discovery-images-use-mutable-tags-wi.md) | Fixed | `security-11-tooling` | Both images are pinned by digest. The audit test was removed, because it could only match the Compose file. | None |
+| [SEC-015](SEC-015-ci-resolves-unreviewed-python-dependencies-and-e.md) | Fixed | `security-11-tooling` | All three installs use one lock with `--require-hashes`, which rejects any other file. The audit test was removed, because it could only match workflow text. | None |
+| [SEC-016](SEC-016-one-malformed-peer-audio-datagram-terminates-the.md) | Fixed | `security-7-audio` | A malformed frame counts as lost audio. | `output_processor_counts_malformed_sea_frame_as_loss_and_continues` in `processors.rs` |
+| [SEC-017](SEC-017-telepathy-accepts-v2-relay-handshakes-whose-sign.md) | Fixed | `security-11-tooling` | The endpoint requires relay handshake V3. | `relay_without_the_url_bound_handshake_is_refused_with_its_reason` in `tests.rs`, `relay_with_the_url_bound_handshake_brings_the_endpoint_online` in `tests.rs` |
+| [SEC-018](SEC-018-unexpected-active-call-messages-are-logged-with-.md) | Fixed | `security-3-content` | Protocol messages print payload sizes. | `an_unexpected_call_message_is_logged_without_its_payload` in `tests.rs`, `debug_output_describes_payloads_without_copying_them` in `messages.rs` |
+| [SEC-019](SEC-019-clear-attachments-retains-peer-sized-attachment-.md) | Fixed | `security-3-content` | Clearing attachments frees their memory. | `clearing_attachments_frees_their_memory` in `types.rs` |
+| [SEC-020](SEC-020-pub-resolution-in-ci-release-and-cargokit-builds.md) | Fixed | `security-10-build` | CI resolves Pub with `--enforce-lockfile`, which is the check. | None |
+| [SEC-021](SEC-021-non-image-attachments-bypass-the-chat-cache-boun.md) | Fixed | `security-5-attachments` | Attachment records are freed with their message. | `the oldest message goes with its attachment, and later rows keep theirs` in `chat_controller_test.dart` |
+| [SEC-022](SEC-022-outgoing-attachment-retention-has-no-aggregate-b.md) | Fixed | `security-6-local-input` | The composer accepts what one message can carry. | `one paste attaches no more files than a message can carry` in `chat_paste_limits_test.dart`, `the images of one paste share the size limit` in `chat_paste_limits_test.dart` |
+| [SEC-023](SEC-023-pasted-clipboard-images-are-fully-read-before-th.md) | Fixed | `security-6-local-input` | A paste stops reading at the limit. | `an image that reports too large a size is not read` in `chat_paste_limits_test.dart`, `an image of unknown size is read only up to the limit` in `chat_paste_limits_test.dart` |
+| [SEC-024](SEC-024-path-backed-attachment-picks-are-read-whole-into.md) | Fixed | `security-6-local-input` | A picked file uses the same bounded read. | `a file one byte over it is refused, and one that fills it is kept` in `chat_pick_race_test.dart` |
+| [SEC-025](SEC-025-web-attachment-download-uses-the-raw-peer-suppli.md) | Fixed | `security-5-attachments` | Web downloads use the sanitized name. The test runs in Chrome in CI. | `a download is offered under the sanitized name` in `file_utils_web_test.dart` |
+| [SEC-026](SEC-026-pasted-room-details-eagerly-render-unbounded-mem.md) | Fixed | `security-3-content`, `security-6-local-input` | The form accepts 256 members and a name of 256 characters. | `room details that are too large are refused before they show` in `add_entry_dialog_test.dart` |
+| [SEC-027](SEC-027-stored-profile-peer-id-is-loaded-without-being-b.md) | Fixed | `security-6-local-input` | The peer ID is derived from the key. | `is shown with the peer ID of its own key` in `profiles_controller_test.dart` |
+| [SEC-028](SEC-028-pasted-room-details-allow-unbounded-member-cardi.md) | Fixed | `security-3-content` | The core refuses a room of more than 256 members. | `a_room_over_the_member_limit_is_refused` in `lifecycle.rs` |
+| [SEC-029](SEC-029-safe-wide-i16-to-f32-overruns-a-shorter-output-s.md) | Fixed | `security-7-audio` | Conversions stop at the shorter slice. | `wide_i16_to_f32_stays_inside_the_shorter_slice` in `processing.rs`, `wide_conversions_match_scalar_at_every_length` in `processing.rs` |
+| [SEC-030](SEC-030-ringtone-conversion-follows-a-working-directory-.md) | Fixed | `security-8-ringtone` | The ringtone is kept in application storage. | `converting_a_ringtone_leaves_the_working_directory_alone` in `ringtone.rs` |
+| [SEC-031](SEC-031-admitted-peers-can-amplify-unredacted-messages-i.md) | Fixed | `security-3-content` | Messages are redacted and trace files are limited in number and size. | `a_chat_outside_a_call_is_traced_without_its_content` in `trace_file.rs`, `an_unexpected_message_from_a_room_member_is_traced_without_its_content` in `trace_file.rs`, `a_trace_file_stops_growing_at_its_limit_across_restarts` in `logging.rs` |
+| [SEC-032](SEC-032-unbounded-workers-accumulate-before-incoming-pee.md) | Fixed | `security-4-admission` | At most 64 connections are in their handshake, for five seconds each, and admission no longer asks the frontend. | `a_stalled_frontend_neither_holds_strangers_nor_keeps_contacts_out` in `admission.rs`, `a_contact_gets_in_while_strangers_stall_their_handshakes` in `admission.rs` |
+| [SEC-033](SEC-033-a-declined-saved-contact-can-immediately-raise-a.md) | Fixed | `security-1-consent` | A decline pauses the contact for two seconds, doubling to a minute. | `a_declined_contact_cannot_raise_the_next_prompt_at_once` in `accepted_offers.rs` |
+| [SEC-034](SEC-034-foreign-owned-entries-at-the-shared-system-test-.md) | Fixed | `security-11-tooling` | The launchers lock a file under the home directory. | `test_launchers_lock_a_file_only_their_user_can_replace` in `test_namespace_runner.py` |
+| [SEC-035](SEC-035-update-checker-accepts-off-origin-and-plain-http.md) | Fixed | `security-6-local-input` | The app opens a fixed release page. | `View Release opens the release page, whatever GitHub answers` in `dialog_utils_test.dart` |
+| [SEC-036](SEC-036-ntfs-stream-syntax-survives-attachment-filename-.md) | Fixed | `security-5-attachments` | A colon in a received name is replaced before saving. What Windows did with the old name was never observed, and the fix does not depend on it. | `characters Windows forbids are replaced` in `file_name_test.dart` |
+| [SEC-037](SEC-037-accepted-incoming-direct-calls-on-the-wasm-build.md) | Fixed |  | Fixed on `master` by `7006f476` before this work. | `test_native_cli_calls_browser` in `test_browser_calls.py` |
+| [SEC-038](SEC-038-system-test-discovery-stack-uses-host-networked-.md) | Still needs validation | `security-11-tooling` | The test DNS server no longer joins the public DHT. Whether other hosts can reach the relay and DNS listeners is unknown, and limiting the listeners is deferred. | None |
+| [SEC-039](SEC-039-no-effective-strict-transport-security-anywhere-.md) | Closed without a change |  | Chromium's preload list forces HTTPS for all of `.nexus` and `.dev`, so the header has no effect on the deployed hosts in browsers that use it. | None |
+| SEC-040 | Closed without a change |  | Rejected by the audit. The `unsafe-eval` grant is accepted until `wasm_thread` is replaced. | None |
+| [SEC-041](SEC-041-peer-stalled-control-stream-writes-prevent-hang-.md) | Fixed | `security-2-writes` | A writer task owns the control stream. | `a_hang_up_ends_a_call_whose_peer_stopped_reading` in `stalled_peer.rs`, `large_attachments_sent_at_the_same_time_both_arrive` in `chat.rs` |
+| [SEC-042](SEC-042-failed-attachment-saves-retain-unbounded-peer-na.md) | Fixed | `security-3-content`, `security-5-attachments` | Names are limited to 1 KiB, and the log of a failed save omits them. | `a_received_attachment_name_over_the_limit_drops_the_message` in `chat.rs`, `a write that fails leaves no file, and its log omits the name` in `file_utils_native_test.dart` |
+| [SEC-043](SEC-043-offer-registry-eviction-lets-a-replayed-hello-re.md) | Fixed | `security-1-consent` | Evicting an offer forgets its acceptance, so a replay can only ask again. | `a_withdrawn_offer_is_never_answered_even_after_the_callee_forgot_it` in `accepted_offers.rs`, `evicting_an_offer_forgets_its_acceptance` in `continuity.rs` |
+| [SEC-044](SEC-044-browser-test-runner-accepts-an-unowned-lock-entr.md) | Fixed | `security-11-tooling` | Same change as SEC-034, in the browser launcher. | `test_launchers_lock_a_file_only_their_user_can_replace` in `test_namespace_runner.py` |
+| [SEC-045](SEC-045-cli-stdout-backpressure-bypasses-the-core-chat-b.md) | Fixed | `security-4-admission` | The CLI counts a chat as delivered once its line is written. | `stalled_chat_output_holds_back_chat_and_nothing_else` in `tests.rs` |
+| [SEC-046](SEC-046-peer-attachment-names-keep-unicode-bidi-override.md) | Fixed | `security-5-attachments` | Text direction marks are removed. | `control characters and text direction marks are removed` in `file_name_test.dart`, `the row of a received file ends in its real extension` in `received_attachment_test.dart` |
+| [SEC-047](SEC-047-update-checker-buffers-and-decodes-an-unbounded-.md) | Closed without a change |  | Accepted risk. The response has no size limit, but it comes from one trusted host within ten seconds. | None |
+| [SEC-048](SEC-048-a-dart-callback-exception-permanently-disables-t.md) | Fixed | `security-4-admission` | A Dart exception is logged and later events still arrive. | `observations after a throwing callback still arrive, in order` in `frontend_callbacks_test.dart` |
+| [SEC-049](SEC-049-unanswered-chat-deliveries-survive-call-teardown.md) | Fixed | `security-4-admission` | Unanswered chat is dropped when its call ends because the frontend stopped answering. | `frontend_events_chat_flood_ends_call_as_frontend_unresponsive` in `stalled_frontend.rs`, `a_chat_followed_at_once_by_a_goodbye_is_delivered` in `tests.rs` |
+| [SEC-050](SEC-050-target-profile-contacts-are-admitted-on-the-orig.md) | Fixed | `security-4-admission` | The core admits only the contacts of the identity it runs. | `a_contact_of_the_next_profile_is_refused_until_the_switch_commits` in `admission.rs` |
+| [SEC-051](SEC-051-late-attachment-saves-restore-cleared-chat-state.md) | Fixed | `security-5-attachments` | A late save completes a record nobody shows. | `a save that finishes after its call stays out of the next call` in `chat_controller_test.dart` |
+| [SEC-052](SEC-052-run-linux-debug-sh-runs-a-keyring-daemon-from-th.md) | Fixed | `security-11-tooling` | The `/tmp` keyring fallback is deleted. No test covers the script. | None |
+| [SEC-053](SEC-053-accepted-incoming-call-on-the-web-build-keeps-th.md) | Fixed | `security-9-web-mic` | The call slot closes the microphone. | `test_caller_leaving_during_setup_releases_the_microphone` in `test_browser_calls.py`, `test_declined_call_releases_the_microphone` in `test_browser_calls.py`, `test_hanging_up_while_ringing_releases_the_microphone` in `test_browser_calls.py` |
+| [SEC-054](SEC-054-partial-web-audio-construction-lacks-determinist.md) | Fixed | `security-9-web-mic` | The stream and the audio context release themselves when setup fails. | `test_failed_audio_worklet_releases_the_microphone` in `test_browser_calls.py` |
+| [SEC-055](SEC-055-default-launch-time-update-check-sends-an-app-id.md) | Fixed | `security-6-local-input` | `PRIVACY.md` describes the request, and the web app no longer makes it. | `the web app offers no update check` in `general_web_test.dart` |
+| [SEC-056](SEC-056-release-libraries-ship-unstripped-with-the-build.md) | Closed without a change |  | Not a vulnerability. The source, the lockfile and the CI home paths are public. | None |
+
+Everything below this table, and each finding below its final status, is the audit as written on 2026-12-22.
+Local paths and addresses were replaced with `$REPO`, `$AUDIT_RUN`, `~` and `<workspace-ip>`.
 
 ## Findings
 
@@ -74,36 +142,13 @@ Every confirmed finding below ships with a deterministic test that **fails on th
 | [SEC-053 accepted-incoming-call-on-the-web-build-keeps-th](SEC-053-accepted-incoming-call-on-the-web-build-keeps-th.md) | Accepted incoming call on the web build keeps the microphone open when negotiation exits early | The retained resource exists only under #[cfg(target_family = "wasm")] (audio.rs:40-47, 103-106, 163-173, 228-229, 261-290). The native integration harness comp |
 | [SEC-054 partial-web-audio-construction-lacks-determinist](SEC-054-partial-web-audio-construction-lacks-determinist.md) | Partial web audio construction lacks deterministic microphone-track cleanup | No fail-first browser test has observed MediaStreamTrack.readyState after a rejected worklet initialization. Source alone does not establish whether the track r |
 
-## How to run the red tests
+## The audit's tests
 
-From the repository root of this branch (tests only; nothing here changes production code):
+The `sec_` tests named in the audit's tables were never merged. The stack carries corrected versions under
+other names, listed under [Final status](#final-status).
 
-```sh
-cd rust
-# integration tests (the crate needs the stable toolchain: rustc 1.99.1 cannot compile it)
-CARGO_NET_OFFLINE=true cargo +stable nextest run --manifest-path Cargo.toml -p telepathy_core --test core_integration_test --features integration-testing --retries 0 -E "test(sec_)"
-# in-crate tests (the controller test module is gated on the native feature)
-CARGO_NET_OFFLINE=true cargo +stable nextest run --manifest-path Cargo.toml -p telepathy_core --lib --features native --retries 0 -E "test(sec_)"
-# audio crate tests
-CARGO_NET_OFFLINE=true cargo +stable nextest run --manifest-path Cargo.toml -p telepathy-audio --retries 0 -E "test(sec_)"
-# Dart tests
-cd .. && flutter test $(git ls-files "test/**/sec_*_test.dart")
-# system-test contract tests (Python)
-python3 -m pytest system-tests/tests/test_system_test_ci_contract.py system-tests/tests/test_namespace_runner.py system-tests/tests/test_browser_runner.py -q -p no:cacheprovider -o addopts= -k test_sec_
-```
-
-Each test asserts the security property the code should have, so it is red for the reason named in its finding document; the captured first run is in [evidence/](evidence/). The repository nextest profile retries four times by default, which is why the commands pass --no-retries.
-
-## Verifying this audit
-
-The structured records and the coverage ledger in this folder are machine-checked by the security-audit skill's validators (the ledger's evidence files are bundled under `agents/` so it validates in place). From the repository root:
-
-```sh
-SKILL_DIR=<path to the security-audit skill>
-node "$SKILL_DIR/validate-findings.cjs" --repo . docs/findings/2026-12-19-security-audit/findings.json
-node "$SKILL_DIR/validate-coverage-ledger.cjs" docs/findings/2026-12-19-security-audit/coverage-ledger.json --repo . --findings docs/findings/2026-12-19-security-audit/findings.json --parent parent
-```
-Both print a PASS line on this branch. The existing suites stay green apart from the audit tests: on this branch the Rust main suite without the audit tests passed 398 of 398, and the Dart suite passed 511 with only the audit's own red tests among the failures (see evidence/suite-existing-suites.txt).
+On the audit branch, the Rust main suite without the audit tests passed 398 of 398, and the Dart suite passed 511
+with only the audit's own red tests among the failures.
 
 ## Incremental pass on current master
 
@@ -117,6 +162,6 @@ Master moved from the audited commit 4b98197d to 21d7caa0 through pull requests 
 
 ## Scope and limits
 
-- Coverage ledger: 144 units (102 covered, 4 blocked, 38 candidate); subsystems covered: .github/workflows, android/, ios/, lib/, lib/controllers, lib/controllers/chat_controller.dart, lib/controllers/profiles_controller.dart, lib/core/utils, lib/widgets, lib/widgets/chat, macos/, rust/Cargo.toml, rust/telepathy-audio/, rust/telepathy-audio/src/internal, rust/telepathy-audio/src/io, rust/telepathy-audio/src/player.rs, rust/telepathy-audio/src/sea, rust/telepathy-audio/tests, rust/telepathy-cli/src, rust/telepathy-cli/tests, rust/telepathy-core/src, rust/telepathy-core/src/flutter, rust/telepathy-core/src/flutter.rs, rust/telepathy-core/src/flutter/callbacks.rs, rust/telepathy-core/src/internal, rust/telepathy-core/src/internal/call, rust/telepathy-core/src/internal/directory, rust/telepathy-core/src/internal/media, rust/telepathy-core/src/internal/room, rust/telepathy-core/src/internal/runtime, rust/telepathy-core/src/internal/session, rust/telepathy-core/src/internal/session/negotiation, rust/telepathy-core/src/internal/video, rust/telepathy-core/src/overlay, rust/telepathy-core/src/types.rs, rust/telepathy-core/tests, scripts/, system-tests, system-tests/browser, web/, windows/; hunting waves 1 to 15.
+- Coverage: 144 units in the audit tooling's ledger, which is not included here (102 covered, 4 blocked, 38 candidate); subsystems covered: .github/workflows, android/, ios/, lib/, lib/controllers, lib/controllers/chat_controller.dart, lib/controllers/profiles_controller.dart, lib/core/utils, lib/widgets, lib/widgets/chat, macos/, rust/Cargo.toml, rust/telepathy-audio/, rust/telepathy-audio/src/internal, rust/telepathy-audio/src/io, rust/telepathy-audio/src/player.rs, rust/telepathy-audio/src/sea, rust/telepathy-audio/tests, rust/telepathy-cli/src, rust/telepathy-cli/tests, rust/telepathy-core/src, rust/telepathy-core/src/flutter, rust/telepathy-core/src/flutter.rs, rust/telepathy-core/src/flutter/callbacks.rs, rust/telepathy-core/src/internal, rust/telepathy-core/src/internal/call, rust/telepathy-core/src/internal/directory, rust/telepathy-core/src/internal/media, rust/telepathy-core/src/internal/room, rust/telepathy-core/src/internal/runtime, rust/telepathy-core/src/internal/session, rust/telepathy-core/src/internal/session/negotiation, rust/telepathy-core/src/internal/video, rust/telepathy-core/src/overlay, rust/telepathy-core/src/types.rs, rust/telepathy-core/tests, scripts/, system-tests, system-tests/browser, web/, windows/; hunting waves 1 to 15.
 - Execution policy: workspace-local-offline (Coder dev workspace; no OS-enforced sandbox available: bwrap/user namespaces unusable; tests run offline in per-agent worktrees with dummy loopback peers) Incremental pass (2026-12-22): browser checks were owner-authorized on the deployed app with dummy identities; everything else offline and loopback-only.. This is a documented deviation from the skill, which asks for an OS-enforced sandbox: the workspace has no user or network namespaces. All test runs were offline, loopback-only, and used dummy identities.
 - Threat model: none (repo has SECURITY.md and PRIVACY.md but no threat-model file); attacker and deployment are the run's own assumptions

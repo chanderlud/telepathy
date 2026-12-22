@@ -1,5 +1,9 @@
 # SEC-023 — Pasted clipboard images are fully read before the 50 MiB per-item check
 
+**Final status (2026-12-22): fixed.** A paste stops reading at the limit. Branch: `security-6-local-input`. Regression test: `an image that reports too large a size is not read` in `test/widgets/chat/chat_paste_limits_test.dart`, `an image of unknown size is read only up to the limit` in `test/widgets/chat/chat_paste_limits_test.dart`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

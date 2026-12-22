@@ -1,5 +1,9 @@
 # SEC-035 — Update checker accepts off-origin and plain-HTTP release URLs and offers them to external navigation
 
+**Final status (2026-12-22): fixed.** The app opens a fixed release page. Branch: `security-6-local-input`. Regression test: `View Release opens the release page, whatever GitHub answers` in `test/core/utils/dialog_utils_test.dart`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

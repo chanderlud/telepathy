@@ -1,5 +1,9 @@
 # SEC-025 — Web attachment download uses the raw peer-supplied filename
 
+**Final status (2026-12-22): fixed.** Web downloads use the sanitized name. The test runs in Chrome in CI. Branch: `security-5-attachments`. Regression test: `a download is offered under the sanitized name` in `test/core/utils/file_utils_web_test.dart`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |

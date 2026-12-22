@@ -1,5 +1,9 @@
 # SEC-009 — Saved contact can grow the Dart in-memory log list without bound
 
+**Final status (2026-12-22): fixed.** The console keeps 1,000 entries of 4,096 characters. Branch: `security-3-content`. Regression test: `the console keeps the newest entries in order` in `test/core/utils/console_test.dart`, `a longer entry is cut without splitting a character` in `test/core/utils/console_test.dart`.
+
+The rest of this record is the audit as written and keeps the status it had then.
+
 **Status: RED on `21d7caa0 (origin/master after PRs #140 #141 #144 #145; first pass audited 4b98197d, incremental pass merged that master into the audit branch)`** — the fail-first test below fails until the fix lands.
 
 | | |
