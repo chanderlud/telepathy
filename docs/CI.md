@@ -91,6 +91,12 @@ They run the selector on sample paths and real merges, and fail when a rule no
 longer matches any tracked file, for example after a rename. They do not read
 the workflows, so check a new job's condition against the steps below.
 
+### Use a third-party action
+
+Pin actions from outside `actions/` to a full commit, with the version as a
+comment. A tag can be moved to other code. Dependabot proposes updates each week,
+and `test_action_pins.py`, which CI runs beside the selection tests, rejects a tag.
+
 ### Add a job
 
 1. Add the job to `ci.yml` with `select_jobs` in its `needs` and this condition,
