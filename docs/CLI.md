@@ -243,7 +243,9 @@ Fields are flat (not nested):
 
 #### `message_received`
 
-Emitted when a chat message arrives.
+Emitted when a chat message arrives. The next message is taken from the core only
+once this line is written, so a reader that falls behind can see a later event of
+another type first, and messages still waiting at shutdown are not printed.
 `receiver` is a peer ID string.
 `time` is an RFC 3339 UTC timestamp with millisecond precision.
 `attachments` entries include `name` and raw byte array `data` (not base64):

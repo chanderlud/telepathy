@@ -624,3 +624,6 @@ fn truncate_line(line: &str) -> String {
     let truncated: String = line.chars().take(MAX_PARSE_LINE_LEN).collect();
     format!("{truncated}...")
 }
+
+#[cfg(test)]
+mod tests;
