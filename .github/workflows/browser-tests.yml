@@ -38,13 +38,11 @@ jobs:
         with:
           python-version: '3.12'
           cache: 'pip'
-          cache-dependency-path: |
-            system-tests/requirements.txt
-            system-tests/browser/requirements.txt
+          cache-dependency-path: system-tests/requirements.txt
 
       - name: Install browser test dependencies
         run: |
-          python -m pip install -r system-tests/browser/requirements.txt
+          python -m pip install --require-hashes -r system-tests/requirements.txt
           python -m playwright install --with-deps chromium
 
       - name: Download web build

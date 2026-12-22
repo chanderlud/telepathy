@@ -46,7 +46,7 @@ and Flutter. `web/build_web.sh` installs the nightly toolchain it pins.
 
 ```sh
 python3 -m venv /tmp/telepathy-browser-tests-venv
-/tmp/telepathy-browser-tests-venv/bin/python -m pip install -r system-tests/browser/requirements.txt
+/tmp/telepathy-browser-tests-venv/bin/python -m pip install -r system-tests/requirements.txt
 /tmp/telepathy-browser-tests-venv/bin/python -m playwright install chromium
 bash system-tests/build.sh
 ./web/build_web.sh
