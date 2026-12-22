@@ -50,6 +50,9 @@ jobs:
       - name: Test job selection
         run: python3 .github/scripts/test_select_jobs.py
 
+      - name: Test release packaging
+        run: python3 .github/scripts/test_package_release.py
+
       # The default branch is the reference even for a pull request stacked on
       # another one, so the top of a stack runs the checks for the whole stack.
       - name: Select jobs
