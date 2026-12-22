@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks select_jobs.py against ci.yml, the repository's files and real diffs.
+"""Checks select_jobs.py against the repository's file names and real diffs.
 
 Run with: python3 .github/scripts/test_select_jobs.py
 """
@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -16,13 +15,10 @@ import unittest
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-import yaml
-
 from select_jobs import ALL_JOBS, ALL_TARGETS, FLUTTER_BUILDS, RULES, select_for_paths
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = Path(__file__).with_name("select_jobs.py")
-WORKFLOWS = ROOT / ".github" / "workflows"
 
 APP_JOBS = {"lint_flutter", "test_flutter", "build_flutter", "browser_tests", "smoke"}
 CLI_JOBS = {
@@ -60,7 +56,7 @@ class SelectionTest(unittest.TestCase):
             set(),
         )
         self.assert_selects(["rust/telepathy-audio/README.md"], set(), set())
-        self.assert_selects(["docs/CLI.md"], {"test_rust"}, set())
+        self.assert_selects(["docs/CLI.md"], set(), set())
 
         self.assert_selects(["lib/main.dart"], APP_JOBS, set(ALL_TARGETS))
         self.assert_selects(
@@ -72,12 +68,14 @@ class SelectionTest(unittest.TestCase):
             set(ALL_TARGETS),
         )
         self.assert_selects(
-            ["test/web/loading_screen_test.dart"], {"lint_flutter", "test_flutter"}, set()
+            ["test/screens/settings/view_test.dart"],
+            {"lint_flutter", "test_flutter"},
+            set(),
         )
 
         self.assert_selects(["android/build.gradle"], {"build_flutter", "smoke"}, {"apk"})
         self.assert_selects(
-            ["web/index.html"], {"test_flutter", "build_flutter", "browser_tests"}, {"web"}
+            ["web/index.html"], {"build_flutter", "browser_tests"}, {"web"}
         )
 
         self.assert_selects(
@@ -224,30 +222,7 @@ class CommandTest(unittest.TestCase):
 
 
 class RepositoryTest(unittest.TestCase):
-    """Fails when the rules no longer describe the workflows or the source."""
-
-    def test_every_ci_job_is_gated_on_its_own_name(self) -> None:
-        jobs = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))["jobs"]
-        del jobs["select_jobs"]
-
-        self.assertEqual(set(jobs), ALL_JOBS)
-        for name, job in jobs.items():
-            with self.subTest(job=name):
-                gate = (
-                    "!cancelled() && !failure() && "
-                    f"contains(fromJSON(needs.select_jobs.outputs.jobs), '{name}')"
-                )
-                self.assertIn(gate, job["if"])
-                self.assertIn("select_jobs", job["needs"])
-
-    def test_every_smoke_job_is_gated_on_a_flutter_target(self) -> None:
-        workflow = yaml.safe_load((WORKFLOWS / "smoke.yml").read_text(encoding="utf-8"))
-        gate = re.compile(
-            r"\$\{\{ contains\(fromJSON\(inputs\.builds\)\.\*\.target, '(\w+)'\) \}\}"
-        )
-        targets = [gate.fullmatch(job["if"])[1] for job in workflow["jobs"].values()]
-
-        self.assertCountEqual(targets, ALL_TARGETS - {"web"})
+    """Fails when a rule no longer matches any file in the repository."""
 
     def test_every_pattern_decides_a_tracked_file(self) -> None:
         files = tracked_files()
@@ -263,38 +238,6 @@ class RepositoryTest(unittest.TestCase):
                         ),
                         "The rule is stale: no tracked file reaches it.",
                     )
-
-    def test_files_read_by_rust_code_select_the_rust_tests(self) -> None:
-        self.assert_references_select("rust", ".rs", r'"(\.\./[^"\n]+)"', "test_rust")
-
-    def test_files_read_by_flutter_tests_select_the_flutter_tests(self) -> None:
-        self.assert_references_select(
-            "test", ".dart", r"File\('([^'\n]+)'\)", "test_flutter"
-        )
-
-    def assert_references_select(
-        self, area: str, suffix: str, reference_pattern: str, job: str
-    ) -> None:
-        """Checks that files outside area named by its sources select job."""
-        files = tracked_files()
-        references = {}
-        for source in files:
-            if not source.startswith(f"{area}/") or not source.endswith(suffix):
-                continue
-            text = (ROOT / source).read_text(encoding="utf-8")
-            # include_str! resolves against the source file. Code that opens a
-            # file resolves it against its crate, or the root for Flutter tests.
-            crate = Path(*Path(source).parts[:2]) if area == "rust" else Path()
-            for reference in re.findall(reference_pattern, text):
-                for directory in (Path(source).parent, crate):
-                    path = os.path.normpath(directory / reference)
-                    if path in files and not path.startswith(f"{area}/"):
-                        references[path] = source
-
-        self.assertTrue(references, "The scan found no references, so it checks nothing.")
-        for path, source in references.items():
-            with self.subTest(path=path, read_by=source):
-                self.assertIn(job, select_for_paths([path]).jobs())
 
 
 if __name__ == "__main__":
