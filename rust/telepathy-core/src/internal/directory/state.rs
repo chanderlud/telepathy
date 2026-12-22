@@ -732,6 +732,7 @@ impl DirectoryState {
                 CallSlotAcquireResult::Acquired | CallSlotAcquireResult::MatchedPendingIncoming,
                 Some(owner),
             ) => {
+                self.prompts.lift_limit(peer);
                 input.install();
                 session.request_start_call(owner);
                 CallStart::Started

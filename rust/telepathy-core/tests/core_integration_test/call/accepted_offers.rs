@@ -11,8 +11,9 @@ use crate::common::{
     wait_for_log_line,
 };
 use crate::scripted_peer::{
-    ScriptedControl, ScriptedRecv, ScriptedSend, bind_scripted_peer, open_scripted_session,
-    read_scripted_control, read_scripted_control_within, send_scripted_control,
+    ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, bind_scripted_peer,
+    open_scripted_session, read_scripted_control, read_scripted_control_within,
+    send_scripted_control,
 };
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, PublicKey, SecretKey};
@@ -40,13 +41,17 @@ const SESSION_REPLACED: u32 = 4;
 /// The offer the user accepts.
 const OFFER: u64 = 0x5eca_11d0_0000_0001;
 
+/// How long the callee pauses a contact's prompts after the first decline
+/// (`FIRST_PAUSE_MS` in `directory/prompt_limit.rs`), and a little more.
+const FIRST_PROMPT_PAUSE: Duration = Duration::from_millis(2_200);
+
 /// Bound on anything the callee does without waiting for a timer.
 const PROMPTLY: Duration = Duration::from_secs(5);
 
 type Harness = ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>;
 
 /// A real callee and a scripted caller, its only contact, with one session open.
-struct AcceptedCall {
+struct ScriptedCall {
     callee: Harness,
     callee_id: PublicKey,
     caller: Contact,
@@ -59,9 +64,18 @@ struct AcceptedCall {
     accepted_at: Instant,
 }
 
-impl AcceptedCall {
+impl ScriptedCall {
     /// The caller offers `OFFER`, the user accepts it and the call becomes active.
-    async fn new() -> Self {
+    async fn accepted() -> Self {
+        let mut call = Self::connected().await;
+        call.send(ScriptedControl::hello(OFFER)).await;
+        call.prompts.wait_opened().await;
+        call.accept_prompt().await;
+        call
+    }
+
+    /// The caller has a session with the callee and has not called yet.
+    async fn connected() -> Self {
         init_test_tracing();
         let relay_map = shared_relay_map();
         // The caller sorts first, so a second connection from it replaces the first.
@@ -103,7 +117,7 @@ impl AcceptedCall {
                 },
             )
             .await;
-        let mut call = Self {
+        Self {
             callee,
             callee_id,
             caller,
@@ -114,11 +128,7 @@ impl AcceptedCall {
             send,
             recv,
             accepted_at: Instant::now(),
-        };
-        call.send(ScriptedControl::hello(OFFER)).await;
-        call.prompts.wait_opened().await;
-        call.accept_prompt().await;
-        call
+        }
     }
 
     async fn accept_prompt(&mut self) {
@@ -237,7 +247,7 @@ impl AcceptedCall {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replayed_offer_asks_again_after_the_caller_hung_up() {
-    let mut call = AcceptedCall::new().await;
+    let mut call = ScriptedCall::accepted().await;
     call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
         .await;
     call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
@@ -251,7 +261,7 @@ async fn a_replayed_offer_asks_again_after_the_caller_hung_up() {
 /// revoked it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replayed_offer_asks_again_on_a_new_session_after_the_call_ended() {
-    let mut call = AcceptedCall::new().await;
+    let mut call = ScriptedCall::accepted().await;
     call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
         .await;
     call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
@@ -264,7 +274,7 @@ async fn a_replayed_offer_asks_again_on_a_new_session_after_the_call_ended() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn accepting_a_replayed_offer_does_not_answer_the_next_replay() {
-    let mut call = AcceptedCall::new().await;
+    let mut call = ScriptedCall::accepted().await;
     for _ in 0..2 {
         call.callee.telepathy.end_call().await;
         assert_eq!(
@@ -281,7 +291,7 @@ async fn accepting_a_replayed_offer_does_not_answer_the_next_replay() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_withdrawn_offer_is_never_answered_even_after_the_callee_forgot_it() {
     for later_withdrawals in [0, OFFERS_REMEMBERED_PER_PEER] {
-        let mut call = AcceptedCall::new().await;
+        let mut call = ScriptedCall::accepted().await;
         call.send(ScriptedControl::Withdraw { offer_id: OFFER })
             .await;
         call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
@@ -312,7 +322,7 @@ async fn a_withdrawn_offer_is_never_answered_even_after_the_callee_forgot_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_moves_to_the_replacement_session_without_ending() {
-    let mut call = AcceptedCall::new().await;
+    let mut call = ScriptedCall::accepted().await;
     call.lose_session(SESSION_REPLACED).await;
     call.replace_session().await;
 
@@ -336,7 +346,7 @@ async fn a_call_moves_to_the_replacement_session_without_ending() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replay_on_the_session_reported_lost_cannot_take_the_call_over() {
-    let mut call = AcceptedCall::new().await;
+    let mut call = ScriptedCall::accepted().await;
     call.lose_session(SESSION_REPLACED).await;
 
     call.send(ScriptedControl::hello(OFFER)).await;
@@ -356,7 +366,7 @@ async fn a_replay_on_the_session_reported_lost_cannot_take_the_call_over() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn hanging_up_a_held_call_revokes_the_acceptance_silently() {
-    let mut call = AcceptedCall::new().await;
+    let mut call = ScriptedCall::accepted().await;
     call.lose_session(SESSION_STOPPED).await;
 
     call.callee.telepathy.end_call().await;
@@ -378,7 +388,7 @@ async fn hanging_up_a_held_call_revokes_the_acceptance_silently() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_held_call_ends_once_when_the_caller_withdraws_it() {
-    let mut call = AcceptedCall::new().await;
+    let mut call = ScriptedCall::accepted().await;
     call.lose_session(SESSION_STOPPED).await;
 
     call.send(ScriptedControl::Withdraw { offer_id: OFFER })
@@ -391,7 +401,7 @@ async fn a_held_call_ends_once_when_the_caller_withdraws_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_held_call_ends_once_when_its_contact_is_removed() {
-    let mut call = AcceptedCall::new().await;
+    let mut call = ScriptedCall::accepted().await;
     call.lose_session(SESSION_STOPPED).await;
 
     call.callee.telepathy.stop_session(&call.caller).await;
@@ -403,7 +413,7 @@ async fn a_held_call_ends_once_when_its_contact_is_removed() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_held_call_ends_once_at_shutdown() {
-    let mut call = AcceptedCall::new().await;
+    let mut call = ScriptedCall::accepted().await;
     call.lose_session(SESSION_STOPPED).await;
 
     call.callee.telepathy.shutdown().await;
@@ -415,7 +425,7 @@ async fn a_held_call_ends_once_at_shutdown() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_held_call_ends_once_when_nobody_redrives_it() {
-    let mut call = AcceptedCall::new().await;
+    let mut call = ScriptedCall::accepted().await;
     call.lose_session(SESSION_STOPPED).await;
 
     wait_for_log_line(
@@ -429,6 +439,63 @@ async fn a_held_call_ends_once_when_nobody_redrives_it() {
     assert!(
         log_lines_containing(&["accepted_answer_transferred"]).is_empty(),
         "nothing took the call over"
+    );
+    call.shut_down().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declined_contact_cannot_raise_the_next_prompt_at_once() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+    call.callee.telepathy.end_call().await;
+    let declined = |offer_id| ScriptedControl::Reject {
+        offer_id,
+        reason: ScriptedRejectReason::Declined,
+    };
+    assert_eq!(read_scripted_control(&mut call.recv).await, declined(OFFER));
+    let declined_at = Instant::now();
+
+    call.send(ScriptedControl::hello(OFFER + 1)).await;
+
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        declined(OFFER + 1)
+    );
+    assert_eq!(
+        call.prompts_opened(),
+        1,
+        "the user must not be asked again yet"
+    );
+    assert_eq!(call.slot(), CallSlotState::Idle);
+
+    tokio::time::sleep_until(declined_at + FIRST_PROMPT_PAUSE).await;
+    call.send(ScriptedControl::hello(OFFER + 2)).await;
+    call.prompts.wait_opened_count(2).await;
+    call.shut_down().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offers_withdrawn_at_wire_speed_open_only_a_few_prompts() {
+    let mut call = ScriptedCall::connected().await;
+    for offer_id in OFFER..OFFER + 20 {
+        call.send(ScriptedControl::hello(offer_id)).await;
+        call.send(ScriptedControl::Withdraw { offer_id }).await;
+    }
+    // The last offer is refused like the others, which shows all were handled.
+    loop {
+        if let ScriptedControl::Reject { offer_id, .. } =
+            read_scripted_control(&mut call.recv).await
+            && offer_id == OFFER + 19
+        {
+            break;
+        }
+    }
+
+    assert_eq!(
+        call.prompts_opened(),
+        3,
+        "a caller may give up on three prompts"
     );
     call.shut_down().await;
 }

@@ -1,4 +1,5 @@
 //! Accept prompts parked across a collision replacement.
+use super::prompt_limit::PromptLimits;
 use crate::internal::HELLO_TIMEOUT;
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
 use crate::internal::runtime::{JoinHandle, spawn_task};
@@ -57,6 +58,7 @@ impl PendingAcceptTransfer {
 #[derive(Clone, Default)]
 pub(crate) struct PendingAcceptTransferRegistry {
     inner: Arc<StdMutex<HashMap<PublicKey, PendingAcceptTransfer>>>,
+    limits: PromptLimits,
 }
 
 /// Owns a pending accept prompt while the session waits on it. Dropping the guard (the
@@ -147,6 +149,21 @@ impl Drop for AcceptPromptGuard {
 }
 
 impl PendingAcceptTransferRegistry {
+    /// Whether a new prompt for `peer` may open now (see [`PromptLimits`]).
+    pub(crate) fn may_open(&self, peer: PublicKey) -> bool {
+        self.limits.open(peer, Instant::now())
+    }
+
+    /// Records that the user declined `peer`'s prompt or let it expire.
+    pub(crate) fn declined(&self, peer: PublicKey) {
+        self.limits.declined(peer, Instant::now());
+    }
+
+    /// Lets `peer` prompt again at once: the user accepted its call or called it.
+    pub(crate) fn lift_limit(&self, peer: PublicKey) {
+        self.limits.lift(peer);
+    }
+
     pub(crate) fn park(
         &self,
         peer: PublicKey,
@@ -189,6 +206,7 @@ impl PendingAcceptTransferRegistry {
             };
             if let Some(expired) = expired {
                 info!(event = "parked_accept_transfer_expired", peer.id = %peer);
+                registry.limits.declined(peer, Instant::now());
                 expired.close(&call_slot);
             }
         });

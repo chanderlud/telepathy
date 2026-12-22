@@ -1,17 +1,21 @@
 const MANAGER_RETRY_BASE_MS: u64 = 500;
 const MANAGER_RETRY_MAX_MS: u64 = 30_000;
 
-/// Bounded exponential backoff before restarting the session manager.
-/// Retry `n` waits `BASE * 2^(n-1)` milliseconds, capped at [`MANAGER_RETRY_MAX_MS`].
-pub(crate) fn manager_retry_delay_ms(retries: u32) -> u64 {
-    if retries == 0 {
+/// The wait before attempt `n` + 1: `base * 2^(n-1)`, capped at `max`.
+pub(crate) fn exponential_backoff_ms(base: u64, max: u64, attempts: u32) -> u64 {
+    if attempts == 0 {
         return 0;
     }
-    let exponent = retries.saturating_sub(1).min(63);
-    let multiplier = 1u64.checked_shl(exponent).unwrap_or(u64::MAX);
-    MANAGER_RETRY_BASE_MS
-        .saturating_mul(multiplier)
-        .min(MANAGER_RETRY_MAX_MS)
+    let multiplier = 1u64
+        .checked_shl(attempts - 1)
+        .filter(|multiplier| *multiplier != 0)
+        .unwrap_or(u64::MAX);
+    base.saturating_mul(multiplier).min(max)
+}
+
+/// The wait before restarting the session manager for retry `n`.
+pub(crate) fn manager_retry_delay_ms(retries: u32) -> u64 {
+    exponential_backoff_ms(MANAGER_RETRY_BASE_MS, MANAGER_RETRY_MAX_MS, retries)
 }
 
 #[cfg(test)]

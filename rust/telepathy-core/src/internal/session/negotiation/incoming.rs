@@ -200,6 +200,14 @@ where
                     // collision replaced; answer the caller's re-driven offer instead of
                     // prompting again.
                     info!(event = "accepted_answer_transferred", peer.id = %peer);
+                } else if !io.directory.prompts().may_open(peer) {
+                    // The user just turned this peer down, or did not answer it.
+                    info!(event = "accept_prompt_paused_for_peer", peer.id = %peer);
+                    io.directory
+                        .release_pending(peer, io.state.id, &mut pending_slot)
+                        .await?;
+                    write_message(io.send, &declined).await?;
+                    return Ok(IncomingNegotiationOutcome::ContinueSession);
                 } else {
                     // Only direct calls show an accept prompt; room calls auto-accept.
                     let cancel = Arc::new(Notify::new());
@@ -271,6 +279,7 @@ where
                         // The local user hung up on the ringing offer: decline it so the caller
                         // hears back at once and the pending slot is free when `end_call` returns.
                         info!(event = "accept_prompt_declined_by_end_call", peer.id = %peer);
+                        io.directory.prompts().declined(peer);
                         if let Some(guard) = prompt_guard.as_mut() {
                             guard.disarm();
                         }
@@ -297,6 +306,7 @@ where
                         // is longer. The slot is released before the write, so it never
                         // waits on the network.
                         info!(event = "accept_prompt_offer_expired", peer.id = %peer, offer.id = args.offer_id);
+                        io.directory.prompts().declined(peer);
                         if let Some(cancel) = cancel_prompt.as_ref() {
                             cancel.notify_one();
                         }
@@ -353,6 +363,7 @@ where
                                 .await?;
                                 return Ok(IncomingNegotiationOutcome::SessionStopped);
                             }
+                            io.directory.prompts().declined(peer);
                             write_message(io.send, &declined).await?;
                             io.directory.release_pending(peer,
                                 io.state.id,
@@ -369,6 +380,7 @@ where
                             io.directory
                                 .incoming_offers()
                                 .accept(peer, args.offer_id, io.state.id);
+                            io.directory.prompts().lift_limit(peer);
                         }
 
                         match self.calls.setup(&self.rooms, peer).await {

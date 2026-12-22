@@ -1,3 +1,4 @@
+use crate::internal::runtime::retry::exponential_backoff_ms;
 use iroh::PublicKey;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -207,13 +208,12 @@ impl RoomDialScheduler {
 }
 
 fn room_dial_backoff(retries: u32) -> Duration {
-    // 100ms * 2^9 = 51.2s, so the shift limit lets the curve reach the 30s cap
-    let multiplier = 1_u64 << retries.saturating_sub(1).min(9);
-    Duration::from_millis(
-        ROOM_DIAL_BACKOFF_BASE_MS
-            .saturating_mul(multiplier)
-            .min(ROOM_DIAL_BACKOFF_MAX_MS),
-    )
+    Duration::from_millis(exponential_backoff_ms(
+        ROOM_DIAL_BACKOFF_BASE_MS,
+        ROOM_DIAL_BACKOFF_MAX_MS,
+        // The first attempt already waits the base delay.
+        retries.max(1),
+    ))
 }
 
 #[cfg(test)]

@@ -515,6 +515,8 @@ async fn race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_
     .await;
 
     // Second call on the very same session: nothing the hang-up raised may end it.
+    // Bob's client holds back prompts from a caller he just declined for two seconds.
+    tokio::time::sleep(Duration::from_millis(2_200)).await;
     let baseline_a = call_state_snapshot(&call_states_a).len();
     let baseline_b = call_state_snapshot(&call_states_b).len();
     client_a
