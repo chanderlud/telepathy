@@ -6,6 +6,6 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 RUST_DIR="${REPO_ROOT}/rust"
 
 cd "${RUST_DIR}"
-cargo build --package telepathy-cli
+cargo build --locked --package telepathy-cli
 
 echo "CLI_BINARY=${RUST_DIR}/target/debug/telepathy-cli"

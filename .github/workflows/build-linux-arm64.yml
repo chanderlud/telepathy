@@ -51,7 +51,7 @@ jobs:
           UBUNTU_VERSION: ${{ matrix.ubuntu }}
           LLD_PACKAGE: ${{ matrix.lld }}
           LIBSTDCPP_PACKAGE: ${{ matrix.libstdcpp }}
-          FLUTTER_REF: stable
+          FLUTTER_REF: 3.50.1
         run: |
           set -euo pipefail
           test "$(uname -m)" = aarch64
@@ -83,7 +83,8 @@ jobs:
           git config --global --add safe.directory /workspace
           git clone --depth 1 --branch "$FLUTTER_REF" https://github.com/flutter/flutter.git /flutter
           flutter --version
-          dart pub global activate flutter_distributor
+          flutter pub get --enforce-lockfile
+          dart pub global activate flutter_distributor 0.6.10
 
           "${CC:-cc}" --version
 

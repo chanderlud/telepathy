@@ -19,8 +19,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   # CI's pinned Rust toolchain. rustup, cargo and Cargokit all read it. Keep
-  # the copies in build-flutter.yml, build-linux-arm64.yml, smoke.yml and
-  # system-tests.yml in sync.
+  # the copies in browser-tests.yml, build-flutter.yml, build-linux-arm64.yml,
+  # smoke.yml and system-tests.yml in sync.
   RUSTUP_TOOLCHAIN: '1.99.1'
 
 jobs:
@@ -89,8 +89,10 @@ jobs:
       - name: Check formatting
         run: cd rust && cargo fmt -- --check
 
+      # The app builds, system tests and releases wait for this job, so --locked
+      # here keeps them on the dependency versions in Cargo.lock.
       - name: Lint with Clippy
-        run: cd rust && cargo clippy -- -D warnings
+        run: cd rust && cargo clippy --locked -- -D warnings
 
   lint_flutter:
     needs: select_jobs
@@ -108,7 +110,7 @@ jobs:
           version: 3.50.1
 
       - name: Get Packages
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Check Dart formatting
         run: dart format --output=none --set-exit-if-changed .
@@ -136,7 +138,7 @@ jobs:
           version: 3.50.1
 
       - name: Get Packages
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
@@ -213,7 +215,7 @@ jobs:
 
       # Tests that create profiles call the real Rust key generation over FFI.
       - name: Build telepathy_core for tests
-        run: cargo build --manifest-path rust/Cargo.toml -p telepathy_core --lib
+        run: cargo build --locked --manifest-path rust/Cargo.toml -p telepathy_core --lib
 
       - name: Setup Flutter SDK
         uses: flutter-actions/setup-flutter@6e2468fd827c4a7337cd4b835a6049b78bc0bd1f # v4.4
@@ -222,7 +224,7 @@ jobs:
           version: 3.50.1
 
       - name: Get Packages
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Run Flutter tests
         run: flutter test test

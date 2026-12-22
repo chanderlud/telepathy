@@ -6,4 +6,4 @@ CERTS_DIR="${1:?certificate output directory is required}"
 
 mkdir -p "${CERTS_DIR}"
 cd "${SCRIPT_DIR}/certgen"
-cargo run --quiet -- -o "${CERTS_DIR}"
+cargo run --locked --quiet -- -o "${CERTS_DIR}"

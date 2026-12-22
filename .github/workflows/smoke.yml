@@ -110,7 +110,7 @@ jobs:
           restore-keys: pub-${{ runner.os }}-
 
       - name: Get Packages
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Build iOS simulator app
         run: flutter build ios --simulator --debug --no-codesign

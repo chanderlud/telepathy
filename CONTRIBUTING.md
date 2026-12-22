@@ -56,7 +56,7 @@ flutter pub get
 - **Linux:** Clang, CMake, Ninja, GTK 3, ALSA, LZMA, libsecret, and a suitable C++ standard library toolchain.
 - **macOS and iOS:** Xcode and the required Apple SDKs.
 - **Android:** Android Studio, the Android SDK, and the Android NDK.
-- **Web:** `wasm-pack`, `wasm-opt`, `flutter_rust_bridge_codegen`, and a nightly Rust toolchain with `rust-src`.
+- **Web:** `wasm-pack`, `wasm-opt`, and `flutter_rust_bridge_codegen`. `web/build_web.sh` installs the nightly Rust toolchain it pins.
 
 On Ubuntu, the primary native dependencies can be installed with:
 

@@ -43,7 +43,7 @@ Download Telepathy from [GitHub Releases](https://github.com/chanderlud/telepath
 ### Additional Requirements
 - Android development requires Android Studio.
 - macOS and iOS development requires Xcode.
-- Web development requires the latest wasm-pack and wasm-opt & the nightly Rust toolchain.
+- Web development requires wasm-pack 0.15.2 and wasm-opt. `web/build_web.sh` installs the nightly Rust toolchain it pins.
 
 ## Verifying Release Artifacts
 

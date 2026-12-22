@@ -116,7 +116,7 @@ jobs:
           java-version: '17'
 
       - name: Get Packages
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
@@ -140,15 +140,15 @@ jobs:
 
       - name: Linux Release Prerequisites
         if: runner.os == 'Linux' && startsWith(github.ref, 'refs/tags/')
-        run: sudo apt-get install rpm patchelf gcc-aarch64-linux-gnu g++-aarch64-linux-gnu dpkg-cross && dart pub global activate flutter_distributor
+        run: sudo apt-get install rpm patchelf gcc-aarch64-linux-gnu g++-aarch64-linux-gnu dpkg-cross && dart pub global activate flutter_distributor 0.6.10
 
       - name: Install Web Tools
         if: matrix.info.target == 'web' && steps.cache-cargo-tools.outputs.cache-hit != 'true'
-        run: cargo install flutter_rust_bridge_codegen@2.13.0 wasm-pack
-
-      - name: Setup Rust nightly for Web
-        if: matrix.info.target == 'web'
-        run: rustup component add rust-src --toolchain nightly-x86_64-unknown-linux-gnu
+        # One command each. Cargo refreshes a cached registry index only for the
+        # first crate of a command, and would not find a newer version of the second.
+        run: |
+          cargo install --locked flutter_rust_bridge_codegen@2.13.0
+          cargo install --locked wasm-pack@0.15.2
 
       - name: Build Web
         if: matrix.info.target == 'web'
