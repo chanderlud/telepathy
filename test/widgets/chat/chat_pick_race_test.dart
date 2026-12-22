@@ -52,7 +52,7 @@ class _HeldPicker extends FilePickerPlatform {
 }
 
 /// A picked file, the way the desktop pickers report one.
-final class _DiskFile extends PlatformFile {
+base class _DiskFile extends PlatformFile {
   _DiskFile(this.name, this._path);
 
   @override
@@ -78,6 +78,16 @@ final class _DiskFile extends PlatformFile {
   @override
   Stream<Uint8List> readAsByteStream() =>
       File(_path).openRead().map(Uint8List.fromList);
+}
+
+/// A file on disk whose content arrives when the test sends it.
+final class _HeldFile extends _DiskFile {
+  _HeldFile(super.name, super._path);
+
+  final StreamController<Uint8List> content = StreamController<Uint8List>();
+
+  @override
+  Stream<Uint8List> readAsByteStream() => content.stream;
 }
 
 /// A file the picker could not place on disk, which has no path.
@@ -139,9 +149,8 @@ void main() {
     calls.setActiveContact(next);
   }
 
-  /// Lets the read of a picked file finish. It runs in a background
-  /// isolate, which only runs under real time, and what follows it waits
-  /// for a frame. Checks every 20 ms and fails when [done] is still false
+  /// Lets the read of a picked file finish. It reads from disk, which needs
+  /// real time, and what follows it waits for a frame. Checks every 20 ms and fails when [done] is still false
   /// after thirty seconds.
   Future<void> settleRead(WidgetTester tester, bool Function() done) async {
     for (int i = 0; i < 1500 && !done(); i++) {
@@ -178,8 +187,8 @@ void main() {
       harness.addContact(_ada);
       final ChatStateController chat = await openPicker(tester, harness, _ada);
 
-      // The file is read in a background isolate, which only runs under
-      // real time; wait for the attachment rather than for a fixed delay.
+      // The file is read from disk, which needs real time; wait for the
+      // attachment rather than for a fixed delay.
       picker.choose(_DiskFile('budget.pdf', file.path));
       await settleRead(tester, () => chat.attachments.isNotEmpty);
       await tester.pumpAndSettle();
@@ -267,6 +276,78 @@ void main() {
 
       expect(chat.attachments, isEmpty,
           reason: 'the file was picked for the earlier call with Ada');
+    });
+
+    test('a file read in full is dropped when its call ends before it closes',
+        () async {
+      switchCall(calls, _ada);
+      final _HeldFile held = _HeldFile('budget.pdf', file.path);
+      final Future<void> picking = input.chooseFile();
+      picker.choose(held);
+      held.content.add(file.readAsBytesSync());
+      await pumpEventQueue();
+
+      switchCall(calls, _grace);
+      unawaited(held.content.close());
+      await picking;
+
+      expect(chat.attachments, isEmpty,
+          reason: 'the file was picked for the call with Ada');
+    });
+  });
+
+  group('the size limit of a message', () {
+    late StateController calls;
+    late ChatStateController chat;
+    late ChatInputController input;
+
+    setUp(() {
+      calls = StateController();
+      chat = ChatStateController(FakeSoundPlayer(), calls);
+      input = ChatInputController(
+          chatStateController: chat, focusNode: FocusNode());
+      switchCall(calls, _ada);
+    });
+
+    /// Opens the picker and chooses [picked] in it.
+    Future<void> pick(PlatformFile picked) {
+      final _HeldPicker picker = holdPicker();
+      final Future<void> picking = input.chooseFile();
+      picker.choose(picked);
+      return picking;
+    }
+
+    test('a file one byte over it is refused, and one that fills it is kept',
+        () async {
+      file.writeAsBytesSync(Uint8List(ChatStateController.maxDraftBytes + 1));
+      await pick(_DiskFile('archive.zip', file.path));
+      expect(chat.attachments, isEmpty);
+
+      file.writeAsBytesSync(Uint8List(ChatStateController.maxDraftBytes));
+      await pick(_DiskFile('archive.zip', file.path));
+      expect(chat.attachments.single.$2,
+          hasLength(ChatStateController.maxDraftBytes));
+    });
+
+    test('of two files that fit alone but not together, the first is kept',
+        () async {
+      final Uint8List content = Uint8List(5 * 1024 * 1024);
+      file.writeAsBytesSync(content);
+      final _HeldFile first = _HeldFile('first.pdf', file.path);
+      final _HeldFile second = _HeldFile('second.pdf', file.path);
+      final Future<void> firstPick = pick(first);
+      final Future<void> secondPick = pick(second);
+
+      // Both are read in full before either is attached.
+      first.content.add(content);
+      second.content.add(content);
+      await pumpEventQueue();
+      unawaited(first.content.close());
+      await firstPick;
+      unawaited(second.content.close());
+      await secondPick;
+
+      expect(chat.attachments.single.$1, startsWith('first'));
     });
   });
 

@@ -1,16 +1,19 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:super_clipboard/super_clipboard.dart';
 
-/// Turn [DataReader.getValue] into a future.
-extension ReadValueX on DataReader {
-  Future<Uint8List?>? readFile(FileFormat format) {
-    final c = Completer<Uint8List?>();
+extension ReadFileX on DataReader {
+  /// Hands the file in [format] to [read] and returns what that returns, or
+  /// null when the clipboard has no such file. The file can only be read
+  /// before [read] completes.
+  Future<T?> readFile<T>(
+    FileFormat format,
+    Future<T> Function(DataReaderFile file) read,
+  ) {
+    final c = Completer<T?>();
     final progress = getFile(format, (file) async {
       try {
-        final all = await file.readAll();
-        c.complete(all);
+        c.complete(await read(file));
       } catch (e) {
         c.completeError(e);
       }

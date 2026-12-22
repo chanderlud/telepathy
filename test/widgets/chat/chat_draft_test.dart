@@ -43,7 +43,7 @@ Future<ChatStateController> _leaveDraftForAda(
   chat.messageReceived(FakeChatMessage(
       text: _fromAda, senderPeerId: ada.peerId(), time: '10:14'));
   await tester.enterText(_composer(), _draft);
-  chat.addAttachmentMemory('q3-budget-draft-ü.pdf', _pdf,
+  await chat.addAttachment('q3-budget-draft-ü.pdf', () => Stream.value(_pdf),
       generation: chat.callGeneration);
   await tester.pump();
   expect(find.text(_fromAda), findsOneWidget);
@@ -143,7 +143,7 @@ void main() {
     chat.messageReceived(FakeChatMessage(
         text: _fromAda, senderPeerId: ada.peerId(), time: '10:14'));
     await tester.enterText(_composer(), _draft);
-    chat.addAttachmentMemory('q3-budget-draft-ü.pdf', _pdf,
+    await chat.addAttachment('q3-budget-draft-ü.pdf', () => Stream.value(_pdf),
         generation: chat.callGeneration);
     await tester.pump();
     expect(find.text(_fromAda), findsOneWidget);
@@ -180,7 +180,7 @@ void main() {
     // picker hands it over once the call is over.
     harness.stateController.endOfCall();
     await tester.pump(const Duration(seconds: 1));
-    chat.addAttachmentMemory('q3-budget-draft-ü.pdf', _pdf,
+    await chat.addAttachment('q3-budget-draft-ü.pdf', () => Stream.value(_pdf),
         generation: chat.callGeneration);
     await tester.pump();
 
