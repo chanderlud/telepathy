@@ -32,6 +32,7 @@ class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
     }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _warnIfProfilesAreSessionOnly();
+      _warnIfCustomRingtoneWasLost();
       await _checkForUpdates();
     });
   }
@@ -44,6 +45,22 @@ class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
     final navigator = navigatorKey.currentState;
     if (navigator?.mounted == true) {
       await showSessionOnlyProfilesDialog(navigator!.context);
+    }
+  }
+
+  void _warnIfCustomRingtoneWasLost() {
+    if (!mounted || !context.read<PreferencesController>().customRingtoneLost) {
+      return;
+    }
+
+    final navigator = navigatorKey.currentState;
+    if (navigator?.mounted == true) {
+      showErrorDialog(
+        navigator!.context,
+        'Custom Ringtone Removed',
+        'Telepathy could no longer read your custom ringtone. '
+            'You can choose it again in the audio settings.',
+      );
     }
   }
 

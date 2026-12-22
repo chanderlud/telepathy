@@ -1,10 +1,12 @@
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+import 'package:telepathy/app.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/frb_generated.dart';
 import 'package:telepathy/core/rust/types.dart';
@@ -69,10 +71,33 @@ void main() {
     final PreferencesController second = await start();
 
     expect(second.customRingtoneFile, wav.path);
+    expect(second.customRingtoneLost, isFalse);
     expect(telepathy.customRingtones, <Uint8List>[sent, sent]);
     expect(support.listSync().map((FileSystemEntity entry) => entry.path),
         <String>[stored.path],
         reason: 'the temporary file must not stay behind');
+  });
+
+  test('a ringtone chosen in an older version is converted again', () async {
+    await SharedPreferencesAsync().setString('customRingtoneFile', wav.path);
+
+    final PreferencesController preferences = await start();
+
+    expect(preferences.customRingtoneFile, wav.path);
+    expect(preferences.customRingtoneLost, isFalse);
+    expect(telepathy.customRingtones.single, stored.readAsBytesSync());
+  });
+
+  test('a damaged stored ringtone is removed', () async {
+    await SharedPreferencesAsync().setString('customRingtoneFile', wav.path);
+    stored.writeAsStringSync('not a sound');
+
+    final PreferencesController preferences = await start();
+
+    expect(preferences.customRingtoneFile, isNull);
+    expect(preferences.customRingtoneLost, isTrue);
+    expect(telepathy.customRingtones, <Uint8List?>[null]);
+    expect(stored.existsSync(), isFalse);
   });
 
   test('a removed ringtone stays removed', () async {
@@ -86,6 +111,7 @@ void main() {
     final PreferencesController second = await start();
 
     expect(second.customRingtoneFile, isNull);
+    expect(second.customRingtoneLost, isFalse);
     expect(telepathy.customRingtones, isEmpty);
   });
 
@@ -105,5 +131,28 @@ void main() {
     expect(await preferences.options.getString('customRingtoneFile'), wav.path);
     expect(stored.readAsBytesSync(), before);
     expect(telepathy.customRingtones, hasLength(1));
+  });
+
+  testWidgets('the user is told when an older ringtone cannot be converted',
+      (WidgetTester tester) async {
+    const MethodChannel windowManager = MethodChannel('window_manager');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        windowManager, (MethodCall call) async => null);
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(windowManager, null));
+    final MockApp app = await MockApp.create('empty');
+    await app.options.setBool('automaticUpdateChecks', false);
+    await app.options.setString('customRingtoneFile', '/gone/Für Elise.wav');
+    await app.preferences.init();
+    await tester
+        .runAsync(() => app.preferences.restoreCustomRingtone(app.telepathy));
+
+    await tester.pumpWidget(
+        MultiProvider(providers: app.providers, child: const TelepathyApp()));
+    await settle(tester);
+
+    expect(find.text('Custom Ringtone Removed'), findsOneWidget);
+    expect(await app.options.getString('customRingtoneFile'), isNull);
+    expect(app.telepathy.customRingtones, <Uint8List?>[null]);
   });
 }

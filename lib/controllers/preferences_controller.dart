@@ -14,6 +14,9 @@ class PreferencesController with ChangeNotifier {
   /// the WAV file the custom ringtone was converted from
   late String? customRingtoneFile;
 
+  /// whether [restoreCustomRingtone] had to remove the custom ringtone
+  bool customRingtoneLost = false;
+
   late bool efficiencyMode;
 
   late bool automaticUpdateChecks;
@@ -57,17 +60,26 @@ class PreferencesController with ChangeNotifier {
   }
 
   /// Hands the ringtone chosen in an earlier run to [telepathy].
+  ///
+  /// Older versions stored only the path of the WAV file, so without a stored
+  /// ringtone that file is converted again. If the ringtone cannot be restored
+  /// or converted, the setting is cleared and [customRingtoneLost] is set.
   Future<void> restoreCustomRingtone(Telepathy telepathy) async {
-    if (customRingtoneFile == null) {
+    final String? path = customRingtoneFile;
+    if (path == null) {
       return;
     }
     try {
       final Uint8List? stored = await readStoredRingtone();
       if (stored != null) {
         telepathy.setCustomRingtone(ringtone: stored);
+      } else {
+        await selectCustomRingtone(path, telepathy);
       }
     } catch (error) {
       DebugConsole.warn('Could not restore the custom ringtone: $error');
+      await clearCustomRingtone(telepathy);
+      customRingtoneLost = true;
     }
   }
 
