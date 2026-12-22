@@ -7,9 +7,9 @@
 
 use crate::common::{
     CallbackCapturingAudioHost, ClientHarness, DeviceSelectionOperation, DeviceSelectionProbe,
-    InputSampleRateGate, MOCK_DEVICE_ID, OutputOpenGate, PendingAcceptProbe, StreamErrorProbe,
-    build_client_with_accept_probe, call_state_snapshot, init_test_tracing, log_lines_containing,
-    shared_relay_map, wait_for_log_line,
+    InputSampleRateGate, MOCK_DEVICE_ID, OutputOpenGate, PendingAcceptProbe, STALE_INPUT_DEVICE_ID,
+    StreamErrorProbe, build_client_with_accept_probe, call_state_snapshot, init_test_tracing,
+    log_lines_containing, shared_relay_map, wait_for_log_line,
 };
 use crate::scripted_peer::{
     ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, bind_scripted_peer,
@@ -761,6 +761,80 @@ async fn an_accepted_offer_outlives_the_deadline_of_its_prompt() {
             .await;
         call.lose_session(SESSION_REPLACED).await;
     }
+    assert_eq!(call.prompts_opened(), 1);
+    call.shut_down().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replayed_offer_asks_again_after_the_call_setup_failed() {
+    let mut call = ScriptedCall::connected().await;
+    call.callee
+        .telepathy
+        .set_input_device(Some(STALE_INPUT_DEVICE_ID.to_string()))
+        .await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+    call.prompts.accept();
+    call.accepted_at = Instant::now();
+    call.hears_one_end().await;
+    assert_eq!(call.slot(), CallSlotState::Idle);
+    call.callee
+        .telepathy
+        .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
+        .await;
+    // A new session could carry an acceptance over.
+    call.replace_session().await;
+
+    call.replay_asks_again().await;
+
+    call.shut_down().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_contact_can_still_join_the_room() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+    call.callee.telepathy.end_call().await;
+    let declined = |offer_id| ScriptedControl::Reject {
+        offer_id,
+        reason: ScriptedRejectReason::Declined,
+    };
+    assert_eq!(read_scripted_control(&mut call.recv).await, declined(OFFER));
+    let declined_at = Instant::now();
+    call.callee
+        .telepathy
+        .join_room(vec![call.caller.get_peer_id().to_string()])
+        .await
+        .unwrap();
+    let ScriptedControl::Hello {
+        offer_id,
+        room_hash: room_hash @ Some(_),
+        ..
+    } = read_scripted_control(&mut call.recv).await
+    else {
+        panic!("the app offers the room to its member");
+    };
+    // The caller refuses that offer and makes its own.
+    call.send(declined(offer_id)).await;
+    let mut offer = ScriptedControl::hello(OFFER + 1);
+    if let ScriptedControl::Hello {
+        room_hash: offered, ..
+    } = &mut offer
+    {
+        *offered = room_hash;
+    }
+
+    call.send(offer).await;
+
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::hello_ack(OFFER + 1)
+    );
+    assert!(
+        declined_at.elapsed() < FIRST_PROMPT_PAUSE,
+        "precondition: the offer must arrive while the contact's prompts are paused"
+    );
     assert_eq!(call.prompts_opened(), 1);
     call.shut_down().await;
 }
