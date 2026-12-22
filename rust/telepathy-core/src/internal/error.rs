@@ -69,6 +69,8 @@ pub enum ErrorKind {
     RuntimeNotReady,
     RuntimeSuperseded,
     RuntimeSetupFailed,
+    /// Why the last attempt to connect to a relay failed.
+    RelayUnreachable(String),
     RuntimeManagerStopped,
     SessionDirectoryStopped,
     AttachmentsTooLarge,
@@ -267,6 +269,8 @@ impl Display for Error {
                 ErrorKind::RuntimeSetupFailed =>
                     "Session manager setup failed before the runtime configuration was applied"
                         .to_string(),
+                ErrorKind::RelayUnreachable(ref failure) =>
+                    format!("Could not connect to a relay in time: {failure}"),
                 ErrorKind::RuntimeManagerStopped =>
                     "Session manager stopped before the runtime configuration was applied"
                         .to_string(),

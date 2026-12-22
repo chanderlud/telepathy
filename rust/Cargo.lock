@@ -4557,6 +4557,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "iroh",
+ "iroh-relay",
  "jni 0.22.4",
  "kanal",
  "lazy_static",
