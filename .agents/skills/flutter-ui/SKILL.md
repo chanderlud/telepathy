@@ -1,13 +1,13 @@
 ---
 name: flutter-ui
-description: Add or restyle Telepathy Flutter screens and design-system components. Covers tokens, interaction, widget tests, and checking UI dependencies.
+description: Build Telepathy Flutter screens and design-system components. Use when adding, restyling or testing UI, or when considering a new UI dependency.
 ---
 
 # Flutter UI
 
 ## Components and tokens
 
-- Import `package:flutter/widgets.dart` and `package:telepathy/ui/ui.dart` in screens. Check the exports in `lib/ui/ui.dart` for an existing component before adding one.
+- Import `package:flutter/widgets.dart` and `package:telepathy/ui/ui.dart` in screens. Check the exports in `lib/ui/ui.dart` for an existing component before adding one. `test/architecture/design_system_test.dart` rejects Material and Cupertino imports and any suppression of `deprecated_member_use`.
 - Put a reusable control in `lib/ui/components/tp_<name>.dart`, give it a `Tp` prefix, and export its public API from `lib/ui/ui.dart`. Keep widget configuration in final fields, expose actions through callbacks, and keep mutable interaction state in a private `State` class.
 - Keep `lib/ui/` independent of screens, controllers and other app code. Imports there are limited to the Dart SDK, Flutter, `flutter_svg` and the design system itself. Pass app values and callbacks in at the call site.
 - Read `context.tp` below the shell's theme. Use `colors`, `type`, `radii`, `space`, `motion` and `focus` for design values. Add a missing token in `lib/ui/theme/`. For an animation, pass the motion duration through `motion.scaled` with `disableAnimations: MediaQuery.maybeDisableAnimationsOf(context) ?? false`.
@@ -21,9 +21,14 @@ description: Add or restyle Telepathy Flutter screens and design-system componen
 - For a screen or dialog flow, use `pumpInShell` from `test/support/app_shell_harness.dart` with the needed providers. For the real home layout, use `Harness.create()`, `setCanvasSize` and `pumpApp` from `test/widgets/home/support/layout_harness.dart`.
 - Screens read controllers from the provider tree. Add a new provider to `appProviders` in `lib/app_providers.dart` as a required argument. `lib/main.dart`, `lib/mock_main.dart` and the mock-backend app harness in `test/support/mock_app.dart` all call it, so each fails to compile until it passes the new value.
 - Drive controls by visible text or semantics. `test/support/control_finders.dart` supplies `buttonOf`, `textFieldLabelled`, `toggleIn` and `findSlider`, so tests can keep finding the action when its widget type changes. Check the resulting value, focus, navigation or semantics.
-- CI's launch checks fail when the app logs a framework exception during startup, including the missing-theme report, so run the app once after changing how it is wired.
-- Use `setUpAll(Harness.loadAppFont)` or `setUpAll(loadNunito)` from `test/ui/support.dart` when a test depends on production text metrics. After a visual change, check the affected screens in the running app (`flutter run -t lib/mock_main.dart`) and include screenshots in the pull request.
+- Use `setUpAll(Harness.loadAppFont)` or `setUpAll(loadNunito)` from `test/ui/support.dart` when a test depends on production text metrics.
 - Work that waits on the platform, a background isolate or the network can outlive the call or screen it started in. Read the call generation before the first `await`, pass it along, and compare it before attaching, editing or reporting anything, and in every catch. In a widget test, make a held `Completer` in the test body rather than in `setUp`, and wait for a background read by alternating `tester.runAsync` with `tester.pump()` until a predicate holds. [Chat work that outlives its call](../../../docs/solutions/runtime-errors/chat-work-outlives-its-call.md)
+
+## Check it in the running app
+
+After a visual change, look at the affected screens in the app (`flutter run -t lib/mock_main.dart`, or the `linux-gui-debugging` skill without a display) and include screenshots in the pull request. The repository has no pixel-comparison tests, so nothing else catches a visual regression.
+
+Also start the app once after changing how it is wired. CI's launch checks fail when it logs a framework exception in its first 30 seconds, including the missing-theme report.
 
 ## Read-only text that can be copied
 
