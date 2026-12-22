@@ -30,7 +30,6 @@ fn mock_handle_with_status_probe(
     session_status_probe: Option<SessionStatusProbe>,
 ) -> RecordingHandle {
     let callbacks = recording_callbacks(
-        Vec::new(),
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
         Arc::new(Mutex::new(Vec::<CallState>::new())),
@@ -65,7 +64,6 @@ async fn fresh_handle_rejects_all_runtime_dependent_starts() {
     init_test_tracing();
     let network_config = in_process_network_config(0, shared_relay_map());
     let callbacks = recording_callbacks(
-        Vec::new(),
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
         Arc::new(Mutex::new(Vec::<CallState>::new())),

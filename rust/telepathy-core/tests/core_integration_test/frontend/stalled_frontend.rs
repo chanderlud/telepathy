@@ -40,7 +40,7 @@ fn codec() -> CodecConfig {
 
 /// A regular test client that knows `contact` but dials nobody on its own.
 async fn peer(key: SecretKey, contact: &Contact, states: States) -> Peer {
-    build_client_with_lookup_contacts(
+    build_client(
         shared_relay_map(),
         key,
         vec![contact.clone()],
@@ -199,11 +199,9 @@ impl StalledFrontend {
         // answered: the manager waits for Starting, and parking manager states
         // is covered by the manager-stopped regression tests.
         RecordingCoreCallbacks {
-            contacts: Vec::new(),
             session_status: Some(session_status),
             call_state: Some(call_state),
             message_received: Some(message_received),
-            get_contact: None,
             statistics: Some(statistics),
             manager_state: None,
             video_lifecycle: None,

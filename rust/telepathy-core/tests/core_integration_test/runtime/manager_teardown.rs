@@ -195,11 +195,9 @@ fn callbacks_with_stopped_gate(
     });
 
     RecordingCoreCallbacks {
-        contacts: Vec::new(),
         session_status: Some(session_status),
         manager_state: Some(manager_state),
         call_state: Some(call_state),
-        get_contact: None,
         get_accept_handle: Some(get_accept_handle),
         video_lifecycle: None,
         message_received: None,

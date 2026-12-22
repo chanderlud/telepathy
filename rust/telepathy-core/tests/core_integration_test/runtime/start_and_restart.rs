@@ -33,7 +33,6 @@ fn runtime_config() -> NetworkConfig {
 
 fn mock_handle(lifecycle: ManagerLifecycle) -> RecordingHandle {
     let callbacks = recording_callbacks(
-        Vec::new(),
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
         Arc::new(Mutex::new(Vec::<CallState>::new())),

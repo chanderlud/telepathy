@@ -12,8 +12,7 @@
 
 use crate::common::{
     ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, PendingAcceptProbe,
-    assert_call_slot_idle, build_client, build_client_with_accept_probe,
-    build_client_with_lookup_contacts, build_client_with_options_and_initial_contacts,
+    assert_call_slot_idle, build_client, build_client_with_accept_probe, build_client_with_options,
     call_state_snapshot, init_test_tracing, shared_address_lookup, shared_relay_map,
     wait_for_connected, wait_for_log_line, wait_for_sessions, wait_for_slot_idle,
 };
@@ -525,11 +524,10 @@ impl ScriptedCaller {
         let endpoint = bind_scripted_peer(relay_map, key_a).await;
         shared_address_lookup().add_endpoint_info(endpoint.addr());
         let accept_probe = PendingAcceptProbe::default();
-        let callee = build_client_with_options_and_initial_contacts(
+        let callee = build_client_with_options(
             relay_map,
             key_b,
             vec![caller.clone()],
-            vec![],
             &CodecConfig::new(true, true, 5.0),
             mock_host(),
             Arc::new(Mutex::new(Vec::new())),
@@ -1041,7 +1039,7 @@ async fn offer_protocol_session_2_peer_is_refused_in_both_directions() {
 
     let identity = SecretKey::generate();
     let new_id = identity.public();
-    let client = build_client_with_lookup_contacts(
+    let client = build_client(
         relay_map,
         identity,
         vec![old_contact.clone()],

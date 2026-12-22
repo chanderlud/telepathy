@@ -5,12 +5,10 @@ use crate::common::{
     MOCK_DEVICE_ID, ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, StreamErrorProbe,
     TwoClientShutdownGuard, assert_call_slot_idle, assert_no_busy_end,
     assert_no_call_ended_before_connected, build_client, build_client_with_accept_probe,
-    build_client_with_call_ended_park, build_client_with_connected_gate,
-    build_client_with_lookup_contacts, build_client_with_options,
-    build_client_with_options_and_initial_contacts, call_state_snapshot, init_test_tracing,
-    log_lines_containing, shared_relay_map, wait_for_active_transport, wait_for_connected,
-    wait_for_log_line, wait_for_sessions, wait_for_slot_idle, wait_for_slot_owned_by,
-    wait_for_stable_session_pair,
+    build_client_with_call_ended_park, build_client_with_connected_gate, build_client_with_options,
+    call_state_snapshot, init_test_tracing, log_lines_containing, shared_relay_map,
+    wait_for_active_transport, wait_for_connected, wait_for_log_line, wait_for_sessions,
+    wait_for_slot_idle, wait_for_slot_owned_by, wait_for_stable_session_pair,
 };
 
 use futures_util::{SinkExt, StreamExt};
@@ -339,11 +337,10 @@ async fn public_start_session_then_start_call_waits_for_publication_and_connects
     let states_a = Arc::new(Mutex::new(Vec::new()));
     let states_b = Arc::new(Mutex::new(Vec::new()));
     let accept_probe = PendingAcceptProbe::default();
-    let client_a = build_client_with_options_and_initial_contacts(
+    let client_a = build_client_with_options(
         relay_map,
         key_a,
         vec![contact_b.clone()],
-        vec![],
         &codec,
         MockAudioHost::new(
             MockAudioInput::default(),
@@ -356,11 +353,10 @@ async fn public_start_session_then_start_call_waits_for_publication_and_connects
         ManagerLifecycle::Single,
     )
     .await;
-    let client_b = build_client_with_options_and_initial_contacts(
+    let client_b = build_client_with_options(
         relay_map,
         key_b,
         vec![contact_a.clone()],
-        vec![],
         &codec,
         MockAudioHost::new(
             MockAudioInput::default(),
@@ -1054,7 +1050,7 @@ async fn deferred_collision_before_prompt_preserves_original_call() {
     let replacement_accept_probe = PendingAcceptProbe::default();
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
 
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -1208,7 +1204,7 @@ async fn aborted_deferred_collision_terminalizes_original_call_once() {
     let peer_b = contact_b.get_peer_id();
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
 
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -3379,11 +3375,10 @@ async fn setup_scripted_prompt_glare(
     common::shared_address_lookup().add_endpoint_info(endpoint_a.addr());
     let accept_probe_b = PendingAcceptProbe::default();
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let client_b = build_client_with_options_and_initial_contacts(
+    let client_b = build_client_with_options(
         relay_map,
         key_b,
         vec![contact_a.clone()],
-        vec![],
         codec_config,
         MockAudioHost::new(
             MockAudioInput::default(),
@@ -3577,7 +3572,7 @@ async fn accepted_prompt_on_stale_session_aborts_before_hello_ack() {
     let contact_a = fixture.contact_a;
     let contact_b = fixture.contact_b;
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         fixture.key_a,
         vec![contact_b.clone()],

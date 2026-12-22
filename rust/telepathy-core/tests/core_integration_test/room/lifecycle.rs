@@ -4,14 +4,13 @@ use crate::common::{
     ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, RoomEventKind, StreamErrorProbe,
     TwoClientShutdownGuard, WaitingCallbackGate, assert_call_slot_idle, assert_room_event_sequence,
     assert_room_rejoin_sequence, assert_slot_remains_outside_direct_call_states, build_client,
-    build_client_with_accept_probe, build_client_with_call_ended_park,
-    build_client_with_lookup_contacts, build_client_with_options,
-    build_client_with_options_and_initial_contacts, build_client_with_waiting_gate,
-    call_state_snapshot, init_test_tracing, log_lines_containing, room_join_count,
-    room_leave_count, shared_relay_map, sorted_room_members, wait_for_call_ended_contains,
-    wait_for_connected, wait_for_initial_sessions, wait_for_log_line, wait_for_log_line_count,
-    wait_for_no_extra_room_leave, wait_for_room_join_count, wait_for_room_leave_count,
-    wait_for_sessions, wait_for_slot_idle, wait_for_slot_room_call, wait_for_stable_session_pair,
+    build_client_with_accept_probe, build_client_with_call_ended_park, build_client_with_options,
+    build_client_with_waiting_gate, call_state_snapshot, init_test_tracing, log_lines_containing,
+    room_join_count, room_leave_count, shared_relay_map, sorted_room_members,
+    wait_for_call_ended_contains, wait_for_connected, wait_for_initial_sessions, wait_for_log_line,
+    wait_for_log_line_count, wait_for_no_extra_room_leave, wait_for_room_join_count,
+    wait_for_room_leave_count, wait_for_sessions, wait_for_slot_idle, wait_for_slot_room_call,
+    wait_for_stable_session_pair,
 };
 
 use iroh::SecretKey;
@@ -38,7 +37,7 @@ async fn stale_incoming_prompt_transport_stop_releases_slot_before_room_join() {
         .expect("contact b invalid");
     let peer_a = contact_a.get_peer_id();
     let accept_probe_b = PendingAcceptProbe::default();
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -52,11 +51,10 @@ async fn stale_incoming_prompt_transport_stop_releases_slot_before_room_join() {
         Arc::new(Mutex::new(Vec::new())),
     )
     .await;
-    let client_b = build_client_with_options_and_initial_contacts(
+    let client_b = build_client_with_options(
         relay_map,
         key_b,
         vec![contact_a.clone()],
-        vec![],
         &codec_config,
         MockAudioHost::new(
             MockAudioInput::default(),
@@ -2752,7 +2750,7 @@ async fn room_session_collision_handoff_keeps_membership_until_replacement_is_ad
     // A same-identity client creates a collision-winning incoming replacement
     // but never starts room negotiation. Shutting it down must restore the
     // admitted old session rather than leaving the map owned by a dead session.
-    let cancelled_replacement = build_client_with_lookup_contacts(
+    let cancelled_replacement = build_client(
         relay_map,
         cancelled_replacement_key,
         vec![contact_a.clone()],
@@ -2914,7 +2912,7 @@ async fn active_room_retains_same_identity_candidate_until_predecessor_finishes(
         .await
         .expect("client_a should register the admitted predecessor");
 
-    let replacement_client_b = build_client_with_lookup_contacts(
+    let replacement_client_b = build_client(
         relay_map,
         replacement_key_b,
         vec![contact_a.clone()],
@@ -3016,7 +3014,7 @@ async fn room_replacement_map_mismatch_tears_down_deferred_predecessor() {
     let peer_b_str = peer_b.to_string();
     let room_members = sorted_room_members(&contact_a, &contact_b);
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -3030,7 +3028,7 @@ async fn room_replacement_map_mismatch_tears_down_deferred_predecessor() {
         call_states_a.clone(),
     )
     .await;
-    let client_b = build_client_with_lookup_contacts(
+    let client_b = build_client(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -3063,7 +3061,7 @@ async fn room_replacement_map_mismatch_tears_down_deferred_predecessor() {
     let predecessor_id = predecessor.id();
 
     // Given: a real incoming replacement wins the collision while the predecessor is admitted.
-    let replacement_client = build_client_with_lookup_contacts(
+    let replacement_client = build_client(
         relay_map,
         replacement_key,
         vec![contact_a.clone()],
@@ -3098,7 +3096,7 @@ async fn room_replacement_map_mismatch_tears_down_deferred_predecessor() {
     drop(replacement);
     drop(predecessor);
 
-    let newest_client = build_client_with_lookup_contacts(
+    let newest_client = build_client(
         relay_map,
         newest_key,
         vec![contact_a.clone()],
@@ -3451,11 +3449,10 @@ async fn direct_start_terminalizes_while_room_dial_is_in_flight() {
     let peer_a = contact_a.get_peer_id().to_string();
     let peer_b = contact_b.get_peer_id();
     let members = sorted_room_members(&contact_a, &contact_b);
-    let client_a = build_client_with_options_and_initial_contacts(
+    let client_a = build_client_with_options(
         relay_map,
         key_a,
         vec![contact_b.clone()],
-        vec![],
         &codec_config,
         MockAudioHost::new(
             MockAudioInput::default(),
@@ -3737,7 +3734,7 @@ async fn room_reconcile_discards_stale_generation_after_teardown() {
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
     let accept_probe_b = PendingAcceptProbe::default();
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -3751,11 +3748,10 @@ async fn room_reconcile_discards_stale_generation_after_teardown() {
         call_states_a.clone(),
     )
     .await;
-    let client_b = build_client_with_options_and_initial_contacts(
+    let client_b = build_client_with_options(
         relay_map,
         key_b,
         vec![contact_a.clone()],
-        vec![],
         &codec_config,
         MockAudioHost::new(
             MockAudioInput::default(),

@@ -2,10 +2,10 @@
 //! See docs/findings/2026-12-01-core-race-hunt/protocol_transport.md
 
 use crate::common::{
-    ClientHarness, ContactLookupProbe, DEFAULT_SAMPLE_RATE, ManagerLifecycle,
-    RecordingTelepathyHandle, SessionStatusProbe, build_client_with_lookup_contacts,
-    in_process_network_config, init_test_tracing, recording_callbacks, shared_relay_map,
-    start_ready_manager, wait_for_connected, wait_for_initial_sessions, wait_for_log_line,
+    ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, RecordingTelepathyHandle,
+    SessionStatusProbe, build_client, in_process_network_config, init_test_tracing,
+    recording_callbacks, shared_relay_map, start_ready_manager, wait_for_connected,
+    wait_for_initial_sessions, wait_for_log_line,
 };
 use crate::scripted_peer::{ScriptedAttachment, ScriptedControl, ScriptedFrame, ScriptedPeer};
 use iroh::SecretKey;
@@ -57,7 +57,7 @@ async fn race_protocol_transport_send_chat_blocks_forever_without_active_call() 
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -71,7 +71,7 @@ async fn race_protocol_transport_send_chat_blocks_forever_without_active_call() 
         call_states_a.clone(),
     )
     .await;
-    let client_b = build_client_with_lookup_contacts(
+    let client_b = build_client(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -195,12 +195,10 @@ async fn build_chat_client(
     call_states: Arc<Mutex<Vec<CallState>>>,
     on_message: impl Fn(ChatMessage) -> ChatCallbackFuture + Send + Sync + 'static,
 ) -> ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>> {
-    let contact_lookup_probe = ContactLookupProbe::default();
     let session_status_probe = SessionStatusProbe::default();
     let is_active = Arc::new(AtomicBool::new(false));
     let is_relayed = Arc::new(AtomicBool::new(false));
     let callbacks = recording_callbacks(
-        contacts.clone(),
         is_active.clone(),
         is_relayed.clone(),
         call_states,
@@ -236,7 +234,6 @@ async fn build_chat_client(
     ClientHarness {
         telepathy,
         is_active,
-        contact_lookup_probe,
         session_status_probe,
     }
 }
@@ -296,7 +293,7 @@ async fn race_protocol_transport_stale_chat_is_flushed_on_the_next_call() {
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
     let chat_probe_b = ChatProbe::default();
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -409,7 +406,7 @@ async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_
         .expect("contact b invalid");
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         shared_relay_map(),
         key_a,
         vec![contact_b.clone()],

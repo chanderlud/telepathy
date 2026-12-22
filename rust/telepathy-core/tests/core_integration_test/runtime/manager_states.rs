@@ -154,10 +154,8 @@ fn gated_callbacks(
         manager_state: Some(manager_state),
         call_state: Some(call_state),
         get_accept_handle: Some(get_accept_handle),
-        contacts: Vec::new(),
         video_lifecycle: None,
         message_received: None,
-        get_contact: None,
         statistics: None,
         exact_lifecycle: None,
     }

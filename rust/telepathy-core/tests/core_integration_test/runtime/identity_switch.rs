@@ -199,7 +199,6 @@ async fn manager_retries_after_missing_identity_until_latest_runtime_arrives() {
     init_test_tracing();
     let network_config = in_process_network_config(0, shared_relay_map());
     let callbacks = recording_callbacks(
-        Vec::new(),
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
         Arc::new(Mutex::new(Vec::<CallState>::new())),

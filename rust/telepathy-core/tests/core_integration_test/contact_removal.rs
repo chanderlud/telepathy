@@ -52,7 +52,7 @@ fn mock_host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
 
 /// A client that knows `contact` but dials nobody on its own.
 async fn peer(key: SecretKey, contact: &Contact, states: States) -> Peer {
-    build_client_with_lookup_contacts(
+    build_client(
         shared_relay_map(),
         key,
         vec![contact.clone()],
@@ -112,7 +112,6 @@ async fn contact_removal_supersedes_a_start_recorded_before_it() {
     // Alice's manager setup parks on Starting, so her runtime is not ready.
     let gate = ManagerStartingGate::new();
     let mock = recording_callbacks(
-        vec![bob_contact.clone()],
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
         States::default(),

@@ -1,11 +1,10 @@
 use crate::common::{
     DEFAULT_SAMPLE_RATE, ManagerLifecycle, PendingAcceptProbe, TwoClientShutdownGuard,
     assert_no_busy_end, assert_no_call_ended_before_connected, build_client,
-    build_client_with_accept_probe, build_client_with_lookup_contacts, build_client_with_options,
-    build_client_with_options_and_initial_contacts, call_state_snapshot, init_test_tracing,
-    shared_address_lookup, shared_relay_map, wait_for_active_transport, wait_for_connected,
-    wait_for_initial_sessions, wait_for_log_line, wait_for_sessions, wait_for_slot_idle,
-    wait_for_stable_session_pair,
+    build_client_with_accept_probe, build_client_with_options, call_state_snapshot,
+    init_test_tracing, shared_address_lookup, shared_relay_map, wait_for_active_transport,
+    wait_for_connected, wait_for_initial_sessions, wait_for_log_line, wait_for_sessions,
+    wait_for_slot_idle, wait_for_stable_session_pair,
 };
 
 use crate::scripted_peer::{SESSION_ALPN, bind_scripted_peer, open_scripted_session};
@@ -36,7 +35,7 @@ async fn session_collision_doesnt_fail() {
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -51,7 +50,7 @@ async fn session_collision_doesnt_fail() {
     )
     .await;
 
-    let client_b = build_client_with_lookup_contacts(
+    let client_b = build_client(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -157,7 +156,7 @@ async fn stale_predecessor_promotes_same_identity_replacement_and_allows_call() 
         .await
         .expect("client_a should register the predecessor");
 
-    let replacement_client_b = build_client_with_lookup_contacts(
+    let replacement_client_b = build_client(
         relay_map,
         replacement_key_b,
         vec![contact_a.clone()],
@@ -276,7 +275,7 @@ async fn buffered_candidate_hello_is_negotiated_after_predecessor_finishes() {
     .await;
     // Only A dials the predecessor. B can then stop this accepted session
     // without removing a desired contact and restarting its endpoint.
-    let old_client_b = build_client_with_lookup_contacts(
+    let old_client_b = build_client(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -664,7 +663,7 @@ async fn stale_session_with_fresh_replacement_does_not_send_busy() {
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
 
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -679,7 +678,7 @@ async fn stale_session_with_fresh_replacement_does_not_send_busy() {
     )
     .await;
 
-    let client_b = build_client_with_lookup_contacts(
+    let client_b = build_client(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -711,7 +710,7 @@ async fn stale_session_with_fresh_replacement_does_not_send_busy() {
         .join_room(vec![peer_a.to_string(), peer_b.to_string()])
         .await
         .expect("callee should join a room containing the caller");
-    let replacement_a = build_client_with_lookup_contacts(
+    let replacement_a = build_client(
         relay_map,
         replacement_key,
         vec![contact_b.clone()],
@@ -777,7 +776,7 @@ async fn stale_session_with_no_replacement_closes_connection_promptly() {
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let accept_probe_b = PendingAcceptProbe::default();
 
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -792,11 +791,10 @@ async fn stale_session_with_no_replacement_closes_connection_promptly() {
     )
     .await;
 
-    let client_b = build_client_with_options_and_initial_contacts(
+    let client_b = build_client_with_options(
         relay_map,
         key_b,
         vec![contact_a.clone()],
-        vec![],
         &codec_config,
         MockAudioHost::new(
             MockAudioInput::default(),
@@ -1221,7 +1219,7 @@ async fn shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap() 
     let peer_a = contact_a.get_peer_id();
     let peer_b = contact_b.get_peer_id();
 
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
