@@ -65,11 +65,38 @@ struct CallSlotInner {
     /// Monotonic ownership token; bumped on every transition from idle to a non-idle state
     /// and preserved across simultaneous-dial match.
     generation: u64,
+    /// The generation of the last pending call whose offer the user accepted.
+    accepted: Option<u64>,
+    /// The generation of the last direct call the user hung up on.
+    hung_up: Option<u64>,
+}
+
+impl CallSlotInner {
+    fn snapshot(&self) -> CallSlotSnapshot {
+        CallSlotSnapshot {
+            state: self.state,
+            direct_peer: self.direct_peer,
+            generation: self.generation,
+        }
+    }
+
+    fn is_owned_by(&self, owner: CallSlotSnapshot) -> bool {
+        self.state != CallSlotState::Idle && self.generation == owner.generation
+    }
+
+    /// Whether a direct call is pending and the user has not accepted its offer.
+    fn is_unanswered(&self) -> bool {
+        matches!(
+            self.state,
+            CallSlotState::PendingIncoming | CallSlotState::PendingOutgoing
+        ) && self.accepted != Some(self.generation)
+    }
 }
 
 #[derive(Clone)]
 pub struct CallSlot {
     inner: Arc<StdMutex<CallSlotInner>>,
+    /// Notified on every release, transition and hang-up.
     released: Arc<Notify>,
 }
 
@@ -80,6 +107,8 @@ impl Default for CallSlot {
                 state: CallSlotState::Idle,
                 direct_peer: None,
                 generation: 0,
+                accepted: None,
+                hung_up: None,
             })),
             released: Arc::new(Notify::new()),
         }
@@ -107,11 +136,7 @@ impl CallSlot {
             .inner
             .lock()
             .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
-        Ok(CallSlotSnapshot {
-            state: inner.state,
-            direct_peer: inner.direct_peer,
-            generation: inner.generation,
-        })
+        Ok(inner.snapshot())
     }
 
     /// Atomically claims the call slot from idle, bumping the ownership generation.
@@ -260,8 +285,84 @@ impl CallSlot {
         }
     }
 
+    /// Records that the user accepted the pending call `owner`. The frontend shows it
+    /// from here on, so only the negotiation that answers it may release the slot, and
+    /// reports the end. Returns `false` when `owner` had already lost the slot.
+    pub(crate) fn mark_accepted(&self, owner: CallSlotSnapshot) -> Result<bool> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+        if !inner.is_owned_by(owner) {
+            return Ok(false);
+        }
+        inner.accepted = Some(owner.generation);
+        Ok(true)
+    }
+
+    /// Whether the slot is pending for an offer from `peer` that the user accepted.
+    pub(crate) fn is_accepted_from(&self, peer: PublicKey) -> Result<bool> {
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+        Ok(inner.state == CallSlotState::PendingIncoming
+            && inner.direct_peer == Some(peer)
+            && inner.accepted == Some(inner.generation))
+    }
+
+    /// Records that the user hung up on the call `owner`, in whatever state it is now,
+    /// and returns that state. The hang-up belongs to the call, so it reaches whichever
+    /// session carries it. Returns `None` when the call is already over.
+    pub(crate) fn hang_up(&self, owner: CallSlotSnapshot) -> Result<Option<CallSlotSnapshot>> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+        if !inner.is_owned_by(owner) {
+            return Ok(None);
+        }
+        inner.hung_up = Some(owner.generation);
+        let current = inner.snapshot();
+        drop(inner);
+        self.released.notify_waiters();
+        Ok(Some(current))
+    }
+
+    /// Whether the user hung up on the call `owner`, which may be over by now.
+    pub(crate) fn is_hung_up(&self, owner: CallSlotSnapshot) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .hung_up
+            == Some(owner.generation)
+    }
+
+    /// Resolves once the user hung up on the call with `peer` that owns the slot.
+    pub(crate) async fn hang_up_requested(&self, peer: PublicKey) {
+        loop {
+            let changed = self.released.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let requested = {
+                let inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                inner.state != CallSlotState::Idle
+                    && inner.direct_peer == Some(peer)
+                    && inner.hung_up == Some(inner.generation)
+            };
+            if requested {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     /// Moves the slot to `state` under the same generation if `expected` still owns
-    /// it, and returns the new snapshot.
+    /// it, and returns the new snapshot. A call the user hung up on stays where it is,
+    /// because only its end is left.
     pub(crate) fn transition_if_match(
         &self,
         expected: CallSlotSnapshot,
@@ -271,10 +372,7 @@ impl CallSlot {
             .inner
             .lock()
             .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
-        if inner.state != expected.state
-            || inner.direct_peer != expected.direct_peer
-            || inner.generation != expected.generation
-        {
+        if inner.snapshot() != expected || inner.hung_up == Some(expected.generation) {
             return Ok(None);
         }
         inner.state = state;
@@ -389,16 +487,15 @@ impl CallSlot {
         }
     }
 
+    /// Releases the pending call with `peer`, unless the user accepted it (see
+    /// [`Self::mark_accepted`]).
     pub(crate) fn release_if_pending_for_peer(&self, peer: PublicKey) -> Result<()> {
         let mut inner = self
             .inner
             .lock()
             .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
         let current = inner.state;
-        if matches!(
-            current,
-            CallSlotState::PendingIncoming | CallSlotState::PendingOutgoing
-        ) {
+        if inner.is_unanswered() {
             if inner.direct_peer == Some(peer) {
                 inner.state = CallSlotState::Idle;
                 inner.direct_peer = None;
@@ -422,17 +519,14 @@ impl CallSlot {
     /// to call when no session is allowed to own the pending direct-call slot anymore
     /// (the drain detaches every session in the same turn and rejects new reservations,
     /// so a drained session cannot re-acquire a pending slot). Active non-pending states (`Idle`, `ActiveDirect`,
-    /// `RoomCall`, `AudioTest`) are left untouched so terminal teardown can never
-    /// clobber a live call.
+    /// `RoomCall`, `AudioTest`) and an accepted call are left untouched so terminal
+    /// teardown can never clobber a live call.
     pub(crate) fn clear_pending_direct(&self) -> Result<bool> {
         let mut inner = self
             .inner
             .lock()
             .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
-        if matches!(
-            inner.state,
-            CallSlotState::PendingIncoming | CallSlotState::PendingOutgoing
-        ) {
+        if inner.is_unanswered() {
             inner.state = CallSlotState::Idle;
             inner.direct_peer = None;
             inner.generation = inner.generation.wrapping_add(1);

@@ -29,7 +29,9 @@ pub(crate) use state::{
 };
 
 use crate::internal::Result;
-use crate::internal::call::slot::{CallSlot, OutgoingSlotDecision, PendingDirectCallSlot};
+use crate::internal::call::slot::{
+    CallSlot, CallSlotSnapshot, OutgoingSlotDecision, PendingDirectCallSlot,
+};
 use crate::internal::media::AudioControls;
 use crate::internal::media::audio::StagedCallInput;
 use crate::internal::runtime::{DialQueue, RuntimeIntent};
@@ -427,6 +429,46 @@ impl DirectoryHandle {
         .unwrap_or(Ok(IncomingReservation::Stale { absent: true }))
     }
 
+    /// Records the user's acceptance (see [`DirectoryState::accept_incoming`]). A closed
+    /// directory has ended every pending call.
+    pub(crate) async fn accept_incoming(
+        &self,
+        peer: PublicKey,
+        session_id: Uuid,
+        offer_id: u64,
+        owner: Option<CallSlotSnapshot>,
+    ) -> Result<bool> {
+        self.turn(move |state| state.accept_incoming(peer, session_id, offer_id, owner))
+            .await
+            .unwrap_or(Ok(false))
+    }
+
+    pub(crate) async fn activate_call(
+        &self,
+        peer: PublicKey,
+        session_id: Uuid,
+    ) -> Result<Option<CallSlotSnapshot>> {
+        self.turn(move |state| state.activate_call(peer, session_id))
+            .await
+            .unwrap_or(Ok(None))
+    }
+
+    /// Settles an accepted call that did not connect (see
+    /// [`DirectoryState::settle_unconnected`]). A closed directory holds nothing.
+    pub(crate) async fn settle_unconnected(
+        &self,
+        session_id: Uuid,
+        call: HeldCall,
+        session_lost: bool,
+    ) -> Result<bool> {
+        let settled = {
+            let call = call.clone();
+            self.turn(move |state| state.settle_unconnected(session_id, call, session_lost))
+                .await
+        };
+        settled.unwrap_or_else(|DirectoryClosed| self.held_calls.end_unconnected(session_id, &call))
+    }
+
     /// Holds an accepted call for its caller to re-drive (see
     /// [`DirectoryState::hold_call`]). A closed directory holds nothing.
     pub(crate) async fn hold_call(&self, session_id: Uuid, call: HeldCall) -> Result<bool> {
@@ -652,9 +694,10 @@ impl CurrentDirectory {
     }
 
     /// Ends a call held for its caller to re-drive, because the user hung up.
-    pub(crate) fn hang_up_held_call(&self) -> bool {
-        self.get()
-            .is_some_and(|directory| directory.held_calls().hang_up())
+    pub(crate) fn hang_up_held_call(&self) {
+        if let Some(directory) = self.get() {
+            directory.held_calls().hang_up();
+        }
     }
 
     /// Records that the user hung up on the pending outgoing call to `peer` with

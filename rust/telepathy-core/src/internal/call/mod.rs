@@ -3,5 +3,5 @@ mod controller;
 pub(crate) mod port;
 pub mod slot;
 
-pub(crate) use controller::{CallClose, DirectCalls};
+pub(crate) use controller::{CallClose, DirectCalls, session_stopped_notice};
 pub(crate) use port::CallPorts;

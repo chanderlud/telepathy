@@ -328,16 +328,9 @@ where
         } else if owner.state == CallSlotState::Idle {
             warn!("end_call failed to end anything");
             return;
-        } else if owner.state == CallSlotState::AwaitingRedrive {
-            if self.directories.hang_up_held_call() {
-                debug!("ending held call");
-            }
-            return;
         } else if owner.state == CallSlotState::RoomCall && self.rooms.end_call(owner).await {
             debug!("ending room");
-        } else if let Some(peer) = owner.direct_peer
-            && let Some(session_state) = self.directories.session(&peer).await
-        {
+        } else if let Some(peer) = owner.direct_peer {
             // An offer that has not been answered yet may be parked on the callee's side
             // by a dial collision; remember the hang-up so a replacement session can
             // deliver it.
@@ -346,7 +339,18 @@ where
                     .record_withdrawn_offer(peer, owner.generation);
             }
             debug!("ending call");
-            session_state.request_end_call(owner);
+            // The call can lose its session at any moment. A hang-up recorded first keeps
+            // it from being held, and one that comes second finds it held.
+            match self.call_slot.hang_up(owner) {
+                Ok(Some(current)) if current.state == CallSlotState::AwaitingRedrive => {
+                    self.directories.hang_up_held_call();
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    error!("end_call could not hang up: {error}");
+                    return;
+                }
+            }
         } else {
             warn!("end_call failed to end anything");
             return;

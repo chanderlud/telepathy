@@ -141,13 +141,6 @@ pub struct SessionState {
     /// a shared download bandwidth value for the session
     pub(crate) download_bandwidth: Arc<AtomicUsize>,
 
-    pub(crate) end_call: Arc<Notify>,
-
-    /// Call-slot generation targeted by the latest local hang-up on this session.
-    /// `end_call` permits outlive the call they were raised for, so consumers only
-    /// honor a permit whose generation still owns the slot (see [`Self::end_call_requested`]).
-    end_call_generation: AtomicU64,
-
     pub(crate) video: Arc<VideoSessions>,
     /// The command port of the direct call running on this session, keyed by
     /// that call's slot owner. Only the call's controller opens and closes it.
@@ -184,8 +177,6 @@ impl SessionState {
             latency: Default::default(),
             upload_bandwidth: Default::default(),
             download_bandwidth: Default::default(),
-            end_call: Default::default(),
-            end_call_generation: AtomicU64::new(0),
             video: Arc::new(video),
             call_port: Default::default(),
             finished: Default::default(),
@@ -302,12 +293,6 @@ impl SessionState {
         }
     }
 
-    /// Asks the direct call that owns `owner` on this session to hang up.
-    pub(crate) fn request_end_call(&self, owner: CallSlotSnapshot) {
-        self.end_call_generation.store(owner.generation, Release);
-        self.end_call.notify_one();
-    }
-
     /// Hands a public start, or a re-driven pending outgoing call, to this
     /// session. `owner` is the pending slot the start acquired or matched.
     pub(crate) fn request_start_call(&self, owner: CallSlotSnapshot) {
@@ -352,32 +337,6 @@ impl SessionState {
         }
     }
 
-    /// Resolves once a local hang-up targets the call that currently owns `call_slot`.
-    ///
-    /// A hang-up that lands after its call stopped polling (between the controller exiting
-    /// and the slot release), or a stream error reported after the controller is gone,
-    /// leaves an `end_call` permit behind. Such permits name an older generation and are
-    /// consumed and dropped here so they cannot end a later call on the same session.
-    /// Session teardown is signalled through `stop_session`, which every consumer polls.
-    pub(crate) async fn end_call_requested(&self, call_slot: &CallSlot) {
-        loop {
-            self.end_call.notified().await;
-            let target = self.end_call_generation.load(Acquire);
-            match call_slot.snapshot() {
-                Ok(current)
-                    if current.state == CallSlotState::Idle || current.generation != target =>
-                {
-                    debug!(
-                        event = "stale_end_call_discarded",
-                        target_generation = target,
-                        current = ?current,
-                    );
-                }
-                _ => return,
-            }
-        }
-    }
-
     pub(crate) async fn defer_room_predecessor(&self, predecessor: Arc<SessionState>) {
         *self.deferred_room_predecessor.lock().await = Some(predecessor);
     }
@@ -398,8 +357,8 @@ impl SessionState {
     }
 
     pub(crate) async fn teardown(&self) {
-        // stops the session loop and any call or negotiation on it; `end_call` is reserved
-        // for local hang-ups so a call can tell the two apart
+        // stops the session loop and any call or negotiation on it; a local hang-up goes
+        // through the call slot, so a call can tell the two apart
         self.stop_session.cancel();
         self.video.stop_all(VideoTerminalReason::Teardown).await;
     }

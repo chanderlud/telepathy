@@ -566,14 +566,19 @@ impl DirectoryState {
         }
         // The frontend still shows a held call, so only an offer that needs no prompt
         // may take it over.
-        let resumed = self
+        let accepted = self
             .incoming_offers
-            .can_carry_acceptance(peer, offer_id, session_id)
-            .then(|| self.held_calls.resume(peer, offer_id))
-            .flatten()
-            .map(|pending| PendingDirectCallSlot::resumed(&self.call_slot, pending));
+            .can_carry_acceptance(peer, offer_id, session_id);
+        let resumed = if accepted {
+            self.held_calls.resume(peer, offer_id)?
+        } else {
+            None
+        };
         let slot = match resumed {
-            Some(slot) => Some(slot),
+            Some(pending) => Some(PendingDirectCallSlot::resumed(&self.call_slot, pending)),
+            // The same holds for an accepted call that is still connecting on the session
+            // this one replaced.
+            None if !accepted && self.call_slot.is_accepted_from(peer)? => None,
             None => PendingDirectCallSlot::try_acquire_incoming(&self.call_slot, peer)?,
         };
         Ok(match slot {
@@ -587,10 +592,47 @@ impl DirectoryState {
         })
     }
 
+    /// Records that the user accepted `offer_id` on `session_id`, whose negotiation owns
+    /// the pending slot `owner`. Without an `owner` the peer's offer crossed the user's
+    /// own call, which keeps the slot. Returns `false` when the call is already over,
+    /// because the contact was removed or the directory drained.
+    pub(crate) fn accept_incoming(
+        &self,
+        peer: PublicKey,
+        session_id: Uuid,
+        offer_id: u64,
+        owner: Option<CallSlotSnapshot>,
+    ) -> Result<bool> {
+        if self.relation(peer, session_id) == SessionRelation::Absent {
+            return Ok(false);
+        }
+        if let Some(owner) = owner
+            && !self.call_slot.mark_accepted(owner)?
+        {
+            return Ok(false);
+        }
+        self.incoming_offers.accept(peer, offer_id, session_id);
+        self.prompts.lift_limit(peer);
+        Ok(true)
+    }
+
+    /// Activates the pending call with `peer` while `session_id` is current. A session
+    /// that was replaced must not, because the replacement may already answer the call.
+    pub(crate) fn activate_call(
+        &self,
+        peer: PublicKey,
+        session_id: Uuid,
+    ) -> Result<Option<CallSlotSnapshot>> {
+        if self.relation(peer, session_id) != SessionRelation::Current {
+            return Ok(None);
+        }
+        self.call_slot.activate_direct_call(peer)
+    }
+
     /// Holds an accepted call whose session `session_id` went away, for the caller to
     /// re-drive. Refuses, and leaves the slot alone, when the acceptance is too old
-    /// for a re-drive or a replacement session already carries it.
-    pub(crate) fn hold_call(&self, session_id: Uuid, mut call: HeldCall) -> Result<bool> {
+    /// for a re-drive, a replacement session already carries it or the user hung up.
+    pub(crate) fn hold_call(&self, session_id: Uuid, call: HeldCall) -> Result<bool> {
         if !self.is_accepting() {
             return Ok(false);
         }
@@ -600,15 +642,22 @@ impl DirectoryState {
         else {
             return Ok(false);
         };
-        let Some(waiting) = self
-            .call_slot
-            .transition_if_match(call.owner, CallSlotState::AwaitingRedrive)?
-        else {
+        self.held_calls.hold(call, expiry)
+    }
+
+    /// Settles an accepted call that did not connect on `session_id`. A call that lost
+    /// its session is held if the caller can still re-drive it. Any other ends.
+    /// Returns whether the frontend has to hear that it ended.
+    pub(crate) fn settle_unconnected(
+        &self,
+        session_id: Uuid,
+        call: HeldCall,
+        session_lost: bool,
+    ) -> Result<bool> {
+        if session_lost && self.hold_call(session_id, call.clone())? {
             return Ok(false);
-        };
-        call.owner = waiting;
-        self.held_calls.hold(call, expiry);
-        Ok(true)
+        }
+        self.held_calls.end_unconnected(session_id, &call)
     }
 
     /// Releases the exact pending generation a negotiation captured, if its
@@ -1233,6 +1282,26 @@ mod tests {
         let finished = third;
         finished.mark_finished();
         assert!(!directory.restore_room_predecessor(peer, replacement.id, &finished));
+    }
+
+    /// The replacement may already answer the same pending call.
+    #[test]
+    fn a_replaced_session_cannot_activate_the_pending_call() {
+        let (mut directory, slot) = directory();
+        let peer = SecretKey::generate().public();
+        let predecessor = publish(&mut directory, peer);
+        let _pending = incoming(&directory, peer, predecessor.id);
+        let owner = slot.snapshot().unwrap();
+        let replacement = publish(&mut directory, peer);
+
+        assert_eq!(directory.activate_call(peer, predecessor.id).unwrap(), None);
+        assert_eq!(slot.snapshot().unwrap(), owner);
+        let active = directory
+            .activate_call(peer, replacement.id)
+            .unwrap()
+            .expect("the current session activates its call");
+        assert_eq!(active.state, CallSlotState::ActiveDirect);
+        assert_eq!(active.generation, owner.generation);
     }
 
     #[tokio::test]

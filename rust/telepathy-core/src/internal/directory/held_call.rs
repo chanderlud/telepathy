@@ -1,5 +1,6 @@
 //! An accepted call whose session went away, held for the caller to re-drive.
 use super::continuity::IncomingOffers;
+use crate::internal::Result;
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
 use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::runtime::spawn_task;
@@ -9,6 +10,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, sleep_until};
 use tracing::{info, warn};
+use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::{std::Instant, tokio::sleep_until};
 
@@ -16,6 +18,7 @@ use wasmtimer::{std::Instant, tokio::sleep_until};
 /// call slot in `AwaitingRedrive`, so nothing else can take the slot, and the
 /// frontend keeps showing the call. The end the frontend would have heard is
 /// delivered only if the wait fails.
+#[derive(Clone)]
 pub(crate) struct HeldCall {
     pub(crate) peer: PublicKey,
     pub(crate) offer_id: u64,
@@ -46,42 +49,79 @@ impl HeldCalls {
 
     /// Holds `call` until the caller re-drives it or its acceptance expires at
     /// `until`. Over a relay the caller's side can take seconds to finish the
-    /// replacement, so nothing shorter is safe.
-    pub(crate) fn hold(&self, call: HeldCall, until: Instant) {
+    /// replacement, so nothing shorter is safe. Returns `false` when the call no longer
+    /// owns the slot or the user hung up on it.
+    ///
+    /// The lock covers the slot's transition here and in [`Self::resume`], so a hang-up
+    /// that finds the slot in `AwaitingRedrive` also finds the call.
+    pub(crate) fn hold(&self, mut call: HeldCall, until: Instant) -> Result<bool> {
+        let mut held = self.held.lock().unwrap();
+        let Some(waiting) = self
+            .call_slot
+            .transition_if_match(call.owner, CallSlotState::AwaitingRedrive)?
+        else {
+            return Ok(false);
+        };
         info!(event = "accepted_call_held", peer.id = %call.peer, offer.id = call.offer_id);
-        let generation = call.owner.generation;
-        *self.held.lock().unwrap() = Some(call);
+        call.owner = waiting;
+        let generation = waiting.generation;
+        *held = Some(call);
+        drop(held);
         let held = self.clone();
         spawn_task(async move {
             sleep_until(until).await;
             held.end_if(|call| call.owner.generation == generation);
         });
+        Ok(true)
     }
 
     /// Takes the held call over for `peer`'s re-driven `offer_id` and returns its
     /// slot, pending again under the same generation.
-    pub(crate) fn resume(&self, peer: PublicKey, offer_id: u64) -> Option<CallSlotSnapshot> {
-        let call = self.take(|call| call.peer == peer && call.offer_id == offer_id)?;
-        match self
+    pub(crate) fn resume(
+        &self,
+        peer: PublicKey,
+        offer_id: u64,
+    ) -> Result<Option<CallSlotSnapshot>> {
+        let mut held = self.held.lock().unwrap();
+        let Some(call) = held
+            .as_ref()
+            .filter(|call| call.peer == peer && call.offer_id == offer_id)
+        else {
+            return Ok(None);
+        };
+        let resumed = self
             .call_slot
-            .transition_if_match(call.owner, CallSlotState::PendingIncoming)
-        {
-            Ok(resumed) => resumed,
-            Err(error) => {
-                warn!(event = "held_call_resume_failed", %error);
-                None
-            }
+            .transition_if_match(call.owner, CallSlotState::PendingIncoming)?;
+        if resumed.is_some() {
+            *held = None;
         }
+        Ok(resumed)
     }
 
     /// Ends the held call because the local user hung up, which the frontend
-    /// already knows. Returns whether a call was held.
-    pub(crate) fn hang_up(&self) -> bool {
-        let Some(call) = self.take(|_| true) else {
-            return false;
-        };
-        self.release(&call);
-        true
+    /// already knows.
+    pub(crate) fn hang_up(&self) {
+        if let Some(call) = self.take(|_| true) {
+            self.release(&call);
+        }
+    }
+
+    /// Ends an accepted `call` that never connected on `session`. A replacement that
+    /// already answers the same offer keeps the call and its slot, and a call that did
+    /// connect has settled them itself. Returns whether the frontend has to hear the end,
+    /// which it does not after a hang-up.
+    pub(crate) fn end_unconnected(&self, session: Uuid, call: &HeldCall) -> Result<bool> {
+        if self
+            .offers
+            .is_accepted_elsewhere(call.peer, call.offer_id, session)
+        {
+            return Ok(false);
+        }
+        if !self.call_slot.release_if_match(call.owner)? {
+            return Ok(false);
+        }
+        self.offers.retire_acceptance(call.peer, call.offer_id);
+        Ok(!self.call_slot.is_hung_up(call.owner))
     }
 
     /// Ends the held call when the caller withdraws its offer.
@@ -124,6 +164,69 @@ impl HeldCalls {
         self.offers.retire_acceptance(call.peer, call.offer_id);
         if let Err(error) = self.call_slot.release_if_match(call.owner) {
             warn!(event = "held_call_release_failed", %error);
+        }
+    }
+}
+
+#[cfg(all(test, feature = "native"))]
+mod tests {
+    use super::*;
+    use crate::internal::frontend_events::tests::silent_events;
+    use iroh::SecretKey;
+    use std::sync::Barrier;
+    use std::time::Duration;
+
+    const OFFER: u64 = 0x6a1d_44c0_93be_7f25;
+
+    /// `end_call` marks the slot and then ends a call it found held. Run against the hold
+    /// and the re-drive in every order the scheduler produces, it must never leave the
+    /// call held or let it continue unmarked.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hang_up_wins_against_a_hold_and_a_redrive_in_any_order() {
+        let events = silent_events();
+        for _ in 0..2_000 {
+            let slot = CallSlot::default();
+            let held = HeldCalls::new(slot.clone(), IncomingOffers::default());
+            let peer = SecretKey::generate().public();
+            slot.try_acquire(CallSlotState::ActiveDirect, Some(peer))
+                .unwrap();
+            let owner = slot.snapshot().unwrap();
+            let call = HeldCall {
+                peer,
+                offer_id: OFFER,
+                owner,
+                notice: (String::from("Session was stopped"), false),
+                events: events.clone(),
+            };
+            let start = Arc::new(Barrier::new(2));
+            let session = {
+                let (held, start) = (held.clone(), Arc::clone(&start));
+                tokio::task::spawn_blocking(move || {
+                    let _runtime = tokio::runtime::Handle::current();
+                    start.wait();
+                    let until = Instant::now() + Duration::from_secs(10);
+                    let was_held = held.hold(call, until).unwrap();
+                    (was_held, held.resume(peer, OFFER).unwrap())
+                })
+            };
+            start.wait();
+            let hung_up = slot.hang_up(owner).unwrap().expect("the call is running");
+            if hung_up.state == CallSlotState::AwaitingRedrive {
+                held.hang_up();
+            }
+            let (was_held, resumed) = session.await.unwrap();
+
+            let state = slot.current();
+            match (was_held, resumed) {
+                // The controller still owns the slot and releases it.
+                (false, _) => assert_eq!(state, CallSlotState::ActiveDirect),
+                (true, None) => assert_eq!(state, CallSlotState::Idle),
+                // The new session answers the offer and finds the hang-up.
+                (true, Some(resumed)) => {
+                    assert_eq!(state, CallSlotState::PendingIncoming);
+                    assert!(slot.is_hung_up(resumed));
+                }
+            }
         }
     }
 }

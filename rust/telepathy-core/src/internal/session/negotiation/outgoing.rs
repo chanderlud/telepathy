@@ -91,7 +91,7 @@ where
                     let hung_up = select! {
                         _ = self.wait_for_winning_dial(io.directory, peer) => false,
                         _ = io.state.stop_session.cancelled() => false,
-                        _ = io.state.end_call_requested(&self.call_slot) => true,
+                        _ = self.call_slot.hang_up_requested(args.contact.peer_id) => true,
                     };
                     let replaced = io.state.stop_session.is_cancelled()
                         || !io.directory.is_current(peer, io.state.id).await;
@@ -148,7 +148,7 @@ where
                                                 io.state.id,
                                                 deadline,
                                             ) => wait,
-                                            _ = io.state.end_call_requested(&self.call_slot) => {
+                                            _ = self.call_slot.hang_up_requested(args.contact.peer_id) => {
                                                 info!(event = "end_call_notified_waiting_replacement");
                                                 return Ok(HelloResponse::EndedSilently);
                                             }
@@ -435,7 +435,7 @@ where
                     .await?;
                     return Ok(OutgoingNegotiationOutcome::CallEnded);
                 }
-                _ = io.state.end_call_requested(call_slot) => {
+                _ = call_slot.hang_up_requested(peer) => {
                     info!(event = "end_call_notified_waiting_hello_ack");
                     // When our own collision winner replaced this session, tell the callee
                     // so it keeps its prompt for the call re-driven on the replacement.

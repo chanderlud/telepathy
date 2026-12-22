@@ -117,8 +117,14 @@ where
     ) -> Result<CallClose> {
         let state = io.state;
         let call_slot = &self.call_slot;
-        let Some(expected_active) = call_slot.activate_direct_call(call_state.peer)? else {
-            if state.stop_session.is_cancelled() {
+        let Some(expected_active) = io
+            .directory
+            .activate_call(call_state.peer, state.id)
+            .await?
+        else {
+            if state.stop_session.is_cancelled()
+                || !io.directory.is_current(call_state.peer, state.id).await
+            {
                 info!(
                     event = "call_handshake_slot_released_session_stopped",
                     peer.id = %call_state.peer
@@ -176,6 +182,13 @@ where
             self.overlay.hide();
             return Ok(CallClose::SessionLost);
         }
+        // The acceptance ends with the call. It goes before the slot does, so that the
+        // caller's next offer cannot use it.
+        if let Some(offer_id) = accepted_offer {
+            io.directory
+                .incoming_offers()
+                .retire_acceptance(peer, offer_id);
+        }
         let slot_released = call_slot.release_if_match(expected_active)?;
         if slot_released {
             // hide the overlay
@@ -184,8 +197,9 @@ where
         // Terminal `CallEnded` is emitted AFTER authoritative teardown: by this
         // point I/O is joined and the call slot has been released (when this
         // session still owns it), so a frontend reacting to it can place the next
-        // call. The emission never waits for the frontend. The session-stopped
-        // path stays silent (handled upstream as
+        // call. The emission never waits for the frontend. A call that another owner
+        // ended was reported there. A user who hung up as the session went away needs
+        // no notice of it. The session-stopped path stays silent (handled upstream as
         // `HandshakeDispatch::SessionStopped`); every other error path emits the
         // user-facing copy here.
         let terminal_payload = match result.as_ref() {
@@ -196,7 +210,12 @@ where
             }
             Err(_) => None,
         };
-        if let Some((message, remote)) = terminal_payload {
+        let hung_up_on_lost_session = matches!(&result, Ok(ending) if ending.close == CallClose::SessionLost)
+            && call_slot.is_hung_up(expected_active);
+        if let Some((message, remote)) = terminal_payload
+            && slot_released
+            && !hung_up_on_lost_session
+        {
             self.events
                 .call_state(CallState::CallEnded(message, remote));
         }
@@ -235,7 +254,8 @@ where
             .start_call_audio(
                 &call_state,
                 Some(io.state),
-                &io.state.end_call,
+                // The controller hears of stream errors, and nobody needs one after it.
+                &Arc::default(),
                 self.callbacks.statistics_callback(),
             )
             .await?;
@@ -296,7 +316,10 @@ where
                 CallEnding::notify(message, true, CallClose::SessionLost)
             }
             Ok(CallControllerOutcome::Silent) => CallEnding::silent(CallClose::Ended),
-            Ok(CallControllerOutcome::Replaced) => CallEnding::silent(CallClose::SessionLost),
+            Ok(CallControllerOutcome::Replaced) => {
+                let (message, remote) = session_stopped_notice();
+                CallEnding::notify(message, remote, CallClose::SessionLost)
+            }
             Err(error) => {
                 error!(event = "call_controller_error", error = %error);
                 let close = if error.is_session_critical() {
@@ -346,11 +369,11 @@ where
         let call_slot = &self.call_slot;
         // A hang-up or session teardown that landed during device setup ends the
         // call before the frontend hears of it, so it never sees a `Connected`
-        // that no `CallEnded` follows. The check is synchronous: a pending
-        // hang-up has stored its permit, which one poll consumes. Then emit the
+        // that no `CallEnded` follows. The check is synchronous: the slot has
+        // recorded a hang-up, which one poll finds. Then emit the
         // same best-effort goodbye the in-loop `end_call` branch does: a local
         // hang-up ends silently, a session teardown reports the end of the call.
-        let hang_up_pending = state.end_call_requested(call_slot).now_or_never().is_some();
+        let hang_up_pending = call_slot.hang_up_requested(peer).now_or_never().is_some();
         if hang_up_pending || state.stop_session.is_cancelled() {
             info!(
                 event = "call_controller_teardown_during_connected",
@@ -385,7 +408,7 @@ where
                     stream_errors_open = false;
                 }
                 // ends the call
-                _ = state.end_call_requested(call_slot) => {
+                _ = call_slot.hang_up_requested(peer) => {
                     write_message(io.send, &ProtocolMessage::goodbye()).await?;
                     state.expect_crossing_goodbye();
                     break Ok(CallControllerOutcome::Silent);
@@ -526,8 +549,8 @@ struct ControlledCall {
 /// How a direct call ends when a teardown signal won over the controller. A call whose
 /// session the backend removed (`stop_session` or the iteration's drain) reports `CallEnded`: the
 /// frontend did not ask for it. A local hang-up stays silent because the frontend
-/// initiated it, and so does a session replaced by a collision winner, whose call the
-/// caller re-drives on the replacement.
+/// initiated it. A session replaced by a collision winner reports only a call that the
+/// caller cannot re-drive on the replacement.
 async fn session_teardown_outcome(
     directory: &DirectoryHandle,
     peer: PublicKey,
@@ -544,7 +567,7 @@ async fn session_teardown_outcome(
 }
 
 /// What the frontend hears when a session went away under its call.
-fn session_stopped_notice() -> (String, bool) {
+pub(crate) fn session_stopped_notice() -> (String, bool) {
     let message = CallEndMessage::from_error(&ErrorKind::SessionStopped.into());
     (message.into_string(), false)
 }

@@ -241,6 +241,24 @@ impl IncomingOffers {
         })
     }
 
+    /// Whether a session other than `session` answers `offer_id` with the user's
+    /// acceptance now.
+    pub(crate) fn is_accepted_elsewhere(
+        &self,
+        peer: PublicKey,
+        offer_id: u64,
+        session: Uuid,
+    ) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.get(&peer).into_iter().flatten().any(|record| {
+            record.offer_id == offer_id
+                && matches!(
+                    record.offer.state,
+                    OfferState::Accepted { session: held, .. } if held != session
+                )
+        })
+    }
+
     /// When the user's acceptance of `offer_id` expires, if `session` was the last to
     /// use it and it has not expired yet.
     pub(crate) fn acceptance_expiry(

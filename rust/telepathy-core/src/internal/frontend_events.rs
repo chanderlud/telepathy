@@ -371,13 +371,28 @@ async fn deliver(
 }
 
 #[cfg(all(test, feature = "native"))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::native::NativeCallbacks;
     use iroh::SecretKey;
     use std::sync::atomic::Ordering::SeqCst;
     use std::time::Duration;
     use tokio::time::{sleep, timeout};
+
+    /// Events that nothing listens to, for tests that check state only.
+    pub(crate) fn silent_events() -> FrontendEvents {
+        FrontendEvents::new(Arc::new(NativeCallbacks::new(
+            |_, _, _, _| {},
+            |_| Box::pin(async { None }),
+            |_| Box::pin(async {}),
+            |_| Box::pin(async {}),
+            |_| Box::pin(async { Vec::new() }),
+            |_| Box::pin(async {}),
+            |_| Box::pin(async {}),
+            |_| Box::pin(async {}),
+            |_| Box::pin(async {}),
+        )))
+    }
 
     /// A status callback the frontend has not answered, counted while the
     /// dispatcher retains it.
