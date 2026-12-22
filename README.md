@@ -97,13 +97,13 @@ enables high quality real-time performance on any device with remarkably low res
 ## Media
 
 ### Main Screen
-![screenshot of telepathy main user interface](https://chanchan.dev/cdn-cgi/image/width=828,fit=scale-down,format=auto/images/projects/telepathy/cover.png)
+![screenshot of telepathy main user interface](https://chanchan.dev/cdn-cgi/image/width=828,fit=scale-down,format=auto/images/projects/telepathy/cover-v2.10.0.png)
 
 ### Settings
-![screenshot of telepathy settings user interface](https://chanchan.dev/cdn-cgi/image/width=828,fit=scale-down,format=auto/images/projects/telepathy/settings.png)
+![screenshot of telepathy settings user interface](https://chanchan.dev/cdn-cgi/image/width=828,fit=scale-down,format=auto/images/projects/telepathy/settings-v2.10.0.png)
 
 ### Direct Call
-![gif animation showing telepathy direct call](https://chanchan.dev/images/projects/telepathy/call.gif)
+![gif animation showing telepathy direct call](https://chanchan.dev/images/projects/telepathy/call-v2.10.0.gif)
 
 ## Learn More
 - Article: [chanchan.dev](https://chanchan.dev/work/telepathy)
