@@ -36,6 +36,8 @@ cargo build --manifest-path rust/Cargo.toml -p telepathy_core --lib
 flutter test test
 ```
 
+CI runs only the jobs a pull request's files need. Read `docs/CI.md` before adding or renaming a CI job, a build target or a top-level directory, or when a test starts reading a file outside its own area.
+
 Format only after cleanup is complete. Some Flutter tests load the debug `telepathy_core` library through `test/support/native_rust_lib.dart`, so build it before `flutter test`.
 
 ## Flutter UI

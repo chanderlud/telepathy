@@ -1,7 +1,7 @@
 ---
 title: Same Run Artifact Reuse for Platform Launch Smoke CI
 date: 2026-08-03
-last_updated: 2026-08-08
+last_updated: 2026-12-22
 category: docs/solutions/conventions/
 module: GitHub Actions CI
 problem_type: workflow_issue
@@ -17,6 +17,7 @@ related_components:
   - .github/workflows/ci.yml
   - .github/workflows/build-flutter.yml
   - .github/workflows/smoke.yml
+  - .github/scripts/select_jobs.py
 tags: [github-actions, smoke-ci, workflow-call, artifacts, flutter, platform-launch, ci]
 ---
 
@@ -105,8 +106,8 @@ the app to launch on its target runtime.
 
 When adding or changing a platform artifact, verify mapping in this order:
 
-1. Derive artifact name from `matrix.info.image` and `matrix.info.target` in
-   `.github/workflows/build-flutter.yml`.
+1. Derive artifact name from the `image` and `target` in `FLUTTER_BUILDS` in
+   `.github/scripts/select_jobs.py`, which supplies the `build-flutter.yml` matrix.
 2. Match that exact name in `actions/download-artifact@v8` in
    `.github/workflows/smoke.yml`.
 3. Inspect whether upload uses one path or the multi-path list. One path strips
@@ -114,7 +115,9 @@ When adding or changing a platform artifact, verify mapping in this order:
 4. Set Smoke launch path or web server directory to downloaded artifact shape.
 5. Keep iOS local simulator build unless a simulator-specific artifact replaces
    it.
-6. Run CI on a pull request and confirm every Smoke job passes. PR #93 is the
+6. Run CI on a pull request and confirm every Smoke job passes. A pull request
+   launches only the platforms it changes, so start a manual run when one is
+   skipped. See [CI.md](../../CI.md). PR #93 is the
    recorded green verification, with all 26 checks passing.
 
 When a Smoke job fails:

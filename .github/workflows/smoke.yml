@@ -7,6 +7,11 @@ name: Smoke
 
 on:
   workflow_call:
+    inputs:
+      builds:
+        description: "The builds input of the Build Flutter run to launch"
+        type: string
+        required: true
 
 concurrency:
   group: ${{ github.workflow }}-smoke-${{ github.ref }}
@@ -24,6 +29,7 @@ env:
 
 jobs:
   android:
+    if: ${{ contains(fromJSON(inputs.builds).*.target, 'apk') }}
     runs-on: ubuntu-latest
     name: Launch on Android emulator
     steps:
@@ -66,6 +72,7 @@ jobs:
             if grep -E "$STARTUP_ERRORS|FATAL EXCEPTION|UnsatisfiedLinkError" logcat.txt; then exit 1; else test "$?" -eq 1; fi
 
   ios:
+    if: ${{ contains(fromJSON(inputs.builds).*.target, 'ios') }}
     runs-on: macos-15
     name: Launch on iOS simulator
     steps:
@@ -129,6 +136,7 @@ jobs:
           fi
 
   macos:
+    if: ${{ contains(fromJSON(inputs.builds).*.target, 'macos') }}
     runs-on: macos-15
     name: Launch on macOS
     # CI builds the app without a certificate, and the data protection
@@ -164,6 +172,7 @@ jobs:
           fi
 
   linux:
+    if: ${{ contains(fromJSON(inputs.builds).*.target, 'linux') }}
     runs-on: ubuntu-24.04
     name: Launch on Linux
     steps:
@@ -203,6 +212,7 @@ jobs:
           dbus-run-session -- /tmp/smoke.sh
 
   windows:
+    if: ${{ contains(fromJSON(inputs.builds).*.target, 'windows') }}
     runs-on: windows-2022
     name: Launch on Windows
     steps:

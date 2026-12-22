@@ -24,7 +24,7 @@ The most commonly relevant directories are:
 - `system-tests/`: Docker Compose-backed end-to-end and networking tests with unprivileged local and privileged CI entrypoints.
 - `assets/`: sounds, models, and icons bundled with the application.
 - `android/`, `ios/`, `linux/`, `macos/`, `windows/`, and `web/`: platform-specific build and integration files.
-- `.github/workflows/`: the authoritative CI configuration.
+- `.github/workflows/`: the authoritative CI configuration. Pull requests run only the jobs their changed files need, as described in [docs/CI.md](docs/CI.md).
 
 ## Development Requirements
 
