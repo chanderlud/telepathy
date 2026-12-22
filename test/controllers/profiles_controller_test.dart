@@ -12,6 +12,7 @@ import 'package:telepathy/core/rust/frb_generated.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/flutter/utils.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/models/index.dart';
 
 import '../support/native_rust_lib.dart';
 
@@ -448,6 +449,30 @@ void main() {
     expect(fixture.telepathy.commits, 1);
     expect(fixture.controller.activeProfile, replacementId);
     expect(fixture.controller.profiles.keys, <String>[replacementId]);
+  });
+
+  test('a saved room over the member limit survives a load and a save',
+      () async {
+    final members = [
+      for (int i = 0; i <= Room.maxMembers; i++) generateKeys().$1,
+    ];
+    const storage = FlutterSecureStorage();
+    await storage.write(
+      key: 'alpha-rooms',
+      value: jsonEncode({
+        'town-hall': {'nickname': 'Town hall', 'peerIds': members},
+      }),
+    );
+    final fixture = await _fixture();
+    expect(fixture.controller.rooms.values.single.peerIds,
+        hasLength(members.length));
+
+    await fixture.controller.saveRooms();
+
+    final restarted = await _fixture();
+    final Room room = restarted.controller.rooms.values.single;
+    expect(room.nickname, 'Town hall');
+    expect(room.peerIds, members);
   });
 }
 

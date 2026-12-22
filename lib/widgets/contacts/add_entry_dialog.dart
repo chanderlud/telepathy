@@ -9,6 +9,7 @@ import 'package:telepathy/core/utils/dialog_utils.dart';
 import 'package:telepathy/core/utils/room_format_utils.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 
 /// Opens the add contact / add room flow.
@@ -372,6 +373,11 @@ class _AddRoomFormState extends State<_AddRoomForm> {
     super.dispose();
   }
 
+  static const String _tooManyMembers =
+      'A room can have at most ${Room.maxMembers} members, including you';
+  static const String _nameTooLong =
+      'A room name can have at most ${Room.maxNameLength} characters';
+
   void _addPeerId(ProfilesController profilesController, String peerId) {
     final String trimmed = peerId.trim();
 
@@ -385,6 +391,9 @@ class _AddRoomFormState extends State<_AddRoomForm> {
       return;
     } else if (!profilesController.isValidPeerId(trimmed)) {
       setState(() => _error = 'The provided peer ID is invalid');
+      return;
+    } else if (_peerIds.length + 1 >= Room.maxMembers) {
+      setState(() => _error = _tooManyMembers);
       return;
     }
 
@@ -410,8 +419,20 @@ class _AddRoomFormState extends State<_AddRoomForm> {
       return;
     }
 
-    final invalid = parsed.peerIds
-        .firstWhereOrNull((p) => !profilesController.isValidPeerId(p.trim()));
+    // The local user is always a member, listed or not.
+    final Set<String> others = parsed.peerIds.toSet()
+      ..remove(profilesController.peerId);
+    if (others.length + 1 > Room.maxMembers) {
+      setState(() => _error = _tooManyMembers);
+      return;
+    }
+    if (parsed.nickname.length > Room.maxNameLength) {
+      setState(() => _error = _nameTooLong);
+      return;
+    }
+
+    final invalid =
+        others.firstWhereOrNull((p) => !profilesController.isValidPeerId(p));
     if (invalid != null) {
       setState(() => _error = 'Room details contain an invalid peer ID');
       return;
@@ -422,15 +443,16 @@ class _AddRoomFormState extends State<_AddRoomForm> {
       _nicknameInput.text = parsed.nickname;
       _peerIds
         ..clear()
-        ..addAll(parsed.peerIds
-            .map((p) => p.trim())
-            .where((p) => p.isNotEmpty && p != profilesController.peerId)
-            .toSet());
+        ..addAll(others);
     });
   }
 
   void _submit(ProfilesController profilesController) {
     final String nickname = _nicknameInput.text.trim();
+    if (nickname.length > Room.maxNameLength) {
+      setState(() => _error = _nameTooLong);
+      return;
+    }
 
     // the room must always contain the current profile's peer id
     final List<String> members = [..._peerIds];
