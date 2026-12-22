@@ -462,6 +462,7 @@ Future<ProfilesController> _seededProfilesController() async {
     storage: storage,
     options: options,
     roomHasher: ({required List<String> peers}) => peers.join('|'),
+    peerIdDeriver: ({required key}) => 'call-target-self-peer-id',
   );
   await controller.init(const <String>[]);
   addTearDown(controller.dispose);
@@ -488,6 +489,7 @@ Future<ProfilesController> _seedActiveProfile() async {
     storage: storage,
     options: options,
     roomHasher: ({required List<String> peers}) => peers.join('|'),
+    peerIdDeriver: ({required key}) => 'room-hangup-peer-id',
   );
   await controller.init(const <String>[]);
   expect(controller.hasActiveProfile, isTrue,
@@ -566,6 +568,7 @@ Future<_PendingIdentitySwitchFixture> _seedPendingIdentitySwitch({
     storage: storage,
     options: options,
     roomHasher: ({required List<String> peers}) => peers.join('|'),
+    peerIdDeriver: ({required key}) => 'peer-${key.first}',
   );
   await controller.init(const <String>[]);
   addTearDown(controller.dispose);

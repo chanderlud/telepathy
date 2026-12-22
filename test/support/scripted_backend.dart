@@ -208,6 +208,7 @@ Future<ProfilesController> seededProfilesController() async {
     contactFactory: ({required nickname, required peerId}) =>
         FakeContact(id: peerId, contactNickname: nickname),
     peerIdValidator: (String peerId) => peerId.trim().isNotEmpty,
+    peerIdDeriver: ({required key}) => 'audit-self-peer-id',
   );
   await controller.init(const <String>[]);
   addTearDown(controller.dispose);

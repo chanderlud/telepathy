@@ -1,4 +1,4 @@
-use crate::types::DartError;
+use crate::types::{DartError, IDENTITY_KEY_LENGTH_MESSAGE};
 use flutter_rust_bridge::frb;
 use iroh::{PublicKey, SecretKey};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -13,6 +13,16 @@ pub fn generate_keys() -> (String, Vec<u8>) {
     let peer_id = pair.public();
 
     (peer_id.to_string(), pair.to_bytes().to_vec())
+}
+
+/// The peer ID that belongs to the secret key of a profile.
+#[frb(sync)]
+pub fn peer_id_from_key(key: Vec<u8>) -> Result<String, DartError> {
+    let key: [u8; 32] = key
+        .try_into()
+        .map_err(|_| DartError::from(IDENTITY_KEY_LENGTH_MESSAGE.to_string()))?;
+
+    Ok(SecretKey::from_bytes(&key).public().to_string())
 }
 
 #[frb(sync)]

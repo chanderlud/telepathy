@@ -180,6 +180,7 @@ class Harness {
       contactFactory: ({required nickname, required peerId}) =>
           FakeContact(id: peerId, contactNickname: nickname),
       peerIdValidator: (String peerId) => peerId.trim().isNotEmpty,
+      peerIdDeriver: ({required key}) => 'layout-peer-id',
     );
     await profilesController.init(const <String>[]);
 
