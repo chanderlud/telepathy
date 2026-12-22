@@ -68,8 +68,6 @@ FLUTTER_APP_JOBS = frozenset({"lint_flutter", "test_flutter", "browser_tests"})
 # The first matching rule decides, so specific paths come before general ones.
 # A path that no narrower rule covers reaches the last rule and runs everything.
 RULES = (
-    # telepathy-cli's unit tests compile this file in.
-    Rule(("docs/CLI.md",), jobs=frozenset({"test_rust"})),
     # Nothing in CI reads these.
     Rule(("*.md", "docs/*", ".agents/*", "LICENSE", "scripts/*")),
     # Rust tests, benches and examples are not part of any shipped build.
@@ -112,8 +110,7 @@ RULES = (
     Rule(("linux/*",), flutter_targets=frozenset({"linux"})),
     Rule(("macos/*",), flutter_targets=frozenset({"macos"})),
     Rule(("windows/*",), flutter_targets=frozenset({"windows"})),
-    # Flutter tests read web/index.html and web/startup.js.
-    Rule(("web/*",), jobs=frozenset({"test_flutter", "browser_tests"})),
+    Rule(("web/*",), jobs=frozenset({"browser_tests"})),
     Rule(("system-tests/browser/*",), jobs=frozenset({"browser_tests"})),
     Rule(
         ("system-tests/scenarios/*", "system-tests/tests/*"),

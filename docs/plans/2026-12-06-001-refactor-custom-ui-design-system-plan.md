@@ -90,7 +90,7 @@ except for the mobile picker path listed under Still to do:
 - A finished or failed profile deletion closes only its own confirmation. A contact whose call is accepted over an open editor can be neither deleted nor renamed.
 - System Back asks before discarding unsaved network settings, and a Settings page with nothing below it keeps the platform back behavior.
 - Copying a saved attachment places a `file://` URI on the clipboard.
-- Mock mode provides every provider the real app does, overlay included; a parity test keeps the two lists equal.
+- Mock mode provides every provider the real app does, overlay included; both build the list with `appProviders`.
 - A missing theme is reported in debug builds instead of silently falling back to the default palette.
 - The architecture test also rejects SDK implementation imports, conditional imports, analyzer suppressions and app imports inside `lib/ui`.
 - The smoke jobs fail on a logged start-up error, where a negated `grep` under `set -e` never did. That showed the iOS app panicking over its trace file, which no longer fails start-up, and the macOS app stopping when the keychain refused its unsigned CI build. The app now starts with a session-only profile and says so. [What the smoke jobs could not see](../solutions/runtime-errors/startup-failures-the-smoke-jobs-could-not-see.md)
@@ -267,7 +267,7 @@ The duplicate status colors collapse as follows:
 
 Spacing inside the height-capped call-details stack is not rounded to the scale, because that layout depends on its exact pixel sum.
 
-`web/index.html` repeats `#222425` and `#5538e5` for the loading screen, and `test/web/loading_screen_test.dart` checks for both values. Any palette change must update both files.
+`web/index.html` repeats `#222425` and `#5538e5` for the loading screen. Any palette change must update both files.
 
 ### Components
 

@@ -1,0 +1,42 @@
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:telepathy/screens/settings/sections/overlay.dart';
+
+import '../../support/mock_app.dart';
+import '../../widgets/home/support/layout_harness.dart';
+
+/// Opens every settings section on the provider list the real app uses. A
+/// section that reads a type missing from that list throws while building.
+void main() {
+  setUpAll(Harness.loadAppFont);
+
+  testWidgets('every section in the settings menu opens',
+      (WidgetTester tester) async {
+    final MockApp app = await MockApp.create('demo');
+    await app.pump(tester);
+    await openSettings(tester);
+
+    for (final (String menuItem, Finder content) in <(String, Finder)>[
+      ('General', find.text('Check for updates on launch')),
+      ('Audio & Video', find.text('Audio Options')),
+      ('Profiles', find.bySemanticsLabel('Create Profile')),
+      ('Networking', find.text('Use Custom Relays')),
+      ('View Log', find.text('Search')),
+    ]) {
+      await tester.tap(find.text(menuItem));
+      await settle(tester);
+      expect(tester.takeException(), isNull, reason: menuItem);
+      expect(content, findsOneWidget, reason: menuItem);
+    }
+  });
+
+  // The menu lists this section only on Windows.
+  testWidgets('the overlay section opens', (WidgetTester tester) async {
+    final MockApp app = await MockApp.create('demo');
+    await app.pump(tester,
+        home: const SingleChildScrollView(child: OverlaySettings()));
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Font Size'), findsOneWidget);
+  });
+}

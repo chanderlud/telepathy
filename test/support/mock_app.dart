@@ -4,16 +4,14 @@ import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:provider/provider.dart';
 import 'package:provider/single_child_widget.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+import 'package:telepathy/app_providers.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/overlay.dart' as rust;
-import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/testing/mock_backend.dart';
 import 'package:telepathy/models/index.dart';
@@ -139,21 +137,20 @@ class MockApp {
     );
   }
 
-  List<SingleChildWidget> get providers => <SingleChildWidget>[
-        ChangeNotifierProvider<ProfilesController>.value(value: profiles),
-        ChangeNotifierProvider<AudioSettingsController>.value(
-            value: audioSettings),
-        ChangeNotifierProvider<PreferencesController>.value(value: preferences),
-        ChangeNotifierProvider<InterfaceController>.value(value: interface),
-        ChangeNotifierProvider<NetworkSettingsController>.value(value: network),
-        ChangeNotifierProvider<StateController>.value(value: state),
-        ChangeNotifierProvider<StatisticsController>.value(value: statistics),
-        ChangeNotifierProvider<ChatStateController>.value(value: chat),
-        ChangeNotifierProvider<AudioDevices>.value(value: audioDevices),
-        Provider<Telepathy>.value(value: telepathy),
-        Provider<SoundPlayer>.value(value: mock.soundPlayer),
-        Provider<rust.Overlay>.value(value: overlay),
-      ];
+  List<SingleChildWidget> get providers => appProviders(
+        profilesController: profiles,
+        audioSettingsController: audioSettings,
+        networkSettingsController: network,
+        preferencesController: preferences,
+        interfaceController: interface,
+        stateController: state,
+        statisticsController: statistics,
+        chatStateController: chat,
+        audioDevices: audioDevices,
+        telepathy: telepathy,
+        soundPlayer: mock.soundPlayer,
+        overlay: overlay,
+      );
 
   /// Pumps [home] (the real home page by default) in the production shell
   /// at [size] and lets it settle.

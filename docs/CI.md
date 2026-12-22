@@ -25,12 +25,11 @@ platform.
 | Changed files | Jobs |
 | --- | --- |
 | Markdown, `docs/`, `.agents/`, `scripts/` | None |
-| `docs/CLI.md` | Rust tests, because a `telepathy-cli` test compiles it in |
 | `lib/`, `rust_builder/`, fonts, icons | Flutter lint and tests, all app builds, launch checks, browser tests |
 | `pubspec.*`, generated bindings | The same, and the bindings check |
 | `test/` | Flutter lint and tests |
 | `android/`, `ios/`, `linux/`, `macos/`, `windows/` | That platform's build and launch check |
-| `web/` | Flutter tests, web build, browser tests |
+| `web/` | Web build, browser tests |
 | Rust tests, benches and examples | Rust lint and tests |
 | `rust/telepathy-cli/` | Rust lint, tests and builds, system tests, browser tests |
 | `system-tests/scenarios/`, `system-tests/tests/` | System tests |
@@ -67,24 +66,18 @@ patterns, `*` also matches `/`.
 
 A path without a rule of its own runs every job. Add a rule only after checking
 that nothing else reads the path, including tests, build scripts and
-`include_str!`. Several rules exist because one area reads another's files:
-`telepathy-core` tests open `assets/sounds/`, and Flutter tests read
-`web/index.html`.
+`include_str!`. One area can read another's files: `telepathy-core` tests open
+`assets/sounds/`, so those assets run every job.
 
-Run the tests after changing the rules, `ci.yml` or `smoke.yml`. They need
-PyYAML, and CI runs them before each selection:
+Run the tests after changing the rules. CI runs them before each selection:
 
 ```sh
 python3 .github/scripts/test_select_jobs.py
 ```
 
-They fail when:
-
-- a job in `ci.yml` is missing from `ALL_JOBS` or lacks its condition
-- a rule no longer matches any tracked file, for example after a rename
-- Rust code or a Flutter test names a file outside its area that does not select
-  its tests. The scan finds quoted `../` paths in Rust and `File('...')` in
-  Dart. Paths assembled at run time need a rule checked by hand.
+They run the selector on sample paths and real merges, and fail when a rule no
+longer matches any tracked file, for example after a rename. They do not read
+the workflows, so check a new job's condition against the steps below.
 
 ### Add a job
 

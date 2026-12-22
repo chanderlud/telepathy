@@ -94,28 +94,28 @@ impl From<ChatMessage> for Event {
 mod tests {
     use super::Event;
     use crate::output::OutputLine;
-    use serde_json::Value;
+    use serde_json::json;
     use telepathy_core::types::{
         VideoLifecycleEvent, VideoPhase, VideoRole, VideoSessionId, VideoSessionIdentity,
         VideoSource, VideoTerminalReason,
     };
 
     #[test]
-    fn documented_video_lifecycle_events_match_cli_output() {
-        let examples: Vec<Value> = include_str!("../../../docs/CLI.md")
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|line| line["type"] == "video_lifecycle")
-            .collect();
+    fn video_lifecycle_events_serialize_to_the_cli_wire_format() {
         let identity = VideoSessionIdentity {
             peer_id: "d8f8e38461a0f93fa52ea93ad61734b64b8c7b94348d3044162f63c48a8c1d11".into(),
             session_id: VideoSessionId([
                 15, 12, 98, 46, 92, 187, 72, 6, 157, 99, 114, 113, 212, 7, 129, 50,
             ]),
         };
-        for (phase, reason) in [
-            (VideoPhase::Active, None),
-            (VideoPhase::Terminal, Some(VideoTerminalReason::Stopped)),
+        for (phase, reason, wire_phase, wire_reason) in [
+            (VideoPhase::Active, None, "Active", json!(null)),
+            (
+                VideoPhase::Terminal,
+                Some(VideoTerminalReason::Stopped),
+                "Terminal",
+                json!("Stopped"),
+            ),
         ] {
             let line = OutputLine::Event {
                 event: Event::VideoLifecycle {
@@ -128,10 +128,24 @@ mod tests {
                     },
                 },
             };
-            let serialized = serde_json::to_value(line).expect("CLI event serializes");
-            assert!(
-                examples.contains(&serialized),
-                "missing documented example for {serialized}"
+            assert_eq!(
+                serde_json::to_value(line).expect("CLI event serializes"),
+                json!({
+                    "kind": "event",
+                    "type": "video_lifecycle",
+                    "event": {
+                        "identity": {
+                            "peer_id": "d8f8e38461a0f93fa52ea93ad61734b64b8c7b94348d3044162f63c48a8c1d11",
+                            "session_id": [
+                                15, 12, 98, 46, 92, 187, 72, 6, 157, 99, 114, 113, 212, 7, 129, 50
+                            ],
+                        },
+                        "role": "Sender",
+                        "source": "Display",
+                        "phase": wire_phase,
+                        "terminal_reason": wire_reason,
+                    },
+                })
             );
         }
     }
