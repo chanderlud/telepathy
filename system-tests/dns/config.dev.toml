@@ -19,5 +19,6 @@ origins = ["dns.iroh.test.", "."]
 rr_a = "127.0.0.1"
 rr_ns = "ns1.irohdns.example."
 
+# Tests publish through the PKARR relay and need no public DHT.
 [mainline]
-enabled = true
+enabled = false
