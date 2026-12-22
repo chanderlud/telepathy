@@ -11,6 +11,7 @@ import 'package:provider/provider.dart';
 import 'package:telepathy/app.dart';
 import 'package:telepathy/app_providers.dart';
 import 'package:telepathy/controllers/index.dart';
+import 'package:telepathy/core/utils/unseen_call.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/overlay.dart';
@@ -112,6 +113,9 @@ Future<void> main(List<String> args) async {
 
   final chatStateController = ChatStateController(soundPlayer, stateController);
 
+  // The callbacks below reach the backend that they are passed to.
+  late final Telepathy telepathy;
+
   /// called when there is an incoming call
   FutureOr<bool> acceptCall(
       (String id, Uint8List? ringtone, FrontendNotify cancel) record) async {
@@ -177,7 +181,8 @@ Future<void> main(List<String> args) async {
 
   /// called when the call state changes
   FutureOr<void> callState(CallState state) async {
-    if (!stateController.hasLiveCall) {
+    if (await isForUnseenCall(state,
+        stateController: stateController, telepathy: telepathy)) {
       return;
     }
 
@@ -259,7 +264,7 @@ Future<void> main(List<String> args) async {
       managerActive: stateController.setSessionManager,
       videoLifecycle: stateController.videoLifecycle);
 
-  final telepathy = Telepathy(
+  telepathy = Telepathy(
       host: host,
       networkConfig: networkSettingsController.networkConfig,
       screenshareConfig: networkSettingsController.screenshareConfig,
