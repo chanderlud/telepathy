@@ -1,27 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:telepathy/core/utils/console.dart';
 
-class AvailableUpdate {
-  final String version;
-  final Uri releaseUrl;
-
-  const AvailableUpdate({required this.version, required this.releaseUrl});
-}
-
 class UpdateCheckResult {
-  final AvailableUpdate? availableUpdate;
+  /// The newer version, or null when there is none.
+  final String? availableVersion;
   final String? error;
 
-  const UpdateCheckResult._({this.availableUpdate, this.error});
+  const UpdateCheckResult._({this.availableVersion, this.error});
 
   const UpdateCheckResult.upToDate() : this._();
 
-  const UpdateCheckResult.updateAvailable(AvailableUpdate update)
-      : this._(availableUpdate: update);
+  const UpdateCheckResult.updateAvailable(String version)
+      : this._(availableVersion: version);
 
   const UpdateCheckResult.failed(String message) : this._(error: message);
 
@@ -29,6 +24,16 @@ class UpdateCheckResult {
 }
 
 class UpdateChecker {
+  /// Whether there is anything to update. The web app is always the version
+  /// its host serves.
+  static const bool supported = !kIsWeb;
+
+  /// Where a user gets a newer version. It is fixed, so a response cannot
+  /// choose what the browser opens.
+  static final Uri releasePage = Uri.parse(
+    'https://github.com/chanderlud/telepathy/releases/latest',
+  );
+
   final http.Client? _client;
   final Future<String> Function() _installedVersion;
 
@@ -66,25 +71,15 @@ class UpdateChecker {
       }
 
       final tagName = body['tag_name'];
-      final releaseUrl = body['html_url'];
-      if (tagName is! String || releaseUrl is! String) {
-        return _failure('GitHub release data is missing required fields');
-      }
-
-      final parsedReleaseUrl = Uri.tryParse(releaseUrl);
-      if (parsedReleaseUrl == null ||
-          !parsedReleaseUrl.hasScheme ||
-          !parsedReleaseUrl.hasAuthority) {
-        return _failure('GitHub release URL is invalid');
+      if (tagName is! String) {
+        return _failure('GitHub release data has no version');
       }
 
       if (!isNewerVersion(tagName, installedVersion)) {
         return const UpdateCheckResult.upToDate();
       }
 
-      return UpdateCheckResult.updateAvailable(
-        AvailableUpdate(version: tagName, releaseUrl: parsedReleaseUrl),
-      );
+      return UpdateCheckResult.updateAvailable(tagName);
     } catch (error) {
       return _failure('Update check failed: $error');
     } finally {

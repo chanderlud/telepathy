@@ -12,6 +12,10 @@ Telepathy is not an anonymity service. Direct peers may learn each other's netwo
 
 Content is readable at each endpoint. Recipients, compromised devices, operating systems, browsers, or local malware may save, record, copy, or disclose it.
 
+## Update checks
+
+Native builds ask GitHub whether a newer version exists each time they start, and when you select **Check for updates** in the settings. The request goes to `api.github.com` and identifies itself as `Telepathy-Update-Checker`. It contains no Endpoint ID, contact, or other profile data, but GitHub receives your IP address and the time of the request under its own [Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement). Turn off **Check for updates on launch** in the settings to stop the automatic check. The web app does not check for updates.
+
 ## Data stored on your device
 
 Profile private keys, Endpoint IDs, nicknames, contacts, and rooms are stored using `flutter_secure_storage`. Ordinary application, audio, and network settings are stored using `shared_preferences`.

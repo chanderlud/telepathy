@@ -49,9 +49,9 @@ class GeneralSettingsState extends State<GeneralSettings> {
       _checkingForUpdates = false;
     });
 
-    final update = result.availableUpdate;
-    if (update != null) {
-      await showUpdateAvailableDialog(context, update);
+    final version = result.availableVersion;
+    if (version != null) {
+      await showUpdateAvailableDialog(context, version);
       return;
     }
 
@@ -112,33 +112,36 @@ class GeneralSettingsState extends State<GeneralSettings> {
             width: 200,
             height: 25,
           ),
-          SizedBox(
-            width: width,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Text(
-                    'Check for updates on launch',
-                    style: context.tp.type.label,
+          if (UpdateChecker.supported) ...[
+            SizedBox(
+              width: width,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Check for updates on launch',
+                      style: context.tp.type.label,
+                    ),
                   ),
-                ),
-                TpSwitch(
-                  value: preferencesController.automaticUpdateChecks,
-                  onChanged: preferencesController.updateAutomaticUpdateChecks,
-                  semanticLabel: 'Check for updates on launch',
-                ),
-              ],
+                  TpSwitch(
+                    value: preferencesController.automaticUpdateChecks,
+                    onChanged:
+                        preferencesController.updateAutomaticUpdateChecks,
+                    semanticLabel: 'Check for updates on launch',
+                  ),
+                ],
+              ),
             ),
-          ),
-          TpButton(
-            label: _checkingForUpdates
-                ? 'Checking for updates...'
-                : 'Check for updates',
-            onPressed: _checkingForUpdates ? null : _checkForUpdates,
-            width: 200,
-            height: 25,
-          ),
+            TpButton(
+              label: _checkingForUpdates
+                  ? 'Checking for updates...'
+                  : 'Check for updates',
+              onPressed: _checkingForUpdates ? null : _checkForUpdates,
+              width: 200,
+              height: 25,
+            ),
+          ],
         ],
       ),
     );

@@ -5,12 +5,12 @@ import 'package:telepathy/core/utils/update_checker.dart';
 
 void main() {
   group('UpdateChecker.check', () {
-    test('returns release details when GitHub has a newer version', () async {
+    test('returns the version when GitHub has a newer version', () async {
       final checker = UpdateChecker(
         client: MockClient((request) async {
           expect(request.headers['user-agent'], 'Telepathy-Update-Checker');
           return http.Response(
-            '{"tag_name":"v2.9.0","html_url":"https://github.com/chanderlud/telepathy/releases/tag/v2.9.0"}',
+            '{"tag_name":"v2.9.0"}',
             200,
           );
         }),
@@ -20,20 +20,14 @@ void main() {
       final result = await checker.check();
 
       expect(result.failed, isFalse);
-      expect(result.availableUpdate?.version, 'v2.9.0');
-      expect(
-        result.availableUpdate?.releaseUrl,
-        Uri.parse(
-          'https://github.com/chanderlud/telepathy/releases/tag/v2.9.0',
-        ),
-      );
+      expect(result.availableVersion, 'v2.9.0');
     });
 
     test('returns up to date when installed version matches', () async {
       final checker = UpdateChecker(
         client: MockClient(
           (_) async => http.Response(
-            '{"tag_name":"v2.8.1","html_url":"https://github.com/chanderlud/telepathy/releases/tag/v2.8.1"}',
+            '{"tag_name":"v2.8.1"}',
             200,
           ),
         ),
@@ -43,7 +37,7 @@ void main() {
       final result = await checker.check();
 
       expect(result.failed, isFalse);
-      expect(result.availableUpdate, isNull);
+      expect(result.availableVersion, isNull);
     });
 
     test('returns failure for a GitHub API error', () async {
@@ -55,7 +49,7 @@ void main() {
       final result = await checker.check();
 
       expect(result.failed, isTrue);
-      expect(result.availableUpdate, isNull);
+      expect(result.availableVersion, isNull);
     });
 
     test('returns failure for malformed release data', () async {
@@ -68,7 +62,7 @@ void main() {
       final result = await checker.check();
 
       expect(result.failed, isTrue);
-      expect(result.availableUpdate, isNull);
+      expect(result.availableVersion, isNull);
     });
   });
 
