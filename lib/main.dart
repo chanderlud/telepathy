@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences/util/legacy_to_async_migration_util.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/app.dart';
+import 'package:telepathy/app_providers.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';
@@ -311,27 +312,20 @@ Future<void> main(List<String> args) async {
 
   runApp(
     MultiProvider(
-      providers: [
-        ChangeNotifierProvider<ProfilesController>.value(
-            value: profilesController),
-        ChangeNotifierProvider<AudioSettingsController>.value(
-            value: audioSettingsController),
-        ChangeNotifierProvider<NetworkSettingsController>.value(
-            value: networkSettingsController),
-        ChangeNotifierProvider<PreferencesController>.value(
-            value: preferencesController),
-        ChangeNotifierProvider<InterfaceController>.value(
-            value: interfaceController),
-        ChangeNotifierProvider<StateController>.value(value: stateController),
-        ChangeNotifierProvider<StatisticsController>.value(
-            value: statisticsController),
-        ChangeNotifierProvider<ChatStateController>.value(
-            value: chatStateController),
-        ChangeNotifierProvider<AudioDevices>.value(value: audioDevices),
-        Provider<Telepathy>.value(value: telepathy),
-        Provider<SoundPlayer>.value(value: soundPlayer),
-        Provider<Overlay>.value(value: overlay),
-      ],
+      providers: appProviders(
+        profilesController: profilesController,
+        audioSettingsController: audioSettingsController,
+        networkSettingsController: networkSettingsController,
+        preferencesController: preferencesController,
+        interfaceController: interfaceController,
+        stateController: stateController,
+        statisticsController: statisticsController,
+        chatStateController: chatStateController,
+        audioDevices: audioDevices,
+        telepathy: telepathy,
+        soundPlayer: soundPlayer,
+        overlay: overlay,
+      ),
       child: const TelepathyApp(),
     ),
   );

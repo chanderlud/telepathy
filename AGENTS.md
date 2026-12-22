@@ -66,6 +66,11 @@ A test should fail when someone subtly breaks the feature it covers, so it has t
 - Use realistic fixtures: people get realistic names and attributes, and data includes edge cases such as empty strings, Unicode, and boundary values.
 - Cover the happy path and each failure mode the feature has: validation errors, auth failures, downstream failures, and edge cases.
 - Assert on results. A test that only checks that no exception was raised, or that imports a class that doesn't exist, proves nothing.
+- Never write a test that reads a doc, source file, script, workflow, config file or test scenario from this repository and asserts on its contents. This covers `include_str!`, `readAsStringSync`, `read_text`, parsing the file first, and grepping it.
+  - Run the code and assert on what it does. Write an expected wire format as a value inside the test.
+  - When two places must agree, have both use one typed definition so that a mismatch fails to compile.
+  - When nothing can run the file, add no test for it. Keeping docs accurate is a review task.
+  - Tests may load files that the code under test takes as input, such as assets, codec samples and the scenarios the system tests run. A lint that bans a pattern across the whole codebase, such as `test/architecture/design_system_test.dart`, is also allowed. It must not require any particular file to contain particular text.
 - When you report that tests pass, include the test output.
 
 ## API Design

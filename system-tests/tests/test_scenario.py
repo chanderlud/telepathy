@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 
 import pytest
 
@@ -88,26 +87,3 @@ async def test_expect_absent_fails_for_event_emitted_during_step_observation() -
             )
     finally:
         asyncio.sleep = original_sleep
-
-
-def test_simultaneous_call_absence_starts_before_accept_call() -> None:
-    scenario_path = (
-        Path(__file__).parents[1]
-        / "scenarios"
-        / "session_simultaneous_dial_then_call.yaml"
-    )
-    scenario = ScenarioRunner().load(scenario_path)
-    steps = scenario["steps"]
-    accept_steps = [
-        step
-        for step in steps
-        if step.get("send", {}).get("cmd") == "accept_call"
-    ]
-
-    assert len(accept_steps) == 1
-    assert accept_steps[0]["expect_absent"] == {
-        "type": "accept_call_prompt",
-        "timeout": 5.0,
-    }
-    accept_index = steps.index(accept_steps[0])
-    assert not any("expect_absent" in step for step in steps[accept_index + 1 :])
