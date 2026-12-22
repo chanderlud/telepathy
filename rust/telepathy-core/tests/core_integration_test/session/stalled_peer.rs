@@ -22,7 +22,7 @@ use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::call::slot::CallSlotState;
 use telepathy_core::types::{CallState, CodecConfig, Contact, SessionStatus};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
 use tokio_util::bytes::Bytes;
 
 /// Smaller than any control frame, even after [read_frame_start], so every write
@@ -372,6 +372,57 @@ async fn a_start_is_refused_while_the_contacts_only_session_finishes() {
         .expect("the start is answered");
 
     assert!(started.is_err(), "no session can place this call");
+    assert_eq!(peer.slot(), CallSlotState::Idle);
+    peer.shut_down_promptly().await;
+}
+
+/// The first session sent the whole offer. The second one never gets it onto the wire,
+/// which must not give the caller more time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redriven_offer_that_is_never_sent_expires_with_the_first_one() {
+    let mut peer = ScriptedContact::dial(OPEN_WINDOW).await;
+    peer.client
+        .telepathy
+        .start_call(&peer.contact)
+        .await
+        .unwrap();
+    assert!(matches!(
+        read_scripted_control(&mut peer.recv).await,
+        ScriptedControl::Hello { .. }
+    ));
+    let offered_at = Instant::now();
+    let (_candidate, _send, mut recv) =
+        open_scripted_session_with_window(&peer.endpoint, peer.client_id, STALLING_WINDOW).await;
+    wait_for_log_line(
+        &[
+            "session_candidate_keepalive_received",
+            &peer.contact.get_peer_id().to_string(),
+        ],
+        "the second connection waits behind the first",
+    )
+    .await;
+    peer.connection.close(0u32.into(), b"replaced");
+    // The offer again.
+    read_frame_start(&mut recv).await;
+
+    let ended = async {
+        while !call_state_snapshot(&peer.states)
+            .iter()
+            .any(|state| matches!(state, CallState::CallEnded(..)))
+        {
+            sleep(Duration::from_millis(25)).await;
+        }
+    };
+    timeout_at(
+        offered_at + PAST_THE_OFFER_WINDOW + Duration::from_secs(2),
+        ended,
+    )
+    .await
+    .expect("the offer expires at its first deadline");
+    assert!(
+        offered_at.elapsed() > PAST_THE_OFFER_WINDOW - Duration::from_secs(1),
+        "the re-drive keeps the whole window of the first offer"
+    );
     assert_eq!(peer.slot(), CallSlotState::Idle);
     peer.shut_down_promptly().await;
 }

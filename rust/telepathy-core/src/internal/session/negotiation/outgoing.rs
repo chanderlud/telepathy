@@ -387,9 +387,9 @@ where
         info!(event = "outgoing_negotiation_waiting_hello_ack", peer.id = %peer, offer.id = offer_id);
         // One deadline per offer, set once its first Hello is written, which a large
         // ringtone or chat ahead of it can delay. A re-drive of the same offer on a
-        // collision replacement keeps it, and messages that keep the negotiation going
-        // (KeepAlive in particular) never restart it.
-        let mut hello_deadline: Option<Instant> = None;
+        // collision replacement keeps it from the start, and messages that keep the
+        // negotiation going (KeepAlive in particular) never restart it.
+        let mut hello_deadline = io.directory.offers().recorded_deadline(offer_id);
 
         // Set when a Goodbye arrives mid-negotiation: a room teardown goodbye from the
         // previous generation can cross with a fresh join (end_call followed by an

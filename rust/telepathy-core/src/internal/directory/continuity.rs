@@ -65,6 +65,15 @@ impl OutgoingOffers {
         }
     }
 
+    /// The caller's deadline for `offer_id`, if an earlier `Hello` for it was written.
+    pub(crate) fn recorded_deadline(&self, offer_id: u64) -> Option<Instant> {
+        self.current
+            .lock()
+            .unwrap()
+            .filter(|held| held.offer_id == offer_id)
+            .and_then(|held| held.deadline)
+    }
+
     /// The offer id of the pending outgoing call with slot `generation`, once its
     /// negotiation has assigned one.
     pub(crate) fn offer_id_for(&self, generation: u64) -> Option<u64> {
