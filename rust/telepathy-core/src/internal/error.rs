@@ -1,4 +1,5 @@
 pub use crate::internal::messages::GoodbyeReason;
+use crate::internal::room::MAX_ROOM_MEMBERS;
 #[cfg(target_family = "wasm")]
 use flutter_rust_bridge::for_generated::futures::channel::oneshot::Canceled;
 use iroh::KeyParsingError;
@@ -77,6 +78,8 @@ pub enum ErrorKind {
     /// A chat message has too much text, too many attachments or too long an
     /// attachment name.
     ChatOverLimits,
+    /// A room was joined with more members than a room can have.
+    RoomTooLarge,
     MpscSend,
     InvalidModel,
     /// The frontend fell too far behind on a call's observations (unanswered
@@ -283,6 +286,8 @@ impl Display for Error {
                 ErrorKind::ChatOverLimits =>
                     "The message or an attachment name is too long, or it has too many attachments"
                         .to_string(),
+                ErrorKind::RoomTooLarge =>
+                    format!("A room can have at most {MAX_ROOM_MEMBERS} members"),
                 ErrorKind::MpscSend => "Channel closed (mpsc send failed)".to_string(),
                 ErrorKind::InvalidModel => "Invalid RNN model".to_string(),
                 ErrorKind::FrontendUnresponsive =>
