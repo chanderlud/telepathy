@@ -1,0 +1,46 @@
+name: Star History
+
+# Renders the README's star history chart. The master ruleset only accepts
+# changes through pull requests, so the SVGs are committed to the star-history
+# branch and the README loads them from there.
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [ master ]
+    paths:
+      - .github/scripts/star_history.py
+      - .github/workflows/star-history.yml
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    name: Update Star History
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Render chart
+        run: python3 .github/scripts/star_history.py "$RUNNER_TEMP/star-history"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Commit chart
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch --depth=1 origin star-history; then
+            git switch -C star-history FETCH_HEAD
+          else
+            git switch --orphan star-history
+          fi
+          cp "$RUNNER_TEMP"/star-history/*.svg .
+          git add -- *.svg
+          git diff --cached --quiet && exit 0
+          git commit -m "Update star history chart"
+          git push origin star-history
