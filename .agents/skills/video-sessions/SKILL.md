@@ -1,11 +1,11 @@
 ---
 name: video-sessions
-description: Rules and tests for Telepathy video sessions, such as screenshare, in telepathy-core and Flutter. Use before changing rust/telepathy-core/src/internal/video/, rust/telepathy-core/src/internal/call/controller/tests.rs, or Flutter video state.
+description: Invariants, wire rules and tests for Telepathy video sessions such as screenshare. Use when changing video code in telepathy-core, how the call controller drives it, or Flutter video state.
 ---
 
 # Video Sessions
 
-This skill lists the rules that keep the video designs intact. The reasoning is in
+The reasoning behind these rules is in
 [the teardown pattern](../../../docs/solutions/architecture-patterns/joined-video-session-teardown.md),
 [the control envelope pattern](../../../docs/solutions/architecture-patterns/video-control-envelope.md), and
 [capability probing](../../../docs/solutions/architecture-patterns/adapter-safe-video-capabilities.md).
@@ -58,4 +58,4 @@ cargo nextest run --manifest-path rust/Cargo.toml -p telepathy_core --test core_
 flutter test test/controllers/state_controller_test.dart test/widgets/call/call_controls_test.dart
 ```
 
-After public API changes, use the frb-bindings skill.
+After changing the public API, use the `frb-bindings` skill.

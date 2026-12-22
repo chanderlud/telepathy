@@ -1,127 +1,67 @@
 ---
 name: system-test-artifact-analysis
-description: Classify Telepathy system-test failures from their debug.json artifacts and per-actor event timelines. Use when investigating a failed system_tests CI job or local system-test artifacts.
+description: Diagnose Telepathy system-test failures from their debug.json artifacts and per-actor event timelines. Use when a system_tests CI job fails or a local run leaves failure artifacts. To run the suite, use system-tests.
 ---
 
 # System Test Artifact Analysis
 
-Analyze `debug.json` failure artifacts produced by `system-tests/` (CI job
-`system_tests / System Tests [sweep N, seed <run>-<N>]`). Goal: reconstruct the
-exact event sequence per actor, classify the failure (product bug vs
-environmental flake vs scenario bug), and produce a fix or a deterministic
-integration recreation.
+Reconstruct what each actor did, then decide whether the failure is a product bug, an environment problem or a scenario bug before changing anything.
 
-## When to Use
-
-- A `system_tests` CI job (or `System Tests Nightly`) went red.
-- You have, or can download, `system-tests-artifacts-*` from a run.
-
-## Getting the Artifacts
+## Get the artifacts
 
 ```sh
-gh run list --branch <branch> --limit 5            # find the run
+gh run list --branch <branch> --limit 5
 gh run view <run-id> --json jobs --jq '.jobs[] | select(.conclusion=="failure") | {name, databaseId}'
 gh run download <run-id> --dir /tmp/artifacts -p "system-tests-artifacts-*"
 ```
 
-One directory per failed attempt: `tests_test_scenarios.py__<test>_<iter>-<profile>___<timestamp>/debug.json`.
-Sweeps differ only by seed (`<run-id>-<sweep-index>`); the same test failing on
-several sweeps at once means near-deterministic under CI timing. A failure
-repeating on the same sweep across runs but not others means seed-dependent
-ordering.
+There is one directory per failed attempt, named `tests_test_scenarios.py__<test>_<iter>-<profile>___<timestamp>`. Sweeps differ only by seed, `<run-id>-<sweep-index>`. The same test failing in several sweeps is close to deterministic under CI timing. A failure that follows one sweep across runs depends on test order.
 
-## debug.json Structure
+## Read debug.json
 
 | Key | Contents |
-|---|---|
-| `nodeid` | full pytest id, including `[iter-N-<profile>]` |
-| `reports.setup` / `reports.call` / `reports.teardown` | pytest longrepr text; the failing step and (for YAML-scenario failures) embedded per-actor diagnostics |
-| `profile` | network profile params (delay_ms, jitter_ms, loss_pct, burst_loss) |
-| `topology` | namespaces, relay/dns endpoints |
-| `cli_pair` / `room_cli_three` / ... | **per-actor full `stdout` (every JSON event/ack) and `stderr` (every tracing log line)** — the primary evidence |
-| `system_test_order_seed` | ordering seed for the sweep |
+| --- | --- |
+| `cli_pair`, `room_cli_three` and similar | Each actor's full `stdout` (JSON events and acks) and `stderr` (tracing log). Start here |
+| `reports.setup`, `reports.call`, `reports.teardown` | The pytest failure. For tests written in Python it is a bare traceback without transcripts |
+| `nodeid`, `profile`, `topology`, `system_test_order_seed` | Test ID, network profile, endpoints and seed |
 
-**Read `cli_pair[actor].stderr` first, not the exception text.** The exception
-in `reports.call` embeds diagnostics, but for Python-written tests (not YAML
-scenarios) it is a bare traceback with no transcripts. `cli_pair` always has
-the complete logs.
-
-## Event Vocabulary (stderr, `event="..."`)
-
-Session/collision: `session_collision_kept_new`, `session_collision_kept_existing`, `session_collision_deferred_candidate`, `session_collision_candidate_promoted`, `session_stopped`, `session_cleaned_up`, `session_error_critical` (with `error=Error { kind: TransportRecv }` etc.), `session_message_received` (`Ok(Hello…)`, `Ok(HelloAck…)`, `Ok(KeepAlive)`), `session_message_unexpected`, `session_rearmed_pending_outgoing`.
-
-Offers: `accept_prompt_offer_expired`, `accept_prompt_offer_withdrawn`, `incoming_offer_expired_discarded`, `incoming_offer_withdrawn_discarded`, `session_candidate_offer_withdrawn`, `stale_offer_answer_ignored`, `call_offer_unanswered`, `hello_ack_timeout`, `withdrawn_offer_sent` (each carries `offer.id`).
-
-Frontend: `frontend_chat_backlog_overflow` then `call_controller_frontend_unresponsive` (the frontend left too many chat deliveries unanswered; the call ends with `FrontendUnresponsive` and the peer gets that goodbye reason). Frontend callbacks never hold a call, room or `shutdown()`, so a hang there points at a device, the network or a CLI stall, not at a parked callback.
-
-Negotiation: `outgoing_negotiation_waiting_hello_ack`, `hello_ack_timeout`, `session_candidate_resolution_wait`, `accept_prompt_offer_expired`, `accept_prompt_transferred`, `room_goodbye_during_negotiation_grace`, `simultaneous_dial_detected_winning|_yielding`, `room_join_received`, `room_duplicate_join_replacing_connection`, `room_cancelled_sending_goodbye`, `room_handshake_unexpected_message`.
-
-Manager/transport: `manager_endpoint_setup`, `dial_initial`, `ignored_redundant_outgoing`, `incoming_connection`, `incoming_connection_failed`, `accept_incoming_failed` (`authentication failed` = the peer aborted mid-handshake, usually a redundant dial being closed — often benign), `connect_succeeded`, `connect_failed`.
-
-stdout event types: `ready`, `manager_active` (`{"Starting":null}`/`{"Active":null}`), `session_status` (`Connecting`/`Connected`/`Inactive`), `accept_call_prompt` / `accept_call_canceled` (with `request_id`), `call_state` (`Waiting`/`Connected`/`CallEnded`/`RoomJoin`/`RoomLeave`), `statistics`.
-
-## Flows That Worked
-
-1. **Per-actor timelines.** Extract and sort events per actor, filtering noise:
+Print a timeline per actor:
 
 ```python
-import json, re, glob
-p = glob.glob('/tmp/artifacts/*/*/debug.json')[0]
-doc = json.load(open(p))
-for actor, data in doc['cli_pair'].items():
+import glob, json, re
+
+path = glob.glob('/tmp/artifacts/*/*/debug.json')[0]
+actors = json.load(open(path))['cli_pair']
+noise = {'session_waiting_for_event', 'connection_path', 'session_keep_alive_sent',
+         'session_continuing_after_call'}
+for actor, data in actors.items():
     print('---', actor)
     for line in data['stderr']:
         line = re.sub(r'\x1b\[[0-9;]*m', '', line)
-        m = re.search(r'(\d{2}:\d{2}:\d{2}\.\d+).*event="([a-z_]+)"', line)
-        if m and m.group(2) not in ('session_waiting_for_event','connection_path','session_keep_alive_sent','session_continuing_after_call'):
-            print(' ', m.group(1), m.group(2))
+        match = re.search(r'(\d{2}:\d{2}:\d{2}\.\d+).*event="([a-z_]+)"', line)
+        if match and match[2] not in noise:
+            print(' ', match[1], match[2])
 ```
 
-2. **Correlate by ids.** Session ids (`session.id=`, `old_session.id=`) and peer
-   pubkeys tie the two actors' views of the same connection. `session.open`
-   span = dialer side, bare `session.init` = listener side.
-3. **Classify before fixing.** Compare against the same test's passing runs and
-   against master (`gh run list --branch master --workflow system-tests-nightly.yml`)
-   to separate pre-existing flakes from branch regressions.
-4. **Reproduce locally only where the harness supports it.** Integration tests
-   (in-process, direct connections) cannot reproduce slow network death
-   detection; races there need lock barriers or probe gates, never sleeps.
+[events.md](references/events.md) groups the event names by area. Match the two actors' views of a connection by `session.id`, `old_session.id` and peer key. A `session.open` span is the dialing side and a bare `session.init` is the listening side.
 
-## Pitfalls (learned the hard way)
+## Classify
 
-- **`Connected` floods are not churn.** `connection_monitor` re-emits
-  `SessionStatus::Connected` every second for the session's life. Real churn =
-  repeated `session_collision_*` / `session_cleaned_up` / `Inactive`.
-- **Ghost session signature:** monitor keeps ticking `Connected` while the
-  session task logs nothing (no keepalives, no events) — the task is dead or
-  stuck while the map entry survives.
-- **Substring traps:** `incoming_connection` matches
-  `incoming_connection_failed` in log greps; exclude explicitly.
-- **Relayed death detection is slow.** A dead peer's relayed connection can
-  look alive for tens of seconds (observed ~39s); collision decisions made in
-  that window treat the zombie as live (`kept_existing` kills fresh dials).
-  Do not assume close propagation is instant, and do not assume in-process
-  tests can reproduce it.
-- **Timeout arithmetic:** the callee's offer expiry is 10s (`HELLO_TIMEOUT`)
-  from when it first received the `Hello`, and it then sends `Reject`
-  (`Unanswered`), so the caller ends at about +10s with "did not respond". The
-  caller's own deadline is 12s from its first `Hello` write (22s with a
-  ringtone) and fires only when the callee's `Reject` never arrived. Re-drives,
-  prompt transfers and parked prompts keep the original deadlines. Room-goodbye
-  and replacement graces are 500ms. A missing terminal event at +12s means the
-  negotiation never reached its read loop — look upstream.
-- **Scenario DSL ordering:** `restart_actor` requires `start_manager` and a
-  `manager_active Active` wait before further commands; `accept_call` captures
-  `request_id` from the last prompt event, and churn can cancel it before the
-  accept lands ("unknown accept_call request_id" means exactly that).
-- **Setup-phase failures are infrastructure.** `manager_active Active event not
-  observed` and `pkarr records not published` on hostile profiles come from
-  setup. `system-tests/conftest.py` reruns every test up to
-  `SYSTEM_TEST_RERUNS` times and reports a pass after a rerun as flaky, so
-  don't chase these as product bugs.
+- Compare with passing runs of the same test and with `master` (`gh run list --branch master --workflow system-tests-nightly.yml`) to separate existing flakes from regressions.
+- A setup failure such as `manager_active Active event not observed` or `pkarr records not published` is infrastructure. `conftest.py` reruns each test up to `SYSTEM_TEST_RERUNS` times and reports a later pass as flaky.
+- In-process integration tests use direct connections, so they can't reproduce slow detection of a dead network. Reproduce races there with lock barriers or probe gates, never sleeps.
 
-## Useful References
+## Easily misread
 
-- `system-tests/harness/scenario.py` — YAML step types (`send`, `expect_event`, `expect_absent`, `concurrent`, `restart_actor`) and variable capture (`${actor.field}`).
-- `system-tests/harness/process.py` — CLI event stream mechanics.
-- `docs/solutions/runtime-errors/` — documented collision/race fixes with frontmatter tags for search.
+- **Repeated `Connected` events are normal.** `connection_monitor` re-emits the status every second. Real churn shows repeated `session_collision_*`, `session_cleaned_up` or `Inactive`.
+- **A dead session can still look connected.** If `Connected` keeps arriving while the session task logs nothing, the task is stuck or gone and only its map entry survives.
+- **Relayed connections die slowly.** A dead peer has looked alive for about 39 seconds. Collision decisions in that window treat it as live, so `kept_existing` can kill fresh dials.
+- **Call deadlines.** The callee's offer expires 10 seconds after it first received the `Hello` (`HELLO_TIMEOUT`). It then sends `Reject` (`Unanswered`), and the caller ends with "did not respond". The caller's own deadline is 12 seconds, or 22 with a ringtone, and fires only if that `Reject` never arrived. Redials, prompt transfers and parked prompts keep the original deadlines. Room-goodbye and replacement graces are 500 ms. With no terminal event after 12 seconds, the negotiation never reached its read loop, so look earlier.
+- **Name prefixes.** Searching for `incoming_connection` also matches `incoming_connection_failed`.
+- **Scenario order.** After `restart_actor`, a scenario needs `start_manager` and a wait for `manager_active Active`. `accept_call` uses the `request_id` of the last prompt, so "unknown accept_call request_id" means that prompt was canceled first.
+
+## Related files
+
+- `system-tests/harness/scenario.py` defines the scenario steps and the `${actor.field}` captures.
+- `system-tests/harness/process.py` reads the CLI's event stream.
+- `docs/solutions/runtime-errors/` records earlier collision and race fixes.
