@@ -736,3 +736,31 @@ async fn a_caller_whose_active_session_is_replaced_hears_one_end() {
     call.hears_one_end().await;
     call.shut_down().await;
 }
+
+/// The user accepted shortly before the prompt expired. Every round would lose to the
+/// passed deadline half the time if it still applied.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_accepted_offer_outlives_the_deadline_of_its_prompt() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    let offered_at = Instant::now();
+    call.prompts.wait_opened().await;
+    tokio::time::sleep_until(offered_at + ACCEPTANCE_WINDOW - Duration::from_secs(2)).await;
+    call.accept_prompt().await;
+    call.lose_session(SESSION_REPLACED).await;
+    tokio::time::sleep_until(offered_at + ACCEPTANCE_WINDOW + Duration::from_millis(100)).await;
+
+    for _ in 0..10 {
+        call.replace_session().await;
+        call.send(ScriptedControl::hello(OFFER)).await;
+        assert_eq!(
+            read_scripted_control(&mut call.recv).await,
+            ScriptedControl::hello_ack(OFFER)
+        );
+        call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+            .await;
+        call.lose_session(SESSION_REPLACED).await;
+    }
+    assert_eq!(call.prompts_opened(), 1);
+    call.shut_down().await;
+}

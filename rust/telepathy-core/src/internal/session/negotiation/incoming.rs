@@ -260,6 +260,12 @@ where
         };
 
         let accept_result = select! {
+                    biased;
+
+                    // The frontend shows a call from the moment the user accepts it, so the
+                    // answer counts even when the prompt ended for another reason at the same
+                    // time. An offer without a prompt is answered at once, so nothing below
+                    // applies to it, its prompt's deadline in particular.
                     accept_result = accept_future => accept_result,
                     _ = io.state.stop_session.cancelled() => {
                         info!(event = "session_stopped_during_accept_prompt");
