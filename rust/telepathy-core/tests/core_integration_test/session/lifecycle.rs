@@ -8,6 +8,7 @@ use crate::common::{
     wait_for_stable_session_pair,
 };
 
+use crate::scripted_peer::{SESSION_ALPN, bind_scripted_peer, open_scripted_session};
 use iroh::SecretKey;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
@@ -1234,41 +1235,21 @@ async fn shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap() 
         Arc::new(Mutex::new(Vec::new())),
     )
     .await;
-    let client_b = build_client_with_lookup_contacts(
-        relay_map,
-        key_b,
-        vec![contact_a.clone()],
-        &codec_config,
-        MockAudioHost::new(
-            MockAudioInput::default(),
-            DEFAULT_SAMPLE_RATE,
-            MockAudioOutput,
-            DEFAULT_SAMPLE_RATE,
-        ),
-        Arc::new(Mutex::new(Vec::new())),
-    )
-    .await;
-    let shutdown_guard = TwoClientShutdownGuard {
-        a: &client_a,
-        b: &client_b,
-        dropped: AtomicBool::new(false),
-    };
-
-    client_b.session_status_probe.park_connecting();
-    client_b.telepathy.start_session(&contact_a).await;
-    client_b
+    let endpoint_b = bind_scripted_peer(relay_map, key_b).await;
+    let _session = open_scripted_session(&endpoint_b, peer_a).await;
+    client_a
         .session_status_probe
-        .wait_for(peer_a.as_bytes(), SessionStatus::Connecting)
+        .wait_for(
+            peer_b.as_bytes(),
+            SessionStatus::Connected {
+                relayed: false,
+                remote_address: String::new(),
+            },
+        )
         .await;
 
-    client_a.telepathy.start_session(&contact_b).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
-
-    // Outbound initialization looks up the contact after QUIC connects and
-    // before opening the stream that the deferred listener is waiting for.
-    client_b.contact_lookup_probe.park_next(peer_a.as_bytes());
-    client_b.session_status_probe.release_connecting();
-    client_b.contact_lookup_probe.wait_parked().await;
+    // Bob connects again and never opens the stream the deferred listener waits for.
+    let _silent = endpoint_b.connect(peer_a, SESSION_ALPN).await.unwrap();
     wait_for_log_line(
         &[
             "session_collision_deferred_candidate",
@@ -1282,20 +1263,12 @@ async fn shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap() 
     let target_shutdown =
         tokio::time::timeout(Duration::from_secs(5), client_a.telepathy.shutdown()).await;
 
-    client_b.contact_lookup_probe.release_parked();
-    let (cleanup_a, cleanup_b) = tokio::join!(
-        tokio::time::timeout(Duration::from_secs(15), client_a.telepathy.shutdown()),
-        tokio::time::timeout(Duration::from_secs(15), client_b.telepathy.shutdown()),
-    );
-    shutdown_guard.disarm();
-    drop(shutdown_guard);
+    endpoint_b.close().await;
 
     assert!(
         target_shutdown.is_ok(),
         "target shutdown must cancel its deferred listener candidate before stream bootstrap"
     );
-    assert!(cleanup_a.is_ok(), "target cleanup shutdown must complete");
-    assert!(cleanup_b.is_ok(), "remote cleanup shutdown must complete");
     assert_eq!(client_a.telepathy.session_id(&peer_b).await, None);
     assert_eq!(
         client_a

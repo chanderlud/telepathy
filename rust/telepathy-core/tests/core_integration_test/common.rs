@@ -85,8 +85,6 @@ pub(super) async fn start_ready_manager<H>(
 
 #[derive(Clone, Default)]
 pub(super) struct ContactLookupProbe {
-    counts: Arc<Mutex<HashMap<Vec<u8>, usize>>>,
-    changed: Arc<Notify>,
     park: Arc<Mutex<Option<Vec<u8>>>>,
     parked: Arc<AtomicBool>,
     parked_notify: Arc<Notify>,
@@ -95,16 +93,6 @@ pub(super) struct ContactLookupProbe {
 }
 
 impl ContactLookupProbe {
-    fn record(&self, peer_id: &[u8]) {
-        *self
-            .counts
-            .lock()
-            .unwrap()
-            .entry(peer_id.to_vec())
-            .or_default() += 1;
-        self.changed.notify_waiters();
-    }
-
     /// Parks the next contact lookup for `peer_id` until `release_parked`. The
     /// incoming-connection path looks the peer up right after its handshake
     /// completes, so this holds an accepted connection before it becomes a session.
@@ -158,52 +146,6 @@ impl ContactLookupProbe {
             }
             released.await;
         }
-    }
-
-    pub(super) async fn wait_for(&self, peer_id: &[u8], expected: usize) {
-        let wait = async {
-            loop {
-                let changed = self.changed.notified();
-                tokio::pin!(changed);
-                changed.as_mut().enable();
-                if self
-                    .counts
-                    .lock()
-                    .unwrap()
-                    .get(peer_id)
-                    .copied()
-                    .unwrap_or_default()
-                    >= expected
-                {
-                    return;
-                }
-                changed.await;
-            }
-        };
-        if tokio::time::timeout(Duration::from_secs(60), wait)
-            .await
-            .is_err()
-        {
-            let observed = self
-                .counts
-                .lock()
-                .unwrap()
-                .get(peer_id)
-                .copied()
-                .unwrap_or_default();
-            panic!(
-                "timed out waiting for {expected} contact lookups for {peer_id:?}, got {observed}"
-            );
-        }
-    }
-
-    pub(super) fn count(&self, peer_id: &[u8]) -> usize {
-        self.counts
-            .lock()
-            .unwrap()
-            .get(peer_id)
-            .copied()
-            .unwrap_or_default()
     }
 }
 
@@ -1958,7 +1900,6 @@ fn recording_callbacks_with_contact_lookup(
                 .find(|contact| contact.get_peer_id().as_bytes() == peer_id.as_slice())
                 .cloned();
             if let Some(probe) = contact_lookup_probe {
-                probe.record(&peer_id);
                 probe.wait_if_parked(&peer_id).await;
             }
             contact

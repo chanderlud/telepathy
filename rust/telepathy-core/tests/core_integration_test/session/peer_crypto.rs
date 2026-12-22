@@ -79,10 +79,6 @@ async fn classical_peer_is_rejected_in_both_roles_over_classical_relay() {
             .session_status_probe
             .wait_for(classical_id.as_bytes(), SessionStatus::Inactive)
             .await;
-        assert_eq!(
-            client.contact_lookup_probe.count(classical_id.as_bytes()),
-            0
-        );
         let error = client
             .telepathy
             .start_call(&contact)

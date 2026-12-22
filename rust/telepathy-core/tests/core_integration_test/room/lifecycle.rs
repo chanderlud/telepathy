@@ -2581,7 +2581,6 @@ async fn cold_room_join_admits_member_before_room_state_publication() {
 
     // B's join runs on its own task; share the client to observe B meanwhile.
     let client_b = Arc::new(client_b);
-    let contact_lookup_b = client_b.contact_lookup_probe.clone();
 
     // Start B's room join in a spawned task. B acquires the RoomCall slot
     // (internal.rs:474), enters `setup_call`, and parks on the gated
@@ -2610,7 +2609,14 @@ async fn cold_room_join_admits_member_before_room_state_publication() {
         .await
         .expect("client a should join room");
 
-    contact_lookup_b.wait_for(peer_a.as_ref(), 2).await;
+    let admitted = async {
+        while client_b.telepathy.session_id(&peer_a).await.is_none() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), admitted)
+        .await
+        .expect("B admits a room member that is not a contact");
     assert!(
         client_b.telepathy.current_room_generation().await.is_none(),
         "B must admit A before publishing RoomState"
