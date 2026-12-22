@@ -24,30 +24,41 @@ env:
   RUSTUP_TOOLCHAIN: '1.99.1'
 
 jobs:
-  # Pull requests run only the jobs their changed files need. Pushes to master,
-  # tags and manual runs run every job. docs/CI.md explains the rules and how to
-  # add a job.
+  # Pull requests run only the jobs their changed files need, and none with the
+  # "skip ci" label. Pushes to master, tags and manual runs run every job.
+  # docs/CI.md explains the rules and how to add a job.
   select_jobs:
     runs-on: ubuntu-24.04
     name: Select Jobs
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # Read the pull request's labels.
+      pull-requests: read
     outputs:
       jobs: ${{ steps.select.outputs.jobs }}
       flutter_builds: ${{ steps.select.outputs.flutter_builds }}
 
     steps:
-      # A pull request checks out its merge commit. Depth 2 includes the base
-      # branch commit it was merged into, HEAD^1.
+      # A pull request checks out its merge commit. Finding where it left the
+      # default branch takes the history, without the contents of old files.
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Test job selection
         run: python3 .github/scripts/test_select_jobs.py
 
+      # The default branch is the reference even for a pull request stacked on
+      # another one, so the top of a stack runs the checks for the whole stack.
       - name: Select jobs
         id: select
-        run: python3 .github/scripts/select_jobs.py ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+        env:
+          DEFAULT_BRANCH: origin/${{ github.event.repository.default_branch }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+        run: python3 .github/scripts/select_jobs.py ${PULL_REQUEST:+"$DEFAULT_BRANCH" --pull-request "$PULL_REQUEST"}
 
   lint_rust:
     needs: select_jobs
@@ -359,6 +370,14 @@ jobs:
     with:
       skip-cache: false
       builds: ${{ needs.select_jobs.outputs.flutter_builds }}
+
+  # The Release workflow builds ARM64 itself for a tag.
+  build_linux_arm64:
+    needs: [select_jobs, lint_rust, lint_flutter]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'build_linux_arm64') && !startsWith(github.ref, 'refs/tags/') }}
+    uses: ./.github/workflows/build-linux-arm64.yml
+    with:
+      sha: ${{ github.sha }}
 
   browser_tests:
     needs: [select_jobs, build_flutter]

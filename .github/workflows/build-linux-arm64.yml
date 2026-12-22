@@ -1,19 +1,10 @@
 name: Build Linux ARM64
 
 on:
-  pull_request:
-    paths:
-      - .github/workflows/build-linux-arm64.yml
-      - .github/workflows/release.yml
-      - linux/**
-      - rust_builder/**
-      - rust/Cargo.lock
-      - pubspec.lock
-      - distribute_options.yaml
   workflow_call:
     inputs:
       sha:
-        description: Validated commit SHA to build for a release
+        description: Commit SHA to build
         required: true
         type: string
 
@@ -42,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.sha || github.sha }}
+          ref: ${{ inputs.sha }}
           persist-credentials: false
 
       - name: Cache Cargo downloads

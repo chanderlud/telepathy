@@ -11,8 +11,10 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from fnmatch import fnmatchcase
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from select_jobs import ALL_JOBS, ALL_TARGETS, FLUTTER_BUILDS, RULES, select_for_paths
@@ -60,11 +62,23 @@ class SelectionTest(unittest.TestCase):
 
         self.assert_selects(["lib/main.dart"], APP_JOBS, set(ALL_TARGETS))
         self.assert_selects(
-            ["pubspec.lock"], APP_JOBS | {"check_frb_bindings"}, set(ALL_TARGETS)
+            ["pubspec.lock"],
+            APP_JOBS | {"check_frb_bindings", "build_linux_arm64"},
+            set(ALL_TARGETS),
+        )
+        self.assert_selects(
+            ["rust_builder/linux/CMakeLists.txt"],
+            APP_JOBS | {"build_linux_arm64"},
+            set(ALL_TARGETS),
+        )
+        self.assert_selects(
+            ["linux/main.cc"],
+            {"build_flutter", "build_linux_arm64", "smoke"},
+            {"linux"},
         )
         self.assert_selects(
             ["lib/core/rust/types.dart"],
-            APP_JOBS | {"check_frb_bindings"},
+            APP_JOBS | {"check_frb_bindings", "build_linux_arm64"},
             set(ALL_TARGETS),
         )
         self.assert_selects(
@@ -143,6 +157,12 @@ class CommandTest(unittest.TestCase):
         self.repository = Path(directory.name) / "repository"
         self.repository.mkdir()
         self.output = Path(directory.name) / "output"
+        # Nothing listens on port 9, so a test without labels cannot read any.
+        self.api = {
+            "GITHUB_API_URL": "http://127.0.0.1:9",
+            "GITHUB_REPOSITORY": "ada/telepathy",
+            "GITHUB_TOKEN": "test-token",
+        }
 
         self.git("init", "--initial-branch=master")
         self.git("config", "user.name", "Ada Lovelace")
@@ -160,15 +180,41 @@ class CommandTest(unittest.TestCase):
         self.git("add", "--all")
         self.git("commit", "-m", f"Add {name}")
 
-    def merge_pull_request(self) -> None:
-        """Merges the topic branch into a master that moved on in the meantime."""
+    def merge_pull_request(self, base: str = "master") -> None:
+        """Checks out the merge of the topic branch into its base.
+
+        Master moved on since the topic branch started.
+        """
         self.git("switch", "master")
         self.commit_file("rust/telepathy-core/src/lib.rs", "// Unrelated change.\n")
+        self.git("switch", "--detach", base)
         self.git("merge", "--no-ff", "-m", "Merge pull request", "topic")
+
+    def serve_labels(self, *labels: str) -> None:
+        """Stands in for GitHub's API, which only knows pull request 12."""
+        test_token = self.api["GITHUB_TOKEN"]
+
+        class LabelsHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                path = self.path.partition("?")[0]
+                authorized = self.headers["Authorization"] == f"Bearer {test_token}"
+                found = path == "/repos/ada/telepathy/issues/12/labels"
+                self.send_response(200 if authorized and found else 404)
+                self.end_headers()
+                self.wfile.write(json.dumps([{"name": name} for name in labels]).encode())
+
+            def log_message(self, *arguments: object) -> None:
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), LabelsHandler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.api["GITHUB_API_URL"] = f"http://127.0.0.1:{server.server_port}"
 
     def run_command(self, *arguments: str) -> subprocess.CompletedProcess[str]:
         self.output.write_text("", encoding="utf-8")
-        environment = os.environ | {"GITHUB_OUTPUT": str(self.output)}
+        environment = os.environ | self.api | {"GITHUB_OUTPUT": str(self.output)}
         environment.pop("GITHUB_STEP_SUMMARY", None)
         return subprocess.run(
             [sys.executable, str(SCRIPT), *arguments],
@@ -190,7 +236,7 @@ class CommandTest(unittest.TestCase):
         self.commit_file("docs/überblick.md", "# Überblick\n")
         self.merge_pull_request()
 
-        result = self.run_command("HEAD^1")
+        result = self.run_command("master")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.outputs(), {"jobs": [], "flutter_builds": []})
@@ -202,10 +248,41 @@ class CommandTest(unittest.TestCase):
         self.git("commit", "-m", "Move the greeting")
         self.merge_pull_request()
 
-        result = self.run_command("HEAD^1")
+        result = self.run_command("master")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(set(self.outputs()["jobs"]), APP_JOBS)
+
+    def test_stacked_pull_request_checks_the_whole_stack(self) -> None:
+        self.git("switch", "-c", "lower")
+        self.commit_file("rust/telepathy-cli/tests/calls.rs", "// A test.\n")
+        self.git("switch", "-c", "topic")
+        self.commit_file("docs/überblick.md", "# Überblick\n")
+        self.merge_pull_request(base="lower")
+        self.serve_labels("enhancement")
+
+        result = self.run_command("master", "--pull-request", "12")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(set(self.outputs()["jobs"]), {"lint_rust", "test_rust"})
+
+    def test_skip_label_selects_nothing(self) -> None:
+        self.git("switch", "-c", "topic")
+        self.commit_file("lib/farewell.dart", "const farewell = 'Bye';\n")
+        self.merge_pull_request()
+        self.serve_labels("enhancement", "skip ci")
+
+        result = self.run_command("master", "--pull-request", "12")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.outputs(), {"jobs": [], "flutter_builds": []})
+        self.assertIn("skip ci", result.stdout)
+
+    def test_unreadable_labels_fail_without_a_selection(self) -> None:
+        result = self.run_command("master", "--pull-request", "12")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.outputs(), {})
 
     def test_no_base_selects_everything(self) -> None:
         result = self.run_command()
