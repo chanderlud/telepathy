@@ -146,9 +146,6 @@ this plan recommends. Corrections are listed under each phase.
   described, with the fix. Do not land a failing test ahead of its fix.
 - **Build all eleven phases locally first**, each on its own branch stacked on the one below.
   Nothing is pushed until the whole stack is built and reviewed.
-- **Review locally with Greptile** through the personal account. `greptile-telepathy` passes
-  that account's API key for one command and refuses to run without it, so the saved work login
-  is never used for this repository. Review each branch against the one below it.
 - **Publish one PR stack, with the findings at the top.** The finding records, this plan and
   the `docs/solutions/` entries go in the last PR. The folder is 302 files and 6.9 MB. Leave
   out `agents/` and `coverage-ledger.json`, which only the audit tooling reads.
@@ -698,16 +695,16 @@ of each finding is in the [audit's final status table](../findings/2026-12-19-se
 |---|---|---|
 | 10 | `codex/security-10-build` | `d41753f9`, `b1993ebe`, `e373c34d`, `5842c010`, `c09f7582`, `a8ac4f85` |
 | 11 | `codex/security-11-tooling` | `a3c9e93f`, `8566ff15`, `6bdd1641`, `25d62578` |
-| 1 | `codex/security-1-consent` | `1b44ae2b`, `45d4a60b`, `25b360e7`, `84fdb8fc` |
-| 2 | `codex/security-2-writes` | `89e7149c`, `173f48d9` |
-| 3 | `codex/security-3-content` | `67099037`, `f4fbba9e`, `fbf4a26f`, `aa62d92d`, `5caccfe8` |
-| 4 | `codex/security-4-admission` | `232ea3ee`, `26b75404`, `d28a45b1`, `b406adfd`, `75f0c50f`, `a2672c18`, `b232e579` |
-| 5 | `codex/security-5-attachments` | `1e641f58`, `1ccf7a40`, `9836a322`, `a06160d5` |
-| 6 | `codex/security-6-local-input` | `ecd584d8`, `681160fd`, `98d6ab0c`, `72d7131f` |
-| 7 | `codex/security-7-audio` | `bcb9c6a5`, `56a636a9`, `085861aa`, `41e7b106`, `050ebd86` |
-| 8 | `codex/security-8-ringtone` | `1707c77e`, `8e26a280` |
-| 9 | `codex/security-9-web-mic` | `5946694a`, `c8321f4b` |
-| 12 (added) | `codex/security-12-silent-peer` | `02dfb9e2` |
+| 1 | `codex/security-1-consent` | `1b44ae2b`, `45d4a60b`, `25b360e7`, `84fdb8fc`, `eed465ac`, `8f00cbb1`, `eccca4dd`, `e73b2bca` |
+| 2 | `codex/security-2-writes` | `3952470c`, `53cfd9a5`, `b382f8bc`, `6e26555f`, `7da1bca8` |
+| 3 | `codex/security-3-content` | `879bbe8b`, `ac5923f3`, `1b6944cf`, `dff9d3d8`, `a5658162` |
+| 4 | `codex/security-4-admission` | `614f93a1`, `216d0d66`, `e207b082`, `0d0fc0b7`, `b1e2870a`, `e46887e0`, `4d14837a`, `f57d59e9` |
+| 5 | `codex/security-5-attachments` | `fdf71387`, `672c0429`, `00a5ef9d`, `d9d45345`, `751ca784` |
+| 6 | `codex/security-6-local-input` | `fc9f1804`, `9a09bcee`, `fdf3ca57`, `e6c819ea` |
+| 7 | `codex/security-7-audio` | `d49ca03d`, `50b68737`, `39b78e0d`, `5b40fd11`, `0931a108` |
+| 8 | `codex/security-8-ringtone` | `4a30d1fd`, `d59bc218`, `fb8b6058` |
+| 9 | `codex/security-9-web-mic` | `bb968a4d`, `a2faf814` |
+| 12 (added) | `codex/security-12-silent-peer` | `bcf44052`, `fa3e0173` |
 
 ### Coverage rows
 
@@ -716,14 +713,14 @@ The rows are those of the phase tables above.
 | Row | Test |
 |---|---|
 | S1 | `a_call_moves_to_the_replacement_session_without_ending` (`accepted_offers.rs`) |
-| S2 | `a_call_moves_to_the_replacement_session_without_ending` (`accepted_offers.rs`), `hanging_up_a_held_call_revokes_the_acceptance_silently` (`accepted_offers.rs`), `a_held_call_ends_once_when_the_caller_withdraws_it` (`accepted_offers.rs`), `a_held_call_ends_once_when_its_contact_is_removed` (`accepted_offers.rs`), `a_held_call_ends_once_at_shutdown` (`accepted_offers.rs`), `a_held_call_ends_once_when_nobody_redrives_it` (`accepted_offers.rs`). Only the hang-up test also replays the offer afterwards. |
-| S3 | No test. The code path is the acceptance check in `DirectoryState::hold_call`. |
-| S4 | No test. The code path is `retire_acceptance` in `session/idle.rs`. |
+| S2 | `a_call_moves_to_the_replacement_session_without_ending` (`accepted_offers.rs`), `hanging_up_a_held_call_revokes_the_acceptance_silently` (`accepted_offers.rs`), `a_held_call_ends_once_when_the_caller_withdraws_it` (`accepted_offers.rs`), `a_held_call_ends_once_when_its_contact_is_removed` (`accepted_offers.rs`), `a_held_call_ends_once_at_shutdown` (`accepted_offers.rs`), `a_held_call_ends_once_when_nobody_redrives_it` (`accepted_offers.rs`). For a call that had not connected yet: `a_call_accepted_on_a_replaced_session_waits_for_its_offer`, `a_call_accepted_on_a_lost_session_ends_once_when_nobody_redrives_it`, `an_accepted_call_ends_once_when_its_contact_is_removed_during_setup`, `an_accepted_call_ends_once_at_shutdown_during_setup` (all `accepted_offers.rs`). Only the hang-up tests also replay the offer afterwards. |
+| S3 | `a_session_lost_long_after_the_acceptance_ends_the_call_at_once` (`accepted_offers.rs`), for a session the peer reports lost and for one that was replaced |
+| S4 | `a_replayed_offer_asks_again_after_the_call_setup_failed` (`accepted_offers.rs`) |
 | S5 | `a_replay_on_the_session_reported_lost_cannot_take_the_call_over` (`accepted_offers.rs`) |
-| S6 | `a_declined_contact_cannot_raise_the_next_prompt_at_once` (`accepted_offers.rs`), `offers_withdrawn_at_wire_speed_open_only_a_few_prompts` (`accepted_offers.rs`). Room offers during a pause have no test. |
+| S6 | `a_declined_contact_cannot_raise_the_next_prompt_at_once` (`accepted_offers.rs`), `offers_withdrawn_at_wire_speed_open_only_a_few_prompts` (`accepted_offers.rs`), `a_paused_contact_can_still_join_the_room` (`accepted_offers.rs`) |
 | S7 | `redriven_offer_reconnects_a_callee_that_already_accepted` (`lifecycle.rs`), `offer_protocol_caller_keeps_its_offer_until_a_slow_replacement_arrives` (`offer_protocol.rs`). With the unchanged re-drive tests in `call/lifecycle.rs` and `call/negotiation_races.rs`. These two replaced tests that parked the contact lookup. |
 | S8 | `an_acceptance_carries_over_to_each_replacement_once` (`continuity.rs`), `a_retired_acceptance_asks_again_and_keeps_the_first_deadline` (`continuity.rs`), `a_withdrawal_revokes_the_acceptance_and_a_late_accept_cannot_restore_it` (`continuity.rs`), `evicting_an_offer_forgets_its_acceptance` (`continuity.rs`), `an_acceptance_expires_from_the_first_answer_however_often_it_is_carried` (`continuity.rs`) |
-| S9 | `large_attachments_sent_at_the_same_time_both_arrive` (`chat.rs`) |
+| S9 | `large_attachments_sent_at_the_same_time_both_arrive` (`chat.rs`), which compares names and bytes in both directions |
 | S10 | `shutdown_does_not_wait_for_an_idle_peer_to_read` (`stalled_peer.rs`), `shutdown_does_not_wait_for_a_called_peer_to_read` (`stalled_peer.rs`), `shutdown_does_not_wait_for_a_room_member_to_read` (`stalled_peer.rs`), `shutdown_does_not_wait_for_a_deferred_candidate_to_read` (`stalled_peer.rs`) |
 | S11 | `a_slow_peer_that_keeps_reading_gets_the_whole_frame` (`control_writer.rs`) |
 | S12 | `the_goodbye_of_a_shutdown_reaches_the_peer` (`stalled_peer.rs`), `a_rejection_that_ends_the_session_reaches_the_peer` (`stalled_peer.rs`). The replacement goodbye is read by the glare tests that use `setup_scripted_prompt_glare` in `call/lifecycle.rs`. |
@@ -778,7 +775,11 @@ The rows are those of the phase tables above.
 - **Phase 1, only declines pause at once.** Five existing tests redial after the caller withdrew
   or its session restarted, which is ordinary use. Declined and unanswered prompts pause for 2 s,
   doubling to 60 s. Prompts the caller gave up on start a pause with the third in a row.
-- **Phase 1, two planned tests are missing.** S3 and S4 have none.
+- **Phase 1, one commit covers three review findings.** An accepted call that had not connected, a hang-up
+  beside a hold and a replacement that ended a call in silence all follow from one rule about who releases
+  the slot, so their fixes are not separable.
+- **Phase 1, a different offer during setup gets `Busy`.** While an accepted call is still connecting on a
+  replaced session, only its own offer can take it over. A held call already worked that way.
 - **Phase 2, the limit on waiting bytes** also leaves 64 KiB for the small messages around one chat and one
   `Hello`. The final flush waits up to 1 s, after a deferred candidate has been allowed to take over.
 - **Phase 3, the console limit** is 4,096 UTF-16 units, where the plan said 4 KiB.
@@ -805,6 +806,25 @@ The rows are those of the phase tables above.
   file and the workflows, which the testing rules forbid. The digests and `--require-hashes` are the check.
 - **Phase 11, the wait to come online** is limited to 20 s. The images are at 1.7.0.
 
+### Fixes from the review of the finished stack
+
+Each fix is at the end of the branch that introduced the problem. Its test failed before the fix and fails
+again when the fix is reverted.
+
+| Branch | Problem | Test |
+|---|---|---|
+| `security-1-consent` | An accepted call that had not connected was neither held nor ended when its session was lost | The four tests for unconnected calls under S2, `another_offer_is_refused_while_the_accepted_call_still_connects` (`accepted_offers.rs`), `a_replaced_session_cannot_activate_the_pending_call` (`state.rs`) |
+| `security-1-consent` | A hang-up beside the hold was lost | `a_hang_up_between_losing_the_session_and_the_hold_ends_the_call`, `a_hang_up_during_setup_on_a_replaced_session_ends_the_call` (`accepted_offers.rs`), `a_hang_up_wins_against_a_hold_and_a_redrive_in_any_order` (`held_call.rs`) |
+| `security-1-consent` | A replaced session ended a call in silence, on the callee's side after ten seconds and on the caller's side always | S3, `a_caller_whose_active_session_is_replaced_hears_one_end` (`accepted_offers.rs`) |
+| `security-1-consent` | An accepted offer competed with its prompt's passed deadline | `an_accepted_offer_outlives_the_deadline_of_its_prompt` (`accepted_offers.rs`) |
+| `security-1-consent` | A removed contact kept its prompt pause | `a_removed_contact_starts_without_its_prompt_pause` (`state.rs`) |
+| `security-2-writes` | A call could start on a session that only flushed its last messages | `a_start_is_refused_while_the_contacts_only_session_finishes` (`stalled_peer.rs`), `a_start_waits_for_a_finished_session_to_be_replaced_or_to_go`, `retirement_reports_a_call_the_session_never_placed` (`state.rs`) |
+| `security-2-writes` | A re-driven offer ignored its deadline until it was written | `a_redriven_offer_that_is_never_sent_expires_with_the_first_one` (`stalled_peer.rs`) |
+| `security-4-admission` | Two CLI contacts could share a peer, and removing one removed both | `a_second_contact_for_the_same_peer_is_refused` (`commands.rs`) |
+| `security-5-attachments` | The name `/` was kept | `a name with nothing left becomes "attachment"` (`file_name_test.dart`) |
+| `security-8-ringtone` | A ringtone too long to play was stored and sent | `a_ringtone_too_long_to_play_is_refused_when_it_is_chosen` (`ringtone.rs`) |
+| `security-12-silent-peer` | A hang-up waited for the contact to open its stream | `a_hang_up_does_not_wait_for_a_contact_to_open_its_stream` (`stalled_peer.rs`) |
+
 ### Contact lookup compared with core admission
 
 Phase 4 required the core design to win every row, and it did. Times are the median of five release-build
@@ -822,17 +842,18 @@ runs on one Linux machine over loopback. The browser build was not timed.
 
 ### Verification
 
-| Suite | Result | Run on |
-|---|---|---|
-| Rust main suite | 465 passed, 2 skipped | `c8321f4b` |
-| Core integration | 226 passed | `02dfb9e2` |
-| Core integration, stress | 5 of 5 passes | `02dfb9e2` |
-| `flutter test` | 570 passed, 2 skipped | `c8321f4b` |
-| System suite, eight iterations | 960 passed, 24 skipped | `02dfb9e2` |
-| Browser suite | 11 passed | `02dfb9e2` |
+All suites ran once more on `fa3e0173`, the top of the code, after the fixes from the review.
 
-The 24 skipped system tests are three launcher tests in each iteration, which cannot run as root. `c8321f4b`
-is the stack without phase 12, which changes one wait in `session/idle.rs` and adds one integration test.
+| Suite | Result |
+|---|---|
+| Rust main suite | 471 passed, 2 skipped |
+| Core integration, stress | 5 of 5 passes of 242 tests |
+| `flutter test` | 570 passed, 2 skipped |
+| System suite, one iteration | 120 passed, 3 skipped |
+| Browser suite | 11 passed |
+
+The three skipped system tests are launcher tests, which cannot run as root. Eight iterations of the system
+suite passed before the fixes from the review and were not repeated.
 
 ### Open follow-ups
 
@@ -840,7 +861,11 @@ is the stack without phase 12, which changes one wait in `session/idle.rs` and a
   and times out after 12 s. It was seen once in 615 stress runs of
   `race_state_lifecycle_stop_session_during_active_call_emits_no_call_ended`, before any offer was received.
   The test passed 150 of 150 runs on `master` and on phase 1.
-- S3 and S4 need tests, and so do room offers during a prompt pause.
+- If a session is lost in the moment between the user's tap on Accept and the core hearing of it, the core
+  cancels the prompt and no longer waits for its answer. The app then stays on "Connecting" until the user
+  hangs up. Found by reading the code, not reproduced.
+- No browser test covers a call started on a session without a stream, because no peer in that suite can
+  connect without opening one. The native test covers the release of the call slot, which closes the microphone.
 - SEC-038 still needs a check from another host while the test services run.
 - A Dart exception in the accept prompt would still end the core on the web.
 - If a peer's first valid SEA frame uses a different scale-factor width from the rest, all later frames count as

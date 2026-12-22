@@ -9,6 +9,9 @@ severity: high
 symptoms:
   - "The callee's frontend receives Connected, CallEnded and Connected for one accepted call"
   - "The call screen closes but the microphone stays open"
+  - "The app stays on Connecting after the session is lost during device setup"
+  - "A call ends without CallEnded when another session replaces its own"
+  - "end_call returns after five seconds while the call waits for its caller"
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
@@ -49,15 +52,26 @@ it, so that happens once.
 - The wait runs on a task of its own. A deferred candidate that carries the re-driven offer is
   promoted only after the old session has finished.
 - An offer on the session that was reported lost gets `Busy`.
+- An accepted call that has not connected follows the same table. `CallSlot::mark_accepted` keeps a
+  contact removal or a drain from releasing its slot, and `settle_unconnected` holds or ends it once its
+  negotiation stops. Until then only its own offer can take it over, and another one gets `Busy`.
+- Only the current session may activate a call (`activate_call`). The replacement of an older one may
+  already answer it.
+- Whoever releases the slot reports the end. That includes a replaced session whose call cannot be held,
+  because the acceptance is too old or because this side is the caller. Nothing sends that offer again.
 - As a last resort, `isForUnseenCall` ends a call that connects while the app shows none.
 
 ## Tests
 
 `a_call_moves_to_the_replacement_session_without_ending` and the `a_held_call_ends_once_*` tests in
-`call/accepted_offers.rs`, and `test/core/utils/unseen_call_test.dart`. No test covers a session lost
-after the acceptance expired.
+`call/accepted_offers.rs`, and `test/core/utils/unseen_call_test.dart`. The `setting_up` helper keeps
+the callee in device setup while the test takes its session away. A scripted caller has to keep the old
+streams open when it replaces a session. Dropping them ends the old session first, which is another path.
 
 ## Prevention
 
 Give a gap between two owners an owner of its own. Releasing the slot and reporting the end later
 would let another call start during the wait and then be ended by the late event.
+
+Record a user's decision on the thing it applies to. A hang-up sent to one session was lost whenever the
+call moved to another ([A Hang-Up Permit Must Not Outlive the Call It Was Raised For](end-call-permit-outlives-its-call-2026-12-01.md)).

@@ -40,12 +40,14 @@ and carry on.
 
 - The controller takes the next chat only when the queue is empty, so a hang-up still
   drops unsent chat.
-- The caller's answer window starts when its offer has been written.
+- The caller's answer window starts when its offer has first been written. A replacement session that
+  writes the offer again starts with the recorded deadline.
 - The queue holds one chat and one offer of the largest size. Overflow, a failed write
   or 30 seconds without progress closes the connection. Every loop already reads from
   the session, so each sees the failure there.
 - A session that ends finishes the stream and waits up to a second for the peer to
-  acknowledge it, after it lets a deferred candidate take over.
+  acknowledge it, after it lets a deferred candidate take over. A call started in that second waits for
+  the candidate or for the session to go, because this session would drop it without a word.
 
 ## Testing
 

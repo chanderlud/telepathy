@@ -1,6 +1,6 @@
 # SEC-030 — Ringtone conversion follows a working-directory symbolic link
 
-**Final status (2026-12-22): fixed.** The ringtone is kept in application storage. Branch: `security-8-ringtone`. Regression test: `converting_a_ringtone_leaves_the_working_directory_alone` in `rust/telepathy-core/tests/core_integration_test/media/ringtone.rs`.
+**Final status (2026-12-22): fixed.** The ringtone is kept in application storage. One that is too long to play is refused when it is chosen. Branch: `security-8-ringtone`. Regression test: `converting_a_ringtone_leaves_the_working_directory_alone` in `rust/telepathy-core/tests/core_integration_test/media/ringtone.rs`, `a_ringtone_too_long_to_play_is_refused_when_it_is_chosen` in `rust/telepathy-core/tests/core_integration_test/media/ringtone.rs`.
 
 The rest of this record is the audit as written and keeps the status it had then.
 

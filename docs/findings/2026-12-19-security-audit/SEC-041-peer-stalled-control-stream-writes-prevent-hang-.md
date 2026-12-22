@@ -1,6 +1,6 @@
 # SEC-041 — Peer-stalled control-stream writes prevent hang-up and call-slot release
 
-**Final status (2026-12-22): fixed.** A writer task owns the control stream. Branch: `security-2-writes`. Regression test: `a_hang_up_ends_a_call_whose_peer_stopped_reading` in `rust/telepathy-core/tests/core_integration_test/session/stalled_peer.rs`, `large_attachments_sent_at_the_same_time_both_arrive` in `rust/telepathy-core/tests/core_integration_test/chat.rs`.
+**Final status (2026-12-22): fixed.** A writer task owns the control stream. A session that only delivers its last messages takes no new call, and an offer that is never written still expires. Branch: `security-2-writes`. Regression test: `a_hang_up_ends_a_call_whose_peer_stopped_reading` in `rust/telepathy-core/tests/core_integration_test/session/stalled_peer.rs`, `large_attachments_sent_at_the_same_time_both_arrive` in `rust/telepathy-core/tests/core_integration_test/chat.rs`, `a_start_is_refused_while_the_contacts_only_session_finishes` in `rust/telepathy-core/tests/core_integration_test/session/stalled_peer.rs`, `a_redriven_offer_that_is_never_sent_expires_with_the_first_one` in `rust/telepathy-core/tests/core_integration_test/session/stalled_peer.rs`.
 
 The rest of this record is the audit as written and keeps the status it had then.
 

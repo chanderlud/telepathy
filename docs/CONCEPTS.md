@@ -51,7 +51,10 @@ Candidate cancellation must interrupt every parked network wait so manager reset
 The single global call ownership token. States: `Idle`, `PendingOutgoing`, `PendingIncoming`, `ActiveDirect`, `AwaitingRedrive`, `RoomCall`, `AudioTest`, `IdentitySwitch`. On the web it also owns the microphone from when a call opens it until the call's audio takes it.
 
 ### Call-Slot Generation
-A monotonic token bumped on every idle-to-non-idle transition and preserved across a simultaneous-dial match and while a call is held. Exact-generation release ensures a stale holder can never release a re-acquired slot. The hang-up and start permits a session carries name it, so one that outlives its call is discarded when the session reads it.
+A monotonic token bumped on every idle-to-non-idle transition and preserved across a simultaneous-dial match and while a call is held. Exact-generation release ensures a stale holder can never release a re-acquired slot. The start permit a session carries names it, and so does a hang-up, which the call slot records itself. One that outlives its call has no effect on the next.
+
+### Hang-Up
+The user's end of a direct call, recorded on the call slot for the generation it was meant for. It reaches whichever session carries the call and keeps the call from being held. The call then ends without an event, because the frontend already knows.
 
 ### Start Permit
 The signal a public call start leaves on the peer's session inside the same directory turn that acquired or matched the call slot. It names the call-slot generation it was issued for, and the session honours it only while that generation still holds the slot pending for the reader's use (the idle loop dialing, an open accept prompt answering). A start cancelled before its turn changes nothing; after the turn the session owns the call and the user ends it with `end_call`.
@@ -62,7 +65,7 @@ One attempt to start a direct or room call, named by the `offer_id` in its `Hell
 The callee's record of an offer is open, accepted or withdrawn. An acceptance answers only its own offer and ends with the call or negotiation it was given for. If a lost session ended that call, the acceptance also answers the same offer on a different session, for `HELLO_TIMEOUT` from the user's answer. After that, the same offer asks the user again.
 
 ### Held Call
-An accepted direct call whose session was lost, waiting for the caller to re-drive its offer on another session. It keeps the call slot in `AwaitingRedrive`, so other callers get `Busy`, and the frontend keeps showing it. It resolves once. The re-driven offer continues the call unnoticed, a local hang-up ends it without an event, and anything else, including the acceptance expiring, ends it with one `CallEnded`.
+A direct call the user accepted whose session was lost, connected or not yet, waiting for the caller to re-drive its offer on another session. It keeps the call slot in `AwaitingRedrive`, so other callers get `Busy`, and the frontend keeps showing it. It resolves once. The re-driven offer continues the call unnoticed, a local hang-up ends it without an event, and anything else, including the acceptance expiring, ends it with one `CallEnded`.
 
 ### Offer Deadline
 Each side keeps one deadline per offer and never restarts it. The callee's runs `HELLO_TIMEOUT` from when any session of the peer first received the `Hello` (a deferred candidate's buffered `Hello` included), and covers the prompt, its transfer and its parked reaper, but not an offer the user accepted; on expiry the callee releases the slot and sends `Reject` with reason `Unanswered`. The caller's runs from its first `Hello` write and is strictly longer (`HELLO_TIMEOUT` plus a margin, plus ten seconds when it sent a ringtone), so expiry is normally decided and reported by the callee.

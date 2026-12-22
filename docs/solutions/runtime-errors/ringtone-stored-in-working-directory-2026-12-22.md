@@ -11,6 +11,7 @@ symptoms:
   - "The custom ringtone is not sent after starting the app from another directory"
   - "Custom ringtones never work on Android and iOS"
   - "A file that failed to convert is shown as the selected ringtone"
+  - "Contacts hear the default sound instead of a long custom ringtone"
 root_cause: wrong_api
 resolution_type: code_fix
 related_components:
@@ -39,9 +40,11 @@ its result, so a failure left the wrong file name on screen.
 ## Solution
 
 - `load_ringtone` returns the converted bytes and writes nothing.
-- `set_custom_ringtone` holds the bytes in the core. It accepts only a SEA header
-  and at most 4 MiB, and an error keeps the current ringtone. The conversion runs
-  the same check, so the app can store its result before switching to it.
+- `set_custom_ringtone` holds the bytes in the core. It accepts only a SEA file of
+  at most 4 MiB that passes `check_sea_file`, and an error keeps the current
+  ringtone. The player runs that check before it decodes a file, so its limit of
+  6,000 chunks has one definition. The conversion runs the same check, so the app
+  can store its result before switching to it.
 - The app writes the bytes to the application support directory through a
   temporary file and a rename.
 - `PreferencesController` owns the order of steps: convert, store, hand to the

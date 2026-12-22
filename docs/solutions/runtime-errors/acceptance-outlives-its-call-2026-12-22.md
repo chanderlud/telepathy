@@ -56,8 +56,8 @@ The acceptance is a state of the offer's record in `IncomingOffers`, which is `O
 ## Tests
 
 `call/accepted_offers.rs` replays offers from a scripted caller, because the app never repeats an
-offer id. The state transitions have unit tests in `directory/continuity.rs`. No test covers a replay
-after call setup failed.
+offer id, also after the call's setup failed. The state transitions have unit tests in
+`directory/continuity.rs`.
 
 ## Related
 

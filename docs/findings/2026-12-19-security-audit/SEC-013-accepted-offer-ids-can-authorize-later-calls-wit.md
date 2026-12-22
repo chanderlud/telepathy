@@ -1,6 +1,6 @@
 # SEC-013 — Accepted offer IDs can authorize later calls without a new prompt
 
-**Final status (2026-12-22): fixed.** Same change as SEC-001. Branch: `security-1-consent`. Regression test: `a_replayed_offer_asks_again_on_a_new_session_after_the_call_ended` in `rust/telepathy-core/tests/core_integration_test/call/accepted_offers.rs`, `accepting_a_replayed_offer_does_not_answer_the_next_replay` in `rust/telepathy-core/tests/core_integration_test/call/accepted_offers.rs`.
+**Final status (2026-12-22): fixed.** Same change as SEC-001. A setup that fails ends the acceptance too. Branch: `security-1-consent`. Regression test: `a_replayed_offer_asks_again_on_a_new_session_after_the_call_ended` in `rust/telepathy-core/tests/core_integration_test/call/accepted_offers.rs`, `accepting_a_replayed_offer_does_not_answer_the_next_replay` in `rust/telepathy-core/tests/core_integration_test/call/accepted_offers.rs`, `a_replayed_offer_asks_again_after_the_call_setup_failed` in `rust/telepathy-core/tests/core_integration_test/call/accepted_offers.rs`.
 
 The rest of this record is the audit as written and keeps the status it had then.
 

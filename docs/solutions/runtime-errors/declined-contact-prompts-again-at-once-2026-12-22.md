@@ -47,4 +47,5 @@ The manager, room dials and prompts share `exponential_backoff_ms`.
 
 `a_declined_contact_cannot_raise_the_next_prompt_at_once` and
 `offers_withdrawn_at_wire_speed_open_only_a_few_prompts` in `call/accepted_offers.rs`, and the unit
-tests in `directory/prompt_limit.rs`.
+tests in `directory/prompt_limit.rs`. `a_paused_contact_can_still_join_the_room` covers room offers, which
+the pause does not apply to.

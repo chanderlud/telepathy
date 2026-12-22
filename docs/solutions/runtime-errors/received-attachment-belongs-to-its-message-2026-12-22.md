@@ -46,7 +46,8 @@ Nothing limited how much one contact could have saved.
   shows.
 - `sanitizeFileName` in `lib/core/utils/file_name.dart` is used for native saves, web
   downloads and the chat row. It removes folders, control characters and direction marks,
-  replaces the characters Windows forbids, prefixes its device names, and shortens to 200
+  replaces the characters Windows forbids, prefixes its device names, falls back to "attachment"
+  when nothing is left (the base name of `/` is `/`), and shortens to 200
   bytes in front of the extension. U+200C and U+200D stay, because Persian, Indic scripts and
   emoji need them.
 - `saveToDownloads` claims a name with `File.create(exclusive: true)` and adds a number when it
