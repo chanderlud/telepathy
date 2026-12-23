@@ -3,7 +3,7 @@
 
 use super::{
     HandshakeDispatch, PENDING_OUTGOING_REPLACEMENT_GRACE, PendingOutgoingWait,
-    send_session_stopped_goodbye,
+    session_stopped_goodbye,
 };
 use crate::internal::Result;
 use crate::internal::call::session_stopped_notice;
@@ -18,7 +18,6 @@ use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::room::RoomIdentity;
 use crate::internal::session::Sessions;
 use crate::internal::session::idle::{SessionIo, read_session_message};
-use crate::internal::session::write_message;
 use crate::internal::{HELLO_TIMEOUT, OFFER_ANSWER_MARGIN};
 use crate::types::{CallState, Contact};
 use std::time::Duration;
@@ -66,14 +65,10 @@ where
             ProtocolMessage::HelloAck { audio_header, .. } => {
                 if !audio_header.is_valid() {
                     warn!(event = "invalid_audio_header_rejected");
-                    write_message(
-                        io.send,
-                        &ProtocolMessage::Reject {
-                            offer_id: offer.offer_id,
-                            reason: RejectReason::Declined,
-                        },
-                    )
-                    .await?;
+                    io.send.enqueue(&ProtocolMessage::Reject {
+                        offer_id: offer.offer_id,
+                        reason: RejectReason::Declined,
+                    })?;
                     return Ok(HelloResponse::EndedWith(peer_unexpected_message(
                         &args.contact.nickname,
                     )));
@@ -98,11 +93,11 @@ where
                     let replaced = io.state.stop_session.is_cancelled()
                         || !io.directory.is_current(peer, io.state.id).await;
                     if replaced {
-                        send_session_stopped_goodbye(io.send, io.state).await;
+                        _ = io.send.enqueue(&session_stopped_goodbye(io.state));
                         return Ok(HelloResponse::SessionStopped);
                     }
                     if hung_up {
-                        _ = write_message(io.send, &ProtocolMessage::goodbye()).await;
+                        _ = io.send.enqueue(&ProtocolMessage::goodbye());
                         return Ok(HelloResponse::EndedSilently);
                     }
                 }
@@ -220,14 +215,10 @@ where
                     info!(event = "simultaneous_dial_detected_yielding");
                     if !audio_header.is_valid() {
                         warn!(event = "invalid_audio_header_rejected");
-                        write_message(
-                            io.send,
-                            &ProtocolMessage::Reject {
-                                offer_id: their_offer,
-                                reason: RejectReason::Declined,
-                            },
-                        )
-                        .await?;
+                        io.send.enqueue(&ProtocolMessage::Reject {
+                            offer_id: their_offer,
+                            reason: RejectReason::Declined,
+                        })?;
                         Ok(HelloResponse::EndedWith(peer_unexpected_message(
                             &args.contact.nickname,
                         )))
@@ -387,25 +378,18 @@ where
             } else {
                 Default::default()
             };
-        write_message(
-            io.send,
-            &ProtocolMessage::Hello {
-                ringtone: other_ringtone,
-                audio_header: call_state.local_configuration.clone(),
-                room_hash: args.room.map(|room| room.hash),
-                offer_id,
-            },
-        )
-        .await?;
-        info!(event = "outgoing_negotiation_waiting_hello_ack", peer.id = %peer, offer.id = offer_id);
-        // One deadline per offer, from its first Hello write: a re-drive of the same
-        // offer on a collision replacement keeps it, and messages that keep the
-        // negotiation going (KeepAlive in particular) never restart it.
-        let hello_deadline = io.directory.offers().deadline_for(offer_id, hello_timeout);
-        let live_offer = LiveOffer {
+        let hello_end = io.send.enqueue(&ProtocolMessage::Hello {
+            ringtone: other_ringtone,
+            audio_header: call_state.local_configuration.clone(),
+            room_hash: args.room.map(|room| room.hash),
             offer_id,
-            deadline: hello_deadline,
-        };
+        })?;
+        info!(event = "outgoing_negotiation_waiting_hello_ack", peer.id = %peer, offer.id = offer_id);
+        // One deadline per offer, set once its first Hello is written, which a large
+        // ringtone or chat ahead of it can delay. A re-drive of the same offer on a
+        // collision replacement keeps it from the start, and messages that keep the
+        // negotiation going (KeepAlive in particular) never restart it.
+        let mut hello_deadline = io.directory.offers().recorded_deadline(offer_id);
 
         // Set when a Goodbye arrives mid-negotiation: a room teardown goodbye from the
         // previous generation can cross with a fresh join (end_call followed by an
@@ -421,7 +405,7 @@ where
                     // Send the same replacement goodbye as the end_call branch so the callee
                     // keeps its prompt.
                     if io.state.was_replaced_by_outbound() {
-                        send_session_stopped_goodbye(io.send, io.state).await;
+                        _ = io.send.enqueue(&session_stopped_goodbye(io.state));
                     }
                     return Ok(HelloResponse::SessionStopped);
                 }
@@ -442,16 +426,26 @@ where
                     // When our own collision winner replaced this session, tell the callee
                     // so it keeps its prompt for the call re-driven on the replacement.
                     if io.state.was_replaced_by_outbound() {
-                        send_session_stopped_goodbye(io.send, io.state).await;
+                        _ = io.send.enqueue(&session_stopped_goodbye(io.state));
                     } else {
-                        write_message(io.send, &ProtocolMessage::Withdraw { offer_id }).await?;
+                        io.send.enqueue(&ProtocolMessage::Withdraw { offer_id })?;
                     }
                     return Ok(HelloResponse::EndedSilently);
                 }
-                result = timeout(
-                    hello_deadline.saturating_duration_since(Instant::now()),
-                    read_session_message(&mut io.buffered_message, io.recv),
-                ) => {
+                _ = io.send.written(hello_end), if hello_deadline.is_none() => {
+                    hello_deadline =
+                        Some(io.directory.offers().deadline_for(offer_id, hello_timeout));
+                }
+                result = async {
+                    let message = read_session_message(&mut io.buffered_message, io.recv);
+                    match hello_deadline {
+                        Some(deadline) => {
+                            timeout(deadline.saturating_duration_since(Instant::now()), message)
+                                .await
+                        }
+                        None => Ok(message.await),
+                    }
+                } => {
                     match result {
                         Err(_elapsed) => {
                             warn!(
@@ -462,7 +456,7 @@ where
                             );
                             // Best effort: a callee whose prompt is somehow still open (a
                             // Hello delayed in transit) closes it as soon as it reads this.
-                            _ = write_message(io.send, &ProtocolMessage::Withdraw { offer_id }).await;
+                            _ = io.send.enqueue(&ProtocolMessage::Withdraw { offer_id });
                             return Ok(HelloResponse::EndedWith(peer_no_response_message(
                                 &args.contact.nickname,
                             )));
@@ -504,6 +498,11 @@ where
                                 }
                                 continue;
                             }
+                            let live_offer = LiveOffer {
+                                offer_id,
+                                deadline: hello_deadline
+                                    .unwrap_or_else(|| Instant::now() + hello_timeout),
+                            };
                             let response = self
                                 .handle_outgoing_hello_response(
                                     io,
@@ -535,7 +534,7 @@ pub(in crate::internal::session) struct OutgoingCallArgs<'a> {
 #[derive(Clone, Copy)]
 struct LiveOffer {
     offer_id: u64,
-    /// The caller's deadline, fixed at the offer's first `Hello` write.
+    /// The caller's deadline. An offer still being written gets a full window from now.
     deadline: Instant,
 }
 

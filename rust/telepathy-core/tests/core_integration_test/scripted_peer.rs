@@ -2,10 +2,9 @@
 //! that need exact control over what a peer sends (and when) speak it directly
 //! over the same Iroh ALPN and length-delimited stream as a real peer.
 //!
-//! [ScriptedPeer] also reads only when a test tells it to. A real controller
-//! that writes to it while it does not read blocks on the stream's flow
-//! control, the way it would behind a slow or stalled network; tests use that
-//! to hold a call controller between two events.
+//! [ScriptedPeer] also reads only when a test tells it to. What a real session
+//! writes to it meanwhile stalls once the stream's flow-control window is full,
+//! the way it would behind a slow or stalled network.
 //!
 //! [ScriptedControl] mirrors the wire layout of `ProtocolMessage` for the
 //! control messages these tests exchange. Speedy encodes an enum as a `u32`
@@ -15,7 +14,9 @@
 
 use crate::common;
 use futures_util::{SinkExt, StreamExt};
-use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
+use iroh::endpoint::{
+    ConnectOptions, Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets,
+};
 use iroh::{Endpoint, PublicKey, RelayMap, RelayMode, SecretKey};
 use speedy::{Readable, Writable};
 use std::sync::Arc;
@@ -161,8 +162,36 @@ pub(super) async fn open_scripted_session_with(
     peer: PublicKey,
     first: ScriptedControl,
 ) -> (Connection, ScriptedSend, ScriptedRecv) {
+    connect_scripted_session(endpoint, peer, first, QuicTransportConfig::default()).await
+}
+
+/// Like [open_scripted_session], but the peer can write only `window` bytes of the
+/// control stream ahead of what the test has read.
+pub(super) async fn open_scripted_session_with_window(
+    endpoint: &Endpoint,
+    peer: PublicKey,
+    window: u32,
+) -> (Connection, ScriptedSend, ScriptedRecv) {
+    let config = QuicTransportConfig::builder()
+        .stream_receive_window(VarInt::from_u32(window))
+        .build();
+    connect_scripted_session(endpoint, peer, ScriptedControl::KeepAlive, config).await
+}
+
+async fn connect_scripted_session(
+    endpoint: &Endpoint,
+    peer: PublicKey,
+    first: ScriptedControl,
+    config: QuicTransportConfig,
+) -> (Connection, ScriptedSend, ScriptedRecv) {
     tokio::time::timeout(Duration::from_secs(15), async {
-        let connection = endpoint.connect(peer, SESSION_ALPN).await.unwrap();
+        let options = ConnectOptions::new().with_transport_config(config);
+        let connection = endpoint
+            .connect_with_opts(peer, SESSION_ALPN, options)
+            .await
+            .unwrap()
+            .await
+            .unwrap();
         let (send, recv) = connection.open_bi().await.unwrap();
         let mut send = FramedWrite::new(send, codec());
         send_scripted_control(&mut send, first).await;
@@ -309,6 +338,11 @@ impl ScriptedPeer {
         );
         let offer_id = self.last_offer.expect("the offer named its id");
         send_scripted_control(&mut self.send, ScriptedControl::hello_ack(offer_id)).await;
+    }
+
+    /// Withdraws an offer it never made, which a real peer only logs.
+    pub(super) async fn withdraw_unknown_offer(&mut self, offer_id: u64) {
+        send_scripted_control(&mut self.send, ScriptedControl::Withdraw { offer_id }).await;
     }
 
     /// Hangs up the current call.

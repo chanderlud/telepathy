@@ -10,11 +10,11 @@ use crate::internal::directory::{DirectoryHandle, Rearm, SessionErrorEnd};
 use crate::internal::error::{CallEndMessage, peer_goodbye_reason_message};
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::session::Sessions;
-use crate::internal::session::{SessionState, StartPermitUse, read_message, write_message};
+use crate::internal::session::{ControlWriter, SessionState, StartPermitUse, read_message};
 use crate::internal::{KEEP_ALIVE, MAX_RINGTONE_LENGTH, Result};
 use crate::types::{CallState, Contact};
 use iroh::PublicKey;
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{Connection, RecvStream};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -22,7 +22,7 @@ use telepathy_audio::devices::AudioHost;
 use tokio::select;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, Interval, interval};
-use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
+use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 use tracing::{Span, debug, error, field, info, instrument, warn};
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
@@ -68,7 +68,7 @@ where
                 };
 
                 match stream_result {
-                    Ok(streams) => SessionTransport::new(streams),
+                    Ok(streams) => SessionTransport::new(connection, streams),
                     Err(error) => {
                         error!(event = "session_stream_failure", error = ?error, peer.id = %peer);
                         return Ok(());
@@ -94,9 +94,7 @@ where
         // prompt is then parked waiting for a re-drive. Withdraw the offer first thing.
         for offer_id in directory.withdrawn().take(peer) {
             info!(event = "withdrawn_offer_sent", peer.id = %peer, session.id = %state.id, offer.id = offer_id);
-            if let Err(error) =
-                write_message(&mut send, &ProtocolMessage::Withdraw { offer_id }).await
-            {
+            if let Err(error) = send.enqueue(&ProtocolMessage::Withdraw { offer_id }) {
                 warn!(event = "withdrawn_offer_send_failed", ?error, peer.id = %peer);
             }
         }
@@ -212,6 +210,10 @@ where
                 }
             }
         }
+        // A candidate waiting for this session can take over now. It must not wait for
+        // this session's peer to receive the last messages.
+        state.mark_finished();
+        send.finish().await;
         Ok(())
     }
 
@@ -249,7 +251,7 @@ where
                         };
                         if !audio_header.is_valid() {
                             warn!(event = "invalid_audio_header_rejected");
-                            write_message(io.send, &reject).await?;
+                            io.send.enqueue(&reject)?;
                             return Ok(false);
                         }
                         if !ringtone_is_within_limit(&ringtone) {
@@ -258,7 +260,7 @@ where
                                 size = ringtone.as_ref().map_or(0, Vec::len),
                                 limit = MAX_RINGTONE_LENGTH
                             );
-                            write_message(io.send, &reject).await?;
+                            io.send.enqueue(&reject)?;
                             return Ok(false);
                         }
 
@@ -282,14 +284,10 @@ where
                                 .can_carry_acceptance(peer, offered, io.state.id)?
                         {
                             info!(event = "incoming_offer_expired_discarded", peer.id = %peer, offer.id = offered);
-                            _ = write_message(
-                                io.send,
-                                &ProtocolMessage::Reject {
-                                    offer_id: offered,
-                                    reason: RejectReason::Unanswered,
-                                },
-                            )
-                            .await;
+                            _ = io.send.enqueue(&ProtocolMessage::Reject {
+                                offer_id: offered,
+                                reason: RejectReason::Unanswered,
+                            });
                             return Ok(true);
                         }
 
@@ -397,7 +395,7 @@ where
             }
             _ = io.keep_alive.tick() => {
                 debug!(event = "session_keep_alive_sent");
-                write_message(io.send, &ProtocolMessage::KeepAlive).await?;
+                io.send.enqueue(&ProtocolMessage::KeepAlive)?;
                 Ok(true)
             },
         }
@@ -406,7 +404,7 @@ where
 
 /// Shared session transport and control handles passed through negotiation and handshake.
 pub(crate) struct SessionIo<'a> {
-    pub(crate) send: &'a mut FramedWrite<SendStream, LengthDelimitedCodec>,
+    pub(crate) send: &'a mut ControlWriter,
     pub(crate) recv: &'a mut FramedRead<RecvStream, LengthDelimitedCodec>,
     pub(crate) connection: &'a Connection,
     pub(crate) state: &'a Arc<SessionState>,

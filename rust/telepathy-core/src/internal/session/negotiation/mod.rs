@@ -18,14 +18,12 @@ use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage};
 use crate::internal::room::RoomIdentity;
 use crate::internal::session::Sessions;
-use crate::internal::session::{SessionState, write_message};
+use crate::internal::session::{ControlWriter, SessionState};
 use iroh::PublicKey;
-use iroh::endpoint::SendStream;
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, interval, timeout};
-use tokio_util::codec::{FramedWrite, LengthDelimitedCodec};
 use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
@@ -60,7 +58,7 @@ where
         if let Some(expected_room) = expected_room {
             if let Some(offer_id) = accepted_offer {
                 let answer = call_state.hello_ack(offer_id);
-                write_message(io.send, &answer).await?;
+                io.send.enqueue(&answer)?;
             }
             Box::pin(self.room_handshake(
                 io.send,
@@ -146,10 +144,6 @@ pub(in crate::internal::session) const PENDING_OUTGOING_REPLACEMENT_GRACE: Durat
     Duration::from_millis(500);
 const PENDING_OUTGOING_REPLACEMENT_POLL: Duration = Duration::from_millis(10);
 
-/// How long a session replaced by our own dial waits for the peer to acknowledge its
-/// replacement goodbye. Dropping the connection discards data the peer has not read.
-const REPLACEMENT_GOODBYE_DELIVERY_TIMEOUT: Duration = Duration::from_secs(1);
-
 /// How long a HelloAck is held for our own collision-winning dial to land or fail.
 const WINNING_DIAL_WAIT: Duration = Duration::from_secs(5);
 
@@ -176,39 +170,15 @@ fn session_stopped_goodbye(state: &SessionState) -> ProtocolMessage {
     ProtocolMessage::Goodbye { reason }
 }
 
-/// Sends the goodbye for a session stopped mid-negotiation. A session replaced by our own
-/// dial drops its connection right after, and closing a connection discards stream data
-/// the peer has not read, so the replacement goodbye finishes the stream and waits
-/// (bounded) for the peer to acknowledge it.
-pub(super) async fn send_session_stopped_goodbye(
-    send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
-    state: &SessionState,
-) {
-    if write_message(send, &session_stopped_goodbye(state))
-        .await
-        .is_err()
-        || !state.was_replaced_by_outbound()
-    {
-        return;
-    }
-    if send.get_mut().finish().is_ok() {
-        _ = timeout(
-            REPLACEMENT_GOODBYE_DELIVERY_TIMEOUT,
-            send.get_ref().stopped(),
-        )
-        .await;
-    }
-}
-
 /// Sends a session-stopped `Goodbye` and releases this negotiation's pending generation.
 pub(super) async fn abort_negotiation_session_stopped(
     directory: &DirectoryHandle,
     peer: PublicKey,
     state: &SessionState,
-    send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
+    send: &mut ControlWriter,
     pending_slot: &mut Option<PendingDirectCallSlot>,
 ) -> Result<()> {
-    send_session_stopped_goodbye(send, state).await;
+    _ = send.enqueue(&session_stopped_goodbye(state));
     directory
         .release_pending(peer, state.id, pending_slot)
         .await?;

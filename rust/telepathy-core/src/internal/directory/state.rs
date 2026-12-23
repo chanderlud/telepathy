@@ -98,8 +98,8 @@ pub(crate) enum CallStart {
     Cancelled,
     /// No session, and nothing in flight can publish one.
     NoSession,
-    /// No session yet, but an attempt can still publish one. The receiver was
-    /// subscribed in the same turn as this decision.
+    /// No session can take the call yet, but one may be published soon. The receiver
+    /// was subscribed in the same turn as this decision.
     Wait(watch::Receiver<u64>),
     Busy,
     /// A session already owns an outgoing call to this peer.
@@ -478,6 +478,8 @@ impl DirectoryState {
         let pending_call_ended = (aborted_with_terminal || !self.prompts.holds(peer))
             && self.call_slot.end_unanswered(Some(peer))?;
         self.sessions.remove(&peer);
+        // A start may be waiting for this session to go.
+        self.changed(true);
         self.audio.reset_peer_output_volume(&peer)?;
         Ok(Retirement::Done {
             still_current: true,
@@ -532,7 +534,7 @@ impl DirectoryState {
         let call_ended = self.end_unanswered(None);
         self.outbound.clear();
         let changed = self.availability.terminalize_all();
-        self.changed(changed.0);
+        self.changed(changed.0 || !sessions.is_empty());
         Detached {
             sessions,
             call_ended,
@@ -785,6 +787,11 @@ impl DirectoryState {
                 CallStart::NoSession
             });
         };
+        // The session only delivers its last messages now. A candidate behind it takes
+        // over, or it retires, and either wakes the start.
+        if session.is_finished() {
+            return Ok(CallStart::Wait(self.changes.subscribe()));
+        }
         let (result, snapshot) = self
             .call_slot
             .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)?;
@@ -1250,6 +1257,55 @@ mod tests {
         publish(&mut directory, peer);
         assert!(changes.has_changed().unwrap());
         assert!(matches!(start(&mut directory, peer), CallStart::Started));
+    }
+
+    #[test]
+    fn a_start_waits_for_a_finished_session_to_be_replaced_or_to_go() {
+        let (mut directory, slot) = directory();
+        let peer = SecretKey::generate().public();
+        let finished = publish(&mut directory, peer);
+        let (candidate, lease) = defer(&mut directory, peer);
+        finished.mark_finished();
+        let CallStart::Wait(changes) = start(&mut directory, peer) else {
+            panic!("a finished session cannot place a call, and the candidate can soon");
+        };
+        assert_eq!(slot.current(), CallSlotState::Idle);
+        assert!(directory.promote(peer, &candidate, finished.id, lease.id()));
+        assert!(changes.has_changed().unwrap());
+        assert!(matches!(start(&mut directory, peer), CallStart::Started));
+        assert!(permit_ready(&candidate, &slot, StartPermitUse::Dial));
+        slot.release().unwrap();
+
+        candidate.mark_finished();
+        let CallStart::Wait(changes) = start(&mut directory, peer) else {
+            panic!("the session has not retired yet");
+        };
+        drop(lease);
+        directory.retire(peer, candidate.id, None).unwrap();
+        assert!(changes.has_changed().unwrap());
+        assert!(matches!(start(&mut directory, peer), CallStart::NoSession));
+    }
+
+    /// The session's loop had ended, and it had not marked itself finished yet.
+    #[test]
+    fn retirement_reports_a_call_the_session_never_placed() {
+        for hung_up in [false, true] {
+            let (mut directory, slot) = directory();
+            let peer = SecretKey::generate().public();
+            let session = publish(&mut directory, peer);
+            assert!(matches!(start(&mut directory, peer), CallStart::Started));
+            if hung_up {
+                slot.hang_up(slot.snapshot().unwrap()).unwrap();
+            }
+
+            let retirement = directory.retire(peer, session.id, None).unwrap();
+
+            assert!(matches!(
+                retirement,
+                Retirement::Done { still_current: true, pending_call_ended } if pending_call_ended != hung_up
+            ));
+            assert_eq!(slot.current(), CallSlotState::Idle);
+        }
     }
 
     #[test]

@@ -25,9 +25,10 @@ Add the `skip ci` label to every pull request below the top of a stack. The
 top one is compared with `master` rather than its base branch, so it runs the
 checks for the whole stack.
 
-The labels are read when the run starts. After removing the label, for example
-because the pull request above was closed, re-run the `CI` workflow to get the
-checks. If the labels cannot be read, `Select Jobs` fails and nothing runs.
+Removing the label starts the checks, for example once the pull request below
+has merged. Removing any other label also starts a new run, which replaces one
+in progress. Adding `skip ci` does not stop a run that has started. If the
+labels cannot be read, `Select Jobs` fails and nothing runs.
 
 ## What a change runs
 

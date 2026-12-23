@@ -5,7 +5,7 @@ use crate::common::{
     ClientHarness, ContactLookupProbe, DEFAULT_SAMPLE_RATE, ManagerLifecycle,
     RecordingTelepathyHandle, SessionStatusProbe, build_client_with_lookup_contacts,
     in_process_network_config, init_test_tracing, recording_callbacks, shared_relay_map,
-    start_ready_manager, wait_for_connected, wait_for_initial_sessions,
+    start_ready_manager, wait_for_connected, wait_for_initial_sessions, wait_for_log_line,
 };
 use crate::scripted_peer::{ScriptedFrame, ScriptedPeer};
 use iroh::SecretKey;
@@ -129,24 +129,39 @@ async fn race_protocol_transport_send_chat_blocks_forever_without_active_call() 
     }
 }
 
+/// The text and the named attachments of a received message.
+type ReceivedChat = (String, Vec<(String, Vec<u8>)>);
+
 #[derive(Clone, Default)]
 struct ChatProbe {
-    texts: Arc<Mutex<Vec<String>>>,
+    messages: Arc<Mutex<Vec<ReceivedChat>>>,
     changed: Arc<Notify>,
 }
 
 impl ChatProbe {
-    fn record(&self, text: String) {
-        self.texts.lock().unwrap().push(text);
+    fn record(&self, message: &ChatMessage) {
+        self.messages
+            .lock()
+            .unwrap()
+            .push((message.text.clone(), message.attachments()));
         self.changed.notify_waiters();
     }
 
     fn len(&self) -> usize {
-        self.texts.lock().unwrap().len()
+        self.messages.lock().unwrap().len()
     }
 
     fn snapshot(&self) -> Vec<String> {
-        self.texts.lock().unwrap().clone()
+        let messages = self.messages.lock().unwrap();
+        messages.iter().map(|(text, _)| text.clone()).collect()
+    }
+
+    fn attachments(&self) -> Vec<Vec<(String, Vec<u8>)>> {
+        let messages = self.messages.lock().unwrap();
+        messages
+            .iter()
+            .map(|(_, attachments)| attachments.clone())
+            .collect()
     }
 
     /// Waits (bounded) until at least `expected` chat messages arrived.
@@ -225,7 +240,7 @@ async fn build_chat_client(
     }
 }
 
-/// Client whose `message_received` callback records chat text into `probe`.
+/// Client whose `message_received` callback records messages into `probe`.
 async fn build_chat_probed_client(
     identity: SecretKey,
     contacts: Vec<Contact>,
@@ -239,7 +254,7 @@ async fn build_chat_probed_client(
         codec_config,
         call_states,
         move |message: ChatMessage| -> ChatCallbackFuture {
-            probe.record(message.text.clone());
+            probe.record(&message);
             Box::pin(async {})
         },
     )
@@ -372,14 +387,11 @@ async fn race_protocol_transport_stale_chat_is_flushed_on_the_next_call() {
 ///
 /// Interleaving forced: B is a scripted peer that stops reading its control stream.
 /// A calls B and B accepts. A sends a chat carrying a large attachment; B reads
-/// nothing, so A's controller blocks writing it once the stream's flow-control
-/// window is full, as it would behind a stalled network. While it is blocked A fills
-/// the call's chat queue (eight accepted sends) and starts one more send that waits
-/// for capacity. A hangs up: `end_call` notifies the controller and returns after
-/// its bounded slot-release wait because the controller is still writing. B then
-/// reads: the write completes and the controller takes the hang-up arm, which is
-/// biased ahead of the chat arm, so it exits with all eight messages unread. A then
-/// calls B again on the same session and sends one message.
+/// nothing, so the attachment stalls once the stream's flow-control window is full,
+/// as it would behind a stalled network. The controller hands over one chat at a
+/// time, so A can fill the call's chat queue (eight accepted sends) and one more send
+/// waits for capacity. A hangs up, which ends the call at once and drops the eight
+/// messages. B then reads. A calls B again on the same session and sends one message.
 ///
 /// Contract: the waiting send fails with `NoActiveCall` once the first call ends,
 /// and B reads the large message, A's hang-up, and then only the message sent during
@@ -438,7 +450,7 @@ async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_
         .snapshot()
         .expect("snapshot a");
 
-    // Larger than the stream's receive window, so the write blocks while B is not reading.
+    // Larger than the stream's receive window, so it stalls while B is not reading.
     let large_text = "Holiday photos from Ålesund 📷";
     let mut large = client_a.telepathy.build_chat(
         &contact_b,
@@ -460,24 +472,41 @@ async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_
             .unwrap_or_else(|_| panic!("send_chat #{i} blocked while the channel had capacity"))
             .expect("chat is accepted while the call is live");
     }
+    // The controller logs each of these after it had a chance to take a queued chat.
+    for unknown_offer in [0x6b0f_u64, 0x6b10] {
+        peer_b.withdraw_unknown_offer(unknown_offer).await;
+        wait_for_log_line(
+            &[
+                "call_controller_unexpected_message",
+                &unknown_offer.to_string(),
+            ],
+            "a's controller keeps running while the large message waits",
+        )
+        .await;
+    }
 
     let mut waiting = client_a.telepathy.build_chat(
         &contact_b,
         "One more, waiting for capacity".to_string(),
         vec![],
     );
-    let waiting_send = client_a.telepathy.send_chat(&mut waiting);
-    tokio::pin!(waiting_send);
-    // end_call notifies the blocked controller, then gives up waiting for the
-    // slot after its bounded timeout because the controller is still writing.
-    let waiting_before_hang_up = tokio::select! {
-        biased;
-        result = &mut waiting_send => Some(result.map_err(|error| error.to_string())),
-        () = client_a.telepathy.end_call() => None,
-    };
+    let (waiting_result, ()) = tokio::time::timeout(SEND_CHAT_BOUND, async {
+        tokio::join!(
+            client_a.telepathy.send_chat(&mut waiting),
+            client_a.telepathy.end_call()
+        )
+    })
+    .await
+    .expect("the hang-up ends the call while b is not reading");
     assert_eq!(
-        waiting_before_hang_up, None,
-        "precondition: the send waits for capacity while a's controller is blocked writing"
+        waiting_result.map_err(|error| error.to_string()),
+        Err(NO_ACTIVE_CALL.to_string()),
+        "BUG protocol_transport-2: a send waiting for capacity when the call ended must fail"
+    );
+    assert_ne!(
+        client_a.telepathy.call_slot().snapshot().unwrap(),
+        first_owner_a,
+        "a's first call releases its slot"
     );
 
     // B reads again: the large message, then A's hang-up, and none of the queued chat.
@@ -490,25 +519,6 @@ async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_
         peer_b.next_frame().await,
         ScriptedFrame::Goodbye,
         "BUG protocol_transport-2: chat queued at the hang-up was written ahead of the goodbye"
-    );
-    let waiting_result = tokio::time::timeout(SEND_CHAT_BOUND, &mut waiting_send)
-        .await
-        .map(|result| result.map_err(|error| error.to_string()));
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        client_a
-            .telepathy
-            .call_slot()
-            .wait_for_release(first_owner_a),
-    )
-    .await
-    .expect("a's first call releases its slot after the hang-up")
-    .expect("a's slot release");
-    assert_eq!(
-        waiting_result,
-        Ok(Err(NO_ACTIVE_CALL.to_string())),
-        "BUG protocol_transport-2: a send waiting for capacity when the call ended must fail \
-         (Err(Elapsed) here means it stayed blocked and would land in the next call)"
     );
 
     call_states_a.lock().unwrap().clear();
@@ -541,4 +551,91 @@ async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_
         "BUG protocol_transport-2: chat queued before the first call ended was flushed into the \
          second call"
     );
+}
+
+/// Each side writes more than the other's flow-control window holds, so neither
+/// attachment can arrive unless both sides keep reading while they write.
+#[tokio::test(flavor = "multi_thread")]
+async fn large_attachments_sent_at_the_same_time_both_arrive() {
+    init_test_tracing();
+    let codec_config = CodecConfig::new(true, true, 5.0);
+    let key_a = SecretKey::generate();
+    let key_b = SecretKey::generate();
+    let contact_a = Contact::new("Rosa Park".to_string(), key_a.public().to_string()).unwrap();
+    let contact_b = Contact::new("Marisol Ibáñez".to_string(), key_b.public().to_string()).unwrap();
+    let call_states_a = Arc::new(Mutex::new(Vec::new()));
+    let call_states_b = Arc::new(Mutex::new(Vec::new()));
+    let chat_probe_a = ChatProbe::default();
+    let chat_probe_b = ChatProbe::default();
+    let client_a = build_chat_probed_client(
+        key_a,
+        vec![contact_b.clone()],
+        &codec_config,
+        call_states_a.clone(),
+        chat_probe_a.clone(),
+    )
+    .await;
+    let client_b = build_chat_probed_client(
+        key_b,
+        vec![contact_a.clone()],
+        &codec_config,
+        call_states_b.clone(),
+        chat_probe_b.clone(),
+    )
+    .await;
+    client_a.telepathy.start_session(&contact_b).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    client_a.telepathy.start_call(&contact_b).await.unwrap();
+    wait_for_connected(&call_states_a, "crossing attachments client_a").await;
+    wait_for_connected(&call_states_b, "crossing attachments client_b").await;
+
+    // Neither the direction nor a lost or repeated part can go unnoticed.
+    let content = |seed: u32| -> Vec<u8> {
+        (0..6 * 1024 * 1024 / 4)
+            .flat_map(|index: u32| {
+                index
+                    .wrapping_mul(2_654_435_761)
+                    .wrapping_add(seed)
+                    .to_le_bytes()
+            })
+            .collect()
+    };
+    let coast = vec![("coast.raw".to_string(), content(1))];
+    let garden = vec![("jardín.raw".to_string(), content(2))];
+    let mut to_b = client_a.telepathy.build_chat(
+        &contact_b,
+        "Photos from the coast".to_string(),
+        coast.clone(),
+    );
+    let mut to_a =
+        client_b
+            .telepathy
+            .build_chat(&contact_a, "Fotos del jardín".to_string(), garden.clone());
+    let (sent_by_a, sent_by_b) = tokio::join!(
+        client_a.telepathy.send_chat(&mut to_b),
+        client_b.telepathy.send_chat(&mut to_a)
+    );
+    sent_by_a.unwrap();
+    sent_by_b.unwrap();
+    let (arrived_at_a, arrived_at_b) = tokio::join!(
+        chat_probe_a.wait_for_count(1),
+        chat_probe_b.wait_for_count(1)
+    );
+
+    assert!(
+        arrived_at_a && arrived_at_b,
+        "both attachments must arrive: at a {arrived_at_a}, at b {arrived_at_b}"
+    );
+    // `assert_eq!` would print the megabytes.
+    assert!(
+        chat_probe_b.attachments() == [coast],
+        "b gets a's file whole"
+    );
+    assert!(
+        chat_probe_a.attachments() == [garden],
+        "a gets b's file whole"
+    );
+    client_a.telepathy.end_call().await;
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
 }

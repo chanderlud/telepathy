@@ -18,6 +18,7 @@ use crate::types::{
 use bytes::Bytes;
 use futures_util::SinkExt;
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
+use speedy::Writable;
 use std::sync::Arc;
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
@@ -44,6 +45,15 @@ fn hello(offer_id: u64) -> ProtocolMessage {
         room_hash: None,
         offer_id,
     }
+}
+
+/// Sends a message as the scripted peer.
+async fn write_message(
+    send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
+    message: &ProtocolMessage,
+) -> std::io::Result<()> {
+    send.send(Bytes::from(message.write_to_vec().unwrap()))
+        .await
 }
 
 /// A real direct call between a local core and a scripted remote peer.

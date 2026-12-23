@@ -4,7 +4,7 @@ use crate::internal::call::port::{CallPorts, VideoCommand};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::messages::ProtocolMessage;
 use crate::internal::runtime::spawn_task;
-use crate::internal::session::write_message;
+use crate::internal::session::ControlWriter;
 use crate::internal::video::platform::PlaybackConfig;
 use crate::internal::video::transport::{InboundStream, InboundStreams, run_receiver, run_sender};
 use crate::internal::video::{
@@ -18,7 +18,7 @@ use crate::types::{
 use futures_util::future::BoxFuture;
 use iroh::{
     PublicKey,
-    endpoint::{Connection, RecvStream, SendStream},
+    endpoint::{Connection, RecvStream},
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -31,7 +31,6 @@ use tokio::{
         oneshot,
     },
 };
-use tokio_util::codec::{FramedWrite, LengthDelimitedCodec};
 use tracing::{debug, instrument};
 #[cfg(target_family = "wasm")]
 use wasmtimer::{std::Instant, tokio::sleep_until};
@@ -267,7 +266,7 @@ impl<'a> CallVideo<'a> {
         &mut self,
         action: VideoAction,
         peer: PublicKey,
-        send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
+        send: &mut ControlWriter,
     ) -> Result<()> {
         let reply = match action {
             VideoAction::Command(command) => return self.handle_command(peer, send, command).await,
@@ -298,16 +297,16 @@ impl<'a> CallVideo<'a> {
             // A worker ended without a local stop request, so tell the peer.
             VideoAction::Ended(session_id, reason) => Some(VideoControl::stop(session_id, reason)),
         };
-        match reply {
-            Some(control) => write_message(send, &ProtocolMessage::video(control)).await,
-            None => Ok(()),
+        if let Some(control) = reply {
+            send.enqueue(&ProtocolMessage::video(control))?;
         }
+        Ok(())
     }
 
     async fn handle_command(
         &mut self,
         peer: PublicKey,
-        send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
+        send: &mut ControlWriter,
         command: VideoCommand,
     ) -> Result<()> {
         match command {
@@ -325,7 +324,7 @@ impl<'a> CallVideo<'a> {
                 };
                 let session_id = offer.session_id();
                 let deadline = Instant::now() + VIDEO_NEGOTIATION_TIMEOUT;
-                if let Err(error) = write_message(send, &ProtocolMessage::video(offer)).await {
+                if let Err(error) = send.enqueue(&ProtocolMessage::video(offer)) {
                     self.sessions
                         .stop(session_id, VideoTerminalReason::Failed)
                         .await;
@@ -341,12 +340,12 @@ impl<'a> CallVideo<'a> {
                         .insert(session_id, PendingOffer { config, deadline });
                     return Ok(());
                 }
-                // The caller went away after the offer reached the wire. Withdraw it.
+                // The caller went away after the offer was queued. Withdraw it.
                 self.sessions
                     .stop(session_id, VideoTerminalReason::Stopped)
                     .await;
                 let withdraw = VideoControl::stop(session_id, VideoTerminalReason::Stopped);
-                write_message(send, &ProtocolMessage::video(withdraw)).await?;
+                send.enqueue(&ProtocolMessage::video(withdraw))?;
             }
             VideoCommand::Stop { session_id, result } => {
                 let stopped = self
@@ -359,7 +358,7 @@ impl<'a> CallVideo<'a> {
                     return Ok(());
                 }
                 let control = VideoControl::stop(session_id, VideoTerminalReason::Stopped);
-                let sent = write_message(send, &ProtocolMessage::video(control)).await;
+                let sent = send.enqueue(&ProtocolMessage::video(control));
                 let _ = result.send(VideoStopOutcome::Stopped);
                 sent?;
             }

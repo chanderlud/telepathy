@@ -6,6 +6,8 @@ on:
     tags:
       - 'v*'
   pull_request:
+    # The defaults, and "unlabeled" so that removing "skip ci" starts the checks.
+    types: [ opened, synchronize, reopened, unlabeled ]
   # Runs every job on a branch, whatever it changes.
   workflow_dispatch:
 
