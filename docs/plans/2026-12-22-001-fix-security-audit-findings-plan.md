@@ -691,20 +691,20 @@ Built on 2026-12-22 and 2026-12-23 as one stack on `master` @ `d08d378d`. The ta
 finding records, this plan and the solution notes are on top, in `codex/security-13-records`. The outcome
 of each finding is in the [audit's final status table](../findings/2026-12-19-security-audit/README.md#final-status).
 
-| Phase | Branch | Commits |
+| Phase | Branch | Pull request |
 |---|---|---|
-| 10 | `codex/security-10-build` | `d41753f9`, `b1993ebe`, `e373c34d`, `5842c010`, `c09f7582`, `a8ac4f85`, `199e123c` |
-| 11 | `codex/security-11-tooling` | `2c0043eb`, `83bec151`, `7697c8ce`, `3e5f66f3`, `01d6638e`, `11652f7f` |
-| 1 | `codex/security-1-consent` | `00fe6fa9`, `ede376e1`, `834bcea8`, `bea77f8c`, `a26cb4a4`, `6de5dffe`, `5036965e`, `d07525e8`, `69f50e5e` |
-| 2 | `codex/security-2-writes` | `751e6968`, `6c9657ac`, `17691245`, `1b9a066f`, `f0df89e2` |
-| 3 | `codex/security-3-content` | `a18aeedc`, `6c68e823`, `c9b24b66`, `881788fa`, `48df80f3`, `067a7788` |
-| 4 | `codex/security-4-admission` | `64f75606`, `db218503`, `689ef4dc`, `a97851b7`, `9a71a812`, `bf63951c`, `1b27670f`, `fa249e4d`, `1e2221e7`, `998e7e2c` |
-| 5 | `codex/security-5-attachments` | `5a10e1b0`, `93e8827f`, `5aab8eb7`, `e37aaf56`, `fe8afb77`, `acd6fd62` |
-| 6 | `codex/security-6-local-input` | `a74d3219`, `8fff860a`, `b959991d`, `a911c61b`, `66f73658` |
-| 7 | `codex/security-7-audio` | `3d255f11`, `ef9a3fcd`, `9ecc5104`, `c668629a`, `5e7e3ad5` |
-| 8 | `codex/security-8-ringtone` | `1d7f53ff`, `bb4e3bb6`, `ca94fcae`, `dee530b5`, `d48cb255` |
-| 9 | `codex/security-9-web-mic` | `deaf40a7`, `f21eda4e`, `9cf21064` |
-| 12 (added) | `codex/security-12-silent-peer` | `62fb7eb7`, `63579401`, `5fffd1b0` |
+| 10 | `codex/security-10-build` | [#153](https://github.com/chanderlud/telepathy/pull/153) |
+| 11 | `codex/security-11-tooling` | [#154](https://github.com/chanderlud/telepathy/pull/154) |
+| 1 | `codex/security-1-consent` | [#155](https://github.com/chanderlud/telepathy/pull/155) |
+| 2 | `codex/security-2-writes` | [#156](https://github.com/chanderlud/telepathy/pull/156) |
+| 3 | `codex/security-3-content` | [#157](https://github.com/chanderlud/telepathy/pull/157) |
+| 4 | `codex/security-4-admission` | [#158](https://github.com/chanderlud/telepathy/pull/158) |
+| 5 | `codex/security-5-attachments` | [#159](https://github.com/chanderlud/telepathy/pull/159) |
+| 6 | `codex/security-6-local-input` | [#160](https://github.com/chanderlud/telepathy/pull/160) |
+| 7 | `codex/security-7-audio` | [#161](https://github.com/chanderlud/telepathy/pull/161) |
+| 8 | `codex/security-8-ringtone` | [#162](https://github.com/chanderlud/telepathy/pull/162) |
+| 9 | `codex/security-9-web-mic` | [#163](https://github.com/chanderlud/telepathy/pull/163) |
+| 12 (added) | `codex/security-12-silent-peer` | [#164](https://github.com/chanderlud/telepathy/pull/164) |
 
 ### Coverage rows
 
@@ -888,6 +888,36 @@ that both sides hung up on. The user hung up before the slot was released, so no
 - Records that a peer causes by connecting, such as the one for a refused stranger, are not limited. Each costs the
   peer a connection attempt.
 
+### Review of the second round's fixes
+
+Fable and Astra then reviewed only what the second round had changed. They found three defects and one risk.
+The tests below failed before the fixes, and a mutation of each rule in the app was caught.
+
+| Branch | Problem | Test |
+|---|---|---|
+| `security-10-build` | Git checked out the Windows Cargokit runner with LF line endings, which can make `cmd.exe` miss a `call :label` | None. `.gitattributes` now gives `*.cmd` files CRLF |
+| `security-5-attachments` | Flutter's image cache kept the file of a preview the chat had dropped | The three `the image cache lets go of the bytes of a preview` tests (`chat_controller_test.dart`) |
+| `security-8-ringtone` | A failed choice could bring back a ringtone the user had removed, or fail to put the old one back on a full disk | `a removed ringtone does not come back when the next one fails`, `a full disk leaves the stored ringtone alone`, `a ringtone that cannot be put in place changes nothing` (`preferences_controller_test.dart`) |
+| `security-12-silent-peer` | A call left to a waiting connection without a stream rang until the contact closed it, even after a hang-up | `a_call_left_to_a_silent_connection_ends_once`, `a_hang_up_ends_a_call_left_to_a_silent_connection` (`stalled_peer.rs`) |
+
+The waiting connection now takes over as soon as the old session ends, with or without a stream. The wait for the
+stream and the hang-up are then handled where every other session handles them. The new ringtone replaces the old
+file only after the setting is saved, so undoing a failed choice writes no ringtone.
+
+### Found by CI
+
+| Branch | Problem | Change |
+|---|---|---|
+| `security-10-build` | The web job could not find the pinned `wasm-pack`. Cargo refreshes a restored registry index only for the first crate of a `cargo install` | One command per crate |
+| `security-10-build` | The added deadline tests bring the Rust stress step to about 30 minutes | The job may take 60 minutes |
+| `security-9-web-mic` | In a browser, the core's timers could stop. A call that lost its session then stayed on "Connecting" with the microphone open, which failed `test_caller_leaving_during_setup_releases_the_microphone` once | `wasmtimer` 0.4.6 |
+
+`wasmtimer` 0.4.5, which `master` uses too, keeps a reference to its timer for each cancelled browser timeout until the
+browser collects garbage. Above 20 references it no longer schedules the next deadline, and only an unrelated event
+can then wake it. Logging added to that version showed it stop 19 to 20 s after the page loaded, in both runs that kept
+the page open for 45 s. With 0.4.6 the count stayed at 2. No test forces this, because it depends on when the browser collects garbage.
+Both manifests now require 0.4.6.
+
 ### Contact lookup compared with core admission
 
 Phase 4 required the core design to win every row, and it did. Times are the median of five release-build
@@ -905,20 +935,20 @@ runs on one Linux machine over loopback. The browser build was not timed.
 
 ### Verification
 
-All suites ran once more after the second review round. `5fffd1b0` is the top of the code, and only documentation follows it.
+All suites ran once more after the last fixes to the app and the core.
 
 | Suite | Result |
 |---|---|
 | Rust main suite | 476 passed, 2 skipped |
-| Core integration, stress without retries | 5 of 5 passes of 254 tests |
-| `flutter test` | 575 passed, 2 skipped |
+| Core integration, stress without retries | 5 of 5 passes of 256 tests |
+| `flutter test` | 581 passed, 2 skipped |
 | `flutter test` in Chrome | 4 passed |
 | System suite, one iteration | 120 passed, 3 skipped, no test was rerun |
 | Browser suite | 12 passed |
 
 The three skipped system tests are launcher tests, which cannot run as root. They pass as a normal user. Every
-branch passes Clippy and `flutter analyze` on its own. No native Flutter build ran after the change to the Cargokit
-runner, because `pub.dev` was unreachable from the machine.
+branch passes Clippy and `flutter analyze` on its own. A debug Linux build with the changed Cargokit runner succeeded.
+The Windows, macOS, iOS and Android builds with it run first in CI.
 
 ### Open follow-ups
 
