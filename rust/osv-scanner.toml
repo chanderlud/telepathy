@@ -1,0 +1,4 @@
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+effectiveUntil = 2027-06-22
+reason = "chrono is unmaintained, with no known vulnerability. Only used to format local timestamps."

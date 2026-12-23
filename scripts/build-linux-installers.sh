@@ -44,7 +44,7 @@ if ! rustup target list --toolchain stable --installed | grep -Fxq "$stable_host
 fi
 
 printf 'Fetching Flutter packages...\n'
-flutter pub get
+flutter pub get --enforce-lockfile
 
 printf 'Building configured Linux DEB and RPM packages...\n'
 package_marker="$(mktemp "${TMPDIR:-/tmp}/telepathy-linux-packages.XXXXXX")"

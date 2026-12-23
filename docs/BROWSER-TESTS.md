@@ -41,8 +41,8 @@ changes what a screen reader announces.
 
 ## Running locally
 
-Requirements: Docker with Compose v2, Python 3.12, the Rust toolchain with
-`nightly` and `rust-src` for the wasm build, `wasm-pack`, and Flutter.
+Requirements: Docker with Compose v2, Python 3.12, `rustup`, `wasm-pack`,
+and Flutter. `web/build_web.sh` installs the nightly toolchain it pins.
 
 ```sh
 python3 -m venv /tmp/telepathy-browser-tests-venv

@@ -7,9 +7,10 @@ its output before starting.
 
 | Event | Jobs |
 | --- | --- |
-| Pull request | The jobs for the files it changes against its base branch |
+| Pull request | The jobs for the files it changes since it left `master` |
+| Pull request labelled `skip ci` | None |
 | Push to `master` | Every job |
-| `v*` tag | Every job except the launch checks, which need debug builds |
+| `v*` tag | Every job except the launch checks, which need debug builds, and the ARM64 build, which `Release` runs |
 | Manual run of the `CI` workflow | Every job |
 
 A pull request is compared as a whole on every push, so a cancelled or failed
@@ -18,6 +19,16 @@ rules missed and fills the build caches that pull requests read. `Release`
 publishes the artifacts of a successful tag run, so tag runs build every
 platform.
 
+## Stacked pull requests
+
+Add the `skip ci` label to every pull request below the top of a stack. The
+top one is compared with `master` rather than its base branch, so it runs the
+checks for the whole stack.
+
+The labels are read when the run starts. After removing the label, for example
+because the pull request above was closed, re-run the `CI` workflow to get the
+checks. If the labels cannot be read, `Select Jobs` fails and nothing runs.
+
 ## What a change runs
 
 `RULES` in `select_jobs.py` is the authority. This is an overview:
@@ -25,10 +36,11 @@ platform.
 | Changed files | Jobs |
 | --- | --- |
 | Markdown, `docs/`, `.agents/`, `scripts/` | None |
-| `lib/`, `rust_builder/`, fonts, icons | Flutter lint and tests, all app builds, launch checks, browser tests |
+| `lib/`, fonts, icons | Flutter lint and tests, all app builds, launch checks, browser tests |
+| `rust_builder/` | The same, and the Linux ARM64 build |
 | `pubspec.*`, generated bindings | The same, and the bindings check |
 | `test/` | Flutter lint and tests |
-| `android/`, `ios/`, `linux/`, `macos/`, `windows/` | That platform's build and launch check |
+| `android/`, `ios/`, `linux/`, `macos/`, `windows/` | That platform's build and launch check. `linux/` includes the ARM64 build |
 | `web/` | Web build, browser tests |
 | Rust tests, benches and examples | Rust lint and tests |
 | `rust/telepathy-cli/` | Rust lint, tests and builds, system tests, browser tests |
@@ -47,7 +59,7 @@ Preview the jobs for the commits on a branch:
 
 ```sh
 git fetch origin
-python3 .github/scripts/select_jobs.py "$(git merge-base origin/master HEAD)"
+python3 .github/scripts/select_jobs.py origin/master
 ```
 
 In CI, the summary page of the run lists each job with the first file that
@@ -78,6 +90,12 @@ python3 .github/scripts/test_select_jobs.py
 They run the selector on sample paths and real merges, and fail when a rule no
 longer matches any tracked file, for example after a rename. They do not read
 the workflows, so check a new job's condition against the steps below.
+
+### Use a third-party action
+
+Pin actions from outside `actions/` to a full commit, with the version as a
+comment. A tag can be moved to other code. Dependabot proposes updates each week,
+and `test_action_pins.py`, which CI runs beside the selection tests, rejects a tag.
 
 ### Add a job
 

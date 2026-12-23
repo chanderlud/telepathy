@@ -11,8 +11,6 @@ environment:
 
 # Add regular dependencies here.
 dependencies:
-  # these are pinned on purpose because the bundle_tool_runner doesn't have
-  # pubspec.lock. See run_build_tool.sh
   logging: 1.2.0
   path: 1.8.0
   version: 3.0.0

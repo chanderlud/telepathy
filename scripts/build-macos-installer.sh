@@ -53,7 +53,7 @@ APP_PATH="$BUILD_DIR/Build/Products/Release/Telepathy.app"
 DMG_PATH="$REPO_ROOT/telepathy-macos-universal-unsigned.dmg"
 
 printf 'Building unsigned universal macOS Release app...\n'
-flutter pub get
+flutter pub get --enforce-lockfile
 flutter build macos --config-only --release
 xcodebuild \
   -workspace macos/Runner.xcworkspace \

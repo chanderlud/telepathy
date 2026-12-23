@@ -3,7 +3,11 @@
 
 Usage:
   select_jobs.py          select every job
-  select_jobs.py BASE     select the jobs for the files changed from BASE to HEAD
+  select_jobs.py BRANCH   select the jobs for the files HEAD changes since it left
+                          BRANCH
+  select_jobs.py BRANCH --pull-request NUMBER
+                          the same, or no job if the pull request is labelled
+                          "skip ci"
 
 Prints the selection. In GitHub Actions it also writes the job summary and the
 "jobs" and "flutter_builds" outputs that ci.yml reads.
@@ -15,6 +19,7 @@ import argparse
 import json
 import os
 import subprocess
+import urllib.request
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
@@ -30,10 +35,15 @@ ALL_JOBS = frozenset(
         "build_rust",
         "system_tests",
         "build_flutter",
+        "build_linux_arm64",
         "browser_tests",
         "smoke",
     }
 )
+
+# Pull requests below the top of a stack carry this label. The top one runs the
+# checks for the whole stack.
+SKIP_LABEL = "skip ci"
 
 # The build-flutter.yml matrix. The image and target name the uploaded artifact,
 # telepathy_<image>_<target>, which smoke.yml, browser-tests.yml and release.yml
@@ -92,12 +102,17 @@ RULES = (
     # Inputs and output of the Flutter Rust Bridge code generator.
     Rule(
         ("flutter_rust_bridge.yaml", "lib/core/rust/*", "pubspec.lock", "pubspec.yaml"),
-        jobs=FLUTTER_APP_JOBS | {"check_frb_bindings"},
+        jobs=FLUTTER_APP_JOBS | {"check_frb_bindings", "build_linux_arm64"},
+        flutter_targets=ALL_TARGETS,
+    ),
+    Rule(
+        ("rust_builder/*",),
+        jobs=FLUTTER_APP_JOBS | {"build_linux_arm64"},
         flutter_targets=ALL_TARGETS,
     ),
     # Rust reads the other assets, so those run everything.
     Rule(
-        ("assets/fonts/*", "assets/icons/*", "lib/*", "rust_builder/*"),
+        ("assets/fonts/*", "assets/icons/*", "lib/*"),
         jobs=FLUTTER_APP_JOBS,
         flutter_targets=ALL_TARGETS,
     ),
@@ -107,7 +122,11 @@ RULES = (
     ),
     Rule(("android/*",), flutter_targets=frozenset({"apk"})),
     Rule(("ios/*",), flutter_targets=frozenset({"ios"})),
-    Rule(("linux/*",), flutter_targets=frozenset({"linux"})),
+    Rule(
+        ("linux/*",),
+        jobs=frozenset({"build_linux_arm64"}),
+        flutter_targets=frozenset({"linux"}),
+    ),
     Rule(("macos/*",), flutter_targets=frozenset({"macos"})),
     Rule(("windows/*",), flutter_targets=frozenset({"windows"})),
     Rule(("web/*",), jobs=frozenset({"browser_tests"})),
@@ -184,16 +203,34 @@ def select_everything() -> Selection:
     return selection
 
 
-def changed_files(base: str) -> list[str]:
+def changed_files(branch: str) -> list[str]:
+    # Three dots compare with the commit where HEAD left the branch, so later
+    # commits on the branch do not count as changes.
     # --no-renames lists a moved file under its old path as well as its new one,
     # so the area it left is still checked.
     diff = subprocess.run(
-        ["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD"],
+        ["git", "diff", "--name-only", "--no-renames", "-z", f"{branch}...HEAD"],
         check=True,
         stdout=subprocess.PIPE,
         text=True,
     )
     return [path for path in diff.stdout.split("\0") if path]
+
+
+def pull_request_labels(number: str) -> list[str]:
+    """Reads the current labels from the GitHub API.
+
+    The event payload misses labels added right after the pull request was
+    opened, and a re-run replays the payload of the first run.
+    """
+    api = os.environ["GITHUB_API_URL"]
+    repository = os.environ["GITHUB_REPOSITORY"]
+    request = urllib.request.Request(
+        f"{api}/repos/{repository}/issues/{number}/labels?per_page=100",
+        headers={"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}"},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return [label["name"] for label in json.load(response)]
 
 
 def append_to(environment_variable: str, text: str) -> None:
@@ -205,13 +242,24 @@ def append_to(environment_variable: str, text: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Select the CI jobs a change needs.")
-    parser.add_argument("base", nargs="?", help="commit to compare HEAD with")
-    base = parser.parse_args().base
+    parser.add_argument("branch", nargs="?", help="branch to compare HEAD with")
+    parser.add_argument("--pull-request", help="number of the pull request to check")
+    arguments = parser.parse_args()
 
-    selection = select_for_paths(changed_files(base)) if base else select_everything()
+    number = arguments.pull_request
+    skipped = number is not None and SKIP_LABEL in pull_request_labels(number)
+    if skipped:
+        selection = Selection()
+    elif arguments.branch:
+        selection = select_for_paths(changed_files(arguments.branch))
+    else:
+        selection = select_everything()
 
-    print(selection.summary())
-    append_to("GITHUB_STEP_SUMMARY", selection.summary())
+    summary = selection.summary()
+    if skipped:
+        summary += f'\nThe pull request is labelled "{SKIP_LABEL}".\n'
+    print(summary)
+    append_to("GITHUB_STEP_SUMMARY", summary)
     append_to(
         "GITHUB_OUTPUT",
         f"jobs={json.dumps(selection.jobs())}\n"

@@ -58,7 +58,7 @@ Script builds Windows release bundle, then packages it with Inno Setup. Installe
 Run on Linux only. Install native Flutter dependencies for distribution: Clang, CMake, Ninja, GTK 3, ALSA, LZMA, libsecret, `rpm`, `patchelf`, and `flutter_distributor`. Debian-based systems also need Debian packaging tools; RPM-based systems need RPM build tools.
 
 ```sh
-dart pub global activate flutter_distributor
+dart pub global activate flutter_distributor 0.6.10
 ./scripts/build-linux-installers.sh
 ```
 

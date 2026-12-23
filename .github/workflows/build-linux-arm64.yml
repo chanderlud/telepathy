@@ -1,19 +1,10 @@
 name: Build Linux ARM64
 
 on:
-  pull_request:
-    paths:
-      - .github/workflows/build-linux-arm64.yml
-      - .github/workflows/release.yml
-      - linux/**
-      - rust_builder/**
-      - rust/Cargo.lock
-      - pubspec.lock
-      - distribute_options.yaml
   workflow_call:
     inputs:
       sha:
-        description: Validated commit SHA to build for a release
+        description: Commit SHA to build
         required: true
         type: string
 
@@ -42,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.sha || github.sha }}
+          ref: ${{ inputs.sha }}
           persist-credentials: false
 
       - name: Cache Cargo downloads
@@ -60,7 +51,7 @@ jobs:
           UBUNTU_VERSION: ${{ matrix.ubuntu }}
           LLD_PACKAGE: ${{ matrix.lld }}
           LIBSTDCPP_PACKAGE: ${{ matrix.libstdcpp }}
-          FLUTTER_REF: stable
+          FLUTTER_REF: 3.50.1
         run: |
           set -euo pipefail
           test "$(uname -m)" = aarch64
@@ -92,7 +83,8 @@ jobs:
           git config --global --add safe.directory /workspace
           git clone --depth 1 --branch "$FLUTTER_REF" https://github.com/flutter/flutter.git /flutter
           flutter --version
-          dart pub global activate flutter_distributor
+          flutter pub get --enforce-lockfile
+          dart pub global activate flutter_distributor 0.6.10
 
           "${CC:-cc}" --version
 

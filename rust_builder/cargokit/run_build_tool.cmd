@@ -12,34 +12,10 @@ cd /D "%CARGOKIT_TOOL_TEMP_DIR%"
 
 SET BUILD_TOOL_PKG_DIR=%BASEDIR%build_tool
 SET DART=%FLUTTER_ROOT%\bin\cache\dart-sdk\bin\dart
+REM The tool names this script as the linker for Android, and its copy cannot find it.
+SET CARGOKIT_DIR=%BASEDIR%
 
-set BUILD_TOOL_PKG_DIR_POSIX=%BUILD_TOOL_PKG_DIR:\=/%
-
-(
-    echo name: build_tool_runner
-    echo version: 1.0.0
-    echo publish_to: none
-    echo.
-    echo environment:
-    echo   sdk: '^>=3.0.0 ^<4.0.0'
-    echo.
-    echo dependencies:
-    echo   build_tool:
-    echo     path: %BUILD_TOOL_PKG_DIR_POSIX%
-) >pubspec.yaml
-
-if not exist bin (
-    mkdir bin
-)
-
-(
-    echo import 'package:build_tool/build_tool.dart' as build_tool;
-    echo void main^(List^<String^> args^) ^{
-    echo    build_tool.runMain^(args^);
-    echo ^}
-) >bin\build_tool_runner.dart
-
-SET PRECOMPILED=bin\build_tool_runner.dill
+SET PRECOMPILED=bin\build_tool.dill
 
 REM To detect changes in package we compare output of DIR /s (recursive)
 set PREV_PACKAGE_INFO=.dart_tool\package_info.prev
@@ -77,15 +53,30 @@ REM There is no CUR_PACKAGE_INFO it was renamed in previous step to %PREV_PACKAG
 REM which means  we need to do pub get and precompile
 if not exist "%PRECOMPILED%" (
     echo Running pub get in "%cd%"
-    "%DART%" pub get --no-precompile
-    "%DART%" compile kernel bin/build_tool_runner.dart
+    call :compile_build_tool
+    if errorlevel 1 exit /b 1
 )
 
 "%DART%" "%PRECOMPILED%" %*
 
 REM 253 means invalid snapshot version.
 If %ERRORLEVEL% equ 253 (
-    "%DART%" pub get --no-precompile
-    "%DART%" compile kernel bin/build_tool_runner.dart
+    call :compile_build_tool
+    if errorlevel 1 exit /b 1
     "%DART%" "%PRECOMPILED%" %*
 )
+exit /b %ERRORLEVEL%
+
+REM Copies Cargokit's build_tool package here, so that Pub resolves it with the
+REM committed pubspec.lock and the Cargokit folder gets no .dart_tool.
+:compile_build_tool
+copy /Y "%BUILD_TOOL_PKG_DIR%\pubspec.*" . >nul
+if errorlevel 1 exit /b 1
+xcopy /E /I /Q /Y "%BUILD_TOOL_PKG_DIR%\bin" bin >nul
+if errorlevel 1 exit /b 1
+xcopy /E /I /Q /Y "%BUILD_TOOL_PKG_DIR%\lib" lib >nul
+if errorlevel 1 exit /b 1
+"%DART%" pub get --enforce-lockfile
+if errorlevel 1 exit /b 1
+"%DART%" compile kernel bin/build_tool.dart
+exit /b %ERRORLEVEL%

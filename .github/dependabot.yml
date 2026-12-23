@@ -1,0 +1,10 @@
+version: 2
+updates:
+  # Updates the commits that the workflows pin third-party actions to.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
