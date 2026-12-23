@@ -25,7 +25,8 @@ those versions unless `min_relay_protocol_version` is set.
 ## Solution
 
 Set the minimum to `RelayProtocolVersion::V3`, and bound the wait to come online. Otherwise
-an old relay leaves the app at Starting forever.
+an old relay leaves the app at Starting forever. The bound applies once a relay has reported a failure. A
+network that is only slow keeps its endpoint.
 
 ## Pitfalls
 

@@ -27,7 +27,8 @@ user two different locks when only some shells set it.
 ## Solution
 
 Every launcher uses one path under `$HOME/.cache`. `run-linux-debug.sh` takes the keyring daemon
-from `PATH` only.
+from `PATH` only. The documented test environments and artifact directories are under `$HOME/.cache` too,
+because the privileged runner starts whatever interpreter it is given.
 
 ## Pitfalls
 

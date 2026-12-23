@@ -48,7 +48,8 @@ through `return_to_idle`, which closes an input no audio took.
   keeps its input for the resumed call, and the input closes with the slot if nobody re-drives it.
 
 While setup runs, `OpenMicrophone` stops its tracks on drop and `OpenAudioContext` closes its
-context on drop. Each is wrapped as soon as the browser returns it.
+context on drop. `ObjectUrl` does the same for the URL the worklet is loaded from. Each is wrapped as soon as
+the browser returns it.
 
 Clearing the input at each negotiation exit would miss exits and could close the microphone of a
 newer call.

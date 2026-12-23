@@ -55,10 +55,15 @@ Nothing limited how much one contact could have saved.
 - A failed write deletes the partial file. The log holds the system error, because the path
   contains the peer's name.
 - Each contact can have 200 files and 512 MiB saved while the app runs. The amount is reserved
-  before the first `await`, since messages overlap, and it outlasts the call.
+  before the first `await`, since messages overlap, and it outlasts the call. A save that fails returns
+  its share to the contact it was for, which may no longer be the one on screen.
+- On the web `saveToDownloads` returns a file that only names the download, so a failed one is told apart
+  and shown as "Not saved".
+- Previews are limited to 50 and 64 MiB. Each keeps the whole image file it was decoded from.
 
 ## Tests
 
 `test/controllers/chat_controller_test.dart`, `test/core/utils/file_name_test.dart`,
-`test/core/utils/file_utils_native_test.dart`, `test/widgets/chat/received_attachment_test.dart`
-and `test/core/utils/file_utils_web_test.dart`. The last one runs in Chrome.
+`test/core/utils/file_utils_native_test.dart` and `test/widgets/chat/received_attachment_test.dart`.
+`test/core/utils/file_utils_web_test.dart` and `test/widgets/chat/received_attachment_web_test.dart` run in
+Chrome.

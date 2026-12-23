@@ -516,7 +516,7 @@ production arithmetic. Keep SEC-012, SEC-016 and SEC-029.
 | S39 | `wav_to_sea` rejects 65,535 channels | Fails first |
 | S40 | Valid, malformed, valid plays two frames in order and counts one loss | Fails first |
 | S41 | Each SIMD wrapper matches its scalar version at lengths 1, 7, 17 and 479 | Fails first |
-| S42 | A rejected custom ringtone plays the default sound | Fails first |
+| S42 | A rejected custom ringtone falls back to the default sound | Fails first |
 
 ### Phase 8: store the ringtone in application storage
 
@@ -687,24 +687,24 @@ let two accounts test on one machine at once, which no current setup needs.
 
 ## Implementation record
 
-Built on 2026-12-22 as one stack on `master` @ `d08d378d`. The table lists it from the bottom up. The
+Built on 2026-12-22 and 2026-12-23 as one stack on `master` @ `d08d378d`. The table lists it from the bottom up. The
 finding records, this plan and the solution notes are on top, in `codex/security-13-records`. The outcome
 of each finding is in the [audit's final status table](../findings/2026-12-19-security-audit/README.md#final-status).
 
 | Phase | Branch | Commits |
 |---|---|---|
-| 10 | `codex/security-10-build` | `d41753f9`, `b1993ebe`, `e373c34d`, `5842c010`, `c09f7582`, `a8ac4f85` |
-| 11 | `codex/security-11-tooling` | `a3c9e93f`, `8566ff15`, `6bdd1641`, `25d62578` |
-| 1 | `codex/security-1-consent` | `1b44ae2b`, `45d4a60b`, `25b360e7`, `84fdb8fc`, `eed465ac`, `8f00cbb1`, `eccca4dd`, `e73b2bca` |
-| 2 | `codex/security-2-writes` | `3952470c`, `53cfd9a5`, `b382f8bc`, `6e26555f`, `7da1bca8` |
-| 3 | `codex/security-3-content` | `879bbe8b`, `ac5923f3`, `1b6944cf`, `dff9d3d8`, `a5658162` |
-| 4 | `codex/security-4-admission` | `614f93a1`, `216d0d66`, `e207b082`, `0d0fc0b7`, `b1e2870a`, `e46887e0`, `4d14837a`, `f57d59e9` |
-| 5 | `codex/security-5-attachments` | `fdf71387`, `672c0429`, `00a5ef9d`, `d9d45345`, `751ca784` |
-| 6 | `codex/security-6-local-input` | `fc9f1804`, `9a09bcee`, `fdf3ca57`, `e6c819ea` |
-| 7 | `codex/security-7-audio` | `d49ca03d`, `50b68737`, `39b78e0d`, `5b40fd11`, `0931a108` |
-| 8 | `codex/security-8-ringtone` | `4a30d1fd`, `d59bc218`, `fb8b6058` |
-| 9 | `codex/security-9-web-mic` | `bb968a4d`, `a2faf814` |
-| 12 (added) | `codex/security-12-silent-peer` | `bcf44052`, `fa3e0173` |
+| 10 | `codex/security-10-build` | `d41753f9`, `b1993ebe`, `e373c34d`, `5842c010`, `c09f7582`, `a8ac4f85`, `199e123c` |
+| 11 | `codex/security-11-tooling` | `2c0043eb`, `83bec151`, `7697c8ce`, `3e5f66f3`, `01d6638e`, `11652f7f` |
+| 1 | `codex/security-1-consent` | `00fe6fa9`, `ede376e1`, `834bcea8`, `bea77f8c`, `a26cb4a4`, `6de5dffe`, `5036965e`, `d07525e8`, `69f50e5e` |
+| 2 | `codex/security-2-writes` | `751e6968`, `6c9657ac`, `17691245`, `1b9a066f`, `f0df89e2` |
+| 3 | `codex/security-3-content` | `a18aeedc`, `6c68e823`, `c9b24b66`, `881788fa`, `48df80f3`, `067a7788` |
+| 4 | `codex/security-4-admission` | `64f75606`, `db218503`, `689ef4dc`, `a97851b7`, `9a71a812`, `bf63951c`, `1b27670f`, `fa249e4d`, `1e2221e7`, `998e7e2c` |
+| 5 | `codex/security-5-attachments` | `5a10e1b0`, `93e8827f`, `5aab8eb7`, `e37aaf56`, `fe8afb77`, `acd6fd62` |
+| 6 | `codex/security-6-local-input` | `a74d3219`, `8fff860a`, `b959991d`, `a911c61b`, `66f73658` |
+| 7 | `codex/security-7-audio` | `3d255f11`, `ef9a3fcd`, `9ecc5104`, `c668629a`, `5e7e3ad5` |
+| 8 | `codex/security-8-ringtone` | `1d7f53ff`, `bb4e3bb6`, `ca94fcae`, `dee530b5`, `d48cb255` |
+| 9 | `codex/security-9-web-mic` | `deaf40a7`, `f21eda4e`, `9cf21064` |
+| 12 (added) | `codex/security-12-silent-peer` | `62fb7eb7`, `63579401`, `5fffd1b0` |
 
 ### Coverage rows
 
@@ -719,7 +719,7 @@ The rows are those of the phase tables above.
 | S5 | `a_replay_on_the_session_reported_lost_cannot_take_the_call_over` (`accepted_offers.rs`) |
 | S6 | `a_declined_contact_cannot_raise_the_next_prompt_at_once` (`accepted_offers.rs`), `offers_withdrawn_at_wire_speed_open_only_a_few_prompts` (`accepted_offers.rs`), `a_paused_contact_can_still_join_the_room` (`accepted_offers.rs`) |
 | S7 | `redriven_offer_reconnects_a_callee_that_already_accepted` (`lifecycle.rs`), `offer_protocol_caller_keeps_its_offer_until_a_slow_replacement_arrives` (`offer_protocol.rs`). With the unchanged re-drive tests in `call/lifecycle.rs` and `call/negotiation_races.rs`. These two replaced tests that parked the contact lookup. |
-| S8 | `an_acceptance_carries_over_to_each_replacement_once` (`continuity.rs`), `a_retired_acceptance_asks_again_and_keeps_the_first_deadline` (`continuity.rs`), `a_withdrawal_revokes_the_acceptance_and_a_late_accept_cannot_restore_it` (`continuity.rs`), `evicting_an_offer_forgets_its_acceptance` (`continuity.rs`), `an_acceptance_expires_from_the_first_answer_however_often_it_is_carried` (`continuity.rs`) |
+| S8 | `an_acceptance_carries_over_to_each_replacement_once`, `an_acceptance_ends_with_its_call_a_hang_up_or_a_withdrawal`, `an_acceptance_expires_from_the_first_answer_however_often_it_is_carried` (all `slot.rs`), `an_offer_keeps_its_first_deadline_and_its_withdrawal_until_it_is_evicted` (`continuity.rs`). The second review round moved the acceptance into the call slot, and these tests with it. |
 | S9 | `large_attachments_sent_at_the_same_time_both_arrive` (`chat.rs`), which compares names and bytes in both directions |
 | S10 | `shutdown_does_not_wait_for_an_idle_peer_to_read` (`stalled_peer.rs`), `shutdown_does_not_wait_for_a_called_peer_to_read` (`stalled_peer.rs`), `shutdown_does_not_wait_for_a_room_member_to_read` (`stalled_peer.rs`), `shutdown_does_not_wait_for_a_deferred_candidate_to_read` (`stalled_peer.rs`) |
 | S11 | `a_slow_peer_that_keeps_reading_gets_the_whole_frame` (`control_writer.rs`) |
@@ -787,8 +787,7 @@ The rows are those of the phase tables above.
   peer's scope first and looks the contact up second. A removal or identity switch in between cancels the
   scope, and the directory then refuses the session.
 - **Phase 4, no panic guard.** The bridge's fallible callback form returns a Dart exception as an error on
-  native and web alike, so callbacks without a return value no longer panic. The accept prompt still
-  returns a plain `bool`.
+  native and web alike, so no callback panics. A failure of the accept prompt declines the call.
 - **Phase 4, the CLI's `remove_contact`** lost its `stop_session` option and always ends the session.
 - **Phase 6, the web app** also hides the update settings.
 - **Phase 7, the 8 to 192 kHz range applies to files.** Putting it in `SeaFileHeader::validate`
@@ -796,7 +795,8 @@ The rows are those of the phase tables above.
 - **Phase 7, a file without one complete audio frame is rejected**, because it would play as
   silence without falling back to the default ringtone.
 - **Phase 8, an old `ringtone.sea` is not imported**, because its origin is unknown. The WAV file is converted
-  again. If that fails, or the stored ringtone is damaged, the setting is cleared and the user is told.
+  again. If that fails, or the stored ringtone does not decode completely, the setting is cleared and the user is
+  told.
 - **Phase 9, room joins and the audio test** open their microphone in `setup_call` too, so one path owns it.
   Three tests beyond the plan cover them and an input that opens after its call was replaced.
 - **Phase 10, release packaging** moved into `package_release.sh`, so its test runs the script. The phase also
@@ -804,7 +804,8 @@ The rows are those of the phase tables above.
   follow them. The OSV scan accepts the unmaintained `chrono` until June 2027.
 - **Phase 11, the audit's tests for SEC-014 and SEC-015 were dropped.** They matched the text of the Compose
   file and the workflows, which the testing rules forbid. The digests and `--require-hashes` are the check.
-- **Phase 11, the wait to come online** is limited to 20 s. The images are at 1.7.0.
+- **Phase 11, the wait to come online** ends after 20 s once a relay has reported a failure. A network that is
+  only slow keeps its endpoint. The images are at 1.7.0.
 
 ### Fixes from the review of the finished stack
 
@@ -825,6 +826,68 @@ again when the fix is reverted.
 | `security-8-ringtone` | A ringtone too long to play was stored and sent | `a_ringtone_too_long_to_play_is_refused_when_it_is_chosen` (`ringtone.rs`) |
 | `security-12-silent-peer` | A hang-up waited for the contact to open its stream | `a_hang_up_does_not_wait_for_a_contact_to_open_its_stream` (`stalled_peer.rs`) |
 
+### Second review round
+
+Eight reviews of the finished stack followed, two scopes by four models each. The fixes are again at the end of
+the branch that owns the code. Every test failed before its fix, or fails when the fix is undone where the test
+needs the new interface, and a mutation of each rule was caught.
+
+Most of the consent findings had one cause: several paths reported the end of a call without having released it.
+`CallSlot::end` is now the only way to end one, and says whether the frontend has to hear it. The acceptance
+moved from the offer's record into the slot, where it cannot outlive its call. That replaced the calls that
+revoked it on each exit.
+
+| Branch | Problem | Test |
+|---|---|---|
+| `security-10-build` | The Cargokit runner and the installer scripts resolved Pub without a lockfile | None. Run by hand with a changed lockfile, which the old runner accepted and the new one refuses. The Windows script ran under Wine with a stand-in for Dart |
+| `security-11-tooling` | A relay that was only slow ended the endpoint after 20 s | `relay_that_is_only_slow_brings_the_endpoint_online_after_the_deadline` (`endpoint/tests.rs`) |
+| `security-11-tooling` | The documented test environments were in `/tmp`, one of them started as root | None, because it is documentation |
+| `security-1-consent` | A replaced session reported the end of a call that went on on its replacement | `a_failed_setup_on_a_replaced_session_leaves_the_call_to_the_new_one` (`accepted_offers.rs`) |
+| `security-1-consent` | A call the user hung up on during setup was answered and started its audio | `a_hang_up_during_setup_declines_the_accepted_offer`, `a_hang_up_during_setup_declines_the_offer_a_new_session_took_over` (`accepted_offers.rs`), `call_slot_does_not_activate_a_call_the_user_hung_up_on` (`slot.rs`) |
+| `security-1-consent` | A late hang-up ended a newer held call | `a_late_hang_up_leaves_a_newer_held_call_alone` (`held_call.rs`) |
+| `security-1-consent` | A call both sides placed ended with its session | `a_call_both_sides_placed_moves_to_the_replacement_session` (`accepted_offers.rs`) |
+| `security-1-consent` | The answer to an offer that crossed the user's own call outlived a hang-up. Found while fixing the row above | `the_answer_to_a_crossed_offer_ends_with_the_users_own_call` (`state.rs`) |
+| `security-1-consent` | A failed setup for such an offer left the user's own call with nobody to end it | `a_failed_setup_for_a_crossed_offer_ends_the_users_own_call` (`accepted_offers.rs`) |
+| `security-1-consent` | A session error and the hold timer reported an end after a hang-up | `a_session_error_does_not_report_a_call_the_user_hung_up_on` (`state.rs`), `an_expired_wait_does_not_report_a_call_the_user_hung_up_on` (`held_call.rs`) |
+| `security-1-consent` | A start that matched a call being hung up reported success | `a_start_is_refused_while_the_call_it_matches_is_ending` (`state.rs`) |
+| `security-1-consent` | A connection waiting behind the old session answered an accepted offer with `Busy` | `a_call_moves_to_a_session_that_waited_behind_the_old_one` (`accepted_offers.rs`) |
+| `security-1-consent` | A resumed call reported `Connected` again | `a_call_moves_to_the_replacement_session_without_ending` (`accepted_offers.rs`) |
+| `security-1-consent` | An unanswered call ended in silence when its contact was removed, the directory drained, or the peer sent a malformed frame or an invalid answer | The four `an_unanswered_call_ends_once_*` tests (`accepted_offers.rs`) |
+| `security-3-content` | A peer could fill the day's trace file with small unexpected messages | `a_peer_cannot_fill_the_trace_with_unexpected_messages` (`trace_file.rs`) |
+| `security-4-admission` | An exception in the accept prompt ended the core on the web | `test_a_call_whose_prompt_fails_to_open_is_declined` (`test_browser_calls.py`) |
+| `security-5-attachments` | A failed save kept its share of the contact's auto-save budget | `a failed save returns its share to the contact it was for`, `files still being saved count towards the size limit` (`chat_controller_test.dart`) |
+| `security-5-attachments` | A failed or skipped web download was called downloaded | `a download the browser refused is not saved` (`received_attachment_web_test.dart`) |
+| `security-5-attachments` | Fifty previews could hold 400 MiB. They now hold at most 64 MiB | `previews past the memory limit drop the oldest ones` (`chat_controller_test.dart`) |
+| `security-6-local-input` | Pasted room text was decoded whatever its size | `room details far larger than any room are refused` (`room_format_utils_test.dart`) |
+| `security-8-ringtone` | A failed preference write left the new ringtone in use under the old name | `a ringtone whose setting cannot be saved changes nothing` (`preferences_controller_test.dart`) |
+| `security-8-ringtone` | A ringtone with a valid header and missing or damaged chunks was accepted | `offer_protocol_never_carries_a_ringtone_that_is_not_sea` (`offer_protocol.rs`) |
+| `security-9-web-mic` | A failed worklet load kept its object URL | `test_failed_audio_worklet_releases_the_microphone` (`test_browser_calls.py`) |
+| `security-12-silent-peer` | A call to a contact that never opened its stream rang until the user hung up | `a_call_ends_once_when_the_contact_never_opens_its_stream` (`stalled_peer.rs`) |
+
+One existing test changed its expectation.
+`race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_call_silently` waited for the end of a call
+that both sides hung up on. The user hung up before the slot was released, so no end is reported.
+
+**Not changed.**
+
+- **Stalled handshakes.** Strangers that keep connecting can hold all 64 handshake places. Asking an address to
+  retry before it takes one does not work here. iroh sends a handshake packet to every known address of a peer until
+  it has chosen a path, and noq closes the connection when a retry token arrives from another address than the one
+  it was issued for (iroh and noq 1.6.0). In a trial, one of 60 dials from a contact on three networks failed that way,
+  and none without it. A relayed sender gains nothing from it either, because the relay has already checked its key.
+- **SEC-008.** The ARM64 build's Ubuntu image, rustup installer and Flutter tag stay as they are, and so does
+  Rust `stable` for `super_native_extensions`. The finding is recorded as fixed in part.
+- **SEC-020.** The Cargokit inside `super_native_extensions` resolves its build tool without a lockfile. Only that
+  package can change it, so this finding is fixed in part too.
+
+**Accepted.**
+
+- A chat over the limits is decoded before it is dropped. One 8 MiB frame of empty attachments takes about 48 MiB
+  for that moment.
+- Overlapping picks and pastes can each buffer up to the draft limit. Only the user can start them.
+- Records that a peer causes by connecting, such as the one for a refused stranger, are not limited. Each costs the
+  peer a connection attempt.
+
 ### Contact lookup compared with core admission
 
 Phase 4 required the core design to win every row, and it did. Times are the median of five release-build
@@ -842,18 +905,20 @@ runs on one Linux machine over loopback. The browser build was not timed.
 
 ### Verification
 
-All suites ran once more on `fa3e0173`, the top of the code, after the fixes from the review.
+All suites ran once more after the second review round. `5fffd1b0` is the top of the code, and only documentation follows it.
 
 | Suite | Result |
 |---|---|
-| Rust main suite | 471 passed, 2 skipped |
-| Core integration, stress | 5 of 5 passes of 242 tests |
-| `flutter test` | 570 passed, 2 skipped |
-| System suite, one iteration | 120 passed, 3 skipped |
-| Browser suite | 11 passed |
+| Rust main suite | 476 passed, 2 skipped |
+| Core integration, stress without retries | 5 of 5 passes of 254 tests |
+| `flutter test` | 575 passed, 2 skipped |
+| `flutter test` in Chrome | 4 passed |
+| System suite, one iteration | 120 passed, 3 skipped, no test was rerun |
+| Browser suite | 12 passed |
 
-The three skipped system tests are launcher tests, which cannot run as root. Eight iterations of the system
-suite passed before the fixes from the review and were not repeated.
+The three skipped system tests are launcher tests, which cannot run as root. They pass as a normal user. Every
+branch passes Clippy and `flutter analyze` on its own. No native Flutter build ran after the change to the Cargokit
+runner, because `pub.dev` was unreachable from the machine.
 
 ### Open follow-ups
 
@@ -867,6 +932,8 @@ suite passed before the fixes from the review and were not repeated.
 - No browser test covers a call started on a session without a stream, because no peer in that suite can
   connect without opening one. The native test covers the release of the call slot, which closes the microphone.
 - SEC-038 still needs a check from another host while the test services run.
-- A Dart exception in the accept prompt would still end the core on the web.
+- Trace files are still written below the working directory. In a directory that another account can write to, a
+  link planted there would be followed. The app could pass its support directory to `rust_set_up`, as it does for the
+  ringtone.
 - If a peer's first valid SEA frame uses a different scale-factor width from the rest, all later frames count as
   loss. Only that peer's audio is affected.

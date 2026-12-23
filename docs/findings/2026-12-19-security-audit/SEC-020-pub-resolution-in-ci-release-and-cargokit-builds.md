@@ -1,6 +1,6 @@
 # SEC-020 — Pub resolution in CI, release and Cargokit builds is not bound to the reviewed lockfiles
 
-**Final status (2026-12-22): fixed.** CI resolves Pub with `--enforce-lockfile`, which is the check. Branch: `security-10-build`.
+**Final status (2026-12-23): fixed in part.** CI, the three installer scripts and the repository's Cargokit runner resolve Pub with `--enforce-lockfile`, which is the check. The copy of Cargokit inside the `super_native_extensions` package still resolves its own build tool without a lockfile on every native build. Only that package can change it. Branch: `security-10-build`.
 
 The rest of this record is the audit as written and keeps the status it had then.
 

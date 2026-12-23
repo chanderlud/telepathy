@@ -10,11 +10,12 @@ up. Every peer uses the same Compose relay and DNS server as the system tests
 | --- | --- | --- |
 | `test_browser_calls_native_cli` | browser calls `telepathy-cli` | call connects on both sides, the CLI plays the browser's microphone audio, chat in both directions, hang-up reaches the CLI |
 | `test_native_cli_calls_browser` | `telepathy-cli` calls the browser | the browser answers through the accept dialog, its microphone audio reaches the CLI, chat from the CLI, hang-up reaches the browser |
+| `test_a_call_whose_prompt_fails_to_open_is_declined` | the CLI calls a browser that cannot load its ringing sound | the CLI hears a decline, and the browser can still call back |
 | `test_browser_calls_browser` | two browser profiles | the call connects in both pages, chat in both directions, hang-up ends both |
 | `test_declined_call_releases_the_microphone` | browser calls the CLI, which declines | the microphone track the call opened ends |
 | `test_hanging_up_while_ringing_releases_the_microphone` | browser calls the CLI and hangs up first | the track ends |
 | `test_caller_leaving_during_setup_releases_the_microphone` | the CLI stops its session while the browser opens its microphone | the track ends |
-| `test_failed_audio_worklet_releases_the_microphone` | browser calls the CLI, but its audio worklet fails to load | the track ends and the audio context closes |
+| `test_failed_audio_worklet_releases_the_microphone` | browser calls the CLI, but its audio worklet fails to load | the track ends, the audio context closes and the worklet's URL is revoked |
 | `test_call_moved_to_a_replacement_session_sends_audio` | the CLI's own dial replaces the session of an accepted call | the browser opens its microphone again and its audio reaches the CLI |
 | `test_microphone_opened_too_late_for_its_call_closes` | the session is replaced while the browser still opens its microphone | the late track ends and the call keeps the one the replacement opened |
 | `test_leaving_a_room_releases_the_microphone` | one browser in a room | the track ends |

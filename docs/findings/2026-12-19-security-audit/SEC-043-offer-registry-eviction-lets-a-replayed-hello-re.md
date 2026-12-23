@@ -1,6 +1,6 @@
 # SEC-043 — Offer-registry eviction lets a replayed Hello revive a withdrawn, accepted call without a new accept prompt
 
-**Final status (2026-12-22): fixed.** Evicting an offer forgets its acceptance, so a replay can only ask again. Branch: `security-1-consent`. Regression test: `a_withdrawn_offer_is_never_answered_even_after_the_callee_forgot_it` in `rust/telepathy-core/tests/core_integration_test/call/accepted_offers.rs`, `evicting_an_offer_forgets_its_acceptance` in `rust/telepathy-core/src/internal/directory/continuity.rs`.
+**Final status (2026-12-22): fixed.** An acceptance lives with its call, so neither a withdrawal nor the eviction of the offer leaves one behind, and a replay can only ask again. Branch: `security-1-consent`. Regression test: `a_withdrawn_offer_is_never_answered_even_after_the_callee_forgot_it` in `rust/telepathy-core/tests/core_integration_test/call/accepted_offers.rs`, `an_acceptance_ends_with_its_call_a_hang_up_or_a_withdrawal` in `rust/telepathy-core/src/internal/call/slot.rs`.
 
 The rest of this record is the audit as written and keeps the status it had then.
 

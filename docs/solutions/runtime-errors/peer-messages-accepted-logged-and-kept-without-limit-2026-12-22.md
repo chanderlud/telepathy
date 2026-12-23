@@ -61,6 +61,8 @@ log store had a retention limit.
   16 KiB, and seven daily trace files stop at 64 MiB each. The appender has no size
   limit, so a small writer checks the file's length before each record. That also
   counts records from an earlier run on the same day.
+- A session logs its first ten unexpected or unreadable messages and, at its end, how many
+  there were. Without that, small messages could fill the day's file and hide what followed.
 
 ## Prevention
 

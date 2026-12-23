@@ -1,6 +1,6 @@
 # SEC-008 — Release builds execute mutable and unbound toolchain inputs
 
-**Final status (2026-12-22): fixed.** ARM64 Flutter, `wasm-pack`, `flutter_distributor` and the web nightly toolchain have fixed versions. No test, because it could only match workflow text. Branch: `security-10-build`.
+**Final status (2026-12-23): fixed in part.** ARM64 Flutter, `wasm-pack`, `flutter_distributor` and the web nightly toolchain have fixed versions. The ARM64 build still takes its Ubuntu image and Flutter by tag, runs the current rustup installer and installs Rust `stable` for `super_native_extensions`, as every native build does. Those stay movable, because pinning them would freeze security updates or need a change in that plugin, and the publishers are trusted already. No test, because it could only match workflow text. Branch: `security-10-build`.
 
 The rest of this record is the audit as written and keeps the status it had then.
 

@@ -1,6 +1,6 @@
 # SEC-031 — Admitted peers can amplify unredacted messages into unbounded trace retention
 
-**Final status (2026-12-22): fixed.** Messages are redacted and trace files are limited in number and size. Branch: `security-3-content`. Regression test: `a_chat_outside_a_call_is_traced_without_its_content` in `rust/telepathy-core/tests/core_integration_test/session/trace_file.rs`, `an_unexpected_message_from_a_room_member_is_traced_without_its_content` in `rust/telepathy-core/tests/core_integration_test/session/trace_file.rs`, `a_trace_file_stops_growing_at_its_limit_across_restarts` in `rust/telepathy-core/src/flutter/logging.rs`.
+**Final status (2026-12-22): fixed.** Messages are redacted, a session logs only its first ten unexpected ones, and trace files are limited in number and size. Branch: `security-3-content`. Regression test: `a_chat_outside_a_call_is_traced_without_its_content` in `rust/telepathy-core/tests/core_integration_test/session/trace_file.rs`, `an_unexpected_message_from_a_room_member_is_traced_without_its_content` in `rust/telepathy-core/tests/core_integration_test/session/trace_file.rs`, `a_peer_cannot_fill_the_trace_with_unexpected_messages` in `rust/telepathy-core/tests/core_integration_test/session/trace_file.rs`, `a_trace_file_stops_growing_at_its_limit_across_restarts` in `rust/telepathy-core/src/flutter/logging.rs`.
 
 The rest of this record is the audit as written and keeps the status it had then.
 

@@ -1,6 +1,6 @@
 # SEC-048 — A Dart callback exception permanently disables the Flutter frontend's only observation dispatcher
 
-**Final status (2026-12-22): fixed.** A Dart exception is logged and later events still arrive. Branch: `security-4-admission`. Regression test: `observations after a throwing callback still arrive, in order` in `test/core/frontend_callbacks_test.dart`.
+**Final status (2026-12-22): fixed.** A Dart exception is logged and later events still arrive. One in the accept prompt declines the call. Branch: `security-4-admission`. Regression test: `observations after a throwing callback still arrive, in order` in `test/core/frontend_callbacks_test.dart`, `test_a_call_whose_prompt_fails_to_open_is_declined` in `system-tests/browser/test_browser_calls.py`.
 
 The rest of this record is the audit as written and keeps the status it had then.
 

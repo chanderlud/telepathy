@@ -32,6 +32,9 @@ The composer took files up to 50 MiB and any number of them. A message is one 8 
 
 `ChatStateController.addAttachment` is the only way in. It checks the reported size, counts the bytes that arrive, and checks again before attaching, because picks and pastes overlap. 128 KiB of the frame is kept for the text and names. A clipboard stream has to be requested inside the `getFile` callback, so `readFile` runs the whole read there.
 
+Picks and pastes that overlap each buffer up to the draft limit before the last check. Only the user can start
+them, so that is accepted.
+
 ## Tests
 
 `test/widgets/chat/chat_paste_limits_test.dart` and `chat_pick_race_test.dart`.

@@ -45,6 +45,14 @@ in `set_identity`, and `update_contact` after each addition or change. The callb
 - At most 64 connections are in their handshake, for five seconds each. Later ones wait in the
   transport. Refusing them would let strangers with stalled handshakes shut contacts out.
 
+## Limit
+
+Strangers that keep sending connection attempts can still hold all 64 places, because an address is not
+checked before it takes one. `Incoming::retry` cannot be used for that check. Until iroh has chosen a path it
+sends each handshake packet to every known address of the peer, and noq closes a connection whose retry token
+arrives from another address than the one it was issued for (`IncomingToken::from_header`, noq-proto 1.6.0).
+A trial with retries refused one of 60 dials from a contact on three networks.
+
 ## Prevention
 
 - Do not add callbacks that return a decision. Give the core the data and let it decide.

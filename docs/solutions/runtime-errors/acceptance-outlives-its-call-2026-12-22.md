@@ -10,12 +10,12 @@ symptoms:
   - "A contact repeats an offer after the call ended and gets a call without a prompt"
   - "The microphone is open while the app shows no call"
   - "A withdrawn offer is answered after four later withdrawals"
+  - "A contact's offer is answered after the user hung up on their own call to that contact"
 root_cause: logic_error
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/directory/continuity.rs
+  - rust/telepathy-core/src/internal/call/slot.rs
   - rust/telepathy-core/src/internal/directory/state.rs
-  - rust/telepathy-core/src/internal/session/idle.rs
   - rust/telepathy-core/src/internal/session/negotiation/incoming.rs
 tags: [call-offer, consent, replay, accept-prompt, session-collision]
 ---
@@ -36,13 +36,14 @@ again within ten seconds started a call without asking.
 
 ## Solution
 
-The acceptance is a state of the offer's record in `IncomingOffers`, which is `Open`, `Accepted` or
-`Withdrawn`. Whatever supersedes or forgets the offer forgets the acceptance with it.
+The call slot holds the acceptance next to the call it was given for, under that call's generation.
+Once another call owns the slot, or none does, it answers nothing. No exit has to revoke it.
 
-- `retire_acceptance` returns the offer to `Open` when its call or negotiation ends. Only a session
-  lost under the call leaves the acceptance standing. The offer keeps its first deadline.
-- `carry_acceptance` hands it to a different session from the one that last used it, for ten seconds
-  from the user's answer. Carrying it over does not extend that time.
+- `CallSlot::carry_acceptance` hands it to a different session from the one that last used it, for ten
+  seconds from the user's answer. Carrying it over does not extend that time, and a hang-up ends it.
+- A withdrawal or the removal of the contact keeps every other session from using it.
+- Calling a peer accepts an offer of that peer that crosses the call. That acceptance is bound to the
+  user's own call in the same way.
 - `reserve_incoming` claims the call slot and carries the acceptance in one directory turn.
 
 ## Pitfalls
@@ -52,12 +53,14 @@ The acceptance is a state of the offer's record in `IncomingOffers`, which is `O
 - Keeping it only while the session is marked as replaced also breaks them, because the caller's
   goodbye can arrive before the replacement is admitted.
 - Protecting withdrawn records from eviction would let a peer grow the record without a limit.
+- The acceptance was first kept in the offer's record and revoked on each exit. The exit for an offer
+  that crossed the user's own call was missing, so that acceptance outlived a hang-up.
 
 ## Tests
 
 `call/accepted_offers.rs` replays offers from a scripted caller, because the app never repeats an
-offer id, also after the call's setup failed. The state transitions have unit tests in
-`directory/continuity.rs`.
+offer id, also after the call's setup failed. The rules have unit tests in `call/slot.rs`, and
+`the_answer_to_a_crossed_offer_ends_with_the_users_own_call` in `directory/state.rs` covers the crossing.
 
 ## Related
 

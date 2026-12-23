@@ -12,6 +12,8 @@ symptoms:
   - "The app stays on Connecting after the session is lost during device setup"
   - "A call ends without CallEnded when another session replaces its own"
   - "end_call returns after five seconds while the call waits for its caller"
+  - "A failed setup on a replaced session hides the call that its replacement connected"
+  - "The caller hears the call connect and end after the callee hung up during setup"
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
@@ -52,13 +54,20 @@ it, so that happens once.
 - The wait runs on a task of its own. A deferred candidate that carries the re-driven offer is
   promoted only after the old session has finished.
 - An offer on the session that was reported lost gets `Busy`.
-- An accepted call that has not connected follows the same table. `CallSlot::mark_accepted` keeps a
+- An accepted call that has not connected follows the same table. `CallSlot::accept` keeps a
   contact removal or a drain from releasing its slot, and `settle_unconnected` holds or ends it once its
   negotiation stops. Until then only its own offer can take it over, and another one gets `Busy`.
 - Only the current session may activate a call (`activate_call`). The replacement of an older one may
   already answer it.
-- Whoever releases the slot reports the end. That includes a replaced session whose call cannot be held,
-  because the acceptance is too old or because this side is the caller. Nothing sends that offer again.
+- Whoever releases the slot reports the end, once, and never after the user hung up. `CallSlot::end` does both
+  halves: it releases the slot and says whether the frontend has to hear it. A negotiation that leaves the slot
+  to a replacement session therefore stays silent. A replaced session whose call cannot be held reports the
+  end, because nothing sends that offer again, and so do a contact removal and a drain for a call nobody answered.
+- A call the user hung up on cannot become active, and the callee answers an offer only once its call is
+  active. A hang-up during device setup therefore declines the offer before any audio starts.
+- A connection that waits behind the old session keeps an offer the user accepted until that session is gone.
+  Answering it with `Busy` ended the call.
+- `Connected` is reported once per call, so a resumed call does not play the sound again.
 - As a last resort, `isForUnseenCall` ends a call that connects while the app shows none.
 
 ## Tests

@@ -36,5 +36,6 @@ panics, so no unwind guard is needed and the web build is covered by the same co
 ## Prevention
 
 - Declare every new observation callback with the `Result` and send it through `notify`.
-- The accept prompt still returns a plain `bool`. On native its own task contains the panic.
-  On the web a throwing prompt handler would still end the core.
+- The accept prompt returns `anyhow::Result<bool>`, and a failure declines the call. The web is the
+  only build where a plain `bool` ended the core, so `test_a_call_whose_prompt_fails_to_open_is_declined`
+  in `system-tests/browser` covers it.

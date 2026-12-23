@@ -1,6 +1,6 @@
 # SEC-026 — Pasted room details eagerly render unbounded members and nickname
 
-**Final status (2026-12-22): fixed.** The form accepts 256 members and a name of 256 characters. Branch: `security-3-content`, `security-6-local-input`. Regression test: `room details that are too large are refused before they show` in `test/widgets/contacts/add_entry_dialog_test.dart`.
+**Final status (2026-12-22): fixed.** The form accepts 256 members and a name of 256 characters, and refuses text over 64 KiB before decoding it. Branch: `security-3-content`, `security-6-local-input`. Regression test: `room details that are too large are refused before they show` in `test/widgets/contacts/add_entry_dialog_test.dart`.
 
 The rest of this record is the audit as written and keeps the status it had then.
 

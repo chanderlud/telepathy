@@ -36,8 +36,11 @@ ran them as root, and their service images were chosen by tag.
 - Put `--locked` on the Clippy step that the app builds, system tests and releases
   wait for. Add it to entry points outside that gate: the Flutter test library,
   `system-tests/build.sh`, `gen-certs.sh` and each `cargo install`.
-- Use `flutter pub get --enforce-lockfile` on every CI resolve. One gate is not
-  enough for Pub, which otherwise accepts a changed content hash.
+- Use `flutter pub get --enforce-lockfile` on every CI resolve and in the installer scripts.
+  One gate is not enough for Pub, which otherwise accepts a changed content hash.
+- Cargokit generated a runner package around `build_tool`, and no lockfile described it.
+  `run_build_tool` now runs a copy of `build_tool` with its committed lockfile. The copy
+  finds the scripts through `CARGOKIT_DIR`, which the Android linker wrapper needs.
 - Pin third-party actions to a commit with a version comment. Dependabot updates them
   and `.github/scripts/test_action_pins.py` rejects a tag.
 - Install Python packages from `system-tests/requirements.txt` with `--require-hashes`. Keep
@@ -47,6 +50,10 @@ ran them as root, and their service images were chosen by tag.
 
 ## Pitfalls
 
+- `super_native_extensions` brings its own Cargokit, which still resolves without a lockfile
+  and builds with Rust `stable`.
+- Copying a lockfile into a package that depends on the locked one by path does not work.
+  Pub sees different direct dependencies and refuses it.
 - Pin Flutter before enforcing the Pub lockfile. The SDK pins some packages, so a
   different SDK can make the enforced resolve fail.
 - Do not add a `cargokit.yaml` to pass `--locked`. Its presence makes Cargokit

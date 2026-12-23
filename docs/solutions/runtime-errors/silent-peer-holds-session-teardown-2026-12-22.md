@@ -9,6 +9,7 @@ severity: medium
 symptoms:
   - "shutdown, a manager restart or an identity switch never returns while a contact is connected but silent"
   - "end_call returns after five seconds and the call slot stays taken"
+  - "A call to the contact rings until the user hangs up"
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
@@ -35,12 +36,15 @@ The session is published before it has the stream, so the user can start a call 
 watches for a hang-up. It releases exactly that outgoing call, whose slot closes a web microphone opened for
 it, and goes on waiting. A call that a replaced session still runs is left to that session.
 
+The wait ends after 12 s, as long as a caller waits for an answer. The offer is sent on that stream, so no other
+deadline applies to the call. The session then retires, which closes the connection and reports the end.
+
 ## Tests
 
 `shutdown_does_not_wait_for_a_contact_to_open_its_stream` in `session/stalled_peer.rs` connects a
 scripted contact that opens no stream, then shuts down.
 `a_hang_up_does_not_wait_for_a_contact_to_open_its_stream` starts and ends a call on such a session, then
-places the next one.
+places the next one. `a_call_ends_once_when_the_contact_never_opens_its_stream` waits the call out.
 
 ## Prevention
 

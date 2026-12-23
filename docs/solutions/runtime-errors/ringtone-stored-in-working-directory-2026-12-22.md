@@ -42,13 +42,15 @@ its result, so a failure left the wrong file name on screen.
 - `load_ringtone` returns the converted bytes and writes nothing.
 - `set_custom_ringtone` holds the bytes in the core. It accepts only a SEA file of
   at most 4 MiB that passes `check_sea_file`, and an error keeps the current
-  ringtone. The player runs that check before it decodes a file, so its limit of
-  6,000 chunks has one definition. The conversion runs the same check, so the app
-  can store its result before switching to it.
+  ringtone. The check decodes the whole file the way the player does, because a file
+  with a valid header can still have missing or damaged chunks. The longest one takes
+  about 26 ms. The conversion runs the same check, so the app can store its result
+  before switching to it.
 - The app writes the bytes to the application support directory through a
   temporary file and a rename.
 - `PreferencesController` owns the order of steps: convert, store, hand to the
-  core, save the preference.
+  core, save the preference. If a step after the store fails, the previous ringtone is
+  stored and handed over again.
 - At startup the stored file is restored. With only the old preference, the WAV
   file is converted again. If that fails, the setting is cleared and a dialog
   says so. An old `ringtone.sea` is not imported, because its origin is unknown.
