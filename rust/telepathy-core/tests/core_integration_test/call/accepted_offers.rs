@@ -2,6 +2,9 @@
 //! on the session it was given on or on one that replaced it, while the frontend
 //! still shows the call. Anything later asks the user again.
 //!
+//! Whoever releases the call reports its end, once, and never after the local user
+//! hung up, whether the user accepted the call or placed it.
+//!
 //! The caller is scripted, because the app never repeats an offer id or reports a
 //! lost session it still has.
 
@@ -13,8 +16,8 @@ use crate::common::{
 };
 use crate::scripted_peer::{
     ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, bind_scripted_peer,
-    open_scripted_session, read_scripted_control, read_scripted_control_within,
-    send_scripted_control,
+    open_scripted_session, open_scripted_session_with, read_scripted_control,
+    read_scripted_control_within, send_scripted_control,
 };
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, PublicKey, SecretKey};
@@ -50,6 +53,16 @@ const PROMPTLY: Duration = Duration::from_secs(5);
 
 type Harness = ClientHarness<CallbackCapturingAudioHost>;
 
+/// Two identities, the lower one first.
+fn ordered_keys() -> (SecretKey, SecretKey) {
+    let (first, second) = (SecretKey::generate(), SecretKey::generate());
+    if first.public() < second.public() {
+        (first, second)
+    } else {
+        (second, first)
+    }
+}
+
 fn audio_host() -> CallbackCapturingAudioHost {
     CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
 }
@@ -65,6 +78,7 @@ struct ScriptedCall {
     connection: Connection,
     send: ScriptedSend,
     recv: ScriptedRecv,
+    devices: DeviceSelectionProbe,
     /// Sessions that a later one replaced. Dropping one would end it from this side.
     replaced: Vec<(Connection, ScriptedSend, ScriptedRecv)>,
     accepted_at: Instant,
@@ -89,16 +103,27 @@ impl ScriptedCall {
         Self::connected_with(audio_host()).await
     }
 
+    /// The caller sorts first, so a second connection from it replaces the first.
     async fn connected_with(host: CallbackCapturingAudioHost) -> Self {
+        let (caller_key, callee_key) = ordered_keys();
+        Self::connected_as(caller_key, callee_key, host).await
+    }
+
+    /// The caller sorts last. A second connection from it waits behind the first, and
+    /// the callee gives way when both sides call at once.
+    async fn connected_sorting_last() -> Self {
+        let (callee_key, caller_key) = ordered_keys();
+        Self::connected_as(caller_key, callee_key, audio_host()).await
+    }
+
+    async fn connected_as(
+        caller_key: SecretKey,
+        callee_key: SecretKey,
+        host: CallbackCapturingAudioHost,
+    ) -> Self {
         init_test_tracing();
         let relay_map = shared_relay_map();
-        // The caller sorts first, so a second connection from it replaces the first.
-        let (caller_key, callee_key) = loop {
-            let keys = (SecretKey::generate(), SecretKey::generate());
-            if keys.0.public() < keys.1.public() {
-                break keys;
-            }
-        };
+        let devices = host.device_selection_probe.clone();
         let callee_id = callee_key.public();
         let caller =
             Contact::new("Søren Kierkegård".into(), caller_key.public().to_string()).unwrap();
@@ -136,6 +161,7 @@ impl ScriptedCall {
             connection,
             send,
             recv,
+            devices,
             replaced: Vec::new(),
             accepted_at: Instant::now(),
         }
@@ -144,24 +170,67 @@ impl ScriptedCall {
     /// The user accepts `OFFER` and the callee stays in device setup, before it answers
     /// the caller, until the returned gate is released.
     async fn setting_up() -> (Self, InputSampleRateGate) {
-        let gate = InputSampleRateGate::default();
-        let devices = DeviceSelectionProbe::default();
-        let host = audio_host()
-            .with_device_selection_probe(devices.clone())
-            .with_input_sample_rate_gate(gate.clone());
-        let mut call = Self::connected_with(host).await;
-        call.callee
-            .telepathy
-            .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
-            .await;
+        let (mut call, gate) = Self::connected_with_setup_gate().await;
+        call.use_input_device(MOCK_DEVICE_ID).await;
         call.send(ScriptedControl::hello(OFFER)).await;
         call.prompts.wait_opened().await;
         call.prompts.accept();
         call.accepted_at = Instant::now();
-        devices
-            .wait_for(DeviceSelectionOperation::InputSampleRate, MOCK_DEVICE_ID, 1)
-            .await;
+        call.wait_for_setup(MOCK_DEVICE_ID, 1).await;
         (call, gate)
+    }
+
+    /// Every device setup waits for the returned gate.
+    async fn connected_with_setup_gate() -> (Self, InputSampleRateGate) {
+        let gate = InputSampleRateGate::default();
+        let host = audio_host().with_input_sample_rate_gate(gate.clone());
+        (Self::connected_with(host).await, gate)
+    }
+
+    async fn use_input_device(&self, id: &str) {
+        self.callee
+            .telepathy
+            .set_input_device(Some(id.to_string()))
+            .await;
+    }
+
+    async fn wait_for_setup(&self, device: &str, count: usize) {
+        self.devices
+            .wait_for(DeviceSelectionOperation::InputSampleRate, device, count)
+            .await;
+    }
+
+    /// The user calls the scripted peer, which reads the offer.
+    async fn place_call(&mut self) -> u64 {
+        self.callee
+            .telepathy
+            .start_call(&self.caller)
+            .await
+            .unwrap();
+        self.read_offer().await
+    }
+
+    /// Reads the app's next offer, past what it still said about earlier calls.
+    async fn read_offer(&mut self) -> u64 {
+        loop {
+            if let ScriptedControl::Hello { offer_id, .. } =
+                read_scripted_control(&mut self.recv).await
+            {
+                return offer_id;
+            }
+        }
+    }
+
+    /// Checks that no microphone or speaker was opened.
+    fn assert_no_audio_opened(&self) {
+        let attempts = self.devices.snapshot();
+        assert!(
+            !attempts.iter().any(|(operation, _)| matches!(
+                operation,
+                DeviceSelectionOperation::OpenInput | DeviceSelectionOperation::OpenOutput
+            )),
+            "no audio may start: {attempts:?}"
+        );
     }
 
     async fn accept_prompt(&mut self) {
@@ -190,9 +259,14 @@ impl ScriptedCall {
 
     /// Opens a second connection, which replaces the first on the callee.
     async fn replace_session(&mut self) {
+        self.replace_session_with(ScriptedControl::KeepAlive).await;
+    }
+
+    async fn replace_session_with(&mut self, first: ScriptedControl) {
         let caller = self.caller.get_peer_id();
         let before = self.callee.telepathy.session_id(&caller).await;
-        let (connection, send, recv) = open_scripted_session(&self.endpoint, self.callee_id).await;
+        let (connection, send, recv) =
+            open_scripted_session_with(&self.endpoint, self.callee_id, first).await;
         self.replaced.push((
             std::mem::replace(&mut self.connection, connection),
             std::mem::replace(&mut self.send, send),
@@ -394,6 +468,15 @@ async fn a_call_moves_to_the_replacement_session_without_ending() {
         call.ends_heard(),
         0,
         "the frontend must keep showing the call"
+    );
+    // The resumed call reports itself before it reads that the caller hung up.
+    call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
+        .await;
+    call.hears_one_end().await;
+    assert_eq!(
+        call.count(|state| matches!(state, CallState::Connected)),
+        1,
+        "the call the frontend shows did not connect again"
     );
     call.shut_down().await;
 }
@@ -717,15 +800,7 @@ async fn a_session_lost_long_after_the_acceptance_ends_the_call_at_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_whose_active_session_is_replaced_hears_one_end() {
     let mut call = ScriptedCall::connected().await;
-    call.callee
-        .telepathy
-        .start_call(&call.caller)
-        .await
-        .unwrap();
-    let ScriptedControl::Hello { offer_id, .. } = read_scripted_control(&mut call.recv).await
-    else {
-        panic!("the app offers a call");
-    };
+    let offer_id = call.place_call().await;
     call.send(ScriptedControl::hello_ack(offer_id)).await;
     call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
         .await;
@@ -768,20 +843,14 @@ async fn an_accepted_offer_outlives_the_deadline_of_its_prompt() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replayed_offer_asks_again_after_the_call_setup_failed() {
     let mut call = ScriptedCall::connected().await;
-    call.callee
-        .telepathy
-        .set_input_device(Some(STALE_INPUT_DEVICE_ID.to_string()))
-        .await;
+    call.use_input_device(STALE_INPUT_DEVICE_ID).await;
     call.send(ScriptedControl::hello(OFFER)).await;
     call.prompts.wait_opened().await;
     call.prompts.accept();
     call.accepted_at = Instant::now();
     call.hears_one_end().await;
     assert_eq!(call.slot(), CallSlotState::Idle);
-    call.callee
-        .telepathy
-        .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
-        .await;
+    call.use_input_device(MOCK_DEVICE_ID).await;
     // A new session could carry an acceptance over.
     call.replace_session().await;
 
@@ -836,5 +905,243 @@ async fn a_paused_contact_can_still_join_the_room() {
         "precondition: the offer must arrive while the contact's prompts are paused"
     );
     assert_eq!(call.prompts_opened(), 1);
+    call.shut_down().await;
+}
+
+/// The callee has not answered the caller yet, so the caller hears a decline and the
+/// microphone never opens.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hang_up_during_setup_declines_the_accepted_offer() {
+    let (mut call, setup) = ScriptedCall::setting_up().await;
+
+    call.hang_up_while(|| setup.release()).await;
+
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::Reject {
+            offer_id: OFFER,
+            reason: ScriptedRejectReason::Declined,
+        }
+    );
+    call.assert_no_audio_opened();
+    assert_eq!(call.ends_heard(), 0);
+    call.replay_asks_again().await;
+    call.shut_down().await;
+}
+
+/// The new session has taken the accepted offer over when the user hangs up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hang_up_during_setup_declines_the_offer_a_new_session_took_over() {
+    let (mut call, setup) = ScriptedCall::setting_up().await;
+    call.replace_session().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    wait_for_log_line(
+        &[
+            "accepted_answer_transferred",
+            &call.caller.get_peer_id().to_string(),
+        ],
+        "the new session takes the accepted offer over",
+    )
+    .await;
+
+    call.hang_up_while(|| setup.release()).await;
+
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::Reject {
+            offer_id: OFFER,
+            reason: ScriptedRejectReason::Declined,
+        }
+    );
+    call.assert_no_audio_opened();
+    assert_eq!(call.prompts_opened(), 1);
+    assert_eq!(call.ends_heard(), 0);
+    call.shut_down().await;
+}
+
+/// The callee keeps its session, so the caller's new one waits behind it and reads the
+/// offer while the old call still holds the slot.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_moves_to_a_session_that_waited_behind_the_old_one() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+    call.accept_prompt().await;
+    let (_connection, mut send, mut recv) =
+        open_scripted_session(&call.endpoint, call.callee_id).await;
+
+    send_scripted_control(&mut send, ScriptedControl::hello(OFFER)).await;
+    assert_eq!(
+        read_scripted_control_within(&mut recv, Duration::from_millis(500)).await,
+        None,
+        "the user accepted this offer, so it waits for the old session to end"
+    );
+    call.connection.close(0u32.into(), b"path lost");
+
+    assert_eq!(
+        read_scripted_control(&mut recv).await,
+        ScriptedControl::hello_ack(OFFER)
+    );
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
+    assert_eq!(call.prompts_opened(), 1);
+    assert_eq!(call.ends_heard(), 0);
+    call.shut_down().await;
+}
+
+/// Both sides called at once and the callee gave way, so calling the peer was the user's
+/// consent to its offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_both_sides_placed_moves_to_the_replacement_session() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    call.place_call().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::hello_ack(OFFER)
+    );
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
+
+    call.connection.close(0u32.into(), b"path lost");
+    call.wait_for_slot(CallSlotState::AwaitingRedrive, PROMPTLY)
+        .await;
+    call.replace_session().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::hello_ack(OFFER)
+    );
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
+    assert_eq!(call.prompts_opened(), 0);
+    assert_eq!(call.ends_heard(), 0);
+
+    call.callee.telepathy.end_call().await;
+    call.accepted_at = Instant::now();
+    call.connection.close(0u32.into(), b"path lost");
+    call.replace_session().await;
+    call.replay_asks_again().await;
+    call.shut_down().await;
+}
+
+/// The old session's setup fails after the new one has taken the call over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_setup_on_a_replaced_session_leaves_the_call_to_the_new_one() {
+    let (mut call, setup) = ScriptedCall::connected_with_setup_gate().await;
+    call.use_input_device(MOCK_DEVICE_ID).await;
+    call.callee
+        .telepathy
+        .start_call(&call.caller)
+        .await
+        .unwrap();
+    call.wait_for_setup(MOCK_DEVICE_ID, 1).await;
+    let old_session = call
+        .callee
+        .telepathy
+        .session_id(&call.caller.get_peer_id())
+        .await
+        .unwrap();
+    call.replace_session().await;
+
+    setup.release_failing_one();
+    wait_for_log_line(
+        &["session_cleaned_up", &old_session.to_string()],
+        "the replaced session ends after its setup failed",
+    )
+    .await;
+    let offer_id = call.read_offer().await;
+    call.send(ScriptedControl::hello_ack(offer_id)).await;
+
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
+    assert_eq!(call.ends_heard(), 0, "the call is live on the new session");
+    call.shut_down().await;
+}
+
+/// Checks that the user's own unanswered call ends once when `end` ends it.
+async fn assert_unanswered_call_ends_once(end: impl AsyncFnOnce(&mut ScriptedCall, u64)) {
+    let mut call = ScriptedCall::connected().await;
+    let offer_id = call.place_call().await;
+
+    end(&mut call, offer_id).await;
+
+    call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+    call.hears_one_end().await;
+    call.shut_down().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unanswered_call_ends_once_after_a_malformed_frame() {
+    assert_unanswered_call_ends_once(async |call, _| {
+        let unknown_message = tokio_util::bytes::Bytes::from_static(&[0xff; 4]);
+        futures_util::SinkExt::send(&mut call.send, unknown_message)
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unanswered_call_ends_once_after_an_invalid_answer() {
+    assert_unanswered_call_ends_once(async |call, offer_id| {
+        call.send(ScriptedControl::HelloAck {
+            sample_rate: 0,
+            codec_enabled: true,
+            vbr: true,
+            residual_bits: 5.0,
+            offer_id,
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unanswered_call_ends_once_when_its_contact_is_removed() {
+    assert_unanswered_call_ends_once(async |call, _| {
+        call.callee.telepathy.stop_session(&call.caller).await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unanswered_call_ends_once_at_shutdown() {
+    assert_unanswered_call_ends_once(async |call, _| {
+        call.callee.telepathy.shutdown().await;
+    })
+    .await;
+}
+
+/// The new session finds the user's call and the peer's offer at the same time, and takes
+/// either first. Whichever it is, the failed setup ends the call it was for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_setup_for_a_crossed_offer_ends_the_users_own_call() {
+    let mut call = ScriptedCall::connected().await;
+    for round in 0..10 {
+        call.use_input_device(MOCK_DEVICE_ID).await;
+        let ends = call.ends_heard();
+        call.place_call().await;
+        call.use_input_device(STALE_INPUT_DEVICE_ID).await;
+
+        call.replace_session_with(ScriptedControl::hello(OFFER + round))
+            .await;
+
+        let deadline = Instant::now() + PROMPTLY;
+        while call.slot() == CallSlotState::PendingOutgoing || call.ends_heard() == ends {
+            assert!(
+                Instant::now() < deadline,
+                "round {round}: nothing places or ends the call; {:?}, {} ends",
+                call.slot(),
+                call.ends_heard() - ends
+            );
+            sleep(Duration::from_millis(10)).await;
+        }
+        // The peer's offer rings when the user's call failed first.
+        call.callee.telepathy.end_call().await;
+        assert_eq!(call.slot(), CallSlotState::Idle);
+        assert_eq!(call.ends_heard(), ends + 1);
+    }
     call.shut_down().await;
 }

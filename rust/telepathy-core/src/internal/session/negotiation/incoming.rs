@@ -457,9 +457,13 @@ where
                 .await?
         {
             info!(event = "accepted_call_already_over", peer.id = %peer);
-            let (message, remote) = session_stopped_notice();
-            self.events
-                .call_state(CallState::CallEnded(message, remote));
+            // Whatever closed the prompt has not told the frontend, which shows the call
+            // since the user accepted it. The user's own call has reported its end.
+            if prompt_generation.is_some_and(|owner| !call_slot.is_hung_up(owner)) {
+                let (message, remote) = session_stopped_notice();
+                self.events
+                    .call_state(CallState::CallEnded(message, remote));
+            }
             return Ok(IncomingNegotiationOutcome::SessionStopped);
         }
 
@@ -476,7 +480,12 @@ where
                             .settle_unconnected(io.state.id, call, false)
                             .await?
                     }
-                    None => true,
+                    // Nothing else places the user's own call once it answered this offer.
+                    None => {
+                        io.directory
+                            .end_unanswered_if_current(peer, io.state.id)
+                            .await?
+                    }
                 };
                 if ended {
                     self.events
@@ -497,13 +506,16 @@ where
         let outcome = self
             .answer_accepted_offer(io, &args, call_state, &mut pending_slot)
             .await;
-        // A call that connected has settled its slot itself, and then this changes nothing.
         let session_lost = match &outcome {
-            Ok(outcome) => outcome.session_lost(),
+            Ok(outcome) => matches!(outcome, IncomingNegotiationOutcome::SessionStopped),
             Err(error) => error.is_session_critical(),
         };
-        if !matches!(outcome, Ok(IncomingNegotiationOutcome::HandshakeComplete))
-            && let Some(call) = accepted_call
+        // A call that connected has settled its slot itself.
+        if !matches!(
+            outcome,
+            Ok(IncomingNegotiationOutcome::HandshakeComplete
+                | IncomingNegotiationOutcome::SessionLost)
+        ) && let Some(call) = accepted_call
         {
             let (message, remote) = call.notice.clone();
             if io
@@ -548,7 +560,7 @@ where
             select! {
                 _ = self.wait_for_winning_dial(io.directory, peer) => {}
                 _ = io.state.stop_session.cancelled() => {}
-                // The controller finds the hang-up and says goodbye.
+                // The call cannot become active any more, which declines the offer.
                 _ = self.call_slot.hang_up_requested(peer) => {}
             }
             if io.state.stop_session.is_cancelled()
@@ -558,15 +570,6 @@ where
                 return Ok(IncomingNegotiationOutcome::SessionStopped);
             }
         }
-        write_message(
-            io.send,
-            &ProtocolMessage::HelloAck {
-                audio_header: call_state.local_configuration.clone(),
-                offer_id: args.offer_id,
-            },
-        )
-        .await?;
-
         match self
             .perform_call_handshake_dispatch(
                 io,
@@ -656,12 +659,6 @@ pub(in crate::internal::session) enum IncomingNegotiationOutcome {
 impl IncomingNegotiationOutcome {
     pub(in crate::internal::session) fn to_outcome(&self) -> bool {
         !matches!(self, Self::SessionStopped)
-    }
-
-    /// Whether the session went away under the offer, so the caller may re-drive
-    /// it on a replacement.
-    pub(in crate::internal::session) fn session_lost(&self) -> bool {
-        matches!(self, Self::SessionStopped | Self::SessionLost)
     }
 }
 

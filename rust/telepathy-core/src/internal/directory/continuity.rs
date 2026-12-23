@@ -130,38 +130,18 @@ const INCOMING_OFFER_RETENTION: Duration = Duration::from_secs(30);
 /// earlier offers kept so a late re-drive or withdrawal still finds its record.
 const INCOMING_OFFERS_PER_PEER: usize = 4;
 
-/// What the callee knows about one of a peer's offers.
+/// What the callee knows about one of a peer's offers. The user's acceptance of it lives
+/// in the call slot, with the call that answers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct IncomingOffer {
     /// When the offer's prompt expires: `HELLO_TIMEOUT` from first receipt.
     pub(crate) deadline: Instant,
-    state: OfferState,
-}
-
-/// Where an offer stands. The user's acceptance lives here, so whatever
-/// supersedes or forgets the offer also forgets the acceptance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum OfferState {
-    /// Nobody answered the offer yet, or the call it started has ended.
-    Open,
-    /// The user accepted the offer, on `session` or on one it replaced.
-    Accepted { at: Instant, session: Uuid },
-    /// The caller withdrew the offer.
-    Withdrawn,
+    withdrawn: bool,
 }
 
 impl IncomingOffer {
     pub(crate) fn is_withdrawn(&self) -> bool {
-        self.state == OfferState::Withdrawn
-    }
-
-    /// Whether the user accepted the offer recently enough for the caller to
-    /// still re-drive it.
-    pub(crate) fn is_accepted(&self) -> bool {
-        matches!(
-            self.state,
-            OfferState::Accepted { at, .. } if at.elapsed() < PARKED_ACCEPT_TRANSFER_TIMEOUT
-        )
+        self.withdrawn
     }
 }
 
@@ -190,109 +170,7 @@ impl IncomingOffers {
 
     /// Records that the caller withdrew `offer_id`.
     pub(crate) fn withdraw(&self, peer: PublicKey, offer_id: u64) {
-        self.upsert(peer, offer_id, |offer| offer.state = OfferState::Withdrawn);
-    }
-
-    /// Records that the user accepted `offer_id` on `session`. A withdrawal that
-    /// arrived first stands.
-    pub(crate) fn accept(&self, peer: PublicKey, offer_id: u64, session: Uuid) {
-        self.upsert(peer, offer_id, |offer| {
-            if !offer.is_withdrawn() {
-                offer.state = OfferState::Accepted {
-                    at: Instant::now(),
-                    session,
-                };
-            }
-        });
-    }
-
-    /// Carries the user's acceptance of `offer_id` over to `session`, on which the
-    /// caller re-drove it after a collision replaced the session it was accepted
-    /// on. Returns whether there was one. The acceptance keeps its original time,
-    /// so carrying it over never extends it, and one session cannot use it twice.
-    pub(crate) fn carry_acceptance(&self, peer: PublicKey, offer_id: u64, session: Uuid) -> bool {
-        if !self.can_carry_acceptance(peer, offer_id, session) {
-            return false;
-        }
-        self.upsert(peer, offer_id, |offer| {
-            if let OfferState::Accepted { session: held, .. } = &mut offer.state {
-                *held = session;
-            }
-        });
-        true
-    }
-
-    /// Whether `session` may answer `offer_id` with the acceptance the user gave on
-    /// another session.
-    pub(crate) fn can_carry_acceptance(
-        &self,
-        peer: PublicKey,
-        offer_id: u64,
-        session: Uuid,
-    ) -> bool {
-        let inner = self.inner.lock().unwrap();
-        inner.get(&peer).into_iter().flatten().any(|record| {
-            record.offer_id == offer_id
-                && record.offer.is_accepted()
-                && !matches!(
-                    record.offer.state,
-                    OfferState::Accepted { session: held, .. } if held == session
-                )
-        })
-    }
-
-    /// Whether a session other than `session` answers `offer_id` with the user's
-    /// acceptance now.
-    pub(crate) fn is_accepted_elsewhere(
-        &self,
-        peer: PublicKey,
-        offer_id: u64,
-        session: Uuid,
-    ) -> bool {
-        let inner = self.inner.lock().unwrap();
-        inner.get(&peer).into_iter().flatten().any(|record| {
-            record.offer_id == offer_id
-                && matches!(
-                    record.offer.state,
-                    OfferState::Accepted { session: held, .. } if held != session
-                )
-        })
-    }
-
-    /// When the user's acceptance of `offer_id` expires, if `session` was the last to
-    /// use it and it has not expired yet.
-    pub(crate) fn acceptance_expiry(
-        &self,
-        peer: PublicKey,
-        offer_id: u64,
-        session: Uuid,
-    ) -> Option<Instant> {
-        let inner = self.inner.lock().unwrap();
-        let record = inner
-            .get(&peer)?
-            .iter()
-            .find(|record| record.offer_id == offer_id)?;
-        match record.offer.state {
-            OfferState::Accepted { at, session: held }
-                if held == session && record.offer.is_accepted() =>
-            {
-                Some(at + PARKED_ACCEPT_TRANSFER_TIMEOUT)
-            }
-            _ => None,
-        }
-    }
-
-    /// Ends the acceptance of `offer_id` with the call or negotiation it was given
-    /// for. The caller sending the offer again asks the user again.
-    pub(crate) fn retire_acceptance(&self, peer: PublicKey, offer_id: u64) {
-        let mut inner = self.inner.lock().unwrap();
-        for record in inner.entry(peer).or_default() {
-            if record.offer_id == offer_id
-                && matches!(record.offer.state, OfferState::Accepted { .. })
-            {
-                record.offer.state = OfferState::Open;
-            }
-        }
+        self.upsert(peer, offer_id, |offer| offer.withdrawn = true);
     }
 
     fn upsert(
@@ -319,7 +197,7 @@ impl IncomingOffers {
                     received_at: now,
                     offer: IncomingOffer {
                         deadline: now + HELLO_TIMEOUT,
-                        state: OfferState::Open,
+                        withdrawn: false,
                     },
                 });
                 records.len() - 1
@@ -399,85 +277,21 @@ mod tests {
 
     const OFFER: u64 = 0x5f3a_9c1e_d2b4_8e07;
 
-    fn session() -> Uuid {
-        Uuid::new_v4()
-    }
-
-    #[test]
-    fn an_acceptance_carries_over_to_each_replacement_once() {
-        let offers = IncomingOffers::default();
-        let peer = SecretKey::generate().public();
-        let (accepted_on, replacement, next) = (session(), session(), session());
-        offers.receive(peer, OFFER);
-        offers.accept(peer, OFFER, accepted_on);
-
-        assert!(
-            !offers.carry_acceptance(peer, OFFER, accepted_on),
-            "the session the user accepted on has already used the acceptance"
-        );
-        assert!(offers.carry_acceptance(peer, OFFER, replacement));
-        assert!(
-            !offers.carry_acceptance(peer, OFFER, replacement),
-            "a replay on the replacement must ask the user"
-        );
-        assert!(offers.carry_acceptance(peer, OFFER, next));
-        assert!(!offers.carry_acceptance(peer, OFFER + 1, session()));
-    }
-
-    #[test]
-    fn a_retired_acceptance_asks_again_and_keeps_the_first_deadline() {
+    #[tokio::test(start_paused = true)]
+    async fn an_offer_keeps_its_first_deadline_and_its_withdrawal_until_it_is_evicted() {
         let offers = IncomingOffers::default();
         let peer = SecretKey::generate().public();
         let first = offers.receive(peer, OFFER);
-        offers.accept(peer, OFFER, session());
-
-        offers.retire_acceptance(peer, OFFER);
-
-        assert!(!offers.carry_acceptance(peer, OFFER, session()));
+        tokio::time::advance(Duration::from_secs(1)).await;
         assert_eq!(offers.receive(peer, OFFER), first);
-    }
-
-    #[test]
-    fn a_withdrawal_revokes_the_acceptance_and_a_late_accept_cannot_restore_it() {
-        let offers = IncomingOffers::default();
-        let peer = SecretKey::generate().public();
-        offers.receive(peer, OFFER);
-        offers.accept(peer, OFFER, session());
 
         offers.withdraw(peer, OFFER);
-        offers.accept(peer, OFFER, session());
-        offers.retire_acceptance(peer, OFFER);
-
         assert!(offers.receive(peer, OFFER).is_withdrawn());
-        assert!(!offers.carry_acceptance(peer, OFFER, session()));
-    }
-
-    #[test]
-    fn evicting_an_offer_forgets_its_acceptance() {
-        let offers = IncomingOffers::default();
-        let peer = SecretKey::generate().public();
-        offers.receive(peer, OFFER);
-        offers.accept(peer, OFFER, session());
+        assert_eq!(offers.receive(peer, OFFER).deadline, first.deadline);
 
         for later in 1..=INCOMING_OFFERS_PER_PEER as u64 {
             offers.withdraw(peer, OFFER + later);
         }
-
-        assert!(!offers.carry_acceptance(peer, OFFER, session()));
-        assert!(!offers.receive(peer, OFFER).is_accepted());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_acceptance_expires_from_the_first_answer_however_often_it_is_carried() {
-        let offers = IncomingOffers::default();
-        let peer = SecretKey::generate().public();
-        offers.receive(peer, OFFER);
-        offers.accept(peer, OFFER, session());
-
-        tokio::time::advance(PARKED_ACCEPT_TRANSFER_TIMEOUT / 2).await;
-        assert!(offers.carry_acceptance(peer, OFFER, session()));
-        tokio::time::advance(PARKED_ACCEPT_TRANSFER_TIMEOUT / 2).await;
-
-        assert!(!offers.carry_acceptance(peer, OFFER, session()));
+        assert!(!offers.receive(peer, OFFER).is_withdrawn());
     }
 }

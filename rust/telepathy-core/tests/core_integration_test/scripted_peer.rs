@@ -152,11 +152,20 @@ pub(super) async fn open_scripted_session(
     endpoint: &Endpoint,
     peer: PublicKey,
 ) -> (Connection, ScriptedSend, ScriptedRecv) {
+    open_scripted_session_with(endpoint, peer, ScriptedControl::KeepAlive).await
+}
+
+/// Opens a control stream to `peer` as the dialer with `first` as its first message.
+pub(super) async fn open_scripted_session_with(
+    endpoint: &Endpoint,
+    peer: PublicKey,
+    first: ScriptedControl,
+) -> (Connection, ScriptedSend, ScriptedRecv) {
     tokio::time::timeout(Duration::from_secs(15), async {
         let connection = endpoint.connect(peer, SESSION_ALPN).await.unwrap();
         let (send, recv) = connection.open_bi().await.unwrap();
         let mut send = FramedWrite::new(send, codec());
-        send_scripted_control(&mut send, ScriptedControl::KeepAlive).await;
+        send_scripted_control(&mut send, first).await;
         (connection, send, FramedRead::new(recv, codec()))
     })
     .await

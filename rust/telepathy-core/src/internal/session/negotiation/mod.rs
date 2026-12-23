@@ -39,8 +39,9 @@ where
 {
     /// Routes a negotiated call into [`room_handshake`] or [`call_handshake`] depending on call kind.
     ///
-    /// `accepted_offer` is the peer's offer this side answered, when this side is
-    /// the callee: the peer may still withdraw it after the answer was sent.
+    /// `accepted_offer` is the peer's offer this side accepted, when this side is the
+    /// callee. It is answered here: a direct call only once it is active, so that a call
+    /// the user hung up on is never answered.
     ///
     /// On [`HandshakeDispatch::Completed`] the caller must call [`finalize_handshake_success`].
     ///
@@ -57,6 +58,10 @@ where
         accepted_offer: Option<u64>,
     ) -> Result<HandshakeDispatch> {
         if let Some(expected_room) = expected_room {
+            if let Some(offer_id) = accepted_offer {
+                let answer = call_state.hello_ack(offer_id);
+                write_message(io.send, &answer).await?;
+            }
             Box::pin(self.room_handshake(
                 io.send,
                 io.recv,

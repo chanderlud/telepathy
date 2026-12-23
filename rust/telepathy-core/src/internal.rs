@@ -13,7 +13,7 @@ pub(crate) mod video;
 
 use crate::AudioDevice;
 use crate::internal::call::slot::{CallSlot, CallSlotState};
-use crate::internal::call::{CallPorts, DirectCalls};
+use crate::internal::call::{CallPorts, DirectCalls, session_stopped_notice};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{CallStart, CurrentDirectory, RoomSessions};
 use crate::internal::error::{Error, ErrorKind};
@@ -29,8 +29,8 @@ use crate::internal::runtime::{
 use crate::internal::session::{SessionState, Sessions};
 use crate::overlay::Overlay;
 use crate::types::{
-    ChatMessage, CodecConfig, Contact, NetworkConfig, ScreenshareConfig, VideoCapabilities,
-    VideoSessionIdentity, VideoSource, VideoStartOutcome, VideoStopOutcome,
+    CallState, ChatMessage, CodecConfig, Contact, NetworkConfig, ScreenshareConfig,
+    VideoCapabilities, VideoSessionIdentity, VideoSource, VideoStartOutcome, VideoStopOutcome,
 };
 use chrono::Local;
 use futures_util::FutureExt;
@@ -343,7 +343,7 @@ where
             // it from being held, and one that comes second finds it held.
             match self.call_slot.hang_up(owner) {
                 Ok(Some(current)) if current.state == CallSlotState::AwaitingRedrive => {
-                    self.directories.hang_up_held_call();
+                    self.directories.hang_up_held_call(current);
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -465,10 +465,16 @@ where
         }
         // The directory removes the entry and releases its pending call in one turn,
         // so a replacement that has already been published keeps its slot.
-        if let Some(directory) = self.directories.get()
-            && let Some(state) = directory.stop_peer(contact.peer_id).await
-        {
-            state.teardown().await;
+        if let Some(directory) = self.directories.get() {
+            let detached = directory.stop_peer(contact.peer_id).await;
+            for session in detached.sessions {
+                session.teardown().await;
+            }
+            if detached.call_ended {
+                let (message, remote) = session_stopped_notice();
+                self.events
+                    .call_state(CallState::CallEnded(message, remote));
+            }
         }
         self.rooms.request_reconcile();
     }

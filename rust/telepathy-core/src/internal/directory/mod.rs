@@ -24,8 +24,8 @@ pub(crate) use continuity::{
 pub(crate) use held_call::{HeldCall, HeldCalls};
 pub(crate) use prompts::{AcceptPromptGuard, PendingAcceptTransferRegistry, PromptOffer};
 pub(crate) use state::{
-    Admission, CallStart, DirectoryState, IncomingReservation, Rearm, ReplacementProgress,
-    Retirement, SessionErrorEnd, SessionRelation, StatusDecision,
+    Admission, CallStart, Detached, DirectoryState, IncomingReservation, Rearm,
+    ReplacementProgress, Retirement, SessionErrorEnd, SessionRelation, StatusDecision,
 };
 
 use crate::internal::Result;
@@ -165,8 +165,8 @@ impl DirectoryHandle {
 
     /// Records that the caller withdrew `offer_id` and ends the call held for it.
     pub(crate) fn withdraw_incoming(&self, peer: PublicKey, offer_id: u64) {
-        self.held_calls.withdraw(peer, offer_id);
         self.incoming_offers.withdraw(peer, offer_id);
+        self.held_calls.withdraw(peer, offer_id);
     }
 
     pub(crate) fn held_calls(&self) -> &HeldCalls {
@@ -379,14 +379,13 @@ impl DirectoryHandle {
             }))
     }
 
-    pub(crate) async fn stop_peer(&self, peer: PublicKey) -> Option<Arc<SessionState>> {
+    pub(crate) async fn stop_peer(&self, peer: PublicKey) -> Detached {
         self.turn(move |state| state.stop_peer(peer))
             .await
-            .ok()
-            .flatten()
+            .unwrap_or_default()
     }
 
-    pub(crate) async fn drain(&self) -> Vec<Arc<SessionState>> {
+    pub(crate) async fn drain(&self) -> Detached {
         self.turn(DirectoryState::drain).await.unwrap_or_default()
     }
 
@@ -478,61 +477,46 @@ impl DirectoryHandle {
     }
 
     /// Releases a negotiation's exact pending generation when its session may.
-    /// A slot this session may not release stays with the caller.
+    /// A slot this session may not release stays with the caller. Returns whether the
+    /// caller has to tell the frontend that the call ended.
     pub(crate) async fn release_pending(
         &self,
         peer: PublicKey,
         session_id: Uuid,
         pending_slot: &mut Option<PendingDirectCallSlot>,
-    ) -> Result<()> {
-        let Some(slot) = pending_slot.take() else {
-            return Ok(());
-        };
+    ) -> Result<bool> {
         // The slot travels in a cell so that a turn which never runs (the
         // directory closed) leaves it with this caller.
-        let cell = Arc::new(StdMutex::new(Some(slot)));
+        let cell = Arc::new(StdMutex::new(pending_slot.take()));
         let shared = Arc::clone(&cell);
         let outcome = self
             .turn(move |state| {
-                let mut shared = shared
+                let mut slot = shared
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                match shared.take() {
-                    Some(slot) => state
-                        .release_pending(peer, session_id, slot)
-                        .map(|retained| *shared = retained),
-                    None => Ok(()),
-                }
+                state.release_pending(peer, session_id, &mut slot)
             })
             .await;
-        let remaining = cell
+        *pending_slot = cell
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
-        match outcome {
-            Ok(result) => {
-                *pending_slot = remaining;
-                result
-            }
-            // A closed directory has no current session for this peer.
-            Err(DirectoryClosed) => match remaining {
-                Some(slot) if slot.can_release_if_session_absent() => slot.release(),
-                remaining => {
-                    *pending_slot = remaining;
-                    Ok(())
-                }
-            },
-        }
+        // A closed directory has no current session for this peer.
+        outcome.unwrap_or_else(|DirectoryClosed| {
+            pending_slot
+                .take_if(|slot| slot.can_release_if_session_absent())
+                .map_or(Ok(false), PendingDirectCallSlot::release)
+        })
     }
 
-    pub(crate) async fn release_pending_if_current(
+    pub(crate) async fn end_unanswered_if_current(
         &self,
         peer: PublicKey,
         session_id: Uuid,
-    ) -> Result<()> {
-        self.turn(move |state| state.release_pending_if_current(peer, session_id))
+    ) -> Result<bool> {
+        self.turn(move |state| state.end_unanswered_if_current(peer, session_id))
             .await
-            .unwrap_or(Ok(()))
+            .unwrap_or(Ok(false))
     }
 
     pub(crate) async fn end_call_on_session_error(
@@ -693,10 +677,11 @@ impl CurrentDirectory {
         self.get()?.session(peer).await
     }
 
-    /// Ends a call held for its caller to re-drive, because the user hung up.
-    pub(crate) fn hang_up_held_call(&self) {
+    /// Ends the call `owner` if it is held for its caller to re-drive, because the user
+    /// hung up on it.
+    pub(crate) fn hang_up_held_call(&self, owner: CallSlotSnapshot) {
         if let Some(directory) = self.get() {
-            directory.held_calls().hang_up();
+            directory.held_calls().hang_up(owner);
         }
     }
 

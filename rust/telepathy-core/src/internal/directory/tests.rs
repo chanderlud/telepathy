@@ -236,7 +236,7 @@ async fn drain_rejects_new_work_and_keeps_serving_cleanup() {
         panic!("the current session must acquire the idle slot");
     };
 
-    let sessions = directory.drain().await;
+    let sessions = directory.drain().await.sessions;
     assert_eq!(sessions.len(), 1);
     assert!(drained.stop_session.is_cancelled());
     assert_eq!(slot.current(), CallSlotState::Idle);
@@ -361,7 +361,7 @@ async fn failed_directory_signals_the_sessions_and_candidates_it_held() {
         .expect("a failed turn must end the task");
 
     assert!(
-        directory.drain().await.is_empty(),
+        directory.drain().await.sessions.is_empty(),
         "the iteration's drain can no longer reach these sessions"
     );
     assert!(

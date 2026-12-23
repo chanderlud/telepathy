@@ -253,8 +253,13 @@ where
                                     ringtone,
                                     audio_header,
                                     room_hash: None,
-                                    ..
-                                } if audio_header.is_valid() && ringtone_is_within_limit(ringtone)
+                                    offer_id,
+                                } if audio_header.is_valid()
+                                    && ringtone_is_within_limit(ringtone)
+                                    // An offer the user accepted continues its call here.
+                                    && !self
+                                        .call_slot
+                                        .can_carry_acceptance(peer, *offer_id, state.id)?
                             ) {
                                 let slot_after_read = self.call_slot.snapshot()?;
                                 let predecessor_current =

@@ -6,12 +6,12 @@ use super::{
     send_session_stopped_goodbye,
 };
 use crate::internal::Result;
+use crate::internal::call::session_stopped_notice;
 use crate::internal::call::slot::{CallSlotState, OutgoingSlotDecision, PendingDirectCallSlot};
 use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::directory::SessionRelation;
 use crate::internal::error::{
-    CALL_END_ALREADY_ACTIVE, CallEndMessage, peer_busy_message, peer_goodbye_reason_message,
-    peer_no_response_message, peer_not_accepted_message, peer_unexpected_message,
+    CallEndMessage, peer_busy_message, peer_goodbye_reason_message, peer_no_response_message,
+    peer_not_accepted_message, peer_unexpected_message,
 };
 use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
@@ -74,7 +74,9 @@ where
                         },
                     )
                     .await?;
-                    return Ok(HelloResponse::EndedSilently);
+                    return Ok(HelloResponse::EndedWith(peer_unexpected_message(
+                        &args.contact.nickname,
+                    )));
                 };
 
                 // Our own dial is about to replace this session through the collision
@@ -97,9 +99,6 @@ where
                         || !io.directory.is_current(peer, io.state.id).await;
                     if replaced {
                         send_session_stopped_goodbye(io.send, io.state).await;
-                        io.directory
-                            .release_pending(peer, io.state.id, pending_slot)
-                            .await?;
                         return Ok(HelloResponse::SessionStopped);
                     }
                     if hung_up {
@@ -154,11 +153,6 @@ where
                                             }
                                             _ = io.state.stop_session.cancelled() => {
                                                 info!(event = "session_stopped_waiting_replacement");
-                                                io.directory.release_pending(args.contact.peer_id,
-                                                    io.state.id,
-                                                    pending_slot,
-                                                )
-                                                .await?;
                                                 return Ok(HelloResponse::SessionStopped);
                                             }
                                         };
@@ -172,7 +166,7 @@ where
                             io.directory
                                 .claim_terminal_resolution(args.contact.peer_id, io.state.id)
                                 .await;
-                            return Ok(HelloResponse::SessionStopped);
+                            return Ok(HelloResponse::LeftToCandidate);
                         }
                         PendingOutgoingWait::Elapsed => {}
                     }
@@ -234,17 +228,26 @@ where
                             },
                         )
                         .await?;
-                        Ok(HelloResponse::EndedSilently)
+                        Ok(HelloResponse::EndedWith(peer_unexpected_message(
+                            &args.contact.nickname,
+                        )))
                     } else {
                         call_state.remote_configuration = audio_header;
-                        write_message(
-                            io.send,
-                            &ProtocolMessage::HelloAck {
-                                audio_header: call_state.local_configuration.clone(),
-                                offer_id: their_offer,
-                            },
-                        )
-                        .await?;
+                        // Calling this peer is the user's consent to its offer, for as
+                        // long as this call lasts.
+                        if let Some(own_call) = pending_slot
+                            .as_ref()
+                            .and_then(|slot| slot.release_snapshot())
+                        {
+                            io.directory
+                                .accept_incoming(
+                                    args.contact.peer_id,
+                                    io.state.id,
+                                    their_offer,
+                                    Some(own_call),
+                                )
+                                .await?;
+                        }
 
                         match self
                             .perform_call_handshake_dispatch(
@@ -314,36 +317,58 @@ where
                     info!(event = "outgoing_call_cancelled_before_acquire");
                     return Ok(OutgoingNegotiationOutcome::SessionStopped);
                 }
-                OutgoingSlotDecision::StaleSession => {
-                    // `start_call` notified this session just before a collision replaced
-                    // it. The replacement re-arms the pending outgoing call and connects it,
-                    // so reporting "already active" from here would contradict that call.
-                    let snapshot = call_slot.snapshot()?;
-                    if snapshot.state == CallSlotState::PendingOutgoing
-                        && snapshot.direct_peer == Some(peer)
-                        && io.directory.relation(peer, io.state.id).await
-                            == SessionRelation::Replaced
-                    {
-                        info!(event = "outgoing_call_left_to_replacement", peer.id = %peer);
-                        return Ok(OutgoingNegotiationOutcome::CallEnded);
-                    }
-                    info!(event = "outgoing_call_skipped_stale_session", peer.id = %peer);
-                    let message = CallEndMessage::from_text(CALL_END_ALREADY_ACTIVE);
-                    self.events
-                        .call_state(CallState::CallEnded(message.into_string(), true));
+                // The call this start was for is over, which its end has reported, or the
+                // replacement of this session re-drives it.
+                OutgoingSlotDecision::StaleSession | OutgoingSlotDecision::Busy => {
+                    info!(event = "outgoing_call_skipped_without_slot", peer.id = %peer);
                     return Ok(OutgoingNegotiationOutcome::CallEnded);
                 }
                 OutgoingSlotDecision::Acquired(slot) => pending_slot = Some(slot),
-                OutgoingSlotDecision::Busy => {
-                    warn!(event = "call_slot_busy_outgoing", peer.id = %peer);
-                    let message = CallEndMessage::from_text(CALL_END_ALREADY_ACTIVE);
-                    self.events
-                        .call_state(CallState::CallEnded(message.into_string(), true));
-                    return Ok(OutgoingNegotiationOutcome::CallEnded);
-                }
             }
         }
 
+        let response = match self.offer_call(io, &args, &mut pending_slot).await {
+            // The candidate places the call, or its end reports the call's.
+            Ok(HelloResponse::LeftToCandidate) => {
+                return Ok(OutgoingNegotiationOutcome::SessionStopped);
+            }
+            // The session-error path ends the call, unless a collision replacement has
+            // installed and re-drives it.
+            Err(error) if error.is_session_critical() => return Err(error),
+            response => response,
+        };
+        let (message, remote) = match &response {
+            Err(error) => (CallEndMessage::from_error(error).into_string(), false),
+            Ok(HelloResponse::EndedWith(message)) => (message.clone(), true),
+            Ok(_) => session_stopped_notice(),
+        };
+        // The frontend hears of the end only after the slot is released, so it can place
+        // the next call. A room leg holds no slot and ends without a report.
+        if io
+            .directory
+            .release_pending(peer, io.state.id, &mut pending_slot)
+            .await?
+        {
+            self.events
+                .call_state(CallState::CallEnded(message, remote));
+        }
+        Ok(match response? {
+            HelloResponse::Completed => OutgoingNegotiationOutcome::HandshakeComplete,
+            HelloResponse::SessionStopped => OutgoingNegotiationOutcome::SessionStopped,
+            _ => OutgoingNegotiationOutcome::CallEnded,
+        })
+    }
+
+    /// Sends the offer and waits until it is answered or over. The caller releases a slot
+    /// left in `pending_slot` and reports the end.
+    async fn offer_call(
+        &self,
+        io: &mut SessionIo<'_>,
+        args: &OutgoingCallArgs<'_>,
+        pending_slot: &mut Option<PendingDirectCallSlot>,
+    ) -> Result<HelloResponse> {
+        let peer = args.contact.peer_id;
+        let is_in_room = args.room.is_some();
         let other_ringtone = self.audio.load_ringtone().await;
         let offer_id = io.directory.offers().offer_for(
             pending_slot
@@ -351,20 +376,7 @@ where
                 .and_then(|slot| slot.release_snapshot())
                 .map(|snapshot| snapshot.generation),
         );
-        let mut call_state = match self.calls.setup(&self.rooms, peer).await {
-            Ok(state) => state,
-            Err(error) => {
-                io.directory
-                    .release_pending(peer, io.state.id, &mut pending_slot)
-                    .await?;
-                // Terminal state only after the slot is released, so a frontend that
-                // reacts to it can place the next call.
-                let message = CallEndMessage::from_error(&error);
-                self.events
-                    .call_state(CallState::CallEnded(message.into_string(), false));
-                return Err(error);
-            }
-        };
+        let mut call_state = self.calls.setup(&self.rooms, peer).await?;
         // The caller waits strictly longer than the callee's window, so the callee
         // normally decides expiry and says so. A ringtone extends it further: the
         // callee's window starts only once the whole Hello, ringtone included, arrived.
@@ -411,12 +423,7 @@ where
                     if io.state.was_replaced_by_outbound() {
                         send_session_stopped_goodbye(io.send, io.state).await;
                     }
-                    io.directory.release_pending(peer,
-                        io.state.id,
-                        &mut pending_slot,
-                    )
-                    .await?;
-                    return Ok(OutgoingNegotiationOutcome::SessionStopped);
+                    return Ok(HelloResponse::SessionStopped);
                 }
                 _ = async {
                     match room_goodbye_grace_deadline {
@@ -428,14 +435,9 @@ where
                     // genuinely absent from this room, so end the leg silently exactly
                     // as an immediate goodbye did before.
                     info!(event = "room_goodbye_grace_elapsed", peer.id = %peer);
-                    io.directory.release_pending(peer,
-                        io.state.id,
-                        &mut pending_slot,
-                    )
-                    .await?;
-                    return Ok(OutgoingNegotiationOutcome::CallEnded);
+                    return Ok(HelloResponse::EndedSilently);
                 }
-                _ = call_slot.hang_up_requested(peer) => {
+                _ = self.call_slot.hang_up_requested(peer) => {
                     info!(event = "end_call_notified_waiting_hello_ack");
                     // When our own collision winner replaced this session, tell the callee
                     // so it keeps its prompt for the call re-driven on the replacement.
@@ -444,12 +446,7 @@ where
                     } else {
                         write_message(io.send, &ProtocolMessage::Withdraw { offer_id }).await?;
                     }
-                    io.directory.release_pending(peer,
-                        io.state.id,
-                        &mut pending_slot,
-                    )
-                    .await?;
-                    return Ok(OutgoingNegotiationOutcome::CallEnded);
+                    return Ok(HelloResponse::EndedSilently);
                 }
                 result = timeout(
                     hello_deadline.saturating_duration_since(Instant::now()),
@@ -463,36 +460,14 @@ where
                                 peer.id = %args.contact.peer_id,
                                 offer.id = offer_id
                             );
-                            io.directory.release_pending(peer,
-                                io.state.id,
-                                &mut pending_slot,
-                            )
-                            .await?;
                             // Best effort: a callee whose prompt is somehow still open (a
                             // Hello delayed in transit) closes it as soon as it reads this.
                             _ = write_message(io.send, &ProtocolMessage::Withdraw { offer_id }).await;
-                            if !is_in_room {
-                                let message = CallEndMessage::from_text(peer_no_response_message(
-                                    &args.contact.nickname,
-                                ));
-                                self.events.call_state(CallState::CallEnded(message.into_string(), true));
-                            }
-                            return Ok(OutgoingNegotiationOutcome::CallEnded);
+                            return Ok(HelloResponse::EndedWith(peer_no_response_message(
+                                &args.contact.nickname,
+                            )));
                         }
-                        Ok(Err(error)) => {
-                            // critical transport errors terminalize through the
-                            // session-error path, which emits CallEnded for a still-pending
-                            // call (or skips it when a collision replacement has
-                            // installed); releasing here would race ahead of both
-                            if !error.is_session_critical() {
-                                io.directory.release_pending(peer,
-                                    io.state.id,
-                                    &mut pending_slot,
-                                )
-                                .await?;
-                            }
-                            return Err(error);
-                        }
+                        Ok(Err(error)) => return Err(error),
                         Ok(Ok(message)) => {
                             // In a double hang-up the peer's goodbye for the previous call
                             // crosses ours and can land here, ahead of the peer's answer to
@@ -529,41 +504,18 @@ where
                                 }
                                 continue;
                             }
-                            match self
+                            let response = self
                                 .handle_outgoing_hello_response(
                                     io,
-                                    &args,
+                                    args,
                                     &mut call_state,
-                                    &mut pending_slot,
+                                    pending_slot,
                                     message,
                                     live_offer,
                                 )
-                                .await?
-                            {
-                                HelloResponse::Completed => {
-                                    return Ok(OutgoingNegotiationOutcome::HandshakeComplete);
-                                }
-                                HelloResponse::SessionStopped => {
-                                    return Ok(OutgoingNegotiationOutcome::SessionStopped);
-                                }
-                                HelloResponse::EndedWith(message) => {
-                                    io.directory.release_pending(peer,
-                                        io.state.id,
-                                        &mut pending_slot,
-                                    )
-                                    .await?;
-                                    self.events.call_state(CallState::CallEnded(message, true));
-                                    return Ok(OutgoingNegotiationOutcome::CallEnded);
-                                }
-                                HelloResponse::EndedSilently => {
-                                    io.directory.release_pending(peer,
-                                        io.state.id,
-                                        &mut pending_slot,
-                                    )
-                                    .await?;
-                                    return Ok(OutgoingNegotiationOutcome::CallEnded);
-                                }
-                                HelloResponse::Continue => continue,
+                                .await?;
+                            if !matches!(response, HelloResponse::Continue) {
+                                return Ok(response);
                             }
                         }
                     }
@@ -595,8 +547,11 @@ const RINGTONE_TRANSFER_EXTENSION: Duration = Duration::from_secs(10);
 enum HelloResponse {
     Completed,
     SessionStopped,
+    /// A deferred candidate places the call once this session has gone.
+    LeftToCandidate,
+    /// The peer ended the call, with the message for the user.
     EndedWith(String),
-    /// End the outgoing negotiation without notifying call ended (slot cleanup only).
+    /// The user hung up, a room leg ended, or the replacement session places the call.
     EndedSilently,
     /// Keep waiting (e.g. `KeepAlive`, ignored room reject/busy, simultaneous-dial winner).
     Continue,

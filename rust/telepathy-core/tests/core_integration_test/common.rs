@@ -432,22 +432,37 @@ pub(super) struct StreamErrorProbe {
 /// this to close the control stream before a setup failure resumes.
 #[derive(Clone, Default)]
 pub(super) struct InputSampleRateGate {
-    released: Arc<(Mutex<bool>, Condvar)>,
+    state: Arc<(Mutex<InputSampleRateGateState>, Condvar)>,
+}
+
+#[derive(Default)]
+struct InputSampleRateGateState {
+    released: bool,
+    fail_next: bool,
 }
 
 impl InputSampleRateGate {
     pub(super) fn release(&self) {
-        let (released, wake) = &*self.released;
-        *released.lock().unwrap() = true;
+        let (state, wake) = &*self.state;
+        state.lock().unwrap().released = true;
         wake.notify_all();
     }
 
-    fn wait(&self) {
-        let (released, wake) = &*self.released;
-        let mut released = released.lock().unwrap();
-        while !*released {
-            released = wake.wait(released).unwrap();
+    /// Releases the gate and fails the query that waits on it, as a device that
+    /// disappears for a moment does. Later queries succeed.
+    pub(super) fn release_failing_one(&self) {
+        self.state.0.lock().unwrap().fail_next = true;
+        self.release();
+    }
+
+    /// Waits for the release and returns whether this query fails.
+    fn wait(&self) -> bool {
+        let (state, wake) = &*self.state;
+        let mut state = state.lock().unwrap();
+        while !state.released {
+            state = wake.wait(state).unwrap();
         }
+        std::mem::take(&mut state.fail_next)
     }
 }
 
@@ -878,10 +893,11 @@ impl AudioHost for CallbackCapturingAudioHost {
     ) -> Result<u32, telepathy_audio::devices::DeviceError> {
         self.device_selection_probe
             .record(DeviceSelectionOperation::InputSampleRate, device_id);
-        if let Some(gate) = &self.input_sample_rate_gate {
-            gate.wait();
-        }
-        if device_id == Some(STALE_INPUT_DEVICE_ID) {
+        let disappeared = self
+            .input_sample_rate_gate
+            .as_ref()
+            .is_some_and(InputSampleRateGate::wait);
+        if disappeared || device_id == Some(STALE_INPUT_DEVICE_ID) {
             return Err(DeviceError::DeviceNotFound {
                 direction: DeviceDirection::Input,
                 id: STALE_INPUT_DEVICE_ID.to_string(),
