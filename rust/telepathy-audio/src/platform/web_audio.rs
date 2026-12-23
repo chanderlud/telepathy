@@ -133,6 +133,15 @@ impl Drop for OpenAudioContext {
     }
 }
 
+/// The URL of a blob, which the page keeps in memory until it is revoked.
+struct ObjectUrl(String);
+
+impl Drop for ObjectUrl {
+    fn drop(&mut self) {
+        _ = web_sys::Url::revoke_object_url(&self.0);
+    }
+}
+
 impl WebAudioWrapper {
     /// Creates a new WebAudioWrapper and initializes the audio input.
     ///
@@ -231,13 +240,10 @@ impl WebAudioWrapper {
 
         let blob = web_sys::Blob::new_with_str_sequence_and_options(&blob_parts, &type_)?;
 
-        let url = web_sys::Url::create_object_url_with_blob(&blob)?;
-
-        let processor = audio_ctx.0.audio_worklet()?.add_module(&url)?;
-
+        let url = ObjectUrl(web_sys::Url::create_object_url_with_blob(&blob)?);
+        let processor = audio_ctx.0.audio_worklet()?.add_module(&url.0)?;
         JsFuture::from(processor).await?;
-
-        web_sys::Url::revoke_object_url(&url)?;
+        drop(url);
 
         let worklet_node = web_sys::AudioWorkletNode::new(&audio_ctx.0, "telepathy-processor")?;
 

@@ -230,6 +230,19 @@ class WebApp:
             " () => Promise.reject(new DOMException('blocked by the test', 'AbortError')); }"
         )
 
+    async def watch_object_urls(self) -> None:
+        """Records the object URLs that the page creates and has not revoked."""
+        await self.page.evaluate(
+            "() => { window.openObjectUrls = new Set();"
+            " const create = URL.createObjectURL; const revoke = URL.revokeObjectURL;"
+            " URL.createObjectURL = blob => {"
+            " const url = create(blob); openObjectUrls.add(url); return url; };"
+            " URL.revokeObjectURL = url => { openObjectUrls.delete(url); revoke(url); }; }"
+        )
+
+    async def open_object_urls(self) -> int:
+        return await self.page.evaluate("() => openObjectUrls.size")
+
     async def expect_microphone_tracks(self, *states: str) -> None:
         """Waits until the tracks of every microphone opened so far, oldest first, are in
         these states."""

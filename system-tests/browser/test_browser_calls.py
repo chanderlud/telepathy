@@ -199,11 +199,13 @@ async def test_failed_audio_worklet_releases_the_microphone(
     await _pair_with_cli(app, cli, discovery)
     await app.watch_microphone()
     await app.fail_audio_worklet()
+    await app.watch_object_urls()
 
     await app.call()
 
     await app.expect_microphone_tracks("ended")
     await app.expect_microphone_contexts("closed")
+    assert await app.open_object_urls() == 0
 
 
 async def _pair_with_waiting_winning_dial(app: WebApp, start_cli, discovery) -> NativePeer:
