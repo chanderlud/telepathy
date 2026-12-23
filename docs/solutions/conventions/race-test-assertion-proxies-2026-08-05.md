@@ -122,7 +122,7 @@ being parked again. The integration regression
 cancellation, no acceptance, and eventual slot idleness.
 
 Use the isolated interpreter for local system tests:
-`/tmp/telepathy-system-tests-venv/bin/python -m pytest`. Host `python3` may
+`~/.cache/telepathy-system-tests-venv/bin/python -m pytest`. Host `python3` may
 not have pytest. Preserve the order seed and artifact root for every
 Compose-backed run; serial ten-pass system validation and core integration
 stress provide evidence beyond a single green attempt.

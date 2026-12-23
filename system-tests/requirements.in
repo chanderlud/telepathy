@@ -1,0 +1,12 @@
+# Packages for the system tests, the browser tests and the web launch check.
+# requirements.txt locks them with hashes. Update it from this directory with
+# the command at its top, adding --upgrade for newer versions.
+cryptography
+playwright==1.61.0
+pytest
+pytest-asyncio
+pytest-rerunfailures
+pytest-timeout
+pytest-xdist
+pyyaml
+z-base-32

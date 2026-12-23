@@ -261,6 +261,60 @@ def _write_fake_command(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
+@pytest.mark.parametrize("runtime_dir_set", [True, False])
+@pytest.mark.parametrize(
+    "launcher", ["run-in-user-namespace.sh", "run-privileged.sh", "browser/run.sh"]
+)
+def test_launchers_lock_a_file_only_their_user_can_replace(
+    tmp_path: Path, launcher: str, runtime_dir_set: bool
+) -> None:
+    """Another account can create entries in a shared directory such as /tmp, so
+    a lock there lets it block the tests or choose which file they open."""
+    if launcher == "run-privileged.sh" and os.geteuid() == 0:
+        pytest.skip("the privileged launcher refuses to start as root")
+
+    commands = tmp_path / "commands"
+    commands.mkdir()
+    for command in ("cargo", "docker", "python3", "sudo"):
+        _write_fake_command(commands / command, "exit 0")
+    _write_fake_command(commands / "sysctl", "echo 0")
+    _write_fake_command(
+        commands / "slirp4netns", "printf '1' >&3\nwhile true; do sleep 1; done"
+    )
+    _write_fake_command(
+        commands / "unshare",
+        'while [[ "${1:-}" == --* ]]; do shift; done\nexec "$@"',
+    )
+    home = tmp_path / "home"
+    home.mkdir()
+    # Stands in for an entry another account created first. The launcher cannot
+    # open a directory for writing, whoever owns it.
+    shared = tmp_path / "shared"
+    (shared / "telepathy-system-tests.lock").mkdir(parents=True)
+    environment = os.environ | {
+        "PATH": f"{commands}:{os.environ['PATH']}",
+        "HOME": str(home),
+        "TMPDIR": str(tmp_path),
+        "SYSTEM_TEST_ARTIFACTS_DIR": str(tmp_path / "artifacts"),
+        "BROWSER_TEST_ARTIFACTS_DIR": str(tmp_path / "artifacts"),
+    }
+    environment.pop("XDG_RUNTIME_DIR", None)
+    if runtime_dir_set:
+        environment["XDG_RUNTIME_DIR"] = str(shared)
+
+    result = subprocess.run(
+        [str(Path(__file__).parents[1] / launcher), "python3", "-m", "pytest"],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert (home / ".cache" / "telepathy-system-tests.lock").is_file()
+
+
 def test_shell_launcher_bridges_compose_through_slirp_and_preserves_seed(
     tmp_path: Path,
 ) -> None:
@@ -295,7 +349,7 @@ def test_shell_launcher_bridges_compose_through_slirp_and_preserves_seed(
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
         "SYSTEM_TEST_ORDER_SEED": "seed-4821",
         "SYSTEM_TEST_ARTIFACTS_DIR": str(artifacts),
-        "XDG_RUNTIME_DIR": str(tmp_path),
+        "HOME": str(tmp_path),
         "TMPDIR": str(tmp_path),
         "DOCKER_LOG": str(docker_log),
     }
@@ -360,7 +414,7 @@ def test_given_unshare_denial_when_launcher_runs_then_it_keeps_diagnostic_artifa
         | {
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "SYSTEM_TEST_ARTIFACTS_DIR": str(artifacts),
-            "XDG_RUNTIME_DIR": str(tmp_path),
+            "HOME": str(tmp_path),
             "TMPDIR": str(tmp_path),
             "DOCKER_LOG": str(docker_log),
         },
@@ -425,7 +479,7 @@ def test_privileged_launcher_keeps_compose_caller_owned_and_sudos_only_pytest(
         | {
             "PATH": f"{tmp_path}:{os.environ['PATH']}",
             "SYSTEM_TEST_ARTIFACTS_DIR": str(artifacts),
-            "XDG_RUNTIME_DIR": str(tmp_path),
+            "HOME": str(tmp_path),
             "TMPDIR": str(tmp_path),
             "DOCKER_LOG": str(docker_log),
             "SUDO_LOG": str(sudo_log),

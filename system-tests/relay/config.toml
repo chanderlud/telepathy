@@ -1,3 +1,10 @@
+# Every address clients dial this relay by. The current relay handshake signs the
+# address, so the relay offers that handshake only when it knows them.
+relay_urls = [
+    "http://127.0.0.1:3340",  # browser tests
+    "http://100.64.0.1:3340", # run-privileged.sh
+    "http://192.0.2.2:3340",  # run-in-user-namespace.sh
+]
 enable_quic_addr_discovery = true
 
 [tls]

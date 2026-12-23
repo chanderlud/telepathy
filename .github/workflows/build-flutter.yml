@@ -196,7 +196,7 @@ jobs:
       - name: Launch web with Cloudflare Pages headers
         if: matrix.info.target == 'web'
         run: |
-          python3 -m pip install --target "$RUNNER_TEMP/web-smoke" playwright==1.61.0
+          python3 -m pip install --target "$RUNNER_TEMP/web-smoke" --require-hashes -r system-tests/requirements.txt
           PYTHONPATH="$RUNNER_TEMP/web-smoke" python3 .github/scripts/smoke_web.py build/web
 
       - name: Package deb & rpm

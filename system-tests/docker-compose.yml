@@ -1,6 +1,6 @@
 services:
   iroh-relay:
-    image: n0computer/iroh-relay:v1.0.2
+    image: n0computer/iroh-relay:v1.7.0@sha256:078355bb51c14833cdf023563767df6e76d72d08f19c47e983c27608b4f229c0
     network_mode: host
     volumes:
       - ./relay/config.toml:/config/config.toml:ro
@@ -8,7 +8,7 @@ services:
     command: ["--config-path=/config/config.toml", "--dev"]
 
   iroh-dns-server:
-    image: n0computer/iroh-dns-server:v1.0.2
+    image: n0computer/iroh-dns-server:v1.7.0@sha256:4511f6e2085b66cba4e323824b3b10617a9e846e384ac7ea555ec7ef04f33a4e
     network_mode: host
     volumes:
       - ./dns/config.dev.toml:/config/config.dev.toml:ro

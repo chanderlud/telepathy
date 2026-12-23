@@ -5,17 +5,29 @@ use crate::internal::runtime::peer_crypto;
 use crate::internal::{ALPN, Result};
 use crate::types::ManagerState;
 use iroh::address_lookup::PkarrPublisher;
-use iroh::endpoint::{default_relay_mode, presets};
-use iroh::{Endpoint, RelayMode, SecretKey};
+use iroh::endpoint::{Builder, default_relay_mode, presets};
+use iroh::{Endpoint, RelayMode, RelayProtocolVersion, SecretKey, Watcher};
 #[cfg(not(target_family = "wasm"))]
 use std::net::SocketAddr;
 use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
 use std::sync::atomic::Ordering::Relaxed;
+use std::time::Duration;
 use tokio::select;
+#[cfg(not(target_family = "wasm"))]
+use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tracing::{instrument, trace};
 use url::Url;
+#[cfg(target_family = "wasm")]
+use wasmtimer::tokio::sleep;
+
+#[cfg(test)]
+mod tests;
+
+/// How long a new endpoint may take to connect once a relay has failed. The manager
+/// retries after that. Session starts wait longer for it, so they report the failure.
+const ONLINE_TIMEOUT: Duration = Duration::from_secs(20);
 
 impl RuntimeIntent {
     #[instrument(name = "manager.setup_endpoint", skip_all)]
@@ -34,10 +46,46 @@ impl RuntimeIntent {
             _ = starting => (),
         }
 
+        let endpoint = select! {
+            biased;
+            _ = self.stop_manager.cancelled() => return Ok(None),
+            _ = iteration_cancellation.cancelled() => return Ok(None),
+            endpoint = self.endpoint_builder(identity)?.bind() => endpoint?,
+        };
+
+        // Register this endpoint's own `addr()` (relay URL + direct addrs) into
+        // the configured lookup so peers sharing it can resolve this endpoint.
+        let shared_lookup = self
+            .network_config
+            .address_lookup
+            .read()
+            .map_err(|_| ErrorKind::Poison("address_lookup"))?
+            .clone();
+        if let Some(shared_lookup) = shared_lookup {
+            shared_lookup.add_endpoint_info(endpoint.addr());
+        }
+
+        let online = select! {
+            biased;
+            _ = self.stop_manager.cancelled() => Ok(false),
+            _ = iteration_cancellation.cancelled() => Ok(false),
+            result = wait_online(&endpoint) => result.map(|()| true),
+        };
+        if !matches!(online, Ok(true)) {
+            endpoint.close().await;
+        }
+        Ok(online?.then_some(endpoint))
+    }
+
+    /// Configures an endpoint from the network settings.
+    fn endpoint_builder(&self, identity: &SecretKey) -> Result<Builder> {
         let mut endpoint_builder = Endpoint::builder(presets::Empty)
             .secret_key(identity.clone())
             .crypto_provider(Arc::new(peer_crypto::peer_crypto_provider()))
             .alpns(vec![ALPN.to_vec()])
+            // Older versions let a malicious relay use this endpoint's login to
+            // connect to another relay as this endpoint.
+            .min_relay_protocol_version(RelayProtocolVersion::V3)
             .relay_mode(default_relay_mode());
 
         let pkarr_relay_value: Option<Url> = self
@@ -127,7 +175,7 @@ impl RuntimeIntent {
             .read()
             .map_err(|_| ErrorKind::Poison("address_lookup"))?
             .clone();
-        if let Some(configured) = lookup.clone() {
+        if let Some(configured) = lookup {
             endpoint_builder = endpoint_builder
                 .clear_address_lookup()
                 .address_lookup(configured);
@@ -143,32 +191,33 @@ impl RuntimeIntent {
             endpoint_builder = endpoint_builder.ca_tls_config(tls_config);
         }
 
-        let endpoint = select! {
-            biased;
-            _ = self.stop_manager.cancelled() => return Ok(None),
-            _ = iteration_cancellation.cancelled() => return Ok(None),
-            endpoint = endpoint_builder.bind() => endpoint?,
-        };
-
-        // Register this endpoint's own `addr()` (relay URL + direct addrs) into
-        // the configured lookup so peers sharing it can resolve this endpoint.
-        if let Some(shared_lookup) = lookup {
-            shared_lookup.add_endpoint_info(endpoint.addr());
-        }
-
-        select! {
-            biased;
-            _ = self.stop_manager.cancelled() => {
-                endpoint.close().await;
-                return Ok(None);
-            },
-            _ = iteration_cancellation.cancelled() => {
-                endpoint.close().await;
-                return Ok(None);
-            },
-            _ = endpoint.online() => (),
-        }
-
-        Ok(Some(endpoint))
+        Ok(endpoint_builder)
     }
+}
+
+/// Waits until the endpoint is connected to a relay. After [`ONLINE_TIMEOUT`] a relay
+/// failure ends the wait, and the error names it. A network that is only slow does not.
+async fn wait_online(endpoint: &Endpoint) -> Result<()> {
+    // A relay stops reporting its failure once the endpoint dials it again.
+    let mut last_failure = None;
+    let mut status = endpoint.home_relay_status();
+    let mut relays = status.get();
+    let deadline = sleep(ONLINE_TIMEOUT);
+    tokio::pin!(deadline);
+    while !relays.iter().any(|relay| relay.is_connected()) {
+        for relay in &relays {
+            if let Some(error) = relay.last_error() {
+                last_failure = Some(format!("{}: {error:#}", relay.url()));
+            }
+        }
+        select! {
+            // This fails only once the endpoint is gone, and it is borrowed here.
+            Ok(updated) = status.updated() => relays = updated,
+            _ = &mut deadline, if last_failure.is_some() => {
+                let failure = last_failure.unwrap_or_default();
+                return Err(ErrorKind::RelayUnreachable(failure).into());
+            }
+        }
+    }
+    Ok(())
 }

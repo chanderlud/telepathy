@@ -30,3 +30,4 @@ jobs:
             --lockfile=system-tests/relay/certgen/Cargo.lock
             --lockfile=pubspec.lock
             --lockfile=rust_builder/cargokit/build_tool/pubspec.lock
+            --lockfile=system-tests/requirements.txt

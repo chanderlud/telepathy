@@ -10,15 +10,15 @@ Rerun the whole collection with that seed first, then only the failing test:
 
 ```sh
 SYSTEM_TEST_ORDER_SEED='<seed>' \
-SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/replay-seed \
+SYSTEM_TEST_ARTIFACTS_DIR="$HOME/.cache/telepathy-system-tests-artifacts/replay-seed" \
   system-tests/run-in-user-namespace.sh \
-  /tmp/telepathy-system-tests-venv/bin/python -m pytest system-tests/tests \
+  ~/.cache/telepathy-system-tests-venv/bin/python -m pytest system-tests/tests \
   --test-iterations '<iterations>' --save-artifacts failures
 
 SYSTEM_TEST_ORDER_SEED='<seed>' \
-SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/replay-nodeid \
+SYSTEM_TEST_ARTIFACTS_DIR="$HOME/.cache/telepathy-system-tests-artifacts/replay-nodeid" \
   system-tests/run-in-user-namespace.sh \
-  /tmp/telepathy-system-tests-venv/bin/python -m pytest '<failing-nodeid>' \
+  ~/.cache/telepathy-system-tests-venv/bin/python -m pytest '<failing-nodeid>' \
   --test-iterations '<iterations>' --save-artifacts all
 ```
 
@@ -32,9 +32,9 @@ This is optional, for concurrency-sensitive changes whose failures depend on tes
 status=0
 for pass in $(seq 1 10); do
   SYSTEM_TEST_ORDER_SEED="local-pass-${pass}" \
-  SYSTEM_TEST_ARTIFACTS_DIR="/tmp/telepathy-system-tests-artifacts/pass-${pass}" \
+  SYSTEM_TEST_ARTIFACTS_DIR="$HOME/.cache/telepathy-system-tests-artifacts/pass-${pass}" \
     system-tests/run-in-user-namespace.sh \
-    /tmp/telepathy-system-tests-venv/bin/python -m pytest system-tests/tests \
+    ~/.cache/telepathy-system-tests-venv/bin/python -m pytest system-tests/tests \
     --test-iterations 1 --save-artifacts failures || status=1
 done
 exit "${status}"

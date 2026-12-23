@@ -12,7 +12,7 @@ Reconstruct what each actor did, then decide whether the failure is a product bu
 ```sh
 gh run list --branch <branch> --limit 5
 gh run view <run-id> --json jobs --jq '.jobs[] | select(.conclusion=="failure") | {name, databaseId}'
-gh run download <run-id> --dir /tmp/artifacts -p "system-tests-artifacts-*"
+gh run download <run-id> --dir ~/.cache/telepathy-ci-artifacts -p "system-tests-artifacts-*"
 ```
 
 There is one directory per failed attempt, named `tests_test_scenarios.py__<test>_<iter>-<profile>___<timestamp>`. Sweeps differ only by seed, `<run-id>-<sweep-index>`. The same test failing in several sweeps is close to deterministic under CI timing. A failure that follows one sweep across runs depends on test order.
@@ -28,9 +28,9 @@ There is one directory per failed attempt, named `tests_test_scenarios.py__<test
 Print a timeline per actor:
 
 ```python
-import glob, json, re
+import glob, json, os, re
 
-path = glob.glob('/tmp/artifacts/*/*/debug.json')[0]
+path = glob.glob(os.path.expanduser('~/.cache/telepathy-ci-artifacts/*/*/debug.json'))[0]
 actors = json.load(open(path))['cli_pair']
 noise = {'session_waiting_for_event', 'connection_path', 'session_keep_alive_sent',
          'session_continuing_after_call'}

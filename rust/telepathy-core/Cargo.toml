@@ -69,6 +69,8 @@ tokio = { version = "1", features = ["time", "io-util", "macros", "process", "ne
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+# Run a relay that lacks the current handshake in the endpoint tests.
+iroh-relay = { version = "1", features = ["server", "test-utils"] }
 # Exercise the browser's actual key exchange against the desktop provider in CI.
 rustls-pure = "0.15.6"
 rustls = { version = "0.23", features = ["ring"], default-features = false }
