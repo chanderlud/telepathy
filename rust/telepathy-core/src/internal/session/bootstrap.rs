@@ -141,41 +141,44 @@ where
                 );
 
                 let is_client = connection.side().is_client();
-                let stream_result = if is_client {
-                    Span::current().record("session.role", "dialer");
-                    select! {
-                        _ = candidate.cancelled() => {
-                            connection.close(VarInt::from_u32(0), b"session candidate canceled");
-                            return Ok(());
-                        }
-                        _ = connection.closed() => return Ok(()),
-                        result = connection.open_bi() => result,
-                    }
-                } else {
-                    Span::current().record("session.role", "listener");
-                    select! {
-                        _ = candidate.cancelled() => {
-                            connection.close(VarInt::from_u32(0), b"session candidate canceled");
-                            return Ok(());
-                        }
-                        _ = connection.closed() => return Ok(()),
-                        result = connection.accept_bi() => result,
+                let opened = async {
+                    if is_client {
+                        Span::current().record("session.role", "dialer");
+                        connection.open_bi().await
+                    } else {
+                        Span::current().record("session.role", "listener");
+                        connection.accept_bi().await
                     }
                 };
+                // Once the predecessor is gone this session takes over even without a
+                // stream. It then waits for one like any other session, which bounds the
+                // wait and lets the user hang up on a call it was left with.
+                let stream_result = select! {
+                    _ = candidate.cancelled() => {
+                        connection.close(VarInt::from_u32(0), b"session candidate canceled");
+                        return Ok(());
+                    }
+                    _ = connection.closed() => return Ok(()),
+                    _ = old_state.finished() => None,
+                    result = opened => Some(result),
+                };
                 let mut transport = match stream_result {
-                    Ok(streams) => SessionTransport::new(&connection, streams),
-                    Err(error) => {
+                    Some(Ok(streams)) => Some(SessionTransport::new(&connection, streams)),
+                    Some(Err(error)) => {
                         error!(event = "session_candidate_stream_failure", error = ?error, peer.id = %peer);
                         return Ok(());
                     }
+                    None => None,
                 };
-                if is_client && let Err(error) = transport.send.enqueue(&ProtocolMessage::KeepAlive)
+                if is_client
+                    && let Some(transport) = &mut transport
+                    && let Err(error) = transport.send.enqueue(&ProtocolMessage::KeepAlive)
                 {
                     warn!(event = "session_candidate_bootstrap_write_failure", error = ?error, peer.id = %peer);
                     return Ok(());
                 }
 
-                loop {
+                while let Some(transport) = &mut transport {
                     let slot_before_read = self.call_slot.snapshot()?;
                     select! {
                         _ = candidate.cancelled() => {
@@ -303,7 +306,7 @@ where
                     connection.close(VarInt::from_u32(0), b"session predecessor replaced");
                     return Ok(());
                 }
-                retained_transport = Some(transport);
+                retained_transport = transport;
                 info!(
                     event = "session_collision_candidate_promoted",
                     peer.id = %peer,

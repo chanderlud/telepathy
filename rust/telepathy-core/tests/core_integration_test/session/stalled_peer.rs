@@ -497,3 +497,104 @@ async fn a_hang_up_does_not_wait_for_a_contact_to_open_its_stream() {
     );
     peer.shut_down_promptly().await;
 }
+
+/// Nothing else ends this call, because the contact has not been sent the offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_ends_once_when_the_contact_never_opens_its_stream() {
+    let (peer, silent) = silent_session().await;
+    peer.client
+        .telepathy
+        .start_call(&peer.contact)
+        .await
+        .unwrap();
+
+    let ended = timeout(PAST_THE_OFFER_WINDOW + PROMPTLY, async {
+        silent.closed().await;
+        while peer.slot() != CallSlotState::Idle {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+
+    assert!(ended.is_ok(), "the call rings on: {:?}", peer.slot());
+    let states = Arc::clone(&peer.states);
+    // The shutdown delivers what the frontend has not heard yet.
+    peer.shut_down_promptly().await;
+    let states = call_state_snapshot(&states);
+    assert!(
+        matches!(&states[..], [CallState::CallEnded(..)]),
+        "the user hears one end: {states:?}"
+    );
+}
+
+/// A contact can also open that connection beside a live session and close the session
+/// while it is called, which leaves the call to the silent connection.
+async fn call_left_to_a_silent_connection() -> (ScriptedContact, Connection) {
+    let mut peer = ScriptedContact::dial(OPEN_WINDOW).await;
+    let silent = peer
+        .endpoint
+        .connect(peer.client_id, SESSION_ALPN)
+        .await
+        .unwrap();
+    wait_for_log_line(
+        &[
+            "session_collision_deferred_candidate",
+            &peer.contact.get_peer_id().to_string(),
+        ],
+        "the silent connection waits behind the session",
+    )
+    .await;
+    peer.client
+        .telepathy
+        .start_call(&peer.contact)
+        .await
+        .unwrap();
+    assert!(matches!(
+        read_scripted_control(&mut peer.recv).await,
+        ScriptedControl::Hello { .. }
+    ));
+    peer.connection.close(0u32.into(), b"reconnecting");
+    (peer, silent)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_left_to_a_silent_connection_ends_once() {
+    let (peer, silent) = call_left_to_a_silent_connection().await;
+
+    let ended = timeout(PAST_THE_OFFER_WINDOW + PROMPTLY, async {
+        silent.closed().await;
+        while peer.slot() != CallSlotState::Idle {
+            sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+
+    assert!(ended.is_ok(), "the call rings on: {:?}", peer.slot());
+    let states = Arc::clone(&peer.states);
+    // The shutdown delivers what the frontend has not heard yet.
+    peer.shut_down_promptly().await;
+    let states = call_state_snapshot(&states);
+    assert!(
+        matches!(&states[..], [CallState::CallEnded(..)]),
+        "the user hears one end: {states:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hang_up_ends_a_call_left_to_a_silent_connection() {
+    let (peer, _silent) = call_left_to_a_silent_connection().await;
+    wait_for_log_line(
+        &[
+            "session_collision_candidate_promoted",
+            &peer.contact.get_peer_id().to_string(),
+        ],
+        "the silent connection takes over the call",
+    )
+    .await;
+
+    let hung_up = timeout(Duration::from_secs(2), peer.client.telepathy.end_call()).await;
+
+    assert!(hung_up.is_ok(), "end_call waited for the contact");
+    assert_eq!(peer.slot(), CallSlotState::Idle);
+    peer.shut_down_promptly().await;
+}

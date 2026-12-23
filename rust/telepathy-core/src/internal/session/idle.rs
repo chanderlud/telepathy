@@ -11,23 +11,30 @@ use crate::internal::error::{CallEndMessage, Error, peer_goodbye_reason_message}
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::session::Sessions;
 use crate::internal::session::{ControlWriter, SessionState, StartPermitUse, read_message};
-use crate::internal::{KEEP_ALIVE, MAX_RINGTONE_LENGTH, Result};
+use crate::internal::{
+    HELLO_TIMEOUT, KEEP_ALIVE, MAX_RINGTONE_LENGTH, OFFER_ANSWER_MARGIN, Result,
+};
 use crate::types::{CallState, Contact};
 use iroh::PublicKey;
 use iroh::endpoint::{Connection, RecvStream};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
+use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
 #[cfg(not(target_family = "wasm"))]
-use tokio::time::{Instant, Interval, interval};
+use tokio::time::{Instant, Interval, interval, sleep};
 use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 use tracing::{Span, debug, error, field, info, instrument, warn};
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
 #[cfg(target_family = "wasm")]
-use wasmtimer::tokio::{Interval, interval};
+use wasmtimer::tokio::{Interval, interval, sleep};
+
+/// How long the peer may take to open the control stream. A real one opens it as soon as
+/// it connects, and a call waits no longer than for an answer.
+const STREAM_OPEN_TIMEOUT: Duration = HELLO_TIMEOUT.saturating_add(OFFER_ANSWER_MARGIN);
 
 impl<C, H> Sessions<C, H>
 where
@@ -69,12 +76,17 @@ where
                     }
                 };
                 // A peer that connects and never opens the stream must not hold the
-                // session's teardown or a call the user has already ended.
+                // session's teardown or a call. A call the user has not ended ends with
+                // this session.
                 let stream_result = select! {
                     biased;
                     _ = state.stop_session.cancelled() => return Ok(()),
                     error = self.end_unplaced_calls(peer) => return Err(error),
                     result = opened => result,
+                    _ = sleep(STREAM_OPEN_TIMEOUT) => {
+                        warn!(event = "session_stream_never_opened", peer.id = %peer);
+                        return Ok(());
+                    }
                 };
 
                 match stream_result {
