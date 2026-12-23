@@ -40,13 +40,27 @@ class PreferencesController with ChangeNotifier {
 
   /// Converts the WAV file at [path] and sends it to contacts from now on.
   ///
-  /// The steps that can fail come first, so an error leaves the previous
-  /// ringtone in use.
+  /// An error leaves the previous ringtone in use, or none if there was none.
   Future<void> selectCustomRingtone(String path, Telepathy telepathy) async {
     final Uint8List ringtone = await loadRingtone(path: path);
-    await storeRingtone(ringtone);
-    telepathy.setCustomRingtone(ringtone: ringtone);
-    await options.setString('customRingtoneFile', path);
+    // Without the setting, a stored ringtone is one that could not be deleted.
+    final String? previousPath = customRingtoneFile;
+    final Uint8List? previous =
+        previousPath == null ? null : await readStoredRingtone();
+    try {
+      await storeRingtone(ringtone, beforeReplacing: () async {
+        telepathy.setCustomRingtone(ringtone: ringtone);
+        await options.setString('customRingtoneFile', path);
+      });
+    } catch (_) {
+      telepathy.setCustomRingtone(ringtone: previous);
+      if (previousPath == null) {
+        await options.remove('customRingtoneFile');
+      } else {
+        await options.setString('customRingtoneFile', previousPath);
+      }
+      rethrow;
+    }
     customRingtoneFile = path;
     notifyListeners();
   }

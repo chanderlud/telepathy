@@ -23,9 +23,9 @@ Directory useScratchSupportDirectory() {
   return directory;
 }
 
-/// A mono 16-bit 16 kHz WAV holding 100 ms of silence.
-Uint8List silentWav() {
-  const int dataLength = 3200;
+/// A mono 16-bit 16 kHz WAV holding [samples] of silence, 100 ms by default.
+Uint8List silentWav({int samples = 1600}) {
+  final int dataLength = 2 * samples;
   final ByteData header = ByteData(44)
     ..setUint32(4, 36 + dataLength, Endian.little)
     ..setUint32(16, 16, Endian.little)

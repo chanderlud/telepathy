@@ -14,13 +14,21 @@ Future<File> _ringtoneFile() async {
 
 /// Replaces the stored custom ringtone with [ringtone].
 ///
-/// The bytes go to a temporary file first, so a failed or interrupted write
-/// leaves the previous ringtone whole.
-Future<void> storeRingtone(Uint8List ringtone) async {
+/// The bytes go to a temporary file first, and [beforeReplacing] runs once they
+/// are written. An error in either leaves the previous ringtone whole, without
+/// having to write it again to a disk that may be full.
+Future<void> storeRingtone(Uint8List ringtone,
+    {required Future<void> Function() beforeReplacing}) async {
   final File file = await _ringtoneFile();
   final File temporary = File('${file.path}.tmp');
-  await temporary.writeAsBytes(ringtone, flush: true);
-  await temporary.rename(file.path);
+  try {
+    await temporary.writeAsBytes(ringtone, flush: true);
+    await beforeReplacing();
+    await temporary.rename(file.path);
+  } catch (_) {
+    await _deleteRingtone(temporary);
+    rethrow;
+  }
 }
 
 /// Reads the stored custom ringtone, or returns `null` when there is none.
@@ -35,7 +43,14 @@ Future<Uint8List?> readStoredRingtone() async {
 /// is used, so a file left behind has no effect.
 Future<void> deleteStoredRingtone() async {
   try {
-    final File file = await _ringtoneFile();
+    await _deleteRingtone(await _ringtoneFile());
+  } catch (error) {
+    DebugConsole.warn('Failed to locate the stored ringtone: $error');
+  }
+}
+
+Future<void> _deleteRingtone(File file) async {
+  try {
     if (await file.exists()) {
       await file.delete();
     }

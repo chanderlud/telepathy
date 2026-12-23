@@ -28,6 +28,26 @@ class _Telepathy extends MockAppTelepathy {
   }
 }
 
+/// Preferences on a disk that is full, until [failing] is cleared.
+final class _FailingPreferences extends InMemorySharedPreferencesAsync {
+  _FailingPreferences() : super.empty();
+
+  bool failing = true;
+
+  /// Runs before each failure.
+  void Function()? onFailure;
+
+  @override
+  Future<bool> setString(
+      String key, String value, SharedPreferencesOptions options) {
+    if (failing) {
+      onFailure?.call();
+      throw PlatformException(code: 'no-space');
+    }
+    return super.setString(key, value, options);
+  }
+}
+
 bool _isSea(Uint8List bytes) =>
     bytes.length >= 14 && String.fromCharCodes(bytes.take(4)) == 'seac';
 
@@ -130,7 +150,92 @@ void main() {
     expect(preferences.customRingtoneFile, wav.path);
     expect(await preferences.options.getString('customRingtoneFile'), wav.path);
     expect(stored.readAsBytesSync(), before);
-    expect(telepathy.customRingtones, hasLength(1));
+    expect(telepathy.customRingtones.last, before);
+  });
+
+  test('a ringtone whose setting cannot be saved changes nothing', () async {
+    final _FailingPreferences platform = _FailingPreferences();
+    SharedPreferencesAsyncPlatform.instance = platform;
+    final PreferencesController preferences = await start();
+    final File other = File('${support.path}/other.wav')
+      ..writeAsBytesSync(silentWav(samples: 3200));
+
+    // There is no ringtone to go back to yet.
+    await expectLater(preferences.selectCustomRingtone(other.path, telepathy),
+        throwsA(isA<PlatformException>()));
+    expect(preferences.customRingtoneFile, isNull);
+    expect(stored.existsSync(), isFalse);
+    expect(telepathy.customRingtones.last, isNull);
+
+    platform.failing = false;
+    await preferences.selectCustomRingtone(wav.path, telepathy);
+    final Uint8List before = telepathy.customRingtones.last!;
+    platform.failing = true;
+    await expectLater(preferences.selectCustomRingtone(other.path, telepathy),
+        throwsA(isA<PlatformException>()));
+
+    expect(preferences.customRingtoneFile, wav.path);
+    expect(stored.readAsBytesSync(), before);
+    expect(telepathy.customRingtones.last, before);
+    expect(support.listSync().map((FileSystemEntity entry) => entry.path),
+        unorderedEquals(<String>[wav.path, other.path, stored.path]),
+        reason: 'the ringtone that was not taken must not stay behind');
+  });
+
+  test('a full disk leaves the stored ringtone alone', () async {
+    final _FailingPreferences platform = _FailingPreferences()..failing = false;
+    SharedPreferencesAsyncPlatform.instance = platform;
+    final PreferencesController preferences = await start();
+    await preferences.selectCustomRingtone(wav.path, telepathy);
+    final Uint8List before = stored.readAsBytesSync();
+    final File other = File('${support.path}/other.wav')
+      ..writeAsBytesSync(silentWav(samples: 3200));
+    final String temporary = '${stored.path}.tmp';
+    platform
+      ..failing = true
+      // A directory in place of the temporary file fails every later write.
+      ..onFailure = () {
+        if (!File(temporary).existsSync()) Directory(temporary).createSync();
+      };
+
+    await expectLater(preferences.selectCustomRingtone(other.path, telepathy),
+        throwsA(isA<PlatformException>()));
+
+    expect(stored.readAsBytesSync(), before);
+    expect(telepathy.customRingtones.last, before);
+  });
+
+  test('a removed ringtone does not come back when the next one fails',
+      () async {
+    final _FailingPreferences platform = _FailingPreferences()..failing = false;
+    SharedPreferencesAsyncPlatform.instance = platform;
+    final PreferencesController preferences = await start();
+    await preferences.selectCustomRingtone(wav.path, telepathy);
+    final Uint8List removed = stored.readAsBytesSync();
+    await preferences.clearCustomRingtone(telepathy);
+    // The file could not be deleted, which is only logged.
+    stored.writeAsBytesSync(removed);
+    platform.failing = true;
+
+    await expectLater(preferences.selectCustomRingtone(wav.path, telepathy),
+        throwsA(isA<PlatformException>()));
+
+    expect(preferences.customRingtoneFile, isNull);
+    expect(telepathy.customRingtones.last, isNull);
+  });
+
+  test('a ringtone that cannot be put in place changes nothing', () async {
+    final PreferencesController preferences = await start();
+    // The ringtone cannot replace a directory.
+    Directory(stored.path).createSync();
+
+    await expectLater(preferences.selectCustomRingtone(wav.path, telepathy),
+        throwsA(isA<FileSystemException>()));
+
+    expect(preferences.customRingtoneFile, isNull);
+    expect(await preferences.options.getString('customRingtoneFile'), isNull);
+    expect(telepathy.customRingtones.last, isNull);
+    expect(File('${stored.path}.tmp').existsSync(), isFalse);
   });
 
   testWidgets('the user is told when an older ringtone cannot be converted',
