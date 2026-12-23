@@ -2885,6 +2885,16 @@ async fn call_waits_for_winning_dial(caller_dial_wins: bool) {
             .any(|state| matches!(state, CallState::CallEnded(..))),
         "alice's call must survive the glare: {alice_states:?}"
     );
+    // An app that hears the call end shows no call, so it would ignore the
+    // Connected that follows and leave the microphone open with nothing on screen.
+    let bob_states = call_state_snapshot(&call_states_b);
+    assert!(
+        !bob_states
+            .iter()
+            .any(|state| matches!(state, CallState::CallEnded(..))),
+        "bob accepted one call and must not hear it end while it moves to the \
+         replacement session: {bob_states:?}"
+    );
     assert_eq!(
         accept_probe_b.opened.load(Relaxed),
         1,
@@ -3176,7 +3186,9 @@ async fn redriven_offer_reaches_callee_before_callers_goodbye() {
             .call_slot()
             .snapshot()
             .expect("bob's call slot snapshot should succeed");
-        if current.is_some_and(|id| id != losing_session_b) && slot.state == CallSlotState::Idle {
+        if current.is_some_and(|id| id != losing_session_b)
+            && slot.state == CallSlotState::AwaitingRedrive
+        {
             break;
         }
         assert!(
@@ -3833,10 +3845,23 @@ async fn accepted_prompt_on_stale_session_aborts_before_hello_ack() {
         .session_status_probe
         .wait_for(peer_a.as_bytes(), SessionStatus::Inactive)
         .await;
-    assert_call_slot_idle(
-        client_b,
-        "the superseded offer must release after transport closure",
-    );
+    // Bob accepted, so his app shows the call until Alice can no longer re-drive it.
+    let ends = || {
+        call_state_snapshot(call_states_b)
+            .iter()
+            .filter(|state| matches!(state, CallState::CallEnded(..)))
+            .count()
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while ends() == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "bob must hear that the call he accepted ended"
+        );
+        sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(ends(), 1);
+    assert_call_slot_idle(client_b, "the slot is free when bob hears the end");
 
     let contact_a = fixture.contact_a;
     let contact_b = fixture.contact_b;

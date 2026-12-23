@@ -3,7 +3,7 @@ mod call_audio;
 pub(crate) mod connections;
 mod controls;
 pub(crate) mod statistics;
-use crate::internal::messages::AudioHeader;
+use crate::internal::messages::{AudioHeader, ProtocolMessage};
 use crate::internal::session::SessionState;
 use atomic_float::AtomicF32;
 pub(crate) use controls::AudioControls;
@@ -46,6 +46,14 @@ pub(crate) struct EarlyCallState {
 }
 
 impl EarlyCallState {
+    /// The answer that accepts the peer's `offer_id` for this call.
+    pub(crate) fn hello_ack(&self, offer_id: u64) -> ProtocolMessage {
+        ProtocolMessage::HelloAck {
+            audio_header: self.local_configuration.clone(),
+            offer_id,
+        }
+    }
+
     pub(crate) fn codec_config(&self) -> (bool, bool, f32) {
         let codec_enabled =
             self.remote_configuration.codec_enabled || self.local_configuration.codec_enabled;

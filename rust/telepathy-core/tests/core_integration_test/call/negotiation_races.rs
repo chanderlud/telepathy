@@ -170,8 +170,8 @@ fn is_call_ended(state: &CallState) -> bool {
 /// 4. Alice presses hang-up too: `end_call` is polled once (`timeout(Duration::ZERO)`)
 ///    so its synchronous prefix runs — `end_call.notify_one()` latches the permit — and
 ///    it is confirmed pending on `wait_for_release`.
-/// 5. The gate is released; the first call's teardown completes (`CallEnded`, slot
-///    idle) and `end_call` returns.
+/// 5. The gate is released; the first call's teardown completes (slot idle, no
+///    `CallEnded` because Alice hung up) and `end_call` returns.
 /// 6. Alice calls Bob again on the same session; Bob's second prompt is accepted.
 ///
 /// Fails on current code at `wait_for_call_state_after(&call_states_a, .., is_connected,
@@ -271,19 +271,18 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
         "precondition: end_call must block while the parked call still owns the slot"
     );
 
-    // Let the first call finish tearing down: CallEnded, slot idle, end_call returns.
+    // Let the first call finish tearing down: slot idle, end_call returns. Alice hung up
+    // before the call released its slot, so she needs no notice that it ended.
     close_gate_a.release();
     tokio::time::timeout(Duration::from_secs(10), end_call_a)
         .await
         .expect("end_call returns once the parked call releases the slot");
-    wait_for_call_state_after(
-        &call_states_a,
-        0,
-        is_call_ended,
-        Duration::from_secs(10),
-        "alice observes the end of the call bob hung up",
-    )
-    .await;
+    assert_call_slot_idle(&client_a, "alice after the double hang-up");
+    assert!(
+        !call_state_snapshot(&call_states_a)
+            .iter()
+            .any(is_call_ended)
+    );
 
     // Second call on the very same session: the stale permit must not end it.
     let baseline_a = call_state_snapshot(&call_states_a).len();
@@ -515,6 +514,8 @@ async fn race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_
     .await;
 
     // Second call on the very same session: nothing the hang-up raised may end it.
+    // Bob's client holds back prompts from a caller he just declined for two seconds.
+    tokio::time::sleep(Duration::from_millis(2_200)).await;
     let baseline_a = call_state_snapshot(&call_states_a).len();
     let baseline_b = call_state_snapshot(&call_states_b).len();
     client_a

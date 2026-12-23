@@ -26,6 +26,14 @@ pub enum GoodbyeReason {
     FrontendUnresponsive,
 }
 
+impl GoodbyeReason {
+    /// Whether the sender lost its session under the call, which the caller may
+    /// then re-drive on a replacement.
+    pub(crate) fn is_session_loss(self) -> bool {
+        matches!(self, Self::SessionStopped | Self::SessionReplaced)
+    }
+}
+
 impl std::fmt::Display for GoodbyeReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_fmt(format_args!("{:?}", self))

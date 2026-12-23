@@ -741,11 +741,15 @@ async fn offer_protocol_offer_that_expired_while_buffered_never_prompts() {
     .await;
     let buffered_at = Instant::now();
 
-    // The callee remembers four offers per peer. Four later offers on the live
-    // session, each withdrawn, push the buffered one out of its registry, as a
-    // wait past the registry's 30-second retention would.
-    for later_offer in 0xb0ff_e2ed_0000_0002..=0xb0ff_e2ed_0000_0005 {
-        send_scripted_control(&mut fixture.send, ScriptedControl::hello(later_offer)).await;
+    // The callee remembers four offers per peer. Withdrawing four later ones on the
+    // live session pushes the buffered one out of its registry, as a wait past the
+    // registry's 30-second retention would. Only the last is offered first, so its
+    // prompt shows that the callee handled them all.
+    let last_offer = 0xb0ff_e2ed_0000_0005;
+    for later_offer in 0xb0ff_e2ed_0000_0002..=last_offer {
+        if later_offer == last_offer {
+            send_scripted_control(&mut fixture.send, ScriptedControl::hello(later_offer)).await;
+        }
         send_scripted_control(
             &mut fixture.send,
             ScriptedControl::Withdraw {
@@ -753,11 +757,11 @@ async fn offer_protocol_offer_that_expired_while_buffered_never_prompts() {
             },
         )
         .await;
-        assert!(
-            holds_within(|| log_settled(&peer, later_offer), Duration::from_secs(3)).await,
-            "offer {later_offer:#x} must settle on the live session"
-        );
     }
+    assert!(
+        holds_within(|| log_settled(&peer, last_offer), Duration::from_secs(3)).await,
+        "offer {last_offer:#x} must settle on the live session"
+    );
     wait_for_slot_idle(&fixture.callee, &peer).await;
     let prompts_before = probe.opened.load(Relaxed);
 

@@ -1,4 +1,5 @@
 //! One endpoint and all the work that must finish before the next bind.
+use crate::internal::call::session_stopped_notice;
 use crate::internal::directory::{CurrentDirectory, DirectoryHandle};
 use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::runtime::{
@@ -8,7 +9,7 @@ use crate::internal::runtime::{
 };
 use crate::internal::session::Sessions;
 use crate::internal::{Result, callbacks::CoreCallbacks, error::ErrorKind};
-use crate::types::ManagerState;
+use crate::types::{CallState, ManagerState};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use iroh::{Endpoint, PublicKey};
 use std::{
@@ -326,8 +327,13 @@ where
         // One directory turn detaches and signals every session and rejects new
         // admissions. The directory keeps serving cleanup until the workers
         // that depend on it have joined.
-        for session in self.directory.drain().await {
+        let detached = self.directory.drain().await;
+        for session in detached.sessions {
             session.teardown().await;
+        }
+        if detached.call_ended {
+            let (message, remote) = session_stopped_notice();
+            states.call_state(CallState::CallEnded(message, remote));
         }
         self.sessions.rooms.reset_active().await;
         let mut result = Ok(());

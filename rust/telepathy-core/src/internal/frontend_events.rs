@@ -371,13 +371,39 @@ async fn deliver(
 }
 
 #[cfg(all(test, feature = "native"))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::native::NativeCallbacks;
     use iroh::SecretKey;
     use std::sync::atomic::Ordering::SeqCst;
     use std::time::Duration;
     use tokio::time::{sleep, timeout};
+
+    /// Events that nothing listens to, for tests that check state only.
+    pub(crate) fn silent_events() -> FrontendEvents {
+        recorded_call_states().0
+    }
+
+    /// Events whose call states are kept in the order the frontend hears them.
+    pub(crate) fn recorded_call_states() -> (FrontendEvents, Arc<Mutex<Vec<CallState>>>) {
+        let states = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&states);
+        let events = FrontendEvents::new(Arc::new(NativeCallbacks::new(
+            |_, _, _, _| {},
+            |_| Box::pin(async { None }),
+            move |state| {
+                recorded.lock().unwrap().push(state);
+                Box::pin(async {})
+            },
+            |_| Box::pin(async {}),
+            |_| Box::pin(async { Vec::new() }),
+            |_| Box::pin(async {}),
+            |_| Box::pin(async {}),
+            |_| Box::pin(async {}),
+            |_| Box::pin(async {}),
+        )));
+        (events, states)
+    }
 
     /// A status callback the frontend has not answered, counted while the
     /// dispatcher retains it.

@@ -130,13 +130,19 @@ const INCOMING_OFFER_RETENTION: Duration = Duration::from_secs(30);
 /// earlier offers kept so a late re-drive or withdrawal still finds its record.
 const INCOMING_OFFERS_PER_PEER: usize = 4;
 
-/// What the callee knows about one of a peer's offers.
+/// What the callee knows about one of a peer's offers. The user's acceptance of it lives
+/// in the call slot, with the call that answers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct IncomingOffer {
     /// When the offer's prompt expires: `HELLO_TIMEOUT` from first receipt.
     pub(crate) deadline: Instant,
-    /// The caller withdrew the offer.
-    pub(crate) withdrawn: bool,
+    withdrawn: bool,
+}
+
+impl IncomingOffer {
+    pub(crate) fn is_withdrawn(&self) -> bool {
+        self.withdrawn
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -261,5 +267,31 @@ impl Drop for InFlightDial {
         }
         drop(dials);
         self.dials.inner.1.notify_waiters();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iroh::SecretKey;
+
+    const OFFER: u64 = 0x5f3a_9c1e_d2b4_8e07;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_offer_keeps_its_first_deadline_and_its_withdrawal_until_it_is_evicted() {
+        let offers = IncomingOffers::default();
+        let peer = SecretKey::generate().public();
+        let first = offers.receive(peer, OFFER);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(offers.receive(peer, OFFER), first);
+
+        offers.withdraw(peer, OFFER);
+        assert!(offers.receive(peer, OFFER).is_withdrawn());
+        assert_eq!(offers.receive(peer, OFFER).deadline, first.deadline);
+
+        for later in 1..=INCOMING_OFFERS_PER_PEER as u64 {
+            offers.withdraw(peer, OFFER + later);
+        }
+        assert!(!offers.receive(peer, OFFER).is_withdrawn());
     }
 }

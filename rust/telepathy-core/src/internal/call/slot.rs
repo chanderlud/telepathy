@@ -2,7 +2,12 @@ use crate::internal::{Result, error::ErrorKind};
 use iroh::PublicKey;
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::Notify;
+#[cfg(not(target_family = "wasm"))]
+use tokio::time::Instant;
 use tracing::warn;
+use uuid::Uuid;
+#[cfg(target_family = "wasm")]
+use wasmtimer::std::Instant;
 
 /// Per-state lifecycle for the global call slot. Only one non-idle state may be held at a time.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -11,6 +16,9 @@ pub enum CallSlotState {
     PendingIncoming,
     PendingOutgoing,
     ActiveDirect,
+    /// Held for an accepted call whose session went away, until the caller
+    /// re-drives it on a replacement or the wait ends.
+    AwaitingRedrive,
     RoomCall,
     AudioTest,
     /// Held while prepared identity switching owns the call slot.
@@ -55,6 +63,19 @@ pub struct CallSlotSnapshot {
     pub generation: u64,
 }
 
+/// The user's acceptance of the peer's offer behind a direct call. It answers nothing
+/// once that call no longer holds the slot, so it cannot outlive the call.
+#[derive(Clone, Copy)]
+struct Acceptance {
+    generation: u64,
+    offer_id: u64,
+    /// The session that answers the offer with it now.
+    session: Uuid,
+    /// How long the caller may re-drive the offer on another session. Fixed when the
+    /// user accepts, and gone once the caller withdraws the offer.
+    until: Option<Instant>,
+}
+
 #[derive(Clone, Copy)]
 struct CallSlotInner {
     state: CallSlotState,
@@ -62,11 +83,57 @@ struct CallSlotInner {
     /// Monotonic ownership token; bumped on every transition from idle to a non-idle state
     /// and preserved across simultaneous-dial match.
     generation: u64,
+    /// The last acceptance the user gave.
+    acceptance: Option<Acceptance>,
+    /// The generation of the last direct call the user hung up on.
+    hung_up: Option<u64>,
+    /// The generation of the last direct call the frontend heard was connected.
+    connected: Option<u64>,
+}
+
+impl CallSlotInner {
+    fn snapshot(&self) -> CallSlotSnapshot {
+        CallSlotSnapshot {
+            state: self.state,
+            direct_peer: self.direct_peer,
+            generation: self.generation,
+        }
+    }
+
+    fn is_owned_by(&self, owner: CallSlotSnapshot) -> bool {
+        self.state != CallSlotState::Idle && self.generation == owner.generation
+    }
+
+    /// Whether a direct call is pending and nobody has answered its offer. The user's own
+    /// call counts, also while it answers an offer of the peer that crossed it.
+    fn is_unanswered(&self) -> bool {
+        match self.state {
+            CallSlotState::PendingOutgoing => true,
+            CallSlotState::PendingIncoming => !self.is_accepted(),
+            _ => false,
+        }
+    }
+
+    fn is_accepted(&self) -> bool {
+        self.acceptance
+            .is_some_and(|acceptance| acceptance.generation == self.generation)
+    }
+
+    /// The acceptance of `offer_id`, while the call with `peer` it was given for holds the
+    /// slot.
+    fn acceptance_of(&mut self, peer: PublicKey, offer_id: u64) -> Option<&mut Acceptance> {
+        let live = self.state != CallSlotState::Idle && self.direct_peer == Some(peer);
+        let generation = self.generation;
+        self.acceptance.as_mut().filter(|acceptance| {
+            live && acceptance.generation == generation && acceptance.offer_id == offer_id
+        })
+    }
 }
 
 #[derive(Clone)]
 pub struct CallSlot {
     inner: Arc<StdMutex<CallSlotInner>>,
+    /// Notified on every release, transition and hang-up.
     released: Arc<Notify>,
 }
 
@@ -77,6 +144,9 @@ impl Default for CallSlot {
                 state: CallSlotState::Idle,
                 direct_peer: None,
                 generation: 0,
+                acceptance: None,
+                hung_up: None,
+                connected: None,
             })),
             released: Arc::new(Notify::new()),
         }
@@ -104,11 +174,7 @@ impl CallSlot {
             .inner
             .lock()
             .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
-        Ok(CallSlotSnapshot {
-            state: inner.state,
-            direct_peer: inner.direct_peer,
-            generation: inner.generation,
-        })
+        Ok(inner.snapshot())
     }
 
     /// Atomically claims the call slot from idle, bumping the ownership generation.
@@ -236,6 +302,8 @@ impl CallSlot {
         }
     }
 
+    /// Makes the pending call with `peer` the active one. A call the user hung up on stays
+    /// pending, because only its end is left.
     pub(crate) fn activate_direct_call(&self, peer: PublicKey) -> Result<Option<CallSlotSnapshot>> {
         let mut inner = self
             .inner
@@ -245,6 +313,7 @@ impl CallSlot {
             inner.state,
             CallSlotState::PendingIncoming | CallSlotState::PendingOutgoing
         ) && inner.direct_peer == Some(peer)
+            && inner.hung_up != Some(inner.generation)
         {
             inner.state = CallSlotState::ActiveDirect;
             Ok(Some(CallSlotSnapshot {
@@ -254,6 +323,208 @@ impl CallSlot {
             }))
         } else {
             Ok(None)
+        }
+    }
+
+    /// Records that the user accepted `peer`'s `offer_id` on `session`, which the call
+    /// `owner` answers. The frontend shows an accepted incoming call from here on, so only
+    /// the negotiation that answers it may release the slot, and reports the end. Returns
+    /// `false` when `owner` had already lost the slot.
+    pub(crate) fn accept(
+        &self,
+        owner: CallSlotSnapshot,
+        peer: PublicKey,
+        offer_id: u64,
+        session: Uuid,
+        until: Option<Instant>,
+    ) -> Result<bool> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+        if !inner.is_owned_by(owner) || inner.direct_peer != Some(peer) {
+            return Ok(false);
+        }
+        inner.acceptance = Some(Acceptance {
+            generation: owner.generation,
+            offer_id,
+            session,
+            until,
+        });
+        Ok(true)
+    }
+
+    /// Whether the slot is pending for an offer from `peer` that the user accepted.
+    pub(crate) fn is_accepted_from(&self, peer: PublicKey) -> Result<bool> {
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+        Ok(inner.state == CallSlotState::PendingIncoming
+            && inner.direct_peer == Some(peer)
+            && inner.is_accepted())
+    }
+
+    /// The session that answers `offer_id` with the user's acceptance now, and until when
+    /// another one may take it over.
+    pub(crate) fn acceptance(
+        &self,
+        peer: PublicKey,
+        offer_id: u64,
+    ) -> Result<Option<(Uuid, Option<Instant>)>> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+        Ok(inner
+            .acceptance_of(peer, offer_id)
+            .map(|acceptance| (acceptance.session, acceptance.until)))
+    }
+
+    /// Whether `session` may answer `peer`'s `offer_id` with the acceptance the user gave
+    /// on another session. One session cannot use it twice, and none can after the user
+    /// hung up.
+    pub(crate) fn can_carry_acceptance(
+        &self,
+        peer: PublicKey,
+        offer_id: u64,
+        session: Uuid,
+    ) -> Result<bool> {
+        let carriable = matches!(
+            self.acceptance(peer, offer_id)?,
+            Some((held, Some(until))) if held != session && Instant::now() < until
+        );
+        Ok(carriable && !self.is_hung_up(self.snapshot()?))
+    }
+
+    /// Hands the acceptance of `offer_id` to `session`, on which the caller re-drove it.
+    /// Returns whether there was one it may use.
+    pub(crate) fn carry_acceptance(
+        &self,
+        peer: PublicKey,
+        offer_id: u64,
+        session: Uuid,
+    ) -> Result<bool> {
+        if !self.can_carry_acceptance(peer, offer_id, session)? {
+            return Ok(false);
+        }
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+        let Some(acceptance) = inner.acceptance_of(peer, offer_id) else {
+            return Ok(false);
+        };
+        acceptance.session = session;
+        Ok(true)
+    }
+
+    /// Keeps every other session from answering `offer_id`, or any offer of `peer` without
+    /// one: the caller withdrew it, or the contact is gone.
+    pub(crate) fn withdraw_acceptance(&self, peer: PublicKey, offer_id: Option<u64>) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner.direct_peer == Some(peer)
+            && let Some(acceptance) = inner.acceptance.as_mut()
+            && offer_id.is_none_or(|offer_id| offer_id == acceptance.offer_id)
+        {
+            acceptance.until = None;
+        }
+    }
+
+    /// Records that the call `owner` connected. Returns `false` for a call that resumed on
+    /// another session, which the frontend already shows as connected.
+    pub(crate) fn mark_connected(&self, owner: CallSlotSnapshot) -> bool {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.connected.replace(owner.generation) != Some(owner.generation)
+    }
+
+    /// Records that the user hung up on the call `owner`, in whatever state it is now,
+    /// and returns that state. The hang-up belongs to the call, so it reaches whichever
+    /// session carries it. Returns `None` when the call is already over.
+    pub(crate) fn hang_up(&self, owner: CallSlotSnapshot) -> Result<Option<CallSlotSnapshot>> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+        if !inner.is_owned_by(owner) {
+            return Ok(None);
+        }
+        inner.hung_up = Some(owner.generation);
+        let current = inner.snapshot();
+        drop(inner);
+        self.released.notify_waiters();
+        Ok(Some(current))
+    }
+
+    /// Whether the user hung up on the call `owner`, which may be over by now.
+    pub(crate) fn is_hung_up(&self, owner: CallSlotSnapshot) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .hung_up
+            == Some(owner.generation)
+    }
+
+    /// Resolves once the user hung up on the call with `peer` that owns the slot.
+    pub(crate) async fn hang_up_requested(&self, peer: PublicKey) {
+        loop {
+            let changed = self.released.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let requested = {
+                let inner = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                inner.state != CallSlotState::Idle
+                    && inner.direct_peer == Some(peer)
+                    && inner.hung_up == Some(inner.generation)
+            };
+            if requested {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    /// Moves the slot to `state` under the same generation if `expected` still owns
+    /// it, and returns the new snapshot. A call the user hung up on stays where it is,
+    /// because only its end is left.
+    pub(crate) fn transition_if_match(
+        &self,
+        expected: CallSlotSnapshot,
+        state: CallSlotState,
+    ) -> Result<Option<CallSlotSnapshot>> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+        if inner.snapshot() != expected || inner.hung_up == Some(expected.generation) {
+            return Ok(None);
+        }
+        inner.state = state;
+        drop(inner);
+        self.released.notify_waiters();
+        Ok(Some(CallSlotSnapshot { state, ..expected }))
+    }
+
+    /// Waits until the slot is no longer exactly `expected`, whether it was
+    /// released or moved to another state.
+    pub(crate) async fn wait_for_change(&self, expected: CallSlotSnapshot) -> Result<()> {
+        loop {
+            let changed = self.released.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.snapshot()? != expected {
+                return Ok(());
+            }
+            changed.await;
         }
     }
 
@@ -349,59 +620,29 @@ impl CallSlot {
         }
     }
 
-    pub(crate) fn release_if_pending_for_peer(&self, peer: PublicKey) -> Result<()> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
-        let current = inner.state;
-        if matches!(
-            current,
-            CallSlotState::PendingIncoming | CallSlotState::PendingOutgoing
-        ) {
-            if inner.direct_peer == Some(peer) {
-                inner.state = CallSlotState::Idle;
-                inner.direct_peer = None;
-                drop(inner);
-                self.released.notify_waiters();
-            } else {
-                warn!(
-                    event = "call_slot_release_skipped_peer_mismatch",
-                    ?current,
-                    expected_peer.id = %peer
-                );
-            }
-        }
-        Ok(())
+    /// Ends the call `owner` if it still holds the slot. Returns whether the caller has to
+    /// tell the frontend: whoever releases a call reports its end, so it is reported once,
+    /// and a user who hung up needs no notice of it.
+    pub(crate) fn end(&self, owner: CallSlotSnapshot) -> Result<bool> {
+        Ok(self.release_if_match(owner)? && !self.is_hung_up(owner))
     }
 
-    /// Clears a `PendingIncoming` or `PendingOutgoing` slot, regardless of which peer
-    /// (if any) currently owns it, in a single lock acquisition.
-    ///
-    /// This is the terminal-clear path the directory's drain turn uses, and is only safe
-    /// to call when no session is allowed to own the pending direct-call slot anymore
-    /// (the drain detaches every session in the same turn and rejects new reservations,
-    /// so a drained session cannot re-acquire a pending slot). Active non-pending states (`Idle`, `ActiveDirect`,
-    /// `RoomCall`, `AudioTest`) are left untouched so terminal teardown can never
-    /// clobber a live call.
-    pub(crate) fn clear_pending_direct(&self) -> Result<bool> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
-        if matches!(
-            inner.state,
-            CallSlotState::PendingIncoming | CallSlotState::PendingOutgoing
-        ) {
-            inner.state = CallSlotState::Idle;
-            inner.direct_peer = None;
-            inner.generation = inner.generation.wrapping_add(1);
-            drop(inner);
-            self.released.notify_waiters();
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+    /// Ends a pending call nobody has answered, only the one with `peer` if given. An
+    /// accepted call (see [`Self::accept`]), an active one and every other owner keep the
+    /// slot. Returns whether the caller has to tell the frontend, as [`Self::end`] does. An
+    /// unanswered prompt closes by itself, so that is only for the user's own call.
+    pub(crate) fn end_unanswered(&self, peer: Option<PublicKey>) -> Result<bool> {
+        let pending = {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+            if !inner.is_unanswered() || (peer.is_some() && inner.direct_peer != peer) {
+                return Ok(false);
+            }
+            inner.snapshot()
+        };
+        Ok(self.end(pending)? && pending.state == CallSlotState::PendingOutgoing)
     }
 }
 
@@ -421,7 +662,11 @@ pub(crate) enum IncomingSlotDecision {
     /// observes a transport close rather than waiting for a `HelloAck` that will
     /// never come.
     StaleSession,
-    Acquired(PendingDirectCallSlot),
+    Acquired {
+        slot: PendingDirectCallSlot,
+        /// The user already accepted this offer on a session this one replaced.
+        accepted: bool,
+    },
 }
 
 pub(crate) enum OutgoingSlotDecision {
@@ -469,6 +714,15 @@ impl PendingDirectCallSlot {
         }
     }
 
+    /// Takes over the slot of a held call that its caller re-drove.
+    pub(crate) fn resumed(call_slot: &CallSlot, pending: CallSlotSnapshot) -> Self {
+        Self {
+            call_slot: call_slot.clone(),
+            release_snapshot: Some(pending),
+            release_if_session_absent: true,
+        }
+    }
+
     /// Acquires or matches an outgoing direct-call pending slot for `peer`.
     pub(crate) fn try_acquire_outgoing(
         call_slot: &CallSlot,
@@ -496,12 +750,13 @@ impl PendingDirectCallSlot {
         self.release_if_session_absent
     }
 
-    /// Releases the pending slot when negotiation fails before handshake.
-    pub(crate) fn release(self) -> Result<()> {
-        if let Some(snapshot) = self.release_snapshot {
-            self.call_slot.release_if_match(snapshot)?;
+    /// Releases the pending slot when negotiation fails before handshake. Returns whether
+    /// that ended a call the frontend has to hear about (see [`CallSlot::end`]).
+    pub(crate) fn release(self) -> Result<bool> {
+        match self.release_snapshot {
+            Some(owner) => self.call_slot.end(owner),
+            None => Ok(false),
         }
-        Ok(())
     }
 }
 
@@ -510,7 +765,13 @@ mod tests {
     use super::{
         CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState, PendingDirectCallSlot,
     };
-    use iroh::SecretKey;
+    use iroh::{PublicKey, SecretKey};
+    use std::time::Duration;
+    use tokio::time::Instant;
+    use uuid::Uuid;
+
+    const OFFER: u64 = 0x5f3a_9c1e_d2b4_8e07;
+    const ACCEPTANCE_WINDOW: Duration = Duration::from_secs(10);
 
     impl CallSlot {
         fn try_transition(&self, from: CallSlotState, to: CallSlotState) -> bool {
@@ -564,7 +825,7 @@ mod tests {
     }
 
     #[test]
-    fn call_slot_release_if_pending_for_peer() {
+    fn call_slot_end_unanswered_ends_only_the_call_with_the_peer() {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
         let other = SecretKey::generate().public();
@@ -573,10 +834,10 @@ mod tests {
             slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer))
                 .unwrap()
         );
-        slot.release_if_pending_for_peer(other).unwrap();
+        assert!(!slot.end_unanswered(Some(other)).unwrap());
         assert_eq!(slot.current(), CallSlotState::PendingOutgoing);
 
-        slot.release_if_pending_for_peer(peer).unwrap();
+        assert!(slot.end_unanswered(Some(peer)).unwrap());
         assert_eq!(slot.current(), CallSlotState::Idle);
     }
 
@@ -600,36 +861,30 @@ mod tests {
         waiter.await.unwrap().unwrap();
     }
 
+    /// The frontend hears the end of the user's own call. An unanswered prompt closes by
+    /// itself, and a user who hung up needs no notice.
     #[test]
-    fn call_slot_clear_pending_direct_clears_pending_incoming() {
-        let slot = CallSlot::default();
-        let peer = SecretKey::generate().public();
+    fn call_slot_end_unanswered_reports_only_the_users_own_call() {
+        for (state, hung_up, reported) in [
+            (CallSlotState::PendingIncoming, false, false),
+            (CallSlotState::PendingOutgoing, false, true),
+            (CallSlotState::PendingOutgoing, true, false),
+        ] {
+            let slot = CallSlot::default();
+            let peer = SecretKey::generate().public();
+            assert!(slot.try_acquire(state, Some(peer)).unwrap());
+            if hung_up {
+                slot.hang_up(slot.snapshot().unwrap()).unwrap();
+            }
 
-        assert!(
-            slot.try_acquire(CallSlotState::PendingIncoming, Some(peer))
-                .unwrap()
-        );
-        assert!(slot.clear_pending_direct().unwrap());
-        assert_eq!(slot.current(), CallSlotState::Idle);
-        assert_eq!(slot.snapshot().unwrap().direct_peer, None);
+            assert_eq!(slot.end_unanswered(None).unwrap(), reported);
+            assert_eq!(slot.current(), CallSlotState::Idle);
+            assert_eq!(slot.snapshot().unwrap().direct_peer, None);
+        }
     }
 
     #[test]
-    fn call_slot_clear_pending_direct_clears_pending_outgoing() {
-        let slot = CallSlot::default();
-        let peer = SecretKey::generate().public();
-
-        assert!(
-            slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer))
-                .unwrap()
-        );
-        assert!(slot.clear_pending_direct().unwrap());
-        assert_eq!(slot.current(), CallSlotState::Idle);
-        assert_eq!(slot.snapshot().unwrap().direct_peer, None);
-    }
-
-    #[test]
-    fn call_slot_clear_pending_direct_leaves_active_direct_untouched() {
+    fn call_slot_end_unanswered_leaves_active_direct_untouched() {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
 
@@ -637,35 +892,35 @@ mod tests {
             slot.try_acquire(CallSlotState::ActiveDirect, Some(peer))
                 .unwrap()
         );
-        assert!(!slot.clear_pending_direct().unwrap());
+        assert!(!slot.end_unanswered(None).unwrap());
         assert_eq!(slot.current(), CallSlotState::ActiveDirect);
         assert_eq!(slot.snapshot().unwrap().direct_peer, Some(peer));
     }
 
     #[test]
-    fn call_slot_clear_pending_direct_leaves_room_call_untouched() {
+    fn call_slot_end_unanswered_leaves_room_call_untouched() {
         let slot = CallSlot::default();
 
         assert!(slot.try_acquire(CallSlotState::RoomCall, None).unwrap());
-        assert!(!slot.clear_pending_direct().unwrap());
+        assert!(!slot.end_unanswered(None).unwrap());
         assert_eq!(slot.current(), CallSlotState::RoomCall);
         assert_eq!(slot.snapshot().unwrap().direct_peer, None);
     }
 
     #[test]
-    fn call_slot_clear_pending_direct_leaves_audio_test_untouched() {
+    fn call_slot_end_unanswered_leaves_audio_test_untouched() {
         let slot = CallSlot::default();
 
         assert!(slot.try_acquire(CallSlotState::AudioTest, None).unwrap());
-        assert!(!slot.clear_pending_direct().unwrap());
+        assert!(!slot.end_unanswered(None).unwrap());
         assert_eq!(slot.current(), CallSlotState::AudioTest);
         assert_eq!(slot.snapshot().unwrap().direct_peer, None);
     }
 
     #[test]
-    fn call_slot_clear_pending_direct_on_idle_is_noop() {
+    fn call_slot_end_unanswered_on_idle_is_noop() {
         let slot = CallSlot::default();
-        assert!(!slot.clear_pending_direct().unwrap());
+        assert!(!slot.end_unanswered(None).unwrap());
         assert_eq!(slot.current(), CallSlotState::Idle);
     }
 
@@ -820,6 +1075,104 @@ mod tests {
                 "{state:?} must not match a pending outgoing request"
             );
             assert_eq!(slot.snapshot().unwrap(), before);
+        }
+    }
+
+    /// A slot whose incoming call the user accepted on `session`.
+    fn accepted_call(session: Uuid) -> (CallSlot, PublicKey, CallSlotSnapshot) {
+        let slot = CallSlot::default();
+        let peer = SecretKey::generate().public();
+        assert!(
+            slot.try_acquire(CallSlotState::PendingIncoming, Some(peer))
+                .unwrap()
+        );
+        let owner = slot.snapshot().unwrap();
+        let until = Instant::now() + ACCEPTANCE_WINDOW;
+        assert!(
+            slot.accept(owner, peer, OFFER, session, Some(until))
+                .unwrap()
+        );
+        (slot, peer, owner)
+    }
+
+    #[test]
+    fn an_acceptance_carries_over_to_each_replacement_once() {
+        let (accepted_on, replacement, next) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let (slot, peer, _) = accepted_call(accepted_on);
+
+        assert!(
+            !slot.carry_acceptance(peer, OFFER, accepted_on).unwrap(),
+            "the session the user accepted on has already used the acceptance"
+        );
+        assert!(slot.carry_acceptance(peer, OFFER, replacement).unwrap());
+        assert!(
+            !slot.carry_acceptance(peer, OFFER, replacement).unwrap(),
+            "a replay on the replacement must ask the user"
+        );
+        assert!(slot.carry_acceptance(peer, OFFER, next).unwrap());
+        let another = Uuid::new_v4();
+        assert!(!slot.carry_acceptance(peer, OFFER + 1, another).unwrap());
+        let other = SecretKey::generate().public();
+        assert!(!slot.carry_acceptance(other, OFFER, another).unwrap());
+    }
+
+    #[test]
+    fn an_acceptance_ends_with_its_call_a_hang_up_or_a_withdrawal() {
+        let end: [fn(&CallSlot, PublicKey, CallSlotSnapshot); 5] = [
+            |slot, _, owner| assert!(slot.end(owner).unwrap()),
+            |slot, peer, owner| {
+                assert!(slot.end(owner).unwrap());
+                assert!(
+                    slot.try_acquire(CallSlotState::PendingIncoming, Some(peer))
+                        .unwrap()
+                );
+            },
+            |slot, _, owner| assert!(slot.hang_up(owner).unwrap().is_some()),
+            |slot, peer, _| slot.withdraw_acceptance(peer, Some(OFFER)),
+            |slot, peer, _| slot.withdraw_acceptance(peer, None),
+        ];
+        for end in end {
+            let (slot, peer, owner) = accepted_call(Uuid::new_v4());
+            assert!(
+                slot.can_carry_acceptance(peer, OFFER, Uuid::new_v4())
+                    .unwrap()
+            );
+
+            end(&slot, peer, owner);
+
+            assert!(!slot.carry_acceptance(peer, OFFER, Uuid::new_v4()).unwrap());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_acceptance_expires_from_the_first_answer_however_often_it_is_carried() {
+        let (slot, peer, _) = accepted_call(Uuid::new_v4());
+
+        tokio::time::advance(ACCEPTANCE_WINDOW / 2).await;
+        assert!(slot.carry_acceptance(peer, OFFER, Uuid::new_v4()).unwrap());
+        tokio::time::advance(ACCEPTANCE_WINDOW / 2).await;
+
+        assert!(!slot.carry_acceptance(peer, OFFER, Uuid::new_v4()).unwrap());
+    }
+
+    /// Every path into a call activates the slot, so none can start one the user hung up on.
+    #[test]
+    fn call_slot_does_not_activate_a_call_the_user_hung_up_on() {
+        for state in [
+            CallSlotState::PendingIncoming,
+            CallSlotState::PendingOutgoing,
+        ] {
+            let slot = CallSlot::default();
+            let peer = SecretKey::generate().public();
+            assert!(slot.try_acquire(state, Some(peer)).unwrap());
+            slot.hang_up(slot.snapshot().unwrap()).unwrap();
+
+            assert_eq!(slot.activate_direct_call(peer).unwrap(), None);
+            assert_eq!(slot.current(), state);
+
+            slot.release().unwrap();
+            assert!(slot.try_acquire(state, Some(peer)).unwrap());
+            assert!(slot.activate_direct_call(peer).unwrap().is_some());
         }
     }
 

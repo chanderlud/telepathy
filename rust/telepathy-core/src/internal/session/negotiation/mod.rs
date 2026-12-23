@@ -9,6 +9,7 @@ pub(super) use outgoing::OutgoingCallArgs;
 
 use super::idle::SessionIo;
 use crate::internal::Result;
+use crate::internal::call::CallClose;
 use crate::internal::call::slot::{CallSlotState, PendingDirectCallSlot};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::collision::should_keep_new_session;
@@ -38,8 +39,9 @@ where
 {
     /// Routes a negotiated call into [`room_handshake`] or [`call_handshake`] depending on call kind.
     ///
-    /// `accepted_offer` is the peer's offer this side answered, when this side is
-    /// the callee: the peer may still withdraw it after the answer was sent.
+    /// `accepted_offer` is the peer's offer this side accepted, when this side is the
+    /// callee. It is answered here: a direct call only once it is active, so that a call
+    /// the user hung up on is never answered.
     ///
     /// On [`HandshakeDispatch::Completed`] the caller must call [`finalize_handshake_success`].
     ///
@@ -56,6 +58,10 @@ where
         accepted_offer: Option<u64>,
     ) -> Result<HandshakeDispatch> {
         if let Some(expected_room) = expected_room {
+            if let Some(offer_id) = accepted_offer {
+                let answer = call_state.hello_ack(offer_id);
+                write_message(io.send, &answer).await?;
+            }
             Box::pin(self.room_handshake(
                 io.send,
                 io.recv,
@@ -68,7 +74,8 @@ where
             Ok(HandshakeDispatch::Completed)
         } else if let Some(_slot) = pending_slot.take() {
             match Box::pin(self.calls.call_handshake(io, call_state, accepted_offer)).await {
-                Ok(()) => Ok(HandshakeDispatch::Completed),
+                Ok(CallClose::Ended) => Ok(HandshakeDispatch::Completed),
+                Ok(CallClose::SessionLost) => Ok(HandshakeDispatch::SessionLost),
                 Err(error) if error.is_session_stopped() => Ok(HandshakeDispatch::SessionStopped),
                 Err(error) => Err(error),
             }
@@ -130,6 +137,8 @@ where
 /// Result of routing a negotiated call into room or direct handshake.
 pub(super) enum HandshakeDispatch {
     Completed,
+    /// The call ran and ended because its session went away.
+    SessionLost,
     SessionStopped,
 }
 

@@ -272,12 +272,14 @@ where
                             .buffered_offer_deadline
                             .take_if(|(buffered, _)| *buffered == offered)
                             .map_or(offer.deadline, |(_, deadline)| deadline.min(offer.deadline));
-                        if offer.withdrawn {
+                        if offer.is_withdrawn() {
                             info!(event = "incoming_offer_withdrawn_discarded", peer.id = %peer, offer.id = offered);
                             return Ok(true);
                         }
                         if Instant::now() >= offer_deadline_on_arrival
-                            && !io.directory.answers().holds(peer, offered)
+                            && !self
+                                .call_slot
+                                .can_carry_acceptance(peer, offered, io.state.id)?
                         {
                             info!(event = "incoming_offer_expired_discarded", peer.id = %peer, offer.id = offered);
                             _ = write_message(
@@ -304,7 +306,7 @@ where
                     // is parked for a replacement session, or one not yet seen here (its
                     // Hello may still be in flight on another connection).
                     ProtocolMessage::Withdraw { offer_id } => {
-                        io.directory.incoming_offers().withdraw(peer, offer_id);
+                        io.directory.withdraw_incoming(peer, offer_id);
                         if io.directory.prompts().withdraw(peer, offer_id, &self.call_slot) {
                             info!(event = "parked_accept_transfer_withdrawn", peer.id = %peer, offer.id = offer_id);
                         } else {

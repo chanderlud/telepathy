@@ -10,6 +10,8 @@ use std::pin::pin;
 use std::task::Poll;
 use tokio::sync::mpsc::unbounded_channel;
 
+const OFFER: u64 = 0x0ff3_0000_0000_0001;
+
 fn session() -> Arc<SessionState> {
     Arc::new(SessionState::new(VideoSessions::new(
         String::new(),
@@ -166,8 +168,10 @@ async fn closed_directory_answers_as_if_every_session_were_absent() {
     let directory = spawn_directory(&slot);
     let peer = SecretKey::generate().public();
     let accepted = publish(&directory, peer).await;
-    let IncomingReservation::Acquired(incoming) =
-        directory.reserve_incoming(peer, accepted.id).await.unwrap()
+    let IncomingReservation::Acquired { slot: incoming, .. } = directory
+        .reserve_incoming(peer, accepted.id, OFFER)
+        .await
+        .unwrap()
     else {
         panic!("the current session must acquire the idle slot");
     };
@@ -224,13 +228,15 @@ async fn drain_rejects_new_work_and_keeps_serving_cleanup() {
     let directory = spawn_directory(&slot);
     let peer = SecretKey::generate().public();
     let drained = publish(&directory, peer).await;
-    let IncomingReservation::Acquired(incoming) =
-        directory.reserve_incoming(peer, drained.id).await.unwrap()
+    let IncomingReservation::Acquired { slot: incoming, .. } = directory
+        .reserve_incoming(peer, drained.id, OFFER)
+        .await
+        .unwrap()
     else {
         panic!("the current session must acquire the idle slot");
     };
 
-    let sessions = directory.drain().await;
+    let sessions = directory.drain().await.sessions;
     assert_eq!(sessions.len(), 1);
     assert!(drained.stop_session.is_cancelled());
     assert_eq!(slot.current(), CallSlotState::Idle);
@@ -355,7 +361,7 @@ async fn failed_directory_signals_the_sessions_and_candidates_it_held() {
         .expect("a failed turn must end the task");
 
     assert!(
-        directory.drain().await.is_empty(),
+        directory.drain().await.sessions.is_empty(),
         "the iteration's drain can no longer reach these sessions"
     );
     assert!(
