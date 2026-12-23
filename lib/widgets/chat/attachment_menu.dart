@@ -11,7 +11,7 @@ import 'package:telepathy/ui/ui.dart';
 ///
 /// Copy puts the saved file on the clipboard and View in Folder reveals it
 /// in the desktop file manager. Both need the saved [file]; attachments that
-/// only exist in memory get a disabled Copy row. On the web the file went to
+/// only exist in memory get a disabled Copy row. On the web a saved file went to
 /// the browser's downloads, which the menu says instead.
 Future<void> showChatAttachmentMenu(
   BuildContext context, {
@@ -21,6 +21,7 @@ Future<void> showChatAttachmentMenu(
   final bool canReveal = !kIsWeb &&
       file != null &&
       (Platform.isMacOS || Platform.isLinux || Platform.isWindows);
+  final bool downloaded = kIsWeb && file != null;
 
   return showTpContextMenu(
     context: context,
@@ -28,15 +29,15 @@ Future<void> showChatAttachmentMenu(
     menuChildren: <Widget>[
       TpMenuItem(
         label: 'Copy',
-        onPressed: file == null ? null : () => _copyToClipboard(file),
+        onPressed: file == null || kIsWeb ? null : () => _copyToClipboard(file),
       ),
-      if (canReveal || kIsWeb) const TpMenuDivider(),
+      if (canReveal || downloaded) const TpMenuDivider(),
       if (canReveal)
         TpMenuItem(
           label: 'View in Folder',
           onPressed: () => _revealInFolder(file),
         ),
-      if (kIsWeb)
+      if (downloaded)
         const TpMenuItem(
             label: "File downloaded to browser's Downloads folder"),
     ],

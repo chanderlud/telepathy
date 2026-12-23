@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io' as io;
 import 'dart:typed_data';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/controllers/chat_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
@@ -210,6 +211,47 @@ void main() {
             .every((ChatAttachment attachment) => attachment.notSaved),
         isTrue,
         reason: 'a file that could not be written is not saved either');
+
+    downloads.available = Future<void>.value();
+    await receive([
+      _message('checksum again', attachments: [('sum.txt', _bytes('1'))]),
+    ]);
+    expect(_attachment(chat, 2).notSaved, isFalse,
+        reason: 'the failed files no longer count');
+  });
+
+  test('a failed save returns its share to the contact it was for', () async {
+    final Completer<void> available = Completer<void>();
+    downloads.available = available.future;
+    final Future<void> failed = receive([
+      _message('scans', attachments: [
+        for (int i = 0; i < ChatStateController.maxAutoSavedFiles; i++)
+          ('scan-$i.txt', _bytes('scan')),
+      ]),
+    ]);
+    // The saves fail during a call with someone else, who has used nothing.
+    calls.endOfCall();
+    startCall(_grace);
+    available.completeError(const io.FileSystemException('unplugged'));
+    await failed;
+    downloads.available = Future<void>.value();
+
+    calls.endOfCall();
+    startCall(_ada);
+    await receive([
+      _message('the scans again', attachments: [
+        for (int i = 0; i <= ChatStateController.maxAutoSavedFiles; i++)
+          ('scan-$i.txt', _bytes('scan')),
+      ]),
+    ]);
+
+    expect(
+        chat.messages.single.attachments
+            .map((ChatAttachment attachment) => attachment.notSaved),
+        [
+          for (int i = 0; i < ChatStateController.maxAutoSavedFiles; i++) false,
+          true,
+        ]);
   });
 
   test(
@@ -245,5 +287,81 @@ void main() {
     expect(await io.File(_attachment(chat, 0).file!.path).readAsBytes(), _png);
     expect(_attachment(chat, 1).preview, isNotNull);
     expect(_attachment(chat, 50).preview, isNotNull);
+  });
+
+  test('previews past the memory limit drop the oldest ones', () async {
+    // An image keeps the bytes it was decoded from, here 8 MiB each.
+    final Uint8List photo = Uint8List(8 * 1024 * 1024)..setAll(0, _png);
+    await receive([
+      for (int i = 0; i < 10; i++)
+        _message('photo $i', attachments: [('photo-$i.png', photo)]),
+    ]);
+
+    expect([for (int i = 0; i < 10; i++) _attachment(chat, i).preview != null],
+        [false, false, for (int i = 2; i < 10; i++) true]);
+  });
+
+  group('the image cache lets go of the bytes of a preview', () {
+    /// Receives [count] different photos and decodes them, as showing them does.
+    /// Returns what the image cache keeps each one under.
+    Future<List<Object>> showPhotos(WidgetTester tester, int count) async {
+      final List<Object> keys = <Object>[];
+      await tester.runAsync(() async {
+        for (int i = 0; i < count; i++) {
+          await receive([
+            _message('photo $i',
+                attachments: [('photo-$i.png', Uint8List.fromList(_png))]),
+          ]);
+          final ImageProvider image =
+              chat.messages.last.attachments.single.preview!.image;
+          final Completer<void> decoded = Completer<void>();
+          final ImageStream stream = image.resolve(ImageConfiguration.empty);
+          final ImageStreamListener listener =
+              ImageStreamListener((ImageInfo info, bool _) {
+            info.dispose();
+            decoded.complete();
+          });
+          stream.addListener(listener);
+          await decoded.future;
+          stream.removeListener(listener);
+          keys.add(await image.obtainKey(ImageConfiguration.empty));
+        }
+      });
+      return keys;
+    }
+
+    List<bool> cached(List<Object> keys) =>
+        [for (final Object key in keys) imageCache.containsKey(key)];
+
+    testWidgets('when newer previews push it out', (WidgetTester tester) async {
+      final List<Object> keys = await showPhotos(tester, 51);
+
+      expect(cached(keys), [false, for (int i = 1; i <= 50; i++) true]);
+    });
+
+    testWidgets('when its message leaves the chat',
+        (WidgetTester tester) async {
+      final List<Object> keys = await showPhotos(tester, 1);
+      expect(cached(keys), [true]);
+
+      for (int i = 0; i < 500; i++) {
+        chat.messageReceived(_message('message $i'));
+      }
+      await tester.pump();
+
+      expect(cached(keys), [false]);
+    });
+
+    testWidgets('when the call is over', (WidgetTester tester) async {
+      final List<Object> keys = await showPhotos(tester, 2);
+      expect(cached(keys), [true, true]);
+
+      calls.endOfCall();
+      startCall(_grace);
+      // Calls are held back for a second after one ends.
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(cached(keys), [false, false]);
+    });
   });
 }

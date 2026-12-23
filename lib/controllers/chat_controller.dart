@@ -27,6 +27,10 @@ final class SendClaim {
 /// Manages the state of chat messages and attachments.
 class ChatStateController extends ChangeNotifier {
   static const int _maxCachedImages = 50;
+
+  /// How much memory the previews may hold. Each keeps the file it shows, which
+  /// can be as large as one message.
+  static const int _maxCachedImageBytes = 64 * 1024 * 1024;
   static const int _maxMessages = 500;
 
   /// What one contact can have saved without the user asking, for as long as
@@ -126,6 +130,8 @@ class ChatStateController extends ChangeNotifier {
   /// called when a new chat message is received by the backend
   void messageReceived(ChatMessage message) async {
     final List<(String, Uint8List)> received = message.attachments();
+    // A save can outlast the call, and counts for the contact it was for.
+    final String? contactId = _callContactId;
     final ChatEntry entry = ChatEntry(message, [
       // Counted before the first save starts, because messages overlap.
       for (final (String name, Uint8List data) in received)
@@ -145,12 +151,10 @@ class ChatStateController extends ChangeNotifier {
       if (file != null) {
         attachment.file = file;
         attachment.name = p.basename(file.path);
-      }
-      // The web has no file to report, whether or not the download worked.
-      if (kIsWeb || file != null) {
         _showPreview(attachment, data);
       } else {
         attachment.notSaved = true;
+        _countAutoSave(contactId, files: -1, bytes: -data.length);
       }
     }
 
@@ -258,19 +262,33 @@ class ChatStateController extends ChangeNotifier {
     if (files >= maxAutoSavedFiles || bytes + size > maxAutoSavedBytes) {
       return false;
     }
-    _autoSaved[_callContactId] = (files: files + 1, bytes: bytes + size);
+    _countAutoSave(_callContactId, files: 1, bytes: size);
     return true;
+  }
+
+  void _countAutoSave(String? contactId,
+      {required int files, required int bytes}) {
+    final ({int files, int bytes}) used =
+        _autoSaved[contactId] ?? (files: 0, bytes: 0);
+    _autoSaved[contactId] =
+        (files: used.files + files, bytes: used.bytes + bytes);
   }
 
   /// Adds [entry] to the conversation, which drops its oldest message once
   /// it is full.
   void _addEntry(ChatEntry entry) {
     messages.add(entry);
-    if (messages.length > _maxMessages) messages.removeAt(0);
+    if (messages.length > _maxMessages) _dropPreviews(messages.removeAt(0));
+  }
+
+  void _dropPreviews(ChatEntry entry) {
+    for (final ChatAttachment attachment in entry.attachments) {
+      attachment.dropPreview();
+    }
   }
 
   /// Shows [data] in the row of [attachment] when it is an image. The oldest
-  /// preview gives way once there are too many to keep in memory.
+  /// previews give way once there are too many to keep in memory.
   void _showPreview(ChatAttachment attachment, Uint8List data) {
     if (!isValidImageFormat(attachment.name)) return;
     attachment.preview = Image.memory(
@@ -280,13 +298,20 @@ class ChatStateController extends ChangeNotifier {
       cacheHeight: 800,
       filterQuality: FilterQuality.medium,
     );
+    attachment.previewBytes = data.length;
 
-    final List<ChatAttachment> previewed = [
-      for (final ChatEntry entry in messages)
-        for (final ChatAttachment attachment in entry.attachments)
-          if (attachment.preview != null) attachment,
-    ];
-    if (previewed.length > _maxCachedImages) previewed.first.preview = null;
+    int images = 0;
+    int bytes = 0;
+    for (final ChatEntry entry in messages.reversed) {
+      for (final ChatAttachment attachment in entry.attachments.reversed) {
+        if (attachment.preview == null) continue;
+        images++;
+        bytes += attachment.previewBytes;
+        if (images > _maxCachedImages || bytes > _maxCachedImageBytes) {
+          attachment.dropPreview();
+        }
+      }
+    }
   }
 
   /// clears the state of the chat
@@ -296,6 +321,7 @@ class ChatStateController extends ChangeNotifier {
   }
 
   void _clear() {
+    messages.forEach(_dropPreviews);
     messages.clear();
     attachments.clear();
     messageInput.clear();
