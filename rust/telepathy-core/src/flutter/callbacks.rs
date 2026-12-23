@@ -8,6 +8,7 @@ use crate::types::ManagerState;
 use iroh::PublicKey;
 use std::sync::Arc;
 use tokio::sync::Notify;
+use tracing::error;
 
 impl CoreCallbacks for FlutterCallbacks {
     type StatisticsCallback = FlutterStatisticsCallback;
@@ -41,9 +42,14 @@ impl CoreCallbacks for FlutterCallbacks {
         let accept_call = self.accept_call.clone();
         let contact_id = contact_id.to_owned();
         let dart_cancel = FrontendNotify::new(cancel);
-        spawn_task(
-            async move { (accept_call.lock().await)((contact_id, ringtone, dart_cancel)).await },
-        )
+        spawn_task(async move {
+            let answer = (accept_call.lock().await)((contact_id, ringtone, dart_cancel)).await;
+            // The user cannot answer a prompt that failed to open.
+            answer.unwrap_or_else(|error| {
+                error!(event = "accept_prompt_failed", %error);
+                false
+            })
+        })
     }
 
     fn message_received(&self, chat_message: ChatMessage) -> impl Future<Output = ()> + Send {

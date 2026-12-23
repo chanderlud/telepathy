@@ -7,6 +7,8 @@ use telepathy_audio::devices::AudioDeviceInfo;
 #[cfg(feature = "flutter")]
 pub mod flutter;
 #[cfg(feature = "flutter")]
+// The generated decoder of the accept callback spells out its whole type.
+#[allow(clippy::type_complexity)]
 mod frb_generated;
 /// flutter_rust_bridge:ignore
 pub mod internal;

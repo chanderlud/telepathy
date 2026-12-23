@@ -19,7 +19,7 @@ use tracing::error;
 
 type DartVoid<A> = Arc<Mutex<dyn Fn(A) -> DartFnFuture<anyhow::Result<()>> + Send>>;
 type AcceptCallArgs = (String, Option<Vec<u8>>, FrontendNotify);
-type AcceptCall = Arc<Mutex<dyn Fn(AcceptCallArgs) -> DartFnFuture<bool> + Send>>;
+type AcceptCall = Arc<Mutex<dyn Fn(AcceptCallArgs) -> DartFnFuture<anyhow::Result<bool>> + Send>>;
 type SessionStatusArgs = (String, SessionStatus);
 type ManagerActiveArgs = ManagerState;
 
@@ -339,7 +339,7 @@ pub struct FlutterCallbacks {
 impl FlutterCallbacks {
     #[frb(sync)]
     pub fn new(
-        accept_call: impl Fn(AcceptCallArgs) -> DartFnFuture<bool> + Send + 'static,
+        accept_call: impl Fn(AcceptCallArgs) -> DartFnFuture<anyhow::Result<bool>> + Send + 'static,
         call_state: impl Fn(CallState) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
         session_status: impl Fn(SessionStatusArgs) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
         statistics: impl Fn(Statistics) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
