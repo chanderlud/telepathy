@@ -132,7 +132,9 @@ where
                             break;
                         }
                         Ok(other) => {
-                            warn!(event = "room_handshake_unexpected_message", peer.id = %peer_id, ?other);
+                            if session.unexpected_messages.may_log() {
+                                warn!(event = "room_handshake_unexpected_message", peer.id = %peer_id, ?other);
+                            }
                         }
                     }
                 }

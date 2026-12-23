@@ -360,6 +360,21 @@ impl ScriptedPeer {
         send_scripted_control(&mut self.send, message).await;
     }
 
+    /// Sends a control frame that no message decodes from.
+    pub(super) async fn send_malformed_frame(&mut self) {
+        self.send
+            .send(tokio_util::bytes::Bytes::from_static(&[0xff; 4]))
+            .await
+            .expect("send a malformed control frame");
+    }
+
+    /// Sends an audio datagram that is too short to hold a sequence number.
+    pub(super) fn send_short_datagram(&self) {
+        self.connection
+            .send_datagram(tokio_util::bytes::Bytes::from_static(&[0; 2]))
+            .expect("send a short datagram");
+    }
+
     /// Hangs up the current call.
     pub(super) async fn hang_up(&mut self) {
         send_scripted_control(

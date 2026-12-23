@@ -452,14 +452,16 @@ where
                         ProtocolMessage::Chat { text, attachments }
                             if !chat_is_within_limits(&text, &attachments) =>
                         {
-                            let longest_name = attachments.iter().map(|attachment| attachment.name.len()).max();
-                            warn!(
-                                event = "call_chat_over_limits",
-                                peer.id = %peer,
-                                text_bytes = text.len(),
-                                attachments = attachments.len(),
-                                longest_name_bytes = longest_name
-                            );
+                            if state.unexpected_messages.may_log() {
+                                let longest_name = attachments.iter().map(|attachment| attachment.name.len()).max();
+                                warn!(
+                                    event = "call_chat_over_limits",
+                                    peer.id = %peer,
+                                    text_bytes = text.len(),
+                                    attachments = attachments.len(),
+                                    longest_name_bytes = longest_name
+                                );
+                            }
                         }
                         ProtocolMessage::Chat { text, attachments } => {
                             self.events.chat(&chat_backlog, ChatMessage {
@@ -488,7 +490,11 @@ where
                                 remote: true,
                             });
                         }
-                        _ => error!(event = "call_controller_unexpected_message", ?message),
+                        _ => {
+                            if state.unexpected_messages.may_log() {
+                                error!(event = "call_controller_unexpected_message", ?message);
+                            }
+                        }
                     }
                 },
                 // Sends this call's chat to the peer, one message at a time. A hang-up then

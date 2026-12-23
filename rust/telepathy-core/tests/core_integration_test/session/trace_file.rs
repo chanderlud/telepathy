@@ -7,7 +7,7 @@
 
 use crate::common::{
     ClientHarness, DEFAULT_SAMPLE_RATE, build_client_with_lookup_contacts, shared_relay_map,
-    wait_for_room_join_count,
+    wait_for_connected, wait_for_room_join_count, wait_for_slot_idle,
 };
 use crate::scripted_peer::{ScriptedAttachment, ScriptedControl, ScriptedPeer};
 use iroh::SecretKey;
@@ -18,6 +18,11 @@ use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::types::{CallState, CodecConfig, Contact};
 
 const TRACE_DIRECTORY: &str = "telepathy-traces";
+/// Records of unexpected messages one session may cause (`MAX_RECORDS` in
+/// `unexpected_messages.rs`).
+const UNEXPECTED_MESSAGE_RECORDS: usize = 10;
+/// More than those, sent in each state a session can be in.
+const FLOOD: usize = 30;
 /// Far above a record's own fields and far below the payloads sent here.
 const LONGEST_RECORD: usize = 2 * 1024;
 
@@ -45,6 +50,7 @@ struct TracedClient {
     states: Arc<Mutex<Vec<CallState>>>,
     id: String,
     peer: ScriptedPeer,
+    contact: Contact,
     peer_id: String,
     directory: ScratchDir,
 }
@@ -99,21 +105,29 @@ impl TracedClient {
             id: id.to_string(),
             peer,
             peer_id: contact.peer_id(),
+            contact,
             directory,
         }
     }
 
     /// Waits for a complete record of `event` and returns the whole trace.
     async fn trace_with(&self, event: &str) -> String {
+        self.trace_with_count(event, 1).await
+    }
+
+    /// Waits for `count` complete records of `event` and returns the whole trace.
+    async fn trace_with_count(&self, event: &str, count: usize) -> String {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let trace = read_trace(&self.directory.0.join(TRACE_DIRECTORY));
-            if let Some(start) = trace.find(event)
-                && trace[start..].contains('\n')
-            {
+            let complete = trace.rfind('\n').map_or("", |end| &trace[..end]);
+            if records_of(complete, event) >= count {
                 return trace;
             }
-            assert!(Instant::now() < deadline, "no {event} record in the trace");
+            assert!(
+                Instant::now() < deadline,
+                "fewer than {count} {event} records in the trace"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
@@ -133,6 +147,13 @@ fn read_trace(directory: &Path) -> String {
         .flatten()
         .map(|entry| std::fs::read_to_string(entry.path()).expect("read the trace file"))
         .collect()
+}
+
+fn records_of(trace: &str, event: &str) -> usize {
+    trace
+        .lines()
+        .filter(|record| record.contains(event))
+        .count()
 }
 
 fn longest_record(trace: &str) -> usize {
@@ -204,5 +225,85 @@ async fn an_unexpected_message_from_a_room_member_is_traced_without_its_content(
     );
     assert!(longest_record(&trace) < LONGEST_RECORD);
     traced.client.telepathy.end_call().await;
+    traced.finish().await;
+}
+
+/// A peer decides how many messages it sends, and a day's trace file has a limit. Without
+/// one per session it could fill the file and hide what happens afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_cannot_fill_the_trace_with_unexpected_messages() {
+    let mut traced = TracedClient::connected().await;
+    let chat = |attachments| ScriptedControl::Chat {
+        text: String::new(),
+        attachments: vec![
+            ScriptedAttachment {
+                name: String::new(),
+                data: Vec::new(),
+            };
+            attachments
+        ],
+    };
+    let hello = || ScriptedControl::hello(0x6d1f_80b3_27ce_594a);
+
+    // Between calls.
+    for _ in 0..FLOOD {
+        traced.peer.send(chat(0)).await;
+        traced.peer.send_malformed_frame().await;
+    }
+    traced
+        .trace_with_count("session_message_received", 2 * FLOOD)
+        .await;
+
+    // In a call.
+    traced
+        .client
+        .telepathy
+        .start_call(&traced.contact)
+        .await
+        .unwrap();
+    traced.peer.accept_call().await;
+    wait_for_connected(&traced.states, "the client connects").await;
+    for _ in 0..FLOOD {
+        traced.peer.send(chat(51)).await;
+        traced.peer.send(hello()).await;
+        traced.peer.send_short_datagram();
+    }
+    traced.peer.hang_up().await;
+    wait_for_slot_idle(&traced.client, &traced.peer_id).await;
+
+    // In a room.
+    traced
+        .client
+        .telepathy
+        .join_room(vec![traced.id.clone(), traced.peer_id.clone()])
+        .await
+        .expect("the client joins the room");
+    traced.peer.accept_call().await;
+    wait_for_room_join_count(&traced.states, &traced.peer_id, 1).await;
+    for _ in 0..FLOOD {
+        traced.peer.send(hello()).await;
+    }
+    traced.peer.hang_up().await;
+    traced.trace_with("room_goodbye_received").await;
+    traced.client.telepathy.end_call().await;
+    traced.peer.close();
+
+    let trace = traced.trace_with("session_unexpected_messages").await;
+    let recorded: usize = [
+        "session_message_unexpected",
+        "session_error_recoverable",
+        "call_chat_over_limits",
+        "call_controller_unexpected_message",
+        "room_handshake_unexpected_message",
+    ]
+    .iter()
+    .map(|event| records_of(&trace, event))
+    .sum();
+    assert_eq!(recorded, UNEXPECTED_MESSAGE_RECORDS);
+    let total = format!("\"count\":{}", 5 * FLOOD);
+    assert_eq!(records_of(&trace, &total), 1, "one record holds the total");
+    assert_eq!(records_of(&trace, "audio_datagram_too_short"), 1);
+    let total = format!("\"short_datagrams\":{FLOOD}");
+    assert_eq!(records_of(&trace, &total), 1, "one record holds the total");
     traced.finish().await;
 }
