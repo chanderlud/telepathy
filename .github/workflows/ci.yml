@@ -234,7 +234,9 @@ jobs:
     if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'test_rust') }}
     runs-on: ubuntu-latest
     name: Test Rust
-    timeout-minutes: 40
+    # The stress step waits out real protocol deadlines ten times, which takes
+    # about 30 minutes.
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v7
