@@ -89,6 +89,26 @@ async def test_native_cli_calls_browser(open_app, start_cli, discovery) -> None:
     await app.wait_for_call_ended()
 
 
+async def test_a_call_whose_prompt_fails_to_open_is_declined(
+    open_app, start_cli, discovery
+) -> None:
+    """The prompt loads its sound first. An exception there used to end the core."""
+    cli = await start_cli("tomas-cli")
+    app = await open_app("ingrid-browser")
+    await _pair_with_cli(app, cli, discovery)
+    await app.fail_sound("incoming")
+
+    await cli.command("start_call", contact_id="browser")
+
+    ended = await cli.event(_call_ended)
+    assert "did not accept" in ended["state"]["CallEnded"][0]
+    # The core still runs, so the user can call back.
+    await app.call()
+    prompt = await cli.event(lambda e: e.get("type") == "accept_call_prompt")
+    await cli.command("accept_call", request_id=prompt["request_id"], accept=True)
+    await app.wait_for_active_call()
+
+
 async def test_browser_calls_browser(open_app, discovery) -> None:
     ingrid = await open_app("ingrid-browser")
     kenji = await open_app("kenji-browser")
