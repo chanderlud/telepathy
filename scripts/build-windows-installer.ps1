@@ -44,7 +44,7 @@ if ($stableTargets -notcontains 'x86_64-pc-windows-msvc') {
 Write-Host "Building Windows release from $repoRoot"
 Push-Location $repoRoot
 try {
-    & $flutter.Path pub get
+    & $flutter.Path pub get --enforce-lockfile
     if ($LASTEXITCODE -ne 0) {
         throw "Flutter package retrieval failed with exit code $LASTEXITCODE."
     }
