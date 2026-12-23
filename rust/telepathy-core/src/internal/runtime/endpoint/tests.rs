@@ -3,7 +3,7 @@ use super::{ONLINE_TIMEOUT, wait_online};
 use crate::internal::runtime::RuntimeIntent;
 use crate::types::NetworkConfig;
 use iroh::tls::CaTlsConfig;
-use iroh::{Endpoint, RelayConfig, RelayUrl, SecretKey, Watcher};
+use iroh::{Endpoint, RelayConfig, RelayMap, RelayUrl, SecretKey, Watcher};
 use iroh_relay::server::{
     CertConfig, RelayConfig as RelayServerConfig, RelayUrls, Server, ServerConfig, TlsConfig,
     testing::self_signed_tls_certs_and_config,
@@ -33,12 +33,12 @@ async fn run_relay(knows_its_url: bool) -> (Server, RelayUrl) {
     (server, url)
 }
 
-/// Binds the endpoint the app would use with this relay.
-async fn bind_endpoint(relay: &RelayUrl) -> Endpoint {
+/// Binds the endpoint the app would use with these relays.
+async fn bind_endpoint(relays: RelayMap) -> Endpoint {
     let loopback = vec![Ipv4Addr::LOCALHOST.to_string()];
     let config = NetworkConfig::new(0, loopback, None, None, None, None)
         .expect("build the network settings");
-    config.set_relay_map(Some(RelayConfig::new(relay.clone(), None).into()));
+    config.set_relay_map(Some(relays));
     // The relay's certificate is self-signed.
     config.set_tls_config(Some(CaTlsConfig::insecure_skip_verify()));
     RuntimeIntent::new(&config)
@@ -52,10 +52,39 @@ async fn bind_endpoint(relay: &RelayUrl) -> Endpoint {
 #[tokio::test]
 async fn relay_with_the_url_bound_handshake_brings_the_endpoint_online() {
     let (_server, url) = run_relay(true).await;
-    let endpoint = bind_endpoint(&url).await;
+    let endpoint = bind_endpoint(RelayConfig::new(url, None).into()).await;
 
     wait_online(&endpoint).await.expect("connect to the relay");
 
+    endpoint.close().await;
+}
+
+/// No relay has failed at the deadline, because the endpoint has not reached one yet.
+#[tokio::test]
+async fn relay_that_is_only_slow_brings_the_endpoint_online_after_the_deadline() {
+    let (_server, url) = run_relay(true).await;
+    let endpoint = bind_endpoint(RelayMap::empty()).await;
+    let mut waiting = tokio::spawn({
+        let endpoint = endpoint.clone();
+        async move { wait_online(&endpoint).await }
+    });
+    tokio::task::yield_now().await;
+
+    tokio::time::pause();
+    tokio::time::advance(ONLINE_TIMEOUT * 2).await;
+    tokio::time::resume();
+    if let Ok(ended) = timeout(Duration::from_millis(100), &mut waiting).await {
+        panic!("the wait ended without a relay failure: {ended:?}");
+    }
+
+    endpoint
+        .insert_relay(url.clone(), RelayConfig::new(url, None).into())
+        .await;
+    timeout(ONLINE_TIMEOUT, waiting)
+        .await
+        .expect("the endpoint reaches the relay")
+        .expect("the wait must not panic")
+        .expect("connect to the relay");
     endpoint.close().await;
 }
 
@@ -64,7 +93,7 @@ async fn relay_with_the_url_bound_handshake_brings_the_endpoint_online() {
 #[tokio::test]
 async fn relay_without_the_url_bound_handshake_is_refused_with_its_reason() {
     let (_server, url) = run_relay(false).await;
-    let endpoint = bind_endpoint(&url).await;
+    let endpoint = bind_endpoint(RelayConfig::new(url.clone(), None).into()).await;
 
     let waiting = tokio::spawn({
         let endpoint = endpoint.clone();

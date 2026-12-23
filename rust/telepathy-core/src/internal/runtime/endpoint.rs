@@ -7,7 +7,6 @@ use crate::types::ManagerState;
 use iroh::address_lookup::PkarrPublisher;
 use iroh::endpoint::{Builder, default_relay_mode, presets};
 use iroh::{Endpoint, RelayMode, RelayProtocolVersion, SecretKey, Watcher};
-use std::future::pending;
 #[cfg(not(target_family = "wasm"))]
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -16,18 +15,18 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 use tokio::select;
 #[cfg(not(target_family = "wasm"))]
-use tokio::time::timeout;
+use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tracing::{instrument, trace};
 use url::Url;
 #[cfg(target_family = "wasm")]
-use wasmtimer::tokio::timeout;
+use wasmtimer::tokio::sleep;
 
 #[cfg(test)]
 mod tests;
 
-/// How long a new endpoint may take to connect to a relay. The manager retries
-/// after that. Session starts wait longer for it, so they report the failure.
+/// How long a new endpoint may take to connect once a relay has failed. The manager
+/// retries after that. Session starts wait longer for it, so they report the failure.
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(20);
 
 impl RuntimeIntent {
@@ -196,32 +195,29 @@ impl RuntimeIntent {
     }
 }
 
-/// Waits until the endpoint is connected to a relay. The error names the last
-/// failure to connect to one.
+/// Waits until the endpoint is connected to a relay. After [`ONLINE_TIMEOUT`] a relay
+/// failure ends the wait, and the error names it. A network that is only slow does not.
 async fn wait_online(endpoint: &Endpoint) -> Result<()> {
     // A relay stops reporting its failure once the endpoint dials it again.
     let mut last_failure = None;
-    let online = async {
-        let mut status = endpoint.home_relay_status();
-        let mut relays = status.get();
-        while !relays.iter().any(|relay| relay.is_connected()) {
-            for relay in &relays {
-                if let Some(error) = relay.last_error() {
-                    last_failure = Some(format!("{}: {error:#}", relay.url()));
-                }
+    let mut status = endpoint.home_relay_status();
+    let mut relays = status.get();
+    let deadline = sleep(ONLINE_TIMEOUT);
+    tokio::pin!(deadline);
+    while !relays.iter().any(|relay| relay.is_connected()) {
+        for relay in &relays {
+            if let Some(error) = relay.last_error() {
+                last_failure = Some(format!("{}: {error:#}", relay.url()));
             }
-            relays = match status.updated().await {
-                Ok(relays) => relays,
-                // Only once the endpoint is gone, and it is borrowed here.
-                Err(_) => pending().await,
-            };
         }
-    };
-    match timeout(ONLINE_TIMEOUT, online).await {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            let failure = last_failure.unwrap_or_else(|| "no relay answered".to_string());
-            Err(ErrorKind::RelayUnreachable(failure).into())
+        select! {
+            // This fails only once the endpoint is gone, and it is borrowed here.
+            Ok(updated) = status.updated() => relays = updated,
+            _ = &mut deadline, if last_failure.is_some() => {
+                let failure = last_failure.unwrap_or_default();
+                return Err(ErrorKind::RelayUnreachable(failure).into());
+            }
         }
     }
+    Ok(())
 }
