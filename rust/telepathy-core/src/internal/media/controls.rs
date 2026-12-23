@@ -231,7 +231,7 @@ pub(crate) fn check_ringtone(ringtone: &[u8]) -> Result<()> {
         return Err(ErrorKind::RingtoneTooLarge.into());
     }
     match check_sea_file(ringtone) {
-        Ok(_) => Ok(()),
+        Ok(()) => Ok(()),
         Err(telepathy_audio::Error::AudioFile(AudioFileError::TooLarge { .. })) => {
             Err(ErrorKind::RingtoneTooLong.into())
         }

@@ -1395,6 +1395,15 @@ async fn offer_protocol_never_carries_a_ringtone_that_is_not_sea() {
         ("a text file", b"Einkaufsliste: Brot, K\xc3\xa4se".to_vec()),
         ("a WAV header", b"RIFF\x24\0\0\0WAVEfmt \x10\0\0\0".to_vec()),
         ("a SEA header cut short", RINGTONE[..13].to_vec()),
+        ("a SEA header without a sound", RINGTONE[..14].to_vec()),
+        (
+            "a SEA file cut short",
+            RINGTONE[..RINGTONE.len() - 7].to_vec(),
+        ),
+        (
+            "a SEA file with a damaged chunk",
+            [&RINGTONE[..14], &[0; 4096]].concat(),
+        ),
         ("a SEA file over 4 MiB", too_large),
     ];
     let accepted: Vec<&str> = refused

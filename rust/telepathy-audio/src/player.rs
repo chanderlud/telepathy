@@ -717,28 +717,23 @@ fn open_frame_source(bytes: Vec<u8>) -> Result<Box<dyn AudioFrameSource + Send>,
     Ok(source)
 }
 
-/// Reads the header of a SEA file and checks its format and length the way the player
-/// does before it decodes the file. Use it to refuse a file that would not play.
-pub fn check_sea_file(bytes: &[u8]) -> Result<SeaFileHeader, Error> {
-    let codec_error = |error| Error::AudioFile(AudioFileError::Codec(error));
-    let header = SeaFileHeader::from_frame(bytes).map_err(codec_error)?;
-    header.audio_format().map_err(codec_error)?;
-    validate_sea_frame_count(sea_chunks(bytes, &header).len())?;
-    Ok(header)
-}
-
-fn sea_chunks<'a>(bytes: &'a [u8], header: &SeaFileHeader) -> std::slice::Chunks<'a, u8> {
-    bytes[14..].chunks(header.chunk_size as usize)
+/// Decodes a whole SEA file the way the player does, to refuse one that would not play.
+pub fn check_sea_file(bytes: &[u8]) -> Result<(), Error> {
+    if decode_sea(bytes)?.total_frame_count() == 0 {
+        return Err(Error::AudioFile(AudioFileError::NoAudio));
+    }
+    Ok(())
 }
 
 fn decode_sea(bytes: &[u8]) -> Result<DecodedFrameSource, Error> {
     let started = Instant::now();
     let codec_error = |error| Error::AudioFile(AudioFileError::Codec(error));
 
-    let header = check_sea_file(bytes)?;
+    let header = SeaFileHeader::from_frame(bytes).map_err(codec_error)?;
     info!("loaded header {:?}", header);
     let format = header.audio_format().map_err(codec_error)?;
-    let chunks = sea_chunks(bytes, &header);
+    let chunks = bytes[14..].chunks(header.chunk_size as usize);
+    validate_sea_frame_count(chunks.len())?;
 
     let mut decoder = SeaDecoder::new(header).map_err(codec_error)?;
     let mut decoded = Vec::with_capacity(chunks.len());
