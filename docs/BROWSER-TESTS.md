@@ -45,13 +45,13 @@ Requirements: Docker with Compose v2, Python 3.12, `rustup`, `wasm-pack`,
 and Flutter. `web/build_web.sh` installs the nightly toolchain it pins.
 
 ```sh
-python3 -m venv /tmp/telepathy-browser-tests-venv
-/tmp/telepathy-browser-tests-venv/bin/python -m pip install -r system-tests/requirements.txt
-/tmp/telepathy-browser-tests-venv/bin/python -m playwright install chromium
+python3 -m venv ~/.cache/telepathy-browser-tests-venv
+~/.cache/telepathy-browser-tests-venv/bin/python -m pip install -r system-tests/requirements.txt
+~/.cache/telepathy-browser-tests-venv/bin/python -m playwright install chromium
 bash system-tests/build.sh
 ./web/build_web.sh
 flutter build web --debug --no-web-resources-cdn
-system-tests/browser/run.sh /tmp/telepathy-browser-tests-venv/bin/python -m pytest system-tests/browser
+system-tests/browser/run.sh ~/.cache/telepathy-browser-tests-venv/bin/python -m pytest system-tests/browser
 ```
 
 `run.sh` starts Compose, waits for the relay and DNS server, runs the

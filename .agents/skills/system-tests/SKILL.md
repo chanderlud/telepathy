@@ -19,12 +19,12 @@ A lock in `~/.cache` serializes your runs because the services bind fixed host p
 ## Run
 
 ```sh
-python3 -m venv --upgrade /tmp/telepathy-system-tests-venv
-/tmp/telepathy-system-tests-venv/bin/python -m pip install -r system-tests/requirements.txt
+python3 -m venv --upgrade ~/.cache/telepathy-system-tests-venv
+~/.cache/telepathy-system-tests-venv/bin/python -m pip install -r system-tests/requirements.txt
 bash system-tests/build.sh
-SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/run \
+SYSTEM_TEST_ARTIFACTS_DIR="$HOME/.cache/telepathy-system-tests-artifacts/run" \
   system-tests/run-in-user-namespace.sh \
-  /tmp/telepathy-system-tests-venv/bin/python -m pytest system-tests/tests \
+  ~/.cache/telepathy-system-tests-venv/bin/python -m pytest system-tests/tests \
   --test-iterations 1 --save-artifacts failures
 ```
 
@@ -49,9 +49,9 @@ If it prints a number below 4096, run the privileged runner in a scope with its 
 ```sh
 sudo systemd-run --scope --quiet -p TasksMax=6144 -- \
   runuser -u "$(id -un)" -- env HOME="$HOME" PATH="$PATH" \
-  SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-tests-artifacts/run \
+  SYSTEM_TEST_ARTIFACTS_DIR="$HOME/.cache/telepathy-system-tests-artifacts/run" \
   system-tests/run-privileged.sh \
-  /tmp/telepathy-system-tests-venv/bin/python -m pytest system-tests/tests \
+  ~/.cache/telepathy-system-tests-venv/bin/python -m pytest system-tests/tests \
   --test-iterations 1 --save-artifacts failures
 ```
 

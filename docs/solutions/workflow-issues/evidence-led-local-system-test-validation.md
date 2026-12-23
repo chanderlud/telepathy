@@ -42,7 +42,7 @@ the runner launches exactly command passed to it.
 Run fixed-port validations serially. The runner's lock protects shared service
 ports, so concurrent stacks invalidate results. Give every pass both a unique
 order seed and a unique artifact root. This validation used
-`/tmp/telepathy-system-validation/pass-N` for artifact roots.
+`~/.cache/telepathy-system-validation/pass-N` for artifact roots.
 
 Keep artifacts for every non-clean outcome. The runner writes the order seed
 and pytest exit status to `manifest.json`, while pytest stores the seed in
@@ -87,14 +87,14 @@ regressions without making default integration runs fail.
 Use isolated interpreter, build, serial seed, and distinct artifact root:
 
 ```sh
-python3 -m venv /tmp/telepathy-system-tests-venv
-/tmp/telepathy-system-tests-venv/bin/python -m pip install -r system-tests/requirements.txt
+python3 -m venv ~/.cache/telepathy-system-tests-venv
+~/.cache/telepathy-system-tests-venv/bin/python -m pip install -r system-tests/requirements.txt
 bash system-tests/build.sh
 
 SYSTEM_TEST_ORDER_SEED="local-pass-1" \
-SYSTEM_TEST_ARTIFACTS_DIR="/tmp/telepathy-system-validation/pass-1" \
+SYSTEM_TEST_ARTIFACTS_DIR="$HOME/.cache/telepathy-system-validation/pass-1" \
   system-tests/run-in-user-namespace.sh \
-  /tmp/telepathy-system-tests-venv/bin/python -m pytest system-tests/tests \
+  ~/.cache/telepathy-system-tests-venv/bin/python -m pytest system-tests/tests \
   --test-iterations 1 --save-artifacts failures
 ```
 
@@ -102,15 +102,15 @@ Replay full collection, then failing nodeid, with seed from failure evidence:
 
 ```sh
 SYSTEM_TEST_ORDER_SEED='<seed-from-manifest>' \
-SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-validation/replay-seed \
+SYSTEM_TEST_ARTIFACTS_DIR="$HOME/.cache/telepathy-system-validation/replay-seed" \
   system-tests/run-in-user-namespace.sh \
-  /tmp/telepathy-system-tests-venv/bin/python -m pytest system-tests/tests \
+  ~/.cache/telepathy-system-tests-venv/bin/python -m pytest system-tests/tests \
   --test-iterations 1 --save-artifacts failures
 
 SYSTEM_TEST_ORDER_SEED='<seed-from-manifest>' \
-SYSTEM_TEST_ARTIFACTS_DIR=/tmp/telepathy-system-validation/replay-nodeid \
+SYSTEM_TEST_ARTIFACTS_DIR="$HOME/.cache/telepathy-system-validation/replay-nodeid" \
   system-tests/run-in-user-namespace.sh \
-  /tmp/telepathy-system-tests-venv/bin/python -m pytest '<failing-nodeid>' \
+  ~/.cache/telepathy-system-tests-venv/bin/python -m pytest '<failing-nodeid>' \
   --test-iterations 1 --save-artifacts all
 ```
 

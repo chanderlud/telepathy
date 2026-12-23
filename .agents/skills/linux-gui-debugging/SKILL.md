@@ -38,7 +38,7 @@ xdotool search --name Telepathy          # several ids; use the one with a real 
 xdotool getwindowgeometry <id>
 xdotool windowsize <id> 807 910          # reproduce a reported window size
 xdotool mousemove <x> <y> click 1
-scrot -o /tmp/shot.png                   # open it to read coordinates
+scrot -o ~/.cache/shot.png               # open it to read coordinates
 xclip -selection clipboard -o            # read a copied peer ID
 ```
 
