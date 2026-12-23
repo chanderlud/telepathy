@@ -14,10 +14,16 @@ String serializeRoomDetails(String nickname, List<String> peerIds) {
   });
 }
 
+/// The longest text that is decoded, more than three times what the largest room
+/// needs.
+const int _maxRoomDetailsLength = 64 * 1024;
+
 /// Parses room details from clipboard text.
 ///
-/// Returns `null` if the data is not in the expected JSON format.
+/// Returns `null` if the data is not in the expected JSON format, or is larger than
+/// any room.
 ({String nickname, List<String> peerIds})? parseRoomDetails(String data) {
+  if (data.length > _maxRoomDetailsLength) return null;
   try {
     final decoded = jsonDecode(data.trim());
     if (decoded is! Map) return null;
