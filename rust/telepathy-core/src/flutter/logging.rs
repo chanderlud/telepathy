@@ -4,7 +4,7 @@ use std::io;
 use std::io::Write;
 // Android logs to the Dart stream alone, so it has no trace file helper.
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Once, OnceLock};
 use tracing::{error, info, warn};
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
@@ -26,6 +26,20 @@ const RELEASE_FILTER: &str = "telepathy_core=warn,telepathy_audio=warn,tracing_p
 /// `telepathy_core` so the default filters keep them.
 const FRONTEND_TARGET: &str = "telepathy_core::frontend";
 
+/// The most bytes one frontend record keeps of its message.
+const MAX_FRONTEND_MESSAGE_LENGTH: usize = 16 * 1024;
+
+/// Trace files have a directory of their own because the appender deletes old
+/// files by name prefix.
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+const TRACE_DIRECTORY: &str = "telepathy-traces";
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+const TRACE_FILE_PREFIX: &str = "telepathy-trace.log";
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+const MAX_TRACE_FILES: usize = 7;
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+const MAX_TRACE_FILE_LENGTH: u64 = 64 * 1024 * 1024;
+
 /// Severity of a record the frontend writes to the trace.
 pub enum FrontendLogLevel {
     Warning,
@@ -35,7 +49,8 @@ pub enum FrontendLogLevel {
 /// Records a frontend warning or error, such as a Flutter framework error, in
 /// the trace so release builds keep it beside the backend's events.
 #[frb(sync)]
-pub fn log_frontend(level: FrontendLogLevel, message: String) {
+pub fn log_frontend(level: FrontendLogLevel, mut message: String) {
+    message.truncate(message.floor_char_boundary(MAX_FRONTEND_MESSAGE_LENGTH));
     match level {
         FrontendLogLevel::Warning => {
             warn!(target: FRONTEND_TARGET, event = "frontend_warning", "{message}");
@@ -46,21 +61,59 @@ pub fn log_frontend(level: FrontendLogLevel, message: String) {
     }
 }
 
-/// The daily trace file in [dir], or [`None`] when no file can be created
+/// Appends to the current day's trace file until it reaches
+/// [MAX_TRACE_FILE_LENGTH], then drops records until the next day. The appender
+/// limits only how many files it keeps, and a peer decides how many records its
+/// messages cause.
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+struct DailyTraceFile {
+    appender: RollingFileAppender,
+    directory: PathBuf,
+}
+
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
+impl Write for DailyTraceFile {
+    fn write(&mut self, record: &[u8]) -> io::Result<usize> {
+        // The appender names its files by UTC date. Asking the file for its
+        // length also counts what an earlier run or a second instance wrote.
+        let today = chrono::Utc::now().format("%Y-%m-%d");
+        let path = self.directory.join(format!("{TRACE_FILE_PREFIX}.{today}"));
+        let length = std::fs::metadata(path).map_or(0, |file| file.len());
+        if length + record.len() as u64 > MAX_TRACE_FILE_LENGTH {
+            return Ok(record.len());
+        }
+        self.appender.write(record)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.appender.flush()
+    }
+}
+
+/// The daily trace file below [dir], or [`None`] when no file can be created
 /// there. An iOS app's working directory is read-only, and so is the one an
 /// app started from the dock has; logging then stays on the Dart stream
 /// instead of failing the start-up.
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-fn rolling_file_appender(dir: impl AsRef<Path>) -> Option<RollingFileAppender> {
-    RollingFileAppender::builder()
+fn rolling_file_appender(dir: impl AsRef<Path>) -> Option<DailyTraceFile> {
+    let directory = dir.as_ref().join(TRACE_DIRECTORY);
+    // The appender looks for old files before it creates the directory. It
+    // reports the error below if this fails.
+    _ = std::fs::create_dir_all(&directory);
+    let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
-        .filename_prefix("telepathy-trace.log")
-        .build(dir)
+        .filename_prefix(TRACE_FILE_PREFIX)
+        .max_log_files(MAX_TRACE_FILES)
+        .build(&directory)
         .map_err(|error| {
             // No subscriber exists yet for `warn!` to reach.
             eprintln!("trace file unavailable: {error}");
         })
-        .ok()
+        .ok()?;
+    Some(DailyTraceFile {
+        appender,
+        directory,
+    })
 }
 
 /// One JSON object per line, with the event's fields at the top level.
@@ -217,8 +270,11 @@ pub fn rust_set_up() {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::{
-        FrontendLogLevel, RELEASE_FILTER, log_frontend, rolling_file_appender, trace_file_layer,
+        FrontendLogLevel, MAX_FRONTEND_MESSAGE_LENGTH, MAX_TRACE_FILE_LENGTH, MAX_TRACE_FILES,
+        RELEASE_FILTER, TRACE_DIRECTORY, TRACE_FILE_PREFIX, log_frontend, rolling_file_appender,
+        trace_file_layer,
     };
+    use std::io::Write;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
     use tracing_subscriber::EnvFilter;
@@ -308,6 +364,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_oversized_frontend_message_is_cut_between_characters() {
+        let trace = CapturedTrace::default();
+        let subscriber = tracing_subscriber::registry().with(trace_file_layer(trace.clone()));
+        let kept = "x".repeat(MAX_FRONTEND_MESSAGE_LENGTH - 1);
+
+        tracing::subscriber::with_default(subscriber, || {
+            log_frontend(
+                FrontendLogLevel::Error,
+                format!("{kept}\u{1F4FA} and the rest of the widget tree"),
+            );
+        });
+
+        let records = trace.records();
+        let message = records[0]["message"].as_str().unwrap();
+        assert_eq!(message.len(), kept.len());
+        assert!(message == kept);
+    }
+
     /// A fresh directory, removed with whatever it holds when dropped.
     struct ScratchDir(PathBuf);
 
@@ -321,6 +396,17 @@ mod tests {
 
         fn path(&self) -> &std::path::Path {
             &self.0
+        }
+
+        /// The names of the trace files, oldest first.
+        fn trace_files(&self) -> Vec<String> {
+            let mut names: Vec<_> = std::fs::read_dir(self.0.join(TRACE_DIRECTORY))
+                .expect("trace directory")
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.starts_with(TRACE_FILE_PREFIX))
+                .collect();
+            names.sort();
+            names
         }
 
         fn set_read_only(&self, read_only: bool) {
@@ -344,6 +430,64 @@ mod tests {
         let dir = ScratchDir::new("writable");
 
         assert!(rolling_file_appender(dir.path()).is_some());
+    }
+
+    #[test]
+    fn old_trace_files_are_deleted_and_other_files_are_kept() {
+        let dir = ScratchDir::new("retention");
+        let traces = dir.path().join(TRACE_DIRECTORY);
+        std::fs::create_dir_all(&traces).unwrap();
+        for day in 1..=9 {
+            let name = format!("{TRACE_FILE_PREFIX}.2026-03-0{day}");
+            std::fs::write(traces.join(name), "{}\n").unwrap();
+        }
+        let notes = traces.join("notes.txt");
+        let export = dir.path().join(format!("{TRACE_FILE_PREFIX}.export"));
+        std::fs::write(&notes, "Gerät wechseln").unwrap();
+        std::fs::write(&export, "für den Support").unwrap();
+
+        let appender = rolling_file_appender(dir.path());
+
+        assert!(appender.is_some());
+        let kept = dir.trace_files();
+        assert_eq!(kept.len(), MAX_TRACE_FILES);
+        assert!(
+            !kept.last().unwrap().contains("2026-03"),
+            "today's file is one of the kept files"
+        );
+        assert!(notes.exists());
+        assert!(export.exists());
+    }
+
+    #[test]
+    fn a_trace_file_stops_growing_at_its_limit_across_restarts() {
+        let dir = ScratchDir::new("size");
+        let line = b"{\"event\":\"session_opened\"}\n";
+        drop(rolling_file_appender(dir.path()).expect("trace file"));
+        let today = dir
+            .path()
+            .join(TRACE_DIRECTORY)
+            .join(dir.trace_files().pop().expect("today's file"));
+        std::fs::File::options()
+            .write(true)
+            .open(&today)
+            .unwrap()
+            .set_len(MAX_TRACE_FILE_LENGTH - line.len() as u64)
+            .unwrap();
+
+        let mut appender = rolling_file_appender(dir.path()).expect("trace file");
+        appender.write_all(line).unwrap();
+        assert_eq!(
+            std::fs::metadata(&today).unwrap().len(),
+            MAX_TRACE_FILE_LENGTH,
+            "a record that fits is written"
+        );
+        appender.write_all(line).unwrap();
+        assert_eq!(
+            std::fs::metadata(&today).unwrap().len(),
+            MAX_TRACE_FILE_LENGTH,
+            "a record past the limit is dropped"
+        );
     }
 
     #[test]

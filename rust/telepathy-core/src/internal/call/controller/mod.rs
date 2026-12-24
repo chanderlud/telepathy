@@ -4,6 +4,7 @@
 //! then reports how the call ended.
 
 use crate::internal::Result;
+use crate::internal::call::chat::chat_is_within_limits;
 use crate::internal::call::port::{CallInbox, OutgoingChat};
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot};
 use crate::internal::callbacks::CoreCallbacks;
@@ -446,6 +447,22 @@ where
                                 CallControllerOutcome::Notify { message, remote: true }
                             });
                         },
+                        // A peer that does not limit what it sends loses that message
+                        // and keeps its call.
+                        ProtocolMessage::Chat { text, attachments }
+                            if !chat_is_within_limits(&text, &attachments) =>
+                        {
+                            if state.unexpected_messages.may_log() {
+                                let longest_name = attachments.iter().map(|attachment| attachment.name.len()).max();
+                                warn!(
+                                    event = "call_chat_over_limits",
+                                    peer.id = %peer,
+                                    text_bytes = text.len(),
+                                    attachments = attachments.len(),
+                                    longest_name_bytes = longest_name
+                                );
+                            }
+                        }
                         ProtocolMessage::Chat { text, attachments } => {
                             self.events.chat(&chat_backlog, ChatMessage {
                                 text,
@@ -473,7 +490,11 @@ where
                                 remote: true,
                             });
                         }
-                        _ => error!(event = "call_controller_unexpected_message", ?message),
+                        _ => {
+                            if state.unexpected_messages.may_log() {
+                                error!(event = "call_controller_unexpected_message", ?message);
+                            }
+                        }
                     }
                 },
                 // Sends this call's chat to the peer, one message at a time. A hang-up then

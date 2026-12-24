@@ -5,6 +5,7 @@ pub(crate) mod transport;
 use crate::internal::runtime::spawn_task;
 use speedy::{Readable, Writable};
 use std::collections::HashMap;
+use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -544,12 +545,29 @@ impl VideoControl {
 /// Never change these fields. Evolve [VideoMessage] and bump [VIDEO_PROTOCOL_REVISION] instead:
 /// the session identity and the opens-session flag stay readable to every peer, so a peer that
 /// cannot read a body can still reject that offer or end that session without ending the call.
-#[derive(Readable, Writable, Debug, Clone, PartialEq, Eq)]
+#[derive(Readable, Writable, Clone, PartialEq, Eq)]
 pub(crate) struct VideoEnvelope {
     session_id: VideoSessionId,
     revision: u8,
     opens_session: bool,
     body: Vec<u8>,
+}
+
+impl fmt::Debug for VideoEnvelope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            session_id,
+            revision,
+            opens_session,
+            body,
+        } = self;
+        f.debug_struct("VideoEnvelope")
+            .field("session_id", session_id)
+            .field("revision", revision)
+            .field("opens_session", opens_session)
+            .field("body_bytes", &body.len())
+            .finish()
+    }
 }
 
 /// A control this build cannot read, scoped to the session it names.

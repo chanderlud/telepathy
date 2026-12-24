@@ -370,6 +370,7 @@ where
             )
             .await;
         state.mark_finished();
+        state.unexpected_messages.log_total();
 
         let restored_room_predecessor =
             if let Some(predecessor) = state.take_deferred_room_predecessor().await {

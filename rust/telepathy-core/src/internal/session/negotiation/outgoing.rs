@@ -263,11 +263,15 @@ where
                 }
             }
             message if is_in_room => {
-                warn!(event = "room_hello_ack_flow_unexpected_message", ?message);
+                if io.state.unexpected_messages.may_log() {
+                    warn!(event = "room_hello_ack_flow_unexpected_message", ?message);
+                }
                 Ok(HelloResponse::EndedSilently)
             }
             message => {
-                warn!(event = "hello_ack_flow_unexpected_message", ?message);
+                if io.state.unexpected_messages.may_log() {
+                    warn!(event = "hello_ack_flow_unexpected_message", ?message);
+                }
                 Ok(HelloResponse::EndedWith(peer_unexpected_message(
                     &args.contact.nickname,
                 )))

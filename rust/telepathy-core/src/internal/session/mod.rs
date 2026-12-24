@@ -4,9 +4,11 @@ mod control_writer;
 mod idle;
 mod negotiation;
 mod room_handshake;
+mod unexpected_messages;
 
 pub(crate) use control_writer::{ControlWriter, control_codec};
 pub(crate) use idle::SessionIo;
+use unexpected_messages::UnexpectedMessages;
 
 use crate::internal::call::DirectCalls;
 use crate::internal::call::port::{CallInbox, CallPort};
@@ -160,6 +162,8 @@ pub struct SessionState {
     /// [`Self::observe_peer_message`].
     crossing_goodbye_possible: AtomicBool,
 
+    pub(crate) unexpected_messages: UnexpectedMessages,
+
     room_admission: AtomicU64,
 
     reconcile_room_generation: AtomicU64,
@@ -183,6 +187,7 @@ impl SessionState {
             finished: Default::default(),
             replaced_by_outbound: AtomicBool::new(false),
             crossing_goodbye_possible: AtomicBool::new(false),
+            unexpected_messages: Default::default(),
             room_admission: AtomicU64::new(0),
             reconcile_room_generation: AtomicU64::new(0),
             deferred_room_predecessor: Default::default(),

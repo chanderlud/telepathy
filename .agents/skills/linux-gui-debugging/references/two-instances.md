@@ -35,4 +35,4 @@ xvfb-run --auto-servernum \
 2. Add each instance as a contact of the other. A peer without a matching contact is dropped as `unknown_peer_connected`.
 3. When both show a connected session, call from one and accept on the other.
 
-Both instances write session events to the same `telepathy-trace.log.<date>` in the repository root.
+Both instances write session events to the same `telepathy-traces/telepathy-trace.log.<date>` in the repository root.

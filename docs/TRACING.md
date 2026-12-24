@@ -4,7 +4,7 @@ All modules across `telepathy-core`, `telepathy-audio`, and `relay-server` now u
 
 Tracing outputs include:
 
-- `telepathy-trace.log` (native in `telepathy-core`): newline-delimited JSON for agent analysis.
+- `telepathy-traces/telepathy-trace.log.<date>` (native in `telepathy-core`, where the app's working directory is writable): newline-delimited JSON for agent analysis, one file per UTC day. The app keeps seven files. A file stops at 64 MiB, and later records of that day are dropped.
 - Dart log stream (`telepathy-core`): compact human-readable lines for the Flutter logs UI.
 - wasm console layer (`telepathy-core`): browser-compatible tracing output.
 - Standard formatter output (`relay-server`): terminal logs controlled by `EnvFilter`.
@@ -39,11 +39,11 @@ Tracing outputs include:
 ## Agent Query Examples
 
 ```sh
-jq 'select(.fields["peer.id"]=="12D3KooW...")' telepathy-trace.log
+jq 'select(.fields["peer.id"]=="12D3KooW...")' telepathy-traces/telepathy-trace.log.*
 ```
 
 ```sh
-jq 'select(.fields.event=="edge_case")' telepathy-trace.log
+jq 'select(.fields.event=="edge_case")' telepathy-traces/telepathy-trace.log.*
 ```
 
 ```sh

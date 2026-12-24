@@ -193,7 +193,8 @@ impl ChatMessage {
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
     pub fn clear_attachments(&mut self) {
         for attachment in self.attachments.iter_mut() {
-            attachment.data.truncate(0);
+            // Truncating would keep the allocation for as long as the chat is shown.
+            attachment.data = Vec::new();
         }
     }
 }
@@ -1098,6 +1099,24 @@ mod tests {
     const VALID_PKARR: &str = "https://pkarr.iroh.example/";
     const VALID_DNS_ENDPOINT: &str = "1.1.1.1:53";
     const VALID_ORIGIN_DOMAIN: &str = "dns.iroh.example";
+
+    #[test]
+    fn clearing_attachments_frees_their_memory() {
+        let mut message = super::ChatMessage {
+            text: "Partitur".into(),
+            receiver: super::SecretKey::generate().public(),
+            timestamp: chrono::Local::now(),
+            attachments: vec![crate::internal::messages::Attachment {
+                name: "clip.bin".into(),
+                data: vec![0xa5; 1024 * 1024],
+            }],
+        };
+
+        message.clear_attachments();
+
+        assert_eq!(message.attachments[0].name, "clip.bin");
+        assert_eq!(message.attachments[0].data.capacity(), 0);
+    }
 
     #[cfg(not(target_os = "windows"))]
     #[tokio::test]

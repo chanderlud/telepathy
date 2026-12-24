@@ -382,7 +382,7 @@ where
                             cancel.notify_one();
                         }
                         let message = result?;
-                        if !withdrawn {
+                        if !withdrawn && io.state.unexpected_messages.may_log() {
                             warn!(event = "accept_prompt_interrupted_by_message", ?message);
                         }
                         return Ok(IncomingNegotiationOutcome::ContinueSession);

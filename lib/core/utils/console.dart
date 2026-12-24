@@ -30,10 +30,25 @@ class DebugConsole {
 }
 
 class Console {
+  static const int maxEntries = 1000;
+
+  /// The longest message an entry keeps, in UTF-16 code units.
+  static const int maxEntryLength = 4096;
+
   List<Log> logs = [];
 
   void push(String message, String type) {
-    logs.add(Log(message, type, DateTime.now()));
+    logs.add(Log(_shorten(message), type, DateTime.now()));
+    if (logs.length > maxEntries) logs.removeAt(0);
+  }
+
+  static String _shorten(String message) {
+    if (message.length <= maxEntryLength) return message;
+    // Characters outside the basic plane, such as emoji, take two code units.
+    final bool splitsCharacter =
+        (message.codeUnitAt(maxEntryLength - 1) & 0xFC00) == 0xD800;
+    return message.substring(
+        0, splitsCharacter ? maxEntryLength - 1 : maxEntryLength);
   }
 
   List<Log> getLogs(String? filter) {

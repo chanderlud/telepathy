@@ -54,6 +54,7 @@ Podfile.lock
 .codegraph
 .cursor/rules
 telepathy-trace.log.*
+telepathy-traces/
 .omo
 /web/build_web.cmd
 /web/bench.cmd

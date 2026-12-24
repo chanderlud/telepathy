@@ -419,8 +419,9 @@ pub(crate) async fn audio_output(
     sample_rate: u32,
 ) -> Result<(), Error> {
     let mut jitter = AudioJitterBuffer::new(sample_rate);
+    let mut short_datagrams = 0_u64;
 
-    'outer: loop {
+    let result = 'outer: loop {
         // First, emit everything whose playout deadline has arrived.
         while let Some(payload) = jitter.pop_due(Instant::now()) {
             match payload {
@@ -474,7 +475,12 @@ pub(crate) async fn audio_output(
                     debug!("audio_output received keep alive");
                     jitter.reset_after_keepalive(sequence_floor);
                 } else if len < HEADER_SIZE {
-                    warn!("audio_output received unexpected message len={len}");
+                    // The peer decides how many it sends, so only the first one is logged
+                    // here and the total follows at the end.
+                    if short_datagrams == 0 {
+                        warn!(event = "audio_datagram_too_short", len);
+                    }
+                    short_datagrams += 1;
                 } else {
                     let sequence_number = message.get_u32();
                     let inserted = jitter.insert_audio(sequence_number, message, Instant::now());
@@ -488,7 +494,11 @@ pub(crate) async fn audio_output(
                 break Err(error.into());
             }
         }
+    };
+    if short_datagrams > 0 {
+        warn!(event = "audio_datagrams_too_short", short_datagrams);
     }
+    result
 }
 
 /// Zero-reallocation packet preparation using pooled buffers.

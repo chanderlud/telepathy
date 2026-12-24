@@ -204,7 +204,9 @@ where
                         // session cannot recover from these errors
                         error!(event = "session_error_critical", ?error);
                         break;
-                    } else {
+                    } else if state.unexpected_messages.may_log() {
+                        // A message that cannot be read is the only such error a peer
+                        // can repeat.
                         warn!(event = "session_error_recoverable", ?error);
                     }
                 }
@@ -321,7 +323,9 @@ where
                         return Ok(true);
                     }
                     message => {
-                        warn!(event = "session_message_unexpected", ?message);
+                        if io.state.unexpected_messages.may_log() {
+                            warn!(event = "session_message_unexpected", ?message);
+                        }
                         return Ok(true);
                     }
                 }

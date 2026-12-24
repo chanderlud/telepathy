@@ -3,6 +3,7 @@ use super::{RoomController, RoomRegistry};
 use crate::internal::Result;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::RoomSessions;
+use crate::internal::error::ErrorKind;
 use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::media::audio::AudioDevices;
 use crate::internal::runtime::{JoinHandle, spawn_task};
@@ -12,6 +13,10 @@ use telepathy_audio::devices::AudioHost;
 use tokio::sync::{Mutex, Notify, mpsc::channel, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, error, info};
+
+/// The largest room, counting the local user. A room keeps state for each member
+/// and dials it.
+pub(crate) const MAX_ROOM_MEMBERS: usize = 256;
 
 /// Runs each room join on its caller's task until the controller takes over,
 /// and keeps every controller it spawned so shutdown can join them.
@@ -79,6 +84,10 @@ where
         member_strings: Vec<String>,
         operation: &CancellationToken,
     ) -> Result<()> {
+        if member_strings.len() > MAX_ROOM_MEMBERS {
+            return Err(ErrorKind::RoomTooLarge.into());
+        }
+
         // Parse the exact authorized member set before claiming RoomCall ownership.
         let members: Vec<_> = member_strings
             .into_iter()
