@@ -93,8 +93,6 @@ abstract class Contact implements RustOpaqueInterface {
 
   String id();
 
-  bool idEq({required List<int> id});
-
   factory Contact({required String nickname, required String peerId}) =>
       RustLib.instance.api
           .crateTypesContactNew(nickname: nickname, peerId: peerId);

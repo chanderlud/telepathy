@@ -148,3 +148,37 @@ fn race_audit_cli_2_malformed_command_is_never_answered_by_id() {
     );
     cli.shutdown();
 }
+
+/// The core knows a contact by its peer ID, so removing one of two contacts with the same
+/// peer would also cut the other one off.
+#[test]
+fn a_second_contact_for_the_same_peer_is_refused() {
+    let peer_id = "00dc1af0458067c2620394851aaf0f196153809a1577ab45600b131254928943";
+    let contact = |request: &str, id: &str, nickname: &str| {
+        json!({
+            "id": request,
+            "cmd": "add_contact",
+            "args": {"id": id, "nickname": nickname, "peer_id": peer_id},
+        })
+    };
+    let mut cli = Cli::spawn();
+    cli.wait_for_ready();
+    cli.command_ok(contact("add-1", "zoë", "Zoë Hernández"));
+
+    cli.send(contact("alias-1", "zoë-phone", "Zoë (phone)"));
+    let refused = cli.wait_for_ack("alias-1", COMMAND_BOUND);
+    assert_eq!(refused["ok"], false);
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("zoë"),
+        "the error names the contact: {error}"
+    );
+    cli.send(json!({"id": "remove-alias", "cmd": "remove_contact", "args": {"id": "zoë-phone"}}));
+    assert_eq!(cli.wait_for_ack("remove-alias", COMMAND_BOUND)["ok"], false);
+
+    // The same ID updates its contact, and a removed contact makes room for another ID.
+    cli.command_ok(contact("rename-1", "zoë", "Zoë H."));
+    cli.command_ok(json!({"id": "remove-1", "cmd": "remove_contact", "args": {"id": "zoë"}}));
+    cli.command_ok(contact("add-2", "zoë-phone", "Zoë (phone)"));
+    cli.shutdown();
+}

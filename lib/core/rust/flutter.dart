@@ -10,7 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'player.dart';
 import 'types.dart';
 
-// These functions are ignored because they are not marked as `pub`: `invoke`, `notify`
+// These functions are ignored because they are not marked as `pub`: `notify`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `FlutterStatisticsCallback`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<FlutterCallbacks>>
@@ -19,11 +19,9 @@ abstract class FlutterCallbacks implements RustOpaqueInterface {
           {required FutureOr<bool> Function(
                   (String, Uint8List?, FrontendNotify))
               acceptCall,
-          required FutureOr<Contact?> Function(Uint8List) getContact,
           required FutureOr<void> Function(CallState) callState,
           required FutureOr<void> Function((String, SessionStatus))
               sessionStatus,
-          required FutureOr<List<Contact>> Function(void) getContacts,
           required FutureOr<void> Function(Statistics) statistics,
           required FutureOr<void> Function(ChatMessage) messageReceived,
           required FutureOr<void> Function(ManagerState) managerActive,
@@ -31,10 +29,8 @@ abstract class FlutterCallbacks implements RustOpaqueInterface {
               videoLifecycle}) =>
       RustLib.instance.api.crateFlutterFlutterCallbacksNew(
           acceptCall: acceptCall,
-          getContact: getContact,
           callState: callState,
           sessionStatus: sessionStatus,
-          getContacts: getContacts,
           statistics: statistics,
           messageReceived: messageReceived,
           managerActive: managerActive,
@@ -114,8 +110,10 @@ abstract class Telepathy implements RustOpaqueInterface {
 
   void setEfficiencyMode({required bool enabled});
 
-  /// Sets the signing key (called when the profile changes)
-  Future<void> setIdentity({required List<int> key});
+  /// Sets the signing key and the contacts that belong to it. The manager dials
+  /// all of them when it starts.
+  Future<void> setIdentity(
+      {required List<int> key, required List<Contact> contacts});
 
   Future<void> setInputDevice({String? deviceId});
 
@@ -159,6 +157,10 @@ abstract class Telepathy implements RustOpaqueInterface {
 
   Future<VideoStopOutcome> stopVideoSource(
       {required VideoSessionIdentity identity});
+
+  /// Records a contact that was added or changed, so the backend admits it when
+  /// it connects and uses its current name. It does not dial the contact.
+  void updateContact({required Contact contact});
 
   Future<VideoCapabilities> videoCapabilities();
 }

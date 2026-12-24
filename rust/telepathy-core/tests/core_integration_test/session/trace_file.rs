@@ -6,8 +6,8 @@
 //! test in its own.
 
 use crate::common::{
-    ClientHarness, DEFAULT_SAMPLE_RATE, build_client_with_lookup_contacts, shared_relay_map,
-    wait_for_connected, wait_for_room_join_count, wait_for_slot_idle,
+    ClientHarness, DEFAULT_SAMPLE_RATE, build_client, shared_relay_map, wait_for_connected,
+    wait_for_room_join_count, wait_for_slot_idle,
 };
 use crate::scripted_peer::{ScriptedAttachment, ScriptedControl, ScriptedPeer};
 use iroh::SecretKey;
@@ -74,7 +74,7 @@ impl TracedClient {
         let peer_key = SecretKey::generate();
         let contact = Contact::new("Zoë Müller".into(), peer_key.public().to_string()).unwrap();
         let states = Arc::new(Mutex::new(Vec::new()));
-        let client = build_client_with_lookup_contacts(
+        let client = build_client(
             shared_relay_map(),
             key,
             vec![contact.clone()],

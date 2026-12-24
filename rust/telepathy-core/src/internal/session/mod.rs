@@ -21,7 +21,7 @@ use crate::internal::room::RoomRegistry;
 use crate::internal::runtime::RuntimeIntent;
 use crate::internal::video::VideoSessions;
 use crate::internal::{Result, error::ErrorKind};
-use crate::types::{SessionStatus, VideoTerminalReason};
+use crate::types::{Contact, SessionStatus, VideoTerminalReason};
 use futures_util::StreamExt;
 use iroh::endpoint::{Connection, Path, RecvStream};
 use iroh::{PublicKey, TransportAddr};
@@ -83,6 +83,14 @@ where
             events,
             calls,
         }
+    }
+
+    /// A session keeps the contact it was admitted with. Messages for the user
+    /// name the contact as the user has it now, which a rename may have changed.
+    fn current_contact(&self, admitted: &Contact) -> Contact {
+        self.runtime
+            .contact(admitted.peer_id)
+            .unwrap_or_else(|| admitted.clone())
     }
 }
 

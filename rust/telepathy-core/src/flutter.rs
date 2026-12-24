@@ -8,16 +8,18 @@ use crate::internal::TelepathyHandle;
 use crate::internal::runtime::PreparedIdentitySwitch as InternalPreparedIdentitySwitch;
 use crate::overlay::Overlay;
 pub use crate::types::*;
+use flutter_rust_bridge::for_generated::anyhow;
 use flutter_rust_bridge::{DartFnFuture, frb};
 use std::sync::Arc;
 pub use telepathy_audio::Host;
 use telepathy_audio::devices::CpalAudioHost;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+use tracing::error;
 
-type DartVoid<A> = Arc<Mutex<dyn Fn(A) -> DartFnFuture<()> + Send>>;
-type DartMethod<A, R> = Arc<Mutex<dyn Fn(A) -> DartFnFuture<R> + Send>>;
+type DartVoid<A> = Arc<Mutex<dyn Fn(A) -> DartFnFuture<anyhow::Result<()>> + Send>>;
 type AcceptCallArgs = (String, Option<Vec<u8>>, FrontendNotify);
+type AcceptCall = Arc<Mutex<dyn Fn(AcceptCallArgs) -> DartFnFuture<anyhow::Result<bool>> + Send>>;
 type SessionStatusArgs = (String, SessionStatus);
 type ManagerActiveArgs = ManagerState;
 
@@ -157,16 +159,29 @@ impl Telepathy {
         self.handle.shutdown().await;
     }
 
-    /// Sets the signing key (called when the profile changes)
-    pub async fn set_identity(&self, key: Vec<u8>) -> Result<(), DartError> {
+    /// Sets the signing key and the contacts that belong to it. The manager dials
+    /// all of them when it starts.
+    pub async fn set_identity(
+        &self,
+        key: Vec<u8>,
+        contacts: Vec<Contact>,
+    ) -> Result<(), DartError> {
         self.handle
             .set_identity(
                 &(key
                     .try_into()
                     .map_err(|_| DartError::from(IDENTITY_KEY_LENGTH_MESSAGE.to_string()))?),
+                contacts,
             )
             .await
             .map_err(DartError::from)
+    }
+
+    /// Records a contact that was added or changed, so the backend admits it when
+    /// it connects and uses its current name. It does not dial the contact.
+    #[frb(sync)]
+    pub fn update_contact(&self, contact: &Contact) {
+        self.handle.update_contact(contact)
     }
 
     /// Retires one contact (called when it is deleted): its session, dial and
@@ -301,19 +316,13 @@ impl Telepathy {
 #[frb(opaque)]
 pub struct FlutterCallbacks {
     /// Prompts the user to accept a call
-    accept_call: DartMethod<AcceptCallArgs, bool>,
-
-    /// Fetches a contact from the front end
-    get_contact: DartMethod<Vec<u8>, Option<Contact>>,
+    accept_call: AcceptCall,
 
     /// Notifies the frontend that the call has disconnected or reconnected
     call_state: DartVoid<CallState>,
 
     /// Alerts the UI when the status of a session changes
     session_status: DartVoid<SessionStatusArgs>,
-
-    /// Starts a session for each of the UI's contacts
-    get_contacts: DartMethod<(), Vec<Contact>>,
 
     /// Used to report statistics to the frontend
     statistics: DartVoid<Statistics>,
@@ -329,24 +338,21 @@ pub struct FlutterCallbacks {
 
 impl FlutterCallbacks {
     #[frb(sync)]
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
-        accept_call: impl Fn(AcceptCallArgs) -> DartFnFuture<bool> + Send + 'static,
-        get_contact: impl Fn(Vec<u8>) -> DartFnFuture<Option<Contact>> + Send + 'static,
-        call_state: impl Fn(CallState) -> DartFnFuture<()> + Send + 'static,
-        session_status: impl Fn(SessionStatusArgs) -> DartFnFuture<()> + Send + 'static,
-        get_contacts: impl Fn(()) -> DartFnFuture<Vec<Contact>> + Send + 'static,
-        statistics: impl Fn(Statistics) -> DartFnFuture<()> + Send + 'static,
-        message_received: impl Fn(ChatMessage) -> DartFnFuture<()> + Send + 'static,
-        manager_active: impl Fn(ManagerActiveArgs) -> DartFnFuture<()> + Send + 'static,
-        video_lifecycle: impl Fn(VideoLifecycleEvent) -> DartFnFuture<()> + Send + 'static,
+        accept_call: impl Fn(AcceptCallArgs) -> DartFnFuture<anyhow::Result<bool>> + Send + 'static,
+        call_state: impl Fn(CallState) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
+        session_status: impl Fn(SessionStatusArgs) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
+        statistics: impl Fn(Statistics) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
+        message_received: impl Fn(ChatMessage) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
+        manager_active: impl Fn(ManagerActiveArgs) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
+        video_lifecycle: impl Fn(VideoLifecycleEvent) -> DartFnFuture<anyhow::Result<()>>
+        + Send
+        + 'static,
     ) -> Self {
         Self {
             accept_call: Arc::new(Mutex::new(accept_call)),
-            get_contact: Arc::new(Mutex::new(get_contact)),
             call_state: Arc::new(Mutex::new(call_state)),
             session_status: Arc::new(Mutex::new(session_status)),
-            get_contacts: Arc::new(Mutex::new(get_contacts)),
             statistics: Arc::new(Mutex::new(statistics)),
             message_received: Arc::new(Mutex::new(message_received)),
             manager_active: Arc::new(Mutex::new(manager_active)),
@@ -360,10 +366,11 @@ pub struct FlutterStatisticsCallback {
     inner: DartVoid<Statistics>,
 }
 
+/// Delivers one observation. The bridge returns an exception the callback threw
+/// as an error, which costs that observation alone. A signature without the
+/// `Result` would make the bridge panic in the task that delivers all of them.
 async fn notify<A>(void: &DartVoid<A>, args: A) {
-    (void.lock().await)(args).await
-}
-
-async fn invoke<A, R>(method: &DartMethod<A, R>, args: A) -> R {
-    (method.lock().await)(args).await
+    if let Err(error) = (void.lock().await)(args).await {
+        error!(event = "frontend_callback_failed", %error);
+    }
 }

@@ -6,11 +6,10 @@ use crate::common::{
     CallbackCapturingAudioHost, ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, Observe,
     OutputOpenGate, PendingAcceptProbe, RecordingCoreCallbacks, StreamErrorProbe,
     TwoClientShutdownGuard, accept_call, assert_call_slot_idle, build_client,
-    build_client_with_accept_probe, build_client_with_lookup_contacts,
-    build_client_with_options_and_initial_contacts, call_state_snapshot, in_process_network_config,
-    init_test_tracing, log_lines_containing, observe, shared_relay_map, start_ready_manager,
-    wait_for_connected, wait_for_initial_sessions, wait_for_log_line, wait_for_log_line_count,
-    wait_for_sessions, wait_for_stable_session_pair,
+    build_client_with_accept_probe, build_client_with_options, call_state_snapshot,
+    in_process_network_config, init_test_tracing, log_lines_containing, observe, shared_relay_map,
+    start_ready_manager, wait_for_connected, wait_for_initial_sessions, wait_for_log_line,
+    wait_for_log_line_count, wait_for_sessions, wait_for_stable_session_pair,
 };
 use crate::scripted_peer::{ScriptedFrame, ScriptedPeer};
 use iroh::{RelayMap, SecretKey};
@@ -26,11 +25,9 @@ use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig, ScreenshareConfig, SessionStatus};
 
 /// Minimal callback set whose accept prompt is `accept_handle`: every observation
-/// resolves immediately and contact lookups fall back to `contacts`. Mirrors
-/// `recording_callbacks` in `common.rs` minus the probes this module does not need
+/// resolves immediately. Mirrors `recording_callbacks` in `common.rs` minus the probes this module does not need
 /// (the shared constructor has no control point for the prompt task).
 fn callbacks_with_accept_handle(
-    contacts: Vec<Contact>,
     call_states: Arc<Mutex<Vec<CallState>>>,
     accept_handle: fn() -> tokio::task::JoinHandle<bool>,
 ) -> RecordingCoreCallbacks {
@@ -42,14 +39,12 @@ fn callbacks_with_accept_handle(
     });
 
     RecordingCoreCallbacks {
-        contacts,
         call_state: Some(call_state),
         get_accept_handle: Some(accept_call(move |_, _, _| accept_handle())),
         session_status: None,
         manager_state: None,
         video_lifecycle: None,
         message_received: None,
-        get_contact: None,
         statistics: None,
         exact_lifecycle: None,
     }
@@ -69,7 +64,7 @@ where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     let network_config = in_process_network_config(0, relay_map);
-    let callbacks = callbacks_with_accept_handle(contacts, call_states, accept_handle);
+    let callbacks = callbacks_with_accept_handle(call_states, accept_handle);
     let mut telepathy: common::RecordingTelepathyHandle<H> = TelepathyHandle::new(
         host,
         &network_config,
@@ -78,12 +73,11 @@ where
         codec_config,
         callbacks,
     );
-    start_ready_manager(&mut telepathy, &identity).await;
+    start_ready_manager(&mut telepathy, &identity, &contacts).await;
 
     ClientHarness {
         telepathy,
         is_active: Arc::new(AtomicBool::new(false)),
-        contact_lookup_probe: Default::default(),
         session_status_probe: Default::default(),
     }
 }
@@ -578,7 +572,7 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
 
     let accept_probe_b = PendingAcceptProbe::default();
 
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -587,11 +581,10 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
         call_states_a.clone(),
     )
     .await;
-    let client_b = build_client_with_options_and_initial_contacts(
+    let client_b = build_client_with_options(
         relay_map,
         key_b,
         vec![contact_a.clone()],
-        vec![],
         &codec_config,
         mock_host(),
         call_states_b.clone(),
@@ -718,7 +711,7 @@ async fn race_call_negotiation_crossing_hang_up_goodbye_ends_next_call_on_one_si
         Contact::new("Bartholomew Okafor".to_string(), peer_b.clone()).expect("contact b invalid");
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],

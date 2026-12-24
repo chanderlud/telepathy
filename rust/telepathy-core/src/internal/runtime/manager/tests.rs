@@ -44,7 +44,9 @@ fn contact(nickname: &str) -> Contact {
 async fn ready(core: &Core) -> (Receiver<(PublicKey, u64)>, DirectoryHandle) {
     let runtime = &core.runtime;
     assert!(runtime.mark_manager_started());
-    runtime.set_identity(SecretKey::generate()).await;
+    runtime
+        .set_identity(SecretKey::generate(), Vec::new())
+        .await;
     let (queue, starts) = channel(START_QUEUE_CAPACITY);
     let directory = directory(core);
     assert!(
@@ -173,7 +175,7 @@ async fn committing_prepare_supersedes_a_start_stalled_on_a_full_queue() {
         .expect("commit must finish once the replacement is ready")
         .expect("apply the replacement runtime");
     assert!(
-        runtime.desired_runtime().unwrap().contacts.is_empty(),
+        runtime.contact(late.peer_id).is_none(),
         "no contact recorded under the old identity may reach the replacement"
     );
 }

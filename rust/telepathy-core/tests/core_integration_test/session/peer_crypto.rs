@@ -1,6 +1,4 @@
-use crate::common::{
-    DEFAULT_SAMPLE_RATE, build_client_with_lookup_contacts, shared_address_lookup, shared_relay_map,
-};
+use crate::common::{DEFAULT_SAMPLE_RATE, build_client, shared_address_lookup, shared_relay_map};
 use iroh::endpoint::{ConnectingError, Connection, ConnectionError, presets};
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
 use rustls::crypto::aws_lc_rs::{self, kx_group};
@@ -49,7 +47,7 @@ async fn classical_peer_is_rejected_in_both_roles_over_classical_relay() {
     timeout(Duration::from_secs(20), async {
         classical.online().await;
         shared_address_lookup().add_endpoint_info(classical.addr());
-        let client = build_client_with_lookup_contacts(
+        let client = build_client(
             relays,
             identity,
             vec![contact.clone()],
@@ -79,10 +77,6 @@ async fn classical_peer_is_rejected_in_both_roles_over_classical_relay() {
             .session_status_probe
             .wait_for(classical_id.as_bytes(), SessionStatus::Inactive)
             .await;
-        assert_eq!(
-            client.contact_lookup_probe.count(classical_id.as_bytes()),
-            0
-        );
         let error = client
             .telepathy
             .start_call(&contact)

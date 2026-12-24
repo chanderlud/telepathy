@@ -121,7 +121,6 @@ impl CallbackPark {
 /// is armed. Mirrors `recording_callbacks` in `common.rs`, which has no
 /// control point for statistics or chat delivery.
 fn parked_callbacks(
-    contacts: Vec<Contact>,
     call_states: Arc<Mutex<Vec<CallState>>>,
     park: CallbackPark,
 ) -> RecordingCoreCallbacks {
@@ -132,7 +131,6 @@ fn parked_callbacks(
         })
     });
     let mut callbacks = RecordingCoreCallbacks::default();
-    callbacks.contacts = contacts;
     callbacks.call_state = Some(call_state);
     match park.callback {
         ParkedCallback::Statistics => callbacks.statistics = Some(park.hook()),
@@ -159,7 +157,7 @@ async fn build_client_with_park(
     park: CallbackPark,
 ) -> ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>> {
     let network_config = in_process_network_config(0, relay_map);
-    let mock = parked_callbacks(contacts, call_states, park);
+    let mock = parked_callbacks(call_states, park);
     let mut telepathy: common::RecordingTelepathyHandle<_> = TelepathyHandle::new(
         mock_host(),
         &network_config,
@@ -168,12 +166,11 @@ async fn build_client_with_park(
         codec_config,
         mock,
     );
-    start_ready_manager(&mut telepathy, &identity).await;
+    start_ready_manager(&mut telepathy, &identity, &contacts).await;
 
     ClientHarness {
         telepathy,
         is_active: Arc::new(AtomicBool::new(false)),
-        contact_lookup_probe: Default::default(),
         session_status_probe: Default::default(),
     }
 }

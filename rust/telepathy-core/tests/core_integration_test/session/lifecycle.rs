@@ -1,13 +1,13 @@
 use crate::common::{
     DEFAULT_SAMPLE_RATE, ManagerLifecycle, PendingAcceptProbe, TwoClientShutdownGuard,
     assert_no_busy_end, assert_no_call_ended_before_connected, build_client,
-    build_client_with_accept_probe, build_client_with_lookup_contacts, build_client_with_options,
-    build_client_with_options_and_initial_contacts, call_state_snapshot, init_test_tracing,
-    shared_address_lookup, shared_relay_map, wait_for_active_transport, wait_for_connected,
-    wait_for_initial_sessions, wait_for_log_line, wait_for_sessions, wait_for_slot_idle,
-    wait_for_stable_session_pair,
+    build_client_with_accept_probe, build_client_with_options, call_state_snapshot,
+    init_test_tracing, shared_address_lookup, shared_relay_map, wait_for_active_transport,
+    wait_for_connected, wait_for_initial_sessions, wait_for_log_line, wait_for_sessions,
+    wait_for_slot_idle, wait_for_stable_session_pair,
 };
 
+use crate::scripted_peer::{SESSION_ALPN, bind_scripted_peer, open_scripted_session};
 use iroh::SecretKey;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
@@ -35,7 +35,7 @@ async fn session_collision_doesnt_fail() {
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -50,7 +50,7 @@ async fn session_collision_doesnt_fail() {
     )
     .await;
 
-    let client_b = build_client_with_lookup_contacts(
+    let client_b = build_client(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -156,7 +156,7 @@ async fn stale_predecessor_promotes_same_identity_replacement_and_allows_call() 
         .await
         .expect("client_a should register the predecessor");
 
-    let replacement_client_b = build_client_with_lookup_contacts(
+    let replacement_client_b = build_client(
         relay_map,
         replacement_key_b,
         vec![contact_a.clone()],
@@ -275,7 +275,7 @@ async fn buffered_candidate_hello_is_negotiated_after_predecessor_finishes() {
     .await;
     // Only A dials the predecessor. B can then stop this accepted session
     // without removing a desired contact and restarting its endpoint.
-    let old_client_b = build_client_with_lookup_contacts(
+    let old_client_b = build_client(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -663,7 +663,7 @@ async fn stale_session_with_fresh_replacement_does_not_send_busy() {
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
 
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -678,7 +678,7 @@ async fn stale_session_with_fresh_replacement_does_not_send_busy() {
     )
     .await;
 
-    let client_b = build_client_with_lookup_contacts(
+    let client_b = build_client(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -710,7 +710,7 @@ async fn stale_session_with_fresh_replacement_does_not_send_busy() {
         .join_room(vec![peer_a.to_string(), peer_b.to_string()])
         .await
         .expect("callee should join a room containing the caller");
-    let replacement_a = build_client_with_lookup_contacts(
+    let replacement_a = build_client(
         relay_map,
         replacement_key,
         vec![contact_b.clone()],
@@ -776,7 +776,7 @@ async fn stale_session_with_no_replacement_closes_connection_promptly() {
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let accept_probe_b = PendingAcceptProbe::default();
 
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -791,11 +791,10 @@ async fn stale_session_with_no_replacement_closes_connection_promptly() {
     )
     .await;
 
-    let client_b = build_client_with_options_and_initial_contacts(
+    let client_b = build_client_with_options(
         relay_map,
         key_b,
         vec![contact_a.clone()],
-        vec![],
         &codec_config,
         MockAudioHost::new(
             MockAudioInput::default(),
@@ -1220,7 +1219,7 @@ async fn shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap() 
     let peer_a = contact_a.get_peer_id();
     let peer_b = contact_b.get_peer_id();
 
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -1234,41 +1233,21 @@ async fn shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap() 
         Arc::new(Mutex::new(Vec::new())),
     )
     .await;
-    let client_b = build_client_with_lookup_contacts(
-        relay_map,
-        key_b,
-        vec![contact_a.clone()],
-        &codec_config,
-        MockAudioHost::new(
-            MockAudioInput::default(),
-            DEFAULT_SAMPLE_RATE,
-            MockAudioOutput,
-            DEFAULT_SAMPLE_RATE,
-        ),
-        Arc::new(Mutex::new(Vec::new())),
-    )
-    .await;
-    let shutdown_guard = TwoClientShutdownGuard {
-        a: &client_a,
-        b: &client_b,
-        dropped: AtomicBool::new(false),
-    };
-
-    client_b.session_status_probe.park_connecting();
-    client_b.telepathy.start_session(&contact_a).await;
-    client_b
+    let endpoint_b = bind_scripted_peer(relay_map, key_b).await;
+    let _session = open_scripted_session(&endpoint_b, peer_a).await;
+    client_a
         .session_status_probe
-        .wait_for(peer_a.as_bytes(), SessionStatus::Connecting)
+        .wait_for(
+            peer_b.as_bytes(),
+            SessionStatus::Connected {
+                relayed: false,
+                remote_address: String::new(),
+            },
+        )
         .await;
 
-    client_a.telepathy.start_session(&contact_b).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
-
-    // Outbound initialization looks up the contact after QUIC connects and
-    // before opening the stream that the deferred listener is waiting for.
-    client_b.contact_lookup_probe.park_next(peer_a.as_bytes());
-    client_b.session_status_probe.release_connecting();
-    client_b.contact_lookup_probe.wait_parked().await;
+    // Bob connects again and never opens the stream the deferred listener waits for.
+    let _silent = endpoint_b.connect(peer_a, SESSION_ALPN).await.unwrap();
     wait_for_log_line(
         &[
             "session_collision_deferred_candidate",
@@ -1282,20 +1261,12 @@ async fn shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap() 
     let target_shutdown =
         tokio::time::timeout(Duration::from_secs(5), client_a.telepathy.shutdown()).await;
 
-    client_b.contact_lookup_probe.release_parked();
-    let (cleanup_a, cleanup_b) = tokio::join!(
-        tokio::time::timeout(Duration::from_secs(15), client_a.telepathy.shutdown()),
-        tokio::time::timeout(Duration::from_secs(15), client_b.telepathy.shutdown()),
-    );
-    shutdown_guard.disarm();
-    drop(shutdown_guard);
+    endpoint_b.close().await;
 
     assert!(
         target_shutdown.is_ok(),
         "target shutdown must cancel its deferred listener candidate before stream bootstrap"
     );
-    assert!(cleanup_a.is_ok(), "target cleanup shutdown must complete");
-    assert!(cleanup_b.is_ok(), "remote cleanup shutdown must complete");
     assert_eq!(client_a.telepathy.session_id(&peer_b).await, None);
     assert_eq!(
         client_a

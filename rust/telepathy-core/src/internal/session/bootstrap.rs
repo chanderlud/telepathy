@@ -55,23 +55,7 @@ where
             None => directory.outbound_generation(peer).await,
         };
 
-        // The lookup is the frontend's answer, so it must not hold a drain: an
-        // iteration that ends while it is pending closes the connection.
-        let contact_option = select! {
-            biased;
-            _ = self.runtime.stop_manager.cancelled() => None,
-            _ = iteration_scope.cancelled() => None,
-            _ = peer_scope.cancelled() => None,
-            contact = self.callbacks.get_contact(peer.to_vec()) => contact,
-        };
-        if iteration_scope.is_cancelled()
-            || self.runtime.stop_manager.is_cancelled()
-            || peer_scope.is_cancelled()
-        {
-            connection.close(VarInt::from_u32(0), b"manager stopped");
-            return Ok(());
-        }
-        let contact = contact_option.unwrap_or_else(|| {
+        let contact = self.runtime.contact(peer).unwrap_or_else(|| {
             // there may be no contact for members of a group
             debug!(event = "group_contact_created", peer.id = %peer);
             Contact {
@@ -430,7 +414,7 @@ where
         if pending_call_ended {
             warn!(event = "session_error_while_call_pending_candidate_aborted");
             let message = CallEndMessage::from_text(peer_goodbye_reason_message(
-                &contact.nickname,
+                &self.current_contact(&contact).nickname,
                 GoodbyeReason::SessionStopped,
             ));
             self.events

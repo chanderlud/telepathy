@@ -23,13 +23,9 @@ pub enum Command {
         nickname: String,
         peer_id: String,
     },
+    /// Deletes the contact as the app does, which also ends its session.
     RemoveContact {
         id: String,
-        /// Also stops the contact's session, as deleting a contact in the app
-        /// does. The contact leaves the lookup table first, so no lookup that
-        /// starts after this command can still find it.
-        #[serde(default)]
-        stop_session: bool,
     },
     StartManager,
     RestartManager,
@@ -158,13 +154,7 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         match parse(r#"{"id":"2","cmd":"remove_contact","args":{"id":"zoë"}}"#) {
-            Command::RemoveContact { id, stop_session } => {
-                assert_eq!(id, "zoë");
-                assert!(
-                    !stop_session,
-                    "remove_contact only edits the contact list by default"
-                );
-            }
+            Command::RemoveContact { id } => assert_eq!(id, "zoë"),
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -172,12 +162,12 @@ mod tests {
     #[test]
     fn stall_commands_parse_and_are_control_commands() {
         let stall = parse(
-            r#"{"id":"3","cmd":"stall_callback","args":{"kind":"get_contact","contact_id":"bob"}}"#,
+            r#"{"id":"3","cmd":"stall_callback","args":{"kind":"session_connecting","contact_id":"bob"}}"#,
         );
         assert!(stall.is_control());
         assert!(matches!(
             stall,
-            Command::StallCallback { kind: StallKind::GetContact, contact_id: Some(ref id) } if id == "bob"
+            Command::StallCallback { kind: StallKind::SessionConnecting, contact_id: Some(ref id) } if id == "bob"
         ));
 
         let release =

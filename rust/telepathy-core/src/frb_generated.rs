@@ -44,7 +44,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1812352311;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1527156996;
 
 // Section: executor
 
@@ -1152,54 +1152,6 @@ fn wire__crate__types__Contact_id_impl(
         },
     )
 }
-fn wire__crate__types__Contact_id_eq_impl(
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "Contact_id_eq",
-            port: None,
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_that = <RustOpaqueMoi<
-                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Contact>,
-            >>::sse_decode(&mut deserializer);
-            let api_id = <Vec<u8>>::sse_decode(&mut deserializer);
-            deserializer.end();
-            transform_result_sse::<_, ()>((move || {
-                let mut api_that_guard = None;
-                let decode_indices_ =
-                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
-                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
-                            &api_that, 0, false,
-                        ),
-                    ]);
-                for i in decode_indices_ {
-                    match i {
-                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
-                        _ => unreachable!(),
-                    }
-                }
-                let api_that_guard = api_that_guard.unwrap();
-                let output_ok =
-                    Ok::<_, ()>(crate::types::Contact::id_eq(&*api_that_guard, api_id))?;
-                std::result::Result::Ok(output_ok)
-            })())
-        },
-    )
-}
 fn wire__crate__types__Contact_new_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -1523,16 +1475,14 @@ fn wire__crate__flutter__FlutterCallbacks_new_impl(
             let message = unsafe { flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(ptr_, rust_vec_len_, data_len_) };
             let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_accept_call = decode_DartFn_Inputs_record_string_opt_list_prim_u_8_strict_auto_owned_rust_opaque_flutter_rust_bridgefor_generated_rust_auto_opaque_inner_frontend_notify_Output_bool_AnyhowException(<flutter_rust_bridge::DartOpaque>::sse_decode(&mut deserializer));
-let api_get_contact = decode_DartFn_Inputs_list_prim_u_8_strict_Output_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact_AnyhowException(<flutter_rust_bridge::DartOpaque>::sse_decode(&mut deserializer));
 let api_call_state = decode_DartFn_Inputs_call_state_Output_unit_AnyhowException(<flutter_rust_bridge::DartOpaque>::sse_decode(&mut deserializer));
 let api_session_status = decode_DartFn_Inputs_record_string_session_status_Output_unit_AnyhowException(<flutter_rust_bridge::DartOpaque>::sse_decode(&mut deserializer));
-let api_get_contacts = decode_DartFn_Inputs_unit_Output_list_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact_AnyhowException(<flutter_rust_bridge::DartOpaque>::sse_decode(&mut deserializer));
 let api_statistics = decode_DartFn_Inputs_statistics_Output_unit_AnyhowException(<flutter_rust_bridge::DartOpaque>::sse_decode(&mut deserializer));
 let api_message_received = decode_DartFn_Inputs_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerChatMessage_Output_unit_AnyhowException(<flutter_rust_bridge::DartOpaque>::sse_decode(&mut deserializer));
 let api_manager_active = decode_DartFn_Inputs_manager_state_Output_unit_AnyhowException(<flutter_rust_bridge::DartOpaque>::sse_decode(&mut deserializer));
 let api_video_lifecycle = decode_DartFn_Inputs_video_lifecycle_event_Output_unit_AnyhowException(<flutter_rust_bridge::DartOpaque>::sse_decode(&mut deserializer));deserializer.end();
                 transform_result_sse::<_, ()>((move || {
-                     let output_ok = Ok::<_, ()>(crate::flutter::FlutterCallbacks::new(api_accept_call, api_get_contact, api_call_state, api_session_status, api_get_contacts, api_statistics, api_message_received, api_manager_active, api_video_lifecycle))?;   std::result::Result::Ok(output_ok)
+                     let output_ok = Ok::<_, ()>(crate::flutter::FlutterCallbacks::new(api_accept_call, api_call_state, api_session_status, api_statistics, api_message_received, api_manager_active, api_video_lifecycle))?;   std::result::Result::Ok(output_ok)
                 })()) })
 }
 fn wire__crate__player__FlutterSoundHandle_cancel_impl(
@@ -4664,6 +4614,7 @@ fn wire__crate__flutter__Telepathy_set_identity_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Telepathy>,
             >>::sse_decode(&mut deserializer);
             let api_key = <Vec<u8>>::sse_decode(&mut deserializer);
+            let api_contacts = <Vec<Contact>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::types::DartError>(
@@ -4685,9 +4636,12 @@ fn wire__crate__flutter__Telepathy_set_identity_impl(
                             }
                         }
                         let api_that_guard = api_that_guard.unwrap();
-                        let output_ok =
-                            crate::flutter::Telepathy::set_identity(&*api_that_guard, api_key)
-                                .await?;
+                        let output_ok = crate::flutter::Telepathy::set_identity(
+                            &*api_that_guard,
+                            api_key,
+                            api_contacts,
+                        )
+                        .await?;
                         std::result::Result::Ok(output_ok)
                     })()
                     .await,
@@ -5592,6 +5546,68 @@ fn wire__crate__flutter__Telepathy_stop_video_source_impl(
         },
     )
 }
+fn wire__crate__flutter__Telepathy_update_contact_impl(
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_sync::<flutter_rust_bridge::for_generated::SseCodec, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "Telepathy_update_contact",
+            port: None,
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Sync,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Telepathy>,
+            >>::sse_decode(&mut deserializer);
+            let api_contact = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Contact>,
+            >>::sse_decode(&mut deserializer);
+            deserializer.end();
+            transform_result_sse::<_, ()>((move || {
+                let mut api_that_guard = None;
+                let mut api_contact_guard = None;
+                let decode_indices_ =
+                    flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_that, 0, false,
+                        ),
+                        flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                            &api_contact,
+                            1,
+                            false,
+                        ),
+                    ]);
+                for i in decode_indices_ {
+                    match i {
+                        0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                        1 => api_contact_guard = Some(api_contact.lockable_decode_sync_ref()),
+                        _ => unreachable!(),
+                    }
+                }
+                let api_that_guard = api_that_guard.unwrap();
+                let api_contact_guard = api_contact_guard.unwrap();
+                let output_ok = Ok::<_, ()>({
+                    crate::flutter::Telepathy::update_contact(
+                        &*api_that_guard,
+                        &*api_contact_guard,
+                    );
+                })?;
+                std::result::Result::Ok(output_ok)
+            })())
+        },
+    )
+}
 fn wire__crate__flutter__Telepathy_video_capabilities_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -5947,10 +5963,17 @@ fn wire__crate__flutter__utils__validate_peer_id_impl(
 
 fn decode_DartFn_Inputs_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerChatMessage_Output_unit_AnyhowException(
     dart_opaque: flutter_rust_bridge::DartOpaque,
-) -> impl Fn(ChatMessage) -> flutter_rust_bridge::DartFnFuture<()> {
+) -> impl Fn(
+    ChatMessage,
+) -> flutter_rust_bridge::DartFnFuture<
+    std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error>,
+> {
     use flutter_rust_bridge::IntoDart;
 
-    async fn body(dart_opaque: flutter_rust_bridge::DartOpaque, arg0: ChatMessage) -> () {
+    async fn body(
+        dart_opaque: flutter_rust_bridge::DartOpaque,
+        arg0: ChatMessage,
+    ) -> std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error> {
         let args = vec![arg0.into_into_dart().into_dart()];
         let message = FLUTTER_RUST_BRIDGE_HANDLER
             .dart_fn_invoke(dart_opaque, args)
@@ -5966,7 +5989,6 @@ fn decode_DartFn_Inputs_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRu
             _ => unreachable!(),
         };
         deserializer.end();
-        let ans = ans.expect("Dart throws exception but Rust side assume it is not failable");
         ans
     }
 
@@ -5979,13 +6001,17 @@ fn decode_DartFn_Inputs_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRu
 }
 fn decode_DartFn_Inputs_call_state_Output_unit_AnyhowException(
     dart_opaque: flutter_rust_bridge::DartOpaque,
-) -> impl Fn(crate::types::CallState) -> flutter_rust_bridge::DartFnFuture<()> {
+) -> impl Fn(
+    crate::types::CallState,
+) -> flutter_rust_bridge::DartFnFuture<
+    std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error>,
+> {
     use flutter_rust_bridge::IntoDart;
 
     async fn body(
         dart_opaque: flutter_rust_bridge::DartOpaque,
         arg0: crate::types::CallState,
-    ) -> () {
+    ) -> std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error> {
         let args = vec![arg0.into_into_dart().into_dart()];
         let message = FLUTTER_RUST_BRIDGE_HANDLER
             .dart_fn_invoke(dart_opaque, args)
@@ -6001,7 +6027,6 @@ fn decode_DartFn_Inputs_call_state_Output_unit_AnyhowException(
             _ => unreachable!(),
         };
         deserializer.end();
-        let ans = ans.expect("Dart throws exception but Rust side assume it is not failable");
         ans
     }
 
@@ -6012,47 +6037,19 @@ fn decode_DartFn_Inputs_call_state_Output_unit_AnyhowException(
         ))
     }
 }
-fn decode_DartFn_Inputs_list_prim_u_8_strict_Output_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact_AnyhowException(
-    dart_opaque: flutter_rust_bridge::DartOpaque,
-) -> impl Fn(Vec<u8>) -> flutter_rust_bridge::DartFnFuture<Option<Contact>> {
-    use flutter_rust_bridge::IntoDart;
-
-    async fn body(dart_opaque: flutter_rust_bridge::DartOpaque, arg0: Vec<u8>) -> Option<Contact> {
-        let args = vec![arg0.into_into_dart().into_dart()];
-        let message = FLUTTER_RUST_BRIDGE_HANDLER
-            .dart_fn_invoke(dart_opaque, args)
-            .await;
-
-        let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-        let action = deserializer.cursor.read_u8().unwrap();
-        let ans = match action {
-            0 => std::result::Result::Ok(<Option<Contact>>::sse_decode(&mut deserializer)),
-            1 => std::result::Result::Err(
-                <flutter_rust_bridge::for_generated::anyhow::Error>::sse_decode(&mut deserializer),
-            ),
-            _ => unreachable!(),
-        };
-        deserializer.end();
-        let ans = ans.expect("Dart throws exception but Rust side assume it is not failable");
-        ans
-    }
-
-    move |arg0: Vec<u8>| {
-        flutter_rust_bridge::for_generated::convert_into_dart_fn_future(body(
-            dart_opaque.clone(),
-            arg0,
-        ))
-    }
-}
 fn decode_DartFn_Inputs_manager_state_Output_unit_AnyhowException(
     dart_opaque: flutter_rust_bridge::DartOpaque,
-) -> impl Fn(crate::types::ManagerState) -> flutter_rust_bridge::DartFnFuture<()> {
+) -> impl Fn(
+    crate::types::ManagerState,
+) -> flutter_rust_bridge::DartFnFuture<
+    std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error>,
+> {
     use flutter_rust_bridge::IntoDart;
 
     async fn body(
         dart_opaque: flutter_rust_bridge::DartOpaque,
         arg0: crate::types::ManagerState,
-    ) -> () {
+    ) -> std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error> {
         let args = vec![arg0.into_into_dart().into_dart()];
         let message = FLUTTER_RUST_BRIDGE_HANDLER
             .dart_fn_invoke(dart_opaque, args)
@@ -6068,7 +6065,6 @@ fn decode_DartFn_Inputs_manager_state_Output_unit_AnyhowException(
             _ => unreachable!(),
         };
         deserializer.end();
-        let ans = ans.expect("Dart throws exception but Rust side assume it is not failable");
         ans
     }
 
@@ -6081,13 +6077,17 @@ fn decode_DartFn_Inputs_manager_state_Output_unit_AnyhowException(
 }
 fn decode_DartFn_Inputs_record_string_opt_list_prim_u_8_strict_auto_owned_rust_opaque_flutter_rust_bridgefor_generated_rust_auto_opaque_inner_frontend_notify_Output_bool_AnyhowException(
     dart_opaque: flutter_rust_bridge::DartOpaque,
-) -> impl Fn((String, Option<Vec<u8>>, FrontendNotify)) -> flutter_rust_bridge::DartFnFuture<bool> {
+) -> impl Fn(
+    (String, Option<Vec<u8>>, FrontendNotify),
+) -> flutter_rust_bridge::DartFnFuture<
+    std::result::Result<bool, flutter_rust_bridge::for_generated::anyhow::Error>,
+> {
     use flutter_rust_bridge::IntoDart;
 
     async fn body(
         dart_opaque: flutter_rust_bridge::DartOpaque,
         arg0: (String, Option<Vec<u8>>, FrontendNotify),
-    ) -> bool {
+    ) -> std::result::Result<bool, flutter_rust_bridge::for_generated::anyhow::Error> {
         let args = vec![arg0.into_into_dart().into_dart()];
         let message = FLUTTER_RUST_BRIDGE_HANDLER
             .dart_fn_invoke(dart_opaque, args)
@@ -6103,7 +6103,6 @@ fn decode_DartFn_Inputs_record_string_opt_list_prim_u_8_strict_auto_owned_rust_o
             _ => unreachable!(),
         };
         deserializer.end();
-        let ans = ans.expect("Dart throws exception but Rust side assume it is not failable");
         ans
     }
 
@@ -6116,13 +6115,17 @@ fn decode_DartFn_Inputs_record_string_opt_list_prim_u_8_strict_auto_owned_rust_o
 }
 fn decode_DartFn_Inputs_record_string_session_status_Output_unit_AnyhowException(
     dart_opaque: flutter_rust_bridge::DartOpaque,
-) -> impl Fn((String, crate::types::SessionStatus)) -> flutter_rust_bridge::DartFnFuture<()> {
+) -> impl Fn(
+    (String, crate::types::SessionStatus),
+) -> flutter_rust_bridge::DartFnFuture<
+    std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error>,
+> {
     use flutter_rust_bridge::IntoDart;
 
     async fn body(
         dart_opaque: flutter_rust_bridge::DartOpaque,
         arg0: (String, crate::types::SessionStatus),
-    ) -> () {
+    ) -> std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error> {
         let args = vec![arg0.into_into_dart().into_dart()];
         let message = FLUTTER_RUST_BRIDGE_HANDLER
             .dart_fn_invoke(dart_opaque, args)
@@ -6138,7 +6141,6 @@ fn decode_DartFn_Inputs_record_string_session_status_Output_unit_AnyhowException
             _ => unreachable!(),
         };
         deserializer.end();
-        let ans = ans.expect("Dart throws exception but Rust side assume it is not failable");
         ans
     }
 
@@ -6151,13 +6153,17 @@ fn decode_DartFn_Inputs_record_string_session_status_Output_unit_AnyhowException
 }
 fn decode_DartFn_Inputs_statistics_Output_unit_AnyhowException(
     dart_opaque: flutter_rust_bridge::DartOpaque,
-) -> impl Fn(crate::types::Statistics) -> flutter_rust_bridge::DartFnFuture<()> {
+) -> impl Fn(
+    crate::types::Statistics,
+) -> flutter_rust_bridge::DartFnFuture<
+    std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error>,
+> {
     use flutter_rust_bridge::IntoDart;
 
     async fn body(
         dart_opaque: flutter_rust_bridge::DartOpaque,
         arg0: crate::types::Statistics,
-    ) -> () {
+    ) -> std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error> {
         let args = vec![arg0.into_into_dart().into_dart()];
         let message = FLUTTER_RUST_BRIDGE_HANDLER
             .dart_fn_invoke(dart_opaque, args)
@@ -6173,7 +6179,6 @@ fn decode_DartFn_Inputs_statistics_Output_unit_AnyhowException(
             _ => unreachable!(),
         };
         deserializer.end();
-        let ans = ans.expect("Dart throws exception but Rust side assume it is not failable");
         ans
     }
 
@@ -6184,47 +6189,19 @@ fn decode_DartFn_Inputs_statistics_Output_unit_AnyhowException(
         ))
     }
 }
-fn decode_DartFn_Inputs_unit_Output_list_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact_AnyhowException(
-    dart_opaque: flutter_rust_bridge::DartOpaque,
-) -> impl Fn(()) -> flutter_rust_bridge::DartFnFuture<Vec<Contact>> {
-    use flutter_rust_bridge::IntoDart;
-
-    async fn body(dart_opaque: flutter_rust_bridge::DartOpaque, arg0: ()) -> Vec<Contact> {
-        let args = vec![arg0.into_into_dart().into_dart()];
-        let message = FLUTTER_RUST_BRIDGE_HANDLER
-            .dart_fn_invoke(dart_opaque, args)
-            .await;
-
-        let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-        let action = deserializer.cursor.read_u8().unwrap();
-        let ans = match action {
-            0 => std::result::Result::Ok(<Vec<Contact>>::sse_decode(&mut deserializer)),
-            1 => std::result::Result::Err(
-                <flutter_rust_bridge::for_generated::anyhow::Error>::sse_decode(&mut deserializer),
-            ),
-            _ => unreachable!(),
-        };
-        deserializer.end();
-        let ans = ans.expect("Dart throws exception but Rust side assume it is not failable");
-        ans
-    }
-
-    move |arg0: ()| {
-        flutter_rust_bridge::for_generated::convert_into_dart_fn_future(body(
-            dart_opaque.clone(),
-            arg0,
-        ))
-    }
-}
 fn decode_DartFn_Inputs_video_lifecycle_event_Output_unit_AnyhowException(
     dart_opaque: flutter_rust_bridge::DartOpaque,
-) -> impl Fn(crate::types::VideoLifecycleEvent) -> flutter_rust_bridge::DartFnFuture<()> {
+) -> impl Fn(
+    crate::types::VideoLifecycleEvent,
+) -> flutter_rust_bridge::DartFnFuture<
+    std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error>,
+> {
     use flutter_rust_bridge::IntoDart;
 
     async fn body(
         dart_opaque: flutter_rust_bridge::DartOpaque,
         arg0: crate::types::VideoLifecycleEvent,
-    ) -> () {
+    ) -> std::result::Result<(), flutter_rust_bridge::for_generated::anyhow::Error> {
         let args = vec![arg0.into_into_dart().into_dart()];
         let message = FLUTTER_RUST_BRIDGE_HANDLER
             .dart_fn_invoke(dart_opaque, args)
@@ -6240,7 +6217,6 @@ fn decode_DartFn_Inputs_video_lifecycle_event_Output_unit_AnyhowException(
             _ => unreachable!(),
         };
         deserializer.end();
-        let ans = ans.expect("Dart throws exception but Rust side assume it is not failable");
         ans
     }
 
@@ -6908,17 +6884,6 @@ impl SseDecode for Option<String> {
     }
 }
 
-impl SseDecode for Option<Contact> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        if (<bool>::sse_decode(deserializer)) {
-            return Some(<Contact>::sse_decode(deserializer));
-        } else {
-            return None;
-        }
-    }
-}
-
 impl SseDecode for Option<RecordingConfig> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -7374,103 +7339,103 @@ fn pde_ffi_dispatcher_primary_impl(
         1 => wire__crate__types__Capabilities_default_impl(port, ptr, rust_vec_len, data_len),
         12 => wire__crate__types__CodecConfig_default_impl(port, ptr, rust_vec_len, data_len),
         23 => wire__crate__types__Contact_get_peer_id_impl(port, ptr, rust_vec_len, data_len),
-        35 => wire__crate__types__FrontendNotify_notified_impl(port, ptr, rust_vec_len, data_len),
-        37 => wire__crate__types__NetworkConfig_default_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__overlay__Overlay_default_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__overlay__Overlay_disable_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__overlay__Overlay_enable_impl(port, ptr, rust_vec_len, data_len),
-        49 => wire__crate__overlay__Overlay_hide_impl(port, ptr, rust_vec_len, data_len),
-        50 => wire__crate__overlay__Overlay_move_overlay_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__overlay__Overlay_new_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__overlay__Overlay_set_background_color_impl(
+        34 => wire__crate__types__FrontendNotify_notified_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__types__NetworkConfig_default_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__overlay__Overlay_default_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__overlay__Overlay_disable_impl(port, ptr, rust_vec_len, data_len),
+        47 => wire__crate__overlay__Overlay_enable_impl(port, ptr, rust_vec_len, data_len),
+        48 => wire__crate__overlay__Overlay_hide_impl(port, ptr, rust_vec_len, data_len),
+        49 => wire__crate__overlay__Overlay_move_overlay_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__overlay__Overlay_new_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__overlay__Overlay_set_background_color_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        54 => wire__crate__overlay__Overlay_set_font_color_impl(port, ptr, rust_vec_len, data_len),
-        55 => wire__crate__overlay__Overlay_set_font_height_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__overlay__Overlay_show_impl(port, ptr, rust_vec_len, data_len),
-        57 => wire__crate__flutter__PreparedIdentitySwitch_commit_impl(
+        53 => wire__crate__overlay__Overlay_set_font_color_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__overlay__Overlay_set_font_height_impl(port, ptr, rust_vec_len, data_len),
+        55 => wire__crate__overlay__Overlay_show_impl(port, ptr, rust_vec_len, data_len),
+        56 => wire__crate__flutter__PreparedIdentitySwitch_commit_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        63 => wire__crate__types__ScreenshareConfig_capabilities_impl(
+        62 => wire__crate__types__ScreenshareConfig_capabilities_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        64 => wire__crate__types__ScreenshareConfig_default_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__types__ScreenshareConfig_new_impl(port, ptr, rust_vec_len, data_len),
-        66 => wire__crate__types__ScreenshareConfig_recording_config_impl(
+        63 => wire__crate__types__ScreenshareConfig_default_impl(port, ptr, rust_vec_len, data_len),
+        64 => wire__crate__types__ScreenshareConfig_new_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__types__ScreenshareConfig_recording_config_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        68 => wire__crate__types__ScreenshareConfig_update_recording_config_impl(
+        67 => wire__crate__types__ScreenshareConfig_update_recording_config_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        69 => wire__crate__types__ScreenshareConfig_video_capabilities_impl(
+        68 => wire__crate__types__ScreenshareConfig_video_capabilities_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        72 => wire__crate__player__SoundPlayer_play_impl(port, ptr, rust_vec_len, data_len),
-        73 => wire__crate__player__SoundPlayer_update_output_device_impl(
+        71 => wire__crate__player__SoundPlayer_play_impl(port, ptr, rust_vec_len, data_len),
+        72 => wire__crate__player__SoundPlayer_update_output_device_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        76 => wire__crate__flutter__Telepathy_audio_test_impl(port, ptr, rust_vec_len, data_len),
-        78 => wire__crate__flutter__Telepathy_end_call_impl(port, ptr, rust_vec_len, data_len),
-        79 => wire__crate__flutter__Telepathy_join_room_impl(port, ptr, rust_vec_len, data_len),
-        80 => wire__crate__flutter__Telepathy_list_devices_impl(port, ptr, rust_vec_len, data_len),
-        84 => wire__crate__flutter__Telepathy_prepare_identity_switch_impl(
+        75 => wire__crate__flutter__Telepathy_audio_test_impl(port, ptr, rust_vec_len, data_len),
+        77 => wire__crate__flutter__Telepathy_end_call_impl(port, ptr, rust_vec_len, data_len),
+        78 => wire__crate__flutter__Telepathy_join_room_impl(port, ptr, rust_vec_len, data_len),
+        79 => wire__crate__flutter__Telepathy_list_devices_impl(port, ptr, rust_vec_len, data_len),
+        83 => wire__crate__flutter__Telepathy_prepare_identity_switch_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        85 => wire__crate__flutter__Telepathy_request_video_source_impl(
+        84 => wire__crate__flutter__Telepathy_request_video_source_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        86 => {
+        85 => {
             wire__crate__flutter__Telepathy_restart_manager_impl(port, ptr, rust_vec_len, data_len)
         }
-        88 => wire__crate__flutter__Telepathy_send_chat_impl(port, ptr, rust_vec_len, data_len),
-        93 => wire__crate__flutter__Telepathy_set_identity_impl(port, ptr, rust_vec_len, data_len),
-        94 => {
+        87 => wire__crate__flutter__Telepathy_send_chat_impl(port, ptr, rust_vec_len, data_len),
+        92 => wire__crate__flutter__Telepathy_set_identity_impl(port, ptr, rust_vec_len, data_len),
+        93 => {
             wire__crate__flutter__Telepathy_set_input_device_impl(port, ptr, rust_vec_len, data_len)
         }
-        96 => wire__crate__flutter__Telepathy_set_model_impl(port, ptr, rust_vec_len, data_len),
-        98 => wire__crate__flutter__Telepathy_set_output_device_impl(
+        95 => wire__crate__flutter__Telepathy_set_model_impl(port, ptr, rust_vec_len, data_len),
+        97 => wire__crate__flutter__Telepathy_set_output_device_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        103 => wire__crate__flutter__Telepathy_shutdown_impl(port, ptr, rust_vec_len, data_len),
-        104 => wire__crate__flutter__Telepathy_start_call_impl(port, ptr, rust_vec_len, data_len),
-        105 => {
+        102 => wire__crate__flutter__Telepathy_shutdown_impl(port, ptr, rust_vec_len, data_len),
+        103 => wire__crate__flutter__Telepathy_start_call_impl(port, ptr, rust_vec_len, data_len),
+        104 => {
             wire__crate__flutter__Telepathy_start_manager_impl(port, ptr, rust_vec_len, data_len)
         }
-        106 => {
+        105 => {
             wire__crate__flutter__Telepathy_start_session_impl(port, ptr, rust_vec_len, data_len)
         }
-        107 => wire__crate__flutter__Telepathy_stop_session_impl(port, ptr, rust_vec_len, data_len),
-        108 => wire__crate__flutter__Telepathy_stop_video_source_impl(
+        106 => wire__crate__flutter__Telepathy_stop_session_impl(port, ptr, rust_vec_len, data_len),
+        107 => wire__crate__flutter__Telepathy_stop_video_source_impl(
             port,
             ptr,
             rust_vec_len,
@@ -7537,71 +7502,71 @@ fn pde_ffi_dispatcher_sync_impl(
         21 => wire__crate__types__CodecConfig_vbr_effort_impl(ptr, rust_vec_len, data_len),
         22 => wire__crate__types__Contact_from_parts_impl(ptr, rust_vec_len, data_len),
         24 => wire__crate__types__Contact_id_impl(ptr, rust_vec_len, data_len),
-        25 => wire__crate__types__Contact_id_eq_impl(ptr, rust_vec_len, data_len),
-        26 => wire__crate__types__Contact_new_impl(ptr, rust_vec_len, data_len),
-        27 => wire__crate__types__Contact_nickname_impl(ptr, rust_vec_len, data_len),
-        28 => wire__crate__types__Contact_output_volume_impl(ptr, rust_vec_len, data_len),
-        29 => wire__crate__types__Contact_peer_id_impl(ptr, rust_vec_len, data_len),
-        30 => wire__crate__types__Contact_pub_clone_impl(ptr, rust_vec_len, data_len),
-        31 => wire__crate__types__Contact_set_nickname_impl(ptr, rust_vec_len, data_len),
-        32 => wire__crate__types__Contact_set_output_volume_impl(ptr, rust_vec_len, data_len),
-        33 => wire__crate__flutter__FlutterCallbacks_new_impl(ptr, rust_vec_len, data_len),
-        34 => wire__crate__player__FlutterSoundHandle_cancel_impl(ptr, rust_vec_len, data_len),
-        36 => wire__crate__types__FrontendNotify_notify_impl(ptr, rust_vec_len, data_len),
-        38 => {
+        25 => wire__crate__types__Contact_new_impl(ptr, rust_vec_len, data_len),
+        26 => wire__crate__types__Contact_nickname_impl(ptr, rust_vec_len, data_len),
+        27 => wire__crate__types__Contact_output_volume_impl(ptr, rust_vec_len, data_len),
+        28 => wire__crate__types__Contact_peer_id_impl(ptr, rust_vec_len, data_len),
+        29 => wire__crate__types__Contact_pub_clone_impl(ptr, rust_vec_len, data_len),
+        30 => wire__crate__types__Contact_set_nickname_impl(ptr, rust_vec_len, data_len),
+        31 => wire__crate__types__Contact_set_output_volume_impl(ptr, rust_vec_len, data_len),
+        32 => wire__crate__flutter__FlutterCallbacks_new_impl(ptr, rust_vec_len, data_len),
+        33 => wire__crate__player__FlutterSoundHandle_cancel_impl(ptr, rust_vec_len, data_len),
+        35 => wire__crate__types__FrontendNotify_notify_impl(ptr, rust_vec_len, data_len),
+        37 => {
             wire__crate__types__NetworkConfig_get_bind_addresses_impl(ptr, rust_vec_len, data_len)
         }
-        39 => wire__crate__types__NetworkConfig_get_dns_endpoint_impl(ptr, rust_vec_len, data_len),
-        40 => wire__crate__types__NetworkConfig_get_dns_origin_domain_impl(
+        38 => wire__crate__types__NetworkConfig_get_dns_endpoint_impl(ptr, rust_vec_len, data_len),
+        39 => wire__crate__types__NetworkConfig_get_dns_origin_domain_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        41 => wire__crate__types__NetworkConfig_get_listen_port_impl(ptr, rust_vec_len, data_len),
-        42 => wire__crate__types__NetworkConfig_get_pkarr_relay_impl(ptr, rust_vec_len, data_len),
-        43 => wire__crate__types__NetworkConfig_get_relays_impl(ptr, rust_vec_len, data_len),
-        44 => wire__crate__types__NetworkConfig_new_impl(ptr, rust_vec_len, data_len),
-        45 => wire__crate__types__NetworkConfig_update_impl(ptr, rust_vec_len, data_len),
-        52 => wire__crate__overlay__Overlay_screen_resolution_impl(ptr, rust_vec_len, data_len),
-        58 => wire__crate__types__RecordingConfig_bitrate_impl(ptr, rust_vec_len, data_len),
-        59 => wire__crate__types__RecordingConfig_device_impl(ptr, rust_vec_len, data_len),
-        60 => wire__crate__types__RecordingConfig_encoder_impl(ptr, rust_vec_len, data_len),
-        61 => wire__crate__types__RecordingConfig_framerate_impl(ptr, rust_vec_len, data_len),
-        62 => wire__crate__types__RecordingConfig_height_impl(ptr, rust_vec_len, data_len),
-        67 => wire__crate__types__ScreenshareConfig_to_bytes_impl(ptr, rust_vec_len, data_len),
-        70 => wire__crate__player__SoundPlayer_host_impl(ptr, rust_vec_len, data_len),
-        71 => wire__crate__player__SoundPlayer_new_impl(ptr, rust_vec_len, data_len),
-        74 => {
+        40 => wire__crate__types__NetworkConfig_get_listen_port_impl(ptr, rust_vec_len, data_len),
+        41 => wire__crate__types__NetworkConfig_get_pkarr_relay_impl(ptr, rust_vec_len, data_len),
+        42 => wire__crate__types__NetworkConfig_get_relays_impl(ptr, rust_vec_len, data_len),
+        43 => wire__crate__types__NetworkConfig_new_impl(ptr, rust_vec_len, data_len),
+        44 => wire__crate__types__NetworkConfig_update_impl(ptr, rust_vec_len, data_len),
+        51 => wire__crate__overlay__Overlay_screen_resolution_impl(ptr, rust_vec_len, data_len),
+        57 => wire__crate__types__RecordingConfig_bitrate_impl(ptr, rust_vec_len, data_len),
+        58 => wire__crate__types__RecordingConfig_device_impl(ptr, rust_vec_len, data_len),
+        59 => wire__crate__types__RecordingConfig_encoder_impl(ptr, rust_vec_len, data_len),
+        60 => wire__crate__types__RecordingConfig_framerate_impl(ptr, rust_vec_len, data_len),
+        61 => wire__crate__types__RecordingConfig_height_impl(ptr, rust_vec_len, data_len),
+        66 => wire__crate__types__ScreenshareConfig_to_bytes_impl(ptr, rust_vec_len, data_len),
+        69 => wire__crate__player__SoundPlayer_host_impl(ptr, rust_vec_len, data_len),
+        70 => wire__crate__player__SoundPlayer_new_impl(ptr, rust_vec_len, data_len),
+        73 => {
             wire__crate__player__SoundPlayer_update_output_volume_impl(ptr, rust_vec_len, data_len)
         }
-        75 => wire__crate__flutter__StartOperation_cancel_impl(ptr, rust_vec_len, data_len),
-        77 => wire__crate__flutter__Telepathy_build_chat_impl(ptr, rust_vec_len, data_len),
-        81 => wire__crate__flutter__Telepathy_new_impl(ptr, rust_vec_len, data_len),
-        82 => wire__crate__flutter__Telepathy_new_start_operation_impl(ptr, rust_vec_len, data_len),
-        83 => wire__crate__flutter__Telepathy_pause_statistics_impl(ptr, rust_vec_len, data_len),
-        87 => wire__crate__flutter__Telepathy_resume_statistics_impl(ptr, rust_vec_len, data_len),
-        89 => wire__crate__flutter__Telepathy_set_contact_output_volume_impl(
+        74 => wire__crate__flutter__StartOperation_cancel_impl(ptr, rust_vec_len, data_len),
+        76 => wire__crate__flutter__Telepathy_build_chat_impl(ptr, rust_vec_len, data_len),
+        80 => wire__crate__flutter__Telepathy_new_impl(ptr, rust_vec_len, data_len),
+        81 => wire__crate__flutter__Telepathy_new_start_operation_impl(ptr, rust_vec_len, data_len),
+        82 => wire__crate__flutter__Telepathy_pause_statistics_impl(ptr, rust_vec_len, data_len),
+        86 => wire__crate__flutter__Telepathy_resume_statistics_impl(ptr, rust_vec_len, data_len),
+        88 => wire__crate__flutter__Telepathy_set_contact_output_volume_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        90 => wire__crate__flutter__Telepathy_set_deafened_impl(ptr, rust_vec_len, data_len),
-        91 => wire__crate__flutter__Telepathy_set_denoise_impl(ptr, rust_vec_len, data_len),
-        92 => wire__crate__flutter__Telepathy_set_efficiency_mode_impl(ptr, rust_vec_len, data_len),
-        95 => wire__crate__flutter__Telepathy_set_input_volume_impl(ptr, rust_vec_len, data_len),
-        97 => wire__crate__flutter__Telepathy_set_muted_impl(ptr, rust_vec_len, data_len),
-        99 => wire__crate__flutter__Telepathy_set_output_volume_impl(ptr, rust_vec_len, data_len),
-        100 => wire__crate__flutter__Telepathy_set_play_custom_ringtones_impl(
+        89 => wire__crate__flutter__Telepathy_set_deafened_impl(ptr, rust_vec_len, data_len),
+        90 => wire__crate__flutter__Telepathy_set_denoise_impl(ptr, rust_vec_len, data_len),
+        91 => wire__crate__flutter__Telepathy_set_efficiency_mode_impl(ptr, rust_vec_len, data_len),
+        94 => wire__crate__flutter__Telepathy_set_input_volume_impl(ptr, rust_vec_len, data_len),
+        96 => wire__crate__flutter__Telepathy_set_muted_impl(ptr, rust_vec_len, data_len),
+        98 => wire__crate__flutter__Telepathy_set_output_volume_impl(ptr, rust_vec_len, data_len),
+        99 => wire__crate__flutter__Telepathy_set_play_custom_ringtones_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        101 => wire__crate__flutter__Telepathy_set_rms_threshold_impl(ptr, rust_vec_len, data_len),
-        102 => wire__crate__flutter__Telepathy_set_send_custom_ringtone_impl(
+        100 => wire__crate__flutter__Telepathy_set_rms_threshold_impl(ptr, rust_vec_len, data_len),
+        101 => wire__crate__flutter__Telepathy_set_send_custom_ringtone_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
+        108 => wire__crate__flutter__Telepathy_update_contact_impl(ptr, rust_vec_len, data_len),
         110 => wire__crate__flutter__logging__create_log_stream_impl(ptr, rust_vec_len, data_len),
         111 => wire__crate__flutter__utils__generate_keys_impl(ptr, rust_vec_len, data_len),
         113 => wire__crate__flutter__logging__log_frontend_impl(ptr, rust_vec_len, data_len),
@@ -8949,16 +8914,6 @@ impl SseEncode for Option<String> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <String>::sse_encode(value, serializer);
-        }
-    }
-}
-
-impl SseEncode for Option<Contact> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <bool>::sse_encode(self.is_some(), serializer);
-        if let Some(value) = self {
-            <Contact>::sse_encode(value, serializer);
         }
     }
 }

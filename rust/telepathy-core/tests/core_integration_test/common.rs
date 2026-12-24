@@ -52,7 +52,6 @@ where
 {
     pub(super) telepathy: RecordingTelepathyHandle<H>,
     pub(super) is_active: Arc<AtomicBool>,
-    pub(super) contact_lookup_probe: ContactLookupProbe,
     pub(super) session_status_probe: SessionStatusProbe,
 }
 
@@ -70,141 +69,23 @@ where
 pub(super) async fn start_ready_manager<H>(
     handle: &mut RecordingTelepathyHandle<H>,
     identity: &SecretKey,
+    contacts: &[Contact],
 ) where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     handle
-        .set_identity(&identity.to_bytes())
+        .set_identity(&identity.to_bytes(), Vec::new())
         .await
         .expect("configure client identity");
+    // Contacts passed with the identity would be dialed at once. The tests
+    // decide who dials whom.
+    for contact in contacts {
+        handle.update_contact(contact);
+    }
     handle
         .start_manager_and_wait()
         .await
         .expect("apply initial runtime");
-}
-
-#[derive(Clone, Default)]
-pub(super) struct ContactLookupProbe {
-    counts: Arc<Mutex<HashMap<Vec<u8>, usize>>>,
-    changed: Arc<Notify>,
-    park: Arc<Mutex<Option<Vec<u8>>>>,
-    parked: Arc<AtomicBool>,
-    parked_notify: Arc<Notify>,
-    released: Arc<AtomicBool>,
-    released_notify: Arc<Notify>,
-}
-
-impl ContactLookupProbe {
-    fn record(&self, peer_id: &[u8]) {
-        *self
-            .counts
-            .lock()
-            .unwrap()
-            .entry(peer_id.to_vec())
-            .or_default() += 1;
-        self.changed.notify_waiters();
-    }
-
-    /// Parks the next contact lookup for `peer_id` until `release_parked`. The
-    /// incoming-connection path looks the peer up right after its handshake
-    /// completes, so this holds an accepted connection before it becomes a session.
-    pub(super) fn park_next(&self, peer_id: &[u8]) {
-        *self.park.lock().unwrap() = Some(peer_id.to_vec());
-    }
-
-    pub(super) async fn wait_parked(&self) {
-        let wait = async {
-            loop {
-                let parked = self.parked_notify.notified();
-                tokio::pin!(parked);
-                parked.as_mut().enable();
-                if self.parked.load(Relaxed) {
-                    return;
-                }
-                parked.await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(60), wait)
-            .await
-            .expect("timed out waiting for a parked contact lookup");
-    }
-
-    pub(super) fn release_parked(&self) {
-        self.released.store(true, Relaxed);
-        self.released_notify.notify_waiters();
-    }
-
-    async fn wait_if_parked(&self, peer_id: &[u8]) {
-        let armed = {
-            let mut park = self.park.lock().unwrap();
-            if park.as_deref() == Some(peer_id) {
-                park.take();
-                true
-            } else {
-                false
-            }
-        };
-        if !armed {
-            return;
-        }
-        self.parked.store(true, Relaxed);
-        self.parked_notify.notify_waiters();
-        loop {
-            let released = self.released_notify.notified();
-            tokio::pin!(released);
-            released.as_mut().enable();
-            if self.released.load(Relaxed) {
-                return;
-            }
-            released.await;
-        }
-    }
-
-    pub(super) async fn wait_for(&self, peer_id: &[u8], expected: usize) {
-        let wait = async {
-            loop {
-                let changed = self.changed.notified();
-                tokio::pin!(changed);
-                changed.as_mut().enable();
-                if self
-                    .counts
-                    .lock()
-                    .unwrap()
-                    .get(peer_id)
-                    .copied()
-                    .unwrap_or_default()
-                    >= expected
-                {
-                    return;
-                }
-                changed.await;
-            }
-        };
-        if tokio::time::timeout(Duration::from_secs(60), wait)
-            .await
-            .is_err()
-        {
-            let observed = self
-                .counts
-                .lock()
-                .unwrap()
-                .get(peer_id)
-                .copied()
-                .unwrap_or_default();
-            panic!(
-                "timed out waiting for {expected} contact lookups for {peer_id:?}, got {observed}"
-            );
-        }
-    }
-
-    pub(super) fn count(&self, peer_id: &[u8]) -> usize {
-        self.counts
-            .lock()
-            .unwrap()
-            .get(peer_id)
-            .copied()
-            .unwrap_or_default()
-    }
 }
 
 #[derive(Clone)]
@@ -1297,31 +1178,6 @@ where
     .await
 }
 
-pub(super) async fn build_client_with_lookup_contacts<H>(
-    relay_map: &RelayMap,
-    identity: SecretKey,
-    contacts: Vec<Contact>,
-    codec_config: &CodecConfig,
-    host: H,
-    call_states: Arc<Mutex<Vec<CallState>>>,
-) -> ClientHarness<H>
-where
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
-    build_client_with_options_and_initial_contacts(
-        relay_map,
-        identity,
-        contacts,
-        vec![],
-        codec_config,
-        host,
-        call_states,
-        None,
-        ManagerLifecycle::Single,
-    )
-    .await
-}
-
 pub(super) async fn build_client_with_accept_probe<H>(
     relay_map: &RelayMap,
     identity: SecretKey,
@@ -1372,7 +1228,6 @@ where
     let is_relayed = Arc::new(AtomicBool::new(false));
     let session_status_probe = SessionStatusProbe::default();
     let callbacks = recording_callbacks(
-        contacts,
         is_active.clone(),
         is_relayed.clone(),
         call_states,
@@ -1392,12 +1247,11 @@ where
         codec_config,
         callbacks,
     );
-    start_ready_manager(&mut telepathy, &identity).await;
+    start_ready_manager(&mut telepathy, &identity, &contacts).await;
 
     ClientHarness {
         telepathy,
         is_active,
-        contact_lookup_probe: Default::default(),
         session_status_probe,
     }
 }
@@ -1427,7 +1281,6 @@ where
     let is_relayed = Arc::new(AtomicBool::new(false));
     let session_status_probe = SessionStatusProbe::default();
     let callbacks = recording_callbacks(
-        contacts,
         is_active.clone(),
         is_relayed.clone(),
         call_states,
@@ -1447,12 +1300,11 @@ where
         codec_config,
         callbacks,
     );
-    start_ready_manager(&mut telepathy, &identity).await;
+    start_ready_manager(&mut telepathy, &identity, &contacts).await;
 
     ClientHarness {
         telepathy,
         is_active,
-        contact_lookup_probe: Default::default(),
         session_status_probe,
     }
 }
@@ -1482,7 +1334,6 @@ where
     let is_relayed = Arc::new(AtomicBool::new(false));
     let session_status_probe = SessionStatusProbe::default();
     let callbacks = recording_callbacks(
-        contacts,
         is_active.clone(),
         is_relayed.clone(),
         call_states,
@@ -1502,12 +1353,11 @@ where
         codec_config,
         callbacks,
     );
-    start_ready_manager(&mut telepathy, &identity).await;
+    start_ready_manager(&mut telepathy, &identity, &contacts).await;
 
     ClientHarness {
         telepathy,
         is_active,
-        contact_lookup_probe: Default::default(),
         session_status_probe,
     }
 }
@@ -1526,46 +1376,14 @@ pub(super) async fn build_client_with_options<H>(
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    build_client_with_options_and_initial_contacts(
-        relay_map,
-        identity,
-        contacts.clone(),
-        contacts,
-        codec_config,
-        host,
-        call_states,
-        accept_probe,
-        lifecycle,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn build_client_with_options_and_initial_contacts<H>(
-    relay_map: &RelayMap,
-    identity: SecretKey,
-    contacts: Vec<Contact>,
-    initial_contacts: Vec<Contact>,
-    codec_config: &CodecConfig,
-    host: H,
-    call_states: Arc<Mutex<Vec<CallState>>>,
-    accept_probe: Option<PendingAcceptProbe>,
-    lifecycle: ManagerLifecycle,
-) -> ClientHarness<H>
-where
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
     let network_config = in_process_network_config(0, relay_map);
     let screenshare = ScreenshareConfig::default();
     let overlay = Overlay::default();
 
     let is_active = Arc::new(AtomicBool::new(false));
     let is_relayed = Arc::new(AtomicBool::new(false));
-    let contact_lookup_probe = ContactLookupProbe::default();
     let session_status_probe = SessionStatusProbe::default();
-    let callbacks = recording_callbacks_with_contact_lookup(
-        contacts,
-        initial_contacts,
+    let callbacks = recording_callbacks(
         is_active.clone(),
         is_relayed.clone(),
         call_states,
@@ -1574,7 +1392,6 @@ where
         None,
         None,
         None,
-        Some(contact_lookup_probe.clone()),
         Some(session_status_probe.clone()),
     );
 
@@ -1586,33 +1403,23 @@ where
         codec_config,
         callbacks,
     );
-    start_ready_manager(&mut telepathy, &identity).await;
+    start_ready_manager(&mut telepathy, &identity, &contacts).await;
 
     ClientHarness {
         telepathy,
         is_active,
-        contact_lookup_probe,
         session_status_probe,
     }
 }
 
 /// Future returned by a [`RecordingCoreCallbacks`] observation hook.
 pub(super) type Observed = Pin<Box<dyn Future<Output = ()> + Send>>;
-/// Future returned by a contact lookup hook.
-type Resolved = Pin<Box<dyn Future<Output = Option<Contact>> + Send>>;
 /// Hook invoked when the core reports `A`.
 pub(super) type Observe<A> = Arc<dyn Fn(A) -> Observed + Send + Sync>;
-pub(super) type ResolveContact = Arc<dyn Fn(Vec<u8>) -> Resolved + Send + Sync>;
 pub(super) type AcceptCall =
     Arc<dyn Fn(&str, Option<Vec<u8>>, &Arc<Notify>) -> tokio::task::JoinHandle<bool> + Send + Sync>;
 
 pub(super) fn observe<A>(hook: impl Fn(A) -> Observed + Send + Sync + 'static) -> Observe<A> {
-    Arc::new(hook)
-}
-
-pub(super) fn resolve_contact(
-    hook: impl Fn(Vec<u8>) -> Resolved + Send + Sync + 'static,
-) -> ResolveContact {
     Arc::new(hook)
 }
 
@@ -1630,20 +1437,18 @@ pub(super) fn accept_call(
 /// `CoreCallbacks` is the frontend boundary the core reports through, so a recording
 /// implementation is the tests' observation point. It lives here instead of as an
 /// `#[automock]`-generated mock in `src/`, which keeps test scaffolding out of the
-/// production crate. Every hook is optional: an unset observation completes at once,
-/// contact lookups fall back to [`Self::contacts`], and calls are accepted.
+/// production crate. Every hook is optional: an unset observation completes at
+/// once, and calls are accepted.
 ///
 /// Deliberately not `Clone`: the exact-lifecycle check runs when the recorder is
 /// dropped, so exactly one instance must exist, owned by the handle under test.
 #[derive(Default)]
 pub(super) struct RecordingCoreCallbacks {
-    pub(super) contacts: Vec<Contact>,
     pub(super) session_status: Option<Observe<(SessionStatus, PublicKey)>>,
     pub(super) manager_state: Option<Observe<ManagerState>>,
     pub(super) call_state: Option<Observe<CallState>>,
     pub(super) video_lifecycle: Option<Observe<VideoLifecycleEvent>>,
     pub(super) message_received: Option<Observe<ChatMessage>>,
-    pub(super) get_contact: Option<ResolveContact>,
     pub(super) get_accept_handle: Option<AcceptCall>,
     pub(super) statistics: Option<Observe<Statistics>>,
     /// Exactly-`cycles` bookkeeping for [`ManagerLifecycle::Single`] and
@@ -1681,10 +1486,6 @@ impl CoreCallbacks for RecordingCoreCallbacks {
         }
     }
 
-    async fn get_contacts(&self) -> Vec<Contact> {
-        self.contacts.clone()
-    }
-
     async fn manager_state(&self, state: ManagerState) {
         if let Some(exact) = &self.exact_lifecycle {
             exact.observe(&state);
@@ -1697,17 +1498,6 @@ impl CoreCallbacks for RecordingCoreCallbacks {
     async fn video_lifecycle(&self, event: VideoLifecycleEvent) {
         if let Some(observe) = &self.video_lifecycle {
             observe(event).await;
-        }
-    }
-
-    async fn get_contact(&self, peer_id: Vec<u8>) -> Option<Contact> {
-        match &self.get_contact {
-            Some(resolve) => resolve(peer_id).await,
-            None => self
-                .contacts
-                .iter()
-                .find(|contact| contact.get_peer_id().as_bytes() == peer_id.as_slice())
-                .cloned(),
         }
     }
 
@@ -1822,7 +1612,6 @@ impl Drop for RecordingCoreCallbacks {
 /// them.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn recording_callbacks(
-    contacts: Vec<Contact>,
     is_active: Arc<AtomicBool>,
     is_relayed: Arc<AtomicBool>,
     call_states: Arc<Mutex<Vec<CallState>>>,
@@ -1831,38 +1620,6 @@ pub(super) fn recording_callbacks(
     waiting_gate: Option<WaitingCallbackGate>,
     connected_gate: Option<ConnectedCallbackGate>,
     call_ended_park: Option<CallEndedPark>,
-    session_status_probe: Option<SessionStatusProbe>,
-) -> RecordingCoreCallbacks {
-    let initial_contacts = contacts.clone();
-    recording_callbacks_with_contact_lookup(
-        contacts,
-        initial_contacts,
-        is_active,
-        is_relayed,
-        call_states,
-        accept_probe,
-        lifecycle,
-        waiting_gate,
-        connected_gate,
-        call_ended_park,
-        None,
-        session_status_probe,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn recording_callbacks_with_contact_lookup(
-    contacts: Vec<Contact>,
-    initial_contacts: Vec<Contact>,
-    is_active: Arc<AtomicBool>,
-    is_relayed: Arc<AtomicBool>,
-    call_states: Arc<Mutex<Vec<CallState>>>,
-    accept_probe: Option<PendingAcceptProbe>,
-    lifecycle: ManagerLifecycle,
-    waiting_gate: Option<WaitingCallbackGate>,
-    connected_gate: Option<ConnectedCallbackGate>,
-    call_ended_park: Option<CallEndedPark>,
-    contact_lookup_probe: Option<ContactLookupProbe>,
     session_status_probe: Option<SessionStatusProbe>,
 ) -> RecordingCoreCallbacks {
     let session_status: Observe<(SessionStatus, PublicKey)> =
@@ -1949,22 +1706,6 @@ fn recording_callbacks_with_contact_lookup(
         })
     });
 
-    let get_contact: ResolveContact = resolve_contact(move |peer_id| {
-        let contacts = contacts.clone();
-        let contact_lookup_probe = contact_lookup_probe.clone();
-        Box::pin(async move {
-            let contact = contacts
-                .iter()
-                .find(|contact| contact.get_peer_id().as_bytes() == peer_id.as_slice())
-                .cloned();
-            if let Some(probe) = contact_lookup_probe {
-                probe.record(&peer_id);
-                probe.wait_if_parked(&peer_id).await;
-            }
-            contact
-        })
-    });
-
     let get_accept_handle: Option<AcceptCall> = accept_probe.map(|probe| {
         accept_call(move |_contact_id, _ringtone, cancel| {
             info!("accept call called with pending probe");
@@ -1990,13 +1731,11 @@ fn recording_callbacks_with_contact_lookup(
     });
 
     RecordingCoreCallbacks {
-        contacts: initial_contacts,
         session_status: Some(session_status),
         manager_state,
         call_state: Some(call_state),
         video_lifecycle: None,
         message_received: None,
-        get_contact: Some(get_contact),
         get_accept_handle,
         statistics: None,
         exact_lifecycle,

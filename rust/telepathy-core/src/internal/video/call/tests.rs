@@ -604,10 +604,8 @@ mod direct_call {
             &CodecConfig::default(),
             NativeCallbacks::new(
                 |_, _, _, _| {},
-                |_| Box::pin(async { None }),
                 |_| Box::pin(async {}),
                 |_| Box::pin(async {}),
-                |_| Box::pin(async { Vec::new() }),
                 |_| Box::pin(async {}),
                 |_| Box::pin(async {}),
                 |_| Box::pin(async {}),

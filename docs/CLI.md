@@ -47,8 +47,8 @@ For unit variants, `args` may be `{}` or may be omitted.
 | `cmd` | `args` fields |
 |---|---|
 | `set_identity` | `key_b64: string` (standard base64 of the raw key bytes) |
-| `add_contact` | `id: string`, `nickname: string`, `peer_id: string` |
-| `remove_contact` | `id: string`, `stop_session?: bool` (default `false`; `true` also stops the contact's session, as deleting a contact in the app does) |
+| `add_contact` | `id: string`, `nickname: string`, `peer_id: string`. The same `id` again updates the contact. A second `id` for a peer that already has one is refused |
+| `remove_contact` | `id: string`. Deletes the contact as the app does, which ends its session. A peer that is not a contact is refused when it dials |
 | `start_manager` | _(none)_ |
 | `restart_manager` | _(none)_ |
 | `shutdown` | _(none)_ |
@@ -98,7 +98,6 @@ frontend.
 |---|---|---|
 | `manager_stopped` | the `manager_active(Stopped)` callback | not allowed |
 | `session_connecting` | the `session_status(Connecting)` callback | optional filter |
-| `get_contact` | the contact lookup; the answer is taken when the call arrives | optional filter |
 | `audio_input_sample_rate` | the audio host's input format query (call and room setup) | not allowed |
 | `audio_input_open` | the audio host's input open (call and room controller setup) | not allowed |
 | `call_ended` | the terminal `call_state` `CallEnded` delivery; every other call state is delivered at once | not allowed |
@@ -243,7 +242,9 @@ Fields are flat (not nested):
 
 #### `message_received`
 
-Emitted when a chat message arrives.
+Emitted when a chat message arrives. The next message is taken from the core only
+once this line is written, so a reader that falls behind can see a later event of
+another type first, and messages still waiting at shutdown are not printed.
 `receiver` is a peer ID string.
 `time` is an RFC 3339 UTC timestamp with millisecond precision.
 `attachments` entries include `name` and raw byte array `data` (not base64):
@@ -285,7 +286,7 @@ Emitted if the caller hangs up before the prompt is answered:
 Emitted when a frontend callback or audio host call parks on an armed stall:
 
 ```json
-{"kind":"event","type":"callback_stalled","callback":"get_contact","contact_id":"bob"}
+{"kind":"event","type":"callback_stalled","callback":"session_connecting","contact_id":"bob"}
 ```
 
 #### `callback_crashed`

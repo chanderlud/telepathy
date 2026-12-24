@@ -33,7 +33,6 @@ fn runtime_config() -> NetworkConfig {
 
 fn mock_handle(lifecycle: ManagerLifecycle) -> RecordingHandle {
     let callbacks = recording_callbacks(
-        Vec::new(),
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
         Arc::new(Mutex::new(Vec::<CallState>::new())),
@@ -76,7 +75,7 @@ async fn race_audit_runtime_restart_manager_never_returns_without_a_started_mana
     init_test_tracing();
     let handle = mock_handle(ManagerLifecycle::Restartable);
     handle
-        .set_identity(&SecretKey::generate().to_bytes())
+        .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
         .await
         .expect("install identity without starting the manager");
 
@@ -109,7 +108,7 @@ async fn race_audit_runtime_start_manager_and_wait_times_out_during_setup() {
     let gate = ManagerStartingGate::new();
     let mut handle = mock_handle(ManagerLifecycle::StartingGate(gate.clone()));
     handle
-        .set_identity(&SecretKey::generate().to_bytes())
+        .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
         .await
         .expect("install identity");
 
@@ -149,7 +148,7 @@ async fn race_audit_runtime_cancelled_join_reports_call_already_active_after_rea
     let gate = ManagerStartingGate::new();
     let mut handle = mock_handle(ManagerLifecycle::StartingGate(gate.clone()));
     handle
-        .set_identity(&SecretKey::generate().to_bytes())
+        .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
         .await
         .expect("install identity");
     handle.start_manager().await;

@@ -5,12 +5,10 @@ use crate::common::{
     MOCK_DEVICE_ID, ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, StreamErrorProbe,
     TwoClientShutdownGuard, assert_call_slot_idle, assert_no_busy_end,
     assert_no_call_ended_before_connected, build_client, build_client_with_accept_probe,
-    build_client_with_call_ended_park, build_client_with_connected_gate,
-    build_client_with_lookup_contacts, build_client_with_options,
-    build_client_with_options_and_initial_contacts, call_state_snapshot, init_test_tracing,
-    log_lines_containing, shared_relay_map, wait_for_active_transport, wait_for_connected,
-    wait_for_log_line, wait_for_sessions, wait_for_slot_idle, wait_for_slot_owned_by,
-    wait_for_stable_session_pair,
+    build_client_with_call_ended_park, build_client_with_connected_gate, build_client_with_options,
+    call_state_snapshot, init_test_tracing, log_lines_containing, shared_relay_map,
+    wait_for_active_transport, wait_for_connected, wait_for_log_line, wait_for_sessions,
+    wait_for_slot_idle, wait_for_slot_owned_by, wait_for_stable_session_pair,
 };
 
 use futures_util::{SinkExt, StreamExt};
@@ -339,11 +337,10 @@ async fn public_start_session_then_start_call_waits_for_publication_and_connects
     let states_a = Arc::new(Mutex::new(Vec::new()));
     let states_b = Arc::new(Mutex::new(Vec::new()));
     let accept_probe = PendingAcceptProbe::default();
-    let client_a = build_client_with_options_and_initial_contacts(
+    let client_a = build_client_with_options(
         relay_map,
         key_a,
         vec![contact_b.clone()],
-        vec![],
         &codec,
         MockAudioHost::new(
             MockAudioInput::default(),
@@ -356,11 +353,10 @@ async fn public_start_session_then_start_call_waits_for_publication_and_connects
         ManagerLifecycle::Single,
     )
     .await;
-    let client_b = build_client_with_options_and_initial_contacts(
+    let client_b = build_client_with_options(
         relay_map,
         key_b,
         vec![contact_a.clone()],
-        vec![],
         &codec,
         MockAudioHost::new(
             MockAudioInput::default(),
@@ -681,7 +677,6 @@ async fn stale_collision_loser_cleanup_preserves_replacement_pending_outgoing() 
     assert_eq!(pending_owner.state, CallSlotState::PendingOutgoing);
     assert_eq!(pending_owner.direct_peer, Some(peer_b));
 
-    client_a.contact_lookup_probe.park_next(peer_b.as_bytes());
     let replacement_client_b = build_client_with_accept_probe(
         relay_map,
         replacement_key_b,
@@ -701,8 +696,6 @@ async fn stale_collision_loser_cleanup_preserves_replacement_pending_outgoing() 
         .telepathy
         .start_session(&contact_a)
         .await;
-    client_a.contact_lookup_probe.wait_parked().await;
-    client_a.contact_lookup_probe.release_parked();
     wait_for_log_line(
         &[
             "session_collision_kept_new",
@@ -1057,7 +1050,7 @@ async fn deferred_collision_before_prompt_preserves_original_call() {
     let replacement_accept_probe = PendingAcceptProbe::default();
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
 
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -1108,7 +1101,6 @@ async fn deferred_collision_before_prompt_preserves_original_call() {
     assert_eq!(pending_owner.state, CallSlotState::PendingOutgoing);
     assert_eq!(pending_owner.direct_peer, Some(peer_b));
 
-    client_a.contact_lookup_probe.park_next(peer_b.as_bytes());
     let replacement_client_b = build_client_with_accept_probe(
         relay_map,
         replacement_key_b,
@@ -1128,8 +1120,6 @@ async fn deferred_collision_before_prompt_preserves_original_call() {
         .telepathy
         .start_session(&contact_a)
         .await;
-    client_a.contact_lookup_probe.wait_parked().await;
-    client_a.contact_lookup_probe.release_parked();
     wait_for_log_line(
         &[
             "session_collision_deferred_candidate",
@@ -1214,7 +1204,7 @@ async fn aborted_deferred_collision_terminalizes_original_call_once() {
     let peer_b = contact_b.get_peer_id();
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
 
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -2427,148 +2417,6 @@ async fn outbound_collision_transfers_accept_prompt_and_completes_call() {
     client_b.telepathy.shutdown().await;
 }
 
-/// Recreates `test_session_simultaneous_dial_then_call[iter-7-clean]` (CI run
-/// 46290125181, sweep 1). Bob's own dial won the glare, so Bob parked Alice's
-/// prompt and ended the listener session. Alice's side needed ~800ms over the
-/// relay to turn Bob's dial into a session, but her caller gave the replacement a
-/// fixed 500ms grace, ended the call ("session was stopped"), and released the
-/// pending call. Nothing re-drove the offer, so Bob's accept expired unanswered.
-///
-/// Deterministic ordering: Alice's contact lookup for Bob's incoming dial is
-/// parked, holding the accepted connection before it can become a session, for
-/// longer than that fixed grace. Alice must keep her offer for the rest of its
-/// own window and re-drive it once the replacement installs.
-#[tokio::test(flavor = "multi_thread")]
-async fn callee_replacement_keeps_caller_offer_until_slow_replacement_installs() {
-    init_test_tracing();
-    let relay_map = shared_relay_map();
-    let codec_config = CodecConfig::new(true, true, 5.0);
-
-    // Bob sorts before Alice so Bob's outbound (client) dial wins the glare on
-    // both sides, the geometry from the CI failure.
-    let (key_a, key_b) = loop {
-        let key_a = SecretKey::generate();
-        let key_b = SecretKey::generate();
-        if key_b.public() < key_a.public() {
-            break (key_a, key_b);
-        }
-    };
-    let contact_a = Contact::new("Alicja Wiśniewska".to_string(), key_a.public().to_string())
-        .expect("contact a invalid");
-    let contact_b = Contact::new(
-        "Bartholomew O'Neill".to_string(),
-        key_b.public().to_string(),
-    )
-    .expect("contact b invalid");
-    let peer_a = contact_a.get_peer_id();
-    let peer_b = contact_b.get_peer_id();
-
-    let call_states_a = Arc::new(Mutex::new(Vec::new()));
-    let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let accept_probe_b = PendingAcceptProbe::default();
-
-    let client_a = build_client(
-        relay_map,
-        key_a,
-        vec![contact_b.clone()],
-        &codec_config,
-        MockAudioHost::new(
-            MockAudioInput::default(),
-            DEFAULT_SAMPLE_RATE,
-            MockAudioOutput,
-            DEFAULT_SAMPLE_RATE,
-        ),
-        call_states_a.clone(),
-    )
-    .await;
-    let client_b = build_client_with_accept_probe(
-        relay_map,
-        key_b,
-        vec![contact_a.clone()],
-        &codec_config,
-        MockAudioHost::new(
-            MockAudioInput::default(),
-            DEFAULT_SAMPLE_RATE,
-            MockAudioOutput,
-            DEFAULT_SAMPLE_RATE,
-        ),
-        call_states_b.clone(),
-        accept_probe_b.clone(),
-    )
-    .await;
-
-    let shutdown_guard = TwoClientShutdownGuard {
-        a: &client_a,
-        b: &client_b,
-        dropped: AtomicBool::new(false),
-    };
-
-    // Bob's dial stays in flight while Alice's dial installs the listener
-    // session on Bob and her Hello opens Bob's prompt on it.
-    client_b.session_status_probe.park_connecting();
-    client_b.telepathy.start_session(&contact_a).await;
-    client_b
-        .session_status_probe
-        .wait_for(peer_a.as_bytes(), SessionStatus::Connecting)
-        .await;
-    client_a.telepathy.start_session(&contact_b).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
-    client_a
-        .telepathy
-        .start_call(&contact_b)
-        .await
-        .expect("alice should start the outgoing call");
-    accept_probe_b.wait_opened().await;
-
-    // Let Bob's dial complete, but hold it on Alice's side right after its
-    // handshake, the slow relay leg from the CI run.
-    client_a.contact_lookup_probe.park_next(peer_b.as_bytes());
-    client_b.session_status_probe.release_connecting();
-    client_a.contact_lookup_probe.wait_parked().await;
-
-    // Bob's own dial replaced the listener session mid-prompt.
-    wait_for_log_line(
-        &["session_stopped_during_accept_prompt", &peer_a.to_string()],
-        "bob's listener session stopped during the prompt",
-    )
-    .await;
-
-    // Outlast the caller's fixed 500ms replacement grace while Bob's dial is
-    // still held on Alice's side.
-    sleep(Duration::from_secs(2)).await;
-    let early_end = call_state_snapshot(&call_states_a)
-        .into_iter()
-        .find(|state| matches!(state, CallState::CallEnded(..)));
-    client_a.contact_lookup_probe.release_parked();
-    assert!(
-        early_end.is_none(),
-        "alice must keep her offer while the callee's replacement dial is still arriving; got {early_end:?}"
-    );
-
-    accept_probe_b.accept();
-    wait_for_connected(&call_states_a, "alice re-driven call").await;
-    wait_for_connected(&call_states_b, "bob transferred call").await;
-
-    assert_eq!(
-        accept_probe_b.opened.load(Relaxed),
-        1,
-        "the original prompt must be transferred, not re-raised"
-    );
-    assert_eq!(
-        accept_probe_b.cancelled.load(Relaxed),
-        0,
-        "the original prompt must survive the session replacement"
-    );
-    assert_no_call_ended_before_connected(&call_state_snapshot(&call_states_a), "alice");
-    assert_no_call_ended_before_connected(&call_state_snapshot(&call_states_b), "bob");
-
-    shutdown_guard.disarm();
-    drop(shutdown_guard);
-    client_a.telepathy.end_call().await;
-    client_a.telepathy.shutdown().await;
-    client_b.telepathy.shutdown().await;
-}
-
 /// Recreates `test_session_simultaneous_dial_then_call[iter-3-clean]` (CI run
 /// 46290125181, sweep 0). Bob accepted Alice's call on the listener session in
 /// the same instant his own dial replaced it. The accepted negotiation died with
@@ -3073,16 +2921,11 @@ async fn redriven_call_waits_for_superseded_accepted_call_instead_of_busy() {
 }
 
 /// Alice's own dial wins the glare after Bob accepted and connected on the losing
-/// session, and Bob's side installs that dial first: his connected call ends with
-/// the replaced session before Alice's `SessionReplaced` goodbye can arrive, so the
-/// re-driven offer reaches Bob with nothing on his side saying the old call was
-/// superseded. Bob must still recognize the same offer and answer it.
-///
-/// Deterministic ordering: Alice's contact lookup for her own landing dial is
-/// parked, which holds her side of the collision (and her goodbye) until Bob's
-/// side has replaced the session and ended the call.
+/// session. She re-drives her offer on the winner, where Bob must recognize it and
+/// answer without prompting again. `accepted_offers` covers what Bob does while his
+/// call waits for that offer.
 #[tokio::test(flavor = "multi_thread")]
-async fn redriven_offer_reaches_callee_before_callers_goodbye() {
+async fn redriven_offer_reconnects_a_callee_that_already_accepted() {
     init_test_tracing();
     let relay_map = shared_relay_map();
     let codec_config = CodecConfig::new(true, true, 5.0);
@@ -3173,39 +3016,20 @@ async fn redriven_offer_reaches_callee_before_callers_goodbye() {
     )
     .await;
 
-    // Alice's dial lands, but her side of the collision is held at its contact
-    // lookup while Bob's side installs the dial and ends the call on the loser.
-    client_a.contact_lookup_probe.park_next(peer_b.as_bytes());
     client_a.session_status_probe.release_connecting();
-    client_a.contact_lookup_probe.wait_parked().await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        let current = client_b.telepathy.session_id(&peer_a).await;
-        let slot = client_b
-            .telepathy
-            .call_slot()
-            .snapshot()
-            .expect("bob's call slot snapshot should succeed");
-        if current.is_some_and(|id| id != losing_session_b)
-            && slot.state == CallSlotState::AwaitingRedrive
-        {
-            break;
+    // Bob is connected once already, so wait for the winner before the final state.
+    let replaced = async {
+        loop {
+            let current = client_b.telepathy.session_id(&peer_a).await;
+            if current.is_some_and(|id| id != losing_session_b) {
+                return;
+            }
+            sleep(Duration::from_millis(25)).await;
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "bob's side never replaced the losing session and ended its call"
-        );
-        sleep(Duration::from_millis(25)).await;
-    }
-    // Bob's call ended with its session, not on a goodbye from Alice.
-    let bob_before_redrive = call_state_snapshot(&call_states_b);
-    assert!(
-        matches!(bob_before_redrive.as_slice(), [CallState::Connected]),
-        "bob's call on the losing session must end silently with that session: {bob_before_redrive:?}"
-    );
-
-    // Alice's side now resolves the collision and re-drives the offer.
-    client_a.contact_lookup_probe.release_parked();
+    };
+    tokio::time::timeout(Duration::from_secs(30), replaced)
+        .await
+        .expect("alice's dial replaces the losing session on bob's side");
     wait_for_last_state_connected(&call_states_a, "alice").await;
     wait_for_last_state_connected(&call_states_b, "bob").await;
     let alice_states = call_state_snapshot(&call_states_a);
@@ -3425,68 +3249,8 @@ async fn wait_for_prompt_parked(peer_a: &PublicKey) {
     .await;
 }
 
-/// Recreates `test_caller_cancel_during_glare_then_room` from
-/// `core-concurrency-races-pass-02` (#91): Alice hangs up while Bob's winning
-/// dial is still held on her side, so her call ends before the replacement
-/// session exists and no live stream carries her goodbye. Bob's parked prompt
-/// must still be withdrawn promptly, well inside the offer window it would
-/// otherwise wait out, and both peers must then join the room straight away
-/// without a second prompt.
-#[tokio::test(flavor = "multi_thread")]
-async fn caller_cancel_during_glare_allows_immediate_room_join_without_second_prompt() {
-    init_test_tracing();
-    let relay_map = shared_relay_map();
-    let codec_config = CodecConfig::new(true, true, 5.0);
-    let (client_a, client_b, contact_a, contact_b, accept_probe_b, call_states_a) =
-        setup_parked_prompt_glare(relay_map, &codec_config).await;
-    let peer_a = contact_a.get_peer_id();
-    let peer_b = contact_b.get_peer_id();
-    let shutdown_guard = TwoClientShutdownGuard {
-        a: &client_a,
-        b: &client_b,
-        dropped: AtomicBool::new(false),
-    };
-
-    // Hold Bob's winning dial on Alice's side right after its handshake, so
-    // Alice's replacement session cannot install before she hangs up.
-    client_a.contact_lookup_probe.park_next(peer_b.as_bytes());
-    client_b.session_status_probe.release_connecting();
-    client_a.contact_lookup_probe.wait_parked().await;
-    wait_for_prompt_parked(&peer_a).await;
-
-    client_a.telepathy.end_call().await;
-    client_a.contact_lookup_probe.release_parked();
-
-    // The parked prompt expires on its own after the 10 s offer window; the
-    // hang-up has to reach Bob well before that.
-    tokio::time::timeout(Duration::from_secs(3), accept_probe_b.wait_cancelled())
-        .await
-        .expect("bob's parked prompt must be withdrawn when alice hangs up during glare");
-
-    let room_members = common::sorted_room_members(&contact_a, &contact_b);
-    let (join_a, join_b) = tokio::join!(
-        client_a.telepathy.join_room(room_members.clone()),
-        client_b.telepathy.join_room(room_members),
-    );
-    let states_a = call_state_snapshot(&call_states_a);
-    let opened_prompts = accept_probe_b.opened.load(Relaxed);
-
-    shutdown_guard.disarm();
-    drop(shutdown_guard);
-    client_a.telepathy.shutdown().await;
-    client_b.telepathy.shutdown().await;
-
-    join_a.expect("caller should immediately join the room after cancellation during glare");
-    join_b.expect("callee should immediately join the room after cancellation during glare");
-    assert_eq!(
-        opened_prompts, 1,
-        "collision cleanup must not re-drive the cancelled call into a second prompt"
-    );
-    assert_no_busy_end(&states_a, "caller after cancellation and room join");
-}
-
-/// A caller can withdraw an open offer during glare while both endpoints
-/// still hold the winning dial before publication.
+/// A caller can withdraw an open offer during glare while the callee's winning
+/// dial is still in flight.
 #[tokio::test(flavor = "multi_thread")]
 async fn caller_hang_up_racing_callee_glare_win_releases_callee_slot() {
     init_test_tracing();
@@ -3495,21 +3259,13 @@ async fn caller_hang_up_racing_callee_glare_win_releases_callee_slot() {
     let (client_a, client_b, contact_a, contact_b, accept_probe_b, call_states_a) =
         setup_parked_prompt_glare(relay_map, &codec_config).await;
     let peer_a = contact_a.get_peer_id();
-    let peer_b = contact_b.get_peer_id();
     let shutdown_guard = TwoClientShutdownGuard {
         a: &client_a,
         b: &client_b,
         dropped: AtomicBool::new(false),
     };
 
-    client_b.contact_lookup_probe.park_next(peer_a.as_bytes());
-    client_a.contact_lookup_probe.park_next(peer_b.as_bytes());
-    client_b.session_status_probe.release_connecting();
-    tokio::join!(
-        client_a.contact_lookup_probe.wait_parked(),
-        client_b.contact_lookup_probe.wait_parked(),
-    );
-
+    // Bob's winning dial is still held at Connecting.
     client_a.telepathy.end_call().await;
     tokio::time::timeout(Duration::from_secs(3), accept_probe_b.wait_cancelled())
         .await
@@ -3523,8 +3279,7 @@ async fn caller_hang_up_racing_callee_glare_win_releases_callee_slot() {
     let room_members = common::sorted_room_members(&contact_a, &contact_b);
     // Bob joins as soon as the prompt closes, while the winning dial is gated.
     let join_b = client_b.telepathy.join_room(room_members.clone()).await;
-    client_b.contact_lookup_probe.release_parked();
-    client_a.contact_lookup_probe.release_parked();
+    client_b.session_status_probe.release_connecting();
     let join_a = client_a.telepathy.join_room(room_members).await;
     let states_a = call_state_snapshot(&call_states_a);
     let opened_prompts = accept_probe_b.opened.load(Relaxed);
@@ -3548,21 +3303,14 @@ async fn caller_hang_up_racing_callee_glare_win_releases_callee_slot() {
 #[tokio::test(flavor = "multi_thread")]
 async fn reset_sessions_cancels_parked_accept_prompt() {
     init_test_tracing();
-    let relay_map = shared_relay_map();
-    let codec_config = CodecConfig::new(true, true, 5.0);
-    let (client_a, client_b, contact_a, contact_b, accept_probe_b, _states_a) =
-        setup_parked_prompt_glare(relay_map, &codec_config).await;
-    let peer_a = contact_a.get_peer_id();
+    let fixture =
+        setup_scripted_prompt_glare(shared_relay_map(), &CodecConfig::new(true, true, 5.0)).await;
+    let client_b = &fixture.client_b;
+    let accept_probe_b = &fixture.accept_probe_b;
 
-    // Block installation on Alice's side so the new session cannot re-drive
-    // the offer and adopt Bob's parked prompt.
-    client_a
-        .contact_lookup_probe
-        .park_next(contact_b.get_peer_id().as_bytes());
-
-    client_b.session_status_probe.release_connecting();
-    client_a.contact_lookup_probe.wait_parked().await;
-    wait_for_prompt_parked(&peer_a).await;
+    // The scripted caller never re-drives its offer, so nothing adopts the prompt.
+    let _winner = fixture.land_winning_dial().await;
+    wait_for_prompt_parked(&fixture.contact_a.get_peer_id()).await;
 
     assert_eq!(accept_probe_b.cancelled.load(Relaxed), 0);
     tokio::join!(
@@ -3570,7 +3318,7 @@ async fn reset_sessions_cancels_parked_accept_prompt() {
         accept_probe_b.wait_cancelled()
     );
     wait_for_slot_idle(
-        &client_b,
+        client_b,
         "reset must release the parked prompt's retained pending generation",
     )
     .await;
@@ -3578,51 +3326,7 @@ async fn reset_sessions_cancels_parked_accept_prompt() {
     assert_eq!(accept_probe_b.opened.load(Relaxed), 1);
     assert_eq!(accept_probe_b.cancelled.load(Relaxed), 1);
     assert_eq!(accept_probe_b.accepted.load(Relaxed), 0);
-
-    client_a.contact_lookup_probe.release_parked();
-    client_a.telepathy.shutdown().await;
-}
-
-/// A parked accept prompt whose caller hangs up before the replacement session
-/// re-drives the Hello must not leak: it expires once the caller's offer window
-/// elapses, cancelling the prompt and releasing the retained pending generation.
-#[tokio::test(flavor = "multi_thread")]
-async fn parked_accept_prompt_expires_when_caller_hangs_up_before_adoption() {
-    init_test_tracing();
-    let relay_map = shared_relay_map();
-    let codec_config = CodecConfig::new(true, true, 5.0);
-    let (client_a, client_b, contact_a, contact_b, accept_probe_b, _states_a) =
-        setup_parked_prompt_glare(relay_map, &codec_config).await;
-    let peer_a = contact_a.get_peer_id();
-
-    // Block installation on Alice's side so the new session cannot re-drive
-    // the offer and adopt Bob's parked prompt.
-    client_a
-        .contact_lookup_probe
-        .park_next(contact_b.get_peer_id().as_bytes());
-
-    client_b.session_status_probe.release_connecting();
-    client_a.contact_lookup_probe.wait_parked().await;
-    wait_for_prompt_parked(&peer_a).await;
-
-    // Alice hangs up while her replacement is still blocked: Bob's prompt can
-    // never be adopted and must expire on its own.
-    assert_eq!(accept_probe_b.cancelled.load(Relaxed), 0);
-    client_a.telepathy.end_call().await;
-    accept_probe_b.wait_cancelled().await;
-    wait_for_log_line(
-        &["parked_accept_transfer_expired", &peer_a.to_string()],
-        "only expiry can close the prompt while the replacement is blocked",
-    )
-    .await;
-    assert_eq!(accept_probe_b.cancelled.load(Relaxed), 1);
-    assert_eq!(accept_probe_b.opened.load(Relaxed), 1);
-    assert_eq!(accept_probe_b.accepted.load(Relaxed), 0);
-    wait_for_slot_idle(&client_b, &peer_a.to_string()).await;
-
-    client_a.contact_lookup_probe.release_parked();
-    client_b.telepathy.shutdown().await;
-    client_a.telepathy.shutdown().await;
+    fixture.endpoint_a.close().await;
 }
 
 // A protocol peer lets the test decide exactly when the original offer is
@@ -3671,11 +3375,10 @@ async fn setup_scripted_prompt_glare(
     common::shared_address_lookup().add_endpoint_info(endpoint_a.addr());
     let accept_probe_b = PendingAcceptProbe::default();
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let client_b = build_client_with_options_and_initial_contacts(
+    let client_b = build_client_with_options(
         relay_map,
         key_b,
         vec![contact_a.clone()],
-        vec![],
         codec_config,
         MockAudioHost::new(
             MockAudioInput::default(),
@@ -3869,7 +3572,7 @@ async fn accepted_prompt_on_stale_session_aborts_before_hello_ack() {
     let contact_a = fixture.contact_a;
     let contact_b = fixture.contact_b;
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
-    let client_a = build_client_with_lookup_contacts(
+    let client_a = build_client(
         relay_map,
         fixture.key_a,
         vec![contact_b.clone()],

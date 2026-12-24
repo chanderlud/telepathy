@@ -17,7 +17,7 @@ use futures_util::{SinkExt, StreamExt};
 use iroh::endpoint::{
     ConnectOptions, Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets,
 };
-use iroh::{Endpoint, PublicKey, RelayMap, RelayMode, SecretKey};
+use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, SecretKey};
 use speedy::{Readable, Writable};
 use std::sync::Arc;
 use std::time::Duration;
@@ -162,7 +162,7 @@ pub(super) async fn bind_scripted_peer(relays: &RelayMap, key: SecretKey) -> End
 /// a real session starts with.
 pub(super) async fn open_scripted_session(
     endpoint: &Endpoint,
-    peer: PublicKey,
+    peer: impl Into<EndpointAddr>,
 ) -> (Connection, ScriptedSend, ScriptedRecv) {
     open_scripted_session_with(endpoint, peer, ScriptedControl::KeepAlive).await
 }
@@ -170,7 +170,7 @@ pub(super) async fn open_scripted_session(
 /// Opens a control stream to `peer` as the dialer with `first` as its first message.
 pub(super) async fn open_scripted_session_with(
     endpoint: &Endpoint,
-    peer: PublicKey,
+    peer: impl Into<EndpointAddr>,
     first: ScriptedControl,
 ) -> (Connection, ScriptedSend, ScriptedRecv) {
     connect_scripted_session(endpoint, peer, first, QuicTransportConfig::default()).await
@@ -191,7 +191,7 @@ pub(super) async fn open_scripted_session_with_window(
 
 async fn connect_scripted_session(
     endpoint: &Endpoint,
-    peer: PublicKey,
+    peer: impl Into<EndpointAddr>,
     first: ScriptedControl,
     config: QuicTransportConfig,
 ) -> (Connection, ScriptedSend, ScriptedRecv) {

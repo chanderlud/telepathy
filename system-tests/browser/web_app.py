@@ -101,6 +101,10 @@ class WebApp:
         row = page.get_by_role("button", name=re.compile(f"^{re.escape(nickname)}"))
         await expect(row).to_be_visible(timeout=UI_TIMEOUT_MS)
 
+    async def fail_sound(self, name: str) -> None:
+        """Fails every later attempt to load one of the app's sounds."""
+        await self.page.route(f"**/sounds/{name}.sea", lambda route: route.abort())
+
     async def _type_into(self, field, text: str) -> None:
         """Focuses a Flutter text field and types, so the text reaches Flutter's
         editing state the way keystrokes do; setting the DOM value does not.

@@ -1,11 +1,11 @@
 //! Removing a contact retires only that contact. A per-peer revision and token
 //! keep the protections a whole-runtime replacement used to give for free.
 //!
-//! Coverage rows C9 to C11 of phase 3 of
+//! Coverage rows C9 and C10 of phase 3 of
 //! docs/plans/2026-12-18-002-fix-network-race-audit-findings-plan.md. Each must
 //! fail against a version of the phase that only stops removal from replacing
-//! the runtime. C12 is
-//! `race_session_collision_restart_lets_parked_incoming_session_survive`.
+//! the runtime. A removal during an incoming handshake is covered in
+//! `session::admission`.
 use crate::common::*;
 use iroh::SecretKey;
 use std::future::{Future, poll_fn};
@@ -17,7 +17,7 @@ use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::call::slot::CallSlotState;
 use telepathy_core::overlay::Overlay;
-use telepathy_core::types::{CallState, CodecConfig, Contact, ScreenshareConfig};
+use telepathy_core::types::{CallState, CodecConfig, Contact, ScreenshareConfig, SessionStatus};
 use tokio::time::{Instant, sleep, timeout};
 
 /// How long any step may take once its trigger happened.
@@ -52,7 +52,7 @@ fn mock_host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
 
 /// A client that knows `contact` but dials nobody on its own.
 async fn peer(key: SecretKey, contact: &Contact, states: States) -> Peer {
-    build_client_with_lookup_contacts(
+    build_client(
         shared_relay_map(),
         key,
         vec![contact.clone()],
@@ -112,7 +112,6 @@ async fn contact_removal_supersedes_a_start_recorded_before_it() {
     // Alice's manager setup parks on Starting, so her runtime is not ready.
     let gate = ManagerStartingGate::new();
     let mock = recording_callbacks(
-        vec![bob_contact.clone()],
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
         States::default(),
@@ -133,7 +132,7 @@ async fn contact_removal_supersedes_a_start_recorded_before_it() {
         mock,
     );
     alice
-        .set_identity(&alice_key.to_bytes())
+        .set_identity(&alice_key.to_bytes(), Vec::new())
         .await
         .expect("configure alice's identity");
     alice.start_manager().await;
@@ -153,9 +152,11 @@ async fn contact_removal_supersedes_a_start_recorded_before_it() {
         .expect("the start resolves once the runtime applies");
     let refused = result.as_ref().err().map(ToString::to_string);
     assert_no_session_for(&alice, &bob_contact, "C9: alice dialed a removed contact").await;
-    let lookups = bob
-        .contact_lookup_probe
-        .count(alice_contact.get_peer_id().as_bytes());
+    let dialed = bob
+        .telepathy
+        .session_id(&alice_contact.get_peer_id())
+        .await
+        .is_some();
     alice.shutdown().await;
     bob.telepathy.shutdown().await;
     assert_eq!(
@@ -163,11 +164,11 @@ async fn contact_removal_supersedes_a_start_recorded_before_it() {
         Some(RUNTIME_SUPERSEDED),
         "C9: a start recorded before its contact was removed must be refused at submit"
     );
-    assert_eq!(lookups, 0, "C9: bob was dialed after alice removed him");
+    assert!(!dialed, "C9: bob was dialed after alice removed him");
 }
 
-/// C10 (guard): Alice removes Bob while her dial to him is in flight (parked in
-/// the contact lookup that precedes admission), then adds him back. The new
+/// C10 (guard): Alice removes Bob while her dial to him is in flight (waiting for
+/// the frontend to answer its Connecting status), then adds him back. The new
 /// start must connect. Without the peer token the old dial stays parked, the
 /// re-add coalesces into it and never connects.
 #[tokio::test(flavor = "multi_thread")]
@@ -180,14 +181,22 @@ async fn contact_removal_with_a_dial_in_flight_then_re_add_connects() {
     let alice = peer(alice_key, &bob_contact, alice_states.clone()).await;
     let bob = peer(bob_key, &alice_contact, bob_states.clone()).await;
 
-    // The frontend never answers the lookup for this first dial.
-    alice
-        .contact_lookup_probe
-        .park_next(bob_contact.get_peer_id().as_bytes());
+    // The frontend answers the first dial's Connecting only after the removal.
+    let bob_peer = bob_contact.get_peer_id();
+    alice.session_status_probe.park_connecting();
     alice.telepathy.start_session(&bob_contact).await;
-    alice.contact_lookup_probe.wait_parked().await;
+    alice
+        .session_status_probe
+        .wait_for(bob_peer.as_bytes(), SessionStatus::Connecting)
+        .await;
 
     alice.remove_contact(&bob_contact).await;
+    wait_for_log_line(
+        &["outbound_connection_peer_retired", &bob_peer.to_string()],
+        "the removal ends the dial although the frontend has not answered",
+    )
+    .await;
+    alice.session_status_probe.release_connecting();
     alice.telepathy.start_session(&bob_contact).await;
 
     wait_for_session(
@@ -209,38 +218,6 @@ async fn contact_removal_with_a_dial_in_flight_then_re_add_connects() {
     .await
     .expect("C10: the call to the re-added contact connects");
     alice.telepathy.end_call().await;
-    alice.contact_lookup_probe.release_parked();
-    alice.telepathy.shutdown().await;
-    bob.telepathy.shutdown().await;
-}
-
-/// C11 (guard): Bob dials Alice and her accept waits for the frontend to look
-/// him up. Alice removes Bob, then the lookup answers. The accept must not
-/// publish a session for the removed contact. Without the peer token the
-/// accept resumes in the unchanged iteration and publishes it.
-#[tokio::test(flavor = "multi_thread")]
-async fn contact_removal_refuses_the_removed_contacts_parked_accept() {
-    init_test_tracing();
-    let (alice_key, alice_contact) = identity("Alice Nakamura");
-    let (bob_key, bob_contact) = identity("Bob Okafor");
-    let alice = peer(alice_key, &bob_contact, States::default()).await;
-    let bob = peer(bob_key, &alice_contact, States::default()).await;
-
-    alice
-        .contact_lookup_probe
-        .park_next(bob_contact.get_peer_id().as_bytes());
-    bob.telepathy.start_session(&alice_contact).await;
-    alice.contact_lookup_probe.wait_parked().await;
-
-    alice.remove_contact(&bob_contact).await;
-    alice.contact_lookup_probe.release_parked();
-
-    assert_no_session_for(
-        &alice.telepathy,
-        &bob_contact,
-        "C11: the removed contact's parked accept published a session",
-    )
-    .await;
     alice.telepathy.shutdown().await;
     bob.telepathy.shutdown().await;
 }

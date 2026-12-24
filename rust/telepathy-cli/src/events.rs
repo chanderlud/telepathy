@@ -1,7 +1,9 @@
 use serde::Serialize;
+use std::sync::Arc;
 use telepathy_core::types::{
     CallState, ChatMessage, ManagerState, SessionStatus, Statistics, VideoLifecycleEvent,
 };
+use tokio::sync::OwnedSemaphorePermit;
 
 use crate::stalls::StallKind;
 
@@ -30,6 +32,9 @@ pub enum Event {
     MessageReceived {
         #[serde(flatten)]
         message: ChatMessage,
+        /// Held until this line is written, so the next chat message waits for it.
+        #[serde(skip)]
+        output_turn: Arc<OwnedSemaphorePermit>,
     },
     VideoLifecycle {
         event: VideoLifecycleEvent,
@@ -81,12 +86,6 @@ impl From<Statistics> for Event {
             download_bandwidth: value.download_bandwidth,
             loss: value.loss,
         }
-    }
-}
-
-impl From<ChatMessage> for Event {
-    fn from(value: ChatMessage) -> Self {
-        Self::MessageReceived { message: value }
     }
 }
 

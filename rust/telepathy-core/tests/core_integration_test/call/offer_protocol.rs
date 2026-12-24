@@ -12,10 +12,9 @@
 
 use crate::common::{
     ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, PendingAcceptProbe,
-    assert_call_slot_idle, build_client, build_client_with_accept_probe,
-    build_client_with_lookup_contacts, build_client_with_options_and_initial_contacts,
+    assert_call_slot_idle, build_client, build_client_with_accept_probe, build_client_with_options,
     call_state_snapshot, init_test_tracing, shared_address_lookup, shared_relay_map,
-    wait_for_log_line, wait_for_sessions, wait_for_slot_idle,
+    wait_for_connected, wait_for_log_line, wait_for_sessions, wait_for_slot_idle,
 };
 use crate::scripted_peer::{
     ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, accept_scripted_stream,
@@ -51,6 +50,9 @@ const CALLER_OFFER_MARGIN: Duration = Duration::from_secs(2);
 /// Every deadline below is at least four seconds away from the value the bug
 /// produces, so this never hides a restarted timer.
 const DEADLINE_SLACK: Duration = Duration::from_millis(1500);
+
+/// `GoodbyeReason::SessionReplaced`.
+const SESSION_REPLACED: u32 = 4;
 
 /// The protocol before offer-scoped answers.
 const SESSION_2_ALPN: &[u8] = b"telepathy/session/2";
@@ -125,12 +127,31 @@ async fn wait_connected_to(client: &Harness, peer: &PublicKey) {
 /// A real caller with an idle session that a scripted callee dialed.
 struct ScriptedCallee {
     caller: Harness,
+    caller_id: PublicKey,
     caller_states: Arc<Mutex<Vec<CallState>>>,
     callee: Contact,
     endpoint: Endpoint,
-    _connection: Connection,
+    connection: Connection,
     send: ScriptedSend,
     recv: ScriptedRecv,
+}
+
+impl ScriptedCallee {
+    /// Ends the first session as a callee does whose own dial replaced it.
+    async fn lose_session(&mut self) {
+        send_scripted_control(
+            &mut self.send,
+            ScriptedControl::Goodbye {
+                reason: SESSION_REPLACED,
+            },
+        )
+        .await;
+        // Closing the connection would drop a goodbye that is still on its way.
+        let stream = self.send.get_mut();
+        stream.finish().unwrap();
+        stream.stopped().await.unwrap();
+        self.connection.close(0u32.into(), b"session replaced");
+    }
 }
 
 async fn scripted_callee(caller_name: &str, callee_name: &str) -> ScriptedCallee {
@@ -157,10 +178,11 @@ async fn scripted_callee(caller_name: &str, callee_name: &str) -> ScriptedCallee
     wait_connected_to(&caller, &callee.get_peer_id()).await;
     ScriptedCallee {
         caller,
+        caller_id: caller_contact.get_peer_id(),
         caller_states,
         callee,
         endpoint,
-        _connection: connection,
+        connection,
         send,
         recv,
     }
@@ -405,6 +427,76 @@ async fn offer_protocol_redriven_offer_keeps_the_callers_first_deadline() {
     );
 }
 
+/// The callee's own dial replaced the session that carried the offer, and the
+/// callee said so there, but its new connection takes longer to arrive than any
+/// short grace. The caller must keep its offer and re-drive it.
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_protocol_caller_keeps_its_offer_until_a_slow_replacement_arrives() {
+    init_test_tracing();
+    let mut callee = scripted_callee("Alicja Wiśniewska", "Bartholomew O'Neill").await;
+    let caller_id = callee.caller_id;
+    callee
+        .caller
+        .telepathy
+        .start_call(&callee.callee)
+        .await
+        .expect("the caller places the offer");
+    let offer = next_offer(&mut callee.recv).await;
+
+    callee.lose_session().await;
+    sleep(Duration::from_secs(2)).await;
+    let early_end = call_ended(&callee.caller_states);
+    let (_replacement, mut send, mut recv) =
+        open_scripted_session(&callee.endpoint, caller_id).await;
+
+    assert_eq!(early_end, None, "the caller gave up on an offer in time");
+    assert_eq!(next_offer(&mut recv).await, offer, "the same offer returns");
+    send_scripted_control(&mut send, ScriptedControl::hello_ack(offer)).await;
+    wait_for_connected(&callee.caller_states, "the re-driven call").await;
+
+    callee.caller.telepathy.end_call().await;
+    callee.caller.telepathy.shutdown().await;
+    callee.endpoint.close().await;
+}
+
+/// The caller hangs up after the session that carried its offer is gone and
+/// before the replacement exists. The callee's prompt is parked for that
+/// replacement, so the withdrawal must be the first thing said on it. The
+/// caller is free at once, here to join a room with the same peer.
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_protocol_hang_up_between_sessions_is_withdrawn_on_the_replacement() {
+    init_test_tracing();
+    let mut callee = scripted_callee("Ingrid Sørensen", "Tomás Ortega").await;
+    let caller_id = callee.caller_id;
+    callee
+        .caller
+        .telepathy
+        .start_call(&callee.callee)
+        .await
+        .expect("the caller places the offer");
+    let offer = next_offer(&mut callee.recv).await;
+    callee.lose_session().await;
+
+    callee.caller.telepathy.end_call().await;
+    let mut members = vec![caller_id.to_string(), callee.callee.peer_id()];
+    members.sort();
+    callee
+        .caller
+        .telepathy
+        .join_room(members)
+        .await
+        .expect("the hang-up frees the caller for a room at once");
+    let (_replacement, _send, mut recv) = open_scripted_session(&callee.endpoint, caller_id).await;
+
+    assert_eq!(
+        read_scripted_control(&mut recv).await,
+        ScriptedControl::Withdraw { offer_id: offer }
+    );
+    callee.caller.telepathy.end_call().await;
+    callee.caller.telepathy.shutdown().await;
+    callee.endpoint.close().await;
+}
+
 /// The callee side of a prompt glare: B (the real callee, lower key) has its
 /// own dial parked at `Connecting` while the scripted caller A dialed B and
 /// sent an offer, so B's prompt is open on A's connection. Releasing B's dial
@@ -432,11 +524,10 @@ impl ScriptedCaller {
         let endpoint = bind_scripted_peer(relay_map, key_a).await;
         shared_address_lookup().add_endpoint_info(endpoint.addr());
         let accept_probe = PendingAcceptProbe::default();
-        let callee = build_client_with_options_and_initial_contacts(
+        let callee = build_client_with_options(
             relay_map,
             key_b,
             vec![caller.clone()],
-            vec![],
             &CodecConfig::new(true, true, 5.0),
             mock_host(),
             Arc::new(Mutex::new(Vec::new())),
@@ -948,7 +1039,7 @@ async fn offer_protocol_session_2_peer_is_refused_in_both_directions() {
 
     let identity = SecretKey::generate();
     let new_id = identity.public();
-    let client = build_client_with_lookup_contacts(
+    let client = build_client(
         relay_map,
         identity,
         vec![old_contact.clone()],
@@ -1005,7 +1096,6 @@ async fn offer_protocol_session_2_peer_is_refused_in_both_directions() {
         .connecting_count(old_id.as_bytes());
     let abandoned = crate::common::log_lines_containing(&["connect_abandoned", &peer]).len();
     let reached_old_peer = incoming.load(Ordering::SeqCst);
-    let lookups = client.contact_lookup_probe.count(old_id.as_bytes());
     let session = client.telepathy.session_id(&old_id).await;
     let call = client.telepathy.start_call(&old_contact).await;
 
@@ -1039,8 +1129,7 @@ async fn offer_protocol_session_2_peer_is_refused_in_both_directions() {
         (dials_at_inactive, 1),
         "the new peer must not keep re-dialing an unreachable old peer"
     );
-    assert_eq!(lookups, 0, "no session is admitted for the old peer");
-    assert_eq!(session, None);
+    assert_eq!(session, None, "no session is admitted for the old peer");
     assert_eq!(
         call.expect_err("no call can start without a session")
             .to_string(),

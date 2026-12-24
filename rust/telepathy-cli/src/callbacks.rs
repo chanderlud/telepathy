@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 use telepathy_core::native::NativeCallbacks;
 use telepathy_core::types::{CallState, Contact, ManagerState, SessionStatus};
-use tokio::sync::{Mutex, RwLock, oneshot, watch};
+use tokio::sync::{Mutex, RwLock, Semaphore, oneshot, watch};
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
@@ -17,6 +17,9 @@ pub struct Hub {
     pub pending_prompts: Arc<Mutex<HashMap<String, PromptSlot>>>,
     /// join_room commands dispatched with wait: false, keyed by command id.
     pub detached_joins: Arc<StdMutex<HashMap<String, AbortHandle>>>,
+    /// Admits one chat message at a time to the output. The others wait in
+    /// their callbacks, where the core still counts them against the call.
+    chat_output: Arc<Semaphore>,
     stalls: Stalls,
 }
 
@@ -28,6 +31,7 @@ impl Hub {
             contacts: Arc::new(RwLock::new(HashMap::new())),
             pending_prompts: Arc::new(Mutex::new(HashMap::new())),
             detached_joins: Arc::default(),
+            chat_output: Arc::new(Semaphore::new(1)),
         }
     }
 
@@ -36,8 +40,6 @@ impl Hub {
     }
 
     pub fn build_callbacks(&self) -> NativeCallbacks {
-        let contacts_for_get_contact = Arc::clone(&self.contacts);
-        let contacts_for_get_contacts = Arc::clone(&self.contacts);
         let prompts_for_accept = Arc::clone(&self.pending_prompts);
         let tx_for_accept = self.event_tx.clone();
         let tx_for_call_state = self.event_tx.clone();
@@ -46,11 +48,11 @@ impl Hub {
         let tx_for_message = self.event_tx.clone();
         let tx_for_manager = self.event_tx.clone();
         let tx_for_video = self.event_tx.clone();
-        let stalls_for_get_contact = self.stalls.clone();
         let stalls_for_session_status = self.stalls.clone();
         let stalls_for_call_state = self.stalls.clone();
         let stalls_for_statistics = self.stalls.clone();
         let stalls_for_message = self.stalls.clone();
+        let chat_output = Arc::clone(&self.chat_output);
         let stalls_for_manager = self.stalls.clone();
         let stalls_for_accept = self.stalls.clone();
 
@@ -98,20 +100,6 @@ impl Hub {
                     }
                 });
             },
-            move |peer_id| {
-                let contacts = Arc::clone(&contacts_for_get_contact);
-                let stalls = stalls_for_get_contact.clone();
-                Box::pin(async move {
-                    let found = {
-                        let guard = contacts.read().await;
-                        guard.values().find(|c| c.id_eq(peer_id.clone())).cloned()
-                    };
-                    stalls
-                        .hold(StallKind::GetContact, StallTarget::PeerBytes(&peer_id))
-                        .await;
-                    found
-                })
-            },
             move |state| {
                 let tx = tx_for_call_state.clone();
                 let stalls = stalls_for_call_state.clone();
@@ -134,13 +122,6 @@ impl Hub {
                     let _ = tx.send(Event::SessionStatus { peer, status });
                 })
             },
-            move |_| {
-                let contacts = Arc::clone(&contacts_for_get_contacts);
-                Box::pin(async move {
-                    let guard = contacts.read().await;
-                    guard.values().cloned().collect()
-                })
-            },
             move |stats| {
                 let tx = tx_for_statistics.clone();
                 let stalls = stalls_for_statistics.clone();
@@ -152,11 +133,18 @@ impl Hub {
             move |message| {
                 let tx = tx_for_message.clone();
                 let stalls = stalls_for_message.clone();
+                let chat_output = Arc::clone(&chat_output);
                 Box::pin(async move {
                     stalls
                         .hold(StallKind::MessageReceived, StallTarget::Any)
                         .await;
-                    let _ = tx.send(Event::from(message));
+                    // Nothing closes the semaphore.
+                    if let Ok(permit) = chat_output.acquire_owned().await {
+                        let _ = tx.send(Event::MessageReceived {
+                            message,
+                            output_turn: Arc::new(permit),
+                        });
+                    }
                 })
             },
             move |state| {

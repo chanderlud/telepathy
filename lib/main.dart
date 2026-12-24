@@ -168,17 +168,6 @@ Future<void> main(List<String> args) async {
     return result;
   }
 
-  /// called when a contact is needed in the backend
-  Contact? getContact(Uint8List peerId) {
-    try {
-      Contact? contact = profilesController.contacts.values
-          .firstWhere((Contact contact) => contact.idEq(id: peerId));
-      return contact.pubClone();
-    } catch (_) {
-      return null;
-    }
-  }
-
   /// called when the call state changes
   FutureOr<void> callState(CallState state) async {
     if (await isForUnseenCall(state,
@@ -248,17 +237,10 @@ Future<void> main(List<String> args) async {
     );
   }
 
-  /// called when the backend wants to start sessions
-  List<Contact> getContacts(_) {
-    return profilesController.contacts.values.map((c) => c.pubClone()).toList();
-  }
-
   FlutterCallbacks callbacks = FlutterCallbacks(
       acceptCall: acceptCall,
-      getContact: getContact,
       callState: callState,
       sessionStatus: stateController.updateSession,
-      getContacts: getContacts,
       statistics: statisticsController.setStatistics,
       messageReceived: chatStateController.messageReceived,
       managerActive: stateController.setSessionManager,
@@ -272,18 +254,15 @@ Future<void> main(List<String> args) async {
       codecConfig: networkSettingsController.codecConfig,
       callbacks: callbacks);
 
-  await telepathy.setIdentity(key: profilesController.keypair);
+  // The manager dials these contacts itself. It needs them before it starts, or
+  // a contact that connects early would be refused.
+  await telepathy.setIdentity(
+    key: profilesController.keypair,
+    contacts: profilesController.contacts.values
+        .map((Contact contact) => contact.pubClone())
+        .toList(),
+  );
   await telepathy.startManager();
-
-  // attempt to open sessions with all contacts
-  for (Contact contact in profilesController.contacts.values) {
-    unawaited(telepathy.startSession(contact: contact).onError(
-      (DartError error, _) {
-        DebugConsole.warn(
-            'Could not start session with ${contact.nickname()}: ${error.message}');
-      },
-    ));
-  }
 
   final audioDevices = AudioDevices(telepathy: telepathy);
   audioDevices.addListener(() => audioSettingsController.rememberDeviceNames(

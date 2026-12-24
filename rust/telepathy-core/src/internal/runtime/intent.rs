@@ -5,6 +5,7 @@ use crate::internal::error::ErrorKind;
 use crate::types::{Contact, NetworkConfig};
 use iroh::{PublicKey, SecretKey};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::future::pending;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,9 +57,29 @@ impl RuntimeIntent {
 #[derive(Clone)]
 pub(crate) struct RuntimeSnapshot {
     pub(crate) identity: Option<SecretKey>,
-    pub(crate) contacts: Vec<Contact>,
+    contacts: HashMap<PublicKey, KnownContact>,
     pub(crate) revision: u64,
     pub(crate) cancellation: CancellationToken,
+}
+
+/// A contact of the desired identity. The core admits it when it connects, without
+/// asking the frontend.
+#[derive(Clone)]
+struct KnownContact {
+    contact: Contact,
+    /// Whether the manager dials the contact whenever it starts. A contact that
+    /// was only added or changed is not dialed until a session start asks for it.
+    dial: bool,
+}
+
+impl RuntimeSnapshot {
+    /// The contacts the manager dials when it starts.
+    pub(super) fn dial_targets(&self) -> impl Iterator<Item = PublicKey> {
+        self.contacts
+            .iter()
+            .filter(|(_, known)| known.dial)
+            .map(|(peer, _)| *peer)
+    }
 }
 
 pub(crate) type DialQueue = Sender<(PublicKey, u64)>;
@@ -152,10 +173,7 @@ impl DesiredRuntime {
     }
 
     fn is_desired(&self, peer: PublicKey) -> bool {
-        self.snapshot
-            .contacts
-            .iter()
-            .any(|contact| contact.peer_id == peer)
+        self.snapshot.contacts.contains_key(&peer)
     }
 
     fn ready(&self) -> Option<&ReadyRuntime> {
@@ -183,7 +201,7 @@ impl Default for DesiredRuntime {
             readiness: Readiness::Pending,
             snapshot: RuntimeSnapshot {
                 identity: None,
-                contacts: Vec::new(),
+                contacts: HashMap::new(),
                 revision: 0,
                 cancellation: CancellationToken::new(),
             },
@@ -248,7 +266,16 @@ impl RuntimeIntent {
     ) -> u64 {
         let mut runtime = self.desired_infallible();
         runtime.snapshot.identity = Some(identity);
-        runtime.snapshot.contacts = contacts;
+        runtime.snapshot.contacts = contacts
+            .into_iter()
+            .map(|contact| {
+                let known = KnownContact {
+                    contact,
+                    dial: true,
+                };
+                (known.contact.peer_id, known)
+            })
+            .collect();
         self.advance(&mut runtime)
     }
 
@@ -266,13 +293,32 @@ impl RuntimeIntent {
     /// dial, accept and lookup work. Every other session keeps running.
     pub(crate) fn retire_contact(&self, peer: PublicKey) {
         let mut runtime = self.desired_infallible();
-        runtime
-            .snapshot
-            .contacts
-            .retain(|contact| contact.peer_id != peer);
+        runtime.snapshot.contacts.remove(&peer);
         if let Some(intent) = runtime.peers.remove(&peer) {
             intent.token.cancel();
         }
+    }
+
+    /// Admits `contact` when it connects, under its current name and volume.
+    /// It is not dialed for this.
+    pub(crate) fn update_contact(&self, contact: Contact) {
+        let mut runtime = self.desired_infallible();
+        match runtime.snapshot.contacts.entry(contact.peer_id) {
+            Entry::Occupied(mut known) => known.get_mut().contact = contact,
+            Entry::Vacant(unknown) => {
+                unknown.insert(KnownContact {
+                    contact,
+                    dial: false,
+                });
+            }
+        }
+    }
+
+    /// The contact `peer` is in the current revision, as the user last saved it.
+    pub(crate) fn contact(&self, peer: PublicKey) -> Option<Contact> {
+        let runtime = self.desired_infallible();
+        let known = runtime.snapshot.contacts.get(&peer)?;
+        Some(known.contact.clone())
     }
 
     /// The scope of work for `peer` in the current revision, whether or not it
@@ -364,13 +410,17 @@ impl RuntimeIntent {
         if let Some(original) = original_queue.as_ref() {
             runtime.check_queue(&original.queue)?;
         }
-        let contacts = &mut runtime.snapshot.contacts;
-        if !contacts
-            .iter()
-            .any(|existing| existing.peer_id == contact.peer_id)
-        {
-            contacts.push(contact.clone());
-        }
+        // The caller's copy may be older than what the user saved since, so a known
+        // contact keeps its name.
+        runtime
+            .snapshot
+            .contacts
+            .entry(contact.peer_id)
+            .or_insert_with(|| KnownContact {
+                contact: contact.clone(),
+                dial: true,
+            })
+            .dial = true;
         let recorded = RecordedStart {
             revision: expected,
             peer_revision,
@@ -541,11 +591,9 @@ impl RuntimeIntent {
         }
     }
 
-    pub(crate) async fn set_identity(&self, identity: SecretKey) {
+    pub(crate) async fn set_identity(&self, identity: SecretKey, contacts: Vec<Contact>) {
         self.set_current_identity(identity.clone()).await;
-        let mut runtime = self.desired_infallible();
-        runtime.snapshot.identity = Some(identity);
-        self.advance(&mut runtime);
+        self.replace_desired_runtime_infallible(identity, contacts);
     }
 
     pub(crate) async fn set_current_identity(&self, identity: SecretKey) {
@@ -620,9 +668,9 @@ mod prepared_switch_tests {
             desired.revision, revision,
             "BUG facade-2: commit advanced the desired revision before refusing"
         );
+        let peers: Vec<_> = desired.dial_targets().collect();
+        assert_eq!(peers, [saved_contact.peer_id]);
         assert_eq!(desired.identity.unwrap().public(), origin.public());
-        assert_eq!(desired.contacts.len(), 1);
-        assert_eq!(desired.contacts[0].peer_id, saved_contact.peer_id);
         assert!(matches!(
             outcome.expect("commit must return promptly"),
             Err(error) if matches!(error.kind, ErrorKind::RuntimeNotReady)
@@ -810,10 +858,35 @@ mod prepared_switch_tests {
             revision,
             "removal must not replace the runtime"
         );
-        let contacts = state.desired_runtime().unwrap().contacts;
-        assert_eq!(contacts.len(), 1);
-        assert_eq!(contacts[0].peer_id, kept.peer_id);
+        assert!(state.contact(removed.peer_id).is_none());
+        assert!(state.contact(kept.peer_id).is_some());
         assert!(state.desired_peer_scope(removed.peer_id).is_none());
+    }
+
+    #[tokio::test]
+    async fn only_a_started_contact_is_dialed_when_the_manager_restarts() {
+        let state = Arc::new(RuntimeIntent::default());
+        let mut contact = Contact::new(
+            "Ife Bankole".into(),
+            SecretKey::generate().public().to_string(),
+        )
+        .unwrap();
+        state.replace_desired_runtime_infallible(SecretKey::generate(), Vec::new());
+        let dial_targets = || -> Vec<_> {
+            state.restart_desired_runtime_infallible();
+            state.desired_runtime().unwrap().dial_targets().collect()
+        };
+
+        state.update_contact(contact.clone());
+        assert!(state.contact(contact.peer_id).is_some());
+        assert!(dial_targets().is_empty(), "the contact was only added");
+
+        state.record_start(&contact).await.unwrap();
+        contact.set_nickname("Ifẹ́ Bánkọ́lé".into());
+        state.update_contact(contact.clone());
+        assert_eq!(dial_targets(), [contact.peer_id]);
+        let known = state.contact(contact.peer_id).unwrap();
+        assert_eq!(known.nickname, "Ifẹ́ Bánkọ́lé");
     }
 
     #[tokio::test]
