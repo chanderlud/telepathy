@@ -124,6 +124,9 @@ jobs:
           toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           cache: ${{ matrix.info.target == 'macos' || matrix.info.target == 'ios' }}
           cache-workspaces: rust
+          # Flutter plugins compile their own Rust crates here, and those have
+          # warnings. The Rust jobs in ci.yml deny warnings in this repository.
+          build-warnings: warn
 
       - name: Install Apple Rust targets
         if: matrix.info.target == 'macos' || matrix.info.target == 'ios'

@@ -95,6 +95,9 @@ jobs:
           toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           cache: true
           cache-workspaces: rust
+          # Flutter plugins compile their own Rust crates here, and those have
+          # warnings. The Rust jobs in ci.yml deny warnings in this repository.
+          build-warnings: warn
 
       - name: Install Apple Rust targets
         run: |
