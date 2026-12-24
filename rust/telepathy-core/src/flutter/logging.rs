@@ -14,7 +14,7 @@ use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::prelude::__tracing_subscriber_SubscriberExt;
 
 static INIT_LOGGER_ONCE: Once = Once::new();
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 static TRACING_GUARD: OnceLock<tracing_appender::non_blocking::WorkerGuard> = OnceLock::new();
 static SEND_TO_DART_LOG_STREAM: OnceLock<StreamSink<String>> = OnceLock::new();
 
