@@ -9,7 +9,7 @@ use crate::internal::call::slot::CallSlotSnapshot;
 use crate::internal::directory::RoomSessions;
 use crate::internal::error::Error;
 use crate::internal::frontend_events::FrontendEvents;
-use crate::internal::media::audio::AudioDevices;
+use crate::internal::media::{CapturePlan, audio::AudioDevices};
 use crate::internal::runtime::JoinHandle;
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,6 +27,7 @@ struct RoomController<C, H> {
     rooms: Arc<RoomRegistry>,
     sessions: RoomSessions,
     devices: AudioDevices<H>,
+    capture: Arc<CapturePlan>,
     callbacks: Arc<C>,
     events: FrontendEvents,
     end_sessions: CancellationToken,

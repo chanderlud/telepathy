@@ -14,7 +14,6 @@ use crate::internal::frontend_events::{ChatBacklog, FrontendEvents};
 use crate::internal::media::EarlyCallState;
 use crate::internal::media::audio::AudioDevices;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
-use crate::internal::room::RoomRegistry;
 use crate::internal::runtime::RuntimeIntent;
 use crate::internal::session::{SessionIo, SessionState, read_message};
 use crate::internal::video::call::CallVideo;
@@ -91,15 +90,15 @@ where
         }
     }
 
-    /// The early state a negotiation offers for a call with `peer`.
+    /// The early state a negotiation offers for a direct call with `peer`.
     /// `owner` is the pending slot the negotiation may release.
     pub(crate) async fn setup(
         &self,
-        rooms: &RoomRegistry,
         peer: PublicKey,
         owner: Option<CallSlotSnapshot>,
     ) -> Result<EarlyCallState> {
-        self.devices.setup_direct_call(rooms, peer, owner).await
+        let capture = self.devices.plan_call_capture(owner).await?;
+        Ok(EarlyCallState::new(peer, capture))
     }
 
     /// Gets everything ready for the call

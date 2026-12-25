@@ -69,6 +69,7 @@ impl<H: AudioHost + Clone> AudioDevices<H> {
         let input = self
             .setup_input(
                 owner,
+                &call_state.capture,
                 codec_config,
                 &statistics_state,
                 end_call,

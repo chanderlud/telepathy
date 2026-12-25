@@ -11,6 +11,7 @@ pub(crate) use controls::AudioControls;
 pub(crate) use controls::check_ringtone;
 use iroh::PublicKey;
 use std::sync::{Arc, atomic::AtomicUsize};
+use telepathy_audio::RnnModel;
 
 #[derive(Clone)]
 pub(crate) struct StatisticsCollectorState {
@@ -39,29 +40,83 @@ impl StatisticsCollectorState {
     }
 }
 
+/// Whether the codec is on, whether it uses a variable bitrate, and its
+/// residual bits.
+pub(crate) type CodecOptions = (bool, bool, f32);
+
+/// The microphone settings of one call or room, read once. The peer is told the
+/// header, and the stream opens from the same values, so a setting changed in
+/// between waits for the next call.
+pub(crate) struct CapturePlan {
+    input_device: Option<String>,
+    /// The noise suppression model, or none when it is off.
+    denoise: Option<RnnModel>,
+    /// Concerns only the local encoder, so it is not part of the header.
+    codec_vbr_effort: u8,
+    header: AudioHeader,
+}
+
+impl CapturePlan {
+    pub(crate) fn new(
+        input_device: Option<String>,
+        denoise: Option<RnnModel>,
+        codec_vbr_effort: u8,
+        header: AudioHeader,
+    ) -> Self {
+        Self {
+            input_device,
+            denoise,
+            codec_vbr_effort,
+            header,
+        }
+    }
+
+    pub(crate) fn header(&self) -> &AudioHeader {
+        &self.header
+    }
+
+    /// The codec options this side asked for.
+    pub(crate) fn codec_options(&self) -> CodecOptions {
+        (
+            self.header.codec_enabled,
+            self.header.vbr,
+            self.header.residual_bits as f32,
+        )
+    }
+}
+
 /// state used early in the call before it starts
 #[derive(Clone)]
 pub(crate) struct EarlyCallState {
     pub(crate) peer: PublicKey,
-    pub(crate) local_configuration: AudioHeader,
+    pub(crate) capture: Arc<CapturePlan>,
     pub(crate) remote_configuration: AudioHeader,
 }
 
 impl EarlyCallState {
+    pub(crate) fn new(peer: PublicKey, capture: Arc<CapturePlan>) -> Self {
+        Self {
+            peer,
+            capture,
+            remote_configuration: AudioHeader::default(),
+        }
+    }
+
     /// The answer that accepts the peer's `offer_id` for this call.
     pub(crate) fn hello_ack(&self, offer_id: u64) -> ProtocolMessage {
         ProtocolMessage::HelloAck {
-            audio_header: self.local_configuration.clone(),
+            audio_header: self.capture.header().clone(),
             offer_id,
         }
     }
 
-    pub(crate) fn codec_config(&self) -> (bool, bool, f32) {
-        let codec_enabled =
-            self.remote_configuration.codec_enabled || self.local_configuration.codec_enabled;
-        let vbr = self.remote_configuration.vbr || self.local_configuration.vbr;
-        let residual_bits = (self.remote_configuration.residual_bits as f32)
-            .min(self.local_configuration.residual_bits as f32);
-        (codec_enabled, vbr, residual_bits)
+    /// The codec options both sides of a direct call agree on.
+    pub(crate) fn codec_config(&self) -> CodecOptions {
+        let (codec_enabled, vbr, residual_bits) = self.capture.codec_options();
+        (
+            self.remote_configuration.codec_enabled || codec_enabled,
+            self.remote_configuration.vbr || vbr,
+            (self.remote_configuration.residual_bits as f32).min(residual_bits),
+        )
     }
 }

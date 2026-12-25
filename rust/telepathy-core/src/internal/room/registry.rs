@@ -3,7 +3,7 @@
 use crate::internal::Result;
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
 use crate::internal::error::ErrorKind;
-use crate::internal::media::EarlyCallState;
+use crate::internal::media::CapturePlan;
 use crate::internal::messages::RoomMessage;
 use iroh::PublicKey;
 use std::collections::HashSet;
@@ -13,7 +13,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering::Relaxed},
 };
 use tokio::select;
-use tokio::sync::{Notify, RwLock, mpsc::Sender};
+use tokio::sync::{Notify, RwLock, mpsc::Sender, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 
@@ -36,6 +36,9 @@ struct Admission {
     members: HashSet<PublicKey>,
     identity: RoomIdentity,
     completion: CancellationToken,
+    /// What the room captures with, once the join has read the settings. A leg
+    /// that negotiates before publication waits for it.
+    capture: watch::Sender<Option<Arc<CapturePlan>>>,
 }
 
 impl Drop for Admission {
@@ -62,9 +65,16 @@ struct RoomState {
 
     end_call: Arc<Notify>,
 
-    early_state: EarlyCallState,
+    capture: Arc<CapturePlan>,
 
     identity: RoomIdentity,
+}
+
+impl RoomState {
+    /// Whether this is still the live room `expected` names and `peer` is in it.
+    fn serves(&self, peer: &PublicKey, expected: RoomIdentity) -> bool {
+        !self.cancel.is_cancelled() && self.identity == expected && self.peers.contains(peer)
+    }
 }
 
 /// Only the member hash travels on the wire. The generation pins local
@@ -113,6 +123,7 @@ impl RoomRegistry {
             members: authorized,
             identity,
             completion: CancellationToken::new(),
+            capture: watch::Sender::new(None),
         };
         *pending = Some(UnpublishedJoin {
             owner,
@@ -182,12 +193,49 @@ impl RoomRegistry {
         Ok(self.pending_for(peer)?.is_some() || self.contains(peer).await)
     }
 
-    pub(crate) async fn early_state(&self) -> Option<EarlyCallState> {
+    async fn active_capture_plan(
+        &self,
+        peer: &PublicKey,
+        expected: RoomIdentity,
+    ) -> Option<Arc<CapturePlan>> {
         self.active
             .read()
             .await
             .as_ref()
-            .map(|state| state.early_state.clone())
+            .filter(|state| state.serves(peer, expected))
+            .map(|state| state.capture.clone())
+    }
+
+    /// The plan the `expected` room captures with, which every leg announces.
+    /// Waits for a join that has not read its settings yet. Returns `None` when
+    /// that room is gone or the session stops.
+    pub(crate) async fn await_capture_plan(
+        &self,
+        stop_session: &CancellationToken,
+        peer: &PublicKey,
+        expected: RoomIdentity,
+    ) -> Result<Option<Arc<CapturePlan>>> {
+        if let Some(capture) = self.active_capture_plan(peer, expected).await {
+            return Ok(Some(capture));
+        }
+        let announced = self
+            .pending()
+            .as_ref()
+            .and_then(|join| join.admission.as_ref())
+            .filter(|admission| admission.identity == expected && admission.members.contains(peer))
+            .map(|admission| admission.capture.subscribe());
+        // The room can publish between the two lookups.
+        let Some(mut announced) = announced else {
+            return Ok(self.active_capture_plan(peer, expected).await);
+        };
+        select! {
+            biased;
+            _ = stop_session.cancelled() => Ok(None),
+            // A join that ends without a plan drops the sender.
+            capture = announced.wait_for(Option::is_some) => {
+                Ok(capture.ok().and_then(|capture| capture.clone()))
+            }
+        }
     }
 
     pub(crate) fn request_reconcile(&self) {
@@ -296,11 +344,7 @@ impl RoomRegistry {
             .read()
             .await
             .as_ref()
-            .filter(|state| {
-                !state.cancel.is_cancelled()
-                    && state.identity == expected
-                    && state.peers.contains(peer)
-            })
+            .filter(|state| state.serves(peer, expected))
             .map(|s| (s.sender.clone(), s.cancel.clone()))
     }
 
@@ -370,12 +414,25 @@ impl PendingRoomJoin<'_> {
         self.controller_spawned = true;
     }
 
+    /// Lets legs that wait for this room's publication announce its plan.
+    pub(crate) fn announce_capture(&self, capture: &Arc<CapturePlan>) {
+        if let Some(admission) = self
+            .registry
+            .pending()
+            .as_ref()
+            .filter(|join| join.owner == self.owner)
+            .and_then(|join| join.admission.as_ref())
+        {
+            admission.capture.send_replace(Some(capture.clone()));
+        }
+    }
+
     pub(crate) async fn publish(
         mut self,
         sender: Sender<RoomMessage>,
         cancel: CancellationToken,
         end_call: Arc<Notify>,
-        early_state: EarlyCallState,
+        capture: Arc<CapturePlan>,
     ) -> Option<RoomPublication> {
         let mut active = select! {
             guard = self.registry.active.write() => guard,
@@ -393,7 +450,7 @@ impl PendingRoomJoin<'_> {
             sender,
             cancel,
             end_call,
-            early_state,
+            capture,
             identity: self.identity,
         });
         self.published = true;
@@ -454,17 +511,18 @@ mod tests {
         ]
     }
 
-    fn early_state(peer: PublicKey) -> EarlyCallState {
-        EarlyCallState {
-            peer,
-            local_configuration: AudioHeader {
+    fn capture_plan() -> Arc<CapturePlan> {
+        Arc::new(CapturePlan::new(
+            None,
+            None,
+            0,
+            AudioHeader {
                 sample_rate: 48_000,
                 codec_enabled: true,
                 vbr: true,
                 residual_bits: 4.0,
             },
-            remote_configuration: AudioHeader::default(),
-        }
+        ))
     }
 
     #[tokio::test]
@@ -516,6 +574,52 @@ mod tests {
         assert!(!rooms.cancel_if_match(owner));
         assert!(!rooms.admits(&peers[1]).await.unwrap());
         assert_eq!(slot.current(), CallSlotState::Idle);
+    }
+
+    #[tokio::test]
+    async fn a_leg_that_negotiates_before_publication_gets_the_rooms_own_plan() {
+        let rooms = RoomRegistry::new(&CallSlot::default());
+        let peers = members();
+        let operation = CancellationToken::new();
+        let mut cx = Context::from_waker(Waker::noop());
+
+        let abandoned = rooms.begin_join(&peers, &operation).unwrap();
+        let identity = abandoned.identity();
+        let mut leg = pin!(rooms.await_capture_plan(&operation, &peers[0], identity));
+        assert!(leg.as_mut().poll(&mut cx).is_pending());
+        drop(abandoned);
+        assert!(
+            leg.await.unwrap().is_none(),
+            "the join ended without a plan"
+        );
+
+        let mut join = rooms.begin_join(&peers, &operation).unwrap();
+        let identity = join.identity();
+        let mut leg = pin!(rooms.await_capture_plan(&operation, &peers[0], identity));
+        assert!(leg.as_mut().poll(&mut cx).is_pending());
+        let plan = capture_plan();
+        join.announce_capture(&plan);
+        assert!(Arc::ptr_eq(&leg.await.unwrap().unwrap(), &plan));
+
+        join.controller_spawned();
+        let (sender, _receiver) = mpsc::channel(32);
+        join.publish(
+            sender,
+            CancellationToken::new(),
+            Arc::new(Notify::new()),
+            plan.clone(),
+        )
+        .await
+        .unwrap()
+        .stop_previous();
+        let published = rooms.await_capture_plan(&operation, &peers[1], identity);
+        assert!(Arc::ptr_eq(&published.await.unwrap().unwrap(), &plan));
+        let stale = RoomIdentity {
+            generation: identity.generation - 1,
+            ..identity
+        };
+        let stale = rooms.await_capture_plan(&operation, &peers[1], stale);
+        assert!(stale.await.unwrap().is_none());
     }
 
     // A manager teardown can run between shutdown cancelling the manager
@@ -575,7 +679,7 @@ mod tests {
             sender.clone(),
             cancel.clone(),
             end_call.clone(),
-            early_state(peers[0]),
+            capture_plan(),
         )
         .await
         .unwrap()
@@ -616,7 +720,7 @@ mod tests {
                 sender,
                 CancellationToken::new(),
                 Arc::new(Notify::new()),
-                early_state(peers[0]),
+                capture_plan(),
             )
             .await
             .unwrap()
@@ -645,7 +749,7 @@ mod tests {
                 sender,
                 CancellationToken::new(),
                 Arc::new(Notify::new()),
-                early_state(peers[0]),
+                capture_plan(),
             )
             .await
             .unwrap()

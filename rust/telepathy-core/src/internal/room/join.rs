@@ -7,7 +7,6 @@ use crate::internal::error::ErrorKind;
 use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::media::audio::AudioDevices;
 use crate::internal::runtime::{JoinHandle, spawn_task};
-use iroh::SecretKey;
 use std::sync::Arc;
 use telepathy_audio::devices::AudioHost;
 use tokio::sync::{Mutex, Notify, mpsc::channel, oneshot};
@@ -114,14 +113,11 @@ where
         let cancel = CancellationToken::new();
         // gracefully ends the room call
         let end_call = Arc::new(Notify::new());
-        // the same early call state is used throughout the room, the real peer ids are set later
-        let call_state = tokio::select! {
-            state = self
-                .devices
-                .setup_call(SecretKey::generate().public(), Some(room_owner)) => state?,
+        let capture = tokio::select! {
+            capture = self.devices.plan_room_capture(room_owner) => capture?,
             _ = operation.cancelled() => return Ok(()),
         };
-        // `setup_call` can block this worker on a device query. Yield once so a caller that
+        // `plan_room_capture` can block this worker on a device query. Yield once so a caller that
         // aborted or timed out the join meanwhile drops it here, before a controller opens
         // the input device, then re-check cancellation for an `end_call` or `shutdown`
         // that arrived during the query.
@@ -129,6 +125,7 @@ where
         if operation.is_cancelled() {
             return Ok(());
         }
+        join.announce_capture(&capture);
         let identity = join.identity();
         let (ready_sender, ready_receiver) = oneshot::channel();
         let (publication_sender, publication_receiver) = oneshot::channel();
@@ -138,6 +135,7 @@ where
             rooms: self.rooms.clone(),
             sessions: sessions.clone(),
             devices: self.devices.clone(),
+            capture: capture.clone(),
             callbacks: self.callbacks.clone(),
             events: self.events.clone(),
             end_sessions: cancel.clone(),
@@ -177,7 +175,7 @@ where
 
         // Publish this generation before the controller can process stream errors.
         let Some(publication) = join
-            .publish(sender, cancel.clone(), end_call.clone(), call_state)
+            .publish(sender, cancel.clone(), end_call.clone(), capture)
             .await
         else {
             abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver).await;

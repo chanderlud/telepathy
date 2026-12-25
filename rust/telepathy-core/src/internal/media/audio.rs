@@ -1,9 +1,8 @@
 use crate::internal::Result;
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot};
 use crate::internal::error::AudioStreamError;
-use crate::internal::media::{AudioControls, EarlyCallState, StatisticsCollectorState};
+use crate::internal::media::{AudioControls, CapturePlan, CodecOptions, StatisticsCollectorState};
 use crate::internal::messages::AudioHeader;
-use crate::internal::room::RoomRegistry;
 use bytes::Bytes;
 use iroh::PublicKey;
 use kanal::AsyncReceiver;
@@ -23,6 +22,10 @@ use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, error::TryRecvError};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, warn};
+
+/// The codec options of every room stream, whatever the user selected for
+/// direct calls.
+const ROOM_CODEC: CodecOptions = (true, true, 5_f32);
 
 /// Device access for a call or room. Workers share live controls without
 /// retaining the runtime or session directory.
@@ -103,14 +106,15 @@ impl<H: AudioHost> AudioDevices<H> {
         Ok(self.host.list_all_devices()?)
     }
 
-    /// helper method to set up audio input stack using the telepathy-audio library
+    /// Opens the input stream that `plan` describes.
     ///
     /// `owner` is the call slot this input belongs to.
     #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
     pub(crate) async fn setup_input(
         &self,
         owner: CallSlotSnapshot,
-        codec_options: (bool, bool, f32),
+        plan: &CapturePlan,
+        codec_options: CodecOptions,
         statistics_state: &StatisticsCollectorState,
         end_call: &Arc<Notify>,
         stream_error: UnboundedSender<AudioStreamError>,
@@ -121,10 +125,11 @@ impl<H: AudioHost> AudioDevices<H> {
         let (sender, receiver) = kanal::unbounded_async();
         let input_end_call = end_call.clone();
 
-        let input_device_id = audio.input_device.lock().await.clone();
-
         let mut builder = AudioInputBuilder::new()
-            .device(input_device_id)
+            .device(plan.input_device.clone())
+            // The device can open at another rate than it reported, when the
+            // system default changed since. The peer plays the announced rate.
+            .output_sample_rate(plan.header.sample_rate)
             .input_volume_shared(audio.get_input_volume())
             .rms_threshold_shared(audio.get_rms_threshold())
             .muted_shared(&audio.muted)
@@ -155,16 +160,16 @@ impl<H: AudioHost> AudioDevices<H> {
                 )
                 // encoder-only, so the local preference applies even when the
                 // peer is the one that asked for VBR
-                .codec_vbr_effort(audio.codec_config.vbr_effort());
+                .codec_vbr_effort(plan.codec_vbr_effort);
         }
 
-        if audio.denoise.load(Relaxed) {
-            builder = builder.denoise(audio.denoise_model.read().await.clone());
+        if let Some(model) = &plan.denoise {
+            builder = builder.denoise(model.clone());
         }
 
         #[cfg(target_family = "wasm")]
         {
-            // `setup_call` opens the input for every call kind, so it is
+            // `plan_capture` opens the input for every call kind, so it is
             // present here; a call that reaches this without it ends with an
             // input error instead of a panic that would take down the app.
             let wrapper = self
@@ -221,16 +226,36 @@ impl<H: AudioHost> AudioDevices<H> {
         Ok(OutputHelper::new(handle, sender))
     }
 
-    /// helper method to set up EarlyCallState
-    ///
-    /// `owner` is the call slot the setup is for. A member's leg of a room call
-    /// passes none, because the room owns the slot and its input.
-    #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
-    pub(crate) async fn setup_call(
+    /// Reads the microphone settings for a direct call or audio test.
+    /// `owner` is the call slot the setup is for, if the caller knows it.
+    pub(crate) async fn plan_call_capture(
         &self,
-        peer: PublicKey,
         owner: Option<CallSlotSnapshot>,
-    ) -> Result<EarlyCallState> {
+    ) -> Result<Arc<CapturePlan>> {
+        let codec = &self.controls.codec_config;
+        let codec_options = (
+            codec.enabled.load(Relaxed),
+            codec.vbr.load(Relaxed),
+            codec.residual_bits.load(Relaxed),
+        );
+        self.plan_capture(owner, codec_options).await
+    }
+
+    /// Reads the microphone settings for a room. Every member's leg announces
+    /// this plan, because the room opens one input for all of them.
+    pub(crate) async fn plan_room_capture(
+        &self,
+        owner: CallSlotSnapshot,
+    ) -> Result<Arc<CapturePlan>> {
+        self.plan_capture(Some(owner), ROOM_CODEC).await
+    }
+
+    #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
+    async fn plan_capture(
+        &self,
+        owner: Option<CallSlotSnapshot>,
+        (codec_enabled, vbr, residual_bits): CodecOptions,
+    ) -> Result<Arc<CapturePlan>> {
         // The web build opens the microphone here, except for an outgoing start,
         // which installed it already. A failure (no device, permission refused)
         // is a setup error the caller already reports.
@@ -238,30 +263,38 @@ impl<H: AudioHost> AudioDevices<H> {
         let input_sample_rate = self.ensure_web_input(owner).await?;
 
         let audio = &self.controls;
+        let denoise = if audio.denoise.load(Relaxed) {
+            Some(audio.denoise_model.read().await.clone())
+        } else {
+            None
+        };
+        // Held through the query, so the setups of a replaced session and of its
+        // replacement ask the device one after the other.
+        let input_device = audio.input_device.lock().await;
         // rnnoise requires a 48kHz sample rate
-        let sample_rate = if audio.denoise.load(Relaxed) {
+        let sample_rate = if denoise.is_some() {
             48_000
         } else {
             cfg_if::cfg_if! {
                 if #[cfg(target_family = "wasm")] {
                     input_sample_rate
                 } else {
-                    let device_id = audio.input_device.lock().await;
-                    self.host.input_sample_rate(device_id.as_deref())?
+                    self.host.input_sample_rate(input_device.as_deref())?
                 }
             }
         };
 
-        Ok(EarlyCallState {
-            peer,
-            local_configuration: AudioHeader {
+        Ok(Arc::new(CapturePlan::new(
+            input_device.clone(),
+            denoise,
+            audio.codec_config.vbr_effort(),
+            AudioHeader {
                 sample_rate,
-                codec_enabled: audio.codec_config.enabled.load(Relaxed),
-                vbr: audio.codec_config.vbr.load(Relaxed),
-                residual_bits: audio.codec_config.residual_bits.load(Relaxed) as f64,
+                codec_enabled,
+                vbr,
+                residual_bits: residual_bits as f64,
             },
-            remote_configuration: AudioHeader::default(),
-        })
+        )))
     }
 
     /// Opens the microphone for `owner` unless the call slot already holds one,
@@ -294,23 +327,6 @@ impl<H: AudioHost> AudioDevices<H> {
                 Ok(StagedCallInput::default())
             }
         }
-    }
-}
-
-impl<H: AudioHost> AudioDevices<H> {
-    /// The early state of a direct call or audio test. While a room is live its
-    /// state is reused, so the call keeps the room's sample rate and codec.
-    pub(crate) async fn setup_direct_call(
-        &self,
-        rooms: &RoomRegistry,
-        peer: PublicKey,
-        owner: Option<CallSlotSnapshot>,
-    ) -> Result<EarlyCallState> {
-        if let Some(mut state) = rooms.early_state().await {
-            state.peer = peer;
-            return Ok(state);
-        }
-        self.setup_call(peer, owner).await
     }
 }
 

@@ -2424,7 +2424,7 @@ async fn outbound_collision_transfers_accept_prompt_and_completes_call() {
 /// session, and Bob was prompted a second time for a call he had already
 /// accepted.
 ///
-/// Deterministic ordering: Bob's accepted negotiation is parked in `setup_call`
+/// Deterministic ordering: Bob's accepted negotiation is parked in `plan_call_capture`
 /// (gated `input_sample_rate`) while his dial completes, so the replacement lands
 /// between Bob's answer and his HelloAck, and Alice's re-driven Hello reaches the
 /// winning session before the replaced negotiation can resume.
@@ -2545,7 +2545,7 @@ async fn accept_on_replaced_session_answers_redriven_call(callee_dial_wins: bool
         .expect("alice should start the outgoing call");
     accept_probe_b.wait_opened().await;
 
-    // Bob answers; the accepted negotiation parks in setup_call before HelloAck.
+    // Bob answers; the accepted negotiation parks in plan_call_capture before HelloAck.
     let reads_before_answer = input_rate_reads();
     accept_probe_b.accept();
     device_probe_b

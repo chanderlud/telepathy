@@ -18,8 +18,8 @@ use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{CallStart, CurrentDirectory, RoomSessions};
 use crate::internal::error::{Error, ErrorKind};
 use crate::internal::frontend_events::FrontendEvents;
-use crate::internal::media::AudioControls;
 use crate::internal::media::audio::AudioDevices;
+use crate::internal::media::{AudioControls, EarlyCallState};
 use crate::internal::messages::Attachment;
 use crate::internal::room::{RoomJoins, RoomRegistry};
 pub(crate) use crate::internal::runtime::{JoinHandle, spawn_task};
@@ -510,7 +510,6 @@ where
         let call_slot = self.call_slot.clone();
         let audio = Arc::clone(&self.audio);
         let devices = self.devices.clone();
-        let rooms = Arc::clone(&self.rooms);
         let callbacks = Arc::clone(&self.callbacks);
         async move {
             let Some(registration) = registration else {
@@ -536,7 +535,7 @@ where
 
             let peer_id = SecretKey::generate().public();
             let result =
-                Self::run_audio_test(&devices, &rooms, &callbacks, owner, peer_id, &end_call).await;
+                Self::run_audio_test(&devices, &callbacks, owner, peer_id, &end_call).await;
 
             let reset = audio.reset_peer_output_volume(&peer_id);
             drop(registration);
@@ -548,21 +547,21 @@ where
 
     async fn run_audio_test(
         devices: &AudioDevices<H>,
-        rooms: &RoomRegistry,
         callbacks: &C,
         owner: CallSlotSnapshot,
         peer_id: PublicKey,
         end_call: &Arc<Notify>,
     ) -> Result<()> {
         // The user can end the test while a browser still asks for the microphone.
-        let setup = tokio::select! {
+        let capture = tokio::select! {
             biased;
             _ = end_call.notified() => return Ok(()),
-            setup = devices.setup_direct_call(rooms, peer_id, Some(owner)) => setup,
+            capture = devices.plan_call_capture(Some(owner)) => capture,
         };
-        match setup {
-            Ok(mut audio_config) => {
-                audio_config.remote_configuration = audio_config.local_configuration.clone();
+        match capture {
+            Ok(capture) => {
+                let mut audio_config = EarlyCallState::new(peer_id, capture);
+                audio_config.remote_configuration = audio_config.capture.header().clone();
                 let call_span = info_span!(
                     "call.run",
                     call.kind = "audio_test",

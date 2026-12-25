@@ -159,7 +159,8 @@ where
             _ = operation.cancelled() => return RoomControllerOutcome::Silent,
             result = self.devices.setup_input(
                 self.room_owner,
-                (true, true, 5_f32), // hard coded room codec options
+                &self.capture,
+                self.capture.codec_options(),
                 &statistics_state,
                 end_call,
                 stream_error_sender.clone(),
