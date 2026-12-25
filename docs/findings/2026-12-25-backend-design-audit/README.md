@@ -58,7 +58,7 @@ Each was reproduced at `614213e1` by a test. Rates come from forced timing on on
 | Look room members up by peer ID (`room_widget.dart:323`, `add_entry_dialog.dart:569`). Give the test fakes a contact ID that differs from the peer ID, because today's fakes hide this bug | +10 −2 | Measured |
 | Keep online room members in a set (`state_controller.dart:311-319`, `room.dart:15`) | about 5 lines | Reproduced, fix not built |
 | Read on when the resampler asks for no samples, also while muted, and bound bad samples before the resampler and the noise suppressor (`processor.rs:110-130`). The second bound can go once the scalar conversions in recommendation 7 land | +35 −8 | Measured |
-| Restore or clearly report network settings when a restart fails (`networking.dart:791-886`) | about 25 lines | Reproduced, fix not built |
+| Keep network settings that save but cannot connect, and show the app as offline. Restore the old settings only when the core refuses the restart (`networking.dart:791-886`) | about 25 lines | Reproduced, fix not built |
 
 The first sketch of the resampler fix was four lines and would have spun at full speed while the user was muted. Use the measured version.
 
@@ -228,11 +228,13 @@ Integration tests failed in bursts, on the base as well, while other builds and 
 
 The work can stop after any step and leave the code better than it was. Within step 5, stop only at its end.
 
-## Decisions for the owner
+## Decisions made
 
-1. **A direct call that crosses a room join.** The prototype tells the direct caller at once that the contact is busy and lets the room continue. Confirm that this is what users should see.
-2. **A failed speaker in a room.** Today it ends the room for the local user only. Two tests expect that, and no document says whether one failed output should remove only that member.
-3. **Network settings that save but cannot connect.** The recommendation keeps them and shows that the app is offline.
+The project owner settled these on 2026-12-25.
+
+1. **A direct call that crosses a room join.** The direct caller hears at once that the contact is busy, and the room continues. The prototype does this.
+2. **A failed speaker in a room.** When a user's own output device fails to open, that user leaves the room and the others stay. This is today's behaviour, so nothing changes.
+3. **Network settings that save but cannot connect.** They are kept, and the app shows that it is offline.
 
 ## Proposals to leave alone
 

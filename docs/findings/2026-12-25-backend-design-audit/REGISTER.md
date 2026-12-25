@@ -57,7 +57,7 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | ROOMX-03 | A replaced session can still be admitted to a room | Shown with a pause. Membership settles when the replacement joins | 9 |
 | ROOMX-04 | Finished controller handles are kept until shutdown | Reproduced. 25 handles after 25 rooms. Small effect | 9 |
 | ROOMX-05 | Cleanup treats a stuck worker as stopped | Shown with a pause. No current worker triggers it | 9 |
-| ROOMX-06 | One failed speaker ends the room | Reproduced for the local user only. Two tests expect it. Needs a product decision | 9 |
+| ROOMX-06 | One failed speaker ends the room | Reproduced for the local user only. Intended, as decided by the project owner on 2026-12-25 | None |
 
 ## Media and platform
 
@@ -82,7 +82,7 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | API-01 | Dart rebuilds the call's state from events without a call ID | Changed. Add IDs first. A full snapshot can wait | 6 |
 | API-02 | A late answer to the accept prompt is lost | Reproduced in the real app. Built | 6 |
 | API-03 | Awaited callbacks reorder events | Reproduced. The lock fix is built. The proposed pull queue is rejected | 1, 6 |
-| API-04 | Settings use three mechanisms and two sets of checks | The failed restart is reproduced. Settings as values are not built | 1, 6 |
+| API-04 | Settings use three mechanisms and two sets of checks | The failed restart is reproduced. Settings that cannot connect are kept and shown as offline, as decided on 2026-12-25. Settings as values are not built | 1, 6 |
 | API-05 | The native facade repeats the handle | Confirmed by reading. Built | 6 |
 | API-06 | A contact has two IDs, and two screens use the wrong one | Reproduced. The lookup fix is built. Changing the stored key needs a rule for duplicates | 1 |
 | API-07 | Limits are written on both sides | Overstated. Only the video bitrate is checked in Dart alone | 6 |
