@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Linux Prerequisites
-        run: sudo apt-get update && sudo apt-get install clang cmake git ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libasound2-dev iproute2 iptables iputils-ping
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang cmake git ninja-build pkg-config libasound2-dev iproute2 iptables iputils-ping
 
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
@@ -42,16 +42,30 @@ jobs:
           toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           cache: true
           cache-workspaces: rust
+          cache-save-if: ${{ matrix.sweep_index == 0 }}
 
       - name: Setup Python
+        id: python
         uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-          cache: 'pip'
-          cache-dependency-path: system-tests/requirements.txt
+
+      - name: Restore pip downloads
+        uses: actions/cache/restore@v6
+        id: pip
+        with:
+          path: ~/.cache/pip
+          key: system-pip-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('system-tests/requirements.txt') }}
 
       - name: Install system test dependencies
         run: python -m pip install --require-hashes -r system-tests/requirements.txt
+
+      - name: Save pip downloads
+        if: matrix.sweep_index == 0 && steps.pip.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/pip
+          key: ${{ steps.pip.outputs.cache-primary-key }}
 
       # The system tests below run as root, where the privileged launcher's tests
       # skip themselves because that launcher refuses to start as root.

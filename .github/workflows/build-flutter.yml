@@ -3,11 +3,6 @@ name: Build Flutter
 on:
   workflow_call:
     inputs:
-      skip-cache:
-        description: "Disable artifact caching (useful for fresh release builds)"
-        type: boolean
-        default: false
-        required: false
       builds:
         description: "JSON array of FLUTTER_BUILDS entries from select_jobs.py"
         type: string
@@ -20,6 +15,7 @@ env:
   CARGO_TERM_COLOR: always
   # Keep in sync with RUSTUP_TOOLCHAIN in ci.yml.
   RUSTUP_TOOLCHAIN: '1.99.1'
+  WASM_PACK_VERSION: '0.15.2'
 
 jobs:
   build_flutter:
@@ -41,8 +37,10 @@ jobs:
         if: runner.os == 'macOS'
         run: sudo xcode-select -s /Applications/Xcode_26.3.app
 
-      - name: Cache Cargo registry
-        if: ${{ !inputs.skip-cache }}
+      # Native Cargokit builds put objects in platform-specific build
+      # directories. Only wasm-pack uses the workspace target directory.
+      - name: Cache web dependencies
+        if: matrix.info.target == 'web'
         uses: actions/cache@v6
         with:
           path: |
@@ -50,28 +48,15 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             rust/target
-          key: cargo-${{ matrix.info.image }}-${{ matrix.info.target }}-${{ hashFiles('rust/**/Cargo.lock') }}
-          restore-keys: |
-            cargo-${{ matrix.info.image }}-${{ matrix.info.target }}-
-            cargo-${{ matrix.info.image }}-
+          key: wasm-${{ runner.arch }}-${{ hashFiles('web/build_web.sh', 'rust/Cargo.lock') }}
 
-      - name: Cache Flutter pub
-        if: ${{ !inputs.skip-cache }}
+      - name: Cache wasm-pack
+        if: matrix.info.target == 'web'
+        id: wasm-pack
         uses: actions/cache@v6
         with:
-          path: ~/.pub-cache
-          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
-          restore-keys: pub-${{ runner.os }}-
-
-      - name: Cache cargo install binaries
-        if: matrix.info.target == 'web' && !inputs.skip-cache
-        id: cache-cargo-tools
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/bin/flutter_rust_bridge_codegen
-            ~/.cargo/bin/wasm-pack
-          key: cargo-tools-${{ runner.os }}-${{ hashFiles('pubspec.lock', '.github/workflows/build-flutter.yml', 'web/build_web.sh') }}
+          path: ~/.cargo/bin/wasm-pack
+          key: wasm-pack-${{ runner.os }}-${{ runner.arch }}-${{ env.WASM_PACK_VERSION }}
 
       # setup-flutter unpacks the Windows SDK with `unzip`, which the
       # windows-2022 image dropped from Git Bash in release 20261207. The
@@ -102,12 +87,6 @@ jobs:
           chmod +x "$shim_dir/unzip"
           cygpath -w "$shim_dir" >> "$GITHUB_PATH"
 
-      - name: Setup Flutter SDK
-        uses: flutter-actions/setup-flutter@0e3ac53a5126c46be01612423cf26b5d59018adc # v5.0
-        with:
-          channel: stable
-          version: 3.50.1
-
       - name: Set up Java 17
         if: matrix.info.target == 'apk'
         uses: actions/setup-java@v6
@@ -115,14 +94,19 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Get Packages
-        run: flutter pub get --enforce-lockfile
+      - name: Setup Flutter SDK and packages
+        uses: ./.github/actions/flutter
+        with:
+          save-pub: ${{ matrix.info.target == 'ios' || matrix.info.target == 'windows' }}
+          cache-sdk: ${{ matrix.info.target == 'windows' }}
 
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
-          cache: ${{ matrix.info.target == 'macos' || matrix.info.target == 'ios' }}
+          cache: ${{ matrix.info.target != 'web' }}
+          cache-targets: false
+          cache-key: ${{ matrix.info.image }}-${{ matrix.info.target }}
           cache-workspaces: rust
           # Flutter plugins compile their own Rust crates here, and those have
           # warnings. The Rust jobs in ci.yml deny warnings in this repository.
@@ -138,20 +122,16 @@ jobs:
           fi
 
       - name: Linux Prerequisites
-        if: runner.os == 'Linux'
+        if: matrix.info.target == 'linux'
         run: sudo apt-get update && sudo apt-get install clang cmake git ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libasound2-dev libsecret-1-dev
 
       - name: Linux Release Prerequisites
-        if: runner.os == 'Linux' && startsWith(github.ref, 'refs/tags/')
+        if: matrix.info.target == 'linux' && startsWith(github.ref, 'refs/tags/')
         run: sudo apt-get install rpm patchelf gcc-aarch64-linux-gnu g++-aarch64-linux-gnu dpkg-cross && dart pub global activate flutter_distributor 0.6.10
 
-      - name: Install Web Tools
-        if: matrix.info.target == 'web' && steps.cache-cargo-tools.outputs.cache-hit != 'true'
-        # One command each. Cargo refreshes a cached registry index only for the
-        # first crate of a command, and would not find a newer version of the second.
-        run: |
-          cargo install --locked flutter_rust_bridge_codegen@2.13.0
-          cargo install --locked wasm-pack@0.15.2
+      - name: Install wasm-pack
+        if: matrix.info.target == 'web' && steps.wasm-pack.outputs.cache-hit != 'true'
+        run: cargo install --locked "wasm-pack@$WASM_PACK_VERSION"
 
       - name: Build Web
         if: matrix.info.target == 'web'
@@ -210,6 +190,7 @@ jobs:
           mv dist/*/telepathy-*-linux.rpm telepathy.rpm
 
       - name: Compile Windows Installer
+        shell: pwsh
         if: matrix.info.target == 'windows' && startsWith(github.ref, 'refs/tags/')
         # The windows-2022 image includes Inno Setup 6.
         run: |
