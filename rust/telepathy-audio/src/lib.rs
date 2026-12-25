@@ -9,10 +9,6 @@
 //! - **Audio Capture**: High-quality audio input with optional noise suppression
 //! - **Audio Playback**: Low-latency audio output with automatic resampling
 //! - **Codec Support**: Encoding/decoding for efficient transmission using a modified verison of <https://github.com/Daninet/sea-codec>
-//! - **SIMD Optimization**: Hardware-accelerated audio processing with automatic detection
-//!   - AVX-512 for 16-element aligned frames (on supported CPUs)
-//!   - AVX2 for 8-element aligned frames (on supported CPUs)
-//!   - Scalar fallback when alignment requirements aren't met
 //! - **Cross-Platform**: Native support for Windows, macOS, Linux, Android, iOS, and WebAssembly
 //!
 //!

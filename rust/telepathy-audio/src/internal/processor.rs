@@ -39,9 +39,9 @@ use tracing::warn;
 /// Largest captured sample magnitude that is passed on, 24 dB above full scale.
 const MAX_CAPTURED_SAMPLE: f32 = 16.0;
 
-/// Replaces NaN with silence and limits extreme samples. The resampler and the
-/// denoiser both panic when their FFT produces a NaN, and it does so for a NaN,
-/// an infinity or a value large enough to overflow.
+/// Replaces NaN with silence and limits extreme samples. The resampler panics
+/// when its FFT produces a NaN, and it does so for a NaN, an infinity or a value
+/// large enough to overflow.
 fn bound_captured_samples(samples: &mut [f32]) {
     for sample in samples {
         *sample = if sample.is_nan() {
@@ -140,7 +140,6 @@ pub fn input_processor<I: AudioInput>(
             if read == 0 {
                 return Ok(ProcessorEnd::DeviceEnded);
             }
-            bound_captured_samples(&mut pre_buf[position..position + read]);
             position += read;
         }
 
@@ -161,6 +160,7 @@ pub fn input_processor<I: AudioInput>(
 
         let (target_buffer, len) = if let Some(resampler) = &mut resampler {
             // resample the data
+            bound_captured_samples(&mut pre_buf[..in_len]);
             let input_adapter = InterleavedSlice::new(&pre_buf, 1, in_len)?;
             let mut output_adapter = InterleavedSlice::new_mut(&mut post_buf, 1, FRAME_SIZE)?;
             let processed =
@@ -178,7 +178,7 @@ pub fn input_processor<I: AudioInput>(
         }
 
         // apply the input volume & scale the samples to -32768.0 to 32767.0
-        wide_float_scaler(
+        scale_to_i16_range(
             &mut target_buffer[..len],
             max_i16_f32 * state.input_volume(),
         );
@@ -206,8 +206,7 @@ pub fn input_processor<I: AudioInput>(
             silence_length = 0;
         }
 
-        // use SIMD-accelerated f32 to i16 conversion
-        wide_f32_to_i16(&out_buf, &mut int_buffer);
+        f32_to_i16(&out_buf, &mut int_buffer);
 
         let frame = if let Some(encoder) = &mut encoder_option {
             let mut encoded = BytesMut::new();
@@ -335,7 +334,7 @@ pub fn output_processor<O: AudioOutput>(
         }
 
         // convert the i16 samples to f32 & apply the output volume
-        wide_i16_to_f32(&decoded_buf, &mut pre_buf, scale * state.output_volume());
+        i16_to_f32(&decoded_buf, &mut pre_buf, scale * state.output_volume());
         // send the rms to the statistics collector
         state.send_rms(calculate_rms(&pre_buf));
         // get finalized samples

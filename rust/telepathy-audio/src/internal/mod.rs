@@ -6,7 +6,7 @@
 //!
 //! ## Modules
 //!
-//! - `processing` - SIMD-optimized audio processing functions
+//! - `processing` - Sample conversions and level measurement
 //! - `processor` - Core audio processor functions for input/output
 //! - `state` - Processor state structures
 //! - `traits` - AudioInput/AudioOutput traits and implementations

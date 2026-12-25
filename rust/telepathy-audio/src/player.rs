@@ -32,7 +32,7 @@ use crate::devices::DeviceDirection;
 use crate::devices::DeviceError;
 use crate::error::{AudioFileError, ChannelError, Error, StreamDirection, StreamError, TaskError};
 use crate::format::AudioFormat;
-use crate::internal::processing::wide_mul;
+use crate::internal::processing::multiply;
 #[cfg(target_family = "wasm")]
 use crate::internal::thread::safe_spawn;
 use crate::internal::traits::CHANNEL_SIZE;
@@ -1043,7 +1043,7 @@ fn processor<S: AudioFrameSource>(
             break;
         };
 
-        wide_mul(&mut pre_buf, output_volume);
+        multiply(&mut pre_buf, output_volume);
 
         let (target_buffer, len) = if let Some(resampler) = &mut resampler {
             let input_adapter =
