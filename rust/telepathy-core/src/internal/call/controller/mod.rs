@@ -16,12 +16,11 @@ use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::runtime::RuntimeIntent;
 use crate::internal::session::{SessionIo, SessionState};
 use crate::internal::video::call::CallVideo;
-use crate::overlay::{CONNECTED, Overlay};
+use crate::overlay::Overlay;
 use crate::types::{ChatMessage, ScreenshareConfig};
 use chrono::Local;
 use iroh::PublicKey;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver};
@@ -320,7 +319,6 @@ where
         let identity = self.runtime.peer_id().await;
         let mut stream_errors_open = true;
 
-        CONNECTED.store(true, Relaxed);
         let call_slot = &self.call_slot;
         // A hang-up or session teardown that landed during device setup ends the
         // call before the frontend hears of it, so it never sees a `Connected`
