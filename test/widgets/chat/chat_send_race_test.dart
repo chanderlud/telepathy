@@ -155,7 +155,7 @@ void main() {
 
     await _deliver(tester, rig);
 
-    expect(rig.chat.messages.single.text, _toAda);
+    expect(rig.chat.messages.single.message.text, _toAda);
     expect(_draft(tester), ' Sending the slides next.');
   });
 
@@ -217,7 +217,7 @@ void main() {
     await _deliver(tester, rig, 1);
     expect(rig.backend.sentChats.map((ChatMessage m) => m.text),
         <String>[_toAda, reply]);
-    expect(rig.chat.messages.single.text, reply);
+    expect(rig.chat.messages.single.message.text, reply);
     expect(_draft(tester), isEmpty);
   });
 
@@ -276,7 +276,7 @@ void main() {
 
     await _deliver(tester, rig);
 
-    expect(rig.chat.messages.single.text, _toAda);
+    expect(rig.chat.messages.single.message.text, _toAda);
     expect(_draft(tester), isEmpty);
     expect(rig.chat.attachments, isEmpty);
   });

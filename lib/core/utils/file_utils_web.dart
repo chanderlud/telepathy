@@ -2,6 +2,7 @@ import 'dart:js_interop';
 import 'dart:typed_data';
 
 import 'package:telepathy/core/utils/console.dart';
+import 'package:telepathy/core/utils/file_name.dart';
 import 'package:telepathy/core/utils/io_shim.dart';
 import 'package:web/web.dart' as web;
 
@@ -9,11 +10,12 @@ import 'package:web/web.dart' as web;
 ///
 /// Web behavior:
 /// - Triggers a browser download using a Blob + HTMLAnchorElement.
-/// - Returns `null` (web has no `dart:io` `File`).
+/// - Returns a [File] with the name of the download. Its content is out of reach.
 ///
 /// Returns `null` on any error.
 Future<File?> saveToDownloads(Uint8List fileBytes, String fileName) async {
   try {
+    final name = sanitizeFileName(fileName);
     // Convert Dart bytes to a JS Uint8Array (Wasm-friendly).
     final blobParts = ([fileBytes.toJS] as dynamic) as JSArray<web.BlobPart>;
 
@@ -27,7 +29,7 @@ Future<File?> saveToDownloads(Uint8List fileBytes, String fileName) async {
     try {
       final anchor = web.HTMLAnchorElement()
         ..href = url
-        ..download = fileName
+        ..download = name
         ..style.display = 'none';
 
       web.document.body?.append(anchor);
@@ -37,7 +39,7 @@ Future<File?> saveToDownloads(Uint8List fileBytes, String fileName) async {
       web.URL.revokeObjectURL(url);
     }
 
-    return null;
+    return File(name);
   } catch (e) {
     DebugConsole.error('Web download failed: $e');
     return null;

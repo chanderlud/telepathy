@@ -1,15 +1,21 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:path/path.dart' as p;
 import 'package:telepathy/app.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/models/index.dart';
 
 Future<Uint8List> _readFileBytes(String path) async {
   final file = File(path);
   return await file.readAsBytes();
 }
+
+/// A file waiting in the composer: its name, its bytes, and where it was read
+/// from when it came from disk.
+typedef DraftAttachment = (String, Uint8List, {File? file});
 
 /// A send's claim on the composer. [ChatStateController.beginSend] hands one
 /// to the send that takes it, and only that send can end it with
@@ -22,11 +28,25 @@ final class SendClaim {
 class ChatStateController extends ChangeNotifier {
   static const int _maxCachedImages = 50;
 
+  /// How much memory the previews may hold. Each keeps the file it shows, which
+  /// can be as large as one message.
+  static const int _maxCachedImageBytes = 64 * 1024 * 1024;
+  static const int _maxMessages = 500;
+
+  /// What one contact can have saved without the user asking, for as long as
+  /// the app runs.
+  static const int maxAutoSavedFiles = 200;
+  static const int maxAutoSavedBytes = 512 * 1024 * 1024;
+
+  /// What each contact has used of that, by contact id. It outlasts the call,
+  /// or a contact could call again to start over.
+  final Map<String?, ({int files, int bytes})> _autoSaved = {};
+
   /// a list of messages in the chat
-  List<ChatMessage> messages = [];
+  List<ChatEntry> messages = [];
 
   /// a list of attachments to be sent with the next message
-  List<(String, Uint8List)> attachments = [];
+  List<DraftAttachment> attachments = [];
 
   /// a flag indicating if the chat is active and should be enabled; once
   /// it is true while a direct call is active
@@ -35,11 +55,6 @@ class ChatStateController extends ChangeNotifier {
 
   /// the input field for the chat
   TextEditingController messageInput = TextEditingController();
-
-  /// a list of files used in the chat which optionally display images
-  Map<String, (File?, Image?)> files = {};
-
-  final List<String> _imageKeys = [];
 
   final SoundPlayer soundPlayer;
 
@@ -114,21 +129,32 @@ class ChatStateController extends ChangeNotifier {
 
   /// called when a new chat message is received by the backend
   void messageReceived(ChatMessage message) async {
-    messages.add(message);
+    final List<(String, Uint8List)> received = message.attachments();
+    // A save can outlast the call, and counts for the contact it was for.
+    final String? contactId = _callContactId;
+    final ChatEntry entry = ChatEntry(message, [
+      // Counted before the first save starts, because messages overlap.
+      for (final (String name, Uint8List data) in received)
+        ChatAttachment(
+          sanitizeFileName(name),
+          notSaved: !_reserveAutoSave(data.length),
+        ),
+    ]);
+    _addEntry(entry);
 
-    // handle any attachments
-    for (var attachment in message.attachments()) {
-      if (kIsWeb) {
-        await saveToDownloads(attachment.$2, attachment.$1);
-        _addFile(attachment.$1, null, attachment.$2);
+    // A save can outlast the call. By then the entry has left the chat, so
+    // what is recorded on it reaches nobody.
+    for (final (int index, (String name, Uint8List data)) in received.indexed) {
+      final ChatAttachment attachment = entry.attachments[index];
+      if (attachment.notSaved) continue;
+      final File? file = await saveToDownloads(data, name);
+      if (file != null) {
+        attachment.file = file;
+        attachment.name = p.basename(file.path);
+        _showPreview(attachment, data);
       } else {
-        File? file = await saveToDownloads(attachment.$2, attachment.$1);
-        if (file == null) {
-          continue;
-        }
-
-        // add the file record
-        _addFile(attachment.$1, file, attachment.$2);
+        attachment.notSaved = true;
+        _countAutoSave(contactId, files: -1, bytes: -data.length);
       }
     }
 
@@ -196,8 +222,7 @@ class ChatStateController extends ChangeNotifier {
     // Reading can outlast the call the file was picked for.
     if (!active || generation != _callGeneration) return;
 
-    attachments.add((newName, bytes));
-    _addFile(newName, file, bytes);
+    attachments.add((newName, bytes, file: file));
     notifyListeners();
   }
 
@@ -225,31 +250,67 @@ class ChatStateController extends ChangeNotifier {
       newName = '$fileNameWithoutExtension-$nowMs$fileExtension';
     }
 
-    attachments.add((newName, data));
-    _addFile(newName, null, data);
+    attachments.add((newName, data, file: null));
     notifyListeners();
   }
 
-  /// adds a file to the list of files, optionally displaying images
-  void _addFile(String name, File? file, Uint8List data) {
-    if (isValidImageFormat(name)) {
-      Image? image = Image.memory(
-        data,
-        fit: BoxFit.contain,
-        cacheWidth: 800,
-        cacheHeight: 800,
-        filterQuality: FilterQuality.medium,
-      );
-      files[name] = (file, image);
+  /// Counts a file of [size] bytes against what the contact in this call can
+  /// have saved. Returns false when it does not fit.
+  bool _reserveAutoSave(int size) {
+    final (:int files, :int bytes) =
+        _autoSaved[_callContactId] ?? (files: 0, bytes: 0);
+    if (files >= maxAutoSavedFiles || bytes + size > maxAutoSavedBytes) {
+      return false;
+    }
+    _countAutoSave(_callContactId, files: 1, bytes: size);
+    return true;
+  }
 
-      _imageKeys.remove(name);
-      _imageKeys.add(name);
-      if (_imageKeys.length > _maxCachedImages) {
-        final oldestKey = _imageKeys.removeAt(0);
-        files.remove(oldestKey);
+  void _countAutoSave(String? contactId,
+      {required int files, required int bytes}) {
+    final ({int files, int bytes}) used =
+        _autoSaved[contactId] ?? (files: 0, bytes: 0);
+    _autoSaved[contactId] =
+        (files: used.files + files, bytes: used.bytes + bytes);
+  }
+
+  /// Adds [entry] to the conversation, which drops its oldest message once
+  /// it is full.
+  void _addEntry(ChatEntry entry) {
+    messages.add(entry);
+    if (messages.length > _maxMessages) _dropPreviews(messages.removeAt(0));
+  }
+
+  void _dropPreviews(ChatEntry entry) {
+    for (final ChatAttachment attachment in entry.attachments) {
+      attachment.dropPreview();
+    }
+  }
+
+  /// Shows [data] in the row of [attachment] when it is an image. The oldest
+  /// previews give way once there are too many to keep in memory.
+  void _showPreview(ChatAttachment attachment, Uint8List data) {
+    if (!isValidImageFormat(attachment.name)) return;
+    attachment.preview = Image.memory(
+      data,
+      fit: BoxFit.contain,
+      cacheWidth: 800,
+      cacheHeight: 800,
+      filterQuality: FilterQuality.medium,
+    );
+    attachment.previewBytes = data.length;
+
+    int images = 0;
+    int bytes = 0;
+    for (final ChatEntry entry in messages.reversed) {
+      for (final ChatAttachment attachment in entry.attachments.reversed) {
+        if (attachment.preview == null) continue;
+        images++;
+        bytes += attachment.previewBytes;
+        if (images > _maxCachedImages || bytes > _maxCachedImageBytes) {
+          attachment.dropPreview();
+        }
       }
-    } else {
-      files[name] = (file, null);
     }
   }
 
@@ -260,11 +321,10 @@ class ChatStateController extends ChangeNotifier {
   }
 
   void _clear() {
+    messages.forEach(_dropPreviews);
     messages.clear();
     attachments.clear();
     messageInput.clear();
-    files.clear();
-    _imageKeys.clear();
   }
 
   /// clears the input field and attachments
@@ -281,14 +341,22 @@ class ChatStateController extends ChangeNotifier {
   void messageSent(
     ChatMessage message, {
     required String sentText,
-    required List<(String, Uint8List)> sentAttachments,
+    required List<DraftAttachment> sentAttachments,
   }) {
-    messages.add(message);
+    final ChatEntry entry = ChatEntry(message, [
+      for (final (String name, _, :File? file) in sentAttachments)
+        ChatAttachment(name, file: file),
+    ]);
+    _addEntry(entry);
+    for (final (int index, (_, Uint8List data, file: _))
+        in sentAttachments.indexed) {
+      _showPreview(entry.attachments[index], data);
+    }
     // Attachment names are unique, and the bytes are re-created when the
     // chat panel is rebuilt, so match on the name.
     attachments.removeWhere(
-      ((String, Uint8List) attachment) => sentAttachments
-          .any(((String, Uint8List) sent) => sent.$1 == attachment.$1),
+      (DraftAttachment attachment) => sentAttachments
+          .any((DraftAttachment sent) => sent.$1 == attachment.$1),
     );
     final String current = messageInput.text;
     if (sentText.isNotEmpty && current.startsWith(sentText)) {
@@ -320,8 +388,6 @@ class ChatStateController extends ChangeNotifier {
   /// removes an attachment before being sent
   void removeAttachment(String name) {
     attachments.removeWhere((attachment) => attachment.$1 == name);
-    files.remove(name);
-    _imageKeys.remove(name);
     notifyListeners();
   }
 

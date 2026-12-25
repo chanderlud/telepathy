@@ -1,9 +1,9 @@
-import 'dart:typed_data';
 import 'package:flutter/widgets.dart';
+import 'package:telepathy/controllers/chat_controller.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class SelectedAttachments extends StatefulWidget {
-  final List<(String, Uint8List)> attachments;
+  final List<DraftAttachment> attachments;
   final void Function(String name) onRemove;
 
   const SelectedAttachments({

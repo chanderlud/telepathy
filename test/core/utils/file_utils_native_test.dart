@@ -1,43 +1,86 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/core/utils/file_utils_native.dart';
 
+import '../../support/downloads_directory.dart';
+
+/// A disk that fills up halfway through a write. A real one needs a mount of
+/// its own, which a test cannot make.
+final class _FullDisk extends IOOverrides {
+  @override
+  File createFile(String path) => _FileOnFullDisk(super.createFile(path));
+}
+
+class _FileOnFullDisk extends Fake implements File {
+  _FileOnFullDisk(this._file);
+
+  final File _file;
+
+  @override
+  Future<File> create({bool recursive = false, bool exclusive = false}) async {
+    await _file.create(recursive: recursive, exclusive: exclusive);
+    return this;
+  }
+
+  @override
+  Future<File> writeAsBytes(List<int> bytes,
+      {FileMode mode = FileMode.write, bool flush = false}) async {
+    await _file.writeAsBytes(bytes.sublist(0, bytes.length ~/ 2));
+    throw FileSystemException('writeFrom failed', _file.path,
+        const OSError('No space left on device', 28));
+  }
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) =>
+      _file.delete(recursive: recursive);
+}
+
 void main() {
-  group('sanitizeFileName', () {
-    test('plain names are preserved', () {
-      expect(sanitizeFileName('notes.txt'), 'notes.txt');
-      expect(sanitizeFileName('photo.jpeg'), 'photo.jpeg');
-    });
+  TestWidgetsFlutterBinding.ensureInitialized();
 
-    test('traversal segments are removed', () {
-      expect(sanitizeFileName('../../.bashrc'), '.bashrc');
-      expect(sanitizeFileName('x/../../../.ssh/authorized_keys'),
-          'authorized_keys');
-    });
+  late TemporaryDownloads downloads;
+  setUp(() => downloads = TemporaryDownloads.install());
 
-    test('path separators in names do not survive', () {
-      expect(sanitizeFileName('a/b/c.png'), 'c.png');
-      expect(sanitizeFileName(r'a\b\c.png'), 'c.png');
-    });
+  final Uint8List received = utf8.encode('received');
 
-    test('empty and dot-only names fall back to a generated name', () {
-      expect(sanitizeFileName(''), startsWith('attachment-'));
-      expect(sanitizeFileName('.'), startsWith('attachment-'));
-      expect(sanitizeFileName('..'), startsWith('attachment-'));
-    });
+  test('a file that is already there is never replaced', () async {
+    final File existing = File(p.join(downloads.telepathy.path, 'notes.txt'));
+    await existing.create(recursive: true);
+    await existing.writeAsString('mine');
 
-    test('control characters are stripped', () {
-      expect(sanitizeFileName('injected\u0000x.txt'), 'injectedx.txt');
-      expect(sanitizeFileName('quote"\nnewline.txt'), 'quote"newline.txt');
-    });
+    final File? first = await saveToDownloads(received, 'notes.txt');
+    final File? second = await saveToDownloads(received, 'notes.txt');
 
-    test('unicode names are preserved', () {
-      expect(sanitizeFileName('お知らせ.txt'), 'お知らせ.txt');
-      expect(sanitizeFileName('naïve-file.png'), 'naïve-file.png');
-    });
+    expect(await existing.readAsString(), 'mine');
+    expect(p.basename(first!.path), 'notes (1).txt');
+    expect(p.basename(second!.path), 'notes (2).txt');
+    expect(await second.readAsString(), 'received');
+  });
 
-    test('absolute paths are reduced to their basename', () {
-      expect(sanitizeFileName('/etc/passwd'), 'passwd');
-      expect(sanitizeFileName(r'C:\Users\alice\evil.cmd'), 'evil.cmd');
-    });
+  test('a name too long for the file system is shortened and saved', () async {
+    final File? saved =
+        await saveToDownloads(received, '${'budget-' * 600}.pdf');
+
+    expect(downloads.savedNames.single, endsWith('.pdf'));
+    expect(await saved!.readAsString(), 'received');
+  });
+
+  test('a write that fails leaves no file, and its log omits the name',
+      () async {
+    final int logged = console.logs.length;
+
+    final File? saved = await IOOverrides.runWithIOOverrides(
+        () => saveToDownloads(received, 'medical-results.pdf'), _FullDisk());
+
+    expect(saved, isNull);
+    expect(downloads.savedNames, isEmpty);
+    final String entry = console.logs.skip(logged).single.message;
+    expect(entry, contains('No space left on device'));
+    expect(entry, isNot(contains('medical-results')));
   });
 }

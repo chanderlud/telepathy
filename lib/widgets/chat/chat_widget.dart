@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
@@ -7,6 +6,7 @@ import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/rust/flutter.dart';
+import 'package:telepathy/models/index.dart';
 import 'package:telepathy/widgets/chat/attachment_menu.dart';
 import 'package:telepathy/widgets/chat/message_item.dart';
 import 'package:telepathy/widgets/chat/selected_attachments.dart';
@@ -80,12 +80,17 @@ class ChatWidgetState extends State<ChatWidget> {
   ) async {
     final int generation = chatStateController.callGeneration;
     // What the send takes out of the composer; the user can keep typing.
-    final List<(String, Uint8List)> sentAttachments =
-        List<(String, Uint8List)>.of(chatStateController.attachments);
+    final List<DraftAttachment> sentAttachments =
+        List<DraftAttachment>.of(chatStateController.attachments);
 
     try {
       ChatMessage message = telepathy.buildChat(
-          contact: contact, text: text, attachments: sentAttachments);
+        contact: contact,
+        text: text,
+        attachments: [
+          for (final (name, bytes, file: _) in sentAttachments) (name, bytes),
+        ],
+      );
       await telepathy.sendChat(message: message);
 
       message.clearAttachments();
@@ -115,14 +120,13 @@ class ChatWidgetState extends State<ChatWidget> {
             child: ListView.builder(
                 itemCount: chatStateController.messages.length,
                 itemBuilder: (BuildContext context, int index) {
-                  ChatMessage message = chatStateController.messages[index];
-                  bool sender =
-                      message.isSender(identity: profilesController.peerId);
+                  final ChatEntry entry = chatStateController.messages[index];
+                  bool sender = entry.message
+                      .isSender(identity: profilesController.peerId);
 
                   return MessageItem(
-                    message: message,
+                    entry: entry,
                     isSender: sender,
-                    files: chatStateController.files,
                     onShowAttachmentMenu: showAttachmentMenu,
                     onShowImagePreview: showImagePreview,
                   );

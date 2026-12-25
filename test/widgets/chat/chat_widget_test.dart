@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/chat_controller.dart';
 import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/core/utils/io_shim.dart';
+import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/chat/chat_widget.dart';
 
@@ -35,16 +36,18 @@ Future<ChatStateController> _pumpChat(WidgetTester tester,
 
   final chat =
       tester.element(find.byType(ChatWidget)).read<ChatStateController>();
-  chat.files[_photo] = (null, Image.memory(_png, width: 320, height: 180));
-  chat.files[_notes] = (savedNotes, null);
-  chat.messages.addAll([
+  chat.messages.add(ChatEntry(
     FakeChatMessage(
       text: 'Here is the view from the pier, and the notes.',
       senderPeerId: ada.peerId(),
       time: '18:42',
-      attachments: [(_photo, Uint8List(0)), (_notes, Uint8List(0))],
     ),
-  ]);
+    [
+      ChatAttachment(_photo)
+        ..preview = Image.memory(_png, width: 320, height: 180),
+      ChatAttachment(_notes, file: savedNotes),
+    ],
+  ));
   // Starting the call activates the chat, which rebuilds the message list.
   harness.startCallWith(ada);
   await tester.pumpAndSettle();

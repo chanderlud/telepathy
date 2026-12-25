@@ -1,30 +1,10 @@
 import 'dart:io';
+import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:telepathy/core/utils/console.dart';
-
-/// Reduces a peer-supplied attachment name to a safe basename.
-///
-/// Attachment names arrive from the network and must never influence path
-/// components outside the Telepathy downloads directory: separators,
-/// traversal segments, and control characters are removed, and an unsafe
-/// or empty result falls back to a generated name.
-@visibleForTesting
-String sanitizeFileName(String fileName) {
-  // Normalize both separator styles: the sender may be on any platform,
-  // while p.basename only understands the local platform's separators.
-  final normalized = fileName.replaceAll(r'\', '/');
-  final sanitized =
-      p.basename(normalized).replaceAll(RegExp(r'[\x00-\x1f]'), '');
-
-  if (sanitized.isEmpty || sanitized == '.' || sanitized == '..') {
-    return 'attachment-${DateTime.now().millisecondsSinceEpoch}';
-  }
-
-  return sanitized;
-}
+import 'package:telepathy/core/utils/file_name.dart';
 
 /// Saves [fileBytes] to a Downloads location for the current platform.
 ///
@@ -34,7 +14,10 @@ String sanitizeFileName(String fileName) {
 /// - iOS: Saves under the app-sandboxed downloads directory returned by
 ///   `path_provider`.
 ///
-/// Returns the created [File], or `null` if the Downloads directory is
+/// Never replaces a file: when the name is taken, the new file gets a number,
+/// as in "notes (1).txt".
+///
+/// Returns the created [File], or null if the Downloads directory is
 /// unavailable or an error occurs.
 Future<File?> saveToDownloads(Uint8List fileBytes, String fileName) async {
   try {
@@ -45,27 +28,41 @@ Future<File?> saveToDownloads(Uint8List fileBytes, String fileName) async {
       return null;
     }
 
-    final subdirectory = Directory('${downloadsDirectory.path}/Telepathy');
+    final Directory subdirectory =
+        await Directory(p.join(downloadsDirectory.path, 'Telepathy'))
+            .create(recursive: true);
+    final File file =
+        await _createUnused(subdirectory, sanitizeFileName(fileName));
     try {
-      if (!await subdirectory.exists()) {
-        await subdirectory.create(recursive: true);
-      }
-    } catch (e) {
-      DebugConsole.error('Failed to create downloads subdirectory: $e');
-      return null;
+      return await file.writeAsBytes(fileBytes);
+    } catch (_) {
+      await file.delete();
+      rethrow;
     }
-
-    final file = File(p.join(subdirectory.path, sanitizeFileName(fileName)));
-    try {
-      await file.writeAsBytes(fileBytes);
-    } catch (e) {
-      DebugConsole.error('Failed to write file to downloads: $e');
-      return null;
-    }
-
-    return file;
-  } catch (e) {
-    DebugConsole.error('saveToDownloads failed: $e');
+  } on FileSystemException catch (e) {
+    // The path stays out of the log, because it holds a name the peer chose.
+    DebugConsole.error(
+        'Failed to save an attachment: ${e.osError ?? e.message}');
     return null;
+  } catch (e) {
+    DebugConsole.error('Failed to save an attachment: $e');
+    return null;
+  }
+}
+
+/// Creates an empty file called [name] in [directory], with a number added
+/// when that name is taken. Creating it claims the name, so two saves at the
+/// same time cannot pick the same file.
+Future<File> _createUnused(Directory directory, String name) async {
+  final String stem = p.basenameWithoutExtension(name);
+  final String extension = p.extension(name);
+  String candidate = name;
+  for (int copy = 1;; copy++) {
+    try {
+      return await File(p.join(directory.path, candidate))
+          .create(exclusive: true);
+    } on PathExistsException {
+      candidate = '$stem ($copy)$extension';
+    }
   }
 }
