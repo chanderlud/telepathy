@@ -499,6 +499,26 @@ void main() {
           reason: 'the row shows the new name');
     });
 
+    testWidgets('the edit dialog names members who are contacts',
+        (WidgetTester tester) async {
+      // The contact's id differs from its peer id, as a stored contact's does.
+      harness.addContact(FakeContact(
+          id: 'contact-ada',
+          peerId: 'peer-ada',
+          contactNickname: 'Ada Lovelace'));
+
+      await pumpRow(tester, RoomWidget(room: room));
+
+      await tester.tap(find.text('Friday Retro · Q4'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Ada Lovelace'), findsOneWidget,
+          reason: 'a member who is a contact is named, not "Anonymous"');
+      expect(find.text('Anonymous'), findsOneWidget,
+          reason: 'a member who is not a contact stays anonymous');
+      expect(find.text('You'), findsOneWidget);
+    });
+
     testWidgets('Esc closes the dialog and drops an unsaved rename',
         (WidgetTester tester) async {
       await pumpRow(tester, RoomWidget(room: room));

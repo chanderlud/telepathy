@@ -161,10 +161,14 @@ void main() {
   testWidgets('add room adds the contact picked in the Contact select',
       (tester) async {
     final harness = await Harness.create();
-    harness.addContact(
-        FakeContact(id: 'peer-ada', contactNickname: 'Ada Lovelace'));
-    harness.addContact(
-        FakeContact(id: 'peer-grace', contactNickname: 'Grace Hopper'));
+    harness.addContact(FakeContact(
+        id: 'contact-ada',
+        peerId: 'peer-ada',
+        contactNickname: 'Ada Lovelace'));
+    harness.addContact(FakeContact(
+        id: 'contact-grace',
+        peerId: 'peer-grace',
+        contactNickname: 'Grace Hopper'));
 
     await tester.pumpWidget(buildDialogApp(harness));
     await tester.tap(find.text('Room'));

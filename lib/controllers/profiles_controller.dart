@@ -254,6 +254,11 @@ class ProfilesController with ChangeNotifier {
     return contacts[id];
   }
 
+  /// The contact with [peerId], which is not the key of [contacts].
+  Contact? contactWithPeerId(String peerId) => contacts.values
+      .where((Contact contact) => contact.peerId() == peerId)
+      .firstOrNull;
+
   void removeContact(Contact contact) {
     final Profile profile = _currentProfile();
 

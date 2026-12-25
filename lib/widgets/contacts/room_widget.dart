@@ -320,7 +320,8 @@ class RoomWidgetState extends State<RoomWidget> {
 
   String _memberName(ProfilesController profilesController, String peerId) {
     if (peerId == profilesController.peerId) return 'You';
-    return profilesController.contacts[peerId]?.nickname() ?? 'Anonymous';
+    return profilesController.contactWithPeerId(peerId)?.nickname() ??
+        'Anonymous';
   }
 
   Future<bool> _confirmDelete(BuildContext context) async {
