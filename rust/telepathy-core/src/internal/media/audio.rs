@@ -487,10 +487,6 @@ impl AudioDataSource for KanalSource {
     fn recv(&self) -> std::result::Result<Bytes, ClosedOrFailed> {
         self.receiver.recv().map_err(|_| ClosedOrFailed::Closed)
     }
-
-    fn try_recv(&self) -> std::result::Result<Option<Bytes>, ClosedOrFailed> {
-        self.receiver.try_recv().map_err(|_| ClosedOrFailed::Closed)
-    }
 }
 
 /// Used for audio tests, plays the input into the output

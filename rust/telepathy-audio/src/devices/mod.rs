@@ -33,22 +33,12 @@ pub trait AudioHost {
     type InputStream: Send + Sync + 'static;
     type OutputStream: Send + Sync + 'static;
 
-    /// Lists available input (recording) devices.
-    fn list_input_devices(&self) -> Result<Vec<AudioDeviceInfo>, DeviceError>;
-
-    /// Lists available output (playback) devices.
-    fn list_output_devices(&self) -> Result<Vec<AudioDeviceInfo>, DeviceError>;
-
     /// Lists both input and output devices in one call.
     fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError>;
 
     /// Returns the default sample rate for the given input device, or the system
     /// default when `device_id` is `None`.
     fn input_sample_rate(&self, device_id: Option<&str>) -> Result<u32, DeviceError>;
-
-    /// Returns the default sample rate for the given output device, or the system
-    /// default when `device_id` is `None`.
-    fn output_sample_rate(&self, device_id: Option<&str>) -> Result<u32, DeviceError>;
 
     /// Opens an input stream and returns the processor input, the device's
     /// native sample rate, and the platform stream handle. The platform handle

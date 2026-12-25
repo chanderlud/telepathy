@@ -13,9 +13,6 @@ wasm-opt = ["-O", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "
 [lib]
 crate-type = ["lib"]
 
-[features]
-test-internals = []
-
 [dependencies]
 atomic_float = "1"
 audioadapter-buffers = "5"

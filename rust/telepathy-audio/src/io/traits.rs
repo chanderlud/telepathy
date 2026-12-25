@@ -29,18 +29,11 @@ impl AudioDataSink for Box<dyn Fn(Bytes) + Send + 'static> {
 pub trait AudioDataSource: Send + 'static {
     /// Receive the next audio frame (blocking).
     fn recv(&self) -> Result<Bytes, ClosedOrFailed>;
-
-    /// Attempt to receive the next audio frame (non-blocking).
-    fn try_recv(&self) -> Result<Option<Bytes>, ClosedOrFailed>;
 }
 
 impl AudioDataSource for Box<dyn AudioDataSource> {
     fn recv(&self) -> Result<Bytes, ClosedOrFailed> {
         (**self).recv()
-    }
-
-    fn try_recv(&self) -> Result<Option<Bytes>, ClosedOrFailed> {
-        (**self).try_recv()
     }
 }
 

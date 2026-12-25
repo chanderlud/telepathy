@@ -96,13 +96,9 @@ impl AudioInput for PatternAudioInput {
 
 impl AudioDataSource for SineSource {
     fn recv(&self) -> Result<Bytes, ClosedOrFailed> {
-        self.try_recv()?.ok_or(ClosedOrFailed::Closed)
-    }
-
-    fn try_recv(&self) -> Result<Option<Bytes>, ClosedOrFailed> {
         let mut state = self.state.lock().unwrap();
         if state.frames_remaining == 0 {
-            return Ok(None);
+            return Err(ClosedOrFailed::Closed);
         }
 
         let mut frame = Vec::with_capacity(FRAME_SIZE * 2);
@@ -114,7 +110,7 @@ impl AudioDataSource for SineSource {
             state.phase += state.phase_step;
         }
         state.frames_remaining -= 1;
-        Ok(Some(Bytes::from(frame)))
+        Ok(Bytes::from(frame))
     }
 }
 
@@ -378,23 +374,12 @@ impl AudioDataSource for QueueSource {
         let mut guard = self.inner.lock().unwrap();
         guard.pop_front().ok_or(ClosedOrFailed::Closed)
     }
-
-    fn try_recv(&self) -> Result<Option<Bytes>, ClosedOrFailed> {
-        let mut guard = self.inner.lock().unwrap();
-        Ok(guard.pop_front())
-    }
 }
 
 pub struct FailingSource;
 
 impl AudioDataSource for FailingSource {
     fn recv(&self) -> Result<Bytes, ClosedOrFailed> {
-        Err(ClosedOrFailed::Failed(std::io::Error::other(
-            "intentional source failure",
-        )))
-    }
-
-    fn try_recv(&self) -> Result<Option<Bytes>, ClosedOrFailed> {
         Err(ClosedOrFailed::Failed(std::io::Error::other(
             "intentional source failure",
         )))
