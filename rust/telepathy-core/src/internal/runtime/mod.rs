@@ -62,6 +62,12 @@ mod web_task {
     // `pub` like flutter_rust_bridge's handle: the public callback traits name it.
     pub struct JoinHandle<T>(oneshot::Receiver<T>);
 
+    impl<T> JoinHandle<T> {
+        /// The browser's receiver cannot cancel its spawned future. Dropping the
+        /// handle detaches that future, so abort is deliberately a no-op on wasm.
+        pub fn abort(&self) {}
+    }
+
     impl<T> Future for JoinHandle<T> {
         type Output = Result<T, oneshot::Canceled>;
 
