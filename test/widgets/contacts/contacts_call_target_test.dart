@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
@@ -26,6 +27,7 @@ import 'package:telepathy/widgets/contacts/room_widget.dart';
 
 import '../../support/control_finders.dart';
 import '../../support/fake_contact.dart';
+import '../../support/microphone_permission.dart';
 import '../../support/test_page.dart';
 
 /// Fakes of the rust bridge types used by the contact/room widgets.
@@ -625,6 +627,10 @@ Future<void> _commitIdentitySwitch(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  late FakeMicrophonePermission microphone;
+
+  setUp(() => microphone = FakeMicrophonePermission()..install());
+
   tearDown(() {
     outgoingSoundHandle?.cancel();
     otherSoundHandle?.cancel();
@@ -738,6 +744,39 @@ void main() {
       expect(telepathy.startCallContacts.single, same(alice),
           reason: 'startCall must still target the clicked contact');
     });
+
+    testWidgets('a call asks for the microphone and ends if it is refused',
+        (WidgetTester tester) async {
+      final systemDialog = Completer<PermissionStatus>();
+      microphone.answer = systemDialog.future;
+
+      await tester.pumpWidget(
+        _harness(
+          stateController: stateController,
+          profilesController: profilesController,
+          telepathy: telepathy,
+          player: player,
+          child: ContactWidget(contact: alice),
+        ),
+      );
+      expect(microphone.requests, 0,
+          reason: 'showing a contact must not ask for the microphone');
+
+      await tester.tap(_callButton);
+      await tester.pump();
+      expect(microphone.requests, 1);
+      expect(telepathy.startCallContacts, isEmpty,
+          reason: 'the backend opens the microphone, so it waits for the user');
+
+      systemDialog.complete(PermissionStatus.denied);
+      await tester.pumpAndSettle();
+
+      expect(telepathy.startCallContacts, isEmpty);
+      expect(stateController.callLifecycle, CallLifecycle.idle);
+      expect(find.text('Call failed'), findsOneWidget);
+      expect(find.textContaining('needs the microphone'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 1));
+    }, variant: mobileApps);
 
     testWidgets('a never-connected direct call can be cancelled',
         (WidgetTester tester) async {

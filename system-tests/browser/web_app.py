@@ -84,12 +84,15 @@ class WebApp:
         page = await context.new_page()
         app = cls(name, context, page)
         await page.goto(url)
-        # Flutter builds its accessibility tree only once a user asks for it.
-        placeholder = page.locator("flt-semantics-placeholder")
-        await placeholder.wait_for(state="attached", timeout=APP_START_TIMEOUT_MS)
-        await placeholder.evaluate("element => element.click()")
+        await app.enable_semantics()
         await app.wait_for_manager_active()
         return app
+
+    async def enable_semantics(self) -> None:
+        # Flutter builds its accessibility tree only once a user asks for it.
+        placeholder = self.page.locator("flt-semantics-placeholder")
+        await placeholder.wait_for(state="attached", timeout=APP_START_TIMEOUT_MS)
+        await placeholder.evaluate("element => element.click()")
 
     async def wait_for_manager_active(self) -> None:
         await expect(self.page.get_by_role("img", name="Manager active icon")).to_be_visible(
@@ -213,6 +216,13 @@ class WebApp:
 
     async def watch_microphone(self) -> None:
         await self.page.evaluate(WATCH_MICROPHONE)
+
+    async def reload_watching_microphone(self) -> None:
+        """Starts the app again with the watch in place before any of its code runs."""
+        await self.page.add_init_script(f"({WATCH_MICROPHONE})()")
+        await self.page.reload()
+        await self.enable_semantics()
+        await self.wait_for_manager_active()
 
     async def hold_microphone(self) -> None:
         """Keeps the app waiting for the next microphone it opens, but not for later ones."""

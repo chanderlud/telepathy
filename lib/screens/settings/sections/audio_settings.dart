@@ -278,6 +278,7 @@ class _AudioSettingsState extends State<AudioSettings> {
                           stateController.setInAudioTest(false);
                         } else {
                           try {
+                            await requireMicrophonePermission();
                             await stateController
                                 .runAudioTest(telepathy.audioTest);
                           } on DartError catch (e) {

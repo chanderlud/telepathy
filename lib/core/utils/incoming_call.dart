@@ -1,0 +1,36 @@
+import 'package:flutter/widgets.dart';
+import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/utils/dialog_utils.dart';
+import 'package:telepathy/core/utils/microphone_permission.dart';
+
+/// Asks the user to accept [contact]'s call, then for the microphone if the app
+/// may not use it yet. Returns whether to answer the call.
+///
+/// [cancellation] completes when the offer ends, which can happen while the
+/// system still asks for the microphone. [stopRinging] runs once the user
+/// responds or the prompt closes.
+Future<bool> confirmIncomingCall(
+  BuildContext context,
+  Contact contact,
+  Future<void> cancellation, {
+  required VoidCallback stopRinging,
+}) async {
+  bool offerEnded = false;
+  final Future<void> offerEnd = cancellation.then((_) => offerEnded = true);
+
+  final bool accepted = await acceptCallPrompt(context, contact, offerEnd);
+  stopRinging();
+  if (!accepted) {
+    return false;
+  }
+
+  try {
+    await requireMicrophonePermission();
+  } on DartError catch (error) {
+    if (context.mounted) {
+      showErrorDialog(context, 'Call failed', error.message);
+    }
+    return false;
+  }
+  return !offerEnded;
+}

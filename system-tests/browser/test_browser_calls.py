@@ -275,6 +275,14 @@ async def test_microphone_opened_too_late_for_its_call_closes(
     await cli.event(_hears_audio, timeout=30)
 
 
+async def test_opening_the_app_leaves_the_microphone_closed(open_app) -> None:
+    app = await open_app("ingrid-browser")
+    await app.reload_watching_microphone()
+
+    # The browser asks for the microphone when the page opens it.
+    await app.expect_microphone_tracks()
+
+
 async def test_leaving_a_room_releases_the_microphone(open_app) -> None:
     app = await open_app("ingrid-browser")
     _, absent_member = new_identity()

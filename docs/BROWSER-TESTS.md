@@ -18,6 +18,7 @@ up. Every peer uses the same Compose relay and DNS server as the system tests
 | `test_failed_audio_worklet_releases_the_microphone` | browser calls the CLI, but its audio worklet fails to load | the track ends, the audio context closes and the worklet's URL is revoked |
 | `test_call_moved_to_a_replacement_session_sends_audio` | the CLI's own dial replaces the session of an accepted call | the browser opens its microphone again and its audio reaches the CLI |
 | `test_microphone_opened_too_late_for_its_call_closes` | the session is replaced while the browser still opens its microphone | the late track ends and the call keeps the one the replacement opened |
+| `test_opening_the_app_leaves_the_microphone_closed` | one browser | starting the app opens no microphone, so the browser does not ask for it |
 | `test_leaving_a_room_releases_the_microphone` | one browser in a room | the track ends |
 | `test_ending_an_audio_test_releases_the_microphone` | one browser | the track ends |
 
