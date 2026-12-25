@@ -58,97 +58,50 @@ class ChatInputController {
       !chatStateController.active ||
       generation != chatStateController.callGeneration;
 
+  /// Reports a problem with a file over call [generation], the one it was
+  /// meant for.
+  void _showError(int generation, String title, String message) {
+    if (_callEnded(generation)) return;
+    final navigatorState = navigatorKey.currentState;
+    if (navigatorState != null && navigatorState.mounted) {
+      showErrorDialog(navigatorState.context, title, message);
+    }
+  }
+
+  void _showDraftFull(int generation) => _showError(
+        generation,
+        'Too much for one message',
+        'A message can carry up to ${ChatStateController.maxDraftFiles} files '
+            'and 8 MB in total.',
+      );
+
   Future<void> chooseFile() async {
     // The pick belongs to the call it started in, even if that call ends
     // while the picker is open.
     final int generation = chatStateController.callGeneration;
     try {
-      final filePickerFile = await FilePicker.pickFile();
-      if (filePickerFile == null) return;
-      // The pick belongs to the call it started in. A file that cannot be
-      // loaded must not interrupt whichever call is on screen now.
-      if (_callEnded(generation)) return;
+      final PlatformFile? picked = await FilePicker.pickFile();
+      if (picked == null || _callEnded(generation)) return;
 
-      final name = filePickerFile.name;
-
-      // Handle mobile platforms where path may be null
-      if (Platform.isAndroid || Platform.isIOS) {
-        // On mobile, read the bytes directly if path is null
-        if (filePickerFile.path == null) {
-          final length = await filePickerFile.length();
-          // Both reports below belong to the call the file was picked in.
-          if (_callEnded(generation)) return;
-          if (length == null) {
-            final navigatorState = navigatorKey.currentState;
-            if (navigatorState != null && navigatorState.mounted) {
-              final context = navigatorState.context;
-              if (!context.mounted) return;
-              showErrorDialog(
-                context,
-                'Failed to load file',
-                Platform.isIOS
-                    ? 'Unable to access file on iOS. Please try selecting the file again.'
-                    : 'Unable to access file on Android. Please try selecting the file again.',
-              );
-            }
-            return;
-          }
-
-          // File size validation (50MB limit for mobile)
-          const maxFileSize = 50 * 1024 * 1024; // 50MB
-          if (length > maxFileSize) {
-            final navigatorState = navigatorKey.currentState;
-            if (navigatorState != null && navigatorState.mounted) {
-              final context = navigatorState.context;
-              if (!context.mounted) return;
-              showErrorDialog(
-                context,
-                'File too large',
-                'The selected file exceeds the maximum size limit of 50MB.',
-              );
-            }
-            return;
-          }
-
-          final bytes = await filePickerFile.readAsBytes();
-          chatStateController.addAttachmentMemory(name, bytes,
-              generation: generation);
-          return;
-        }
-      }
-
-      // Desktop path-based access
-      final path = filePickerFile.path;
-      if (path == null) {
-        final navigatorState = navigatorKey.currentState;
-        if (navigatorState != null && navigatorState.mounted) {
-          final context = navigatorState.context;
-          if (!context.mounted) return;
-          showErrorDialog(
-            context,
-            'Failed to load file',
-            'Unable to access file path. Please try selecting the file again.',
-          );
-        }
+      // Mobile pickers can hand over a file that has no path.
+      final String? path = picked.path;
+      if (path == null && !Platform.isAndroid && !Platform.isIOS) {
+        _showError(generation, 'Failed to load file',
+            'Unable to access file path. Please try selecting the file again.');
         return;
       }
 
-      final file = File(path);
-      await chatStateController.addAttachmentFile(name, file,
-          generation: generation);
+      final bool fits = await chatStateController.addAttachment(
+        picked.name,
+        picked.readAsByteStream,
+        generation: generation,
+        size: await picked.length(),
+        file: path == null ? null : File(path),
+      );
+      if (!fits) _showDraftFull(generation);
     } catch (e) {
-      DebugConsole.error('File picker error: $e');
-      if (_callEnded(generation)) return;
-      final navigatorState = navigatorKey.currentState;
-      if (navigatorState != null && navigatorState.mounted) {
-        final context = navigatorState.context;
-        if (!context.mounted) return;
-        showErrorDialog(
-          context,
-          'File selection failed',
-          'An error occurred while selecting the file: ${e.toString()}',
-        );
-      }
+      DebugConsole.error('Failed to attach a picked file: $e');
+      _showError(generation, 'Failed to load attachment', e.toString());
     }
   }
 
@@ -206,88 +159,59 @@ class ChatInputController {
     return false;
   }
 
-  /// Adds the files on [reader] to the composer of call [generation], the
+  /// The image formats a paste accepts, with the extension each one gets.
+  static const Map<DataFormat, String> _imageExtensions = {
+    Formats.png: 'png',
+    Formats.jpeg: 'jpg',
+    Formats.gif: 'gif',
+    Formats.webp: 'webp',
+    Formats.bmp: 'bmp',
+    Formats.tiff: 'tiff',
+  };
+
+  /// Adds the images on [reader] to the composer of call [generation], the
   /// call in which the paste was made.
   Future<void> handlePaste(
     ClipboardReader reader, {
     required int generation,
   }) async {
+    bool allFit = true;
     for (final item in reader.items) {
       try {
-        final formats = item.getFormats(Formats.standardFormats);
-        final suggestedName = await item.getSuggestedName();
-
-        for (final format in formats) {
-          // Plain text is already handled by the text field.
-          if (format == Formats.plainText) continue;
-
-          // Handle image formats: PNG, JPEG, GIF, WebP, BMP, TIFF
-          if (format == Formats.png ||
-              format == Formats.jpeg ||
-              format == Formats.gif ||
-              format == Formats.webp ||
-              format == Formats.bmp ||
-              format == Formats.tiff) {
-            try {
-              final bytes = await item.readFile(format as FileFormat);
-              if (bytes == null) continue;
-
-              // File size validation (50MB limit)
-              const maxFileSize = 50 * 1024 * 1024; // 50MB
-              if (bytes.length > maxFileSize) {
-                if (!chatStateController.active ||
-                    generation != chatStateController.callGeneration) {
-                  continue;
-                }
-                final navigatorState = navigatorKey.currentState;
-                if (navigatorState != null && navigatorState.mounted) {
-                  final context = navigatorState.context;
-                  if (!context.mounted) return;
-                  showErrorDialog(
-                    context,
-                    'File too large',
-                    'The pasted file exceeds the maximum size limit of 50MB.',
-                  );
-                }
-                continue;
-              }
-
-              // Generate appropriate filename based on format
-              String fileName;
-              if (suggestedName != null && suggestedName.isNotEmpty) {
-                fileName = suggestedName;
-              } else {
-                // Generate name based on format type
-                final extension = _getExtensionForFormat(format);
-                fileName = 'pasted-image.$extension';
-              }
-
-              chatStateController.addAttachmentMemory(fileName, bytes,
-                  generation: generation);
-            } catch (e) {
-              DebugConsole.error(
-                  'Failed to read clipboard file format $format: $e');
-              // Continue to next format instead of failing completely
-              continue;
-            }
-          }
-        }
+        allFit = await _pasteImage(item, generation) && allFit;
       } catch (e) {
         DebugConsole.error('Failed to process clipboard item: $e');
         // Continue to next item instead of failing completely
-        continue;
       }
     }
+    if (!allFit) _showDraftFull(generation);
   }
 
-  /// Returns the file extension for a given clipboard format
-  String _getExtensionForFormat(DataFormat format) {
-    if (format == Formats.png) return 'png';
-    if (format == Formats.jpeg) return 'jpg';
-    if (format == Formats.gif) return 'gif';
-    if (format == Formats.webp) return 'webp';
-    if (format == Formats.bmp) return 'bmp';
-    if (format == Formats.tiff) return 'tiff';
-    return 'png'; // Default fallback
+  /// Attaches [item] when it is an image. Applications offer one image in
+  /// several formats, so the first that can be read is the only one taken.
+  /// Returns false when it does not fit in the message.
+  Future<bool> _pasteImage(ClipboardDataReader item, int generation) async {
+    final suggestedName = await item.getSuggestedName();
+    for (final format in item.getFormats(_imageExtensions.keys.toList())) {
+      final name = suggestedName != null && suggestedName.isNotEmpty
+          ? suggestedName
+          : 'pasted-image.${_imageExtensions[format]}';
+      try {
+        final bool? fits = await item.readFile(
+          format as FileFormat,
+          (file) => chatStateController.addAttachment(
+            name,
+            file.getStream,
+            generation: generation,
+            size: file.fileSize,
+          ),
+        );
+        if (fits != null) return fits;
+      } catch (e) {
+        DebugConsole.error('Failed to read clipboard file format $format: $e');
+        // Continue to next format instead of failing completely
+      }
+    }
+    return true;
   }
 }

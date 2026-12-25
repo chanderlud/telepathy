@@ -49,14 +49,15 @@ class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
 
   Future<void> _checkForUpdates() async {
     if (!mounted ||
+        !UpdateChecker.supported ||
         !context.read<PreferencesController>().automaticUpdateChecks) {
       return;
     }
 
-    final update = (await UpdateChecker().check()).availableUpdate;
+    final version = (await UpdateChecker().check()).availableVersion;
     final navigator = navigatorKey.currentState;
-    if (update != null && navigator?.mounted == true) {
-      await showUpdateAvailableDialog(navigator!.context, update);
+    if (version != null && navigator?.mounted == true) {
+      await showUpdateAvailableDialog(navigator!.context, version);
     }
   }
 

@@ -251,10 +251,10 @@ void main() {
     final _Rig rig = await _boot(tester);
     await _openChat(tester, rig);
     final Uint8List pdf = Uint8List.fromList('%PDF-1.7\n'.codeUnits);
-    rig.chat.addAttachmentMemory('first.pdf', pdf,
+    await rig.chat.addAttachment('first.pdf', () => Stream.value(pdf),
         generation: rig.chat.callGeneration);
     await _send(tester, _toAda);
-    rig.chat.addAttachmentMemory('second.pdf', pdf,
+    await rig.chat.addAttachment('second.pdf', () => Stream.value(pdf),
         generation: rig.chat.callGeneration);
 
     await _deliver(tester, rig);
@@ -270,7 +270,7 @@ void main() {
     final _Rig rig = await _boot(tester);
     await _openChat(tester, rig);
     final Uint8List pdf = Uint8List.fromList('%PDF-1.7\n'.codeUnits);
-    rig.chat.addAttachmentMemory('budget.pdf', pdf,
+    await rig.chat.addAttachment('budget.pdf', () => Stream.value(pdf),
         generation: rig.chat.callGeneration);
     await _send(tester, _toAda);
 

@@ -9,7 +9,9 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/testing/mock_backend.dart';
+import 'package:telepathy/core/utils/room_format_utils.dart';
 import 'package:telepathy/models/index.dart';
+import 'package:telepathy/ui/ui.dart';
 import 'package:telepathy/widgets/call/room_details_widget.dart';
 import 'package:telepathy/widgets/contacts/add_entry_dialog.dart';
 
@@ -49,6 +51,18 @@ void main() {
       bundle: SvgAwareAssetBundle(),
       providers: providersFor(harness),
     );
+  }
+
+  void putOnClipboard(String text) {
+    final TestDefaultBinaryMessenger messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async => call.method == 'Clipboard.getData'
+            ? <String, dynamic>{'text': text}
+            : null);
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
   }
 
   testWidgets('chooser offers contact and room cards', (tester) async {
@@ -202,19 +216,78 @@ void main() {
     await tester.tap(find.text('Room'));
     await tester.pumpAndSettle();
 
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
-      if (call.method == 'Clipboard.getData') {
-        return <String, dynamic>{'text': 'not room details'};
-      }
-      return null;
-    });
+    putOnClipboard('not room details');
 
     await tester.tap(find.text('Paste room details'));
     await tester.pumpAndSettle();
 
     expect(
         find.text('Clipboard text is not valid room details'), findsOneWidget);
+  });
+
+  testWidgets('room details that are too large are refused before they show',
+      (tester) async {
+    final harness = await Harness.create();
+    await tester.pumpWidget(buildDialogApp(harness));
+    await tester.tap(find.text('Room'));
+    await tester.pumpAndSettle();
+
+    Future<void> paste(String name, int members) async {
+      putOnClipboard(serializeRoomDetails(
+          name, [for (int i = 0; i < members; i++) 'peer-$i']));
+      await tester.ensureVisible(find.text('Paste room details'));
+      await tester.tap(find.text('Paste room details'));
+      await tester.pumpAndSettle();
+    }
+
+    String shownName() => tester
+        .widget<EditableText>(textFieldLabelled('Room name'))
+        .controller
+        .text;
+
+    await paste('Town hall', Room.maxMembers);
+    expect(find.text('A room can have at most 256 members, including you'),
+        findsOneWidget);
+    expect(find.byType(TpChip), findsNothing);
+    expect(shownName(), isEmpty);
+
+    await paste('x' * (Room.maxNameLength + 1), 2);
+    expect(find.text('A room name can have at most 256 characters'),
+        findsOneWidget);
+    expect(find.byType(TpChip), findsNothing);
+    expect(shownName(), isEmpty);
+
+    // With the local user this is exactly the limit.
+    await paste('Town hall', Room.maxMembers - 1);
+    expect(find.byType(TpChip), findsNWidgets(Room.maxMembers - 1));
+    expect(shownName(), 'Town hall');
+
+    await tester.ensureVisible(textFieldLabelled('Peer ID'));
+    await tester.enterText(textFieldLabelled('Peer ID'), 'peer-latecomer');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.text('A room can have at most 256 members, including you'),
+        findsOneWidget);
+    expect(find.byType(TpChip), findsNWidgets(Room.maxMembers - 1));
+  });
+
+  testWidgets('a room name typed past the limit is refused', (tester) async {
+    final harness = await Harness.create();
+    await tester.pumpWidget(buildDialogApp(harness));
+    await tester.tap(find.text('Room'));
+    await tester.pumpAndSettle();
+    await tester.enterText(textFieldLabelled('Peer ID'), 'peer-bob');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.enterText(
+        textFieldLabelled('Room name'), 'x' * (Room.maxNameLength + 1));
+    await tester.pump();
+
+    await tester.tap(find.text('Create Room'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('A room name can have at most 256 characters'),
+        findsOneWidget);
+    expect(harness.profilesController.rooms, isEmpty);
   });
 
   testWidgets('room details shows members grouped by online state',

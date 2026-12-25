@@ -1,17 +1,13 @@
+import 'dart:typed_data' show BytesBuilder;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
-import 'package:telepathy/app.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
-
-Future<Uint8List> _readFileBytes(String path) async {
-  final file = File(path);
-  return await file.readAsBytes();
-}
 
 /// A file waiting in the composer: its name, its bytes, and where it was read
 /// from when it came from disk.
@@ -32,6 +28,12 @@ class ChatStateController extends ChangeNotifier {
   /// can be as large as one message.
   static const int _maxCachedImageBytes = 64 * 1024 * 1024;
   static const int _maxMessages = 500;
+
+  /// What one message can carry. It travels as a single frame of 8 MiB, and
+  /// 128 KiB of that is kept for its text and the names of its files. The Rust
+  /// core enforces the frame and the number of files.
+  static const int maxDraftFiles = 50;
+  static const int maxDraftBytes = (8 * 1024 - 128) * 1024;
 
   /// What one contact can have saved without the user asking, for as long as
   /// the app runs.
@@ -167,92 +169,50 @@ class ChatStateController extends ChangeNotifier {
     // otherSoundHandle = await soundPlayer.play(bytes: await readSeaBytes(''));
   }
 
-  /// adds a file to the list of attachments; a file is dropped when the
-  /// chat is not active, or when [generation] is not the call on screen by
-  /// the time the file has been read
-  Future<void> addAttachmentFile(
+  /// Reads a file into the composer. [read] is not called when [size], where
+  /// the source reports one, already rules the file out.
+  ///
+  /// Returns false when the file does not fit beside the others. A file whose
+  /// call, [generation], is no longer the one on screen is dropped, since a
+  /// read can outlast the call it was meant for.
+  Future<bool> addAttachment(
     String name,
-    File file, {
+    Stream<List<int>> Function() read, {
     required int generation,
+    int? size,
+    File? file,
   }) async {
-    if (kIsWeb) {
-      final context = navigatorKey.currentState?.context;
-      if (context != null && navigatorKey.currentState!.mounted) {
-        showErrorDialog(
-          context,
-          'Attachments not supported on web',
-          'Uploading files from disk is not supported in the web build.',
-        );
-      }
-      return;
+    bool callEnded() => !active || generation != _callGeneration;
+
+    if (callEnded()) return true;
+    if (!_draftHasRoomFor(size ?? 0)) return false;
+
+    // The reported size can be missing or wrong, so what arrives is counted.
+    final BytesBuilder bytes = BytesBuilder(copy: false);
+    await for (final List<int> chunk in read()) {
+      if (callEnded()) return true;
+      if (!_draftHasRoomFor(bytes.length + chunk.length)) return false;
+      bytes.add(chunk);
     }
+    if (callEnded()) return true;
+    // Another file can have taken the room since the last chunk.
+    if (!_draftHasRoomFor(bytes.length)) return false;
 
-    if (!active || generation != _callGeneration) return;
-
-    final lastDot = name.lastIndexOf('.');
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-
-    final String newName;
-    if (lastDot == -1) {
-      // No extension; keep the original name and append the timestamp suffix.
-      newName = '$name-$nowMs';
-    } else {
-      final fileNameWithoutExtension = name.substring(0, lastDot);
-      final fileExtension = name.substring(lastDot);
-      newName = '$fileNameWithoutExtension-$nowMs$fileExtension';
-    }
-
-    Uint8List bytes;
-    try {
-      bytes = await compute(_readFileBytes, file.path);
-    } catch (e) {
-      // Reading can outlast the call the file was picked for, and a file
-      // that cannot be read must not interrupt whichever call is on screen.
-      if (!active || generation != _callGeneration) return;
-      if (navigatorKey.currentState != null &&
-          navigatorKey.currentState!.mounted) {
-        showErrorDialog(
-          navigatorKey.currentState!.context,
-          'Failed to load attachment',
-          e.toString(),
-        );
-      }
-      return;
-    }
-    // Reading can outlast the call the file was picked for.
-    if (!active || generation != _callGeneration) return;
-
-    attachments.add((newName, bytes, file: file));
+    attachments.add((_uniqueName(name), bytes.takeBytes(), file: file));
     notifyListeners();
+    return true;
   }
 
-  /// adds an attachment from memory to the list of attachments; it is
-  /// dropped when the chat is not active or [generation] is not the call on
-  /// screen, since picked or pasted data can arrive after the call it was
-  /// meant for has ended
-  void addAttachmentMemory(
-    String name,
-    Uint8List data, {
-    required int generation,
-  }) {
-    if (!active || generation != _callGeneration) return;
-
-    final lastDot = name.lastIndexOf('.');
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-
-    final String newName;
-    if (lastDot == -1) {
-      // No extension; keep the original name and append the timestamp suffix.
-      newName = '$name-$nowMs';
-    } else {
-      final fileNameWithoutExtension = name.substring(0, lastDot);
-      final fileExtension = name.substring(lastDot);
-      newName = '$fileNameWithoutExtension-$nowMs$fileExtension';
-    }
-
-    attachments.add((newName, data, file: null));
-    notifyListeners();
+  bool _draftHasRoomFor(int size) {
+    final int used = attachments.fold(
+        0, (int sum, DraftAttachment attachment) => sum + attachment.$2.length);
+    return attachments.length < maxDraftFiles && used + size <= maxDraftBytes;
   }
+
+  /// Puts the time in front of the extension of [name].
+  String _uniqueName(String name) =>
+      '${p.withoutExtension(name)}-${DateTime.now().millisecondsSinceEpoch}'
+      '${p.extension(name)}';
 
   /// Counts a file of [size] bytes against what the contact in this call can
   /// have saved. Returns false when it does not fit.

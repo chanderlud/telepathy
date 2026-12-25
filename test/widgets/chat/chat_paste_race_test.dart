@@ -10,6 +10,7 @@ import 'package:telepathy/controllers/chat_input_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
 import 'package:telepathy/ui/ui.dart';
 
+import '../../support/fake_clipboard.dart';
 import '../../support/fake_contact.dart';
 import '../../ui/support.dart';
 import '../home/support/layout_harness.dart';
@@ -22,53 +23,6 @@ final FakeContact _grace =
 /// The start of a PNG, as a pasted image hands it over.
 final Uint8List _png =
     Uint8List.fromList(<int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-
-/// An image on the clipboard, standing in for the native clipboard reader.
-class _PngItem implements ClipboardDataReader {
-  @override
-  List<DataFormat> getFormats(List<DataFormat> allFormats) =>
-      allFormats.where((DataFormat f) => f == Formats.png).toList();
-
-  @override
-  Future<String?> getSuggestedName() async => 'ada-paste.png';
-
-  @override
-  ReadProgress? getFile(
-    FileFormat? format,
-    AsyncValueChanged<DataReaderFile> onFile, {
-    ValueChanged<Object>? onError,
-    bool allowVirtualFiles = true,
-    bool synthesizeFilesFromURIs = true,
-  }) {
-    unawaited(Future<void>.value(onFile(_Bytes())));
-    return _Done();
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _Bytes implements DataReaderFile {
-  @override
-  String? get fileName => 'ada-paste.png';
-
-  @override
-  int? get fileSize => _png.length;
-
-  @override
-  Future<Uint8List> readAll() async => _png;
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _Done implements ReadProgress {
-  @override
-  void cancel() {}
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
 
 /// A chat composer whose clipboard read the test holds open.
 class _Composer extends StatefulWidget {
@@ -172,7 +126,9 @@ void main() {
     final (_ComposerState rig, Completer<ClipboardReader> reading) =
         await _pasteInAdasCall(tester);
 
-    reading.complete(ClipboardReader(<ClipboardDataReader>[_PngItem()]));
+    reading.complete(ClipboardReader(<ClipboardDataReader>[
+      FakeClipboardItem.png('ada-paste.png', FakeClipboardFile.of(_png))
+    ]));
     await tester.pump();
 
     expect(rig.chat.attachments.single.$1, startsWith('ada-paste'));
@@ -189,7 +145,9 @@ void main() {
           await _pasteInAdasCall(tester);
 
       await _switchCall(tester, rig, next);
-      reading.complete(ClipboardReader(<ClipboardDataReader>[_PngItem()]));
+      reading.complete(ClipboardReader(<ClipboardDataReader>[
+        FakeClipboardItem.png('ada-paste.png', FakeClipboardFile.of(_png))
+      ]));
       await tester.pump();
 
       expect(rig.chat.attachments, isEmpty,

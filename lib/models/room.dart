@@ -2,6 +2,13 @@ import 'package:telepathy/core/rust/flutter/utils.dart';
 import 'package:telepathy/core/utils/room_format_utils.dart';
 
 class Room {
+  /// The most members a room can have, counting the local user. The Rust core
+  /// refuses to join a larger one.
+  static const int maxMembers = 256;
+
+  /// The longest name the room form accepts.
+  static const int maxNameLength = 256;
+
   late String id;
   late List<String> peerIds;
   late String nickname;

@@ -10,6 +10,10 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 (String, Uint8List) generateKeys() =>
     RustLib.instance.api.crateFlutterUtilsGenerateKeys();
 
+/// The peer ID that belongs to the secret key of a profile.
+String peerIdFromKey({required List<int> key}) =>
+    RustLib.instance.api.crateFlutterUtilsPeerIdFromKey(key: key);
+
 String roomHash({required List<String> peers}) =>
     RustLib.instance.api.crateFlutterUtilsRoomHash(peers: peers);
 

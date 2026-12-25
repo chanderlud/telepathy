@@ -383,6 +383,7 @@ Future<MockAppContext> createMockAppContext({
     contactFactory: ({required nickname, required peerId}) =>
         MockContact(peerId: peerId, nickname: nickname),
     peerIdValidator: (String peerId) => peerId.trim().isNotEmpty,
+    peerIdDeriver: ({required key}) => MockPeers.self,
   );
   await profilesController.init(const <String>[]);
 

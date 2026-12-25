@@ -67,7 +67,7 @@ Future<void> showSessionOnlyProfilesDialog(BuildContext context) {
 
 Future<void> showUpdateAvailableDialog(
   BuildContext context,
-  AvailableUpdate update,
+  String version,
 ) {
   return showTpDialog<void>(
     context: context,
@@ -75,7 +75,7 @@ Future<void> showUpdateAvailableDialog(
       return TpDialog(
         title: const Text('Update Available'),
         content: Text(
-          'Telepathy ${update.version} is available. '
+          'Telepathy $version is available. '
           'Open the release page to download it.',
         ),
         actions: <Widget>[
@@ -90,19 +90,15 @@ Future<void> showUpdateAvailableDialog(
               Navigator.of(dialogContext).pop();
               try {
                 final launched = await launchUrl(
-                  update.releaseUrl,
+                  UpdateChecker.releasePage,
                   mode: LaunchMode.externalApplication,
                 );
                 if (launched) {
                   return;
                 }
-                DebugConsole.warn(
-                  'Could not open release URL: ${update.releaseUrl}',
-                );
+                DebugConsole.warn('Could not open the release page');
               } catch (error) {
-                DebugConsole.warn(
-                  'Could not open release URL ${update.releaseUrl}: $error',
-                );
+                DebugConsole.warn('Could not open the release page: $error');
               }
             },
           ),

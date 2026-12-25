@@ -232,7 +232,7 @@ jobs:
         run: flutter test test
 
       - name: Run Flutter tests that need a browser
-        run: flutter test --platform chrome test/core/utils/file_utils_web_test.dart test/widgets/chat/received_attachment_web_test.dart
+        run: flutter test --platform chrome test/core/utils/file_utils_web_test.dart test/screens/settings/sections/general_web_test.dart test/widgets/chat/received_attachment_web_test.dart
 
   test_rust:
     needs: [select_jobs, lint_rust]

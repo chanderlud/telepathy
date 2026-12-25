@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/services.dart' show PlatformException;
@@ -12,6 +13,7 @@ import 'package:telepathy/core/rust/frb_generated.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/flutter/utils.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/models/index.dart';
 
 import '../support/native_rust_lib.dart';
 
@@ -448,6 +450,79 @@ void main() {
     expect(fixture.telepathy.commits, 1);
     expect(fixture.controller.activeProfile, replacementId);
     expect(fixture.controller.profiles.keys, <String>[replacementId]);
+  });
+
+  test('a saved room over the member limit survives a load and a save',
+      () async {
+    final members = [
+      for (int i = 0; i <= Room.maxMembers; i++) generateKeys().$1,
+    ];
+    const storage = FlutterSecureStorage();
+    await storage.write(
+      key: 'alpha-rooms',
+      value: jsonEncode({
+        'town-hall': {'nickname': 'Town hall', 'peerIds': members},
+      }),
+    );
+    final fixture = await _fixture();
+    expect(fixture.controller.rooms.values.single.peerIds,
+        hasLength(members.length));
+
+    await fixture.controller.saveRooms();
+
+    final restarted = await _fixture();
+    final Room room = restarted.controller.rooms.values.single;
+    expect(room.nickname, 'Town hall');
+    expect(room.peerIds, members);
+  });
+
+  group('a profile stored with the peer ID of another key', () {
+    late String peerId;
+    late String friendId;
+
+    setUp(() async {
+      final Uint8List key;
+      (peerId, key) = generateKeys();
+      (friendId, _) = generateKeys();
+      const storage = FlutterSecureStorage();
+      await storage.write(key: 'home-keypair', value: base64Encode(key));
+      await storage.write(key: 'home-peerId', value: generateKeys().$1);
+      await storage.write(key: 'home-nickname', value: 'Zoë at home');
+      await storage.write(
+        key: 'home-contacts',
+        value: jsonEncode({
+          'friend': {'nickname': 'Łukasz', 'peerId': friendId},
+        }),
+      );
+      await SharedPreferencesAsync()
+          .setStringList('profilesV2', const <String>['home']);
+    });
+
+    Future<ProfilesController> load() async {
+      final controller = ProfilesController(
+        storage: const FlutterSecureStorage(),
+        options: SharedPreferencesAsync(),
+      );
+      await controller.init(const <String>[]);
+      return controller;
+    }
+
+    test('is shown with the peer ID of its own key', () async {
+      expect((await load()).peerId, peerId);
+    });
+
+    test('keeps its key, its contacts and its place in the list', () async {
+      final String? savedKey =
+          await const FlutterSecureStorage().read(key: 'home-keypair');
+
+      final ProfilesController controller = await load();
+
+      expect(controller.profiles.keys, <String>['home']);
+      expect(base64Encode(controller.profiles['home']!.keypair), savedKey);
+      expect(controller.contacts['friend']?.peerId(), friendId);
+      expect(await SharedPreferencesAsync().getStringList('profilesV2'),
+          <String>['home']);
+    });
   });
 }
 

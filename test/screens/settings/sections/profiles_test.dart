@@ -575,6 +575,7 @@ Future<_CountingProfilesController> _savedProfiles({
     storage: storage,
     options: options,
     roomHasher: ({required List<String> peers}) => peers.join('|'),
+    peerIdDeriver: ({required key}) => 'peer-${key.first}',
   );
   await controller.init(const <String>[]);
   return controller;
@@ -743,6 +744,7 @@ class _CountingProfilesController extends ProfilesController {
     required super.storage,
     required super.options,
     required super.roomHasher,
+    required super.peerIdDeriver,
   });
 
   int _deleteRequests = 0;

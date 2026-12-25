@@ -22,6 +22,10 @@ typedef ContactFactory = Contact Function(
 /// accept its synthetic peer ids without the Rust bridge.
 typedef PeerIdValidator = bool Function(String peerId);
 
+/// Derives the peer id of a secret key. Injectable so the mock backend can use
+/// its synthetic peer ids without the Rust bridge.
+typedef PeerIdDeriver = String Function({required List<int> key});
+
 class ProfilesController with ChangeNotifier {
   static const String _profilesKey = 'profilesV2';
   static const String _activeProfileKey = 'activeProfile';
@@ -43,6 +47,7 @@ class ProfilesController with ChangeNotifier {
   final RoomHasher roomHasher;
   final ContactFactory _contactFactory;
   final PeerIdValidator _peerIdValidator;
+  final PeerIdDeriver _peerIdDeriver;
 
   ProfilesController({
     required this.storage,
@@ -50,8 +55,10 @@ class ProfilesController with ChangeNotifier {
     this.roomHasher = roomHash,
     ContactFactory contactFactory = Contact.new,
     PeerIdValidator peerIdValidator = _defaultPeerIdValidator,
+    PeerIdDeriver peerIdDeriver = peerIdFromKey,
   })  : _contactFactory = contactFactory,
-        _peerIdValidator = peerIdValidator;
+        _peerIdValidator = peerIdValidator,
+        _peerIdDeriver = peerIdDeriver;
 
   static bool _defaultPeerIdValidator(String peerId) =>
       validatePeerId(peerId: peerId);
@@ -600,15 +607,9 @@ class ProfilesController with ChangeNotifier {
     }
 
     final String? keyStr = await _readStorage('$id-keypair');
-    final String? peerId = await _readStorage('$id-peerId');
 
     if (keyStr == null || keyStr.trim().isEmpty) {
       DebugConsole.warn('profile $id is missing keypair');
-      return null;
-    }
-
-    if (peerId == null || peerId.trim().isEmpty) {
-      DebugConsole.warn('profile $id is missing peerId');
       return null;
     }
 
@@ -635,7 +636,7 @@ class ProfilesController with ChangeNotifier {
     return Profile(
       id: id,
       nickname: nickname.trim().isEmpty ? _unnamedProfileNickname : nickname,
-      peerId: peerId,
+      peerId: _peerIdDeriver(key: keyBytes),
       keypair: keyBytes,
       contacts: await loadContacts(id),
       rooms: await loadRooms(id),
@@ -707,6 +708,8 @@ class ProfilesController with ChangeNotifier {
       key: '${profile.id}-keypair',
       value: base64Encode(profile.keypair),
     );
+    // Loading derives the peer ID from the key. It is still stored because
+    // older versions skip a profile without one.
     await _writeStorage(key: '${profile.id}-peerId', value: profile.peerId);
     await _writeStorage(key: '${profile.id}-contacts', value: jsonEncode({}));
     await _writeStorage(key: '${profile.id}-rooms', value: jsonEncode({}));
