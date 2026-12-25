@@ -7,6 +7,8 @@ use crate::internal::messages::{AudioHeader, ProtocolMessage};
 use crate::internal::session::SessionState;
 use atomic_float::AtomicF32;
 pub(crate) use controls::AudioControls;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use controls::check_ringtone;
 use iroh::PublicKey;
 use std::sync::{Arc, atomic::AtomicUsize};
 

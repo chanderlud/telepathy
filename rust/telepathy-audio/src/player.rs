@@ -717,6 +717,14 @@ fn open_frame_source(bytes: Vec<u8>) -> Result<Box<dyn AudioFrameSource + Send>,
     Ok(source)
 }
 
+/// Decodes a whole SEA file the way the player does, to refuse one that would not play.
+pub fn check_sea_file(bytes: &[u8]) -> Result<(), Error> {
+    if decode_sea(bytes)?.total_frame_count() == 0 {
+        return Err(Error::AudioFile(AudioFileError::NoAudio));
+    }
+    Ok(())
+}
+
 fn decode_sea(bytes: &[u8]) -> Result<DecodedFrameSource, Error> {
     let started = Instant::now();
     let codec_error = |error| Error::AudioFile(AudioFileError::Codec(error));

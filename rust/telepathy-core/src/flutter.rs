@@ -275,9 +275,12 @@ impl Telepathy {
         self.handle.set_play_custom_ringtones(play)
     }
 
+    /// Sets the SEA file sent to a contact with each call, or stops sending one.
     #[frb(sync)]
-    pub fn set_send_custom_ringtone(&self, send: bool) {
-        self.handle.set_send_custom_ringtone(send)
+    pub fn set_custom_ringtone(&self, ringtone: Option<Vec<u8>>) -> Result<(), DartError> {
+        self.handle
+            .set_custom_ringtone(ringtone)
+            .map_err(DartError::from)
     }
 
     #[frb(sync)]

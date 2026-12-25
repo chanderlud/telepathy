@@ -272,8 +272,7 @@ Future<void> main(List<String> args) async {
       deviceId: audioSettingsController.inputDeviceId));
   unawaited(telepathy.setOutputDevice(
       deviceId: audioSettingsController.outputDeviceId));
-  telepathy.setSendCustomRingtone(
-      send: preferencesController.customRingtoneFile != null);
+  await preferencesController.restoreCustomRingtone(telepathy);
   telepathy.setEfficiencyMode(enabled: preferencesController.efficiencyMode);
 
   if (audioSettingsController.denoiseModel != null) {

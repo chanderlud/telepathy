@@ -4,7 +4,7 @@ pub mod callbacks;
 mod directory;
 pub mod error;
 mod frontend_events;
-mod media;
+pub(crate) mod media;
 pub(crate) mod messages;
 mod room;
 pub mod runtime;
@@ -78,7 +78,7 @@ const ALPN: &[u8] = b"telepathy/session/3";
 /// Maximum allowed size for a single length-delimited control/message frame on the session stream.
 /// Attachments larger than this require a separately bounded or streamed transport.
 pub(crate) const SESSION_MAX_FRAME_LENGTH: usize = 8 * 1024 * 1024;
-/// Maximum encoded custom ringtone size accepted from disk or a remote peer.
+/// Maximum encoded custom ringtone size sent to or accepted from a peer.
 pub(crate) const MAX_RINGTONE_LENGTH: usize = 4 * 1024 * 1024;
 
 /// The public facade. It composes the owners of each lifecycle and forwards
@@ -662,8 +662,9 @@ where
         self.audio.play_custom_ringtones.store(play, Relaxed);
     }
 
-    pub fn set_send_custom_ringtone(&self, send: bool) {
-        self.audio.send_custom_ringtone.store(send, Relaxed);
+    /// Sets the SEA file sent to a contact with each call, or stops sending one.
+    pub fn set_custom_ringtone(&self, ringtone: Option<Vec<u8>>) -> Result<()> {
+        self.audio.set_custom_ringtone(ringtone)
     }
 
     pub fn set_efficiency_mode(&self, enabled: bool) {

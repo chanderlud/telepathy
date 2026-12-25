@@ -304,7 +304,7 @@ class _RecordingTelepathy implements Telepathy {
   @override
   void setRmsThreshold({required double decimal}) {}
   @override
-  void setSendCustomRingtone({required bool send}) {}
+  void setCustomRingtone({Uint8List? ringtone}) {}
   @override
   Future<void> shutdown() async {}
   @override

@@ -6,6 +6,16 @@ import 'package:telepathy/core/utils/file_name.dart';
 import 'package:telepathy/core/utils/io_shim.dart';
 import 'package:web/web.dart' as web;
 
+/// Custom ringtones are converted from a file path, which browsers do not
+/// provide, so there is never one to store on the web.
+Future<void> storeRingtone(Uint8List ringtone,
+        {required Future<void> Function() beforeReplacing}) =>
+    throw UnsupportedError('Custom ringtones are not supported on web');
+
+Future<Uint8List?> readStoredRingtone() async => null;
+
+Future<void> deleteStoredRingtone() async {}
+
 /// Saves [fileBytes] to the user's Downloads folder (web).
 ///
 /// Web behavior:

@@ -23,7 +23,6 @@ use crate::scripted_peer::{
 };
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointAddr, PublicKey, SecretKey};
-use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1361,33 +1360,84 @@ async fn race_audit_session_promoted_candidate_prompts_for_offer_abandoned_while
     );
 }
 
-/// Writes the `ringtone.sea` a caller loads with `send_custom_ringtone` enabled,
-/// and restores whatever was there before when dropped.
-struct RingtoneFile {
-    path: PathBuf,
-    previous: Option<Vec<u8>>,
-}
+/// A real SEA file, small enough to compare in full.
+const RINGTONE: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/sounds/mute.sea"
+));
 
-impl RingtoneFile {
-    fn install() -> Self {
-        let path = PathBuf::from("ringtone.sea");
-        let previous = std::fs::read(&path).ok();
-        std::fs::write(&path, vec![0u8; 1024]).expect("write the test ringtone");
-        Self { path, previous }
-    }
-}
-
-impl Drop for RingtoneFile {
-    fn drop(&mut self) {
-        match self.previous.take() {
-            Some(bytes) => {
-                let _ = std::fs::write(&self.path, bytes);
-            }
-            None => {
-                let _ = std::fs::remove_file(&self.path);
-            }
+/// Reads control messages until the next `Hello` and returns its ringtone.
+async fn next_ringtone(recv: &mut ScriptedRecv) -> Option<Vec<u8>> {
+    loop {
+        match read_scripted_control(recv).await {
+            ScriptedControl::Hello { ringtone, .. } => return ringtone,
+            _ => continue,
         }
     }
+}
+
+/// An offer carries the custom ringtone to the contact unchanged, so the
+/// setter refuses everything that is not a sendable SEA file and keeps the
+/// ringtone it had.
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_protocol_never_carries_a_ringtone_that_is_not_sea() {
+    init_test_tracing();
+    let mut fixture = scripted_callee("Zoë Castellanos", "Ngozi Adébáyọ̀").await;
+    let caller = &fixture.caller.telepathy;
+    caller
+        .set_custom_ringtone(Some(RINGTONE.to_vec()))
+        .expect("a SEA file is accepted");
+
+    let mut too_large = RINGTONE.to_vec();
+    too_large.resize(4 * 1024 * 1024 + 1, 0);
+    let refused = [
+        ("no bytes", Vec::new()),
+        ("a text file", b"Einkaufsliste: Brot, K\xc3\xa4se".to_vec()),
+        ("a WAV header", b"RIFF\x24\0\0\0WAVEfmt \x10\0\0\0".to_vec()),
+        ("a SEA header cut short", RINGTONE[..13].to_vec()),
+        ("a SEA header without a sound", RINGTONE[..14].to_vec()),
+        (
+            "a SEA file cut short",
+            RINGTONE[..RINGTONE.len() - 7].to_vec(),
+        ),
+        (
+            "a SEA file with a damaged chunk",
+            [&RINGTONE[..14], &[0; 4096]].concat(),
+        ),
+        ("a SEA file over 4 MiB", too_large),
+    ];
+    let accepted: Vec<&str> = refused
+        .into_iter()
+        .filter(|(_, bytes)| caller.set_custom_ringtone(Some(bytes.clone())).is_ok())
+        .map(|(name, _)| name)
+        .collect();
+
+    caller
+        .start_call(&fixture.callee)
+        .await
+        .expect("the caller places an offer");
+    let sent = next_ringtone(&mut fixture.recv).await;
+    caller.end_call().await;
+    wait_for_slot_idle(&fixture.caller, &fixture.callee.get_peer_id().to_string()).await;
+
+    caller
+        .set_custom_ringtone(None)
+        .expect("a ringtone can be removed");
+    caller
+        .start_call(&fixture.callee)
+        .await
+        .expect("the caller places another offer");
+    let sent_after_removal = next_ringtone(&mut fixture.recv).await;
+    caller.end_call().await;
+    caller.shutdown().await;
+    fixture.endpoint.close().await;
+
+    assert!(accepted.is_empty(), "the setter accepted {accepted:?}");
+    assert!(
+        sent.as_deref() == Some(RINGTONE),
+        "the offer must carry the last accepted ringtone"
+    );
+    assert_eq!(sent_after_removal, None);
 }
 
 /// session-2: The callee's accept prompt expires after a plain `HELLO_TIMEOUT`
@@ -1400,7 +1450,6 @@ async fn race_audit_session_caller_keeps_ringing_after_callee_prompt_expired() {
     init_test_tracing();
     let relay_map = shared_relay_map();
     let codec_config = CodecConfig::new(true, true, 5.0);
-    let ringtone = RingtoneFile::install();
 
     let key_a = SecretKey::generate();
     let key_b = SecretKey::generate();
@@ -1427,7 +1476,10 @@ async fn race_audit_session_caller_keeps_ringing_after_callee_prompt_expired() {
         call_states_a.clone(),
     )
     .await;
-    client_a.telepathy.set_send_custom_ringtone(true);
+    client_a
+        .telepathy
+        .set_custom_ringtone(Some(RINGTONE.to_vec()))
+        .expect("a SEA file is accepted");
     let client_b = build_client_with_accept_probe(
         relay_map,
         key_b,
@@ -1454,11 +1506,6 @@ async fn race_audit_session_caller_keeps_ringing_after_callee_prompt_expired() {
         .await
         .expect("precondition: the callee's accept prompt opens");
     let prompt_opened_at = started.elapsed();
-    // The caller loaded the ringtone before writing its `Hello`, so the file is
-    // no longer needed. Remove it now rather than on unwind: a failing try can
-    // abort while unwinding (the mock's expectation check panics on drop), and
-    // a Drop guard would then never run.
-    drop(ringtone);
 
     // The callee's prompt runs out (`sleep(HELLO_TIMEOUT)` in the incoming
     // negotiation) and is cancelled without a word to the caller.

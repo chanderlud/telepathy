@@ -213,8 +213,11 @@ where
         self.handle.set_play_custom_ringtones(play);
     }
 
-    pub fn set_send_custom_ringtone(&self, send: bool) {
-        self.handle.set_send_custom_ringtone(send);
+    /// Sets the SEA file sent to a contact with each call, or stops sending one.
+    pub fn set_custom_ringtone(&self, ringtone: Option<Vec<u8>>) -> Result<(), String> {
+        self.handle
+            .set_custom_ringtone(ringtone)
+            .map_err(|e| e.to_string())
     }
 
     pub fn set_efficiency_mode(&self, enabled: bool) {

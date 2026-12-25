@@ -103,6 +103,9 @@ abstract class Telepathy implements RustOpaqueInterface {
 
   void setContactOutputVolume({required Contact contact});
 
+  /// Sets the SEA file sent to a contact with each call, or stops sending one.
+  void setCustomRingtone({Uint8List? ringtone});
+
   void setDeafened({required bool deafened});
 
   /// Denoise is set on the processor; the current call is not reconfigured.
@@ -130,8 +133,6 @@ abstract class Telepathy implements RustOpaqueInterface {
   void setPlayCustomRingtones({required bool play});
 
   void setRmsThreshold({required double decimal});
-
-  void setSendCustomRingtone({required bool send});
 
   /// shuts down the entire rust backend
   Future<void> shutdown();

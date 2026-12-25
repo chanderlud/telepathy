@@ -169,6 +169,13 @@ class MockApp {
 class MockAppTelepathy extends MockTelepathy {
   MockAppTelepathy({required super.stateController});
 
+  /// Values pushed through `setCustomRingtone`, in order.
+  final List<Uint8List?> customRingtones = <Uint8List?>[];
+
+  @override
+  void setCustomRingtone({Uint8List? ringtone}) =>
+      customRingtones.add(ringtone);
+
   @override
   Future<(List<AudioDevice>, List<AudioDevice>)> listDevices() async => (
         const <AudioDevice>[

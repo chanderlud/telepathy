@@ -26,12 +26,47 @@ class AudioSettings extends StatefulWidget {
 class _AudioSettingsState extends State<AudioSettings> {
   late final AudioDevices _audioDevices;
   bool testCooldown = false;
+  bool _changingRingtone = false;
 
   @override
   void initState() {
     super.initState();
     _audioDevices = context.read<AudioDevices>();
     _audioDevices.startUpdates();
+  }
+
+  /// Lets the user pick a new ringtone. Closing the picker without a file
+  /// removes the current one.
+  Future<void> _changeCustomRingtone(Telepathy telepathy) async {
+    final preferencesController = context.read<PreferencesController>();
+    // One change at a time, so a slow conversion cannot replace a later choice.
+    setState(() => _changingRingtone = true);
+    try {
+      final file = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: ['wav'],
+      );
+      final path = file?.path;
+
+      if (path != null) {
+        await preferencesController.selectCustomRingtone(path, telepathy);
+      } else {
+        await preferencesController.clearCustomRingtone(telepathy);
+      }
+    } catch (error) {
+      DebugConsole.error('Failed to change the custom ringtone: $error');
+      if (mounted) {
+        showErrorDialog(
+          context,
+          'Could Not Use Ringtone',
+          error is DartError ? error.message : 'The ringtone was not saved.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _changingRingtone = false);
+      }
+    }
   }
 
   Widget _settingsSwitchRow({
@@ -333,27 +368,9 @@ class _AudioSettingsState extends State<AudioSettings> {
           children: [
             TpButton(
                 label: 'Select custom ringtone file',
-                onPressed: () async {
-                  final preferencesController =
-                      context.read<PreferencesController>();
-
-                  final file = await FilePicker.pickFile(
-                    type: FileType.custom,
-                    allowedExtensions: ['wav'],
-                  );
-                  final path = file?.path;
-
-                  if (path != null) {
-                    unawaited(
-                        preferencesController.updateCustomRingtoneFile(path));
-                    telepathy.setSendCustomRingtone(send: true);
-                    unawaited(loadRingtone(path: path));
-                  } else {
-                    unawaited(
-                        preferencesController.updateCustomRingtoneFile(null));
-                    telepathy.setSendCustomRingtone(send: false);
-                  }
-                }),
+                onPressed: _changingRingtone
+                    ? null
+                    : () => _changeCustomRingtone(telepathy)),
             Selector<PreferencesController, String?>(
               selector: (context, controller) => controller.customRingtoneFile,
               builder: (BuildContext context, String? customRingtoneFile, _) {

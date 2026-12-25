@@ -5,7 +5,7 @@
 //! Flutter Rust Bridge attributes for Dart interop.
 
 #[cfg(not(target_family = "wasm"))]
-use crate::internal::MAX_RINGTONE_LENGTH;
+use crate::internal::media::check_ringtone;
 use crate::types::DartError;
 #[cfg(not(target_family = "wasm"))]
 use std::path::Path;
@@ -15,7 +15,7 @@ use telepathy_audio::player::{AudioPlayer, SoundHandle, wav_to_sea};
 #[cfg(not(target_family = "wasm"))]
 use tokio::fs::File;
 #[cfg(not(target_family = "wasm"))]
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 
 /// Input WAV files may be larger than their encoded ringtone, but must remain bounded.
 #[cfg(not(target_family = "wasm"))]
@@ -116,10 +116,9 @@ impl FlutterSoundHandle {
     }
 }
 
-/// Loads a ringtone from a WAV file and converts it to SEA format.
+/// Converts a WAV file to the SEA file that is sent to contacts as a ringtone.
 ///
-/// This function reads a WAV file, encodes it to the SEA codec format,
-/// and saves it as "ringtone.sea" for efficient playback.
+/// The caller stores the returned bytes. Nothing is written here.
 ///
 /// # Arguments
 ///
@@ -128,9 +127,9 @@ impl FlutterSoundHandle {
 /// # Platform Support
 ///
 /// - **Native**: Performs the file I/O and encoding.
-/// - **WASM**: No-op (returns Ok immediately).
+/// - **WASM**: Not supported, always returns an error.
 #[cfg(not(target_family = "wasm"))]
-pub async fn load_ringtone(path: String) -> Result<(), DartError> {
+pub async fn load_ringtone(path: String) -> Result<Vec<u8>, DartError> {
     let path = Path::new(&path);
 
     if path.extension().and_then(|extension| extension.to_str()) != Some("wav") {
@@ -158,23 +157,19 @@ pub async fn load_ringtone(path: String) -> Result<(), DartError> {
     let sea_bytes = wav_to_sea(wav_bytes, 5_f32)
         .await
         .map_err(|error| error.to_string())?;
-    if sea_bytes.len() > MAX_RINGTONE_LENGTH {
-        return Err("Encoded ringtone is too large".to_string().into());
-    }
-    File::create("ringtone.sea")
-        .await
-        .map_err(|error| error.to_string())?
-        .write_all(&sea_bytes)
-        .await
-        .map_err(|error| error.to_string())?;
+    // Whatever is returned here is accepted by `set_custom_ringtone`, so the
+    // frontend can store it before switching to it.
+    check_ringtone(&sea_bytes)?;
 
-    Ok(())
+    Ok(sea_bytes)
 }
 
-/// WASM stub for load_ringtone (no-op on web platform).
+/// WASM stub for load_ringtone, which needs a file path to read from.
 #[cfg(target_family = "wasm")]
-pub async fn load_ringtone(_path: String) -> Result<(), DartError> {
-    Ok(())
+pub async fn load_ringtone(_path: String) -> Result<Vec<u8>, DartError> {
+    Err("Custom ringtones are not supported in the browser"
+        .to_string()
+        .into())
 }
 
 #[cfg(test)]

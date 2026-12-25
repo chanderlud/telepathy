@@ -364,7 +364,7 @@ where
     ) -> Result<HelloResponse> {
         let peer = args.contact.peer_id;
         let is_in_room = args.room.is_some();
-        let other_ringtone = self.audio.load_ringtone().await;
+        let other_ringtone = self.audio.custom_ringtone();
         let offer_id = io.directory.offers().offer_for(
             pending_slot
                 .as_ref()
