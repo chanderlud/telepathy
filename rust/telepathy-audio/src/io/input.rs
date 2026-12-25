@@ -27,11 +27,11 @@
 //! use telepathy_audio::devices::CpalAudioHost;
 //! use telepathy_audio::io::AudioInputBuilder;
 //! use telepathy_audio::adapters::MpscSink;
-//! use telepathy_audio::internal::buffer_pool::PooledBuffer;
+//! use bytes::Bytes;
 //! use std::sync::mpsc;
 //!
 //! let host = CpalAudioHost::new();
-//! let (tx, _rx) = mpsc::channel::<PooledBuffer>();
+//! let (tx, _rx) = mpsc::channel::<Bytes>();
 //! let _input = AudioInputBuilder::new()
 //!     .sink(MpscSink::new(tx))
 //!     .build(&host)
@@ -64,7 +64,6 @@
 
 use crate::devices::AudioHost;
 use crate::error::{ConfigError, Error};
-use crate::internal::buffer_pool::{DEFAULT_POOL_CAPACITY, PooledBuffer};
 use crate::internal::processor::input_processor;
 use crate::internal::state::InputProcessorState;
 use crate::internal::thread::{self, JoinHandle};
@@ -76,6 +75,7 @@ use crate::io::{ProcessorEnd, ProcessorExitCallback};
 use crate::platform::web_audio::WebAudioWrapper;
 use crate::sea::encoder::{EncoderSettings, MAX_VBR_EFFORT, SeaEncoder};
 use atomic_float::AtomicF32;
+use bytes::Bytes;
 use nnnoiseless::{DenoiseState, RnnModel};
 use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
@@ -163,7 +163,7 @@ struct InputBuildContext {
     processor_handle: JoinHandle<()>,
 }
 
-impl AudioInputBuilder<Box<dyn Fn(PooledBuffer) + Send + 'static>> {
+impl AudioInputBuilder<Box<dyn Fn(Bytes) + Send + 'static>> {
     /// Creates a new audio input builder with default configuration.
     pub fn new() -> Self {
         AudioInputBuilder {
@@ -180,7 +180,7 @@ impl AudioInputBuilder<Box<dyn Fn(PooledBuffer) + Send + 'static>> {
     }
 }
 
-impl Default for AudioInputBuilder<Box<dyn Fn(PooledBuffer) + Send + 'static>> {
+impl Default for AudioInputBuilder<Box<dyn Fn(Bytes) + Send + 'static>> {
     fn default() -> Self {
         Self::new()
     }
@@ -390,13 +390,10 @@ where
 
     /// Sets the callback for receiving processed audio data.
     ///
-    /// The callback receives processed audio frames as `PooledBuffer`.
-    pub fn callback<G>(
-        self,
-        callback: G,
-    ) -> AudioInputBuilder<Box<dyn Fn(PooledBuffer) + Send + 'static>>
+    /// The callback receives processed audio frames as `Bytes`.
+    pub fn callback<G>(self, callback: G) -> AudioInputBuilder<Box<dyn Fn(Bytes) + Send + 'static>>
     where
-        G: Fn(PooledBuffer) + Send + 'static,
+        G: Fn(Bytes) + Send + 'static,
     {
         AudioInputBuilder {
             config: self.config,
@@ -475,13 +472,7 @@ where
 
         // create denoiser if needed
         let denoiser = self.config.denoise_model.map(DenoiseState::from_model);
-        let state = InputProcessorState::new(
-            &input_volume,
-            &rms_threshold,
-            &muted,
-            rms_sender,
-            DEFAULT_POOL_CAPACITY,
-        );
+        let state = InputProcessorState::new(&input_volume, &rms_threshold, &muted, rms_sender);
         let output_rate = if denoiser.is_some() {
             48_000
         } else {
