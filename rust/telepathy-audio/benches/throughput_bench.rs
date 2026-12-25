@@ -167,7 +167,7 @@ fn bench_input_throughput(c: &mut Criterion) {
                     let processor_handle = thread::spawn(move || {
                         input_processor(
                             mock_input,
-                            KanalSink(processor_tx),
+                            &KanalSink(processor_tx),
                             input_rate,
                             output_rate,
                             denoiser,
@@ -264,7 +264,7 @@ fn bench_output_throughput(c: &mut Criterion) {
 
                     let handle = thread::spawn(move || {
                         output_processor(
-                            KanalSource(input_rx),
+                            &KanalSource(input_rx),
                             mock_output,
                             input_rate,
                             output_rate,

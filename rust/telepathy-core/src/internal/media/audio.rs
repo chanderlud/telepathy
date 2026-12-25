@@ -1,27 +1,27 @@
 use crate::internal::Result;
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot};
-use crate::internal::error::AudioStreamError;
+use crate::internal::error::{AudioStreamDirection, AudioStreamError};
 use crate::internal::media::{AudioControls, CapturePlan, CodecOptions, StatisticsCollectorState};
 use crate::internal::messages::AudioHeader;
 use bytes::Bytes;
 use iroh::PublicKey;
 use kanal::AsyncReceiver;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 #[cfg(target_family = "wasm")]
 use telepathy_audio::WebAudioWrapper;
 use telepathy_audio::devices::AudioHost;
 use telepathy_audio::internal::buffer_pool::PooledBuffer;
 use telepathy_audio::io::{
     AudioDataSink, AudioDataSource, AudioInputBuilder, AudioInputHandle, AudioOutputBuilder,
-    AudioOutputHandle, CodecBitrateMode, traits::ClosedOrFailed,
+    AudioOutputHandle, CodecBitrateMode, ProcessorEnd, traits::ClosedOrFailed,
 };
 use telepathy_audio::{CpalError, CpalErrorKind};
 use tokio::select;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, error::TryRecvError};
 use tokio_util::sync::CancellationToken;
-use tracing::{error, warn};
+use tracing::{debug, error, warn};
 
 /// The codec options of every room stream, whatever the user selected for
 /// direct calls.
@@ -123,7 +123,13 @@ impl<H: AudioHost> AudioDevices<H> {
         let (codec_enabled, vbr, residual_bits) = codec_options;
         // Channel for receiving processed audio data
         let (sender, receiver) = kanal::unbounded_async();
-        let input_end_call = end_call.clone();
+        let reporter = StreamReporter::new(
+            AudioStreamDirection::Input,
+            stream_error,
+            Arc::clone(end_call),
+        );
+        let exit_reporter = reporter.clone();
+        let retirement = reporter.retirement();
 
         let mut builder = AudioInputBuilder::new()
             .device(plan.input_device.clone())
@@ -134,18 +140,8 @@ impl<H: AudioHost> AudioDevices<H> {
             .rms_threshold_shared(audio.get_rms_threshold())
             .muted_shared(&audio.muted)
             .rms_shared(&statistics_state.input_rms)
-            .on_error(move |error| {
-                if is_stream_diagnostic(&error) {
-                    warn!(error = %error, "input_stream_diagnostic");
-                    return;
-                }
-                error!(error = %error, "input_stream_error");
-                report_stream_error(
-                    &stream_error,
-                    &input_end_call,
-                    AudioStreamError::input(error.to_string()),
-                );
-            })
+            .on_error(move |error| reporter.device_error(&error))
+            .on_exit(move |exit| exit_reporter.processor_exit(exit))
             .sink(KanalSink::new(sender));
 
         if codec_enabled {
@@ -180,7 +176,8 @@ impl<H: AudioHost> AudioDevices<H> {
             builder = builder.web_audio_wrapper(wrapper);
         }
 
-        Ok(InputHelper::new(builder.build(&self.host)?, receiver))
+        let handle = builder.build(&self.host)?;
+        Ok(InputHelper::new(retirement, handle, receiver))
     }
 
     /// helper method to set up audio output stack using the telepathy-audio library
@@ -199,6 +196,9 @@ impl<H: AudioHost> AudioDevices<H> {
         let (sender, receiver) = kanal::unbounded();
         // Get the shared volume multiplier
         let output_volume = audio.output_volume_for_peer(peer)?;
+        let reporter = StreamReporter::new(AudioStreamDirection::Output, stream_error, end_call);
+        let exit_reporter = reporter.clone();
+        let retirement = reporter.retirement();
         // Create the audio output using the builder
         let handle = AudioOutputBuilder::new()
             .source(KanalSource::new(receiver))
@@ -209,21 +209,11 @@ impl<H: AudioHost> AudioDevices<H> {
             .rms_shared(&statistics_state.output_rms)
             .loss_shared(&statistics_state.loss)
             .codec(codec_enabled)
-            .on_error(move |error| {
-                if is_stream_diagnostic(&error) {
-                    warn!(error = %error, "output_stream_diagnostic");
-                    return;
-                }
-                error!(error = %error, "output_stream_error");
-                report_stream_error(
-                    &stream_error,
-                    &end_call,
-                    AudioStreamError::output(error.to_string()),
-                );
-            })
+            .on_error(move |error| reporter.device_error(&error))
+            .on_exit(move |exit| exit_reporter.processor_exit(exit))
             .build(&self.host)?;
 
-        Ok(OutputHelper::new(handle, sender))
+        Ok(OutputHelper::new(retirement, handle, sender))
     }
 
     /// Reads the microphone settings for a direct call or audio test.
@@ -343,26 +333,90 @@ fn is_stream_diagnostic(error: &CpalError) -> bool {
     )
 }
 
-fn report_stream_error(
-    sender: &UnboundedSender<AudioStreamError>,
-    end_call: &Notify,
-    error: AudioStreamError,
-) {
-    let sent = sender.send(error).is_ok();
-    if !sent {
-        end_call.notify_one();
+/// Reports the failure of one stream, in its device or in its processor thread,
+/// to the call or room that opened it.
+#[derive(Clone)]
+struct StreamReporter {
+    direction: AudioStreamDirection,
+    retired: Arc<AtomicBool>,
+    errors: UnboundedSender<AudioStreamError>,
+    end_call: Arc<Notify>,
+}
+
+impl StreamReporter {
+    fn new(
+        direction: AudioStreamDirection,
+        errors: UnboundedSender<AudioStreamError>,
+        end_call: Arc<Notify>,
+    ) -> Self {
+        Self {
+            direction,
+            retired: Arc::default(),
+            errors,
+            end_call,
+        }
+    }
+
+    /// Marks the stream as no longer in use once it drops.
+    fn retirement(&self) -> StreamRetirement {
+        StreamRetirement(Arc::clone(&self.retired))
+    }
+
+    fn device_error(&self, error: &CpalError) {
+        if is_stream_diagnostic(error) {
+            warn!(direction = ?self.direction, %error, "audio_stream_diagnostic");
+            return;
+        }
+        self.report(error.to_string());
+    }
+
+    fn processor_exit(&self, exit: std::result::Result<ProcessorEnd, telepathy_audio::Error>) {
+        match exit {
+            // The network side let go of the stream, because its peer left or
+            // its call ended.
+            Ok(ProcessorEnd::ChannelClosed) => {}
+            Ok(ProcessorEnd::DeviceEnded) => self.report("the device stopped".to_string()),
+            Err(error) => self.report(error.to_string()),
+        }
+    }
+
+    fn report(&self, message: String) {
+        if self.retired.load(Relaxed) {
+            debug!(direction = ?self.direction, message, "retired_audio_stream_ended");
+            return;
+        }
+        error!(direction = ?self.direction, message, "audio_stream_failed");
+        let error = AudioStreamError::new(self.direction, message, Arc::clone(&self.retired));
+        if self.errors.send(error).is_err() {
+            self.end_call.notify_one();
+        }
+    }
+}
+
+struct StreamRetirement(Arc<AtomicBool>);
+
+impl Drop for StreamRetirement {
+    fn drop(&mut self) {
+        self.0.store(true, Relaxed);
     }
 }
 
 pub(crate) struct OutputHelper<O> {
+    /// Declared first, so the stream is retired before its device closes.
+    _retirement: StreamRetirement,
     _handle: AudioOutputHandle<O>,
     sender: Option<kanal::Sender<Bytes>>,
 }
 
 impl<O> OutputHelper<O> {
     /// Creates a new OutputHelper and stores the handle in the shared storage
-    fn new(handle: AudioOutputHandle<O>, sender: kanal::Sender<Bytes>) -> Self {
+    fn new(
+        retirement: StreamRetirement,
+        handle: AudioOutputHandle<O>,
+        sender: kanal::Sender<Bytes>,
+    ) -> Self {
         Self {
+            _retirement: retirement,
             _handle: handle,
             sender: Some(sender),
         }
@@ -374,14 +428,21 @@ impl<O> OutputHelper<O> {
 }
 
 pub(crate) struct InputHelper<I> {
+    /// Declared first, so the stream is retired before its device closes.
+    _retirement: StreamRetirement,
     _handle: AudioInputHandle<I>,
     receiver: Option<kanal::AsyncReceiver<PooledBuffer>>,
 }
 
 impl<I> InputHelper<I> {
     /// Creates a new InputHelper and stores the handle in the shared storage
-    fn new(handle: AudioInputHandle<I>, receiver: kanal::AsyncReceiver<PooledBuffer>) -> Self {
+    fn new(
+        retirement: StreamRetirement,
+        handle: AudioInputHandle<I>,
+        receiver: kanal::AsyncReceiver<PooledBuffer>,
+    ) -> Self {
         Self {
+            _retirement: retirement,
             _handle: handle,
             receiver: Some(receiver),
         }

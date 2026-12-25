@@ -165,6 +165,8 @@ pub enum ProcessingError {
     Codec(SeaError),
     /// Resampler factory rejected zero channels.
     ResamplerZeroChannels,
+    /// A processor thread panicked.
+    Panicked(String),
 }
 
 impl std::fmt::Display for ProcessingError {
@@ -180,6 +182,7 @@ impl std::fmt::Display for ProcessingError {
             ProcessingError::ResamplerZeroChannels => {
                 write!(f, "resampler requires > 0 channels")
             }
+            ProcessingError::Panicked(message) => write!(f, "processor panicked: {}", message),
         }
     }
 }
@@ -191,7 +194,9 @@ impl std::error::Error for ProcessingError {
             ProcessingError::Resample(err) => Some(err),
             ProcessingError::Slice(err) => Some(err),
             ProcessingError::Codec(err) => Some(err),
-            ProcessingError::Buffer(_) | ProcessingError::ResamplerZeroChannels => None,
+            ProcessingError::Buffer(_)
+            | ProcessingError::ResamplerZeroChannels
+            | ProcessingError::Panicked(_) => None,
         }
     }
 }

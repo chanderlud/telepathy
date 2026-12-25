@@ -761,7 +761,7 @@ async fn room_input_task_panic_clears_ownership_and_notifies_once() {
 
     wait_for_call_ended_contains(
         &call_states,
-        "The call ended unexpectedly",
+        "Microphone error",
         false,
         "room input task panic",
     )
