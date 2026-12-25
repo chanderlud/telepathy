@@ -9,6 +9,7 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | Confirmed by reading | A second model checked the source and agreed |
 | Changed | The problem stands and the proposal was corrected |
 | Rejected | The finding or its proposal is wrong, for the reason given |
+| Fixed | Repaired in the code, see [Progress](README.md#progress) |
 
 "Built" means that a prototype exists and was tested. "Rec" is the recommendation number in [README.md](README.md).
 
@@ -20,7 +21,7 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | CALL-02 | Facts about one call are kept in six stores | Confirmed by reading. Built | 3 |
 | CALL-03 | Eleven places report the end of a call | Confirmed by reading. Built. The end is queued under the lock | 3 |
 | CALL-04 | `end_call` and call events do not name their call | Confirmed by reading. Not built | 6 |
-| CALL-05 | Two waits for a frontend answer serve only tests, and the Flutter lock delays later events | The lock effect is reproduced and its fix is built. The two waits stay until the tests that rely on them have another hold point | 1, 6 |
+| CALL-05 | Two waits for a frontend answer serve only tests, and the Flutter lock delays later events | The lock effect is fixed. The two waits stay until the tests that rely on them have another hold point | 1, 6 |
 | CALL-06 | Eight error variants are never built, and lock poisoning makes the slot fallible | Confirmed. Built | 3, 7 |
 | CALL-07 | Dropping an audio test leaves the slot taken | Reproduced. Built. Users cannot reach it today | 3 |
 | CALL-08 | The facade holds call policy and is mirrored for the CLI | Confirmed by reading. The mirror's removal is built | 6 |
@@ -81,15 +82,15 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | --- | --- | --- | --- |
 | API-01 | Dart rebuilds the call's state from events without a call ID | Changed. Add IDs first. A full snapshot can wait | 6 |
 | API-02 | A late answer to the accept prompt is lost | Reproduced in the real app. Built | 6 |
-| API-03 | Awaited callbacks reorder events | Reproduced. The lock fix is built. The proposed pull queue is rejected | 1, 6 |
-| API-04 | Settings use three mechanisms and two sets of checks | The failed restart is reproduced. Settings that cannot connect are kept and shown as offline, as decided on 2026-12-25. Settings as values are not built | 1, 6 |
+| API-03 | Awaited callbacks reorder events | The order is fixed. One handler for all events is still open. The proposed pull queue is rejected | 6 |
+| API-04 | Settings use three mechanisms and two sets of checks | The failed restart is fixed. Settings that cannot connect are kept and shown as offline, as decided on 2026-12-25. Settings as values are not built | 6 |
 | API-05 | The native facade repeats the handle | Confirmed by reading. Built | 6 |
-| API-06 | A contact has two IDs, and two screens use the wrong one | Reproduced. The lookup fix is built. Changing the stored key needs a rule for duplicates | 1 |
+| API-06 | A contact has two IDs, and two screens use the wrong one | The lookups are fixed. Changing the stored key needs a rule for duplicates | 6 |
 | API-07 | Limits are written on both sides | Overstated. Only the video bitrate is checked in Dart alone | 6 |
-| API-08 | A chat message does not name its call | Reproduced with API-03. A late message must still save its files | 6 |
+| API-08 | A chat message does not name its call | The reproduced case is fixed with API-03. Call IDs on messages are still open. A late message must still save its files | 6 |
 | API-09 | Starting a screen share asks twice | Confirmed by reading | 6 |
 | API-10 | Unused exports | Confirmed by reading, except `_decoders`, which selects the video decoder | 6 |
-| REV-05 | A member who reconnects is listed twice and stays after leaving | Reproduced in Flutter | 1 |
+| REV-05 | A member who reconnects is listed twice and stays after leaving | Fixed | 1 |
 
 ## Audio crate
 
@@ -105,8 +106,8 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | AUDIO-08 | Items with no caller | Confirmed. Built. Partial reads and `SeaResidualSize::from` stay | 7 |
 | AUDIO-09 | The audio host has a different shape on the web | Overstated. Only the `sample_rate()` accessor is worth adding | 7 |
 | AUDIO-10 | Documentation describes behaviour the crate does not have | Confirmed by reading | 7 |
-| AUDIOX-01 | A request for no samples ends the microphone | Reproduced. Built | 1 |
-| AUDIOX-02 | One NaN sample crashes the input thread | Reproduced. Also affects the resampler on every platform. Built | 1 |
+| AUDIOX-01 | A request for no samples ends the microphone | Fixed | 1 |
+| AUDIOX-02 | One NaN sample crashes the input thread | Fixed. It also affected the resampler on every platform | 1 |
 | AUDIOX-03 | The rate limit for peers rejects some working microphones | Confirmed by reading for 8, 176.4 and 192 kHz | 4 |
 
 ## Tests and CLI
@@ -118,7 +119,7 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | TEST-03 | Networked tests repeat pure policy decisions | Confirmed by reading. Keep one real test for each mechanism | 8 |
 | TEST-04 | Better ownership makes some race tests unnecessary | Changed. Four of the six join tests stay | 8 |
 | TEST-05 | The same scenario is tested at several levels | Changed. The malformed-command scenario and both chat tests are not duplicates | 8 |
-| TEST-06 | The scripted peer keeps a second copy of the protocol | Changed. Pin literal bytes before sharing any code | 8 |
+| TEST-06 | The scripted peer keeps a second copy of the protocol | Changed. The literal bytes are in place. Sharing code is still open | 8 |
 | TEST-07 | The CLI repeats the facade and the command schema | Changed. Smaller saving than claimed. The output must still drain at shutdown | 6 |
 | TEST-08 | Public methods exist only for tests | Confirmed by reading. Narrow them after the call owner lands | 8 |
 
