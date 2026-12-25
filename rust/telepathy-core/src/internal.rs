@@ -12,7 +12,7 @@ pub mod session;
 pub(crate) mod video;
 
 use crate::AudioDevice;
-use crate::internal::call::slot::{CallSlot, CallSlotState};
+use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
 use crate::internal::call::{CallPorts, DirectCalls, session_stopped_notice};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{CallStart, CurrentDirectory, RoomSessions};
@@ -124,7 +124,7 @@ where
         let runtime = Arc::new(RuntimeIntent::new(network_config));
         let call_slot = CallSlot::default();
         let audio = Arc::new(AudioControls::new(codec_config));
-        let devices = AudioDevices::new(host, Arc::clone(&audio));
+        let devices = AudioDevices::new(host, Arc::clone(&audio), &call_slot);
         let rooms = Arc::new(RoomRegistry::new(&call_slot));
         let directories = Arc::new(CurrentDirectory::default());
         let callbacks = Arc::new(callbacks);
@@ -492,8 +492,6 @@ where
     /// The test is registered when this is called, before the returned future
     /// first runs, so an `end_call` that follows the request stops it even
     /// while the test is still waiting for the runtime or has not been polled.
-    ///
-    /// The future is `Send` on native targets; the web build's audio setup is not.
     pub fn audio_test(&self) -> impl Future<Output = Result<()>> + use<C, H> {
         let registration = self.audio.register_audio_test();
         let runtime = Arc::clone(&self.runtime);
@@ -515,25 +513,18 @@ where
                     ready?;
                 }
             }
-            if !call_slot.try_acquire(CallSlotState::AudioTest, None)? {
+            let Some(owner) = call_slot.try_acquire_with_snapshot(CallSlotState::AudioTest)? else {
                 return Err(ErrorKind::CallAlreadyActive.into());
-            }
+            };
             if end_call.notified().now_or_never().is_some() {
                 drop(registration);
                 call_slot.release()?;
                 return Ok(());
             }
 
-            #[cfg(target_family = "wasm")]
-            if let Err(error) = devices.init_web_audio().await {
-                drop(registration);
-                call_slot.release()?;
-                return Err(error);
-            }
-
             let peer_id = SecretKey::generate().public();
             let result =
-                Self::run_audio_test(&devices, &rooms, &callbacks, peer_id, &end_call).await;
+                Self::run_audio_test(&devices, &rooms, &callbacks, owner, peer_id, &end_call).await;
 
             let reset = audio.reset_peer_output_volume(&peer_id);
             drop(registration);
@@ -547,10 +538,11 @@ where
         devices: &AudioDevices<H>,
         rooms: &RoomRegistry,
         callbacks: &C,
+        owner: CallSlotSnapshot,
         peer_id: PublicKey,
         end_call: &Arc<Notify>,
     ) -> Result<()> {
-        match devices.setup_direct_call(rooms, peer_id).await {
+        match devices.setup_direct_call(rooms, peer_id, Some(owner)).await {
             Ok(mut audio_config) => {
                 audio_config.remote_configuration = audio_config.local_configuration.clone();
                 let call_span = info_span!(
@@ -563,6 +555,7 @@ where
                 async {
                     let mut audio = devices
                         .start_call_audio(
+                            owner,
                             &audio_config,
                             None,
                             end_call,

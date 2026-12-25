@@ -92,12 +92,14 @@ where
     }
 
     /// The early state a negotiation offers for a call with `peer`.
+    /// `owner` is the pending slot the negotiation may release.
     pub(crate) async fn setup(
         &self,
         rooms: &RoomRegistry,
         peer: PublicKey,
+        owner: Option<CallSlotSnapshot>,
     ) -> Result<EarlyCallState> {
-        self.devices.setup_direct_call(rooms, peer).await
+        self.devices.setup_direct_call(rooms, peer, owner).await
     }
 
     /// Gets everything ready for the call
@@ -260,6 +262,7 @@ where
         let mut audio = self
             .devices
             .start_call_audio(
+                owner,
                 &call_state,
                 Some(io.state),
                 // The controller hears of stream errors, and nobody needs one after it.

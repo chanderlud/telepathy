@@ -805,7 +805,7 @@ impl DirectoryState {
                 Some(owner),
             ) => {
                 self.prompts.lift_limit(peer);
-                input.install();
+                input.install(&self.call_slot, owner)?;
                 session.request_start_call(owner);
                 CallStart::Started
             }

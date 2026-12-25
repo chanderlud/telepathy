@@ -365,13 +365,14 @@ where
         let peer = args.contact.peer_id;
         let is_in_room = args.room.is_some();
         let other_ringtone = self.audio.custom_ringtone();
-        let offer_id = io.directory.offers().offer_for(
-            pending_slot
-                .as_ref()
-                .and_then(|slot| slot.release_snapshot())
-                .map(|snapshot| snapshot.generation),
-        );
-        let mut call_state = self.calls.setup(&self.rooms, peer).await?;
+        let owner = pending_slot
+            .as_ref()
+            .and_then(|slot| slot.release_snapshot());
+        let offer_id = io
+            .directory
+            .offers()
+            .offer_for(owner.map(|owner| owner.generation));
+        let mut call_state = self.calls.setup(&self.rooms, peer, owner).await?;
         // The caller waits strictly longer than the callee's window, so the callee
         // normally decides expiry and says so. A ringtone extends it further: the
         // callee's window starts only once the whole Hello, ringtone included, arrived.

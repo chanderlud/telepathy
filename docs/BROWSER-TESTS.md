@@ -11,11 +11,23 @@ up. Every peer uses the same Compose relay and DNS server as the system tests
 | `test_browser_calls_native_cli` | browser calls `telepathy-cli` | call connects on both sides, the CLI plays the browser's microphone audio, chat in both directions, hang-up reaches the CLI |
 | `test_native_cli_calls_browser` | `telepathy-cli` calls the browser | the browser answers through the accept dialog, its microphone audio reaches the CLI, chat from the CLI, hang-up reaches the browser |
 | `test_browser_calls_browser` | two browser profiles | the call connects in both pages, chat in both directions, hang-up ends both |
+| `test_declined_call_releases_the_microphone` | browser calls the CLI, which declines | the microphone track the call opened ends |
+| `test_hanging_up_while_ringing_releases_the_microphone` | browser calls the CLI and hangs up first | the track ends |
+| `test_caller_leaving_during_setup_releases_the_microphone` | the CLI stops its session while the browser opens its microphone | the track ends |
+| `test_failed_audio_worklet_releases_the_microphone` | browser calls the CLI, but its audio worklet fails to load | the track ends and the audio context closes |
+| `test_call_moved_to_a_replacement_session_sends_audio` | the CLI's own dial replaces the session of an accepted call | the browser opens its microphone again and its audio reaches the CLI |
+| `test_microphone_opened_too_late_for_its_call_closes` | the session is replaced while the browser still opens its microphone | the late track ends and the call keeps the one the replacement opened |
+| `test_leaving_a_room_releases_the_microphone` | one browser in a room | the track ends |
+| `test_ending_an_audio_test_releases_the_microphone` | one browser | the track ends |
 
 Chromium runs with a fake microphone that beeps once a second, so a call
 carries real audio. The CLI reports the level of the audio it plays in its
 `statistics` events, and a level above zero shows the browser's audio was
 encoded, relayed and decoded.
+
+The microphone tests replace `getUserMedia` in the page with a wrapper that
+records the tracks the real one returned, then read each track's `readyState`.
+The browser shows its recording indicator until every track is `ended`.
 
 A test also fails when a page reports an uncaught error. A Rust panic in the
 browser traps out of the current wasm call without running destructors, and
@@ -62,7 +74,7 @@ same lock as the system tests because both use the same fixed ports.
 
 The suite has its own `pytest.ini`: tests run one at a time, with no xdist
 workers, iterations or automatic reruns, and a 300 second limit each. A run
-takes about 70 seconds.
+takes about four minutes.
 
 ## CI
 

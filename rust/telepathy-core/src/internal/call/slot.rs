@@ -1,6 +1,8 @@
 use crate::internal::{Result, error::ErrorKind};
 use iroh::PublicKey;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
+#[cfg(target_family = "wasm")]
+use telepathy_audio::WebAudioWrapper;
 use tokio::sync::Notify;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::Instant;
@@ -76,7 +78,6 @@ struct Acceptance {
     until: Option<Instant>,
 }
 
-#[derive(Clone, Copy)]
 struct CallSlotInner {
     state: CallSlotState,
     direct_peer: Option<PublicKey>,
@@ -89,6 +90,9 @@ struct CallSlotInner {
     hung_up: Option<u64>,
     /// The generation of the last direct call the frontend heard was connected.
     connected: Option<u64>,
+    /// The web build's microphone, from when the call opens it until its audio takes it.
+    #[cfg(target_family = "wasm")]
+    web_input: Option<WebAudioWrapper>,
 }
 
 impl CallSlotInner {
@@ -147,6 +151,8 @@ impl Default for CallSlot {
                 acceptance: None,
                 hung_up: None,
                 connected: None,
+                #[cfg(target_family = "wasm")]
+                web_input: None,
             })),
             released: Arc::new(Notify::new()),
         }
@@ -177,26 +183,67 @@ impl CallSlot {
         Ok(inner.snapshot())
     }
 
-    /// Atomically claims the call slot from idle, bumping the ownership generation.
-    pub(crate) fn try_acquire(
+    /// Gives `owner` the microphone it opened. The input is closed instead when
+    /// `owner` lost the slot while it was opening, or already has one.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn install_web_input(
         &self,
-        state: CallSlotState,
-        peer: Option<PublicKey>,
-    ) -> Result<bool> {
+        owner: CallSlotSnapshot,
+        input: WebAudioWrapper,
+    ) -> Result<()> {
         let mut inner = self
             .inner
             .lock()
             .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
-        if inner.state == CallSlotState::Idle {
-            inner.state = state;
-            inner.direct_peer = peer;
-            // Bump the generation so callers that snapshot the slot before this acquisition
-            // cannot accidentally match a future reacquire of the same state/peer.
-            inner.generation = inner.generation.wrapping_add(1);
-            Ok(true)
-        } else {
-            Ok(false)
+        if inner.snapshot() == owner && inner.web_input.is_none() {
+            inner.web_input = Some(input);
+            return Ok(());
         }
+        // Closing the input calls into the browser, so the lock goes first.
+        drop(inner);
+        drop(input);
+        Ok(())
+    }
+
+    /// Takes the microphone for `owner`'s audio, if `owner` still holds the slot.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn take_web_input(
+        &self,
+        owner: CallSlotSnapshot,
+    ) -> Result<Option<WebAudioWrapper>> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+        if inner.snapshot() != owner {
+            return Ok(None);
+        }
+        Ok(inner.web_input.take())
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn web_input_sample_rate(&self) -> Result<Option<u32>> {
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+        Ok(inner
+            .web_input
+            .as_ref()
+            .map(|input| input.sample_rate as u32))
+    }
+
+    /// Returns the slot to idle, closes a microphone no audio took, and wakes the waiters.
+    fn return_to_idle(&self, mut inner: MutexGuard<'_, CallSlotInner>) {
+        inner.state = CallSlotState::Idle;
+        inner.direct_peer = None;
+        #[cfg(target_family = "wasm")]
+        let input = inner.web_input.take();
+        // Closing the input calls into the browser, so the lock goes first.
+        drop(inner);
+        #[cfg(target_family = "wasm")]
+        drop(input);
+        self.released.notify_waiters();
     }
 
     /// Atomically claims the slot from idle, or confirms it is already compatible for `peer`.
@@ -529,14 +576,11 @@ impl CallSlot {
     }
 
     pub(crate) fn release(&self) -> Result<()> {
-        let mut inner = self
+        let inner = self
             .inner
             .lock()
             .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
-        inner.state = CallSlotState::Idle;
-        inner.direct_peer = None;
-        drop(inner);
-        self.released.notify_waiters();
+        self.return_to_idle(inner);
         Ok(())
     }
 
@@ -564,7 +608,7 @@ impl CallSlot {
     /// same `(state, peer)` pair — a stale snapshot from the prior owner will not match the
     /// post-reacquire slot.
     pub(crate) fn release_if_match(&self, expected: CallSlotSnapshot) -> Result<bool> {
-        let mut inner = self
+        let inner = self
             .inner
             .lock()
             .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
@@ -572,10 +616,7 @@ impl CallSlot {
             && inner.direct_peer == expected.direct_peer
             && inner.generation == expected.generation
         {
-            inner.state = CallSlotState::Idle;
-            inner.direct_peer = None;
-            drop(inner);
-            self.released.notify_waiters();
+            self.return_to_idle(inner);
             Ok(true)
         } else {
             warn!(
@@ -765,6 +806,7 @@ mod tests {
     use super::{
         CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState, PendingDirectCallSlot,
     };
+    use crate::internal::Result;
     use iroh::{PublicKey, SecretKey};
     use std::time::Duration;
     use tokio::time::Instant;
@@ -774,6 +816,22 @@ mod tests {
     const ACCEPTANCE_WINDOW: Duration = Duration::from_secs(10);
 
     impl CallSlot {
+        /// Puts an idle slot straight into `state`, for tests that start from it.
+        pub(crate) fn try_acquire(
+            &self,
+            state: CallSlotState,
+            peer: Option<PublicKey>,
+        ) -> Result<bool> {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.state != CallSlotState::Idle {
+                return Ok(false);
+            }
+            inner.state = state;
+            inner.direct_peer = peer;
+            inner.generation = inner.generation.wrapping_add(1);
+            Ok(true)
+        }
+
         fn try_transition(&self, from: CallSlotState, to: CallSlotState) -> bool {
             let mut inner = self
                 .inner

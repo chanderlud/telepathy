@@ -108,14 +108,6 @@ where
             return Ok(());
         }
 
-        #[cfg(target_family = "wasm")]
-        {
-            self.devices.init_web_audio().await?;
-            if operation.is_cancelled() {
-                return Ok(());
-            }
-        }
-
         // delivers messages from each session to the room controller
         let (sender, receiver) = channel(32);
         // cancels all processing threads
@@ -124,7 +116,9 @@ where
         let end_call = Arc::new(Notify::new());
         // the same early call state is used throughout the room, the real peer ids are set later
         let call_state = tokio::select! {
-            state = self.devices.setup_call(SecretKey::generate().public()) => state?,
+            state = self
+                .devices
+                .setup_call(SecretKey::generate().public(), Some(room_owner)) => state?,
             _ = operation.cancelled() => return Ok(()),
         };
         // `setup_call` can block this worker on a device query. Yield once so a caller that

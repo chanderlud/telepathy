@@ -13,6 +13,29 @@ APP_START_TIMEOUT_MS = 90_000
 NETWORK_TIMEOUT_MS = 60_000
 UI_TIMEOUT_MS = 15_000
 
+# Records what each microphone request opened, so a test can check that the page
+# released it. The page looks these functions up on every call, so replacing them
+# after it loaded is enough.
+WATCH_MICROPHONE = """() => {
+  const watch = { tracks: [], contexts: [], ready: Promise.resolve() };
+  const devices = navigator.mediaDevices;
+  const open = devices.getUserMedia.bind(devices);
+  devices.getUserMedia = async (constraints) => {
+    const ready = watch.ready;
+    watch.ready = Promise.resolve();
+    const stream = await open(constraints);
+    watch.tracks.push(...stream.getTracks());
+    await ready;
+    return stream;
+  };
+  const createSource = AudioContext.prototype.createMediaStreamSource;
+  AudioContext.prototype.createMediaStreamSource = function (stream) {
+    watch.contexts.push(this);
+    return createSource.call(this, stream);
+  };
+  window.microphoneWatch = watch;
+}"""
+
 
 def network_settings(relay_url: str, pkarr_relay: str) -> dict[str, object]:
     """SharedPreferences values that point the app at the test relay and PKARR server.
@@ -105,6 +128,28 @@ class WebApp:
         """Fails every later attempt to load one of the app's sounds."""
         await self.page.route(f"**/sounds/{name}.sea", lambda route: route.abort())
 
+    async def add_room(self, name: str, member_peer_id: str) -> None:
+        page = self.page
+        await page.get_by_role("button", name="Add contact or room").click()
+        await page.get_by_role("button", name=re.compile(r"^Room")).click()
+        await self._type_into(page.get_by_role("textbox", name="Room name"), name)
+        await self._type_into(page.get_by_role("textbox", name="Peer ID"), member_peer_id)
+        await page.get_by_role("button", name="Add peer ID").click()
+        await page.get_by_role("button", name="Create Room").click()
+        await expect(self.call_button()).to_be_visible(timeout=UI_TIMEOUT_MS)
+
+    async def leave_room(self) -> None:
+        await self.page.get_by_role("button", name="Leave room").click()
+
+    async def start_audio_test(self) -> None:
+        page = self.page
+        await page.get_by_role("button", name="Settings").click()
+        await page.get_by_role("button", name="Audio & Video").click()
+        await page.get_by_role("button", name="Sound Test").click()
+
+    async def end_audio_test(self) -> None:
+        await self.page.get_by_role("button", name="End Test").click()
+
     async def _type_into(self, field, text: str) -> None:
         """Focuses a Flutter text field and types, so the text reaches Flutter's
         editing state the way keystrokes do; setting the DOM value does not.
@@ -165,3 +210,52 @@ class WebApp:
         await expect(self.end_call_button()).to_have_count(0, timeout=NETWORK_TIMEOUT_MS)
         await expect(self.call_button()).to_be_visible(timeout=NETWORK_TIMEOUT_MS)
         await expect(self.chat_box()).to_be_disabled(timeout=UI_TIMEOUT_MS)
+
+    async def watch_microphone(self) -> None:
+        await self.page.evaluate(WATCH_MICROPHONE)
+
+    async def hold_microphone(self) -> None:
+        """Keeps the app waiting for the next microphone it opens, but not for later ones."""
+        await self.page.evaluate(
+            "() => { microphoneWatch.ready ="
+            " new Promise(resolve => { microphoneWatch.release = resolve; }); }"
+        )
+
+    async def release_microphone(self) -> None:
+        await self.page.evaluate("() => microphoneWatch.release()")
+
+    async def fail_audio_worklet(self) -> None:
+        await self.page.evaluate(
+            "() => { AudioWorklet.prototype.addModule ="
+            " () => Promise.reject(new DOMException('blocked by the test', 'AbortError')); }"
+        )
+
+    async def watch_object_urls(self) -> None:
+        """Records the object URLs that the page creates and has not revoked."""
+        await self.page.evaluate(
+            "() => { window.openObjectUrls = new Set();"
+            " const create = URL.createObjectURL; const revoke = URL.revokeObjectURL;"
+            " URL.createObjectURL = blob => {"
+            " const url = create(blob); openObjectUrls.add(url); return url; };"
+            " URL.revokeObjectURL = url => { openObjectUrls.delete(url); revoke(url); }; }"
+        )
+
+    async def open_object_urls(self) -> int:
+        return await self.page.evaluate("() => openObjectUrls.size")
+
+    async def expect_microphone_tracks(self, *states: str) -> None:
+        """Waits until the tracks of every microphone opened so far, oldest first, are in
+        these states."""
+        await self._expect_watched("tracks.map(track => track.readyState)", list(states))
+
+    async def expect_microphone_contexts(self, *states: str) -> None:
+        await self._expect_watched("contexts.map(context => context.state)", list(states))
+
+    async def _expect_watched(self, expression: str, expected: list[str]) -> None:
+        actual = None
+        for _ in range(UI_TIMEOUT_MS // 100):
+            actual = await self.page.evaluate(f"() => microphoneWatch.{expression}")
+            if actual == expected:
+                return
+            await self.page.wait_for_timeout(100)
+        raise AssertionError(f"{self.name}: {expression} is {actual}, expected {expected}")

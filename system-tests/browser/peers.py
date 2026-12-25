@@ -84,15 +84,22 @@ class NativePeer:
         return await self.process.expect_event(predicate, timeout=timeout)
 
 
-def new_identity() -> tuple[str, str]:
-    """A fresh Ed25519 identity: the base64 secret key for set_identity, and the hex peer ID."""
-    key = Ed25519PrivateKey.generate()
+def new_identity(sorts_before: str | None = None) -> tuple[str, str]:
+    """A fresh Ed25519 identity: the base64 secret key for set_identity, and the hex peer ID.
+
+    When two peers dial each other, the one whose ID sorts first keeps its dial.
+    `sorts_before` picks an ID that wins against that peer.
+    """
+    while True:
+        key = Ed25519PrivateKey.generate()
+        public = key.public_key().public_bytes(
+            encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
+        )
+        if sorts_before is None or public.hex() < sorts_before:
+            break
     secret = key.private_bytes(
         encoding=serialization.Encoding.Raw,
         format=serialization.PrivateFormat.Raw,
         encryption_algorithm=serialization.NoEncryption(),
-    )
-    public = key.public_key().public_bytes(
-        encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw
     )
     return base64.b64encode(secret).decode("ascii"), public.hex()

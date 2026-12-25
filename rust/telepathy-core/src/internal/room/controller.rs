@@ -158,6 +158,7 @@ where
             _ = end_sessions.cancelled() => return RoomControllerOutcome::Silent,
             _ = operation.cancelled() => return RoomControllerOutcome::Silent,
             result = self.devices.setup_input(
+                self.room_owner,
                 (true, true, 5_f32), // hard coded room codec options
                 &statistics_state,
                 end_call,
@@ -614,10 +615,6 @@ where
         self.end_sessions.cancel();
         #[cfg(target_os = "ios")]
         deactivate_audio_session();
-        #[cfg(target_family = "wasm")]
-        {
-            self.devices.clear_web_input();
-        }
         stop_io.cancel();
         let mut terminal_error = terminal_error;
         if let Some(error) =

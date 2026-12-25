@@ -59,7 +59,7 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 serde-wasm-bindgen = "0.6"
 wasm_sync = "0.1"
-wasmtimer = "0.4"
+wasmtimer = "0.4.6"
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 tokio-test = "0.4"
