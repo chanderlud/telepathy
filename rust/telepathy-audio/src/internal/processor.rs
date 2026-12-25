@@ -22,7 +22,6 @@
 use crate::constants::MINIMUM_SILENCE_LENGTH;
 use crate::error::{ChannelError, Error};
 use crate::internal::NETWORK_FRAME;
-use crate::internal::buffer_pool::BufferPool;
 use crate::internal::processing::*;
 use crate::internal::state::{InputProcessorState, OutputProcessorState};
 use crate::internal::traits::{AudioInput, AudioOutput};
@@ -32,6 +31,7 @@ use crate::io::traits::{AudioDataSink, AudioDataSource, ClosedOrFailed};
 use crate::sea::decoder::SeaDecoder;
 use crate::sea::encoder::SeaEncoder;
 use audioadapter_buffers::direct::InterleavedSlice;
+use bytes::{Bytes, BytesMut};
 use nnnoiseless::{DenoiseState, FRAME_SIZE};
 use rubato::{FixedSync, Resampler};
 use tracing::warn;
@@ -71,20 +71,20 @@ fn bound_captured_samples(samples: &mut [f32]) {
 ///
 /// ## Channel Communication
 ///
-/// - Sends `PooledBuffer` (encoded or raw i16 bytes) to the `AudioDataSink`
+/// - Sends `Bytes` (encoded or raw i16 bytes) to the `AudioDataSink`
 /// - Sink closure causes function to return `Ok(())`
 ///
 /// # Arguments
 ///
 /// * `input` - The audio input source implementing `AudioInput`
 /// * `sink` - Destination for processed audio frames, implementing
-///   `AudioDataSink`. Receives a `PooledBuffer` per frame.
+///   `AudioDataSink`. Receives a `Bytes` per frame.
 /// * `input_rate` - Sample rate of the audio input device in Hz.
 /// * `output_rate` - Target network/output sample rate in Hz. The processor
 ///   resamples from `input_rate` to `output_rate` when they differ.
 /// * `denoiser` - Optional noise suppression state (requires 48kHz input)
 /// * `state` - Shared state for volume, mute, and statistics
-/// * `encoder_option` - Optional SEA encoder; encodes into the `PooledBuffer`
+/// * `encoder_option` - Optional SEA encoder; encodes into the `Bytes`
 ///   before sending when present.
 ///
 /// # Returns
@@ -209,20 +209,18 @@ pub fn input_processor<I: AudioInput>(
         // use SIMD-accelerated f32 to i16 conversion
         wide_f32_to_i16(&out_buf, &mut int_buffer);
 
-        // acquire a buffer from the pool
-        let mut pooled = BufferPool::acquire(state.buffer_pool());
-        if let Some(encoder) = &mut encoder_option {
-            // encode frame into the pooled buffer
-            encoder.encode_frame(int_buffer, pooled.inner_mut())?;
+        let frame = if let Some(encoder) = &mut encoder_option {
+            let mut encoded = BytesMut::new();
+            encoder.encode_frame(int_buffer, &mut encoded)?;
+            encoded.freeze()
         } else {
-            // copy frame data into the pooled buffer
-            pooled.inner_mut().copy_from_slice(unsafe {
+            Bytes::copy_from_slice(unsafe {
                 std::slice::from_raw_parts(int_buffer.as_ptr() as *const u8, NETWORK_FRAME)
-            });
-        }
+            })
+        };
 
-        // send buffer to network
-        match sink.send(pooled) {
+        // send the frame to the network
+        match sink.send(frame) {
             Ok(()) => (),
             Err(ClosedOrFailed::Closed) => return Ok(ProcessorEnd::ChannelClosed),
             // propagate failures

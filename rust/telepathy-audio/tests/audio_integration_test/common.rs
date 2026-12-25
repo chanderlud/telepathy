@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use telepathy_audio::ChannelError;
 use telepathy_audio::Error;
 use telepathy_audio::FRAME_SIZE;
-use telepathy_audio::internal::buffer_pool::DEFAULT_POOL_CAPACITY;
 use telepathy_audio::internal::state::{InputProcessorState, OutputProcessorState};
 use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
 use telepathy_audio::io::traits::{AudioDataSource, ClosedOrFailed};
@@ -409,13 +408,7 @@ pub fn make_input_state(
     muted: &Arc<AtomicBool>,
     rms_sender: Arc<AtomicF32>,
 ) -> InputProcessorState {
-    InputProcessorState::new(
-        input_volume,
-        rms_threshold,
-        muted,
-        rms_sender,
-        DEFAULT_POOL_CAPACITY,
-    )
+    InputProcessorState::new(input_volume, rms_threshold, muted, rms_sender)
 }
 
 /// Builds an [`OutputProcessorState`] wired to caller-owned atomics.

@@ -14,7 +14,6 @@
 
 use nnnoiseless::FRAME_SIZE;
 
-pub mod buffer_pool;
 pub mod processing;
 pub mod processor;
 pub mod state;

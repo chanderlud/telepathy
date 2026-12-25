@@ -22,7 +22,6 @@ use std::thread;
 use std::time::Duration;
 use telepathy_audio::FRAME_SIZE;
 use telepathy_audio::internal::NETWORK_FRAME;
-use telepathy_audio::internal::buffer_pool::PooledBuffer;
 use telepathy_audio::internal::processor::{input_processor, output_processor};
 use telepathy_audio::internal::state::{InputProcessorState, OutputProcessorState};
 use telepathy_audio::io::traits::ClosedOrFailed;
@@ -33,10 +32,10 @@ use telepathy_audio::sea::decoder::SeaDecoder;
 use telepathy_audio::sea::encoder::{EncoderSettings, SeaEncoder};
 
 #[derive(Clone)]
-struct KanalSink(Sender<PooledBuffer>);
+struct KanalSink(Sender<Bytes>);
 
 impl AudioDataSink for KanalSink {
-    fn send(&self, data: PooledBuffer) -> Result<(), ClosedOrFailed> {
+    fn send(&self, data: Bytes) -> Result<(), ClosedOrFailed> {
         self.0.send(data).map_err(|_| ClosedOrFailed::Closed)
     }
 }
@@ -149,7 +148,7 @@ fn bench_input_throughput(c: &mut Criterion) {
                     let b = Default::default();
                     let c = Default::default();
                     let d = Default::default();
-                    let state = InputProcessorState::new(&a, &b, &c, d, 1024);
+                    let state = InputProcessorState::new(&a, &b, &c, d);
 
                     let output_rate = if config.denoise || config.resample {
                         48_000

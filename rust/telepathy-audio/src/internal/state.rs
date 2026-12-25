@@ -16,8 +16,6 @@
 //! value encountered, which can be read by the application for visualization
 //! or voice activity detection.
 
-use crate::internal::NETWORK_FRAME;
-use crate::internal::buffer_pool::BufferPool;
 use atomic_float::AtomicF32;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -33,7 +31,6 @@ pub struct InputProcessorState {
     pub(crate) rms_threshold: Arc<AtomicF32>,
     pub(crate) muted: Arc<AtomicBool>,
     pub(crate) rms_sender: Arc<AtomicF32>,
-    pub(crate) buffer_pool: Arc<BufferPool>,
 }
 
 impl InputProcessorState {
@@ -50,14 +47,12 @@ impl InputProcessorState {
         rms_threshold: &Arc<AtomicF32>,
         muted: &Arc<AtomicBool>,
         rms_sender: Arc<AtomicF32>,
-        pool_size: usize,
     ) -> Self {
         Self {
             input_volume: input_volume.clone(),
             rms_threshold: rms_threshold.clone(),
             muted: muted.clone(),
             rms_sender,
-            buffer_pool: Arc::new(BufferPool::new(pool_size, NETWORK_FRAME)),
         }
     }
 
@@ -80,11 +75,6 @@ impl InputProcessorState {
     pub(crate) fn send_rms(&self, rms: f32) {
         self.rms_sender.fetch_max(rms, Relaxed);
     }
-
-    /// Returns a reference to the buffer pool.
-    pub(crate) fn buffer_pool(&self) -> &Arc<BufferPool> {
-        &self.buffer_pool
-    }
 }
 
 impl Default for InputProcessorState {
@@ -94,7 +84,6 @@ impl Default for InputProcessorState {
             rms_threshold: Arc::new(AtomicF32::new(1.0)),
             muted: Default::default(),
             rms_sender: Default::default(),
-            buffer_pool: Default::default(),
         }
     }
 }
@@ -168,7 +157,6 @@ impl Default for OutputProcessorState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::internal::buffer_pool::DEFAULT_POOL_CAPACITY;
 
     fn approx_eq(a: f32, b: f32) {
         assert!((a - b).abs() <= f32::EPSILON * 4.0);
@@ -198,13 +186,7 @@ mod tests {
         let rms_threshold = Arc::new(AtomicF32::new(1.0));
         let muted = Arc::new(AtomicBool::new(false));
         let rms_sender = Arc::new(AtomicF32::new(0.0));
-        let state = InputProcessorState::new(
-            &input_volume,
-            &rms_threshold,
-            &muted,
-            rms_sender,
-            DEFAULT_POOL_CAPACITY,
-        );
+        let state = InputProcessorState::new(&input_volume, &rms_threshold, &muted, rms_sender);
 
         input_volume.store(0.42, Relaxed);
         approx_eq(state.input_volume(), 0.42);
@@ -216,13 +198,7 @@ mod tests {
         let rms_threshold = Arc::new(AtomicF32::new(1.0));
         let muted = Arc::new(AtomicBool::new(false));
         let rms_sender = Arc::new(AtomicF32::new(0.0));
-        let state = InputProcessorState::new(
-            &input_volume,
-            &rms_threshold,
-            &muted,
-            rms_sender,
-            DEFAULT_POOL_CAPACITY,
-        );
+        let state = InputProcessorState::new(&input_volume, &rms_threshold, &muted, rms_sender);
 
         muted.store(true, Relaxed);
         assert!(state.is_muted());
@@ -234,13 +210,7 @@ mod tests {
         let rms_threshold = Arc::new(AtomicF32::new(1.0));
         let muted = Arc::new(AtomicBool::new(false));
         let rms_sender = Arc::new(AtomicF32::new(0.0));
-        let state = InputProcessorState::new(
-            &input_volume,
-            &rms_threshold,
-            &muted,
-            rms_sender,
-            DEFAULT_POOL_CAPACITY,
-        );
+        let state = InputProcessorState::new(&input_volume, &rms_threshold, &muted, rms_sender);
 
         rms_threshold.store(0.27, Relaxed);
         approx_eq(state.rms_threshold(), 0.27);
@@ -252,13 +222,8 @@ mod tests {
         let rms_threshold = Arc::new(AtomicF32::new(1.0));
         let muted = Arc::new(AtomicBool::new(false));
         let rms_sender = Arc::new(AtomicF32::new(0.0));
-        let state = InputProcessorState::new(
-            &input_volume,
-            &rms_threshold,
-            &muted,
-            rms_sender.clone(),
-            DEFAULT_POOL_CAPACITY,
-        );
+        let state =
+            InputProcessorState::new(&input_volume, &rms_threshold, &muted, rms_sender.clone());
 
         state.send_rms(0.3);
         state.send_rms(0.1);
@@ -272,13 +237,8 @@ mod tests {
         let rms_threshold = Arc::new(AtomicF32::new(1.0));
         let muted = Arc::new(AtomicBool::new(false));
         let rms_sender = Arc::new(AtomicF32::new(0.0));
-        let state = InputProcessorState::new(
-            &input_volume,
-            &rms_threshold,
-            &muted,
-            rms_sender.clone(),
-            DEFAULT_POOL_CAPACITY,
-        );
+        let state =
+            InputProcessorState::new(&input_volume, &rms_threshold, &muted, rms_sender.clone());
 
         state.send_rms(0.1);
         state.send_rms(0.9);

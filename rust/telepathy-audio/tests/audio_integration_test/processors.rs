@@ -20,7 +20,6 @@ use telepathy_audio::Error;
 use telepathy_audio::FRAME_SIZE;
 use telepathy_audio::adapters::{MpscSink, MpscSource};
 use telepathy_audio::constants::MINIMUM_SILENCE_LENGTH as PRODUCTION_MINIMUM_SILENCE_LENGTH;
-use telepathy_audio::internal::buffer_pool::PooledBuffer;
 use telepathy_audio::internal::processor::{input_processor, output_processor};
 use telepathy_audio::internal::state::{InputProcessorState, OutputProcessorState};
 use telepathy_audio::internal::traits::AudioInput;
@@ -55,7 +54,7 @@ fn assert_i16_content_close(actual: &[f32], expected: &[i16], tolerance: i16) {
 fn input_processor_encodes_frames_with_sea() {
     let total_samples = FRAME_SIZE * 10;
     let input = TestAudioInput::new(total_samples);
-    let (tx, rx) = mpsc::channel::<PooledBuffer>();
+    let (tx, rx) = mpsc::channel::<Bytes>();
     let encoder = SeaEncoder::new(1, TEST_SAMPLE_RATE as u32, EncoderSettings::default()).unwrap();
 
     let handle = thread::spawn(move || {
@@ -304,7 +303,7 @@ fn output_processor_sink_failures_propagate() {
 
 fn run_input_and_measure_rms(input_volume: f32) -> f32 {
     let input = TestAudioInput::new(FRAME_SIZE * 20);
-    let (tx, rx) = mpsc::channel::<PooledBuffer>();
+    let (tx, rx) = mpsc::channel::<Bytes>();
 
     let muted = Arc::new(AtomicBool::new(false));
     let input_volume = Arc::new(AtomicF32::new(input_volume));
@@ -373,7 +372,7 @@ fn input_processor_volume_halved_halves_rms() {
 #[test]
 fn input_processor_volume_zero_yields_silence() {
     let input = TestAudioInput::new(FRAME_SIZE * 12);
-    let (tx, rx) = mpsc::channel::<PooledBuffer>();
+    let (tx, rx) = mpsc::channel::<Bytes>();
     let state = make_input_state(
         &Arc::new(AtomicF32::new(0.0)),
         &Arc::new(AtomicF32::new(0.0)),
@@ -402,7 +401,7 @@ fn input_processor_volume_zero_yields_silence() {
 #[test]
 fn input_processor_updates_rms_atomic() {
     let input = TestAudioInput::new(FRAME_SIZE * 5);
-    let (tx, rx) = mpsc::channel::<PooledBuffer>();
+    let (tx, rx) = mpsc::channel::<Bytes>();
 
     let muted = Arc::new(AtomicBool::new(false));
     let input_volume = Arc::new(AtomicF32::new(1.0));
@@ -436,7 +435,7 @@ fn input_processor_updates_rms_atomic() {
 fn input_processor_drops_frames_after_silence_threshold() {
     let total_samples = FRAME_SIZE * (MINIMUM_SILENCE_LENGTH + 10);
     let input = TestAudioInput::new(total_samples);
-    let (tx, rx) = mpsc::channel::<PooledBuffer>();
+    let (tx, rx) = mpsc::channel::<Bytes>();
 
     let muted = Arc::new(AtomicBool::new(false));
     let input_volume = Arc::new(AtomicF32::new(1.0));
@@ -481,7 +480,7 @@ fn input_processor_resumes_after_silence_when_signal_returns() {
     }
 
     let input = PatternAudioInput::new(samples);
-    let (tx, rx) = mpsc::channel::<PooledBuffer>();
+    let (tx, rx) = mpsc::channel::<Bytes>();
 
     let muted = Arc::new(AtomicBool::new(false));
     let input_volume = Arc::new(AtomicF32::new(1.0));
@@ -531,7 +530,7 @@ fn input_processor_boundary_silence_length_equals_threshold() {
     }
 
     let input = PatternAudioInput::new(samples);
-    let (tx, rx) = mpsc::channel::<PooledBuffer>();
+    let (tx, rx) = mpsc::channel::<Bytes>();
     let state = make_input_state(
         &Arc::new(AtomicF32::new(1.0)),
         &Arc::new(AtomicF32::new(1.0)),
@@ -672,7 +671,7 @@ fn input_processor_passes_all_frames_with_denoiser() {
     let total_samples = FRAME_SIZE * TEST_FRAMES;
     let input = TestAudioInput::new(total_samples);
 
-    let (output_tx, output_rx) = mpsc::channel::<PooledBuffer>();
+    let (output_tx, output_rx) = mpsc::channel::<Bytes>();
 
     let denoiser = Some(DenoiseState::new());
     let state = InputProcessorState::default();
@@ -802,7 +801,7 @@ fn input_processor_muted_sends_no_frames() {
     let total_samples = FRAME_SIZE * 50;
     let input = TestAudioInput::new(total_samples);
 
-    let (output_tx, output_rx) = mpsc::channel::<PooledBuffer>();
+    let (output_tx, output_rx) = mpsc::channel::<Bytes>();
 
     let muted = Arc::new(AtomicBool::new(true));
     let input_volume = Arc::new(AtomicF32::new(1.0));
@@ -869,7 +868,7 @@ fn input_processor_unmute_resumes_emission() {
         frames_remaining: 400,
         value: 0.25,
     };
-    let (output_tx, output_rx) = mpsc::channel::<PooledBuffer>();
+    let (output_tx, output_rx) = mpsc::channel::<Bytes>();
 
     let muted = Arc::new(AtomicBool::new(true));
     let input_volume = Arc::new(AtomicF32::new(1.0));
@@ -1088,7 +1087,7 @@ struct MutingSink {
 }
 
 impl AudioDataSink for MutingSink {
-    fn send(&self, data: PooledBuffer) -> Result<(), ClosedOrFailed> {
+    fn send(&self, data: Bytes) -> Result<(), ClosedOrFailed> {
         assert!(
             !self.muted.load(Ordering::Relaxed),
             "no frame is sent while the stream is muted"
