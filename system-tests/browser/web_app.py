@@ -153,6 +153,14 @@ class WebApp:
         await page.get_by_role("button", name="Audio & Video").click()
         await page.get_by_role("button", name="Sound Test").click()
 
+    async def start_audio_test_again(self) -> None:
+        """Starts a test after another one. The app ignores the button for a moment then."""
+        page = self.page
+        await self._press_until_shown(
+            page.get_by_role("button", name="Sound Test"),
+            page.get_by_role("button", name="End Test"),
+        )
+
     async def end_audio_test(self) -> None:
         await self.page.get_by_role("button", name="End Test").click()
 
@@ -191,16 +199,18 @@ class WebApp:
         await self.call_button().click()
 
     async def call_again(self) -> None:
-        """Calls after another call ended. The app ignores the button for a moment then, so
-        this presses it until the call starts."""
+        """Calls after another call ended. The app ignores the button for a moment then."""
+        await self._press_until_shown(self.call_button(), self.end_call_button())
+
+    async def _press_until_shown(self, button, result) -> None:
         for _ in range(UI_TIMEOUT_MS // 1_000):
-            await self.call()
+            await button.click()
             try:
-                await expect(self.end_call_button()).to_be_visible(timeout=1_000)
+                await expect(result).to_be_visible(timeout=1_000)
                 return
             except AssertionError:
                 continue
-        raise AssertionError(f"{self.name}: the call button did not start another call")
+        raise AssertionError(f"{self.name}: pressing {button} never showed {result}")
 
     async def wait_for_call_from(self, nickname: str) -> None:
         await expect(self.page.get_by_text(f"Accept call from {nickname}?")).to_be_visible(

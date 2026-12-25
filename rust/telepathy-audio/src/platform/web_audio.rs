@@ -159,8 +159,8 @@ impl WebAudioWrapper {
     ///
     /// This async method performs the complete audio initialization sequence:
     ///
-    /// 1. Creates an AudioContext with default sample rate
-    /// 2. Requests microphone access via `navigator.mediaDevices.getUserMedia`
+    /// 1. Requests microphone access via `navigator.mediaDevices.getUserMedia`
+    /// 2. Creates an AudioContext at 48 kHz, or at the browser's default sample rate
     /// 3. Creates inline AudioWorklet processor (embedded JavaScript)
     /// 4. Registers processor via Blob URL
     /// 5. Connects: MediaStreamSource -> AudioWorkletNode
@@ -180,22 +180,8 @@ impl WebAudioWrapper {
     /// - AudioContext starts in suspended state in some browsers
     /// - Call [`resume`](Self::resume) after user interaction if needed
     pub async fn new() -> Result<Self, Error> {
-        let context_options = web_sys::AudioContextOptions::new();
-        context_options.set_sample_rate(48_000_f32);
-        let mut used_fallback_audio_context = false;
-        let mut audio_ctx = match web_sys::AudioContext::new_with_context_options(&context_options)
-        {
-            Ok(audio_ctx) => OpenAudioContext(audio_ctx),
-            Err(error) => {
-                warn!(
-                    "failed to create 48 kHz AudioContext, falling back to browser default sample rate: {:?}",
-                    error
-                );
-                used_fallback_audio_context = true;
-                OpenAudioContext(web_sys::AudioContext::new()?)
-            }
-        };
-
+        // The microphone comes first: a prompt nobody answers keeps this waiting, and an
+        // audio context opened before it would stay open too.
         let media_devices = web_sys::window()
             .ok_or(JsValue::from_str("unable to get window"))?
             .navigator()
@@ -213,6 +199,22 @@ impl WebAudioWrapper {
             .await
             .map_err(microphone_error)?;
         let microphone = OpenMicrophone(stream_value.dyn_into::<web_sys::MediaStream>()?);
+
+        let context_options = web_sys::AudioContextOptions::new();
+        context_options.set_sample_rate(48_000_f32);
+        let mut used_fallback_audio_context = false;
+        let mut audio_ctx = match web_sys::AudioContext::new_with_context_options(&context_options)
+        {
+            Ok(audio_ctx) => OpenAudioContext(audio_ctx),
+            Err(error) => {
+                warn!(
+                    "failed to create 48 kHz AudioContext, falling back to browser default sample rate: {:?}",
+                    error
+                );
+                used_fallback_audio_context = true;
+                OpenAudioContext(web_sys::AudioContext::new()?)
+            }
+        };
         let source = match audio_ctx.0.create_media_stream_source(&microphone.0) {
             Ok(source) => source,
             Err(error) if !used_fallback_audio_context => {

@@ -420,7 +420,7 @@ async def test_audio_test_after_refusing_the_microphone(open_app) -> None:
     await app.expect_microphone_requests(1)
 
     await app.allow_microphone()
-    await app.page.get_by_role("button", name="Sound Test").click()
+    await app.start_audio_test_again()
     await app.expect_microphone_tracks("live")
 
 

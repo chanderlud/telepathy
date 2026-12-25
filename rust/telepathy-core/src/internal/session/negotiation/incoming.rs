@@ -2,7 +2,6 @@
 //! and its continuity across collisions, and the answer.
 
 use super::{HandshakeDispatch, abort_negotiation_session_stopped, session_stopped_goodbye};
-use crate::internal::Result;
 use crate::internal::call::session_stopped_notice;
 use crate::internal::call::slot::{CallSlotState, IncomingSlotDecision, PendingDirectCallSlot};
 use crate::internal::callbacks::CoreCallbacks;
@@ -13,6 +12,7 @@ use crate::internal::messages::{AudioHeader, GoodbyeReason, ProtocolMessage, Rej
 use crate::internal::room::RoomIdentity;
 use crate::internal::session::idle::{SessionIo, read_session_message};
 use crate::internal::session::{Sessions, StartPermitUse};
+use crate::internal::{HELLO_TIMEOUT, Result};
 use crate::types::{CallState, Contact};
 use iroh::PublicKey;
 use iroh::endpoint::{RecvStream, VarInt};
@@ -458,30 +458,27 @@ where
         }
 
         // A browser asks for the microphone during setup and waits for as long as its user
-        // takes, so the user can still hang up, and the offer can still expire.
+        // takes, so the user can still hang up, and the offer can still expire. An offer
+        // answered without a prompt here may be older than its deadline already.
+        let setup_deadline = if prompt_guard.is_some() {
+            args.offer_deadline
+        } else {
+            Instant::now() + HELLO_TIMEOUT
+        };
         let setup = select! {
             biased;
             setup = self.calls.setup(&self.rooms, peer, prompt_generation) => Ok(setup),
             _ = call_slot.hang_up_requested(peer), if accepted_call.is_some() => {
                 Err(RejectReason::Declined)
             }
-            _ = sleep_until(args.offer_deadline), if prompt_guard.is_some() => {
-                Err(RejectReason::Unanswered)
-            }
+            _ = sleep_until(setup_deadline) => Err(RejectReason::Unanswered),
         };
         let setup = match setup {
             Ok(setup) => setup,
             Err(reason) => {
                 info!(event = "accepted_call_ended_during_setup", peer.id = %peer, ?reason);
-                if let Some(call) = accepted_call
-                    && io
-                        .directory
-                        .settle_unconnected(io.state.id, call, false)
-                        .await?
-                {
-                    self.events
-                        .call_state(CallState::CallEnded(CALL_END_TIMEOUT.to_string(), false));
-                }
+                self.end_failed_setup(io, &args, accepted_call, CALL_END_TIMEOUT.to_string())
+                    .await?;
                 io.send.enqueue(&ProtocolMessage::Reject {
                     offer_id: args.offer_id,
                     reason,
@@ -496,23 +493,8 @@ where
                 let message = CallEndMessage::from_error(&error);
                 // Release local ownership before the best-effort peer notification.
                 // A closed control stream must not leave the direct-call slot pending.
-                let ended = match accepted_call {
-                    Some(call) => {
-                        io.directory
-                            .settle_unconnected(io.state.id, call, false)
-                            .await?
-                    }
-                    // Nothing else places the user's own call once it answered this offer.
-                    None => {
-                        io.directory
-                            .end_unanswered_if_current(peer, io.state.id)
-                            .await?
-                    }
-                };
-                if ended {
-                    self.events
-                        .call_state(CallState::CallEnded(message.into_string(), false));
-                }
+                self.end_failed_setup(io, &args, accepted_call, message.into_string())
+                    .await?;
                 _ = io.send.enqueue(&ProtocolMessage::Goodbye {
                     reason: GoodbyeReason::AudioDeviceError,
                 });
@@ -546,6 +528,35 @@ where
             }
         }
         outcome
+    }
+
+    /// Ends a call whose setup did not finish, and tells the frontend if it still shows it.
+    async fn end_failed_setup(
+        &self,
+        io: &SessionIo<'_>,
+        args: &IncomingCallArgs<'_>,
+        accepted_call: Option<HeldCall>,
+        message: String,
+    ) -> Result<()> {
+        let ended = match accepted_call {
+            Some(call) => {
+                io.directory
+                    .settle_unconnected(io.state.id, call, false)
+                    .await?
+            }
+            // The room owns its call, and a direct call with this peer is another call.
+            None if args.peer_room_hash.is_some() => false,
+            // Nothing else places the user's own call once it answered this offer.
+            None => {
+                io.directory
+                    .end_unanswered_if_current(args.contact.peer_id, io.state.id)
+                    .await?
+            }
+        };
+        if ended {
+            self.events.call_state(CallState::CallEnded(message, false));
+        }
+        Ok(())
     }
 
     /// Answers an offer the user accepted, or a room offer, and runs its call. The caller
