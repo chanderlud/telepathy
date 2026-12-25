@@ -373,7 +373,13 @@ pub struct FlutterStatisticsCallback {
 /// as an error, which costs that observation alone. A signature without the
 /// `Result` would make the bridge panic in the task that delivers all of them.
 async fn notify<A>(void: &DartVoid<A>, args: A) {
-    if let Err(error) = (void.lock().await)(args).await {
+    // The lock ends with the invocation. Held until Dart answers, it would keep
+    // the next event of this kind in Rust while later events of other kinds pass it.
+    let answer = {
+        let callback = void.lock().await;
+        callback(args)
+    };
+    if let Err(error) = answer.await {
         error!(event = "frontend_callback_failed", %error);
     }
 }

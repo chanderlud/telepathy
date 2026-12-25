@@ -495,3 +495,68 @@ pub(crate) mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "flutter"))]
+mod flutter_tests {
+    use super::*;
+    use crate::flutter::FlutterCallbacks;
+    use chrono::Local;
+    use iroh::SecretKey;
+    use tokio::sync::Semaphore;
+
+    /// A contact sends a file and a message, then hangs up. Dart is still saving the
+    /// file when the message and the end of the call arrive.
+    #[tokio::test]
+    async fn a_message_reaches_dart_before_the_end_of_its_call() {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let disk = Arc::new(Semaphore::new(0));
+        let (chats, states, saving) = (heard.clone(), heard.clone(), disk.clone());
+        let events = FrontendEvents::new(Arc::new(FlutterCallbacks::new(
+            |_| Box::pin(async { Ok(false) }),
+            move |state| {
+                states.lock().unwrap().push(format!("{state:?}"));
+                Box::pin(async { Ok(()) })
+            },
+            |_| Box::pin(async { Ok(()) }),
+            |_| Box::pin(async { Ok(()) }),
+            move |message: ChatMessage| {
+                chats.lock().unwrap().push(message.text);
+                let saving = saving.clone();
+                Box::pin(async move {
+                    let _saved = saving.acquire().await?;
+                    Ok(())
+                })
+            },
+            |_| Box::pin(async { Ok(()) }),
+            |_| Box::pin(async { Ok(()) }),
+        )));
+        let backlog = ChatBacklog::default();
+        let receiver = SecretKey::generate().public();
+        for text in ["here are the scans", "the diagnosis is on page two"] {
+            events.chat(
+                &backlog,
+                ChatMessage {
+                    text: text.to_string(),
+                    receiver,
+                    timestamp: Local::now(),
+                    attachments: Vec::new(),
+                },
+            );
+        }
+        events.call_state(CallState::CallEnded(String::new(), true));
+        events.flush_invocations().await;
+        disk.add_permits(2);
+        while heard.lock().unwrap().len() < 3 {
+            tokio::task::yield_now().await;
+        }
+
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [
+                "here are the scans",
+                "the diagnosis is on page two",
+                "CallEnded(\"\", true)"
+            ]
+        );
+    }
+}
