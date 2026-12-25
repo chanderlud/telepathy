@@ -238,7 +238,20 @@ async fn unanswered_offer_expires_and_tells_the_peer() {
     let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
     let session_id = start(&mut video, call.peer, &mut call.control).await;
     Coordinator::peer_receives(&call.remote, &mut call.peer_reads).await;
-    video.offers.get_mut(&session_id).unwrap().deadline = Instant::now();
+    let unknown = VideoSessionId::new();
+    let rejection = VideoEnvelope::seal(VideoControl::reject(
+        unknown,
+        VideoRejectReason::SessionUnavailable,
+    ));
+    assert_eq!(video.receive(&rejection).await, None);
+    assert!(
+        video
+            .offers
+            .as_ref()
+            .is_some_and(|offer| offer.session_id == session_id),
+        "an unknown session must not take the live pending offer"
+    );
+    video.offers.as_mut().unwrap().deadline = Instant::now();
 
     let action = timeout(Duration::from_secs(2), video.next_action())
         .await
