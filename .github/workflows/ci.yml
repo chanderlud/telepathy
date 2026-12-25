@@ -12,7 +12,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Unrelated label removals must not cancel the run checking this ref.
+  group: ${{ github.workflow }}-${{ github.event.action == 'unlabeled' && github.event.label.name != 'skip ci' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -30,6 +31,7 @@ jobs:
   # "skip ci" label. Pushes to master, tags and manual runs run every job.
   # docs/CI.md explains the rules and how to add a job.
   select_jobs:
+    if: github.event.action != 'unlabeled' || github.event.label.name == 'skip ci'
     runs-on: ubuntu-24.04
     name: Select Jobs
     timeout-minutes: 5
@@ -70,7 +72,7 @@ jobs:
 
   lint_rust:
     needs: select_jobs
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'lint_rust') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'lint_rust') }}
     runs-on: ubuntu-latest
     name: Lint Rust
 
@@ -98,7 +100,7 @@ jobs:
 
   lint_flutter:
     needs: select_jobs
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'lint_flutter') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'lint_flutter') }}
     runs-on: ubuntu-latest
     name: Lint Flutter
 
@@ -118,7 +120,7 @@ jobs:
 
   check_frb_bindings:
     needs: select_jobs
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'check_frb_bindings') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'check_frb_bindings') }}
     runs-on: ubuntu-latest
     name: Check FRB Bindings
     timeout-minutes: 15
@@ -187,7 +189,7 @@ jobs:
 
   test_flutter:
     needs: [select_jobs, lint_flutter]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'test_flutter') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'test_flutter') }}
     runs-on: ubuntu-latest
     name: Test Flutter
     timeout-minutes: 30
@@ -220,12 +222,16 @@ jobs:
 
   test_rust:
     needs: [select_jobs, lint_rust]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'test_rust') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'test_rust') }}
     runs-on: ubuntu-latest
-    name: Test Rust
-    # The stress step waits out real protocol deadlines ten times, which takes
-    # about 30 minutes.
+    # Both groups run the full integration binary five times, even if a peer fails.
+    name: Test Rust [stress group ${{ matrix.stress_group }}]
     timeout-minutes: 60
+
+    strategy:
+      fail-fast: false
+      matrix:
+        stress_group: [1, 2]
 
     steps:
       - uses: actions/checkout@v7
@@ -239,6 +245,7 @@ jobs:
           toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           cache: true
           cache-workspaces: rust
+          cache-save-if: ${{ matrix.stress_group == 1 }}
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
@@ -247,6 +254,7 @@ jobs:
           fallback: none
 
       - name: Run Rust tests
+        if: matrix.stress_group == 1
         run: |
           cd rust
           cargo nextest run --profile ci --all-targets -E 'not kind(=bench) and not binary(=core_integration_test)'
@@ -255,23 +263,63 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           cd rust
-          cargo nextest run --profile ci-stress -p telepathy_core --test core_integration_test --features integration-testing --stress-count 10
+          cargo nextest run --profile ci-stress -p telepathy_core --test core_integration_test --features integration-testing --stress-count 5 --no-fail-fast
 
-      - name: Report Rust test flakes
+      - name: Collect nextest reports
         if: ${{ !cancelled() }}
-        run: python3 .github/scripts/report_flakes.py nextest rust/target/nextest/ci/junit.xml rust/target/nextest/ci-stress/junit.xml
+        env:
+          STRESS_GROUP: ${{ matrix.stress_group }}
+        run: |
+          directory="nextest-junit/$STRESS_GROUP"
+          mkdir -p "$directory"
+          # Upload this attempt even if nextest did not produce a report.
+          echo "$GITHUB_RUN_ATTEMPT" > "$directory/run-attempt.txt"
+          for profile in ci ci-stress; do
+            report="rust/target/nextest/$profile/junit.xml"
+            if [ -f "$report" ]; then
+              cp "$report" "$directory/$profile.xml"
+            fi
+          done
 
       - name: Upload nextest reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: nextest-junit
-          path: rust/target/nextest/*/junit.xml
-          if-no-files-found: ignore
+          name: nextest-junit-${{ matrix.stress_group }}
+          path: nextest-junit/
+          overwrite: true
+
+  # Keep the Test Rust check and combine both groups' results in its summary.
+  test_rust_report:
+    needs: [select_jobs, test_rust]
+    if: ${{ !cancelled() && needs.test_rust.result != 'skipped' && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'test_rust') }}
+    runs-on: ubuntu-latest
+    name: Test Rust
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download nextest reports
+        uses: actions/download-artifact@v8
+        with:
+          pattern: nextest-junit-*
+          path: nextest-junit
+          merge-multiple: true
+
+      - name: Report Rust test flakes
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/report_flakes.py nextest nextest-junit/1/ci.xml nextest-junit/1/ci-stress.xml nextest-junit/2/ci-stress.xml
+
+      - name: Check Rust test result
+        if: ${{ !cancelled() }}
+        env:
+          TEST_RESULT: ${{ needs.test_rust.result }}
+        run: test "$TEST_RESULT" = success
 
   build_rust:
-    needs: [select_jobs, lint_rust, test_rust]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'build_rust') }}
+    needs: [select_jobs, lint_rust]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'build_rust') }}
     runs-on: ${{ matrix.info.image }}
     name: Build Rust [${{ matrix.info.image }} ${{ matrix.info.target }}]
 
@@ -361,34 +409,40 @@ jobs:
 
   system_tests:
     needs: [select_jobs, lint_rust]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'system_tests') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'system_tests') }}
     uses: ./.github/workflows/system-tests.yml
     with:
       sweep_indices: '[0,1,2]'
 
   build_flutter:
     needs: [select_jobs, lint_rust, lint_flutter]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'build_flutter') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'build_flutter') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        info: ${{ fromJSON(needs.select_jobs.outputs.flutter_builds) }}
     uses: ./.github/workflows/build-flutter.yml
     with:
-      builds: ${{ needs.select_jobs.outputs.flutter_builds }}
+      image: ${{ matrix.info.image }}
+      target: ${{ matrix.info.target }}
+      browser_tests: ${{ contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'browser_tests') }}
+      smoke: ${{ contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'smoke') && !startsWith(github.ref, 'refs/tags/') }}
 
   # The Release workflow builds ARM64 itself for a tag.
   build_linux_arm64:
     needs: [select_jobs, lint_rust, lint_flutter]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'build_linux_arm64') && !startsWith(github.ref, 'refs/tags/') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'build_linux_arm64') && !startsWith(github.ref, 'refs/tags/') }}
     uses: ./.github/workflows/build-linux-arm64.yml
     with:
       sha: ${{ github.sha }}
 
-  browser_tests:
-    needs: [select_jobs, build_flutter]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'browser_tests') }}
-    uses: ./.github/workflows/browser-tests.yml
-
-  smoke:
-    needs: [select_jobs, build_flutter]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'smoke') && !startsWith(github.ref, 'refs/tags/') }}
+  # The simulator needs its own build. The device archive cannot run on it.
+  smoke_ios:
+    needs: [select_jobs, lint_rust, lint_flutter]
+    if: >-
+      ${{ !cancelled() && !failure() && !startsWith(github.ref, 'refs/tags/') &&
+          contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'smoke') &&
+          contains(fromJSON(needs.select_jobs.outputs.flutter_builds).*.target, 'ios') }}
     uses: ./.github/workflows/smoke.yml
     with:
-      builds: ${{ needs.select_jobs.outputs.flutter_builds }}
+      target: ios

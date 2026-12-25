@@ -24,7 +24,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 
-# Every job in ci.yml except select_jobs.
+# Selection categories. Each can enable several jobs in CI.
 ALL_JOBS = frozenset(
     {
         "lint_rust",
@@ -45,7 +45,7 @@ ALL_JOBS = frozenset(
 # checks for the whole stack.
 SKIP_LABEL = "skip ci"
 
-# The build-flutter.yml matrix. The image and target name the uploaded artifact,
+# The Flutter build matrix in ci.yml. The image and target name the uploaded artifact,
 # telepathy_<image>_<target>, which smoke.yml, browser-tests.yml and release.yml
 # download.
 FLUTTER_BUILDS = (

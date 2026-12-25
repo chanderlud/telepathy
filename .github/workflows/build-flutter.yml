@@ -3,9 +3,17 @@ name: Build Flutter
 on:
   workflow_call:
     inputs:
-      builds:
-        description: "JSON array of FLUTTER_BUILDS entries from select_jobs.py"
+      image:
         type: string
+        required: true
+      target:
+        type: string
+        required: true
+      smoke:
+        type: boolean
+        required: true
+      browser_tests:
+        type: boolean
         required: true
 
 permissions:
@@ -19,14 +27,8 @@ env:
 
 jobs:
   build_flutter:
-    runs-on: ${{ matrix.info.image }}
-    name: Build Flutter [${{ matrix.info.image }} ${{ matrix.info.target }} ${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'debug' }}]
-
-    strategy:
-      fail-fast: false
-
-      matrix:
-        info: ${{ fromJSON(inputs.builds) }}
+    runs-on: ${{ inputs.image }}
+    name: Build Flutter [${{ inputs.image }} ${{ inputs.target }} ${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'debug' }}]
 
     steps:
       - uses: actions/checkout@v7
@@ -40,7 +42,7 @@ jobs:
       # Native Cargokit builds put objects in platform-specific build
       # directories. Only wasm-pack uses the workspace target directory.
       - name: Cache web dependencies
-        if: matrix.info.target == 'web'
+        if: inputs.target == 'web'
         uses: actions/cache@v6
         with:
           path: |
@@ -51,7 +53,7 @@ jobs:
           key: wasm-${{ runner.arch }}-${{ hashFiles('web/build_web.sh', 'rust/Cargo.lock') }}
 
       - name: Cache wasm-pack
-        if: matrix.info.target == 'web'
+        if: inputs.target == 'web'
         id: wasm-pack
         uses: actions/cache@v6
         with:
@@ -88,7 +90,7 @@ jobs:
           cygpath -w "$shim_dir" >> "$GITHUB_PATH"
 
       - name: Set up Java 17
-        if: matrix.info.target == 'apk'
+        if: inputs.target == 'apk'
         uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
@@ -97,48 +99,48 @@ jobs:
       - name: Setup Flutter SDK and packages
         uses: ./.github/actions/flutter
         with:
-          save-pub: ${{ matrix.info.target == 'ios' || matrix.info.target == 'windows' }}
-          cache-sdk: ${{ matrix.info.target == 'windows' }}
+          save-pub: ${{ inputs.target == 'ios' || inputs.target == 'windows' }}
+          cache-sdk: ${{ inputs.target == 'windows' }}
 
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
-          cache: ${{ matrix.info.target != 'web' }}
+          cache: ${{ inputs.target != 'web' }}
           cache-targets: false
-          cache-key: ${{ matrix.info.image }}-${{ matrix.info.target }}
+          cache-key: ${{ inputs.image }}-${{ inputs.target }}
           cache-workspaces: rust
           # Flutter plugins compile their own Rust crates here, and those have
           # warnings. The Rust jobs in ci.yml deny warnings in this repository.
           build-warnings: warn
 
       - name: Install Apple Rust targets
-        if: matrix.info.target == 'macos' || matrix.info.target == 'ios'
+        if: inputs.target == 'macos' || inputs.target == 'ios'
         run: |
           rustup target add aarch64-apple-darwin
           rustup target add aarch64-apple-ios
-          if [[ "${{ matrix.info.target }}" == "macos" && "${{ startsWith(github.ref, 'refs/tags/') }}" == "true" ]]; then
+          if [[ "${{ inputs.target }}" == "macos" && "${{ startsWith(github.ref, 'refs/tags/') }}" == "true" ]]; then
             rustup target add x86_64-apple-darwin
           fi
 
       - name: Linux Prerequisites
-        if: matrix.info.target == 'linux'
+        if: inputs.target == 'linux'
         run: sudo apt-get update && sudo apt-get install clang cmake git ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libasound2-dev libsecret-1-dev
 
       - name: Linux Release Prerequisites
-        if: matrix.info.target == 'linux' && startsWith(github.ref, 'refs/tags/')
+        if: inputs.target == 'linux' && startsWith(github.ref, 'refs/tags/')
         run: sudo apt-get install rpm patchelf gcc-aarch64-linux-gnu g++-aarch64-linux-gnu dpkg-cross && dart pub global activate flutter_distributor 0.6.10
 
       - name: Install wasm-pack
-        if: matrix.info.target == 'web' && steps.wasm-pack.outputs.cache-hit != 'true'
+        if: inputs.target == 'web' && steps.wasm-pack.outputs.cache-hit != 'true'
         run: cargo install --locked "wasm-pack@$WASM_PACK_VERSION"
 
       - name: Build Web
-        if: matrix.info.target == 'web'
+        if: inputs.target == 'web'
         run: ./web/build_web.sh
 
       - name: Build macOS unsigned
-        if: matrix.info.target == 'macos'
+        if: inputs.target == 'macos'
         run: |
           set -eux
           MODE="${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'debug' }}"
@@ -165,25 +167,25 @@ jobs:
             build
 
       - name: Build iOS unsigned
-        if: matrix.info.target == 'ios'
+        if: inputs.target == 'ios'
         run: flutter build ios ${{ startsWith(github.ref, 'refs/tags/') && '--release' || '--debug' }} --no-codesign
 
       - name: Build Flutter
-        if: matrix.info.target != 'macos' && matrix.info.target != 'ios' && matrix.info.target != 'web' && (matrix.info.target != 'linux' || !startsWith(github.ref, 'refs/tags/'))
-        run: flutter build ${{ matrix.info.target }} ${{ startsWith(github.ref, 'refs/tags/') && '--release' || '--debug' }}
+        if: inputs.target != 'macos' && inputs.target != 'ios' && inputs.target != 'web' && (inputs.target != 'linux' || !startsWith(github.ref, 'refs/tags/'))
+        run: flutter build ${{ inputs.target }} ${{ startsWith(github.ref, 'refs/tags/') && '--release' || '--debug' }}
 
       - name: Compile Flutter web
-        if: matrix.info.target == 'web'
+        if: inputs.target == 'web'
         run: flutter build web ${{ startsWith(github.ref, 'refs/tags/') && '--release --base-href /' || '--debug' }} --no-web-resources-cdn
 
       - name: Launch web with Cloudflare Pages headers
-        if: matrix.info.target == 'web'
+        if: inputs.target == 'web'
         run: |
           python3 -m pip install --target "$RUNNER_TEMP/web-smoke" --require-hashes -r system-tests/requirements.txt
           PYTHONPATH="$RUNNER_TEMP/web-smoke" python3 .github/scripts/smoke_web.py build/web
 
       - name: Package deb & rpm
-        if: matrix.info.target == 'linux' && startsWith(github.ref, 'refs/tags/')
+        if: inputs.target == 'linux' && startsWith(github.ref, 'refs/tags/')
         run: |
           flutter_distributor release --name=distribution --jobs=release-distribution-linux-deb,release-distribution-linux-rpm
           mv dist/*/telepathy-*-linux.deb telepathy.deb
@@ -191,25 +193,25 @@ jobs:
 
       - name: Compile Windows Installer
         shell: pwsh
-        if: matrix.info.target == 'windows' && startsWith(github.ref, 'refs/tags/')
+        if: inputs.target == 'windows' && startsWith(github.ref, 'refs/tags/')
         # The windows-2022 image includes Inno Setup 6.
         run: |
           & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' windows\installer.iss
 
       - name: Move Windows Installer
-        if: matrix.info.target == 'windows' && startsWith(github.ref, 'refs/tags/')
+        if: inputs.target == 'windows' && startsWith(github.ref, 'refs/tags/')
         run: mv windows/Output/telepathy_installer.exe telepathy-windows-x64.exe
 
       - name: Move APK
-        if: matrix.info.target == 'apk'
+        if: inputs.target == 'apk'
         run: mv build/app/outputs/flutter-apk/${{ startsWith(github.ref, 'refs/tags/') && 'app-release.apk' || 'app-debug.apk' }} telepathy.apk
 
       - name: Move macOS Bundle
-        if: matrix.info.target == 'macos'
+        if: inputs.target == 'macos'
         run: mv build/macos/Build/Products/${{ startsWith(github.ref, 'refs/tags/') && 'Release' || 'Debug' }}/Telepathy.app telepathy-macos.app
 
       - name: Package macOS universal unsigned DMG
-        if: matrix.info.target == 'macos' && startsWith(github.ref, 'refs/tags/')
+        if: inputs.target == 'macos' && startsWith(github.ref, 'refs/tags/')
         run: |
           set -eux
           EXECUTABLE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' telepathy-macos.app/Contents/Info.plist)"
@@ -218,37 +220,37 @@ jobs:
           hdiutil verify telepathy-macos-universal-unsigned.dmg
 
       - name: Move iOS Bundle
-        if: matrix.info.target == 'ios'
+        if: inputs.target == 'ios'
         run: mv build/ios/iphoneos/Runner.app telepathy-ios.app
 
       - name: Package iOS Bundle
-        if: matrix.info.target == 'ios'
+        if: inputs.target == 'ios'
         run: ditto -c -k --keepParent telepathy-ios.app telepathy-ios-unsigned-app.zip
 
       - name: Move Linux Bundle
-        if: matrix.info.target == 'linux'
+        if: inputs.target == 'linux'
         run: mv build/linux/x64/${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'debug' }}/bundle telepathy
 
       - name: Move Windows Bundle
-        if: matrix.info.target == 'windows'
+        if: inputs.target == 'windows'
         run: mv build/windows/x64/runner/${{ startsWith(github.ref, 'refs/tags/') && 'Release' || 'Debug' }} telepathy
 
       - name: Move Web Bundle
-        if: matrix.info.target == 'web'
+        if: inputs.target == 'web'
         run: mv build/web telepathy
 
       - name: Upload macOS Artifact
-        if: matrix.info.target == 'macos'
+        if: inputs.target == 'macos'
         uses: actions/upload-artifact@v7
         with:
-          name: telepathy_${{ matrix.info.image }}_${{ matrix.info.target }}
+          name: telepathy_${{ inputs.image }}_${{ inputs.target }}
           path: ${{ startsWith(github.ref, 'refs/tags/') && 'telepathy-macos-universal-unsigned.dmg' || 'telepathy-macos.app' }}
 
       - name: Upload Artifacts
-        if: matrix.info.target != 'macos'
+        if: inputs.target != 'macos'
         uses: actions/upload-artifact@v7
         with:
-          name: telepathy_${{ matrix.info.image }}_${{ matrix.info.target }}
+          name: telepathy_${{ inputs.image }}_${{ inputs.target }}
           path: |
             telepathy.apk
             telepathy
@@ -257,3 +259,17 @@ jobs:
             telepathy.deb
             telepathy.rpm
           if-no-files-found: ignore
+
+  # Each invocation owns one build, so consumers can start as soon as
+  # that artifact is available. Only Ubuntu 24.04 runs the Linux launch.
+  smoke:
+    needs: build_flutter
+    if: inputs.smoke && inputs.target != 'ios' && inputs.target != 'web' && inputs.image != 'ubuntu-22.04'
+    uses: ./.github/workflows/smoke.yml
+    with:
+      target: ${{ inputs.target }}
+
+  browser_tests:
+    needs: build_flutter
+    if: inputs.browser_tests && inputs.target == 'web'
+    uses: ./.github/workflows/browser-tests.yml
