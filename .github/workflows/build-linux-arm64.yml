@@ -97,6 +97,7 @@ jobs:
       - name: Upload ARM64 artifacts
         uses: actions/upload-artifact@v7
         with:
+          retention-days: ${{ startsWith(github.ref, 'refs/tags/') && github.retention_days || 7 }}
           name: telepathy_ubuntu${{ matrix.ubuntu }}_aarch64
           path: artifacts
           if-no-files-found: error

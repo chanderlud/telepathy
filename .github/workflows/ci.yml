@@ -428,10 +428,9 @@ jobs:
       browser_tests: ${{ contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'browser_tests') }}
       smoke: ${{ contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'smoke') && !startsWith(github.ref, 'refs/tags/') }}
 
-  # The Release workflow builds ARM64 itself for a tag.
   build_linux_arm64:
     needs: [select_jobs, lint_rust, lint_flutter]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'build_linux_arm64') && !startsWith(github.ref, 'refs/tags/') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'build_linux_arm64') }}
     uses: ./.github/workflows/build-linux-arm64.yml
     with:
       sha: ${{ github.sha }}
