@@ -4,7 +4,6 @@
 //! Consumers can provide their own sink/source implementations (e.g. flume, crossbeam,
 //! tokio mpsc) while keeping the processing pipeline unchanged.
 
-use crate::internal::buffer_pool::PooledBuffer;
 use bytes::Bytes;
 
 /// A destination for processed audio input data.
@@ -13,11 +12,11 @@ use bytes::Bytes;
 /// audio frame (encoded or raw, depending on configuration).
 pub trait AudioDataSink: Send + 'static {
     /// Deliver a processed audio buffer.
-    fn send(&self, data: PooledBuffer) -> Result<(), ClosedOrFailed>;
+    fn send(&self, data: Bytes) -> Result<(), ClosedOrFailed>;
 }
 
-impl AudioDataSink for Box<dyn Fn(PooledBuffer) + Send + 'static> {
-    fn send(&self, data: PooledBuffer) -> Result<(), ClosedOrFailed> {
+impl AudioDataSink for Box<dyn Fn(Bytes) + Send + 'static> {
+    fn send(&self, data: Bytes) -> Result<(), ClosedOrFailed> {
         self(data);
         Ok(())
     }

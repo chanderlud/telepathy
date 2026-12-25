@@ -2,7 +2,6 @@ use bytes::Bytes;
 use std::sync::mpsc;
 use telepathy_audio::adapters::{MpscSink, MpscSource};
 use telepathy_audio::devices::CpalAudioHost;
-use telepathy_audio::internal::buffer_pool::PooledBuffer;
 use telepathy_audio::io::{AudioInputBuilder, AudioOutputBuilder};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -12,7 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // For higher throughput or advanced channel features, consider crossbeam/flume/etc.
 
     // Input: deliver processed frames into an mpsc channel via the built-in adapter.
-    let (in_tx, in_rx) = mpsc::channel::<PooledBuffer>();
+    let (in_tx, in_rx) = mpsc::channel::<Bytes>();
     let _input = AudioInputBuilder::new()
         .sink(MpscSink::new(in_tx))
         .build(&host)?;

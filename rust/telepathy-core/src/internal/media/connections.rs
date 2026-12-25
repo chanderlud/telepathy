@@ -10,8 +10,6 @@ use std::sync::atomic::{AtomicU32, AtomicUsize};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::FRAME_SIZE;
-use telepathy_audio::internal::NETWORK_FRAME;
-use telepathy_audio::internal::buffer_pool::{BufferPool, PooledBuffer, PooledBytes};
 use tokio::select;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, timeout};
@@ -27,10 +25,6 @@ pub(crate) type SharedConnections = Arc<RoomConnectionRegistry>;
 const HEADER_SIZE: usize = 4;
 const JITTER_LATENCY_FRAMES: u32 = 5;
 const MAX_BUFFERED_FRAMES: u32 = 32;
-/// Pre-computed exact capacity for prepared audio packets
-const PACKET_BUFFER_CAPACITY: usize = HEADER_SIZE + NETWORK_FRAME;
-/// Pool size for timestamp buffers
-const PACKET_POOL_SIZE: usize = 8;
 const KEEP_ALIVE_TAG: u8 = 1;
 const KEEP_ALIVE_PACKET_SIZE: usize = HEADER_SIZE + 1;
 
@@ -98,11 +92,6 @@ pub(crate) trait TelepathyConnection {
 pub(crate) struct ConstConnection {
     connection: Connection,
 
-    /// Reused buffers via `BufferPool` for zero-reallocation packet construction.
-    /// Buffers are automatically returned to the pool when `PooledBytes` is dropped
-    /// (if not cloned), leveraging `Bytes::try_into_mut()` for recovery.
-    packet_buffers: Arc<BufferPool>,
-
     sequence_number: Arc<AtomicU32>,
 }
 
@@ -110,7 +99,6 @@ impl ConstConnection {
     pub(crate) fn new(connection: Connection, sequence_number: Arc<AtomicU32>) -> Self {
         Self {
             connection,
-            packet_buffers: Arc::new(BufferPool::new(PACKET_POOL_SIZE, PACKET_BUFFER_CAPACITY)),
             sequence_number,
         }
     }
@@ -118,27 +106,14 @@ impl ConstConnection {
 
 impl TelepathyConnection for ConstConnection {
     fn send(&mut self, packet: &Bytes) -> usize {
-        let pooled_buffer = BufferPool::acquire(&self.packet_buffers);
         let is_keep_alive = is_keep_alive_payload(packet.as_ref());
         let sequence_number = if is_keep_alive {
             self.sequence_number.load(Relaxed)
         } else {
             self.sequence_number.fetch_add(1, Relaxed)
         };
-        let pooled_bytes = prepare_packet(
-            pooled_buffer,
-            packet.as_ref(),
-            sequence_number,
-            is_keep_alive,
-        );
-        // Clone the inner Bytes (O(1) refcount increment) for send, allowing
-        // automatic buffer recovery when pooled_bytes is dropped after send completes.
-        let ok = self
-            .connection
-            .send_datagram((*pooled_bytes).clone())
-            .is_ok();
-
-        ok as usize
+        let packet = prepare_packet(packet, sequence_number, is_keep_alive);
+        self.connection.send_datagram(packet).is_ok() as usize
     }
 }
 
@@ -146,10 +121,6 @@ pub(crate) struct DynamicConnection {
     new_connections: SharedConnections,
 
     connections: Vec<Connection>,
-
-    /// Reused buffers via `BufferPool` for zero-reallocation packet construction.
-    /// Buffers are automatically returned to the pool when `PooledBytes` is dropped.
-    packet_buffers: Arc<BufferPool>,
 
     /// Single sequence space intentionally shared across all room peers so the
     /// sender only ever increments one counter regardless of how many peers are
@@ -181,42 +152,25 @@ impl TelepathyConnection for DynamicConnection {
         self.connections
             .retain(|connection| !is_removed(connection));
         drop(removed);
+        if self.connections.is_empty() {
+            return 0;
+        }
 
-        // send the bytes to all connections, dropping any that error
-        let mut i = 0;
-        let mut successful_sends = 0;
         let is_keep_alive = is_keep_alive_payload(packet.as_ref());
         let sequence_number = self.sequence_number.load(Relaxed);
-
-        while i < self.connections.len() {
-            let pooled_buffer = BufferPool::acquire(&self.packet_buffers);
-
-            let send_result = {
-                // limit the &mut borrow to this block
-                let socket = &mut self.connections[i];
-
-                let pooled_bytes = prepare_packet(
-                    pooled_buffer,
-                    packet.as_ref(),
-                    sequence_number,
-                    is_keep_alive,
-                );
-                // Clone for send (O(1)), buffer recovered automatically via Drop
-                socket.send_datagram((*pooled_bytes).clone())
-            };
-
-            if send_result.is_err() {
-                // remove this socket, do NOT increment i
-                _ = self.connections.remove(i);
+        // Every member gets the same packet, so it is built once and shared.
+        let packet = prepare_packet(packet, sequence_number, is_keep_alive);
+        self.connections.retain(|connection| {
+            let sent = connection.send_datagram(packet.clone()).is_ok();
+            if !sent {
                 info!(
-                    remaining = self.connections.len(),
+                    connection.id = connection.stable_id(),
                     "audio_input dropping socket"
                 );
-            } else {
-                successful_sends += 1;
-                i += 1;
             }
-        }
+            sent
+        });
+        let successful_sends = self.connections.len();
 
         if successful_sends > 0 && !is_keep_alive {
             self.sequence_number.fetch_add(1, Relaxed);
@@ -230,7 +184,6 @@ impl DynamicConnection {
         Self {
             new_connections,
             connections: Vec::new(),
-            packet_buffers: Arc::new(BufferPool::new(PACKET_POOL_SIZE, PACKET_BUFFER_CAPACITY)),
             sequence_number,
         }
     }
@@ -377,7 +330,7 @@ impl AudioJitterBuffer {
 
 /// Receives frames of audio data from the input processor and sends them to the socket
 pub(crate) async fn audio_input<S: TelepathyConnection>(
-    input_receiver: AsyncReceiver<PooledBuffer>,
+    input_receiver: AsyncReceiver<Bytes>,
     mut sockets: S,
     cancel: CancellationToken,
 ) -> Result<(), Error> {
@@ -394,11 +347,8 @@ pub(crate) async fn audio_input<S: TelepathyConnection>(
         };
 
         match message {
-            Ok(Ok(buffer)) => {
-                // send the bytes to all connections, dropping any that error
-                let bytes = buffer.freeze();
-                sockets.send(bytes.as_ref())
-            }
+            // send the frame to all connections, dropping any that error
+            Ok(Ok(frame)) => sockets.send(&frame),
             // shutdown
             Ok(_) => {
                 debug!("audio_input ended with input shutdown");
@@ -501,29 +451,16 @@ pub(crate) async fn audio_output(
     result
 }
 
-/// Zero-reallocation packet preparation using pooled buffers.
-/// Takes ownership of a `PooledBuffer`, writes sequence metadata + payload,
-/// and returns a `PooledBytes` that will automatically return the
-/// underlying buffer to the pool when dropped (if refcount allows).
-fn prepare_packet(
-    mut buffer: PooledBuffer,
-    payload: &[u8],
-    sequence_number: u32,
-    is_keep_alive: bool,
-) -> PooledBytes {
-    let buf = buffer.inner_mut();
-    buf.clear();
-
+/// Builds the datagram for an audio frame or a keepalive. The buffer has the
+/// exact size, because `Bytes` allocates again for a vector with spare capacity.
+fn prepare_packet(payload: &[u8], sequence_number: u32, is_keep_alive: bool) -> Bytes {
     let total_size = if is_keep_alive {
         KEEP_ALIVE_PACKET_SIZE
     } else {
         HEADER_SIZE + payload.len()
     };
 
-    if buf.capacity() < total_size {
-        buf.reserve(total_size);
-    }
-
+    let mut buf = Vec::with_capacity(total_size);
     if is_keep_alive {
         // Keepalives do not consume a sequence number. They carry the current
         // next audio sequence as a floor so the receiver can drop stale buffered
@@ -536,8 +473,7 @@ fn prepare_packet(
         buf.extend_from_slice(payload);
     }
 
-    // Convert to PooledBytes for automatic buffer recovery via Drop
-    buffer.freeze()
+    Bytes::from(buf)
 }
 
 fn is_keep_alive_payload(payload: &[u8]) -> bool {

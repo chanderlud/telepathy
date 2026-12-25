@@ -34,27 +34,26 @@
 //!
 //! For input delivery, use [`MpscSink`].
 
-use crate::internal::buffer_pool::PooledBuffer;
 use crate::io::traits::{AudioDataSink, AudioDataSource, ClosedOrFailed};
 use bytes::Bytes;
 use std::sync::mpsc;
 
 /// `std::sync::mpsc` adapter implementing [`AudioDataSink`].
 ///
-/// Wraps an `mpsc::Sender<PooledBuffer>` and maps send failures to
+/// Wraps an `mpsc::Sender<Bytes>` and maps send failures to
 /// [`ClosedOrFailed::Closed`].
 #[derive(Clone)]
-pub struct MpscSink(mpsc::Sender<PooledBuffer>);
+pub struct MpscSink(mpsc::Sender<Bytes>);
 
 impl MpscSink {
     /// Create a new sink from an `mpsc::Sender`.
-    pub fn new(sender: mpsc::Sender<PooledBuffer>) -> Self {
+    pub fn new(sender: mpsc::Sender<Bytes>) -> Self {
         Self(sender)
     }
 }
 
 impl AudioDataSink for MpscSink {
-    fn send(&self, data: PooledBuffer) -> Result<(), ClosedOrFailed> {
+    fn send(&self, data: Bytes) -> Result<(), ClosedOrFailed> {
         self.0.send(data).map_err(|_| ClosedOrFailed::Closed)
     }
 }
