@@ -328,6 +328,95 @@ fn malformed_file_headers_are_rejected() {
 }
 
 #[test]
+fn file_header_rejects_formats_outside_the_playback_range() {
+    let header = |channels: u8, sample_rate: u32| {
+        header_from_encoder(
+            channels,
+            FRAME_SIZE as u16 / channels as u16,
+            sample_rate,
+            960,
+        )
+    };
+
+    for (channels, sample_rate) in [
+        (1, 1),
+        (1, 7),
+        (1, 7_999),
+        (1, 192_001),
+        (1, u32::MAX),
+        (10, 48_000),
+        (240, 8_009),
+    ] {
+        let parsed = SeaFileHeader::from_frame(&header(channels, sample_rate).serialize());
+        assert!(
+            matches!(&parsed, Err(SeaError::InvalidFile)),
+            "{channels} channels at {sample_rate} Hz must be rejected: {parsed:?}"
+        );
+    }
+
+    for (channels, sample_rate) in [(1, 8_000), (2, 44_100), (8, 192_000)] {
+        let parsed = SeaFileHeader::from_frame(&header(channels, sample_rate).serialize()).unwrap();
+        assert_eq!(parsed.channels, channels);
+        assert_eq!(parsed.sample_rate, sample_rate);
+    }
+}
+
+/// The audio test decodes the local microphone at its own rate, which on some
+/// interfaces is above the range accepted for files.
+#[test]
+fn live_stream_round_trips_above_the_file_rate_range() {
+    const DEVICE_RATE: u32 = 384_000;
+    let settings = EncoderSettings::default();
+    let input = sine_frame(FRAME_SIZE, 1, 440.0);
+    let mut encoder = SeaEncoder::new(1, DEVICE_RATE, settings.clone()).unwrap();
+    let mut encoded = BytesMut::new();
+    encoder.encode_frame(input, &mut encoded).unwrap();
+
+    let header = header_from_encoder(
+        1,
+        settings.frames_per_chunk,
+        DEVICE_RATE,
+        encoder.chunk_size(),
+    );
+    let mut decoder = SeaDecoder::new(header).unwrap();
+    let mut decoded = [0_i16; FRAME_SIZE];
+    decoder.decode_frame(&encoded, &mut decoded).unwrap();
+
+    assert!(max_abs_diff(&input, &decoded) <= 500);
+}
+
+/// A frame carries its own predictor state, so a peer can pick values whose
+/// products overflow. They wrap in release builds and must not panic in debug.
+#[test]
+fn extreme_predictor_state_decodes_by_wrapping() {
+    const PREDICTOR_STATE: std::ops::Range<usize> = 4..20;
+    let mut encoder = SeaEncoder::new(1, SAMPLE_RATE, EncoderSettings::default()).unwrap();
+    let mut encoded = BytesMut::new();
+    encoder
+        .encode_frame(sine_frame(FRAME_SIZE, 1, 440.0), &mut encoded)
+        .unwrap();
+    let decode_with_state = |state: [u8; 16]| {
+        let mut frame = encoded.to_vec();
+        frame[PREDICTOR_STATE].copy_from_slice(&state);
+        let header = header_from_encoder(1, FRAME_SIZE as u16, SAMPLE_RATE, encoder.chunk_size());
+        let mut decoded = [0_i16; FRAME_SIZE];
+        SeaDecoder::new(header)
+            .unwrap()
+            .decode_frame(&frame, &mut decoded)
+            .unwrap();
+        decoded
+    };
+
+    let lowest_values: [u8; 16] = std::array::from_fn(|index| i16::MIN.to_le_bytes()[index % 2]);
+    let extreme = decode_with_state(lowest_values);
+    let zeroed = decode_with_state([0; 16]);
+
+    // Four products of 2^30 add up to 2^32, which wraps to the same first
+    // prediction as an empty state.
+    assert_eq!(extreme[0], zeroed[0]);
+}
+
+#[test]
 fn bitpacker_bitunpacker_round_trip() {
     for width in 1_u8..=8 {
         let max = (1_u16 << width) - 1;

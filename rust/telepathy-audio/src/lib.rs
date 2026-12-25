@@ -244,6 +244,7 @@ pub mod internal;
 #[doc(hidden)]
 pub mod sea;
 
+mod format;
 mod platform;
 
 pub use constants::FRAME_SIZE;

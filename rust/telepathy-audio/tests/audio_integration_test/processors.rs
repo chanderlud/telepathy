@@ -140,6 +140,82 @@ fn output_processor_decodes_frames_with_sea() {
     assert_i16_content_close(&samples, &original_frames, 500);
 }
 
+/// Plays `frames` and returns what reached the device and the samples lost.
+fn play_and_count_loss(frames: Vec<Bytes>, decoder: Option<SeaDecoder>) -> (Vec<f32>, usize) {
+    let loss = Arc::new(AtomicUsize::new(0));
+    let state = make_output_state(
+        &Arc::new(AtomicF32::new(1.0)),
+        Arc::new(AtomicF32::new(0.0)),
+        &Arc::new(AtomicBool::new(false)),
+        loss.clone(),
+    );
+    let (output, recorded) = RecordingAudioOutput::new();
+
+    output_processor(
+        QueueSource::new(frames),
+        output,
+        TEST_SAMPLE_RATE,
+        TEST_SAMPLE_RATE,
+        state,
+        decoder,
+    )
+    .expect("a malformed frame must not end the output processor");
+
+    (flatten_recorded(&recorded), loss.load(Ordering::Relaxed))
+}
+
+#[test]
+fn output_processor_counts_malformed_sea_frame_as_loss_and_continues() {
+    let mut encoder =
+        SeaEncoder::new(1, TEST_SAMPLE_RATE as u32, EncoderSettings::default()).unwrap();
+    let originals: [[i16; FRAME_SIZE]; 2] = std::array::from_fn(|frame| {
+        std::array::from_fn(|index| {
+            let time = (frame * FRAME_SIZE + index) as f64 / TEST_SAMPLE_RATE as f64;
+            ((2.0 * std::f64::consts::PI * 440.0 * time).sin() * 16_000.0) as i16
+        })
+    });
+    let [first, second] = originals.map(|samples| {
+        let mut encoded = BytesMut::new();
+        encoder.encode_frame(samples, &mut encoded).unwrap();
+        encoded.freeze()
+    });
+    let truncated = first.slice(..first.len() / 2);
+    let garbage = Bytes::from_static(&[1, 2, 3, 4, 5]);
+
+    for malformed in [Bytes::new(), garbage, truncated] {
+        let decoder = SeaDecoder::new(SeaFileHeader {
+            version: 1,
+            channels: 1,
+            chunk_size: encoder.chunk_size(),
+            frames_per_chunk: FRAME_SIZE as u16,
+            sample_rate: TEST_SAMPLE_RATE as u32,
+        })
+        .unwrap();
+        let frames = vec![first.clone(), malformed, second.clone()];
+
+        let (played, lost) = play_and_count_loss(frames, Some(decoder));
+
+        assert_i16_content_close(&played, &originals.concat(), 500);
+        assert_eq!(lost, FRAME_SIZE);
+    }
+}
+
+#[test]
+fn output_processor_counts_malformed_raw_frame_as_loss_and_continues() {
+    let first = [1_000_i16; FRAME_SIZE];
+    let second = [-2_000_i16; FRAME_SIZE];
+    let frames = vec![
+        raw_frame_from_i16(&first),
+        raw_frame_from_i16(&first[1..]),
+        raw_frame_from_i16(&second),
+    ];
+
+    let (played, lost) = play_and_count_loss(frames, None);
+
+    assert_i16_content_close(&played, &[first, second].concat(), 0);
+    assert_eq!(lost, FRAME_SIZE);
+}
+
 #[test]
 fn output_processor_raw_frame_writes_exact_sample_values() {
     let input_samples = [i16::MIN, -12_000, 0, 12_000, i16::MAX];
@@ -826,34 +902,6 @@ fn input_processor_unmute_resumes_emission() {
     );
 
     handle.join().unwrap().unwrap();
-}
-
-#[test]
-fn output_processor_propagates_decoder_error() {
-    let header = SeaFileHeader {
-        version: 1,
-        channels: 1,
-        chunk_size: 64,
-        frames_per_chunk: FRAME_SIZE as u16,
-        sample_rate: TEST_SAMPLE_RATE as u32,
-    };
-    let decoder = SeaDecoder::new(header).unwrap();
-    let source = QueueSource::new(vec![Bytes::from_static(&[1, 2, 3, 4, 5])]);
-
-    let err = output_processor(
-        source,
-        RecordingAudioOutput::new().0,
-        TEST_SAMPLE_RATE,
-        TEST_SAMPLE_RATE,
-        OutputProcessorState::default(),
-        Some(decoder),
-    )
-    .unwrap_err();
-
-    assert!(matches!(
-        err,
-        telepathy_audio::Error::Processing(telepathy_audio::ProcessingError::Codec(_))
-    ));
 }
 
 #[test]

@@ -229,6 +229,7 @@ pub fn input_processor<I: AudioInput>(
 ///
 /// - Receives `Bytes` from the `AudioDataSource` (blocking `recv`)
 /// - Drops frames when output is full (tracks loss via state)
+/// - Counts malformed frames as loss and keeps playing
 /// - Ignores frames when deafened
 ///
 /// # Arguments
@@ -272,6 +273,7 @@ pub fn output_processor<O: AudioOutput>(
     let mut pre_buf = [0_f32; FRAME_SIZE];
     // The output for the resampler
     let mut post_buf = vec![0_f32; output_buffer_size];
+    let mut malformed_frames = 0_usize;
 
     loop {
         let buffer = match source.recv() {
@@ -282,27 +284,36 @@ pub fn output_processor<O: AudioOutput>(
             }
         };
 
-        let int_samples = if state.is_deafened() {
+        if state.is_deafened() {
             continue;
-        } else if output.is_full() {
+        }
+        if output.is_full() {
             state.send_loss(FRAME_SIZE);
             continue; // ignore frames while output is full
-        } else if let Some(decoder) = &mut decoder_option {
-            decoder.decode_frame(&buffer, &mut decoded_buf)?;
-            &decoded_buf
-        } else if buffer.len() != NETWORK_FRAME {
-            warn!(len = buffer.len(), "output_frame_size_mismatch");
-            continue;
+        }
+
+        let is_well_formed = if let Some(decoder) = &mut decoder_option {
+            decoder.decode_frame(&buffer, &mut decoded_buf).is_ok()
         } else {
             // copy samples from the payload into decoded_buf
             for (dst, src) in decoded_buf.iter_mut().zip(buffer.as_chunks::<2>().0) {
                 *dst = i16::from_ne_bytes(*src);
             }
-            &decoded_buf
+            buffer.len() == NETWORK_FRAME
         };
+        if !is_well_formed {
+            // Frames arrive about 100 times a second, so only the first one is
+            // logged here and the total follows when the source closes.
+            if malformed_frames == 0 {
+                warn!(len = buffer.len(), "output_frame_malformed");
+            }
+            malformed_frames += 1;
+            state.send_loss(FRAME_SIZE);
+            continue;
+        }
 
         // convert the i16 samples to f32 & apply the output volume
-        wide_i16_to_f32(int_samples, &mut pre_buf, scale * state.output_volume());
+        wide_i16_to_f32(&decoded_buf, &mut pre_buf, scale * state.output_volume());
         // send the rms to the statistics collector
         state.send_rms(calculate_rms(&pre_buf));
         // get finalized samples
@@ -326,6 +337,9 @@ pub fn output_processor<O: AudioOutput>(
         }
     }
 
+    if malformed_frames > 0 {
+        warn!(malformed_frames, "output_frames_malformed_total");
+    }
     debug!("Output processor ended");
     Ok(())
 }

@@ -7,6 +7,7 @@ use super::{
     encoder_vbr::VbrEncoder,
     lms::SeaLMS,
 };
+use crate::format::AudioFormat;
 use crate::sea::encoder::EncoderSettings;
 use nnnoiseless::FRAME_SIZE;
 
@@ -61,7 +62,14 @@ impl SeaFileHeader {
         };
 
         res.validate()?;
+        // The range applies to parsed files only. A live stream builds its
+        // decoder from a device rate, which can be higher.
+        res.audio_format()?;
         Ok(res)
+    }
+
+    pub(crate) fn audio_format(&self) -> Result<AudioFormat, SeaError> {
+        AudioFormat::new(self.channels.into(), self.sample_rate).map_err(|_| SeaError::InvalidFile)
     }
 
     pub fn serialize(&self) -> [u8; 14] {
