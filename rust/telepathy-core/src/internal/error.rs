@@ -21,6 +21,9 @@ pub const CALL_END_SESSION_STOPPED: &str = "The session was stopped";
 pub const CALL_END_TIMEOUT: &str = "The connection timed out";
 pub const CALL_END_FRONTEND_UNRESPONSIVE: &str = "The app stopped responding";
 pub const CALL_END_PEER_FRONTEND_UNRESPONSIVE: &str = "The other app stopped responding";
+#[cfg(target_family = "wasm")]
+pub const MICROPHONE_REFUSED: &str = "Telepathy needs the microphone for calls. \
+     Allow it in the browser's site settings and try again.";
 
 /// generic error type for Telepathy
 #[derive(Debug)]
@@ -41,6 +44,9 @@ pub enum ErrorKind {
     #[cfg(target_family = "wasm")]
     WasmTimeout(wasmtimer::tokio::error::Elapsed),
     AudioError(telepathy_audio::Error),
+    /// The browser asked for the microphone and was refused.
+    #[cfg(target_family = "wasm")]
+    MicrophoneRefused,
     AudioInputStream(String),
     AudioOutputStream(String),
     #[cfg(target_family = "wasm")]
@@ -174,6 +180,13 @@ impl From<wasmtimer::tokio::error::Elapsed> for Error {
 
 impl From<telepathy_audio::Error> for Error {
     fn from(err: telepathy_audio::Error) -> Self {
+        #[cfg(target_family = "wasm")]
+        if matches!(
+            err,
+            telepathy_audio::Error::Wasm(telepathy_audio::WasmError::MicrophoneRefused)
+        ) {
+            return ErrorKind::MicrophoneRefused.into();
+        }
         Self {
             kind: ErrorKind::AudioError(err),
         }
@@ -244,6 +257,8 @@ impl Display for Error {
                 ErrorKind::WasmTimeout(_) => "The connection timed out".to_string(),
                 ErrorKind::AddrParse(ref err) => err.to_string(),
                 ErrorKind::AudioError(ref err) => format!("Audio error: {err}"),
+                #[cfg(target_family = "wasm")]
+                ErrorKind::MicrophoneRefused => MICROPHONE_REFUSED.to_string(),
                 ErrorKind::AudioInputStream(ref err) => format!("Input stream error: {err}"),
                 ErrorKind::AudioOutputStream(ref err) => format!("Output stream error: {err}"),
                 #[cfg(target_family = "wasm")]
@@ -316,13 +331,15 @@ impl Error {
     }
 
     pub(crate) fn is_audio_error(&self) -> bool {
-        matches!(
-            self.kind,
+        match self.kind {
             ErrorKind::AudioError(_)
-                | ErrorKind::AudioInputStream(_)
-                | ErrorKind::AudioOutputStream(_)
-                | ErrorKind::DeviceError(_)
-        )
+            | ErrorKind::AudioInputStream(_)
+            | ErrorKind::AudioOutputStream(_)
+            | ErrorKind::DeviceError(_) => true,
+            #[cfg(target_family = "wasm")]
+            ErrorKind::MicrophoneRefused => true,
+            _ => false,
+        }
     }
 }
 
@@ -389,6 +406,8 @@ impl CallEndMessage {
             | ErrorKind::AudioInputStream(_)
             | ErrorKind::AudioOutputStream(_)
             | ErrorKind::DeviceError(_) => CALL_END_AUDIO_DEVICE_FAILURE.to_string(),
+            #[cfg(target_family = "wasm")]
+            ErrorKind::MicrophoneRefused => MICROPHONE_REFUSED.to_string(),
             ErrorKind::Timeout(_) => CALL_END_TIMEOUT.to_string(),
             #[cfg(target_family = "wasm")]
             ErrorKind::WasmTimeout(_) => CALL_END_TIMEOUT.to_string(),

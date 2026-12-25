@@ -76,6 +76,7 @@ void main() {
     expect(await answer, isFalse);
     expect(find.text('Call failed'), findsOneWidget);
     expect(find.textContaining('needs the microphone'), findsOneWidget);
+    expect(ringingStopped, 1);
   }, variant: mobileApps);
 
   testWidgets('a call that ends while the system asks is not answered',
@@ -89,10 +90,13 @@ void main() {
 
     offerEnd.complete();
     await tester.pumpAndSettle();
-    systemDialog.complete(PermissionStatus.granted);
-    await tester.pumpAndSettle();
+    expect(await answer, isFalse,
+        reason: 'the next call rings only after this one is answered');
 
-    expect(await answer, isFalse);
+    systemDialog.complete(PermissionStatus.denied);
+    await tester.pumpAndSettle();
+    expect(find.text('Call failed'), findsNothing,
+        reason: 'the call the user accepted is already over');
   }, variant: mobileApps);
 
   testWidgets('desktop answers without asking', (WidgetTester tester) async {

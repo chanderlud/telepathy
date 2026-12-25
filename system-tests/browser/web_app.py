@@ -13,14 +13,19 @@ APP_START_TIMEOUT_MS = 90_000
 NETWORK_TIMEOUT_MS = 60_000
 UI_TIMEOUT_MS = 15_000
 
-# Records what each microphone request opened, so a test can check that the page
-# released it. The page looks these functions up on every call, so replacing them
-# after it loaded is enough.
-WATCH_MICROPHONE = """() => {
-  const watch = { tracks: [], contexts: [], ready: Promise.resolve() };
+# Chromium refuses every permission a context was not granted.
+OTHER_PERMISSIONS = ["clipboard-read", "clipboard-write"]
+ALL_PERMISSIONS = ["microphone", *OTHER_PERMISSIONS]
+
+# Counts the page's microphone requests and records what each one opened, so a test
+# can check when the page asks and that it releases what it got. It runs before any
+# of the page's own code.
+WATCH_MICROPHONE = """(() => {
+  const watch = { requests: 0, tracks: [], contexts: [], ready: Promise.resolve() };
   const devices = navigator.mediaDevices;
   const open = devices.getUserMedia.bind(devices);
   devices.getUserMedia = async (constraints) => {
+    watch.requests += 1;
     const ready = watch.ready;
     watch.ready = Promise.resolve();
     const stream = await open(constraints);
@@ -34,7 +39,7 @@ WATCH_MICROPHONE = """() => {
     return createSource.call(this, stream);
   };
   window.microphoneWatch = watch;
-}"""
+})();"""
 
 
 def network_settings(relay_url: str, pkarr_relay: str) -> dict[str, object]:
@@ -81,18 +86,16 @@ class WebApp:
             "  if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(value));"
             "}"
         )
+        await context.add_init_script(WATCH_MICROPHONE)
         page = await context.new_page()
         app = cls(name, context, page)
         await page.goto(url)
-        await app.enable_semantics()
-        await app.wait_for_manager_active()
-        return app
-
-    async def enable_semantics(self) -> None:
         # Flutter builds its accessibility tree only once a user asks for it.
-        placeholder = self.page.locator("flt-semantics-placeholder")
+        placeholder = page.locator("flt-semantics-placeholder")
         await placeholder.wait_for(state="attached", timeout=APP_START_TIMEOUT_MS)
         await placeholder.evaluate("element => element.click()")
+        await app.wait_for_manager_active()
+        return app
 
     async def wait_for_manager_active(self) -> None:
         await expect(self.page.get_by_role("img", name="Manager active icon")).to_be_visible(
@@ -187,12 +190,30 @@ class WebApp:
     async def call(self) -> None:
         await self.call_button().click()
 
-    async def accept_call_from(self, nickname: str) -> None:
-        page = self.page
-        await expect(page.get_by_text(f"Accept call from {nickname}?")).to_be_visible(
+    async def call_again(self) -> None:
+        """Calls after another call ended. The app ignores the button for a moment then, so
+        this presses it until the call starts."""
+        for _ in range(UI_TIMEOUT_MS // 1_000):
+            await self.call()
+            try:
+                await expect(self.end_call_button()).to_be_visible(timeout=1_000)
+                return
+            except AssertionError:
+                continue
+        raise AssertionError(f"{self.name}: the call button did not start another call")
+
+    async def wait_for_call_from(self, nickname: str) -> None:
+        await expect(self.page.get_by_text(f"Accept call from {nickname}?")).to_be_visible(
             timeout=NETWORK_TIMEOUT_MS
         )
-        await page.get_by_role("button", name="Accept").click()
+
+    async def accept_call_from(self, nickname: str) -> None:
+        await self.wait_for_call_from(nickname)
+        await self.page.get_by_role("button", name="Accept").click()
+
+    async def decline_call_from(self, nickname: str) -> None:
+        await self.wait_for_call_from(nickname)
+        await self.page.get_by_role("button", name="Deny").click()
 
     async def wait_for_active_call(self) -> None:
         """Chat is enabled only while a call is connected."""
@@ -214,15 +235,23 @@ class WebApp:
         await expect(self.call_button()).to_be_visible(timeout=NETWORK_TIMEOUT_MS)
         await expect(self.chat_box()).to_be_disabled(timeout=UI_TIMEOUT_MS)
 
-    async def watch_microphone(self) -> None:
-        await self.page.evaluate(WATCH_MICROPHONE)
+    async def refuse_microphone(self) -> None:
+        """Makes the browser refuse the microphone, as when the user blocks it."""
+        await self.context.clear_permissions()
+        await self.context.grant_permissions(OTHER_PERMISSIONS)
 
-    async def reload_watching_microphone(self) -> None:
-        """Starts the app again with the watch in place before any of its code runs."""
-        await self.page.add_init_script(f"({WATCH_MICROPHONE})()")
-        await self.page.reload()
-        await self.enable_semantics()
-        await self.wait_for_manager_active()
+    async def allow_microphone(self) -> None:
+        await self.context.grant_permissions(ALL_PERMISSIONS)
+
+    async def close_dialog(self, title: str, message: str) -> None:
+        """Waits for the dialog with this title and message, and closes it."""
+        page = self.page
+        await expect(page.get_by_text(title, exact=True)).to_be_visible(timeout=UI_TIMEOUT_MS)
+        await expect(page.get_by_text(message)).to_be_visible()
+        await page.get_by_role("button", name="Close", exact=True).click()
+
+    async def expect_microphone_requests(self, count: int) -> None:
+        await self._expect_watched("requests", count)
 
     async def hold_microphone(self) -> None:
         """Keeps the app waiting for the next microphone it opens, but not for later ones."""
@@ -261,7 +290,7 @@ class WebApp:
     async def expect_microphone_contexts(self, *states: str) -> None:
         await self._expect_watched("contexts.map(context => context.state)", list(states))
 
-    async def _expect_watched(self, expression: str, expected: list[str]) -> None:
+    async def _expect_watched(self, expression: str, expected: list[str] | int) -> None:
         actual = None
         for _ in range(UI_TIMEOUT_MS // 100):
             actual = await self.page.evaluate(f"() => microphoneWatch.{expression}")

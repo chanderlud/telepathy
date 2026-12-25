@@ -12,6 +12,8 @@ from playwright.async_api import expect
 from peers import Discovery, NativePeer, new_identity
 from web_app import WebApp
 
+MICROPHONE_REFUSED = "Telepathy needs the microphone"
+
 
 def _call_state(state: object):
     return lambda event: event.get("type") == "call_state" and event.get("state") == state
@@ -145,7 +147,6 @@ async def test_declined_call_releases_the_microphone(open_app, start_cli, discov
     cli = await start_cli("tomas-cli")
     app = await open_app("ingrid-browser")
     await _pair_with_cli(app, cli, discovery)
-    await app.watch_microphone()
 
     await app.call()
     prompt = await cli.event(lambda e: e.get("type") == "accept_call_prompt")
@@ -161,7 +162,6 @@ async def test_hanging_up_while_ringing_releases_the_microphone(
     cli = await start_cli("tomas-cli")
     app = await open_app("ingrid-browser")
     await _pair_with_cli(app, cli, discovery)
-    await app.watch_microphone()
 
     await app.call()
     await cli.event(lambda e: e.get("type") == "accept_call_prompt")
@@ -178,7 +178,6 @@ async def test_caller_leaving_during_setup_releases_the_microphone(
     cli = await start_cli("tomas-cli")
     app = await open_app("ingrid-browser")
     await _pair_with_cli(app, cli, discovery)
-    await app.watch_microphone()
     await app.hold_microphone()
 
     await cli.command("start_call", contact_id="browser")
@@ -197,7 +196,6 @@ async def test_failed_audio_worklet_releases_the_microphone(
     cli = await start_cli("tomas-cli")
     app = await open_app("ingrid-browser")
     await _pair_with_cli(app, cli, discovery)
-    await app.watch_microphone()
     await app.fail_audio_worklet()
     await app.watch_object_urls()
 
@@ -231,7 +229,6 @@ async def test_call_moved_to_a_replacement_session_sends_audio(
 ) -> None:
     app = await open_app("ingrid-browser")
     cli = await _pair_with_waiting_winning_dial(app, start_cli, discovery)
-    await app.watch_microphone()
 
     await cli.command("start_call", contact_id="browser")
     await app.accept_call_from("Tomás Ortega")
@@ -257,7 +254,6 @@ async def test_microphone_opened_too_late_for_its_call_closes(
 ) -> None:
     app = await open_app("ingrid-browser")
     cli = await _pair_with_waiting_winning_dial(app, start_cli, discovery)
-    await app.watch_microphone()
     await app.hold_microphone()
 
     await cli.command("start_call", contact_id="browser")
@@ -277,17 +273,161 @@ async def test_microphone_opened_too_late_for_its_call_closes(
 
 async def test_opening_the_app_leaves_the_microphone_closed(open_app) -> None:
     app = await open_app("ingrid-browser")
-    await app.reload_watching_microphone()
 
-    # The browser asks for the microphone when the page opens it.
-    await app.expect_microphone_tracks()
+    # The browser asks its user whenever the page requests the microphone.
+    await app.expect_microphone_requests(0)
+
+
+async def test_declining_a_call_never_requests_the_microphone(
+    open_app, start_cli, discovery
+) -> None:
+    cli = await start_cli("tomas-cli")
+    app = await open_app("ingrid-browser")
+    await _pair_with_cli(app, cli, discovery)
+
+    await cli.command("start_call", contact_id="browser")
+    await app.wait_for_call_from("Tomás Ortega")
+    await app.expect_microphone_requests(0)
+    await app.decline_call_from("Tomás Ortega")
+
+    await cli.event(_call_ended)
+    await app.expect_microphone_requests(0)
+
+
+async def test_call_after_refusing_the_microphone(open_app, start_cli, discovery) -> None:
+    cli = await start_cli("tomas-cli")
+    app = await open_app("ingrid-browser")
+    await _pair_with_cli(app, cli, discovery)
+    await app.refuse_microphone()
+
+    await app.call()
+    await app.close_dialog("Call failed", MICROPHONE_REFUSED)
+    await app.expect_microphone_requests(1)
+    await app.wait_for_call_ended()
+
+    await app.allow_microphone()
+    await app.call_again()
+    prompt = await cli.event(lambda e: e.get("type") == "accept_call_prompt")
+    await cli.command("accept_call", request_id=prompt["request_id"], accept=True)
+    await app.wait_for_active_call()
+    await cli.event(_hears_audio, timeout=30)
+    await app.expect_microphone_requests(2)
+
+
+async def test_accepting_a_call_but_refusing_the_microphone_ends_it(
+    open_app, start_cli, discovery
+) -> None:
+    cli = await start_cli("tomas-cli")
+    app = await open_app("ingrid-browser")
+    await _pair_with_cli(app, cli, discovery)
+    await app.refuse_microphone()
+
+    await cli.command("start_call", contact_id="browser")
+    await app.accept_call_from("Tomás Ortega")
+
+    await app.close_dialog("Call failed", MICROPHONE_REFUSED)
+    await app.expect_microphone_requests(1)
+    await cli.event(_call_ended)
+    await app.wait_for_call_ended()
+
+
+async def test_hanging_up_while_the_browser_asks_for_the_microphone(
+    open_app, start_cli, discovery
+) -> None:
+    cli = await start_cli("tomas-cli")
+    app = await open_app("ingrid-browser")
+    await _pair_with_cli(app, cli, discovery)
+
+    await app.hold_microphone()
+    await app.call()
+    await app.expect_microphone_tracks("live")
+    await app.end_call()
+    await app.wait_for_call_ended()
+    # Answering the prompt afterwards leaves nothing open.
+    await app.release_microphone()
+    await app.expect_microphone_tracks("ended")
+
+    await app.hold_microphone()
+    await cli.command("start_call", contact_id="browser")
+    await app.accept_call_from("Tomás Ortega")
+    await app.expect_microphone_tracks("ended", "live")
+    await app.end_call()
+    await cli.event(_call_ended)
+    await app.wait_for_call_ended()
+
+    # The app can call again while the browser still asks for the ended call.
+    await app.call_again()
+    prompt = await cli.event(lambda e: e.get("type") == "accept_call_prompt")
+    await cli.command("accept_call", request_id=prompt["request_id"], accept=True)
+    await app.wait_for_active_call()
+    await app.release_microphone()
+    await app.expect_microphone_tracks("ended", "ended", "live")
+
+
+async def test_accepted_call_expires_while_the_browser_asks_for_the_microphone(
+    open_app, start_cli, discovery
+) -> None:
+    cli = await start_cli("tomas-cli")
+    app = await open_app("ingrid-browser")
+    await _pair_with_cli(app, cli, discovery)
+    await app.hold_microphone()
+
+    await cli.command("start_call", contact_id="browser")
+    await app.accept_call_from("Tomás Ortega")
+
+    await cli.event(_call_ended)
+    await app.close_dialog("Call failed", "The connection timed out")
+    await app.wait_for_call_ended()
+    await app.release_microphone()
+    await app.expect_microphone_tracks("ended")
+
+
+async def test_ending_an_audio_test_while_the_browser_asks_for_the_microphone(open_app) -> None:
+    app = await open_app("ingrid-browser")
+    await app.hold_microphone()
+
+    await app.start_audio_test()
+    await app.expect_microphone_tracks("live")
+    await app.end_audio_test()
+    await expect(app.page.get_by_role("button", name="Sound Test")).to_be_visible()
+
+    await app.release_microphone()
+    await app.expect_microphone_tracks("ended")
+
+
+async def test_joining_a_room_after_refusing_the_microphone(open_app) -> None:
+    app = await open_app("ingrid-browser")
+    _, absent_member = new_identity()
+    await app.add_room("Søndagsklubben", absent_member)
+    await app.refuse_microphone()
+
+    await app.call()
+    await app.close_dialog("Call failed", MICROPHONE_REFUSED)
+    await app.expect_microphone_requests(1)
+
+    await app.allow_microphone()
+    await app.call_again()
+    await expect(app.page.get_by_text("Waiting for peers")).to_be_visible()
+    await app.expect_microphone_tracks("live")
+
+
+async def test_audio_test_after_refusing_the_microphone(open_app) -> None:
+    app = await open_app("ingrid-browser")
+    await app.refuse_microphone()
+
+    await app.start_audio_test()
+    await app.close_dialog("Error in Audio Test", MICROPHONE_REFUSED)
+    await app.expect_microphone_requests(1)
+
+    await app.allow_microphone()
+    await app.page.get_by_role("button", name="Sound Test").click()
+    await app.expect_microphone_tracks("live")
 
 
 async def test_leaving_a_room_releases_the_microphone(open_app) -> None:
     app = await open_app("ingrid-browser")
     _, absent_member = new_identity()
     await app.add_room("Søndagsklubben", absent_member)
-    await app.watch_microphone()
 
     await app.call()
     await expect(app.page.get_by_text("Waiting for peers")).to_be_visible()
@@ -299,7 +439,6 @@ async def test_leaving_a_room_releases_the_microphone(open_app) -> None:
 
 async def test_ending_an_audio_test_releases_the_microphone(open_app) -> None:
     app = await open_app("ingrid-browser")
-    await app.watch_microphone()
 
     await app.start_audio_test()
     await app.expect_microphone_tracks("live")

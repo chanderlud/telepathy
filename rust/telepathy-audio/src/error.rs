@@ -440,6 +440,8 @@ impl std::error::Error for AudioFileError {
 pub enum WasmError {
     /// A JS-side error bubbled up via `wasm_bindgen`.
     JavaScript(String),
+    /// The user or the browser refused access to the microphone.
+    MicrophoneRefused,
     /// `thread::spawn` panicked (typically because `SharedArrayBuffer` is unavailable).
     ThreadSpawnPanic {
         /// Classified reason for the panic (e.g. missing COOP/COEP headers).
@@ -454,6 +456,7 @@ impl std::fmt::Display for WasmError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             WasmError::JavaScript(value) => write!(f, "JavaScript error: {:?}", value),
+            WasmError::MicrophoneRefused => write!(f, "microphone access was refused"),
             WasmError::ThreadSpawnPanic { reason, message } => {
                 if let Some(msg) = message {
                     write!(f, "wasm thread spawn panicked ({}): {}", reason, msg)

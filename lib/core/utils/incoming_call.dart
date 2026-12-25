@@ -25,7 +25,9 @@ Future<bool> confirmIncomingCall(
   }
 
   try {
-    await requireMicrophonePermission();
+    // The next call cannot ring until this one has its answer, so a system
+    // dialog left open must not hold it past the end of the offer.
+    await Future.any([requireMicrophonePermission(), offerEnd]);
   } on DartError catch (error) {
     if (context.mounted) {
       showErrorDialog(context, 'Call failed', error.message);

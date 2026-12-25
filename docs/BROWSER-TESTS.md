@@ -18,7 +18,15 @@ up. Every peer uses the same Compose relay and DNS server as the system tests
 | `test_failed_audio_worklet_releases_the_microphone` | browser calls the CLI, but its audio worklet fails to load | the track ends, the audio context closes and the worklet's URL is revoked |
 | `test_call_moved_to_a_replacement_session_sends_audio` | the CLI's own dial replaces the session of an accepted call | the browser opens its microphone again and its audio reaches the CLI |
 | `test_microphone_opened_too_late_for_its_call_closes` | the session is replaced while the browser still opens its microphone | the late track ends and the call keeps the one the replacement opened |
-| `test_opening_the_app_leaves_the_microphone_closed` | one browser | starting the app opens no microphone, so the browser does not ask for it |
+| `test_opening_the_app_leaves_the_microphone_closed` | one browser | starting the app requests no microphone, so the browser does not ask for it |
+| `test_declining_a_call_never_requests_the_microphone` | the CLI calls the browser, which declines | no microphone request while the call rings or after it |
+| `test_call_after_refusing_the_microphone` | browser calls the CLI with the microphone refused, then allowed | a dialog says why the first call failed, and the second connects with audio |
+| `test_accepting_a_call_but_refusing_the_microphone_ends_it` | the CLI calls a browser that accepts but refuses the microphone | the dialog says why, and the call ends on both sides |
+| `test_hanging_up_while_the_browser_asks_for_the_microphone` | the user hangs up an outgoing and an accepted incoming call before answering the browser's prompt | both calls end at once, the next call connects, and answering the old prompts leaves no microphone open |
+| `test_accepted_call_expires_while_the_browser_asks_for_the_microphone` | the CLI calls a browser that accepts but never answers the prompt | the call ends on both sides when the offer expires, and a late answer leaves no microphone open |
+| `test_ending_an_audio_test_while_the_browser_asks_for_the_microphone` | one browser ends a Sound Test before answering the prompt | the test ends at once, and a late answer leaves no microphone open |
+| `test_joining_a_room_after_refusing_the_microphone` | one browser joins a room with the microphone refused, then allowed | the dialog says why, and the second join opens the microphone |
+| `test_audio_test_after_refusing_the_microphone` | one browser runs a Sound Test with the microphone refused, then allowed | the dialog says why, and the second test opens the microphone |
 | `test_leaving_a_room_releases_the_microphone` | one browser in a room | the track ends |
 | `test_ending_an_audio_test_releases_the_microphone` | one browser | the track ends |
 
@@ -27,9 +35,15 @@ carries real audio. The CLI reports the level of the audio it plays in its
 `statistics` events, and a level above zero shows the browser's audio was
 encoded, relayed and decoded.
 
-The microphone tests replace `getUserMedia` in the page with a wrapper that
-records the tracks the real one returned, then read each track's `readyState`.
-The browser shows its recording indicator until every track is `ended`.
+Before the app loads, each page gets a wrapper around `getUserMedia` that counts
+its calls and records the tracks the real one returned. The microphone tests read
+that count and each track's `readyState`. The browser shows its recording indicator
+until every track is `ended`. To stand in for a prompt that nobody has answered, a
+test holds back what `getUserMedia` returned.
+
+The suite runs the full Chromium in headless mode, because Playwright's default
+headless shell cannot refuse a permission. A test refuses the microphone by taking
+the permission away from the browser profile.
 
 A test also fails when a page reports an uncaught error. A Rust panic in the
 browser traps out of the current wasm call without running destructors, and

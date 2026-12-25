@@ -19,6 +19,10 @@ class FakeMicrophonePermission {
   FutureOr<PermissionStatus> answer;
   int requests = 0;
 
+  /// Fails the request, as the plugin does when the app has no activity to ask
+  /// from.
+  PlatformException? failure;
+
   void install() {
     final messenger =
         TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
@@ -26,6 +30,9 @@ class FakeMicrophonePermission {
       expectSync(call.method, 'requestPermissions');
       expectSync(call.arguments, [Permission.microphone.value]);
       requests += 1;
+      if (failure case final PlatformException error) {
+        throw error;
+      }
       final PermissionStatus status = await answer;
       return {Permission.microphone.value: status.index};
     });

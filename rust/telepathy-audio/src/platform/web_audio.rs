@@ -50,8 +50,8 @@
 
 #![cfg(target_family = "wasm")]
 
-use crate::Error;
 use crate::internal::traits::{CHANNEL_SIZE, RingBufferInput};
+use crate::{Error, WasmError};
 use rtrb::RingBuffer;
 use std::sync::Arc;
 use tracing::{error, warn};
@@ -142,6 +142,18 @@ impl Drop for ObjectUrl {
     }
 }
 
+/// Tells a refused microphone from the other reasons `getUserMedia` fails.
+fn microphone_error(error: JsValue) -> Error {
+    let refused = error
+        .dyn_ref::<js_sys::Error>()
+        .is_some_and(|error| error.name() == "NotAllowedError");
+    if refused {
+        WasmError::MicrophoneRefused.into()
+    } else {
+        error.into()
+    }
+}
+
 impl WebAudioWrapper {
     /// Creates a new WebAudioWrapper and initializes the audio input.
     ///
@@ -197,7 +209,9 @@ impl WebAudioWrapper {
         constraints.set_audio(&track_constraints.unchecked_into::<JsValue>());
 
         let stream_promise = media_devices.get_user_media_with_constraints(&constraints)?;
-        let stream_value = JsFuture::from(stream_promise).await?;
+        let stream_value = JsFuture::from(stream_promise)
+            .await
+            .map_err(microphone_error)?;
         let microphone = OpenMicrophone(stream_value.dyn_into::<web_sys::MediaStream>()?);
         let source = match audio_ctx.0.create_media_stream_source(&microphone.0) {
             Ok(source) => source,
