@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/ui/ui.dart';
 
 class NetworkSettings extends StatefulWidget {
@@ -60,6 +61,10 @@ class NetworkSettingsState extends State<NetworkSettings> {
   // specific input avoids the previous behaviour of painting every
   // backend failure on the bind-addresses field.
   String? _backendError;
+
+  // The last save stored its settings, but the session manager could not
+  // connect with them yet.
+  bool _savedOffline = false;
 
   // Saved baseline values for the custom-* toggles. Tracked separately
   // from `_useCustom*` because the dirty check needs to know the *saved*
@@ -165,24 +170,16 @@ class NetworkSettingsState extends State<NetworkSettings> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (isRestartSafe)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 24),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TpIcon(TpIcons.warning, color: context.tp.colors.warning),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Network settings cannot be changed during an active call or audio test.',
-                        style: TextStyle(
-                          color: context.tp.colors.warningText,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+              _buildWarning(
+                  'Network settings cannot be changed during an active call or audio test.'),
+            if (_savedOffline)
+              Selector<StateController, bool>(
+                selector: (context, controller) =>
+                    controller.sessionManagerState == ManagerState.active,
+                builder: (context, online, _) => online
+                    ? const SizedBox.shrink()
+                    : _buildWarning(
+                        'Settings saved. Telepathy is offline and keeps trying to connect with them.'),
               ),
             // Critical backend error banner. The rust atomic `update`
             // collapses every poisoned-lock failure into
@@ -273,6 +270,28 @@ class NetworkSettingsState extends State<NetworkSettings> {
           ],
         );
       },
+    );
+  }
+
+  Widget _buildWarning(String message) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 24),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TpIcon(TpIcons.warning, color: context.tp.colors.warning),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(
+                color: context.tp.colors.warningText,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -733,6 +752,8 @@ class NetworkSettingsState extends State<NetworkSettings> {
     final networkSettingsController = context.read<NetworkSettingsController>();
     final telepathy = context.read<Telepathy>();
     final networkConfig = networkSettingsController.networkConfig;
+    final NetworkConfigValues previousValues =
+        networkSettingsController.networkConfigValues;
 
     final bool listenPortChanged = newListenPort != _listenPort;
     final bool bindAddressesChanged =
@@ -853,34 +874,25 @@ class NetworkSettingsState extends State<NetworkSettings> {
     // The atomic update has succeeded: the live NetworkConfig now
     // reflects the new values. The baseline state fields, the saved
     // baselines, the cleared errors, and `unsavedChanges = false` are
-    // deferred until BOTH `saveNetworkConfig()` AND `restartManager()`
-    // complete successfully below. If persistence or restart fails,
-    // we must leave the form in a dirty state with a visible error so
-    // the user can see the save did not stick and retry; clearing
-    // `unsavedChanges` and refreshing the baselines up front would
-    // silently swallow a save failure.
+    // deferred until the values are stored and the session manager has
+    // accepted them. If either fails, the previous values come back and
+    // the form stays dirty with a visible error, so the user can retry
+    // or leave without having changed anything. A manager that accepted
+    // the values and cannot connect keeps them, because they are right
+    // for a user who sets up a relay while offline.
+    bool offline = false;
     try {
       await networkSettingsController.saveNetworkConfig();
       await telepathy.restartManager();
+    } on ManagerRestartError catch (error) {
+      if (error.refused) {
+        await _undoSave(
+            networkSettingsController, previousValues, error.message);
+        return;
+      }
+      offline = true;
     } catch (error) {
-      // Persistence or restart failed. The atomic `update` above
-      // already mutated `networkConfig` in memory, so the visible
-      // inputs still reflect the user's intent. We deliberately do
-      // NOT roll the setter back: rolling back would require
-      // recreating the rust NetworkConfig from the previous
-      // (now-stale) inputs, which the public API does not expose,
-      // and the user can recover by re-submitting. Surface a visible
-      // error and keep the form dirty so the navigation guard does
-      // not let the user leave with a half-saved configuration.
-      // This is a backend-level failure rather than a per-field
-      // validation, so the message goes to the dedicated backend
-      // error slot rather than the bind-addresses input.
-      _completeFailedSave(() {
-        _clearErrors();
-        _backendError = 'Failed to save or apply network settings: $error';
-        unsavedChanges = true;
-        _saveSucceeded = false;
-      });
+      await _undoSave(networkSettingsController, previousValues, '$error');
       return;
     } finally {
       // The persistence/restart path below intentionally does NOT
@@ -895,7 +907,7 @@ class NetworkSettingsState extends State<NetworkSettings> {
       _isSaving = false;
     }
 
-    // Both persistence and manager restart succeeded. Only NOW is it
+    // The values are stored and the manager has them. Only NOW is it
     // safe to clear `unsavedChanges` and refresh the saved baselines.
     // Doing this up front (before persistence) was the previous bug:
     // the form looked clean while the rust side was in a transient
@@ -919,7 +931,8 @@ class NetworkSettingsState extends State<NetworkSettings> {
         _clearErrors();
         unsavedChanges = false;
         // TODO session manager restart is slow so save succeeded takes a while to show up
-        _saveSucceeded = true;
+        _saveSucceeded = !offline;
+        _savedOffline = offline;
       });
     }
 
@@ -972,6 +985,26 @@ class NetworkSettingsState extends State<NetworkSettings> {
       if (mounted) {
         setState(() => _saveSucceeded = false);
       }
+    });
+  }
+
+  /// Puts [previousValues] back after a save that the core did not take, and
+  /// keeps what the user typed as unsaved.
+  Future<void> _undoSave(
+    NetworkSettingsController networkSettingsController,
+    NetworkConfigValues previousValues,
+    String reason,
+  ) async {
+    try {
+      await networkSettingsController.restoreNetworkConfig(previousValues);
+    } catch (error) {
+      DebugConsole.error('failed to restore the network settings: $error');
+    }
+    _completeFailedSave(() {
+      _clearErrors();
+      _backendError = 'Failed to save or apply network settings: $reason';
+      unsavedChanges = true;
+      _saveSucceeded = false;
     });
   }
 

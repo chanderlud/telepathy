@@ -24,7 +24,8 @@ use crate::internal::messages::Attachment;
 use crate::internal::room::{RoomJoins, RoomRegistry};
 pub(crate) use crate::internal::runtime::{JoinHandle, spawn_task};
 use crate::internal::runtime::{
-    ManagerHandle, PreparedIdentitySwitch, ReadyRuntime, RuntimeIntent, RuntimeReadiness,
+    ManagerHandle, ManagerRestart, PreparedIdentitySwitch, ReadyRuntime, RuntimeIntent,
+    RuntimeReadiness,
 };
 use crate::internal::session::{SessionState, Sessions};
 use crate::overlay::Overlay;
@@ -417,7 +418,13 @@ where
 
     /// Restarts the session manager
     pub async fn restart_manager(&self) -> Result<()> {
-        self.manager.restart(&self.runtime, &self.call_slot).await
+        self.begin_manager_restart()?.applied().await
+    }
+
+    /// Starts a restart of the session manager. An error means that it was refused and
+    /// nothing changed.
+    pub fn begin_manager_restart(&self) -> Result<ManagerRestart> {
+        ManagerRestart::begin(&self.runtime, &self.call_slot)
     }
 
     pub async fn prepare_identity_switch(

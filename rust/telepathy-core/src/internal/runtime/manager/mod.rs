@@ -38,6 +38,35 @@ pub(crate) struct ManagerHandle {
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
+/// A restart the manager was asked for. It goes on whether or not anyone waits for it.
+pub struct ManagerRestart {
+    runtime: Arc<RuntimeIntent>,
+    revision: u64,
+}
+
+impl ManagerRestart {
+    /// Replaces the runtime, or refuses without changing anything.
+    pub(crate) fn begin(runtime: &Arc<RuntimeIntent>, call_slot: &CallSlot) -> Result<Self> {
+        runtime.require_manager_started()?;
+        if call_slot.current() != CallSlotState::Idle {
+            return Err(ErrorKind::ManagerRestartDuringCall.into());
+        }
+        Ok(Self {
+            runtime: Arc::clone(runtime),
+            revision: runtime.restart_desired_runtime_infallible(),
+        })
+    }
+
+    /// Waits until the new runtime runs. After an error the manager keeps trying, unless
+    /// another change replaced this one or the manager stopped.
+    pub async fn applied(self) -> Result<()> {
+        self.runtime
+            .await_runtime_applied(Some(self.revision), None)
+            .await
+            .map(drop)
+    }
+}
+
 impl ManagerHandle {
     #[instrument(name = "manager.spawn", skip_all)]
     pub(crate) fn start<C, H>(
@@ -89,22 +118,6 @@ impl ManagerHandle {
             }
             *task = None;
         }
-    }
-
-    pub(crate) async fn restart(
-        &self,
-        runtime: &RuntimeIntent,
-        call_slot: &CallSlot,
-    ) -> Result<()> {
-        runtime.require_manager_started()?;
-        if call_slot.current() != CallSlotState::Idle {
-            return Err(ErrorKind::ManagerRestartDuringCall.into());
-        }
-        let revision = runtime.restart_desired_runtime_infallible();
-        runtime
-            .await_runtime_applied(Some(revision), None)
-            .await
-            .map(drop)
     }
 
     pub(crate) async fn start_session(

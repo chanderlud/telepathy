@@ -133,8 +133,21 @@ impl Telepathy {
     }
 
     /// Restarts the session manager
-    pub async fn restart_manager(&self) -> Result<(), DartError> {
-        self.handle.restart_manager().await.map_err(DartError::from)
+    pub async fn restart_manager(&self) -> Result<(), ManagerRestartError> {
+        let restart = self
+            .handle
+            .begin_manager_restart()
+            .map_err(|error| ManagerRestartError {
+                refused: true,
+                message: error.to_string(),
+            })?;
+        restart
+            .applied()
+            .await
+            .map_err(|error| ManagerRestartError {
+                refused: false,
+                message: error.to_string(),
+            })
     }
 
     pub async fn prepare_identity_switch(

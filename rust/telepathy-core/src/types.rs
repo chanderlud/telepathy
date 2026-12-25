@@ -990,6 +990,15 @@ impl From<Error> for DartError {
     }
 }
 
+/// Why the session manager is not running after a restart.
+#[derive(Debug, Clone, Serialize)]
+pub struct ManagerRestartError {
+    /// Whether the restart was refused, which changes nothing. Otherwise the manager
+    /// has the new settings and keeps trying to connect with them.
+    pub refused: bool,
+    pub message: String,
+}
+
 impl From<ErrorKind> for DartError {
     fn from(kind: ErrorKind) -> Self {
         Self {
