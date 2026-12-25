@@ -1,7 +1,7 @@
 //! One controller owns a room generation from input setup through teardown.
 use super::{
-    ROOM_TASK_JOIN_TIMEOUT, RoomController, RoomTaskOutcome, abort_room_task,
-    join_room_io_tasks_bounded, join_room_task_bounded, record_room_terminal_error, timeout,
+    ROOM_TASK_JOIN_TIMEOUT, RoomController, RoomTaskOutcome, join_room_io_tasks_bounded,
+    join_room_task_bounded, record_room_terminal_error, timeout,
 };
 use crate::internal::Result;
 use crate::internal::call::slot::EndNotice;
@@ -646,7 +646,7 @@ where
                     record_room_terminal_error(&mut terminal_error, error.into());
                 }
                 Err(error) => {
-                    abort_room_task(&statistics_handle);
+                    statistics_handle.abort();
                     warn!(event = "room_statistics_join_timed_out", ?error);
                     record_room_terminal_error(&mut terminal_error, error.into());
                 }
