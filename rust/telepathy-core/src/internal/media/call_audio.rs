@@ -9,7 +9,7 @@ use crate::internal::media::audio::{AudioDevices, InputHelper, OutputHelper, loo
 #[cfg(target_os = "ios")]
 use crate::internal::media::audio::{configure_audio_session, deactivate_audio_session};
 use crate::internal::media::connections::{ConstConnection, audio_input, audio_output};
-use crate::internal::media::statistics::statistics_collector;
+use crate::internal::media::statistics::{StatisticsReporter, statistics_collector};
 use crate::internal::media::{EarlyCallState, StatisticsCollectorState};
 use crate::internal::runtime::{JoinHandle, spawn_task};
 use crate::internal::session::SessionState;
@@ -36,6 +36,7 @@ pub(crate) struct CallAudio<H: AudioHost> {
     sequence: Arc<AtomicU32>,
     remote_sample_rate: u32,
     statistics: JoinHandle<()>,
+    reporter: StatisticsReporter,
     stop: CancellationToken,
     network: Option<(NetworkWorker, NetworkWorker)>,
 }
@@ -85,13 +86,14 @@ impl<H: AudioHost + Clone> AudioDevices<H> {
             .await?;
 
         let stop = CancellationToken::new();
+        let reporter = self.controls.statistics_posts.begin();
         let statistics = spawn_task(statistics_collector(
             statistics_state,
             events,
             stop.clone(),
             self.controls.efficiency_mode.load(Relaxed),
             Arc::clone(&self.controls.statistics_paused),
-            self.controls.statistics_posts.clone(),
+            reporter.clone(),
         ));
 
         Ok(CallAudio {
@@ -102,6 +104,7 @@ impl<H: AudioHost + Clone> AudioDevices<H> {
             sequence: Arc::clone(&self.controls.audio_sequence),
             remote_sample_rate: call_state.remote_configuration.sample_rate,
             statistics,
+            reporter,
             stop,
             network: None,
         })
@@ -111,6 +114,7 @@ impl<H: AudioHost + Clone> AudioDevices<H> {
 impl<H: AudioHost> CallAudio<H> {
     /// Starts the workers that carry this call's audio over `connection`.
     pub(crate) fn connect(&mut self, connection: &Connection) {
+        self.reporter.connected();
         let input = spawn_task(audio_input(
             self.input.receiver(),
             ConstConnection::new(connection.clone(), Arc::clone(&self.sequence)),

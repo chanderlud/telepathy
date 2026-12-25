@@ -17,7 +17,6 @@ use crate::internal::media::{
 };
 use crate::internal::messages::{GoodbyeReason, RoomControl, RoomJoinAdmission, RoomMessage};
 use crate::internal::runtime::{JoinHandle, spawn_task};
-use crate::overlay::CONNECTED;
 use crate::types::CallState;
 use futures_util::FutureExt;
 use iroh::PublicKey;
@@ -214,13 +213,14 @@ where
             Ok(())
         }));
 
+        let statistics = self.devices.controls.statistics_posts.begin();
         workers.statistics_handle = Some(spawn_task(statistics_collector(
             statistics_state.clone(),
             self.events.clone(),
             stop_io.clone(),
             self.devices.controls.efficiency_mode.load(Relaxed),
             self.devices.controls.statistics_paused.clone(),
-            self.devices.controls.statistics_posts.clone(),
+            statistics.clone(),
         )));
 
         // kick the UI out of connecting mode
@@ -357,7 +357,7 @@ where
                                 }
                             };
                             if connections.is_empty() {
-                                CONNECTED.store(true, Relaxed);
+                                statistics.connected();
                                 if self.teardown_pending() {
                                     let _ = admission_sender.send(RoomJoinAdmission::Aborted);
                                     break;
