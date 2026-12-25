@@ -5,7 +5,7 @@ use iroh::SecretKey;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
-use telepathy_audio::devices::{AudioDeviceInfo, AudioDeviceList, AudioHost, DeviceError};
+use telepathy_audio::devices::{AudioDeviceList, AudioHost, DeviceError};
 use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
 use telepathy_audio::io::StreamErrorCallback;
 use telepathy_audio::{ChannelError, Error};
@@ -131,14 +131,6 @@ impl AudioHost for FaultyHost {
     type InputStream = MicrophoneStream;
     type OutputStream = ();
 
-    fn list_input_devices(&self) -> Result<Vec<AudioDeviceInfo>, DeviceError> {
-        Ok(Vec::new())
-    }
-
-    fn list_output_devices(&self) -> Result<Vec<AudioDeviceInfo>, DeviceError> {
-        Ok(Vec::new())
-    }
-
     fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
         Ok(AudioDeviceList {
             input_devices: Vec::new(),
@@ -147,10 +139,6 @@ impl AudioHost for FaultyHost {
     }
 
     fn input_sample_rate(&self, _: Option<&str>) -> Result<u32, DeviceError> {
-        Ok(DEFAULT_SAMPLE_RATE)
-    }
-
-    fn output_sample_rate(&self, _: Option<&str>) -> Result<u32, DeviceError> {
         Ok(DEFAULT_SAMPLE_RATE)
     }
 

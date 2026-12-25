@@ -767,33 +767,19 @@ impl AudioHost for CallbackCapturingAudioHost {
     type InputStream = GatedInputStream;
     type OutputStream = ();
 
-    fn list_input_devices(
-        &self,
-    ) -> Result<Vec<telepathy_audio::devices::AudioDeviceInfo>, telepathy_audio::devices::DeviceError>
-    {
-        Ok(vec![telepathy_audio::devices::AudioDeviceInfo {
-            name: "Mock Input".to_string(),
-            id: "mock".to_string(),
-        }])
-    }
-
-    fn list_output_devices(
-        &self,
-    ) -> Result<Vec<telepathy_audio::devices::AudioDeviceInfo>, telepathy_audio::devices::DeviceError>
-    {
-        Ok(vec![telepathy_audio::devices::AudioDeviceInfo {
-            name: "Mock Output".to_string(),
-            id: "mock".to_string(),
-        }])
-    }
-
     fn list_all_devices(
         &self,
     ) -> Result<telepathy_audio::devices::AudioDeviceList, telepathy_audio::devices::DeviceError>
     {
         Ok(telepathy_audio::devices::AudioDeviceList {
-            input_devices: self.list_input_devices()?,
-            output_devices: self.list_output_devices()?,
+            input_devices: vec![telepathy_audio::devices::AudioDeviceInfo {
+                name: "Mock Input".to_string(),
+                id: "mock".to_string(),
+            }],
+            output_devices: vec![telepathy_audio::devices::AudioDeviceInfo {
+                name: "Mock Output".to_string(),
+                id: "mock".to_string(),
+            }],
         })
     }
 
@@ -813,13 +799,6 @@ impl AudioHost for CallbackCapturingAudioHost {
                 id: STALE_INPUT_DEVICE_ID.to_string(),
             });
         }
-        Ok(DEFAULT_SAMPLE_RATE)
-    }
-
-    fn output_sample_rate(
-        &self,
-        _: Option<&str>,
-    ) -> Result<u32, telepathy_audio::devices::DeviceError> {
         Ok(DEFAULT_SAMPLE_RATE)
     }
 

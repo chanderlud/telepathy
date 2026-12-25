@@ -11,7 +11,7 @@ use crate::events::Event;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use telepathy_audio::devices::{AudioDeviceInfo, AudioDeviceList, AudioHost, DeviceError};
+use telepathy_audio::devices::{AudioDeviceList, AudioHost, DeviceError};
 #[cfg(not(target_family = "wasm"))]
 use telepathy_audio::internal::traits::AudioInput;
 use telepathy_audio::internal::traits::AudioOutput;
@@ -230,14 +230,6 @@ impl<H: AudioHost> AudioHost for StallingAudioHost<H> {
     type InputStream = H::InputStream;
     type OutputStream = H::OutputStream;
 
-    fn list_input_devices(&self) -> Result<Vec<AudioDeviceInfo>, DeviceError> {
-        self.inner.list_input_devices()
-    }
-
-    fn list_output_devices(&self) -> Result<Vec<AudioDeviceInfo>, DeviceError> {
-        self.inner.list_output_devices()
-    }
-
     fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
         self.inner.list_all_devices()
     }
@@ -245,10 +237,6 @@ impl<H: AudioHost> AudioHost for StallingAudioHost<H> {
     fn input_sample_rate(&self, device_id: Option<&str>) -> Result<u32, DeviceError> {
         self.stalls.hold_blocking(StallKind::AudioInputSampleRate);
         self.inner.input_sample_rate(device_id)
-    }
-
-    fn output_sample_rate(&self, device_id: Option<&str>) -> Result<u32, DeviceError> {
-        self.inner.output_sample_rate(device_id)
     }
 
     #[cfg(not(target_family = "wasm"))]
