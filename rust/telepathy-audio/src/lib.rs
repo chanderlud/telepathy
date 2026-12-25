@@ -78,7 +78,7 @@
 //! let host = CpalAudioHost::new();
 //!
 //! // Create an audio input with callback
-//! let input = AudioInputBuilder::new()
+//! let _input = AudioInputBuilder::new()
 //!     .volume(1.0)
 //!     .denoise(RnnModel::default())  // Enable noise suppression with default model
 //!     .rms_threshold(0.01)  // Silence detection
@@ -89,10 +89,6 @@
 //!     .build(&host)
 //!     .unwrap();
 //!
-//! // Control the input
-//! input.mute();
-//! input.set_volume(0.8);
-//! input.unmute();
 //! ```
 //!
 //! ### Audio Output
@@ -108,17 +104,13 @@
 //! let (_tx, rx) = mpsc::channel::<Bytes>();
 //!
 //! // Create an audio output
-//! let output = AudioOutputBuilder::new()
+//! let _output = AudioOutputBuilder::new()
 //!     .sample_rate(48000)
 //!     .volume(1.0)
 //!     .source(MpscSource::new(rx))
 //!     .build(&host)
 //!     .unwrap();
 //!
-//! // Control the output
-//! output.set_volume(0.8);
-//! output.deafen();
-//! output.undeafen();
 //! ```
 //!
 //! ### Multiple Outputs
@@ -250,9 +242,6 @@ pub use error::{
 };
 #[cfg(target_family = "wasm")]
 pub use error::{SpawnFailureReason, WasmError};
-
-#[cfg(any(test, feature = "test-internals"))]
-pub use constants::MINIMUM_SILENCE_LENGTH;
 
 // Re-export web audio wrapper for WASM consumers
 #[cfg(target_family = "wasm")]

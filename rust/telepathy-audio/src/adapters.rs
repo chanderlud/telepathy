@@ -75,12 +75,4 @@ impl AudioDataSource for MpscSource {
     fn recv(&self) -> Result<Bytes, ClosedOrFailed> {
         self.0.recv().map_err(|_| ClosedOrFailed::Closed)
     }
-
-    fn try_recv(&self) -> Result<Option<Bytes>, ClosedOrFailed> {
-        match self.0.try_recv() {
-            Ok(b) => Ok(Some(b)),
-            Err(mpsc::TryRecvError::Empty) => Ok(None),
-            Err(mpsc::TryRecvError::Disconnected) => Err(ClosedOrFailed::Closed),
-        }
-    }
 }

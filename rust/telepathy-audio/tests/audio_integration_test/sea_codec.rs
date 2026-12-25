@@ -423,11 +423,11 @@ fn bitpacker_bitunpacker_round_trip() {
         let values = [0_u8, (max / 2) as u8, max as u8, 1_u8, (max - 1) as u8];
 
         let mut packer = BitPacker::default();
-        packer.reset();
+        let mut packed = Vec::new();
         for value in values {
-            packer.push(value as u32, width);
+            packer.push_into(value as u32, width, &mut packed);
         }
-        let packed = packer.finish().to_vec();
+        packer.finish_into(&mut packed);
 
         let mut unpacker = BitUnpacker::new_const_bits(width);
         unpacker.reset_const(width);
