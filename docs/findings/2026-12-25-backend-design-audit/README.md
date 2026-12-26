@@ -48,7 +48,7 @@ The findings marked "fixed" have been repaired, see [Progress](#progress). The o
 
 ## Progress
 
-Recommendations 1 to 6, without the settings values, and the wire-format samples of recommendation 8 are built, in the pull requests stacked on the one that adds this audit.
+Recommendations 1 to 8, without the settings values, are built, in the pull requests stacked on the one that adds this audit.
 
 | Change | Notes |
 | --- | --- |
@@ -63,6 +63,7 @@ Recommendations 1 to 6, without the settings values, and the wire-format samples
 | A ringing call ends at its offer's deadline, and one place ends every call | [call-slot-taken-after-the-caller-gave-up](../../solutions/runtime-errors/call-slot-taken-after-the-caller-gave-up-2026-12-26.md) |
 | One owner holds every fact about the current call, so an answer or a hang-up is not lost while the caller reconnects | [answer-lost-while-the-caller-reconnects](../../solutions/runtime-errors/answer-lost-while-the-caller-reconnects-2026-12-26.md) |
 | Every event arrives through one handler and names its call, so a late Accept shows no call | [accept-pressed-after-the-offer-ended](../../solutions/runtime-errors/accept-pressed-after-the-offer-ended-2026-12-26.md) |
+| The audio crate has one version of each sample conversion and no buffer pool, and the integration tests have one client builder, gate and event log | [race-free-test-synchronization-probes](../../solutions/conventions/race-free-test-synchronization-probes-2026-07-28.md) |
 
 The settings fix was larger than estimated. Dart could not tell a refused restart from one that was accepted and could not connect, so the bridge now reports which it was.
 
@@ -245,7 +246,7 @@ Integration tests failed in bursts, on the base as well, while other builds and 
 | 4 | Call owner, steps 1 to 4. Built | Nothing. Rebase over step 3 |
 | 5 | Call owner, steps 5 to 8. Built | Steps 3 and 4 |
 | 6 | Prompt IDs, call IDs, one event handler, CLI on the handle. Built | Step 5 |
-| 7 | Removals in the audio crate, chat size, shared test harness | Any time after step 2 |
+| 7 | Removals in the audio crate, chat size, shared test harness. Built | Any time after step 2 |
 | 8 | Rooms, media, platform and settings values | Steps 2 and 6 where they touch |
 
 The work can stop after any step and leave the code better than it was. Within step 5, stop only at its end.

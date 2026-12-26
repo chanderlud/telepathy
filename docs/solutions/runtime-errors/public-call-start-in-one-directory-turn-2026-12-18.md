@@ -100,8 +100,7 @@ turn, where it changes nothing, or after it, where it is the user's `end_call`.
   `start_dropped_before_its_turn_ran_under_a_full_mailbox_places_no_call` and
   `start_dropped_after_its_turn_ran_still_hands_the_call_to_the_session`
   (`directory/tests.rs`); `race_audit_directory_start_cancelled_while_the_peer_calls_leaves_no_prompt_on_an_idle_slot`
-  (coverage C8) and the kept end-to-end guards
-  `race_audit_directory_hand_off_after_matched_offer_connects_places_a_stale_start` and
-  `race_audit_directory_concurrent_start_matches_a_provisional_reservation_and_never_calls`.
+  (coverage C8). Two end-to-end tests for the old two-turn start were removed on 2026-12-26. They
+  could not reach the old interleaving, and passed with its bug put back.
 - The stale permit the old hand-off could leave has its own entry:
   [A Start Permit Must Carry the Call-Slot Generation It Was Issued For](start-permit-carries-its-slot-generation-2026-12-18.md).
