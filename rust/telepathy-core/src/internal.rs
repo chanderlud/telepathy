@@ -519,6 +519,7 @@ where
         {
             session.teardown().await;
         }
+        self.directories.forget_hang_ups(contact.peer_id);
         self.rooms.request_reconcile();
     }
 

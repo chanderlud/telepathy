@@ -608,6 +608,14 @@ impl CurrentDirectory {
         }
     }
 
+    /// Forgets the hang-ups to a deleted contact, which the next iteration would repeat. Between
+    /// two iterations no directory is there to do it.
+    pub(crate) fn forget_hang_ups(&self, peer: PublicKey) {
+        if let Some((_, withdrawn)) = &self.lock().withdrawn {
+            withdrawn.clear_peer(peer);
+        }
+    }
+
     pub(crate) fn withdraw(&self, directory: &DirectoryHandle) {
         self.lock().live.take_if(|live| live.is_same(directory));
     }

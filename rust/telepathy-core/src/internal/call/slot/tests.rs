@@ -763,6 +763,8 @@ async fn the_users_own_call_accepts_a_crossing_offer_without_asking() {
 
     let id = own_call.id();
     let session = Uuid::new_v4();
+    let claim = callee.offer(OFFER + 2, session);
+    assert!(matches!(claim, IncomingClaim::Crossed(_)));
     let answered = Some(OFFER + 2);
     let activation = callee.slot.activate(id, session, answered, &callee.offers);
     assert_eq!(activation, Activation::Started);

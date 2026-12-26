@@ -12,8 +12,8 @@ use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::types::{CodecConfig, Contact};
 use tokio::time::{Instant, sleep};
 
-/// Well below the ten seconds after which an offer expires by itself.
-const STOPS_RINGING_WITHIN: Duration = Duration::from_secs(5);
+/// An offer expires by itself after ten seconds, and the test sees the prompt a little late.
+const EXPIRES_AFTER: Duration = Duration::from_millis(9_500);
 
 /// The user hangs up and saves new network settings at once, which restarts the manager.
 #[tokio::test(flavor = "multi_thread")]
@@ -59,17 +59,23 @@ async fn a_hang_up_right_before_a_restart_stops_the_ringing() {
         alice.telepathy.start_call(&bob_contact).await.unwrap();
         prompts.wait_opened_count(round).await;
 
-        alice.telepathy.end_call().await;
-        alice.telepathy.restart_manager().await.unwrap();
+        let rings_since = Instant::now();
 
-        let deadline = Instant::now() + STOPS_RINGING_WITHIN;
-        while prompts.cancelled.load(Relaxed) < round {
-            assert!(
-                Instant::now() < deadline,
-                "Bob still rings in round {round}"
-            );
-            sleep(Duration::from_millis(10)).await;
-        }
+        let bob_stops_ringing = async {
+            while prompts.cancelled.load(Relaxed) < round {
+                sleep(Duration::from_millis(10)).await;
+            }
+            rings_since.elapsed()
+        };
+        let hang_up_and_restart = async {
+            alice.telepathy.end_call().await;
+            alice.telepathy.restart_manager().await.unwrap();
+        };
+        let (rang_for, ()) = tokio::join!(bob_stops_ringing, hang_up_and_restart);
+        assert!(
+            rang_for < EXPIRES_AFTER,
+            "Bob rang for {rang_for:?} in round {round}, until the offer expired"
+        );
     }
     alice.telepathy.shutdown().await;
     bob.telepathy.shutdown().await;

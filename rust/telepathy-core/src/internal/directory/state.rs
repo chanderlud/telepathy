@@ -1529,6 +1529,10 @@ mod tests {
         assert!(matches!(start(&mut directory, peer), CallStart::Started(_)));
         let call = slot.snapshot().id();
         let current = publish(&mut directory, peer);
+        assert!(matches!(
+            offer(&directory, peer, current.id, OFFER),
+            IncomingReservation::Claimed(IncomingClaim::Crossed(_))
+        ));
 
         assert_eq!(
             directory.activate_call(peer, replaced.id, call, Some(OFFER)),

@@ -382,7 +382,8 @@ where
                 // The call ends here. The peer may still ring for the offer that an earlier
                 // session sent, unless yet another session takes it over.
                 if own_offer.sent && io.directory.is_current(peer, io.state.id).await {
-                    _ = io.send.enqueue(&ProtocolMessage::Withdraw { offer_id });
+                    io.directory.withdrawn().record(peer, offer_id);
+                    send_withdrawals(io.send, io.directory, peer, io.state);
                 }
                 return Err(error);
             }
