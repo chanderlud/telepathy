@@ -4,6 +4,7 @@ use iroh::tls::CaTlsConfig;
 use iroh::{PublicKey, RelayMap, SecretKey};
 use std::collections::HashMap;
 use std::future::Future;
+use std::net::Ipv4Addr;
 use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::atomic::Ordering::Relaxed;
@@ -55,6 +56,8 @@ where
     pub(super) telepathy: Arc<RecordingTelepathyHandle<H>>,
     pub(super) is_active: Arc<AtomicBool>,
     pub(super) session_status_probe: SessionStatusProbe,
+    /// The recorder's manager lifecycle, checked when the harness is dropped.
+    lifecycle: Option<Arc<ExactManagerLifecycle>>,
 }
 
 impl<H> ClientHarness<H>
@@ -65,6 +68,21 @@ where
     /// call with it end, while the runtime and every other session keep running.
     pub(super) async fn remove_contact(&self, contact: &Contact) {
         self.telepathy.stop_session(contact).await;
+    }
+}
+
+/// The test drops its harness on its own thread. The recorder can outlive the test
+/// on a task of the core, where a panic would not show that the test had failed.
+impl<H> Drop for ClientHarness<H>
+where
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    fn drop(&mut self) {
+        if !thread::panicking()
+            && let Some(lifecycle) = &self.lifecycle
+        {
+            lifecycle.verify();
+        }
     }
 }
 
@@ -422,7 +440,8 @@ impl OutputOpenGate {
         );
     }
 
-    fn wait(&self) {
+    /// Parks the calling thread on the gate until it is released.
+    pub(super) fn wait(&self) {
         let (state, wake) = &*self.state;
         let mut state = state.lock().unwrap();
         state.entered = true;
@@ -977,6 +996,12 @@ pub(super) fn init_test_tracing() {
     });
 }
 
+/// How long a test waits for the manager to set up or tear down an endpoint before
+/// it reports a hang. Setting one up lists the host's network interfaces, which took
+/// 11 s on a host where other tests were creating and removing network namespaces.
+/// The manager itself waits 30 s for readiness.
+pub(super) const MANAGER_BOUND: Duration = Duration::from_secs(30);
+
 pub(super) fn shared_relay_map() -> &'static RelayMap {
     RELAY_INIT.call_once(|| {
         // Initialise the shared address lookup eagerly so subsequent
@@ -1006,9 +1031,14 @@ pub(super) fn shared_address_lookup() -> &'static MemoryLookup {
 /// [`NetworkConfig::new`] like any production configuration, with the relay map passed
 /// as-is because it carries the relay's OS-assigned QUIC port. The test relay presents
 /// a self-signed certificate, so verification is turned off for it.
+///
+/// Peers bind loopback alone. On the wildcard addresses they would also advertise and
+/// use the host's other interfaces, which another program, such as the system tests,
+/// can remove in the middle of a call.
 pub(super) fn in_process_network_config(listen_port: u16, relay_map: &RelayMap) -> NetworkConfig {
     let config = NetworkConfig::new(NetworkSettings {
         listen_port,
+        bind_addresses: vec![Ipv4Addr::LOCALHOST.to_string()],
         ..NetworkSettings::default()
     })
     .expect("in-process network configuration is valid");
@@ -1107,6 +1137,7 @@ where
         call_states,
         session_status_probe.clone(),
     );
+    let lifecycle = callbacks.exact_lifecycle.clone();
     let telepathy = started_handle(
         &in_process_network_config(0, relay_map),
         codec_config,
@@ -1121,6 +1152,7 @@ where
         telepathy,
         is_active,
         session_status_probe,
+        lifecycle,
     }
 }
 
@@ -1162,9 +1194,6 @@ pub(super) fn observe<A>(hook: impl Fn(A) -> Observed + Send + Sync + 'static) -
 /// mock in `src/`, which keeps test scaffolding out of the production crate.
 /// Every hook is optional: an unset observation completes at once, and prompts
 /// are accepted.
-///
-/// Deliberately not `Clone`: the exact-lifecycle check runs when the recorder is
-/// dropped, so exactly one instance must exist, owned by the handle under test.
 #[derive(Default)]
 pub(super) struct RecordingEvents {
     pub(super) session_status: Option<Observe<(SessionStatus, PublicKey)>>,
@@ -1184,8 +1213,8 @@ pub(super) struct RecordingEvents {
     pub(super) incoming_call_closed: Option<Observe<u32>>,
     pub(super) statistics: Option<Observe<Statistics>>,
     /// Exactly-`cycles` bookkeeping for [`ManagerLifecycle::Single`] and
-    /// [`ManagerLifecycle::RevisionCycles`], verified on drop.
-    pub(super) exact_lifecycle: Option<ExactManagerLifecycle>,
+    /// [`ManagerLifecycle::RevisionCycles`], verified when the client's harness is dropped.
+    pub(super) exact_lifecycle: Option<Arc<ExactManagerLifecycle>>,
 }
 
 impl RecordingEvents {
@@ -1255,8 +1284,11 @@ impl RecordingEvents {
 /// shape of a manager's lifetime under [`ManagerLifecycle::Single`] and
 /// [`ManagerLifecycle::RevisionCycles`]. A surplus fails at the observation, inside
 /// the callback, where the core's task boundary may absorb the panic (a manager that
-/// restarts under `Single` is therefore tolerated, as it was before); a shortfall
-/// fails when the owning recorder is dropped (unless the thread is already panicking).
+/// restarts under `Single` is therefore tolerated, as it was before); a shortfall of
+/// `Starting` or `Stopped` fails when the test drops the client's harness, unless the
+/// test has already failed. `Active` may fall short: it is emitted after readiness, and
+/// an iteration that a restart or shutdown ends before the callback is invoked
+/// abandons it.
 /// `Failed` is never part of an exact lifecycle and fails at the observation.
 pub(super) struct ExactManagerLifecycle {
     cycles: usize,
@@ -1293,27 +1325,13 @@ impl ExactManagerLifecycle {
     }
 
     fn verify(&self) {
-        for (name, count) in [
-            ("Starting", &self.counts[0]),
-            ("Active", &self.counts[1]),
-            ("Stopped", &self.counts[2]),
-        ] {
+        for (name, count) in [("Starting", &self.counts[0]), ("Stopped", &self.counts[2])] {
             let seen = count.load(Relaxed);
             assert!(
                 seen >= self.cycles,
                 "ManagerState::{name} observed {seen} times, expected at least {}",
                 self.cycles
             );
-        }
-    }
-}
-
-impl Drop for RecordingEvents {
-    fn drop(&mut self) {
-        if !thread::panicking()
-            && let Some(exact) = &self.exact_lifecycle
-        {
-            exact.verify();
         }
     }
 }
@@ -1357,12 +1375,12 @@ fn recording_callbacks(
         });
 
     let (exact_lifecycle, lifecycle_gate): (
-        Option<ExactManagerLifecycle>,
+        Option<Arc<ExactManagerLifecycle>>,
         Option<Observe<ManagerState>>,
     ) = match lifecycle {
-        ManagerLifecycle::Single => (Some(ExactManagerLifecycle::new(1)), None),
+        ManagerLifecycle::Single => (Some(Arc::new(ExactManagerLifecycle::new(1))), None),
         ManagerLifecycle::RevisionCycles(cycles) => {
-            (Some(ExactManagerLifecycle::new(cycles)), None)
+            (Some(Arc::new(ExactManagerLifecycle::new(cycles))), None)
         }
         ManagerLifecycle::Restartable => (None, None),
         ManagerLifecycle::StartingGate(gate) => (
@@ -1977,50 +1995,6 @@ where
         assert!(
             tokio::time::Instant::now() < deadline,
             "timed out waiting for call slot to reach RoomCall for {label}; last snapshot={snapshot:?}"
-        );
-    }
-}
-
-/// Waits until the call slot is owned by `peer` and in a non-idle pending or
-/// active call state, then re-checks across one more poll interval to confirm it
-/// does not flip to `Idle` (which would indicate a phantom second negotiation or
-/// stale-state leak).
-pub(super) async fn wait_for_slot_owned_by<H>(client: &ClientHarness<H>, peer: &PublicKey)
-where
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
-    let mut poll = interval(Duration::from_millis(50));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    let mut observed: Option<CallSlotState> = None;
-    loop {
-        poll.tick().await;
-        let snapshot = client.telepathy.call_slot().snapshot();
-        if snapshot.direct_peer == Some(*peer)
-            && matches!(
-                snapshot.state,
-                CallSlotState::PendingOutgoing | CallSlotState::ActiveDirect
-            )
-        {
-            if observed == Some(snapshot.state) {
-                return;
-            }
-            observed = Some(snapshot.state);
-            continue;
-        }
-        if observed.is_some() {
-            assert_ne!(
-                snapshot.state,
-                CallSlotState::Idle,
-                "slot flipped to Idle after a successful start_call; \
-                 a stale pre-restart state leaking through would manifest as \
-                 either a flip to Idle or a different owning peer. \
-                 snapshot={snapshot:?}"
-            );
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for call slot to be owned by {peer} in a \
-             non-idle state; last snapshot={snapshot:?}"
         );
     }
 }

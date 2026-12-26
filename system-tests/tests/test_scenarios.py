@@ -426,9 +426,11 @@ async def wait_for_relay_ready(actor: CliProcess, timeout: float = 30.0) -> dict
         await asyncio.sleep(0.05)
 
     transcript = "\n".join(str(message) for message in actor.stdout_lines())
+    stderr = "\n".join(actor.stderr_lines())
     raise AssertionError(
         "manager_active Active event not observed within timeout.\n"
-        f"Captured stdout transcript:\n{transcript}"
+        f"Captured stdout transcript:\n{transcript}\n"
+        f"Captured stderr:\n{stderr}"
     )
 
 
@@ -1865,6 +1867,10 @@ async def test_session_client_disappears_and_reappears(
     assert not _has_error_event(bob_after_restart)
 
 
+# How long a CLI may take to answer a command that waits for nothing.
+START_MANAGER_ACK_BOUND_SECONDS = 10.0
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
 async def test_start_manager_ack_precedes_active_event(
@@ -1890,31 +1896,27 @@ async def test_start_manager_ack_precedes_active_event(
         await actor.start()
         await _set_identity_on_actor(actor, _generate_identity())
 
-        loop = asyncio.get_running_loop()
-        ack_start = loop.time()
-        ack = await actor.send({"cmd": "start_manager", "args": {}})
-        ack_elapsed = loop.time() - ack_start
-
+        # Nothing reaches the relay, so the manager cannot become active, and the ack
+        # must not wait for it.
+        await topology.cut(namespace)
+        try:
+            ack = await asyncio.wait_for(
+                actor.send({"cmd": "start_manager", "args": {}}),
+                timeout=START_MANAGER_ACK_BOUND_SECONDS,
+            )
+        except asyncio.TimeoutError as error:
+            raise AssertionError(
+                "start_manager was not acked while the manager could not become active; "
+                "the wait-for-active path appears to have been restored"
+            ) from error
+        finally:
+            await topology.restore(namespace)
         assert ack.get("ok") is True, f"start_manager ack failed: {ack}"
 
-        active_event = await actor.expect_event(
+        await actor.expect_event(
             lambda event: _manager_state_from_event(event) == "Active",
             timeout=30.0,
         )
-        active_elapsed = loop.time() - ack_start
-
-        assert active_elapsed > ack_elapsed, (
-            "manager_active Active was observed before the start_manager ack, "
-            "indicating start_manager blocked until Active. "
-            f"ack_elapsed={ack_elapsed:.3f}s, active_elapsed={active_elapsed:.3f}s"
-        )
-        assert ack_elapsed < 1.0, (
-            f"start_manager ack took {ack_elapsed:.3f}s — the manager spawn "
-            "should return near-instantly; the wait-for-active path appears to "
-            "have been restored"
-        )
-
-        _ = active_event
     finally:
         await actor.terminate()
 
@@ -2121,11 +2123,20 @@ async def _double_hang_up(alice: CliProcess, bob: CliProcess, offset: float | No
     await bob_hang_up
 
 
-def _assert_no_call_ended_since(actor_name: str, actor: CliProcess, start_index: int) -> None:
+def _assert_call_not_ended(actor_name: str, actor: CliProcess, start_index: int) -> None:
+    """The call that connected after start_index has not ended.
+
+    The CallEnded of an earlier call can arrive after the next call has
+    started, so only the CallEnded of this call's id counts.
+    """
+    messages = actor.stdout_lines()[start_index:]
+    connected = next(message for message in messages if _is_call_state(message, "Connected"))
     ended = [
         message
-        for message in actor.stdout_lines()[start_index:]
-        if message.get("kind") == "event" and _is_call_state(message, "CallEnded")
+        for message in messages
+        if message.get("kind") == "event"
+        and _is_call_state(message, "CallEnded")
+        and message.get("call_id") == connected["call_id"]
     ]
     assert not ended, f"{actor_name} call ended without a hang-up: {ended}"
 
@@ -2183,8 +2194,8 @@ async def test_call_double_hang_up_then_next_call_connects(
         alice, bob, label="the final call after the double hang-ups"
     )
     await asyncio.sleep(3.0)
-    _assert_no_call_ended_since("alice", alice, alice_index)
-    _assert_no_call_ended_since("bob", bob, bob_index)
+    _assert_call_not_ended("alice", alice, alice_index)
+    _assert_call_not_ended("bob", bob, bob_index)
 
 
 async def _connect_with_parked_winning_dial(

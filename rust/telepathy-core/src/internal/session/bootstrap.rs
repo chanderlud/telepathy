@@ -213,6 +213,11 @@ where
                                     ProtocolMessage::KeepAlive => continue,
                                     message => {
                                         transport.recv.hold(message);
+                                        info!(
+                                            event = "session_candidate_followup_buffered",
+                                            peer.id = %peer,
+                                            session.id = %state.id
+                                        );
                                         break;
                                     }
                                 }

@@ -1074,13 +1074,8 @@ async fn a_call_moves_to_a_session_that_waited_behind_the_old_one() {
     call.shut_down().await;
 }
 
-/// The user is in the accepted call, and the caller's second connection waits behind it
-/// with the same offer and then a hang-up already read. Losing the first connection
-/// promotes the second.
-async fn promote_with_buffered_goodbye(
-    call: &mut ScriptedCall,
-    reason: u32,
-) -> (Connection, ScriptedSend, ScriptedRecv) {
+/// Starts an accepted call and waits for a second connection to buffer its offer.
+async fn open_waiting_offer(call: &mut ScriptedCall) -> (Connection, ScriptedSend, ScriptedRecv) {
     call.send(ScriptedControl::hello(OFFER)).await;
     call.prompts.wait_opened().await;
     call.accept_prompt().await;
@@ -1094,9 +1089,24 @@ async fn promote_with_buffered_goodbye(
         "the waiting session reads the offer",
     )
     .await;
+    (connection, send, recv)
+}
+
+/// Promotes the waiting connection after both the offer and Goodbye were buffered.
+async fn promote_with_buffered_goodbye(
+    call: &mut ScriptedCall,
+    reason: u32,
+) -> (Connection, ScriptedSend, ScriptedRecv) {
+    let (connection, mut send, recv) = open_waiting_offer(call).await;
     send_scripted_control(&mut send, ScriptedControl::Goodbye { reason }).await;
-    // Nothing reports the second buffered frame. Loopback delivers it well within this.
-    sleep(Duration::from_millis(500)).await;
+    wait_for_log_line(
+        &[
+            "session_candidate_followup_buffered",
+            &call.caller.get_peer_id().to_string(),
+        ],
+        "the waiting session reads the Goodbye before promotion",
+    )
+    .await;
     call.connection.close(0u32.into(), b"path lost");
     (connection, send, recv)
 }
@@ -1138,7 +1148,17 @@ async fn sess_04_a_replacement_goodbye_buffered_behind_an_offer_holds_the_call()
         read_scripted_control(&mut recv).await,
         ScriptedControl::hello_ack(OFFER)
     );
-    sleep(Duration::from_secs(3)).await;
+    let promoted_session = call
+        .callee
+        .telepathy
+        .session_id(&call.caller.get_peer_id())
+        .await
+        .expect("the promoted session answered the offer");
+    wait_for_log_line(
+        &["accepted_call_held", &promoted_session.to_string()],
+        "the promoted session held the call because of the replacement Goodbye",
+    )
+    .await;
     assert_eq!(call.slot(), CallSlotState::AwaitingRedrive);
     call.shut_down().await;
 }
@@ -1147,13 +1167,7 @@ async fn sess_04_a_replacement_goodbye_buffered_behind_an_offer_holds_the_call()
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_04_control_a_hang_up_after_promotion_ends_the_call() {
     let mut call = ScriptedCall::connected_sorting_last().await;
-    call.send(ScriptedControl::hello(OFFER)).await;
-    call.prompts.wait_opened().await;
-    call.accept_prompt().await;
-    let (_connection, mut send, mut recv) =
-        open_scripted_session(&call.endpoint, call.callee_id).await;
-    send_scripted_control(&mut send, ScriptedControl::hello(OFFER)).await;
-    sleep(Duration::from_millis(500)).await;
+    let (_connection, mut send, mut recv) = open_waiting_offer(&mut call).await;
     call.connection.close(0u32.into(), b"path lost");
     assert_eq!(
         read_scripted_control(&mut recv).await,
@@ -1169,14 +1183,17 @@ async fn sess_04_control_a_hang_up_after_promotion_ends_the_call() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_04_control_a_buffered_withdrawal_is_not_skipped() {
     let mut call = ScriptedCall::connected_sorting_last().await;
-    call.send(ScriptedControl::hello(OFFER)).await;
-    call.prompts.wait_opened().await;
-    call.accept_prompt().await;
-    let (_connection, mut send, mut recv) =
-        open_scripted_session(&call.endpoint, call.callee_id).await;
-    send_scripted_control(&mut send, ScriptedControl::hello(OFFER)).await;
+    let (_connection, mut send, mut recv) = open_waiting_offer(&mut call).await;
     send_scripted_control(&mut send, ScriptedControl::Withdraw { offer_id: OFFER }).await;
-    sleep(Duration::from_millis(500)).await;
+    wait_for_log_line(
+        &[
+            "session_candidate_offer_withdrawn",
+            &call.caller.get_peer_id().to_string(),
+            &OFFER.to_string(),
+        ],
+        "the waiting session processes the Withdraw before promotion",
+    )
+    .await;
     call.connection.close(0u32.into(), b"path lost");
     call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
     call.hears_one_end().await;
@@ -1218,7 +1235,23 @@ async fn a_call_both_sides_placed_moves_to_the_replacement_session() {
 
     call.callee.telepathy.end_call().await;
     call.accepted_at = Instant::now();
-    call.connection.close(0u32.into(), b"path lost");
+    let used_session = call
+        .callee
+        .telepathy
+        .session_id(&call.caller.get_peer_id())
+        .await
+        .expect("the call ended on a live session");
+    // After hanging up, finish the stream and wait for the callee to retire it.
+    // The next dial sorts last and would wait behind a session still being torn down.
+    call.send
+        .get_mut()
+        .finish()
+        .expect("finish the control stream");
+    wait_for_log_line(
+        &["session_cleaned_up", &used_session.to_string()],
+        "the session that carried the hung-up call has retired",
+    )
+    .await;
     call.replace_session().await;
     call.replay_asks_again().await;
     call.shut_down().await;
@@ -1427,7 +1460,9 @@ async fn sess_03_a_direct_call_ends_as_busy_when_a_room_offer_crosses_it() {
             },
             "a contact that has left its room must not ring for the call"
         );
-        call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+        // Releasing the slot and delivering the frontend event are separate steps.
+        call.hears_one_end().await;
+        assert_eq!(call.slot(), CallSlotState::Idle);
         call.assert_only_heard_busy();
 
         // A newer contact says Busy as well, which changes nothing.
@@ -1567,6 +1602,7 @@ async fn sess_03_an_older_app_in_a_room_cannot_accept_a_direct_call_into_it() {
         "the older app leaves its room leg on a goodbye"
     );
     call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+    call.hears_one_end().await;
     call.assert_only_heard_busy();
     call.assert_no_audio_opened();
 
@@ -1663,6 +1699,7 @@ async fn sess_03_a_direct_call_does_not_wait_for_an_older_app_that_ignores_it() 
         called_at.elapsed() < Duration::from_secs(2),
         "the call must not ring on for its offer window"
     );
+    call.hears_one_end().await;
     call.assert_only_heard_busy();
     call.assert_silent().await;
     call.shut_down().await;
@@ -2256,6 +2293,35 @@ async fn a_second_restart_repeats_a_hang_up_of_the_second_iteration() {
         told = read_scripted_control(&mut recv).await;
     }
     assert_eq!(told, ScriptedControl::Withdraw { offer_id: second });
+    call.shut_down().await;
+}
+
+/// A member that left and rejoined on its session has a later leg, and that leg's own output
+/// task must still be retired when it ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_later_leg_of_a_rejoined_member_is_retired_when_its_output_ends() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    let (_, own_offer) = offer_room(&mut call).await;
+    call.send(ScriptedControl::hello_ack(own_offer)).await;
+    let peer = call.caller.get_peer_id().to_string();
+    wait_for_room_join_count(&call.states, &peer, 1).await;
+    call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
+        .await;
+    wait_for_room_leave_count(&call.states, &peer, 1).await;
+    let offer = call.read_offer().await;
+    call.send(ScriptedControl::hello_ack(offer)).await;
+    wait_for_room_join_count(&call.states, &peer, 2).await;
+
+    // The member's connection goes away, so its output task ends and reports that.
+    let completed = || log_lines_containing(&["room_output_completed"]).len();
+    let before = completed();
+    call.connection.close(0_u32.into(), b"the member went");
+    wait_for_log_line_count(
+        &["room_output_completed"],
+        before + 1,
+        "the rejoined member's leg is retired by its own completion",
+    )
+    .await;
     call.shut_down().await;
 }
 

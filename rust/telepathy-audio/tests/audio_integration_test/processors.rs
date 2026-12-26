@@ -846,27 +846,27 @@ fn input_processor_muted_sends_no_frames() {
 
 #[test]
 fn input_processor_unmute_resumes_emission() {
-    struct SlowConstantInput {
-        frames_remaining: usize,
-        value: f32,
+    struct ControlledInput {
+        reads: mpsc::Sender<()>,
+        frames: mpsc::Receiver<f32>,
     }
-    impl telepathy_audio::internal::traits::AudioInput for SlowConstantInput {
+
+    impl AudioInput for ControlledInput {
         fn read_into(&mut self, dst: &mut [f32]) -> Result<usize, Error> {
-            if self.frames_remaining == 0 {
+            self.reads.send(()).unwrap();
+            let Ok(sample) = self.frames.recv() else {
                 return Ok(0);
-            }
-            for sample in dst.iter_mut().take(FRAME_SIZE) {
-                *sample = self.value;
-            }
-            self.frames_remaining -= 1;
-            thread::sleep(Duration::from_millis(1));
-            Ok(FRAME_SIZE)
+            };
+            dst.fill(sample);
+            Ok(dst.len())
         }
     }
 
-    let input = SlowConstantInput {
-        frames_remaining: 400,
-        value: 0.25,
+    let (read_tx, read_rx) = mpsc::channel();
+    let (frame_tx, frame_rx) = mpsc::channel();
+    let input = ControlledInput {
+        reads: read_tx,
+        frames: frame_rx,
     };
     let (output_tx, output_rx) = mpsc::channel::<Bytes>();
 
@@ -888,11 +888,23 @@ fn input_processor_unmute_resumes_emission() {
         )
     });
 
-    thread::sleep(Duration::from_millis(20));
-    muted.store(false, Ordering::Relaxed);
+    read_rx
+        .recv_timeout(PROCESSOR_DEADLINE)
+        .expect("the processor requests its first frame");
+    frame_tx.send(-0.25).unwrap();
+    read_rx
+        .recv_timeout(PROCESSOR_DEADLINE)
+        .expect("the processor consumed the frame while muted");
+    assert!(
+        matches!(output_rx.try_recv(), Err(mpsc::TryRecvError::Empty)),
+        "the processor must stay open without emitting the muted frame"
+    );
 
+    muted.store(false, Ordering::Relaxed);
+    frame_tx.send(0.25).unwrap();
+    drop(frame_tx);
     let frame = output_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv_timeout(PROCESSOR_DEADLINE)
         .expect("expected frame after unmute");
     let decoded = bytes_to_i16_samples(frame.as_ref());
     let expected = (0.25 * i16::MAX as f32).round() as i16;
