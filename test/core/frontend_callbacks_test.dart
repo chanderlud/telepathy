@@ -18,20 +18,6 @@ void main() {
   test('observations after a throwing callback still arrive, in order',
       () async {
     final List<ManagerState> received = <ManagerState>[];
-    final FlutterCallbacks callbacks = FlutterCallbacks(
-      acceptCall: (_) => false,
-      callState: (_) {},
-      sessionStatus: (_) {},
-      statistics: (_) {},
-      messageReceived: (_) {},
-      managerActive: (ManagerState state) {
-        received.add(state);
-        if (state == ManagerState.starting) {
-          throw StateError('the page is gone');
-        }
-      },
-      videoLifecycle: (_) {},
-    );
 
     // Everything stays on loopback. The relay does not exist, so the manager
     // never gets past starting its endpoint.
@@ -46,7 +32,14 @@ void main() {
       screenshareConfig: await ScreenshareConfig.default_(),
       overlay: await Overlay.default_(),
       codecConfig: CodecConfig(enabled: false, vbr: false, residualBits: 4),
-      callbacks: callbacks,
+      onEvent: (CoreEvent event) async {
+        if (event case CoreEvent_Manager(:final field0)) {
+          received.add(field0);
+          if (field0 == ManagerState.starting) {
+            throw StateError('the page is gone');
+          }
+        }
+      },
     );
     await telepathy
         .setIdentity(key: List<int>.filled(32, 7), contacts: <Contact>[]);

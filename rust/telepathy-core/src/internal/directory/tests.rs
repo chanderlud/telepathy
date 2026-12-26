@@ -1,6 +1,5 @@
 //! The directory task: mailbox saturation, closure, drain and late completions.
 use super::*;
-use crate::internal::call::slot::tests::TestPrompt;
 use crate::internal::call::slot::{CallSlotState, IncomingClaim};
 use crate::internal::media::audio::StagedCallInput;
 use crate::internal::video::VideoSessions;
@@ -34,8 +33,7 @@ async fn incoming(directory: &DirectoryHandle, peer: PublicKey, session: Uuid) -
         offer_id: OFFER,
         deadline: tokio::time::Instant::now() + crate::internal::HELLO_TIMEOUT,
     };
-    let (_prompt, open) = TestPrompt::new();
-    match directory.reserve_incoming(peer, session, offer, open).await {
+    match directory.reserve_incoming(peer, session, offer, None).await {
         IncomingReservation::Claimed(IncomingClaim::Prompting { call, .. }) => call,
         _ => panic!("the current session must ask the user"),
     }
@@ -112,7 +110,10 @@ async fn start_dropped_before_its_turn_ran_under_a_full_mailbox_places_no_call()
         !dial_permit_ready(&session, &slot),
         "no session may have been notified for the abandoned start"
     );
-    assert!(matches!(start(&directory, peer).await, CallStart::Started));
+    assert!(matches!(
+        start(&directory, peer).await,
+        CallStart::Started(_)
+    ));
     assert_eq!(slot.current(), CallSlotState::PendingOutgoing);
 }
 
@@ -151,7 +152,7 @@ async fn start_dropped_after_its_turn_ran_still_hands_the_call_to_the_session() 
         "the session must still hold the start the turn issued"
     );
     assert!(
-        matches!(start(&directory, peer).await, CallStart::InProgress),
+        matches!(start(&directory, peer).await, CallStart::InProgress(_)),
         "a second start finds the session's own call and places no other"
     );
 }
@@ -169,7 +170,10 @@ async fn an_answer_to_an_offer_whose_reservation_nobody_read_is_held() {
         assert!(poll_once(reservation.as_mut()));
         let _ = directory.sessions().await;
         assert_eq!(slot.current(), CallSlotState::PendingIncoming);
-        assert!(matches!(start(&directory, peer).await, CallStart::Started));
+        assert!(matches!(
+            start(&directory, peer).await,
+            CallStart::Started(_)
+        ));
     }
     assert_eq!(slot.current(), CallSlotState::AwaitingRedrive);
 
@@ -388,7 +392,10 @@ async fn failed_directory_signals_the_sessions_and_candidates_it_held() {
     else {
         panic!("a losing connection waits behind the live predecessor");
     };
-    assert!(matches!(start(&directory, peer).await, CallStart::Started));
+    assert!(matches!(
+        start(&directory, peer).await,
+        CallStart::Started(_)
+    ));
 
     assert!(
         directory

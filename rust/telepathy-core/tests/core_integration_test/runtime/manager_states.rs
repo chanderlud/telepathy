@@ -4,11 +4,10 @@
 //! these tests reproduce. Every test here FAILS on the current code.
 
 use crate::common::{
-    DEFAULT_SAMPLE_RATE, ManagerLifecycle, Observe, RecordingCoreCallbacks,
-    RecordingTelepathyHandle, accept_call, build_client, build_client_with_options,
-    call_state_snapshot, in_process_network_config, init_test_tracing, observe,
-    shared_address_lookup, shared_relay_map, wait_for_connected, wait_for_sessions,
-    wait_for_slot_idle,
+    DEFAULT_SAMPLE_RATE, ManagerLifecycle, Observe, PromptAnswers, RecordingEvents,
+    RecordingTelepathyHandle, build_client, build_client_with_options, call_state_snapshot,
+    in_process_network_config, init_test_tracing, observe, shared_address_lookup, shared_relay_map,
+    wait_for_connected, wait_for_sessions, wait_for_slot_idle,
 };
 use iroh::{PublicKey, SecretKey};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -128,7 +127,7 @@ fn gated_callbacks(
     starting: Option<CallbackGate>,
     stopped: CallbackGate,
     log: ManagerStateLog,
-) -> RecordingCoreCallbacks {
+) -> RecordingEvents {
     let session_status: Observe<(SessionStatus, PublicKey)> = observe(|_| Box::pin(async {}));
 
     let manager_state: Observe<ManagerState> = observe(move |state| {
@@ -145,15 +144,16 @@ fn gated_callbacks(
         })
     });
 
-    let get_accept_handle = accept_call(|_, _, _| tokio::spawn(async { true }));
-
     let call_state: Observe<CallState> = observe(|_| Box::pin(async {}));
 
-    RecordingCoreCallbacks {
+    RecordingEvents {
         session_status: Some(session_status),
         manager_state: Some(manager_state),
         call_state: Some(call_state),
-        get_accept_handle: Some(get_accept_handle),
+        prompts: PromptAnswers::default(),
+        fail_prompts: false,
+        incoming_call: None,
+        incoming_call_closed: None,
         video_lifecycle: None,
         message_received: None,
         statistics: None,
@@ -177,7 +177,7 @@ fn gated_handle(
         &ScreenshareConfig::default(),
         &Overlay::default(),
         &CodecConfig::new(true, true, 5.0),
-        gated_callbacks(starting.cloned(), stopped.clone(), log.clone()),
+        gated_callbacks(starting.cloned(), stopped.clone(), log.clone()).handler(),
     )
 }
 
@@ -406,7 +406,7 @@ async fn race_state_lifecycle_restart_during_setup_invokes_stopped_before_next_s
     let starting_gate = CallbackGate::new();
     let stopped_gate = CallbackGate::new();
     let log = ManagerStateLog::default();
-    let mut handle = gated_handle(Some(&starting_gate), &stopped_gate, &log);
+    let handle = gated_handle(Some(&starting_gate), &stopped_gate, &log);
     let identity = SecretKey::generate();
     handle
         .set_identity(&identity.to_bytes(), Vec::new())
@@ -482,7 +482,7 @@ async fn race_state_lifecycle_shutdown_interrupting_setup_parks_on_stopped_callb
     init_test_tracing();
     let starting_gate = CallbackGate::new();
     let stopped_gate = CallbackGate::new();
-    let mut handle = gated_handle(
+    let handle = gated_handle(
         Some(&starting_gate),
         &stopped_gate,
         &ManagerStateLog::default(),

@@ -209,8 +209,8 @@ class Harness {
   /// Puts the given contact into a live call through the real lifecycle
   /// path (pending → active), so `hasLiveCall` is true.
   void startCallWith(dynamic contact) {
-    stateController.setPendingContact(contact);
-    stateController.setActiveContact(contact);
+    stateController.setAcceptedCall(contact, 1);
+    stateController.handleConnectedEvent();
     stateController.setStatus('Active');
   }
 

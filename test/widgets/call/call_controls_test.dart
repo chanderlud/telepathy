@@ -133,9 +133,11 @@ void _publish(
 final _shareButton = buttonOf(find.bySemanticsLabel('Screenshare icon'));
 
 void _callDesktop(StateController state) {
-  state.promotePendingCallAttempt(state.setPendingContact(
-    FakeContact(id: 'desktop-peer', contactNickname: 'Desktop'),
-  ));
+  state
+    ..setPendingContact(
+      FakeContact(id: 'desktop-peer', contactNickname: 'Desktop'),
+    )
+    ..promotePendingCall();
 }
 
 void main() {
@@ -335,9 +337,11 @@ void main() {
   testWidgets('unavailable generic start preserves the existing message',
       (tester) async {
     final state = StateController();
-    state.promotePendingCallAttempt(state.setPendingContact(
-      FakeContact(id: 'desktop-peer', contactNickname: 'Desktop'),
-    ));
+    state
+      ..setPendingContact(
+        FakeContact(id: 'desktop-peer', contactNickname: 'Desktop'),
+      )
+      ..promotePendingCall();
     final actions = VideoControlActions(
       videoCapabilities: () async => _capabilities(available: true),
       isSourceConfigured: (_) async => true,

@@ -4,7 +4,6 @@
 use super::idle::ringtone_is_within_limit;
 use crate::internal::Result;
 use crate::internal::call::slot::CallSlotState;
-use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::collision::should_keep_new_session;
 use crate::internal::directory::{
     Admission, DirectoryHandle, InFlightDial, IncomingCandidateLease, Retirement, StatusDecision,
@@ -28,9 +27,8 @@ use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
 
-impl<C, H> Sessions<C, H>
+impl<H> Sessions<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     /// Entry point to a session that sets up state and spawns session outer
@@ -67,7 +65,7 @@ where
         self.audio.set_peer_output_volume(&contact)?;
 
         // create the state and a clone of it for the session
-        let state = Arc::new(SessionState::new(session_video(&self.callbacks, peer)));
+        let state = Arc::new(SessionState::new(session_video(&self.events, peer)));
         Span::current().record("session.id", state.id.to_string());
         let local_peer = self.runtime.peer_id().await;
         let is_room = self.rooms.contains(&peer).await;

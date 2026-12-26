@@ -2,7 +2,6 @@
 //! iteration that spawned it and hands the connection to session bootstrap.
 
 use crate::internal::ALPN;
-use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{DirectoryHandle, StatusDecision};
 use crate::internal::runtime::{PeerScope, room_dials::RoomDialLaunch};
 use crate::internal::session::Sessions;
@@ -23,9 +22,8 @@ use wasmtimer::tokio::timeout;
 /// How long an incoming connection may take to finish its handshake.
 const INCOMING_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
-impl<C, H> Sessions<C, H>
+impl<H> Sessions<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     /// Completes one incoming handshake and starts its session if the peer is a

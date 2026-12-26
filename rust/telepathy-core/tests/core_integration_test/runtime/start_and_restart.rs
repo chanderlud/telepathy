@@ -54,7 +54,7 @@ fn mock_handle(lifecycle: ManagerLifecycle) -> RecordingHandle {
         &ScreenshareConfig::default(),
         &Overlay::default(),
         &CodecConfig::new(true, true, 5.0),
-        callbacks,
+        callbacks.handler(),
     )
 }
 
@@ -106,7 +106,7 @@ async fn race_audit_runtime_restart_manager_never_returns_without_a_started_mana
 async fn race_audit_runtime_start_manager_and_wait_times_out_during_setup() {
     init_test_tracing();
     let gate = ManagerStartingGate::new();
-    let mut handle = mock_handle(ManagerLifecycle::StartingGate(gate.clone()));
+    let handle = mock_handle(ManagerLifecycle::StartingGate(gate.clone()));
     handle
         .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
         .await
@@ -146,7 +146,7 @@ async fn race_audit_runtime_start_manager_and_wait_times_out_during_setup() {
 async fn race_audit_runtime_cancelled_join_reports_call_already_active_after_readiness_wait() {
     init_test_tracing();
     let gate = ManagerStartingGate::new();
-    let mut handle = mock_handle(ManagerLifecycle::StartingGate(gate.clone()));
+    let handle = mock_handle(ManagerLifecycle::StartingGate(gate.clone()));
     handle
         .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
         .await
@@ -178,10 +178,11 @@ async fn race_audit_runtime_cancelled_join_reports_call_already_active_after_rea
     handle.shutdown().await;
 
     match outcome {
-        Ok(()) => {}
+        Ok(None) => {}
+        Ok(Some(call_id)) => panic!("runtime-2: the cancelled join took the slot as {call_id}"),
         Err(error) => panic!(
             "runtime-2: join_room_with_operation reported {error} after its operation was \
-             cancelled during the readiness wait; expected Ok(()) because a start that observes \
+             cancelled during the readiness wait; expected Ok(None) because a start that observes \
              cancellation before handoff is a no-op"
         ),
     }

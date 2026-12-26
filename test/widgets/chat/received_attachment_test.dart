@@ -13,7 +13,7 @@ import 'package:telepathy/widgets/chat/chat_widget.dart';
 import '../../support/downloads_directory.dart';
 import '../../support/fake_contact.dart';
 import '../home/support/layout_harness.dart';
-import 'support/fake_chat_message.dart';
+import 'support/received_chat.dart';
 
 final FakeContact _ada =
     FakeContact(id: 'peer-ada', contactNickname: 'Ada Lovelace');
@@ -51,18 +51,14 @@ void main() {
 
     final ChatStateController chat =
         tester.element(find.byType(ChatWidget)).read<ChatStateController>();
-    final FakeChatMessage message = FakeChatMessage(
-      text: '',
-      senderPeerId: _ada.peerId(),
-      time: '10:00',
-      attachments: [(peerName, Uint8List.fromList('PEER'.codeUnits))],
-    );
     // The save uses the real file system, which needs real time.
     await tester.runAsync(() async {
-      chat.messageReceived(message);
-      while (message.attachments().single.$2.isNotEmpty) {
-        await Future<void>.delayed(const Duration(milliseconds: 1));
-      }
+      await chat.messageReceived(receivedChat(
+        text: '',
+        peerId: _ada.peerId(),
+        time: '10:00',
+        attachments: [(peerName, Uint8List.fromList('PEER'.codeUnits))],
+      ));
     });
     await tester.pumpAndSettle();
   }
