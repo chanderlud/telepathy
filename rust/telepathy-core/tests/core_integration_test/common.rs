@@ -1988,50 +1988,6 @@ where
     }
 }
 
-/// Waits until the call slot is owned by `peer` and in a non-idle pending or
-/// active call state, then re-checks across one more poll interval to confirm it
-/// does not flip to `Idle` (which would indicate a phantom second negotiation or
-/// stale-state leak).
-pub(super) async fn wait_for_slot_owned_by<H>(client: &ClientHarness<H>, peer: &PublicKey)
-where
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
-    let mut poll = interval(Duration::from_millis(50));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    let mut observed: Option<CallSlotState> = None;
-    loop {
-        poll.tick().await;
-        let snapshot = client.telepathy.call_slot().snapshot();
-        if snapshot.direct_peer == Some(*peer)
-            && matches!(
-                snapshot.state,
-                CallSlotState::PendingOutgoing | CallSlotState::ActiveDirect
-            )
-        {
-            if observed == Some(snapshot.state) {
-                return;
-            }
-            observed = Some(snapshot.state);
-            continue;
-        }
-        if observed.is_some() {
-            assert_ne!(
-                snapshot.state,
-                CallSlotState::Idle,
-                "slot flipped to Idle after a successful start_call; \
-                 a stale pre-restart state leaking through would manifest as \
-                 either a flip to Idle or a different owning peer. \
-                 snapshot={snapshot:?}"
-            );
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for call slot to be owned by {peer} in a \
-             non-idle state; last snapshot={snapshot:?}"
-        );
-    }
-}
-
 /// Cleanup guard for two-client tests. On drop it schedules shutdowns for both
 /// clients so an aborted test reaches the same shutdown path as a successful one,
 /// preventing `client_b`'s recorder from being left with an unmet `Stopped` count
