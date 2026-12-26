@@ -54,11 +54,13 @@ impl PendingSessionCandidateResolution {
 }
 
 impl PendingSessionCandidateRegistry {
-    pub(crate) fn try_install(
+    /// Parks a connection behind the session `_predecessor_id`. It always gets a place: an
+    /// older candidate for the peer gives way to it.
+    pub(crate) fn install(
         &self,
         peer: PublicKey,
         predecessor_id: Uuid,
-    ) -> Option<PendingSessionCandidateLease> {
+    ) -> PendingSessionCandidateLease {
         let mut candidates = self.inner.lock().unwrap();
         let terminal_pending = if let Some(candidate) = candidates.remove(&peer) {
             // The newest connection supersedes a parked candidate. A peer only dials
@@ -91,13 +93,13 @@ impl PendingSessionCandidateRegistry {
                 resolution: resolution.clone(),
             },
         );
-        Some(PendingSessionCandidateLease {
+        PendingSessionCandidateLease {
             registry: self.clone(),
             peer,
             id,
             cancellation,
             resolution,
-        })
+        }
     }
 
     pub(crate) fn resolution_for(
@@ -241,15 +243,11 @@ mod tests {
         let registry = PendingSessionCandidateRegistry::default();
         let peer = SecretKey::generate().public();
         let predecessor_id = Uuid::new_v4();
-        let first = registry
-            .try_install(peer, predecessor_id)
-            .expect("the first candidate should claim the peer");
+        let first = registry.install(peer, predecessor_id);
         let first_resolution = registry
             .resolution_for(peer, predecessor_id)
             .expect("the predecessor should observe the first candidate");
-        let second = registry
-            .try_install(peer, predecessor_id)
-            .expect("a newer connection should supersede the parked candidate");
+        let second = registry.install(peer, predecessor_id);
         assert!(
             first.is_cancelled(),
             "the superseded candidate must be cancelled so its connection closes"
@@ -281,7 +279,7 @@ mod tests {
         completion.completed().await;
 
         assert!(
-            registry.try_install(peer, predecessor_id).is_some(),
+            !registry.install(peer, predecessor_id).is_cancelled(),
             "candidate ownership must be reusable after cancellation completes"
         );
     }
@@ -291,9 +289,7 @@ mod tests {
         let registry = PendingSessionCandidateRegistry::default();
         let peer = SecretKey::generate().public();
         let predecessor_id = Uuid::new_v4();
-        let lease = registry
-            .try_install(peer, predecessor_id)
-            .expect("the candidate should claim the peer");
+        let lease = registry.install(peer, predecessor_id);
         let resolution = registry
             .resolution_for(peer, predecessor_id)
             .expect("the predecessor should observe candidate completion");
@@ -317,9 +313,7 @@ mod tests {
         let registry = PendingSessionCandidateRegistry::default();
         let peer = SecretKey::generate().public();
         let predecessor_id = Uuid::new_v4();
-        let first = registry
-            .try_install(peer, predecessor_id)
-            .expect("the first candidate should claim the peer");
+        let first = registry.install(peer, predecessor_id);
         let first_resolution = registry
             .claim_terminal_resolution(peer, predecessor_id)
             .expect("the predecessor should defer its terminal outcome");
@@ -327,9 +321,7 @@ mod tests {
         drop(first);
         first_resolution.completed().await;
 
-        let second = registry
-            .try_install(peer, predecessor_id)
-            .expect("an aborted candidate should be replaceable");
+        let second = registry.install(peer, predecessor_id);
         let second_resolution = registry
             .resolution_for(peer, predecessor_id)
             .expect("the replacement candidate should inherit predecessor resolution");
@@ -356,9 +348,7 @@ mod tests {
         let registry = PendingSessionCandidateRegistry::default();
         let peer = SecretKey::generate().public();
         let predecessor_id = Uuid::new_v4();
-        let first = registry
-            .try_install(peer, predecessor_id)
-            .expect("the first candidate should claim the peer");
+        let first = registry.install(peer, predecessor_id);
         let first_resolution = registry
             .claim_terminal_resolution(peer, predecessor_id)
             .expect("the predecessor should defer its terminal outcome");
@@ -366,9 +356,7 @@ mod tests {
         drop(first);
         first_resolution.completed().await;
 
-        let second = registry
-            .try_install(peer, predecessor_id)
-            .expect("the viable successor should replace the aborted candidate");
+        let second = registry.install(peer, predecessor_id);
         let second_resolution = registry
             .resolution_for(peer, predecessor_id)
             .expect("the predecessor should observe the viable successor");
@@ -395,9 +383,7 @@ mod tests {
         let registry = PendingSessionCandidateRegistry::default();
         let peer = SecretKey::generate().public();
         let predecessor_id = Uuid::new_v4();
-        let candidate = registry
-            .try_install(peer, predecessor_id)
-            .expect("the candidate should claim the peer");
+        let candidate = registry.install(peer, predecessor_id);
         let resolution = registry
             .claim_terminal_resolution(peer, predecessor_id)
             .expect("the predecessor should defer its terminal outcome");
