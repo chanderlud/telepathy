@@ -154,17 +154,16 @@ where
             let result = self.session_inner(contact, &mut io).await;
 
             match (result, contact.is_room_only) {
-                // the session was stopped
-                (Ok(false), _) => break,
-                // room only sessions never continue
-                (Ok(true), true) => {
-                    info!(event = "session_room_only_completed", peer.id = %contact.peer_id);
+                (Ok(step), room_only) if !step.keeps_session(room_only) => {
+                    if step == SessionStep::LegFinished {
+                        info!(event = "session_room_only_completed", peer.id = %contact.peer_id);
+                    }
                     break;
                 }
-                // normal session continue
-                (Ok(true), false) => {
+                (Ok(SessionStep::LegFinished), _) => {
                     debug!(event = "session_continuing_after_call");
                 }
+                (Ok(_), _) => {}
                 (Err(error), room_only) => {
                     let peer = contact.peer_id;
                     let call_slot = &self.call_slot;
@@ -258,20 +257,29 @@ where
         }
     }
 
-    /// The inner logic of a session that may execute many times
-    /// Returns true if the session should continue
+    /// One step of the idle loop: waits for the next event on the session and handles it.
     #[instrument(
         name = "session.iter",
         skip_all,
         fields(peer.id = %contact.peer_id, room.hash = field::Empty, room.generation = field::Empty)
     )]
-    async fn session_inner(&self, contact: &Contact, io: &mut SessionIo<'_>) -> Result<bool> {
+    async fn session_inner(
+        &self,
+        contact: &Contact,
+        io: &mut SessionIo<'_>,
+    ) -> Result<SessionStep> {
         info!(event = "session_waiting_for_event");
 
         select! {
             _ = io.state.stop_session.cancelled() => {
                 info!(event = "session_stopped");
-                Ok(false)
+                Ok(SessionStep::Stop)
+            },
+            // A session that exists only for a room member has nothing left to wait for
+            // once no room admits the member. Its keepalives would otherwise hold it.
+            _ = self.rooms.no_longer_admits(&contact.peer_id), if contact.is_room_only => {
+                info!(event = "session_room_only_room_ended");
+                Ok(SessionStep::Stop)
             },
             result = read_session_message(&mut io.buffered_message, io.recv) => {
                 info!(event = "session_message_received", ?result);
@@ -293,7 +301,7 @@ where
                         if !audio_header.is_valid() {
                             warn!(event = "invalid_audio_header_rejected");
                             io.send.enqueue(&reject)?;
-                            return Ok(false);
+                            return Ok(SessionStep::Stop);
                         }
                         if !ringtone_is_within_limit(&ringtone) {
                             warn!(
@@ -302,7 +310,7 @@ where
                                 limit = MAX_RINGTONE_LENGTH
                             );
                             io.send.enqueue(&reject)?;
-                            return Ok(false);
+                            return Ok(SessionStep::Stop);
                         }
 
                         // One deadline per offer, from its first receipt on any session
@@ -317,7 +325,7 @@ where
                             .map_or(offer.deadline, |(_, deadline)| deadline.min(offer.deadline));
                         if offer.is_withdrawn() {
                             info!(event = "incoming_offer_withdrawn_discarded", peer.id = %peer, offer.id = offered);
-                            return Ok(true);
+                            return Ok(SessionStep::Continue);
                         }
                         if Instant::now() >= offer_deadline_on_arrival
                             && !self
@@ -329,7 +337,7 @@ where
                                 offer_id: offered,
                                 reason: RejectReason::Unanswered,
                             });
-                            return Ok(true);
+                            return Ok(SessionStep::Continue);
                         }
 
                         remote_audio_header = audio_header;
@@ -340,7 +348,7 @@ where
                             other_ringtone = ringtone;
                         }
                     },
-                    ProtocolMessage::KeepAlive => return Ok(true),
+                    ProtocolMessage::KeepAlive => return Ok(SessionStep::Continue),
                     // A withdrawal outside any negotiation names an offer whose prompt
                     // is parked for a replacement session, or one not yet seen here (its
                     // Hello may still be in flight on another connection).
@@ -351,7 +359,7 @@ where
                         } else {
                             debug!(event = "offer_withdrawn_without_prompt", peer.id = %peer, offer.id = offer_id);
                         }
-                        return Ok(true);
+                        return Ok(SessionStep::Continue);
                     }
                     // An answer the peer sent after this side's negotiation for that
                     // offer had already ended.
@@ -359,13 +367,13 @@ where
                     | ProtocolMessage::Reject { .. }
                     | ProtocolMessage::Busy { .. }) => {
                         info!(event = "stale_offer_answer_ignored", peer.id = %peer, offer.id = message.answered_offer());
-                        return Ok(true);
+                        return Ok(SessionStep::Continue);
                     }
                     message => {
                         if io.state.unexpected_messages.may_log() {
                             warn!(event = "session_message_unexpected", ?message);
                         }
-                        return Ok(true);
+                        return Ok(SessionStep::Continue);
                     }
                 }
 
@@ -392,7 +400,7 @@ where
                         },
                     )
                     .await?;
-                Ok(outcome.to_outcome())
+                Ok(outcome.to_step())
             }
             _ = io.state.start_call_requested(&self.call_slot, StartPermitUse::Dial) => {
                 let room = self.rooms.active_for(&contact.peer_id).await;
@@ -409,19 +417,19 @@ where
                         },
                     )
                     .await?;
-                Ok(outcome.to_outcome())
+                Ok(outcome.to_step())
             }
             _ = io.state.reconcile_room_call.notified() => {
                 let Some(expected_generation) = io.state.take_room_reconcile_generation() else {
                     debug!(event = "room_reconcile_call_discarded_missing_generation");
-                    return Ok(true);
+                    return Ok(SessionStep::Continue);
                 };
                 let Some(room) = self.rooms.active_for(&contact.peer_id).await
                     .filter(|room| room.generation == expected_generation)
                 else {
                     debug!(event = "room_reconcile_call_discarded_stale_generation",
                         expected_room_generation = expected_generation);
-                    return Ok(true);
+                    return Ok(SessionStep::Continue);
                 };
                 Span::current().record("room.hash", room.hash);
                 Span::current().record("room.generation", room.generation);
@@ -434,13 +442,41 @@ where
                         },
                     )
                     .await?;
-                Ok(outcome.to_outcome())
+                Ok(outcome.to_step())
             }
             _ = io.keep_alive.tick() => {
                 debug!(event = "session_keep_alive_sent");
                 io.send.enqueue(&ProtocolMessage::KeepAlive)?;
-                Ok(true)
+                Ok(SessionStep::Continue)
             },
+        }
+    }
+}
+
+/// What one step of the idle loop did, which decides whether the session waits for
+/// another event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SessionStep {
+    /// Routine traffic that neither started nor ended a call: a keepalive either way, a
+    /// withdrawal, an answer or a notification for something already over, or an offer
+    /// discarded before any negotiation.
+    Continue,
+    /// A negotiation ran to its end, with or without a call or a room leg.
+    LegFinished,
+    /// The session was stopped, its peer sent an offer no app sends, or the room it
+    /// existed for is over.
+    Stop,
+}
+
+impl SessionStep {
+    /// Whether the session waits for another event. A contact's session outlives its
+    /// calls. A session that exists only for a room member carries one leg and ends with
+    /// it, and routine traffic before that leg leaves it waiting.
+    fn keeps_session(self, room_only: bool) -> bool {
+        match self {
+            Self::Continue => true,
+            Self::LegFinished => !room_only,
+            Self::Stop => false,
         }
     }
 }
@@ -504,5 +540,25 @@ mod tests {
         };
 
         assert!(!ringtone_is_within_limit(&ringtone));
+    }
+
+    /// Only a stop ends a contact's session. A session that exists for a room member
+    /// also ends with its one leg, and never on routine traffic.
+    #[test]
+    fn routine_traffic_never_ends_a_session() {
+        let cases = [
+            // (step, a contact's session waits on, a room member's session waits on)
+            (SessionStep::Continue, true, true),
+            (SessionStep::LegFinished, true, false),
+            (SessionStep::Stop, false, false),
+        ];
+        for (step, contact, room_member) in cases {
+            assert_eq!(step.keeps_session(false), contact, "{step:?} for a contact");
+            assert_eq!(
+                step.keeps_session(true),
+                room_member,
+                "{step:?} for a room member"
+            );
+        }
     }
 }

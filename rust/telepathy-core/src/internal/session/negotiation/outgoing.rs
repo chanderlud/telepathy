@@ -17,7 +17,7 @@ use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::room::RoomIdentity;
 use crate::internal::session::Sessions;
-use crate::internal::session::idle::{SessionIo, read_session_message};
+use crate::internal::session::idle::{SessionIo, SessionStep, read_session_message};
 use crate::internal::{HELLO_TIMEOUT, OFFER_ANSWER_MARGIN};
 use crate::types::{CallState, Contact};
 use std::time::Duration;
@@ -566,17 +566,20 @@ enum HelloResponse {
 
 /// Outcome of [`Sessions::negotiate_outgoing_call`], mapped by [`Sessions::session_inner`].
 pub(in crate::internal::session) enum OutgoingNegotiationOutcome {
-    /// Handshake finished; session loop continues (`Ok(true)`).
+    /// Handshake finished.
     HandshakeComplete,
-    /// Call ended before handshake; session loop continues (`Ok(true)`).
+    /// Call ended before handshake.
     CallEnded,
-    /// Session was stopped during negotiation; exit session loop (`Ok(false)`).
+    /// Session was stopped during negotiation; exit session loop.
     SessionStopped,
 }
 
 impl OutgoingNegotiationOutcome {
-    pub(in crate::internal::session) fn to_outcome(&self) -> bool {
-        !matches!(self, Self::SessionStopped)
+    pub(in crate::internal::session) fn to_step(&self) -> SessionStep {
+        match self {
+            Self::SessionStopped => SessionStep::Stop,
+            _ => SessionStep::LegFinished,
+        }
     }
 }
 
