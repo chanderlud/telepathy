@@ -10,7 +10,7 @@ use iroh::tls::CaTlsConfig;
 pub use iroh::{PublicKey, SecretKey};
 use serde::{Serialize, Serializer};
 use speedy::{Readable, Writable};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::ops::RangeInclusive;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -425,7 +425,10 @@ impl Default for NetworkSettings {
     fn default() -> Self {
         Self {
             listen_port: 0,
-            bind_addresses: vec![Ipv4Addr::UNSPECIFIED.to_string()],
+            bind_addresses: vec![
+                Ipv4Addr::UNSPECIFIED.to_string(),
+                Ipv6Addr::UNSPECIFIED.to_string(),
+            ],
             relays: None,
             dns: None,
             pkarr_relay: None,
@@ -609,10 +612,18 @@ impl NetworkConfig {
         NetworkSettings::from(&self.values().settings)
     }
 
-    /// Replaces the user's settings for every endpoint built afterwards. Returns the ones
-    /// that were in place.
-    pub(crate) fn replace(&self, settings: ParsedNetworkSettings) -> ParsedNetworkSettings {
-        std::mem::replace(&mut self.values().settings, settings)
+    /// Replaces the user's settings for every endpoint built afterwards, if `admit` succeeds.
+    /// They stay locked meanwhile, so no endpoint is built from refused settings, and one
+    /// that `admit` sets off is built from the new ones.
+    pub(crate) fn replace_if_admitted<T, E>(
+        &self,
+        settings: ParsedNetworkSettings,
+        admit: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut values = self.values();
+        let admitted = admit()?;
+        values.settings = settings;
+        Ok(admitted)
     }
 
     /// Replaces the relay map with `relays` as given, keeping per-relay settings a URL
