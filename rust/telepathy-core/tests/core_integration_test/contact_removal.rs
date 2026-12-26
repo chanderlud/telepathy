@@ -1,5 +1,5 @@
-//! Removing a contact retires only that contact. A per-peer revision and token
-//! keep the protections a whole-runtime replacement used to give for free.
+//! Removing a contact retires only that contact. A per-peer token keeps the
+//! protections a whole-runtime replacement used to give for free.
 //!
 //! Coverage rows C9 and C10 of phase 3 of
 //! docs/plans/2026-12-18-002-fix-network-race-audit-findings-plan.md. Each must
@@ -99,7 +99,7 @@ async fn poll_once_pending<F: Future>(future: std::pin::Pin<&mut F>) -> bool {
 /// C9 (guard): a public start records the contact, then a removal of that
 /// contact lands while the start waits for the runtime, then the start submits.
 /// The start must be refused and nothing may dial the removed contact. Without
-/// the peer revision the submit sees an unchanged runtime revision and dials.
+/// the check of the peer token the submit sees an unchanged runtime revision and dials.
 #[tokio::test(flavor = "multi_thread")]
 async fn contact_removal_supersedes_a_start_recorded_before_it() {
     init_test_tracing();
