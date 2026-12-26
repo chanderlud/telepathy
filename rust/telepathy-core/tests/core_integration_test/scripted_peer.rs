@@ -384,10 +384,19 @@ impl ScriptedPeer {
     }
 
     /// Sends an audio datagram that is too short to hold a sequence number.
-    pub(super) fn send_short_datagram(&self) {
+    pub(super) async fn send_short_datagram(&self) {
         self.connection
-            .send_datagram(tokio_util::bytes::Bytes::from_static(&[0; 2]))
+            .send_datagram_wait(tokio_util::bytes::Bytes::from_static(&[0; 2]))
+            .await
             .expect("send a short datagram");
+    }
+
+    /// Sends the audio keep-alive tag and a sequence floor of zero.
+    pub(super) async fn send_audio_keep_alive(&self) {
+        self.connection
+            .send_datagram_wait(tokio_util::bytes::Bytes::from_static(&[1, 0, 0, 0, 0]))
+            .await
+            .expect("send an audio keep-alive");
     }
 
     /// Hangs up the current call.
