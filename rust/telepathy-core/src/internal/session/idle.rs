@@ -178,16 +178,21 @@ where
                     // terminalization and the replacement re-drives the call — instead of
                     // ending the call just before the replacement installs. When a deferred
                     // candidate is already parked on this session, the existing candidate
-                    // resolution owns preservation and must not be delayed.
-                    if matches!(call_slot.current(), CallSlotState::PendingOutgoing)
-                        && error.is_session_critical()
-                        && !directory.has_candidate(peer, state.id).await
+                    // resolution owns preservation, and the wait returns at once.
+                    let pending_call = call_slot.snapshot().ok().filter(|call| {
+                        call.state == CallSlotState::PendingOutgoing
+                            && call.direct_peer == Some(peer)
+                    });
+                    if error.is_session_critical()
+                        && let Some(pending_call) = pending_call
                     {
                         self.wait_for_pending_outgoing_replacement(
                             directory,
                             peer,
                             state.id,
+                            pending_call,
                             Instant::now() + PENDING_OUTGOING_REPLACEMENT_GRACE,
+                            false,
                         )
                         .await;
                     }

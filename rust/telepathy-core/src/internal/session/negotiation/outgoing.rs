@@ -122,12 +122,17 @@ where
                     }
                     _ => None,
                 };
-                if let Some(deadline) = replacement_deadline {
+                let own_call = pending_slot
+                    .as_ref()
+                    .and_then(|slot| slot.release_snapshot());
+                if let (Some(deadline), Some(own_call)) = (replacement_deadline, own_call) {
                     let wait = select! {
                                             wait = self.wait_for_pending_outgoing_replacement(
                     io.directory, args.contact.peer_id,
                                                 io.state.id,
+                                                own_call,
                                                 deadline,
+                                                true,
                                             ) => wait,
                                             _ = self.call_slot.hang_up_requested(args.contact.peer_id) => {
                                                 info!(event = "end_call_notified_waiting_replacement");
@@ -145,9 +150,6 @@ where
                         }
                         PendingOutgoingWait::CandidateRegistered => {
                             info!(event = "goodbye_preserved_for_candidate", peer.id = %args.contact.peer_id);
-                            io.directory
-                                .claim_terminal_resolution(args.contact.peer_id, io.state.id)
-                                .await;
                             return Ok(HelloResponse::LeftToCandidate);
                         }
                         PendingOutgoingWait::Elapsed => {}

@@ -391,3 +391,72 @@ async fn failed_directory_signals_the_sessions_and_candidates_it_held() {
         "a deferred candidate must not wait on a directory that is gone"
     );
 }
+
+/// A pending outgoing call that waits for a replacement hears of one that arrives after
+/// it looked, because it subscribed in the turn that found none.
+#[tokio::test]
+async fn a_replacement_that_arrives_after_the_look_wakes_the_waiting_call() {
+    let slot = CallSlot::default();
+    let directory = spawn_directory(&slot);
+    let amara = SecretKey::generate().public();
+    let bjorn = SecretKey::generate().public();
+    let calling = publish(&directory, amara).await;
+
+    // A deferred candidate behind the calling session.
+    let Some(Replacement::Wait(changes)) =
+        directory.replacement_for(amara, calling.id, false).await
+    else {
+        panic!("nothing replaces the session yet");
+    };
+    assert!(!changes.has_changed().unwrap());
+    let Admission::Deferred {
+        candidate: lease, ..
+    } = directory
+        .admit(amara, session(), false, Default::default())
+        .await
+    else {
+        panic!("a losing connection must wait behind the live session");
+    };
+    assert!(
+        changes.has_changed().unwrap(),
+        "the candidate must wake the call without another look"
+    );
+    assert!(matches!(
+        directory.replacement_for(amara, calling.id, false).await,
+        Some(Replacement::Candidate)
+    ));
+    // The look that leaves the call to the candidate makes it owe the call's end.
+    assert!(matches!(
+        directory.replacement_for(amara, calling.id, true).await,
+        Some(Replacement::Candidate)
+    ));
+    drop(lease);
+    let Retirement::WaitForCandidate(resolution) =
+        directory.retire(amara, calling.id, None).await.unwrap()
+    else {
+        panic!("a candidate that owes the call's end stays until the session retires");
+    };
+    assert!(resolution.aborted_with_terminal());
+
+    // A session that replaces the calling one outright.
+    let calling = publish(&directory, bjorn).await;
+    let Some(Replacement::Wait(changes)) = directory.replacement_for(bjorn, calling.id, true).await
+    else {
+        panic!("nothing replaces the session yet");
+    };
+    publish(&directory, bjorn).await;
+    assert!(changes.has_changed().unwrap());
+    assert!(matches!(
+        directory.replacement_for(bjorn, calling.id, true).await,
+        Some(Replacement::Replaced)
+    ));
+
+    // A closed directory has nothing to wait for.
+    directory.close().await;
+    assert!(
+        directory
+            .replacement_for(bjorn, calling.id, true)
+            .await
+            .is_none()
+    );
+}
