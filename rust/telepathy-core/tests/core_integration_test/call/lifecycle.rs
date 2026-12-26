@@ -9,12 +9,14 @@ use crate::common::{
     wait_for_log_line, wait_for_sessions, wait_for_slot_idle, wait_for_slot_owned_by,
     wait_for_stable_session_pair,
 };
+use crate::scripted_peer::{
+    ScriptedControl, bind_scripted_peer, open_scripted_session, open_scripted_session_with_window,
+    read_scripted_control, send_scripted_control,
+};
 use crate::signals::Gate;
 
-use futures_util::{SinkExt, StreamExt};
-use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
-use iroh::{Endpoint, PublicKey, RelayMap, RelayMode, SecretKey};
-use speedy::Writable;
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::{Endpoint, PublicKey, RelayMap, SecretKey};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
@@ -904,98 +906,6 @@ async fn stale_incoming_owner_cannot_release_replacement_matched_generation() {
     client_b.telepathy.shutdown().await;
 }
 
-// The session control protocol is crate-private. Script only the messages these
-// tests need, over the same Iroh ALPN and length-delimited stream as a real peer.
-use crate::scripted_peer::{SESSION_ALPN, open_scripted_session_with_window};
-const CONTROL_HELLO: u32 = 0;
-const CONTROL_GOODBYE: u32 = 4;
-const CONTROL_KEEP_ALIVE: u32 = 6;
-
-#[derive(Clone, Writable)]
-enum ScriptedControl {
-    #[speedy(tag = 0)]
-    Hello {
-        ringtone: Option<Vec<u8>>,
-        sample_rate: u32,
-        codec_enabled: bool,
-        vbr: bool,
-        residual_bits: f64,
-        room_hash: Option<u64>,
-        offer_id: u64,
-    },
-    #[speedy(tag = 6)]
-    KeepAlive,
-}
-
-async fn bind_scripted_peer(relays: &RelayMap, key: SecretKey) -> Endpoint {
-    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-    provider.kx_groups = vec![
-        rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
-        rustls::crypto::aws_lc_rs::kx_group::X25519,
-    ];
-    Endpoint::builder(presets::Empty)
-        .secret_key(key)
-        .crypto_provider(Arc::new(provider))
-        .alpns(vec![SESSION_ALPN.to_vec()])
-        .relay_mode(RelayMode::Custom(relays.clone()))
-        .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
-        .address_lookup(common::shared_address_lookup().clone())
-        .bind()
-        .await
-        .expect("bind the scripted peer")
-}
-
-async fn open_scripted_session(
-    endpoint: &Endpoint,
-    peer: PublicKey,
-) -> (
-    Connection,
-    FramedWrite<SendStream, LengthDelimitedCodec>,
-    FramedRead<RecvStream, LengthDelimitedCodec>,
-) {
-    tokio::time::timeout(Duration::from_secs(15), async {
-        let connection = endpoint.connect(peer, SESSION_ALPN).await.unwrap();
-        let (send, recv) = connection.open_bi().await.unwrap();
-        let codec = LengthDelimitedCodec::builder()
-            .length_field_type::<u64>()
-            .to_owned();
-        let mut send = codec.new_write(send);
-        send_scripted_control(&mut send, ScriptedControl::KeepAlive).await;
-        (connection, send, codec.new_read(recv))
-    })
-    .await
-    .expect("open a scripted control stream")
-}
-
-async fn send_scripted_control(
-    send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
-    message: ScriptedControl,
-) {
-    send.send(tokio_util::bytes::Bytes::from(
-        message.write_to_vec().unwrap(),
-    ))
-    .await
-    .expect("send a scripted control message");
-}
-
-async fn read_scripted_control_tag(recv: &mut FramedRead<RecvStream, LengthDelimitedCodec>) -> u32 {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let frame = recv
-                .next()
-                .await
-                .expect("control frame")
-                .expect("read control frame");
-            let tag = u32::from_le_bytes(frame[..4].try_into().unwrap());
-            if tag != CONTROL_KEEP_ALIVE {
-                return tag;
-            }
-        }
-    })
-    .await
-    .expect("receive a control message other than KeepAlive")
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn deferred_collision_before_prompt_preserves_original_call() {
     init_test_tracing();
@@ -1063,9 +973,11 @@ async fn deferred_collision_before_prompt_preserves_original_call() {
         .start_call(&contact_b)
         .await
         .expect("original caller should start the pending outgoing call");
-    assert_eq!(
-        read_scripted_control_tag(&mut predecessor_recv).await,
-        CONTROL_HELLO,
+    assert!(
+        matches!(
+            read_scripted_control(&mut predecessor_recv).await,
+            ScriptedControl::Hello { .. }
+        ),
         "the predecessor must receive the original offer before the collision"
     );
     let pending_owner = client_a.telepathy.call_slot().snapshot();
@@ -1209,9 +1121,11 @@ async fn aborted_deferred_collision_terminalizes_original_call_once() {
         .start_call(&contact_b)
         .await
         .expect("original caller should start the pending call");
-    assert_eq!(
-        read_scripted_control_tag(&mut predecessor_recv).await,
-        CONTROL_HELLO,
+    assert!(
+        matches!(
+            read_scripted_control(&mut predecessor_recv).await,
+            ScriptedControl::Hello { .. }
+        ),
         "the predecessor must receive the original offer before the collision"
     );
     let pending_owner = client_a.telepathy.call_slot().snapshot();
@@ -3438,9 +3352,11 @@ async fn accepted_prompt_on_stale_session_aborts_before_hello_ack() {
     .await;
     let winner = fixture.land_winning_dial().await;
 
-    assert_eq!(
-        read_scripted_control_tag(&mut fixture.old_recv).await,
-        CONTROL_GOODBYE,
+    assert!(
+        matches!(
+            read_scripted_control(&mut fixture.old_recv).await,
+            ScriptedControl::Goodbye { .. }
+        ),
         "the accepted predecessor must abort before any HelloAck is sent"
     );
     wait_for_log_line(
