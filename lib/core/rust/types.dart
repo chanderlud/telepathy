@@ -9,8 +9,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'types.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `clamp_contact_output_volume`, `contact_output_volume_from_parts`, `contact_output_volume_in_range`, `field_error`, `formats`, `new`, `parse_bind_addresses`, `poison_field_error`, `prepare_video_receiver`, `prepare_video_sender`, `relay_map_from_urls`, `serialize_timestamp_rfc3339_utc`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ScreenshareConfigDisk`
+// These functions are ignored because they are not marked as `pub`: `clamp_contact_output_volume`, `contact_output_volume_from_parts`, `contact_output_volume_in_range`, `field_error`, `formats`, `new`, `parse_bind_addresses`, `poison_field_error`, `prepare_video_receiver`, `prepare_video_sender`, `relay_map_from_urls`, `serialize_timestamp_rfc3339_utc`, `video_capabilities`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ScreenshareConfigDisk`, `VideoCapabilities`, `VideoCapabilityAvailability`, `VideoSourceCapability`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `hash`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `speedy_convert_slice_endianness`, `speedy_convert_slice_endianness`, `speedy_flip_endianness`, `speedy_flip_endianness`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_slice_as_bytes`, `speedy_slice_as_bytes`, `speedy_slice_from_bytes`, `speedy_slice_from_bytes`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `set_address_lookup`, `set_relay_map`, `set_tls_config`
 
@@ -202,8 +202,6 @@ abstract class ScreenshareConfig implements RustOpaqueInterface {
       required int bitrate,
       required int framerate,
       int? height});
-
-  Future<VideoCapabilities> videoCapabilities();
 }
 
 @freezed
@@ -544,48 +542,6 @@ class Statistics {
           loss == other.loss;
 }
 
-class VideoCapabilities {
-  final VideoCapabilityAvailability send;
-  final VideoCapabilityAvailability receive;
-  final List<VideoSourceCapability> sendSources;
-  final List<VideoMediaFormat> receiveFormats;
-
-  const VideoCapabilities({
-    required this.send,
-    required this.receive,
-    required this.sendSources,
-    required this.receiveFormats,
-  });
-
-  @override
-  int get hashCode =>
-      send.hashCode ^
-      receive.hashCode ^
-      sendSources.hashCode ^
-      receiveFormats.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is VideoCapabilities &&
-          runtimeType == other.runtimeType &&
-          send == other.send &&
-          receive == other.receive &&
-          sendSources == other.sendSources &&
-          receiveFormats == other.receiveFormats;
-}
-
-@freezed
-sealed class VideoCapabilityAvailability with _$VideoCapabilityAvailability {
-  const VideoCapabilityAvailability._();
-
-  const factory VideoCapabilityAvailability.available() =
-      VideoCapabilityAvailability_Available;
-  const factory VideoCapabilityAvailability.unavailable(
-    VideoUnavailable field0,
-  ) = VideoCapabilityAvailability_Unavailable;
-}
-
 enum VideoCodec {
   h264,
   hevc,
@@ -700,27 +656,6 @@ class VideoSessionIdentity {
 enum VideoSource {
   display,
   ;
-}
-
-class VideoSourceCapability {
-  final VideoSource source;
-  final List<VideoMediaFormat> formats;
-
-  const VideoSourceCapability({
-    required this.source,
-    required this.formats,
-  });
-
-  @override
-  int get hashCode => source.hashCode ^ formats.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is VideoSourceCapability &&
-          runtimeType == other.runtimeType &&
-          source == other.source &&
-          formats == other.formats;
 }
 
 @freezed

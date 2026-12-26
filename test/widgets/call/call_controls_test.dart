@@ -65,21 +65,6 @@ VideoSessionIdentity _identity() => VideoSessionIdentity(
       ),
     );
 
-VideoCapabilities _capabilities({required bool available}) => VideoCapabilities(
-      send: available
-          ? const VideoCapabilityAvailability.available()
-          : const VideoCapabilityAvailability.unavailable(
-              VideoUnavailable.runtimeUnavailable(),
-            ),
-      receive: const VideoCapabilityAvailability.available(),
-      sendSources: available
-          ? const [
-              VideoSourceCapability(source: VideoSource.display, formats: [])
-            ]
-          : const [],
-      receiveFormats: const [],
-    );
-
 Future<AudioSettingsController> _pumpControls(
   WidgetTester tester, {
   required StateController state,
@@ -132,12 +117,15 @@ void _publish(
 
 final _shareButton = buttonOf(find.bySemanticsLabel('Screenshare icon'));
 
+final FakeContact _desktop =
+    FakeContact(id: 'desktop-peer', contactNickname: 'Desktop');
+int _calls = 0;
+
+/// Starts another call with the same contact.
 void _callDesktop(StateController state) {
   state
-    ..setPendingContact(
-      FakeContact(id: 'desktop-peer', contactNickname: 'Desktop'),
-    )
-    ..promotePendingCall();
+    ..setAcceptedCall(_desktop, ++_calls)
+    ..handleConnectedEvent();
 }
 
 void main() {
@@ -281,8 +269,6 @@ void main() {
     await _pumpControls(tester,
         state: state,
         actions: VideoControlActions(
-          videoCapabilities: () async => _capabilities(available: true),
-          isSourceConfigured: (_) async => true,
           requestDisplay: (_) async {
             requestCalls += 1;
             return VideoStartOutcome.requested(identity);
@@ -318,8 +304,6 @@ void main() {
     await _pumpControls(tester,
         state: state,
         actions: VideoControlActions(
-          videoCapabilities: () async => _capabilities(available: true),
-          isSourceConfigured: (_) async => true,
           requestDisplay: (_) async => VideoStartOutcome.requested(_identity()),
           stop: (_) async => VideoStopOutcome.stopped,
         ));
@@ -343,8 +327,6 @@ void main() {
       )
       ..promotePendingCall();
     final actions = VideoControlActions(
-      videoCapabilities: () async => _capabilities(available: true),
-      isSourceConfigured: (_) async => true,
       requestDisplay: (_) async => const VideoStartOutcome.unavailable(
         VideoUnavailable.runtimeUnavailable(),
       ),
@@ -359,8 +341,7 @@ void main() {
     expect(state.isSendingScreenshare, isFalse);
   });
 
-  testWidgets(
-      'two stop clicks stop the captured identity once without preflight',
+  testWidgets('two stop clicks stop the captured identity once',
       (tester) async {
     final state = StateController();
     _callDesktop(state);
@@ -368,16 +349,10 @@ void main() {
     _publish(state, identity, VideoPhase.active);
     final stopping = Completer<VideoStopOutcome>();
     final stopped = <VideoSessionIdentity>[];
-    var probes = 0;
     var starts = 0;
     await _pumpControls(tester,
         state: state,
         actions: VideoControlActions(
-          videoCapabilities: () async {
-            probes++;
-            return _capabilities(available: false);
-          },
-          isSourceConfigured: (_) async => false,
           requestDisplay: (_) async {
             starts++;
             return VideoStartOutcome.requested(identity);
@@ -391,7 +366,6 @@ void main() {
     await tester.tap(_shareButton);
     await tester.tap(_shareButton);
     await tester.pump();
-    expect(probes, 0);
     expect(stopped, [identity]);
     expect(starts, 0);
     stopping.complete(VideoStopOutcome.notFound);
@@ -399,73 +373,39 @@ void main() {
     _expectNoDialog(tester);
   });
 
-  testWidgets(
-      'a start click cannot become a stop while its capability probe is pending',
-      (tester) async {
+  testWidgets('two start clicks request one share', (tester) async {
     final state = StateController();
     _callDesktop(state);
-    final capabilities = Completer<VideoCapabilities>();
+    final response = Completer<VideoStartOutcome>();
     var starts = 0;
     var stops = 0;
     await _pumpControls(tester,
         state: state,
         actions: VideoControlActions(
-          videoCapabilities: () => capabilities.future,
-          isSourceConfigured: (_) async => true,
-          requestDisplay: (_) async {
+          requestDisplay: (_) {
             starts++;
-            return VideoStartOutcome.requested(_identity());
+            return response.future;
           },
           stop: (_) async {
             stops++;
             return VideoStopOutcome.stopped;
           },
         ));
+    // Two clicks land before the controls rebuild, and the offer is out before
+    // the request returns.
     await tester.tap(_shareButton);
-    _publish(state, _identity(), VideoPhase.active);
-    capabilities.complete(_capabilities(available: true));
+    await tester.tap(_shareButton);
+    _publish(state, _identity(), VideoPhase.offering);
     await tester.pump();
-    expect(starts, 0);
+    await tester.tap(_shareButton);
+    response.complete(VideoStartOutcome.requested(_identity()));
+    await tester.pumpAndSettle();
+
+    expect(starts, 1);
     expect(stops, 0);
     expect(state.isSendingScreenshare, isTrue);
+    _expectNoDialog(tester);
   });
-
-  for (final redial in [false, true]) {
-    testWidgets(
-        'configuration check cannot start sharing after hangup (redial=$redial)',
-        (tester) async {
-      final state = StateController();
-      _callDesktop(state);
-      final configured = Completer<bool>();
-      var checks = 0;
-      var starts = 0;
-      await _pumpControls(tester,
-          state: state,
-          actions: VideoControlActions(
-            videoCapabilities: () async => _capabilities(available: true),
-            isSourceConfigured: (_) {
-              checks++;
-              return configured.future;
-            },
-            requestDisplay: (_) async {
-              starts++;
-              return VideoStartOutcome.requested(_identity());
-            },
-            stop: (_) async => VideoStopOutcome.stopped,
-          ));
-      // Two clicks land before the controls rebuild.
-      await tester.tap(_shareButton);
-      await tester.tap(_shareButton);
-      await tester.pump();
-      state.endOfCall();
-      if (redial) _callDesktop(state);
-      configured.complete(true);
-      await tester.pump(const Duration(seconds: 1));
-      expect(checks, 1);
-      expect(starts, 0);
-      expect(tester.takeException(), isNull);
-    });
-  }
 
   testWidgets(
       'a delayed start outcome cannot show an error in a new call to the same peer',
@@ -477,8 +417,6 @@ void main() {
     await _pumpControls(tester,
         state: state,
         actions: VideoControlActions(
-          videoCapabilities: () async => _capabilities(available: true),
-          isSourceConfigured: (_) async => true,
           requestDisplay: (_) {
             requests++;
             return response.future;
@@ -505,8 +443,6 @@ void main() {
     await _pumpControls(tester,
         state: state,
         actions: VideoControlActions(
-          videoCapabilities: () async => _capabilities(available: true),
-          isSourceConfigured: (_) async => true,
           requestDisplay: (_) => response.future,
           stop: (_) async => VideoStopOutcome.stopped,
         ));
@@ -542,8 +478,6 @@ void main() {
       await _pumpControls(tester,
           state: state,
           actions: VideoControlActions(
-            videoCapabilities: () async => _capabilities(available: true),
-            isSourceConfigured: (_) async => true,
             requestDisplay: (_) async => outcome,
             stop: (_) async => VideoStopOutcome.notFound,
           ));
@@ -577,36 +511,18 @@ void main() {
       'Select a valid screenshare configuration in settings.'
     ),
   ]) {
-    for (final atProbe in [true, false]) {
-      testWidgets(
-          'reports ${reason.runtimeType} from ${atProbe ? 'probe' : 'start'}',
-          (tester) async {
-        final state = StateController();
-        _callDesktop(state);
-        var starts = 0;
-        await _pumpControls(tester,
-            state: state,
-            actions: VideoControlActions(
-              videoCapabilities: () async => atProbe
-                  ? VideoCapabilities(
-                      send: VideoCapabilityAvailability.unavailable(reason),
-                      receive: const VideoCapabilityAvailability.available(),
-                      sendSources: const [],
-                      receiveFormats: const [],
-                    )
-                  : _capabilities(available: true),
-              isSourceConfigured: (_) async => true,
-              requestDisplay: (_) async {
-                starts++;
-                return VideoStartOutcome.unavailable(reason);
-              },
-              stop: (_) async => VideoStopOutcome.stopped,
-            ));
-        await tester.tap(_shareButton);
-        await tester.pumpAndSettle();
-        expect(find.text(message), findsOneWidget);
-        expect(starts, atProbe ? 0 : 1);
-      });
-    }
+    testWidgets('explains ${reason.runtimeType}', (tester) async {
+      final state = StateController();
+      _callDesktop(state);
+      await _pumpControls(tester,
+          state: state,
+          actions: VideoControlActions(
+            requestDisplay: (_) async => VideoStartOutcome.unavailable(reason),
+            stop: (_) async => VideoStopOutcome.stopped,
+          ));
+      await tester.tap(_shareButton);
+      await tester.pumpAndSettle();
+      expect(find.text(message), findsOneWidget);
+    });
   }
 }
