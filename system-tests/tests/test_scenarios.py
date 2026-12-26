@@ -2295,19 +2295,28 @@ async def test_hang_up_right_before_a_manager_restart_stops_the_ringing(
             timeout=30.0,
             description=f"bob rings in round {round_index}",
         )
+        rings_since = asyncio.get_running_loop().time()
 
-        await _send_ok(alice, "alice", {"cmd": "end_call", "args": {}})
-        await _send_ok(alice, "alice", {"cmd": "restart_manager", "args": {}}, timeout=30.0)
+        async def hang_up_and_restart() -> None:
+            await _send_ok(alice, "alice", {"cmd": "end_call", "args": {}})
+            await _send_ok(
+                alice, "alice", {"cmd": "restart_manager", "args": {}}, timeout=30.0
+            )
 
+        async def ringing_time() -> float:
+            await _wait_for_message_since(
+                bob,
+                bob_index,
+                lambda message: message.get("type") == "accept_call_canceled"
+                and message.get("request_id") == prompt["request_id"],
+                timeout=20.0,
+                description=f"bob stops ringing in round {round_index}",
+            )
+            return asyncio.get_running_loop().time() - rings_since
+
+        rang_for, _ = await asyncio.gather(ringing_time(), hang_up_and_restart())
         # An offer expires by itself after ten seconds.
-        await _wait_for_message_since(
-            bob,
-            bob_index,
-            lambda message: message.get("type") == "accept_call_canceled"
-            and message.get("request_id") == prompt["request_id"],
-            timeout=5.0,
-            description=f"bob stops ringing in round {round_index}",
-        )
+        assert rang_for < 9.0, f"bob rang for {rang_for:.1f}s in round {round_index}"
 
 
 # When the peer hangs up after both users have called each other, while the winning
@@ -2341,13 +2350,25 @@ async def test_hang_up_on_crossed_calls_leaves_nobody_in_a_call_alone(
     )
     await _release_stall(staying, staying_name, "session_connecting")
     await asyncio.sleep(hang_up_after)
-    await _send_ok(leaving, leaving_name, {"cmd": "end_call", "args": {}})
     leaving_index = len(leaving.stdout_lines())
+    await _send_ok(leaving, leaving_name, {"cmd": "end_call", "args": {}})
+
+    def open_prompt() -> dict | None:
+        """The prompt that no later message closed."""
+        messages = leaving.stdout_lines()[leaving_index:]
+        closed = {
+            message.get("request_id")
+            for message in messages
+            if message.get("type") == "accept_call_canceled"
+        }
+        for message in messages:
+            if message.get("type") == "accept_call_prompt" and message["request_id"] not in closed:
+                return message
+        return None
 
     def outcome() -> str | None:
-        for message in leaving.stdout_lines()[leaving_index:]:
-            if message.get("type") == "accept_call_prompt":
-                return "rings"
+        if open_prompt() is not None:
+            return "rings"
         for message in staying.stdout_lines()[staying_index:]:
             if message.get("kind") == "event" and _is_call_state(message, "CallEnded"):
                 return "ended"
@@ -2362,11 +2383,8 @@ async def test_hang_up_on_crossed_calls_leaves_nobody_in_a_call_alone(
         )
         await asyncio.sleep(0.05)
     if result == "rings":
-        prompt = next(
-            message
-            for message in leaving.stdout_lines()[leaving_index:]
-            if message.get("type") == "accept_call_prompt"
-        )
+        prompt = open_prompt()
+        assert prompt is not None, f"{leaving_name} stopped ringing"
         accept = {"request_id": prompt["request_id"], "accept": True}
         await _send_ok(leaving, leaving_name, {"cmd": "accept_call", "args": accept})
         for name, actor, index in (

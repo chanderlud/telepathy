@@ -1789,6 +1789,19 @@ async fn race_audit_session_caller_keeps_ringing_after_callee_prompt_expired() {
 /// of a peer that has left. The user's own call goes on, and the peer can still take it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crossing_offer_withdrawn_before_the_held_answer_leaves_the_users_call() {
+    crossing_offer_withdrawn_before_the_held_answer(0).await;
+}
+
+/// The same when the peer then withdraws more offers than the app remembers, so it has
+/// forgotten the one that it is about to answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawn_crossing_offer_is_not_answered_once_it_is_forgotten() {
+    /// `INCOMING_OFFERS_PER_PEER` in `directory/continuity.rs`.
+    const OFFERS_REMEMBERED: u64 = 16;
+    crossing_offer_withdrawn_before_the_held_answer(OFFERS_REMEMBERED).await;
+}
+
+async fn crossing_offer_withdrawn_before_the_held_answer(later_withdrawals: u64) {
     init_test_tracing();
     const CROSSING: u64 = 0x0ff3_5c0d_e000_0002;
     for _ in 0..20 {
@@ -1836,9 +1849,14 @@ async fn a_crossing_offer_withdrawn_before_the_held_answer_leaves_the_users_call
         }
 
         let withdrawal = ScriptedControl::Withdraw { offer_id: CROSSING };
-        let third = open_scripted_session_with(&endpoint, app, withdrawal).await;
+        let mut third = open_scripted_session_with(&endpoint, app, withdrawal).await;
+        for later in 1..=later_withdrawals {
+            let offer_id = CROSSING + later;
+            send_scripted_control(&mut third.1, ScriptedControl::Withdraw { offer_id }).await;
+        }
+        let last = (CROSSING + later_withdrawals).to_string();
         wait_for_log_line(
-            &["session_candidate_offer_withdrawn", &peer],
+            &["session_candidate_offer_withdrawn", &peer, &last],
             "the third connection is read",
         )
         .await;

@@ -57,12 +57,13 @@ The call slot holds the call in one of five phases, each with only its own data.
   withdraws it too.
 - That holds across a restart of the manager, which follows a change of the network settings. The
   next iteration takes the undelivered hang-ups over, unless it runs as another identity: that would
-  tell the peer who else the user is.
+  tell the peer who else the user is. Deleting the contact forgets them, also between two iterations.
 - A connection that waits behind the current session applies every `Withdraw` as soon as it reads
   it. A replacement sends its withdrawals first, so one often arrives before the offer it names.
 - When two calls cross, `CallSlot::activate` decides whether the peer still wants its own. It checks
   for a withdrawal in the step that starts the call. A withdrawn offer starts nothing, and the
-  user's own call goes on with its own offer.
+  user's own call goes on with its own offer. An offer that the app no longer remembers counts as
+  withdrawn, because its withdrawal would be forgotten too.
 - A withdrawal also ends a call that already runs, whichever connection it arrives on. The old
   connection can look alive for a while after the caller has left it.
 
@@ -76,7 +77,8 @@ The call slot holds the call in one of five phases, each with only its own data.
   session of a room member who is not a contact.
 
 - An older app that is dialing ends its own call on any `Withdraw`. Send none for an offer the peer
-  never got, and none after its prompt has expired.
+  never got, and none after its prompt has expired. A user of such an app who calls back within ten
+  seconds of a hang-up, while the connection is replaced or the manager restarts, can lose that call.
 - A plain goodbye names no offer and can belong to an earlier call. It closes the prompt, and the
   caller may still send the offer again.
 

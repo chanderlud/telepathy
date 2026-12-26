@@ -106,8 +106,9 @@ impl WithdrawnOffers {
 const INCOMING_OFFER_RETENTION: Duration = Duration::from_secs(30);
 
 /// Offers remembered per peer. A peer has one live offer; the others are
-/// earlier offers kept so a late re-drive or withdrawal still finds its record.
-const INCOMING_OFFERS_PER_PEER: usize = 4;
+/// earlier offers kept so a late re-drive or withdrawal still finds its record. More than a
+/// user can place and withdraw in the time an offer is kept for.
+const INCOMING_OFFERS_PER_PEER: usize = 16;
 
 /// What the callee knows about one of a peer's offers. The user's acceptance of it lives
 /// in the call slot, with the call that answers it.
@@ -175,6 +176,18 @@ impl IncomingOffers {
     /// Records that the caller withdrew `offer_id`.
     pub(crate) fn withdraw(&self, peer: PublicKey, offer_id: u64) {
         self.upsert(peer, offer_id, |offer| offer.withdrawn = true);
+    }
+
+    /// Whether the caller may still be in the call of an offer it sent. Not if it withdrew the
+    /// offer, and not if so many others came since that a withdrawal would be forgotten.
+    pub(crate) fn still_stands(&self, peer: PublicKey, offer_id: u64) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .get(&peer)
+            .into_iter()
+            .flatten()
+            .any(|record| record.offer_id == offer_id && !record.offer.withdrawn)
     }
 
     /// Records that the user declined `offer_id`.
@@ -318,9 +331,15 @@ mod tests {
         assert!(offers.receive(peer, OFFER).is_withdrawn());
         assert_eq!(offers.receive(peer, OFFER).deadline, first.deadline);
 
+        let other = OFFER - 1;
+        assert!(!offers.still_stands(peer, other));
+        offers.receive(peer, other);
+        assert!(offers.still_stands(peer, other));
         for later in 1..=INCOMING_OFFERS_PER_PEER as u64 {
             offers.withdraw(peer, OFFER + later);
         }
+        // Forgotten, so whether the caller withdrew it is unknown.
+        assert!(!offers.still_stands(peer, other));
         assert!(!offers.receive(peer, OFFER).is_withdrawn());
     }
 

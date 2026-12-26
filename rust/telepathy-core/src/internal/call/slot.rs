@@ -1099,7 +1099,7 @@ impl CallSlot {
         };
         let acceptance = match &direct.phase {
             Phase::Dialing { .. } => match answered {
-                Some(offer_id) if offers.receive(direct.peer, offer_id).is_withdrawn() => {
+                Some(offer_id) if !offers.still_stands(direct.peer, offer_id) => {
                     return Activation::OfferWithdrawn;
                 }
                 Some(offer_id) => Some(Acceptance::new(
