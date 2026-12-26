@@ -13,6 +13,10 @@ use iroh::PublicKey;
 use std::sync::{Arc, atomic::AtomicUsize};
 use telepathy_audio::RnnModel;
 
+/// Whether the codec is on, whether it uses a variable bitrate, and its
+/// residual bits.
+pub(crate) type CodecOptions = (bool, bool, f32);
+
 #[derive(Clone)]
 pub(crate) struct StatisticsCollectorState {
     pub(crate) input_rms: Arc<AtomicF32>,
@@ -39,10 +43,6 @@ impl StatisticsCollectorState {
         }
     }
 }
-
-/// Whether the codec is on, whether it uses a variable bitrate, and its
-/// residual bits.
-pub(crate) type CodecOptions = (bool, bool, f32);
 
 /// The microphone settings of one call or room, read once. The peer is told the
 /// header, and the stream opens from the same values, so a setting changed in
