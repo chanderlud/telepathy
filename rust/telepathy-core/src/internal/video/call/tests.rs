@@ -6,6 +6,7 @@ use crate::internal::video::platform::{Decoder, Device, Encoder};
 use crate::internal::video::{VIDEO_PROTOCOL_REVISION, VideoCodec};
 use crate::types::{VideoLifecycleEvent, VideoPhase};
 use speedy::{Readable, Writable};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, channel};
 use tokio::time::timeout;
@@ -44,17 +45,19 @@ fn newer_envelope(control: VideoControl) -> VideoEnvelope {
 
 pub(in crate::internal) async fn iroh_pair()
 -> (iroh::Endpoint, iroh::Endpoint, Connection, Connection) {
-    let server = iroh::Endpoint::builder(iroh::endpoint::presets::N0)
-        .relay_mode(iroh::RelayMode::Disabled)
+    let loopback_endpoint = || {
+        iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .unwrap()
+    };
+    let server = loopback_endpoint()
         .alpns(vec![crate::internal::ALPN.to_vec()])
         .bind()
         .await
         .unwrap();
-    let client = iroh::Endpoint::builder(iroh::endpoint::presets::N0)
-        .relay_mode(iroh::RelayMode::Disabled)
-        .bind()
-        .await
-        .unwrap();
+    let client = loopback_endpoint().bind().await.unwrap();
     let (connection, inbound) = tokio::join!(
         client.connect(server.addr(), crate::internal::ALPN),
         async { server.accept().await.unwrap().await }
