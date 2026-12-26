@@ -33,6 +33,7 @@ Skills are in `.agents/skills/<name>/SKILL.md`:
 
 - Build Flutter UI from `package:flutter/widgets.dart` and `package:telepathy/ui/ui.dart`, never Material or Cupertino, and read design values from `context.tp`.
 - Tests run code. They never assert on the text of docs, source, scripts, workflows or config.
+- Order the top-level items of a Rust file as `mod` and `use` (including `pub use`), `const` and `static`, `type`, then `struct`, `enum` and `trait` with their `impl` blocks, then free functions, then the test module. Add a new item to its group. If the file follows another order, put the item next to others of its kind and leave the rest in place.
 - The system tests clean up after themselves. Run them, including the privileged runner, without asking.
 
 ## Checks
