@@ -989,6 +989,119 @@ async fn a_call_moves_to_a_session_that_waited_behind_the_old_one() {
     call.shut_down().await;
 }
 
+/// The user is in the accepted call, and the caller's second connection waits behind it
+/// with the same offer and then a hang-up already read. Losing the first connection
+/// promotes the second.
+async fn promote_with_buffered_goodbye(
+    call: &mut ScriptedCall,
+    reason: u32,
+) -> (Connection, ScriptedSend, ScriptedRecv) {
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+    call.accept_prompt().await;
+    let (connection, mut send, recv) = open_scripted_session(&call.endpoint, call.callee_id).await;
+    send_scripted_control(&mut send, ScriptedControl::hello(OFFER)).await;
+    wait_for_log_line(
+        &[
+            "session_candidate_message_buffered",
+            &call.caller.get_peer_id().to_string(),
+        ],
+        "the waiting session reads the offer",
+    )
+    .await;
+    send_scripted_control(&mut send, ScriptedControl::Goodbye { reason }).await;
+    // Nothing reports the second buffered frame. Loopback delivers it well within this.
+    sleep(Duration::from_millis(500)).await;
+    call.connection.close(0u32.into(), b"path lost");
+    (connection, send, recv)
+}
+
+/// SESS-04: the hang-up that followed the re-driven offer ends the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_04_a_hang_up_buffered_behind_a_redriven_offer_ends_the_call() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    let (_connection, _send, mut recv) = promote_with_buffered_goodbye(&mut call, HUNG_UP).await;
+    assert_eq!(
+        read_scripted_control(&mut recv).await,
+        ScriptedControl::hello_ack(OFFER),
+        "precondition: the promoted session answers the offer the user accepted"
+    );
+    let promoted_at = Instant::now();
+
+    while call.slot() != CallSlotState::Idle && promoted_at.elapsed() < Duration::from_secs(15) {
+        sleep(Duration::from_millis(50)).await;
+    }
+
+    let slot = call.slot();
+    let states = call_state_snapshot(&call.states);
+    assert_eq!(
+        slot,
+        CallSlotState::Idle,
+        "the caller hung up, so the call must end; states {states:?}"
+    );
+    call.shut_down().await;
+}
+
+/// SESS-04: the same with the goodbye of a caller whose own dial replaced the session. The
+/// call must be held for the next session.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_04_a_replacement_goodbye_buffered_behind_an_offer_holds_the_call() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    let (_connection, _send, mut recv) =
+        promote_with_buffered_goodbye(&mut call, SESSION_REPLACED).await;
+    assert_eq!(
+        read_scripted_control(&mut recv).await,
+        ScriptedControl::hello_ack(OFFER)
+    );
+    sleep(Duration::from_secs(3)).await;
+    assert_eq!(call.slot(), CallSlotState::AwaitingRedrive);
+    call.shut_down().await;
+}
+
+/// SESS-04, control: the same hang-up read after promotion ends the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_04_control_a_hang_up_after_promotion_ends_the_call() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+    call.accept_prompt().await;
+    let (_connection, mut send, mut recv) =
+        open_scripted_session(&call.endpoint, call.callee_id).await;
+    send_scripted_control(&mut send, ScriptedControl::hello(OFFER)).await;
+    sleep(Duration::from_millis(500)).await;
+    call.connection.close(0u32.into(), b"path lost");
+    assert_eq!(
+        read_scripted_control(&mut recv).await,
+        ScriptedControl::hello_ack(OFFER)
+    );
+    send_scripted_control(&mut send, ScriptedControl::Goodbye { reason: HUNG_UP }).await;
+    call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+    call.shut_down().await;
+}
+
+/// SESS-04, control: a real caller that hangs up on an unanswered offer sends a Withdraw,
+/// which the waiting session does read behind the offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_04_control_a_buffered_withdrawal_is_not_skipped() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+    call.accept_prompt().await;
+    let (_connection, mut send, mut recv) =
+        open_scripted_session(&call.endpoint, call.callee_id).await;
+    send_scripted_control(&mut send, ScriptedControl::hello(OFFER)).await;
+    send_scripted_control(&mut send, ScriptedControl::Withdraw { offer_id: OFFER }).await;
+    sleep(Duration::from_millis(500)).await;
+    call.connection.close(0u32.into(), b"path lost");
+    call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+    call.hears_one_end().await;
+    assert_eq!(
+        read_scripted_control_within(&mut recv, Duration::from_secs(1)).await,
+        None
+    );
+    call.shut_down().await;
+}
+
 /// Both sides called at once and the callee gave way, so calling the peer was the user's
 /// consent to its offer.
 #[tokio::test(flavor = "multi_thread")]

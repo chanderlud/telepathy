@@ -5,6 +5,7 @@ use crate::internal::call::slot::CallSlotState;
 use crate::internal::directory::DirectoryHandle;
 use crate::internal::error::ErrorKind;
 use crate::internal::messages::AudioHeader;
+use crate::internal::session::read_message;
 use crate::internal::video::VideoMediaDescriptor;
 use crate::internal::video::call::prepare_video_start;
 use crate::internal::video::call::tests::{display, from_newer_peer, iroh_pair};

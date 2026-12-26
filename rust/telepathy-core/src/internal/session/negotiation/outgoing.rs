@@ -17,7 +17,7 @@ use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::room::RoomIdentity;
 use crate::internal::session::Sessions;
-use crate::internal::session::idle::{SessionIo, SessionStep, read_session_message};
+use crate::internal::session::idle::{SessionIo, SessionStep};
 use crate::internal::{HELLO_TIMEOUT, OFFER_ANSWER_MARGIN};
 use crate::types::{CallState, Contact};
 use std::time::Duration;
@@ -438,7 +438,7 @@ where
                         Some(io.directory.offers().deadline_for(offer_id, hello_timeout));
                 }
                 result = async {
-                    let message = read_session_message(&mut io.buffered_message, io.recv);
+                    let message = io.recv.next();
                     match hello_deadline {
                         Some(deadline) => {
                             timeout(deadline.saturating_duration_since(Instant::now()), message)

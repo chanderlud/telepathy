@@ -1,11 +1,13 @@
 mod bootstrap;
 mod connect;
+mod control_reader;
 mod control_writer;
 mod idle;
 mod negotiation;
 mod room_handshake;
 mod unexpected_messages;
 
+pub(crate) use control_reader::ControlReader;
 pub(crate) use control_writer::{ControlWriter, control_codec};
 pub(crate) use idle::SessionIo;
 use unexpected_messages::UnexpectedMessages;
