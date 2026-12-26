@@ -1,4 +1,4 @@
-use crate::signals::Gate;
+use crate::signals::{EventLog, Gate};
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::tls::CaTlsConfig;
 use iroh::{PublicKey, RelayMap, SecretKey};
@@ -353,6 +353,11 @@ struct InputSampleRateGateState {
 }
 
 impl InputSampleRateGate {
+    /// Holds the queries from now on, after an earlier release.
+    pub(super) fn hold(&self) {
+        self.state.0.lock().unwrap().released = false;
+    }
+
     pub(super) fn release(&self) {
         let (state, wake) = &*self.state;
         state.lock().unwrap().released = true;
@@ -755,7 +760,7 @@ pub(super) struct PendingAcceptProbe {
     pub(super) cancelled_notify: Arc<Notify>,
     pub(super) accepted_notify: Arc<Notify>,
     /// The prompt the core opened last.
-    latest: Arc<AtomicU32>,
+    pub(super) latest: Arc<AtomicU32>,
     /// Answers requested before any prompt was open; the next prompt takes one.
     deferred: Arc<AtomicUsize>,
     answers: PromptAnswers,
@@ -1074,6 +1079,7 @@ pub(super) struct CallbackSpec {
     pub(super) waiting_gate: Option<Gate>,
     pub(super) connected_gate: Option<Gate>,
     pub(super) call_ended_gate: Option<Gate>,
+    pub(super) call_events: EventLog<(u32, CallState)>,
     /// Takes the place of what `lifecycle` does with a manager state.
     pub(super) manager_state: Option<Observe<ManagerState>>,
     pub(super) message_received: Option<Observe<ReceivedChat>>,
@@ -1164,6 +1170,8 @@ pub(super) struct RecordingEvents {
     pub(super) session_status: Option<Observe<(SessionStatus, PublicKey)>>,
     pub(super) manager_state: Option<Observe<ManagerState>>,
     pub(super) call_state: Option<Observe<CallState>>,
+    /// Every call state with the id of the call it names, in the order they were reported.
+    pub(super) call_events: EventLog<(u32, CallState)>,
     pub(super) video_lifecycle: Option<Observe<VideoLifecycleEvent>>,
     pub(super) message_received: Option<Observe<ReceivedChat>>,
     /// Where a recorder without an `incoming_call` hook accepts its prompts,
@@ -1200,7 +1208,10 @@ impl RecordingEvents {
                     Ok(())
                 })
             }
-            CoreEvent::Call { state, .. } => self.observed(self.call_state.clone(), state),
+            CoreEvent::Call { call_id, state } => {
+                self.call_events.record((call_id, state.clone()));
+                self.observed(self.call_state.clone(), state)
+            }
             CoreEvent::Session { peer_id, status } => {
                 let peer = PublicKey::from_str(&peer_id).expect("the core names a peer");
                 self.observed(self.session_status.clone(), (status, peer))
@@ -1322,6 +1333,7 @@ fn recording_callbacks(
         waiting_gate,
         connected_gate,
         call_ended_gate,
+        call_events,
         manager_state,
         message_received,
         statistics,
@@ -1421,6 +1433,7 @@ fn recording_callbacks(
         session_status: Some(session_status),
         manager_state: manager_state.or(lifecycle_gate),
         call_state: Some(call_state),
+        call_events,
         video_lifecycle: None,
         message_received,
         prompts,
