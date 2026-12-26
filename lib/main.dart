@@ -248,11 +248,14 @@ Future<void> main(List<String> args) async {
 
   telepathy = Telepathy(
       host: host,
-      networkConfig: networkSettingsController.networkConfig,
+      networkSettings: networkSettingsController.networkSettings,
       screenshareConfig: networkSettingsController.screenshareConfig,
       overlay: overlay,
       codecConfig: networkSettingsController.codecConfig,
       onEvent: onEvent);
+  // The backend writes some settings its own way, and replaces stored ones it cannot
+  // read by the defaults.
+  networkSettingsController.networkSettings = telepathy.networkSettings();
 
   // The manager dials these contacts itself. It needs them before it starts, or
   // a contact that connects early would be refused.

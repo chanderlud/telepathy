@@ -14,7 +14,9 @@ use telepathy_audio::devices::{
 };
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::overlay::Overlay;
-use telepathy_core::types::{CodecConfig, Contact, IDENTITY_KEY_LENGTH_MESSAGE, NetworkConfig};
+use telepathy_core::types::{
+    CodecConfig, Contact, DnsSettings, IDENTITY_KEY_LENGTH_MESSAGE, NetworkConfig, NetworkSettings,
+};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
@@ -65,15 +67,22 @@ where
     let writer = spawn_writer(output_rx);
     let hub = Hub::new(event_tx);
 
-    let relays = opts.relay_url.clone().map(|url| vec![url]);
-    let network_config = match NetworkConfig::new(
-        opts.listen_port,
-        opts.bind_addresses.clone(),
-        relays,
-        opts.dns_endpoint.clone(),
-        opts.dns_origin_domain.clone(),
-        opts.pkarr_relay.clone(),
-    ) {
+    let network_settings = NetworkSettings {
+        listen_port: opts.listen_port,
+        bind_addresses: opts.bind_addresses.clone(),
+        relays: opts.relay_url.clone().map(|url| vec![url]),
+        // Neither has an effect without the other.
+        dns: opts
+            .dns_endpoint
+            .clone()
+            .zip(opts.dns_origin_domain.clone())
+            .map(|(endpoint, origin_domain)| DnsSettings {
+                endpoint,
+                origin_domain,
+            }),
+        pkarr_relay: opts.pkarr_relay.clone(),
+    };
+    let network_config = match NetworkConfig::new(network_settings) {
         Ok(config) => config,
         Err(err) => {
             let message = err.message;

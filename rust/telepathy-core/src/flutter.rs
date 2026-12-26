@@ -13,6 +13,7 @@ use std::sync::Arc;
 pub use telepathy_audio::Host;
 use telepathy_audio::devices::CpalAudioHost;
 use tokio_util::sync::CancellationToken;
+use tracing::warn;
 
 /// The Dart function the core reports every event to.
 pub type DartEventHandler =
@@ -53,23 +54,28 @@ pub struct Telepathy {
 impl Telepathy {
     /// `on_event` receives every event for the frontend, in emission order.
     /// A handler that throws costs the event it was called for; a prompt it
-    /// could not show is declined.
+    /// could not show is declined. Network settings that cannot be read are replaced by
+    /// the default ones. [`Self::network_settings`] returns those in use.
     #[frb(sync)]
     pub fn new(
         host: Arc<Host>,
-        network_config: &NetworkConfig,
+        network_settings: NetworkSettings,
         screenshare_config: &ScreenshareConfig,
         overlay: &Overlay,
-        codec_config: &CodecConfig,
+        codec_config: CodecConfig,
         on_event: impl Fn(CoreEvent) -> DartFnFuture<anyhow::Result<()>> + Send + Sync + 'static,
     ) -> Telepathy {
+        let network_config = NetworkConfig::new(network_settings).unwrap_or_else(|error| {
+            warn!(event = "network_settings_replaced_by_defaults", field = ?error.field, error = %error.message);
+            NetworkConfig::default()
+        });
         Self {
             handle: TelepathyHandle::new(
                 host.into(),
-                network_config,
+                &network_config,
                 screenshare_config,
                 overlay,
-                codec_config,
+                &codec_config,
                 frontend_handler(Arc::new(on_event)),
             ),
         }
@@ -143,21 +149,30 @@ impl Telepathy {
     }
 
     /// Restarts the session manager
-    pub async fn restart_manager(&self) -> Result<(), ManagerRestartError> {
-        let restart = self
-            .handle
-            .begin_manager_restart()
-            .map_err(|error| ManagerRestartError {
-                refused: true,
-                message: error.to_string(),
-            })?;
-        restart
-            .applied()
-            .await
-            .map_err(|error| ManagerRestartError {
-                refused: false,
-                message: error.to_string(),
-            })
+    pub async fn restart_manager(&self) -> Result<(), DartError> {
+        self.handle.restart_manager().await.map_err(DartError::from)
+    }
+
+    /// Validates `settings`, takes them over and restarts the session manager with them. An
+    /// error means that nothing has changed. Settings the manager cannot connect with yet
+    /// are applied, and the result says why.
+    pub async fn apply_network_settings(
+        &self,
+        settings: NetworkSettings,
+    ) -> Result<AppliedNetworkSettings, NetworkSettingsError> {
+        self.handle.apply_network_settings(settings).await
+    }
+
+    /// The network settings in use.
+    #[frb(sync)]
+    pub fn network_settings(&self) -> NetworkSettings {
+        self.handle.network_settings()
+    }
+
+    /// Takes effect when the next call or audio test starts.
+    #[frb(sync)]
+    pub fn set_codec_config(&self, config: CodecConfig) {
+        self.handle.set_codec_config(config)
     }
 
     pub async fn prepare_identity_switch(
