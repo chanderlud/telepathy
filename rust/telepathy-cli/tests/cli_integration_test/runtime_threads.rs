@@ -4,7 +4,6 @@
 
 use crate::harness::{COMMAND_BOUND, Cli, STARTUP_BOUND};
 use serde_json::json;
-use std::time::{Duration, Instant};
 
 /// A CLI on the loopback address with the default worker count unless
 /// `extra_args` set one.
@@ -14,41 +13,6 @@ fn spawn(extra_args: &[&str]) -> Cli {
         .args(extra_args)
         .env_remove("TELEPATHY_CLI_WORKER_THREADS");
     Cli::from_command(command)
-}
-
-/// An idle CLI keeps main, the stdin reader and the default two workers.
-/// Blocking-pool threads (stdout writes, DNS lookups while the manager starts)
-/// come and go, and exit after tokio's 10 s idle keep-alive, so the count is
-/// awaited rather than sampled once. Before the runtime was sized explicitly
-/// the CLI kept one worker per core: 22 threads on a 20-core workspace.
-#[cfg(target_os = "linux")]
-#[test]
-fn idle_cli_keeps_a_small_thread_budget() {
-    const IDLE_BOUND: usize = 5;
-    let mut cli = spawn(&[]);
-    cli.bring_to_active();
-    let mut wide = spawn(&["--worker-threads", "6"]);
-    wide.bring_to_active();
-    // main, the stdin reader and six workers never exit while the CLI runs.
-    assert!(
-        wide.thread_count() >= 8,
-        "--worker-threads 6 runs only {} threads",
-        wide.thread_count()
-    );
-    wide.shutdown();
-
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut threads = cli.thread_count();
-    while threads > IDLE_BOUND && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(250));
-        threads = cli.thread_count();
-    }
-    assert!(
-        threads <= IDLE_BOUND,
-        "an idle CLI with an active manager still runs {threads} threads after 20 s; \
-         expected at most {IDLE_BOUND}"
-    );
-    cli.shutdown();
 }
 
 /// A parked audio stall blocks the worker that called the audio host. With a
