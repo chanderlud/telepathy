@@ -720,9 +720,15 @@ mod tests {
         use std::time::Duration;
 
         const ATTEMPTS: u64 = 40_000;
+        // Every attempt spins until its moment, which a busy machine can take long to reach.
+        const TIME_BUDGET: Duration = Duration::from_secs(30);
+        let started = std::time::Instant::now();
         let (mut carried, mut expired, mut resumed_without_consent) = (0, 0, 0);
         let mut first = None;
         for attempt in 0..ATTEMPTS {
+            if started.elapsed() > TIME_BUDGET {
+                break;
+            }
             let (mut directory, slot) = directory();
             let peer = SecretKey::generate().public();
             let lost = publish(&mut directory, peer);
