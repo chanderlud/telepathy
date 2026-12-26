@@ -167,8 +167,12 @@ async fn race_state_lifecycle_shutdown_does_not_wait_for_stalled_stopped_callbac
         panic!("manager never reached the Stopped callback");
     }
 
-    let completed_while_parked = timeout(MANAGER_BOUND, shutdown).await.is_ok();
+    // Teardown with the manager already running builds no endpoint.
+    let finished = timeout(Duration::from_secs(3), shutdown).await;
     gate.release();
+    let completed_while_parked = finished
+        .map(|joined| joined.expect("the shutdown task panicked"))
+        .is_ok();
     assert!(
         completed_while_parked,
         "shutdown waited on the stalled ManagerState::Stopped callback instead of \
@@ -217,8 +221,11 @@ async fn race_state_lifecycle_restart_manager_is_not_pinned_by_stalled_stopped_c
         panic!("manager never reached the Stopped callback");
     }
 
-    let completed_while_parked = timeout(MANAGER_BOUND, restart).await.is_ok();
+    let finished = timeout(MANAGER_BOUND, restart).await;
     gate.release();
+    let completed_while_parked = finished
+        .map(|joined| joined.expect("the restart task panicked"))
+        .is_ok();
     assert!(
         completed_while_parked,
         "restart_manager pinned behind the stalled ManagerState::Stopped callback: \
@@ -408,9 +415,13 @@ async fn race_state_lifecycle_shutdown_interrupting_setup_parks_on_stopped_callb
         panic!("shutdown did not move the manager past the gated Starting callback");
     }
 
-    let completed_while_parked = timeout(MANAGER_BOUND, shutdown).await.is_ok();
+    // The setup that shutdown interrupts is parked before it builds the endpoint.
+    let finished = timeout(Duration::from_secs(3), shutdown).await;
     starting_gate.release();
     stopped_gate.release();
+    let completed_while_parked = finished
+        .map(|joined| joined.expect("the shutdown task panicked"))
+        .is_ok();
     assert!(
         completed_while_parked,
         "shutdown interrupting a gated setup parked on the Stopped callback: the \

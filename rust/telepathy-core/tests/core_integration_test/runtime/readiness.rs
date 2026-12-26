@@ -167,7 +167,7 @@ async fn blocked_active_callback_does_not_block_shutdown_after_runtime_is_ready(
     }
     gate.wait_entered().await;
 
-    match timeout(MANAGER_BOUND, handle.shutdown()).await {
+    match timeout(Duration::from_secs(2), handle.shutdown()).await {
         Ok(()) => {}
         Err(_) => panic!("blocked Active callback prevented manager shutdown"),
     }
@@ -211,7 +211,7 @@ async fn restart_manager_returns_superseded_when_identity_changes_before_setup()
         Err(error) => panic!("failed to supersede test identity: {error}"),
     }
 
-    let error = match timeout(MANAGER_BOUND, &mut restart).await {
+    let error = match timeout(Duration::from_secs(2), &mut restart).await {
         Ok(Err(error)) => error,
         Ok(Ok(())) => panic!("superseded restart completed successfully"),
         Err(_) => panic!("superseded restart did not return"),
@@ -257,17 +257,23 @@ async fn restart_manager_returns_stopped_when_shutdown_interrupts_setup() {
 
     // The restart cancels the gated first setup; the manager loops back into
     // setup for the new revision and parks on the still-closed gate again.
-    if timeout(MANAGER_BOUND, gate.wait_entries(2)).await.is_err() {
+    if timeout(Duration::from_secs(2), gate.wait_entries(2))
+        .await
+        .is_err()
+    {
         panic!("restarted manager setup did not reach the starting gate");
     }
 
     // Shutdown interrupts the gated setup instead of waiting for the
     // `Starting` callback, so it must finish while the gate stays closed.
-    if timeout(MANAGER_BOUND, handle.shutdown()).await.is_err() {
+    if timeout(Duration::from_secs(5), handle.shutdown())
+        .await
+        .is_err()
+    {
         panic!("shutdown waited on the gated manager setup instead of interrupting it");
     }
 
-    let error = match timeout(MANAGER_BOUND, restart).await {
+    let error = match timeout(Duration::from_secs(2), restart).await {
         Ok(Err(error)) => error,
         Ok(Ok(())) => panic!("restart completed successfully after shutdown"),
         Err(_) => panic!("restart did not return after shutdown"),
