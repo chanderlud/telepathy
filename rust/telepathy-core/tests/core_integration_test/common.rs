@@ -422,7 +422,8 @@ impl OutputOpenGate {
         );
     }
 
-    fn wait(&self) {
+    /// Parks the calling thread on the gate until it is released.
+    pub(super) fn wait(&self) {
         let (state, wake) = &*self.state;
         let mut state = state.lock().unwrap();
         state.entered = true;
