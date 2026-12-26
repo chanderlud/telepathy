@@ -13,7 +13,8 @@ use crate::common::{
     DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID, ManagerLifecycle, OutputOpenGate,
     PendingAcceptProbe, STALE_INPUT_DEVICE_ID, StreamErrorProbe, build_client_with,
     call_state_snapshot, init_test_tracing, log_lines_containing, observe, shared_relay_map,
-    wait_for_log_line, wait_for_room_join_count, wait_for_room_leave_count,
+    wait_for_log_line, wait_for_log_line_count, wait_for_room_join_count,
+    wait_for_room_leave_count,
 };
 use crate::scripted_peer::{
     ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, bind_scripted_peer,
@@ -2147,6 +2148,83 @@ async fn every_new_session_withdraws_an_offer_the_peer_may_still_ring_for() {
     call.assert_silent().await;
     assert_eq!(call.ends_heard(), 0, "the user knows of an own hang-up");
     call.shut_down().await;
+}
+
+/// The user hangs up in the moment the session's last read fails. The session never returns
+/// to its idle loop, so nothing else brings the withdrawal up: its last step must send it.
+///
+/// The hang-up must land after the negotiation left, which nothing observes directly, so a
+/// round in which the negotiation still sent the withdrawal itself is discarded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hang_up_during_the_sessions_last_read_error_is_still_sent() {
+    for _ in 0..20 {
+        let gave_up = log_lines_containing(&["session_error_critical"]).len();
+        let negotiation_sent_it =
+            log_lines_containing(&["end_call_notified_waiting_hello_ack"]).len();
+        let mut call = ScriptedCall::connected().await;
+        let offer_id = call.place_call().await;
+
+        // A frame whose length the app refuses ends the session with a critical error. It
+        // goes past the scripted writer, which would add a length of its own; everything the
+        // writer queued before is on the stream, because the app read it.
+        call.send
+            .get_mut()
+            .write_all(&[0xff; 8])
+            .await
+            .expect("write a length the app refuses");
+        sleep(Duration::from_millis(50)).await;
+        call.callee.telepathy.end_call().await;
+
+        wait_for_log_line_count(
+            &["session_error_critical"],
+            gave_up + 1,
+            "the app gives up on the session",
+        )
+        .await;
+        if log_lines_containing(&["end_call_notified_waiting_hello_ack"]).len()
+            > negotiation_sent_it
+        {
+            // The user hung up before the app read the frame, so the negotiation said it.
+            call.shut_down().await;
+            continue;
+        }
+
+        assert_eq!(call.slot(), CallSlotState::Idle);
+        assert_eq!(
+            read_until_the_stream_ends(&mut call.recv, PROMPTLY).await,
+            Some(ScriptedControl::Withdraw { offer_id }),
+            "the ending session still tells the peer"
+        );
+        assert_eq!(call.ends_heard(), 0, "the user knows of the own hang-up");
+        call.shut_down().await;
+        return;
+    }
+    panic!("the hang-up never landed in the moment the session gave up");
+}
+
+/// The next message the app sent other than a keepalive, or None once its stream has ended or
+/// the time has passed.
+async fn read_until_the_stream_ends(
+    recv: &mut ScriptedRecv,
+    within: Duration,
+) -> Option<ScriptedControl> {
+    use futures_util::StreamExt;
+    use speedy::Readable;
+
+    tokio::time::timeout(within, async {
+        loop {
+            let frame = recv.next().await?.ok()?;
+            let control =
+                ScriptedControl::read_from_buffer(&frame[..]).expect("decode a control message");
+            if control == ScriptedControl::KeepAlive {
+                continue;
+            }
+            return Some(control);
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// The user hangs up and saves new network settings, which restarts the manager. The peer may
