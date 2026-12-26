@@ -232,7 +232,9 @@ async def start_cli(
         raise pytest.UsageError(f"telepathy-cli not found at {binary}; run system-tests/build.sh")
     peers: list[NativePeer] = []
 
-    async def start(name: str, sorts_before: str | None = None) -> NativePeer:
+    async def start(
+        name: str, sorts_before: str | None = None, same_identity_as: NativePeer | None = None
+    ) -> NativePeer:
         process = CliProcess(
             binary,
             namespace=None,
@@ -243,8 +245,11 @@ async def start_cli(
             dns_origin_domain=DNS_ORIGIN_DOMAIN,
             pkarr_relay=discovery.pkarr_relay,
         )
-        key, peer_id = new_identity(sorts_before)
-        peer = NativePeer(name, process, peer_id)
+        if same_identity_as is None:
+            key, peer_id = new_identity(sorts_before)
+        else:
+            key, peer_id = same_identity_as.secret_key, same_identity_as.peer_id
+        peer = NativePeer(name, process, peer_id, key)
         peers.append(peer)
         await process.start()
         await peer.event(lambda e: e.get("type") == "ready", CLI_STARTUP_TIMEOUT)

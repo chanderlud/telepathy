@@ -21,6 +21,7 @@ use bytes::Bytes;
 use futures_util::SinkExt;
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
 use speedy::Writable;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
@@ -508,7 +509,7 @@ enum Probe {
 
 /// A gated worker stands in for an FFmpeg process that is slow
 /// to exit. It finishes only once the test releases it. Returns whether the
-/// probe reached the peer before the release.
+/// probe reached the peer before the release. A local stop must answer only after it.
 async fn probe_reaches_peer_while_worker_finishes(stopped_by: StoppedBy, probe: Probe) -> bool {
     const HOLD: Duration = Duration::from_secs(2);
     let mut call = DirectCall::connect(None).await;
@@ -552,9 +553,14 @@ async fn probe_reaches_peer_while_worker_finishes(stopped_by: StoppedBy, probe: 
             .await
             .unwrap();
     }
+    let released = AtomicBool::new(false);
     let stopping = async {
         if stopped_by == StoppedBy::LocalUser {
             handle.stop_video_source(identity).await;
+            assert!(
+                released.load(Relaxed),
+                "the stop was answered while the share's process still ran"
+            );
         }
     };
     let probing = async {
@@ -589,6 +595,7 @@ async fn probe_reaches_peer_while_worker_finishes(stopped_by: StoppedBy, probe: 
         };
         let releasing = async {
             tokio::time::sleep(HOLD).await;
+            released.store(true, Relaxed);
             release.notify_one();
         };
         let ((), arrived, ()) = tokio::join!(acting, observing, releasing);
