@@ -48,13 +48,13 @@ Candidate cancellation must interrupt every parked network wait so manager reset
 ## Call Lifecycle
 
 ### Call Slot
-The single global call ownership token. States: `Idle`, `PendingOutgoing`, `PendingIncoming`, `ActiveDirect`, `AwaitingRedrive`, `RoomCall`, `AudioTest`, `IdentitySwitch`. On the web it also owns the microphone from when a call opens it until the call's audio takes it.
+The single global call ownership token. States: `Idle`, `PendingOutgoing`, `PendingIncoming`, `ActiveDirect`, `AwaitingRedrive`, `RoomCall`, `AudioTest`, `IdentitySwitch`. On the web it also owns the microphone from when a call opens it until the call's audio takes it. A ringing call records its offer, so the offer's deadline and withdrawal free the slot whichever session handles the prompt.
 
 ### Call-Slot Generation
 A monotonic token bumped on every idle-to-non-idle transition and preserved across a simultaneous-dial match and while a call is held. Exact-generation release ensures a stale holder can never release a re-acquired slot. The start permit a session carries names it, and so does a hang-up, which the call slot records itself. One that outlives its call has no effect on the next.
 
 ### Hang-Up
-The user's end of a direct call, recorded on the call slot for the generation it was meant for. It reaches whichever session carries the call and keeps the call from being held or from becoming active. An offer accepted just before is declined. The call then ends without an event, because the frontend already knows. Any other end is reported once, by whoever released the slot.
+The user's end of a direct call, recorded on the call slot for the generation it was meant for. It reaches whichever session carries the call and keeps the call from being held or from becoming active. An offer accepted just before is declined. The call then ends without an event, because the frontend already knows. Any other end is reported once, by the slot itself as it is freed.
 
 ### Start Permit
 The signal a public call start leaves on the peer's session inside the same directory turn that acquired or matched the call slot. It names the call-slot generation it was issued for, and the session honours it only while that generation still holds the slot pending for the reader's use (the idle loop dialing, an open accept prompt answering). A start cancelled before its turn changes nothing; after the turn the session owns the call and the user ends it with `end_call`.
