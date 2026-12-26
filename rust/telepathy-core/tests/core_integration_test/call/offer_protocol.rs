@@ -11,10 +11,10 @@
 //! arrives, on which connection and when.
 
 use crate::common::{
-    ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, PendingAcceptProbe,
-    assert_call_slot_idle, build_client, build_client_with_accept_probe, build_client_with_options,
-    call_state_snapshot, init_test_tracing, shared_address_lookup, shared_relay_map,
-    wait_for_connected, wait_for_log_line, wait_for_sessions, wait_for_slot_idle,
+    CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, PendingAcceptProbe, assert_call_slot_idle,
+    build_client, build_client_with, build_client_with_accept_probe, call_state_snapshot,
+    init_test_tracing, shared_address_lookup, shared_relay_map, wait_for_connected,
+    wait_for_log_line, wait_for_sessions, wait_for_slot_idle,
 };
 use crate::scripted_peer::{
     ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, accept_scripted_stream,
@@ -573,15 +573,17 @@ impl ScriptedCaller {
         shared_address_lookup().add_endpoint_info(endpoint.addr());
         let accept_probe = PendingAcceptProbe::default();
         let states = Arc::new(Mutex::new(Vec::new()));
-        let callee = build_client_with_options(
+        let callee = build_client_with(
             relay_map,
             key_b,
             vec![caller.clone()],
             &CodecConfig::new(true, true, 5.0),
             mock_host(),
             states.clone(),
-            Some(accept_probe.clone()),
-            ManagerLifecycle::Single,
+            CallbackSpec {
+                accept_probe: Some(accept_probe.clone()),
+                ..Default::default()
+            },
         )
         .await;
         callee.session_status_probe.park_connecting();

@@ -1,57 +1,37 @@
 use crate::common::{
-    DEFAULT_SAMPLE_RATE, ManagerActiveGate, ManagerLifecycle, ManagerStartingGate,
-    RecordingTelepathyHandle, SessionStatusProbe, in_process_network_config, init_test_tracing,
-    recording_callbacks, shared_relay_map,
+    CallbackSpec, ManagerLifecycle, RecordingTelepathyHandle, SessionStatusProbe,
+    in_process_network_config, init_test_tracing, shared_relay_map, unstarted_handle,
 };
+use crate::signals::Gate;
 use iroh::SecretKey;
 use std::future::poll_fn;
 use std::net::UdpSocket;
 use std::pin::Pin;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::error::{Error, ErrorKind};
 use telepathy_core::internal::runtime::PreparedIdentitySwitch;
-use telepathy_core::overlay::Overlay;
-use telepathy_core::types::{CallState, CodecConfig, Contact, NetworkConfig, ScreenshareConfig};
+use telepathy_core::types::{Contact, NetworkConfig};
 use tokio::time::{Duration, timeout};
 
 type RecordingHandle = RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>;
 
 fn mock_handle(network_config: &NetworkConfig, lifecycle: ManagerLifecycle) -> RecordingHandle {
-    mock_handle_with_status_probe(network_config, lifecycle, None)
+    mock_handle_with_status_probe(network_config, lifecycle, SessionStatusProbe::default())
 }
 
 fn mock_handle_with_status_probe(
     network_config: &NetworkConfig,
     lifecycle: ManagerLifecycle,
-    session_status_probe: Option<SessionStatusProbe>,
+    session_status_probe: SessionStatusProbe,
 ) -> RecordingHandle {
-    let callbacks = recording_callbacks(
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(Mutex::new(Vec::<CallState>::new())),
-        None,
-        lifecycle,
-        None,
-        None,
-        None,
-        session_status_probe,
-    );
-    TelepathyHandle::new(
-        MockAudioHost::new(
-            MockAudioInput::default(),
-            DEFAULT_SAMPLE_RATE,
-            MockAudioOutput,
-            DEFAULT_SAMPLE_RATE,
-        ),
+    unstarted_handle(
         network_config,
-        &ScreenshareConfig::default(),
-        &Overlay::default(),
-        &CodecConfig::new(true, true, 5.0),
-        callbacks.handler(),
+        CallbackSpec {
+            lifecycle,
+            ..Default::default()
+        },
+        session_status_probe,
     )
 }
 
@@ -63,30 +43,7 @@ fn runtime_config(listen_port: u16) -> NetworkConfig {
 async fn fresh_handle_rejects_all_runtime_dependent_starts() {
     init_test_tracing();
     let network_config = in_process_network_config(0, shared_relay_map());
-    let callbacks = recording_callbacks(
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(Mutex::new(Vec::<CallState>::new())),
-        None,
-        ManagerLifecycle::Restartable,
-        None,
-        None,
-        None,
-        None,
-    );
-    let handle: RecordingHandle = TelepathyHandle::new(
-        MockAudioHost::new(
-            MockAudioInput::default(),
-            DEFAULT_SAMPLE_RATE,
-            MockAudioOutput,
-            DEFAULT_SAMPLE_RATE,
-        ),
-        &network_config,
-        &ScreenshareConfig::default(),
-        &Overlay::default(),
-        &CodecConfig::new(true, true, 5.0),
-        callbacks.handler(),
-    );
+    let handle = mock_handle(&network_config, ManagerLifecycle::Restartable);
     let contact = match Contact::new(
         "unapplied runtime".to_string(),
         SecretKey::generate().public().to_string(),
@@ -155,7 +112,7 @@ async fn restart_manager_returns_setup_failure_when_endpoint_cannot_bind() {
 #[tokio::test(flavor = "multi_thread")]
 async fn start_manager_and_waits_for_runtime_application() {
     init_test_tracing();
-    let gate = ManagerStartingGate::new();
+    let gate = Gate::default();
     let handle = mock_handle(
         &runtime_config(0),
         ManagerLifecycle::StartingGate(gate.clone()),
@@ -178,7 +135,7 @@ async fn start_manager_and_waits_for_runtime_application() {
         "start manager completed before manager setup was released"
     );
 
-    gate.wait_started().await;
+    gate.wait_entered().await;
     gate.release();
     match timeout(Duration::from_secs(2), start).await {
         Ok(Ok(())) => {}
@@ -191,7 +148,7 @@ async fn start_manager_and_waits_for_runtime_application() {
 #[tokio::test(flavor = "multi_thread")]
 async fn blocked_active_callback_does_not_block_shutdown_after_runtime_is_ready() {
     init_test_tracing();
-    let gate = ManagerActiveGate::new();
+    let gate = Gate::default();
     let handle = mock_handle(
         &runtime_config(0),
         ManagerLifecycle::ActiveGate(gate.clone()),
@@ -208,7 +165,7 @@ async fn blocked_active_callback_does_not_block_shutdown_after_runtime_is_ready(
         Ok(Err(error)) => panic!("manager runtime did not apply: {error}"),
         Err(_) => panic!("manager runtime did not become ready"),
     }
-    gate.wait_active().await;
+    gate.wait_entered().await;
 
     match timeout(Duration::from_secs(2), handle.shutdown()).await {
         Ok(()) => {}
@@ -220,7 +177,7 @@ async fn blocked_active_callback_does_not_block_shutdown_after_runtime_is_ready(
 #[tokio::test(flavor = "multi_thread")]
 async fn restart_manager_returns_superseded_when_identity_changes_before_setup() {
     init_test_tracing();
-    let gate = ManagerStartingGate::new();
+    let gate = Gate::default();
     let handle = mock_handle(
         &runtime_config(0),
         ManagerLifecycle::StartingGate(gate.clone()),
@@ -232,7 +189,7 @@ async fn restart_manager_returns_superseded_when_identity_changes_before_setup()
         Err(error) => panic!("failed to install test identity: {error}"),
     }
     handle.start_manager().await;
-    gate.wait_started().await;
+    gate.wait_entered().await;
 
     let mut restart = Box::pin(handle.restart_manager());
     let restart_is_pending = poll_fn(|context| match restart.as_mut().poll(context) {
@@ -276,7 +233,7 @@ async fn restart_manager_returns_superseded_when_identity_changes_before_setup()
 #[tokio::test(flavor = "multi_thread")]
 async fn restart_manager_returns_stopped_when_shutdown_interrupts_setup() {
     init_test_tracing();
-    let gate = ManagerStartingGate::new();
+    let gate = Gate::default();
     let handle = mock_handle(
         &runtime_config(0),
         ManagerLifecycle::StartingGate(gate.clone()),
@@ -288,7 +245,7 @@ async fn restart_manager_returns_stopped_when_shutdown_interrupts_setup() {
         Err(error) => panic!("failed to install test identity: {error}"),
     }
     handle.start_manager().await;
-    gate.wait_started().await;
+    gate.wait_entered().await;
 
     let mut restart = Box::pin(handle.restart_manager());
     let restart_is_pending = poll_fn(|context| match restart.as_mut().poll(context) {
@@ -330,7 +287,7 @@ async fn restart_manager_returns_stopped_when_shutdown_interrupts_setup() {
 #[tokio::test(flavor = "multi_thread")]
 async fn prepared_token_commits_origin_runtime_after_origin_revision_applies() {
     init_test_tracing();
-    let gate = ManagerStartingGate::new();
+    let gate = Gate::default();
     let handle = mock_handle(
         &runtime_config(0),
         ManagerLifecycle::StartingGate(gate.clone()),
@@ -346,7 +303,7 @@ async fn prepared_token_commits_origin_runtime_after_origin_revision_applies() {
         Err(error) => panic!("failed to install initial identity: {error}"),
     }
     handle.start_manager().await;
-    gate.wait_started().await;
+    gate.wait_entered().await;
 
     let prepared = match handle
         .prepare_identity_switch(target_identity.to_bytes(), Vec::new())
@@ -378,7 +335,7 @@ async fn prepared_token_commits_origin_runtime_after_origin_revision_applies() {
 #[tokio::test(flavor = "multi_thread")]
 async fn try_start_session_waits_for_runtime_then_dials() {
     init_test_tracing();
-    let gate = ManagerStartingGate::new();
+    let gate = Gate::default();
     let handle = mock_handle(
         &runtime_config(0),
         ManagerLifecycle::StartingGate(gate.clone()),
@@ -390,7 +347,7 @@ async fn try_start_session_waits_for_runtime_then_dials() {
         Err(error) => panic!("failed to install test identity: {error}"),
     }
     handle.start_manager().await;
-    gate.wait_started().await;
+    gate.wait_entered().await;
 
     let contact = match Contact::new(
         "gated peer".to_string(),
@@ -435,8 +392,8 @@ async fn assert_pending(mut future: Pin<&mut impl Future>, reason: &str) {
     assert!(pending, "{reason}");
 }
 
-async fn stalled_starting_manager() -> (RecordingHandle, ManagerStartingGate) {
-    let gate = ManagerStartingGate::new();
+async fn stalled_starting_manager() -> (RecordingHandle, Gate) {
+    let gate = Gate::default();
     let handle = mock_handle(
         &runtime_config(0),
         ManagerLifecycle::StartingGate(gate.clone()),
@@ -446,7 +403,7 @@ async fn stalled_starting_manager() -> (RecordingHandle, ManagerStartingGate) {
         .await
         .expect("install initial identity");
     handle.start_manager().await;
-    timeout(TEST_TIMEOUT, gate.wait_started())
+    timeout(TEST_TIMEOUT, gate.wait_entered())
         .await
         .expect("manager did not enter Starting");
     (handle, gate)

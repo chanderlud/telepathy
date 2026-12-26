@@ -1,5 +1,5 @@
 use crate::common::{
-    DEFAULT_SAMPLE_RATE, ManagerLifecycle, TwoClientShutdownGuard, build_client_with_options,
+    CallbackSpec, DEFAULT_SAMPLE_RATE, TwoClientShutdownGuard, build_client_with,
     init_test_tracing, shared_relay_map, wait_for_connected, wait_for_initial_sessions,
 };
 use std::sync::atomic::AtomicBool;
@@ -26,7 +26,7 @@ async fn idle_session_rejects_video_before_active_call_uses_existing_behavior() 
         .expect("contact b must be valid");
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let client_a = build_client_with_options(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -38,11 +38,10 @@ async fn idle_session_rejects_video_before_active_call_uses_existing_behavior() 
             DEFAULT_SAMPLE_RATE,
         ),
         Arc::clone(&call_states_a),
-        None,
-        ManagerLifecycle::Single,
+        CallbackSpec::default(),
     )
     .await;
-    let client_b = build_client_with_options(
+    let client_b = build_client_with(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -54,8 +53,7 @@ async fn idle_session_rejects_video_before_active_call_uses_existing_behavior() 
             DEFAULT_SAMPLE_RATE,
         ),
         Arc::clone(&call_states_b),
-        None,
-        ManagerLifecycle::Single,
+        CallbackSpec::default(),
     )
     .await;
     let shutdown_guard = TwoClientShutdownGuard {

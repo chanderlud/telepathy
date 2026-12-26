@@ -7,17 +7,15 @@
 //! the runtime. A removal during an incoming handshake is covered in
 //! `session::admission`.
 use crate::common::*;
+use crate::signals::Gate;
 use iroh::SecretKey;
 use std::future::{Future, poll_fn};
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::call::slot::CallSlotState;
-use telepathy_core::overlay::Overlay;
-use telepathy_core::types::{CallState, CodecConfig, Contact, ScreenshareConfig, SessionStatus};
+use telepathy_core::types::{CallState, CodecConfig, Contact, SessionStatus};
 use tokio::time::{Instant, sleep, timeout};
 
 /// How long any step may take once its trigger happened.
@@ -110,33 +108,21 @@ async fn contact_removal_supersedes_a_start_recorded_before_it() {
     let bob = peer(bob_key, &alice_contact, States::default()).await;
 
     // Alice's manager setup parks on Starting, so her runtime is not ready.
-    let gate = ManagerStartingGate::new();
-    let mock = recording_callbacks(
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicBool::new(false)),
-        States::default(),
-        None,
-        ManagerLifecycle::StartingGate(gate.clone()),
-        None,
-        None,
-        None,
-        None,
-    );
-    let network = in_process_network_config(0, shared_relay_map());
-    let alice: RecordingTelepathyHandle<_> = TelepathyHandle::new(
-        mock_host(),
-        &network,
-        &ScreenshareConfig::default(),
-        &Overlay::default(),
-        &codec(),
-        mock.handler(),
+    let gate = Gate::default();
+    let alice = unstarted_handle(
+        &in_process_network_config(0, shared_relay_map()),
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::StartingGate(gate.clone()),
+            ..Default::default()
+        },
+        SessionStatusProbe::default(),
     );
     alice
         .set_identity(&alice_key.to_bytes(), Vec::new())
         .await
         .expect("configure alice's identity");
     alice.start_manager().await;
-    gate.wait_started().await;
+    gate.wait_entered().await;
 
     // One poll records Bob and leaves the start waiting for readiness.
     let mut start = Box::pin(alice.try_start_session(&bob_contact));
@@ -296,7 +282,7 @@ async fn race_audit_facade_removing_bystander_contact_ends_active_call() {
     // Any number of manager cycles is accepted: today the removal replaces the
     // runtime (two cycles); a fix that keeps the call must not depend on whether
     // the manager restarts.
-    let client_a = build_client_with_options(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone(), contact_c.clone()],
@@ -308,8 +294,10 @@ async fn race_audit_facade_removing_bystander_contact_ends_active_call() {
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_a.clone(),
-        None,
-        ManagerLifecycle::Restartable,
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
     )
     .await;
     let client_b = build_client(

@@ -2,21 +2,18 @@
 //! (`internal/runtime/` and the `TelepathyHandle` facade). Each test fails on
 //! the code it was written against and names its finding ID in the assertion.
 use crate::common::{
-    DEFAULT_SAMPLE_RATE, ManagerLifecycle, ManagerStartingGate, RecordingTelepathyHandle,
-    in_process_network_config, init_test_tracing, recording_callbacks, shared_relay_map,
+    CallbackSpec, ManagerLifecycle, RecordingTelepathyHandle, SessionStatusProbe,
+    in_process_network_config, init_test_tracing, shared_relay_map, unstarted_handle,
 };
+use crate::signals::Gate;
 use iroh::SecretKey;
 use std::future::poll_fn;
 use std::pin::Pin;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::error::{Error, ErrorKind};
 use telepathy_core::internal::runtime::PreparedIdentitySwitch;
-use telepathy_core::overlay::Overlay;
-use telepathy_core::types::{CallState, CodecConfig, NetworkConfig, ScreenshareConfig};
+use telepathy_core::types::NetworkConfig;
 use tokio::time::{Duration, Instant, timeout};
 use tokio_util::sync::CancellationToken;
 
@@ -32,29 +29,13 @@ fn runtime_config() -> NetworkConfig {
 }
 
 fn mock_handle(lifecycle: ManagerLifecycle) -> RecordingHandle {
-    let callbacks = recording_callbacks(
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(Mutex::new(Vec::<CallState>::new())),
-        None,
-        lifecycle,
-        None,
-        None,
-        None,
-        None,
-    );
-    TelepathyHandle::new(
-        MockAudioHost::new(
-            MockAudioInput::default(),
-            DEFAULT_SAMPLE_RATE,
-            MockAudioOutput,
-            DEFAULT_SAMPLE_RATE,
-        ),
+    unstarted_handle(
         &runtime_config(),
-        &ScreenshareConfig::default(),
-        &Overlay::default(),
-        &CodecConfig::new(true, true, 5.0),
-        callbacks.handler(),
+        CallbackSpec {
+            lifecycle,
+            ..Default::default()
+        },
+        SessionStatusProbe::default(),
     )
 }
 
@@ -105,7 +86,7 @@ async fn race_audit_runtime_restart_manager_never_returns_without_a_started_mana
 #[tokio::test(flavor = "multi_thread")]
 async fn race_audit_runtime_start_manager_and_wait_times_out_during_setup() {
     init_test_tracing();
-    let gate = ManagerStartingGate::new();
+    let gate = Gate::default();
     let handle = mock_handle(ManagerLifecycle::StartingGate(gate.clone()));
     handle
         .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
@@ -115,7 +96,7 @@ async fn race_audit_runtime_start_manager_and_wait_times_out_during_setup() {
     let started_at = Instant::now();
     let mut start = Box::pin(handle.start_manager_and_wait());
     assert_pending(start.as_mut(), "start must wait for manager setup").await;
-    timeout(TEST_TIMEOUT, gate.wait_started())
+    timeout(TEST_TIMEOUT, gate.wait_entered())
         .await
         .expect("manager did not enter Starting");
 
@@ -145,14 +126,14 @@ async fn race_audit_runtime_start_manager_and_wait_times_out_during_setup() {
 #[tokio::test(flavor = "multi_thread")]
 async fn race_audit_runtime_cancelled_join_reports_call_already_active_after_readiness_wait() {
     init_test_tracing();
-    let gate = ManagerStartingGate::new();
+    let gate = Gate::default();
     let handle = mock_handle(ManagerLifecycle::StartingGate(gate.clone()));
     handle
         .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
         .await
         .expect("install identity");
     handle.start_manager().await;
-    timeout(TEST_TIMEOUT, gate.wait_started())
+    timeout(TEST_TIMEOUT, gate.wait_entered())
         .await
         .expect("manager did not enter Starting");
 

@@ -1,17 +1,17 @@
 use crate::common::{
-    CallEndedPark, CallbackCapturingAudioHost, ClientHarness, DEFAULT_SAMPLE_RATE,
+    CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE,
     DeviceSelectionOperation, DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID,
-    ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, RoomEventKind, StreamErrorProbe,
-    TwoClientShutdownGuard, WaitingCallbackGate, assert_call_slot_idle, assert_room_event_sequence,
-    assert_room_rejoin_sequence, assert_slot_remains_outside_direct_call_states, build_client,
-    build_client_with_accept_probe, build_client_with_call_ended_park, build_client_with_options,
-    build_client_with_waiting_gate, call_state_snapshot, init_test_tracing, log_lines_containing,
+    OutputOpenGate, PendingAcceptProbe, RoomEventKind, StreamErrorProbe, TwoClientShutdownGuard,
+    assert_call_slot_idle, assert_room_event_sequence, assert_room_rejoin_sequence,
+    assert_slot_remains_outside_direct_call_states, build_client, build_client_with,
+    build_client_with_accept_probe, call_state_snapshot, init_test_tracing, log_lines_containing,
     room_join_count, room_leave_count, shared_relay_map, sorted_room_members,
     wait_for_call_ended_contains, wait_for_connected, wait_for_initial_sessions, wait_for_log_line,
     wait_for_log_line_count, wait_for_no_extra_room_leave, wait_for_room_join_count,
     wait_for_room_leave_count, wait_for_sessions, wait_for_slot_idle, wait_for_slot_room_call,
     wait_for_stable_session_pair,
 };
+use crate::signals::Gate;
 
 use crate::scripted_peer::{ScriptedControl, bind_scripted_peer, open_scripted_session_with};
 use futures_util::{SinkExt, StreamExt};
@@ -55,7 +55,7 @@ async fn stale_incoming_prompt_transport_stop_releases_slot_before_room_join() {
         Arc::new(Mutex::new(Vec::new())),
     )
     .await;
-    let client_b = build_client_with_options(
+    let client_b = build_client_with(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -67,8 +67,10 @@ async fn stale_incoming_prompt_transport_stop_releases_slot_before_room_join() {
             DEFAULT_SAMPLE_RATE,
         ),
         Arc::new(Mutex::new(Vec::new())),
-        Some(accept_probe_b.clone()),
-        ManagerLifecycle::Single,
+        CallbackSpec {
+            accept_probe: Some(accept_probe_b.clone()),
+            ..Default::default()
+        },
     )
     .await;
     let shutdown_guard = TwoClientShutdownGuard {
@@ -536,7 +538,7 @@ async fn cancelled_room_join_after_acquisition_does_not_publish_or_promote_room(
 async fn cancelled_room_join_while_queuing_members_resolves_and_tears_down() {
     init_test_tracing();
     let call_states = Arc::new(Mutex::new(Vec::new()));
-    let waiting = WaitingCallbackGate::new();
+    let waiting = Gate::default();
     let (identity, member) = loop {
         let member = SecretKey::generate().public();
         let identity = SecretKey::generate();
@@ -544,7 +546,7 @@ async fn cancelled_room_join_while_queuing_members_resolves_and_tears_down() {
             break (identity, member);
         }
     };
-    let client = build_client_with_waiting_gate(
+    let client = build_client_with(
         shared_relay_map(),
         identity,
         vec![],
@@ -556,7 +558,10 @@ async fn cancelled_room_join_while_queuing_members_resolves_and_tears_down() {
             DEFAULT_SAMPLE_RATE,
         ),
         call_states.clone(),
-        waiting.clone(),
+        CallbackSpec {
+            waiting_gate: Some(waiting.clone()),
+            ..Default::default()
+        },
     )
     .await;
 
@@ -568,7 +573,7 @@ async fn cancelled_room_join_while_queuing_members_resolves_and_tears_down() {
         .telepathy
         .join_room_with_operation(vec![member.to_string()], &operation);
     let cancel = async {
-        tokio::time::timeout(Duration::from_secs(10), waiting.wait_for_waiting())
+        tokio::time::timeout(Duration::from_secs(10), waiting.wait_entered())
             .await
             .expect("room controller must reach Waiting");
         client
@@ -1064,7 +1069,7 @@ async fn room_peer_disconnect_then_rejoin_emits_leave_then_join() {
     )
     .await;
 
-    let client_b = build_client_with_options(
+    let client_b = build_client_with(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -1076,8 +1081,7 @@ async fn room_peer_disconnect_then_rejoin_emits_leave_then_join() {
             DEFAULT_SAMPLE_RATE,
         ),
         Arc::new(Mutex::new(Vec::new())),
-        None,
-        ManagerLifecycle::Single,
+        CallbackSpec::default(),
     )
     .await;
 
@@ -1161,7 +1165,7 @@ async fn room_multiple_quick_reconnects_do_not_emit_stale_room_leave() {
     )
     .await;
 
-    let client_b = build_client_with_options(
+    let client_b = build_client_with(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -1173,8 +1177,7 @@ async fn room_multiple_quick_reconnects_do_not_emit_stale_room_leave() {
             DEFAULT_SAMPLE_RATE,
         ),
         Arc::new(Mutex::new(Vec::new())),
-        None,
-        ManagerLifecycle::Single,
+        CallbackSpec::default(),
     )
     .await;
 
@@ -1269,7 +1272,7 @@ async fn room_reconnect_does_not_emit_stale_room_leave() {
     )
     .await;
 
-    let client_b = build_client_with_options(
+    let client_b = build_client_with(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -1281,8 +1284,7 @@ async fn room_reconnect_does_not_emit_stale_room_leave() {
             DEFAULT_SAMPLE_RATE,
         ),
         Arc::new(Mutex::new(Vec::new())),
-        None,
-        ManagerLifecycle::Single,
+        CallbackSpec::default(),
     )
     .await;
 
@@ -2039,7 +2041,7 @@ async fn room_peer_leave_and_rejoin_reestablishes_mesh() {
     )
     .await;
 
-    let client_c = build_client_with_options(
+    let client_c = build_client_with(
         relay_map,
         key_c,
         vec![contact_a.clone(), contact_b.clone()],
@@ -2051,8 +2053,7 @@ async fn room_peer_leave_and_rejoin_reestablishes_mesh() {
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_c.clone(),
-        None,
-        ManagerLifecycle::Single,
+        CallbackSpec::default(),
     )
     .await;
 
@@ -2250,9 +2251,9 @@ async fn room_duplicate_join_is_busy_then_idempotent() {
 async fn room_end_call_during_parked_waiting_callback_tears_down() {
     init_test_tracing();
     let call_states = Arc::new(Mutex::new(Vec::new()));
-    let waiting_gate = WaitingCallbackGate::new();
+    let waiting_gate = Gate::default();
 
-    let client = build_client_with_waiting_gate(
+    let client = build_client_with(
         shared_relay_map(),
         SecretKey::generate(),
         vec![],
@@ -2264,7 +2265,10 @@ async fn room_end_call_during_parked_waiting_callback_tears_down() {
             DEFAULT_SAMPLE_RATE,
         ),
         call_states.clone(),
-        waiting_gate.clone(),
+        CallbackSpec {
+            waiting_gate: Some(waiting_gate.clone()),
+            ..Default::default()
+        },
     )
     .await;
 
@@ -2279,7 +2283,7 @@ async fn room_end_call_during_parked_waiting_callback_tears_down() {
     // Block the test until the controller actually invokes the Waiting
     // callback. By this point the standalone select! would have latched its
     // end_call.notified() branch.
-    waiting_gate.wait_for_waiting().await;
+    waiting_gate.wait_entered().await;
 
     // Sanity: RoomState is published and the slot is held while Waiting parks.
     let generation = client
@@ -2355,18 +2359,21 @@ async fn parked_call_ended_callback_does_not_wedge_room_slot_ownership() {
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
     let room_members = sorted_room_members(&contact_a, &contact_b);
-    let call_ended_park_a = CallEndedPark::new();
+    let call_ended_gate_a = Gate::default();
 
     let host_a = CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new());
 
-    let client_a = build_client_with_call_ended_park(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
         &codec_config,
         host_a.clone(),
         call_states_a.clone(),
-        call_ended_park_a.clone(),
+        CallbackSpec {
+            call_ended_gate: Some(call_ended_gate_a.clone()),
+            ..Default::default()
+        },
     )
     .await;
 
@@ -2427,12 +2434,9 @@ async fn parked_call_ended_callback_does_not_wedge_room_slot_ownership() {
     // blocked cleanup, wedging the slot.
     host_a.panic_input.store(true, Relaxed);
 
-    tokio::time::timeout(
-        Duration::from_secs(15),
-        call_ended_park_a.wait_for_call_ended(),
-    )
-    .await
-    .expect("client_a must observe CallEnded from its input task panic");
+    tokio::time::timeout(Duration::from_secs(15), call_ended_gate_a.wait_entered())
+        .await
+        .expect("client_a must observe CallEnded from its input task panic");
 
     // The decisive assertion: room_state is cleared and the call slot is Idle
     // on client_a, even though the CallEnded callback is still parked. The old
@@ -2458,7 +2462,7 @@ async fn parked_call_ended_callback_does_not_wedge_room_slot_ownership() {
     // A fresh join_room must succeed on the now-Idle slot, proving the parked
     // callback from the previous room does not hold backend ownership. client_b
     // must first leave its still-active room so the mesh re-establishes cleanly.
-    call_ended_park_a.release();
+    call_ended_gate_a.release();
     client_b.telepathy.end_call().await;
     wait_for_slot_idle(&client_b, &peer_b).await;
     client_a
@@ -3437,7 +3441,7 @@ async fn direct_start_terminalizes_while_room_dial_is_in_flight() {
     let peer_a = contact_a.get_peer_id().to_string();
     let peer_b = contact_b.get_peer_id();
     let members = sorted_room_members(&contact_a, &contact_b);
-    let client_a = build_client_with_options(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -3449,8 +3453,7 @@ async fn direct_start_terminalizes_while_room_dial_is_in_flight() {
             DEFAULT_SAMPLE_RATE,
         ),
         Arc::new(Mutex::new(Vec::new())),
-        None,
-        ManagerLifecycle::Single,
+        CallbackSpec::default(),
     )
     .await;
 
@@ -3736,7 +3739,7 @@ async fn room_reconcile_discards_stale_generation_after_teardown() {
         call_states_a.clone(),
     )
     .await;
-    let client_b = build_client_with_options(
+    let client_b = build_client_with(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -3748,8 +3751,10 @@ async fn room_reconcile_discards_stale_generation_after_teardown() {
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_b.clone(),
-        Some(accept_probe_b.clone()),
-        ManagerLifecycle::Single,
+        CallbackSpec {
+            accept_probe: Some(accept_probe_b.clone()),
+            ..Default::default()
+        },
     )
     .await;
 
