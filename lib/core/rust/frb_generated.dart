@@ -2988,7 +2988,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       },
       codec: SseCodec(
         decodeSuccessData: sse_decode_unit,
-        decodeErrorData: sse_decode_dart_error,
+        decodeErrorData: sse_decode_manager_restart_error,
       ),
       constMeta: kCrateFlutterTelepathyRestartManagerConstMeta,
       argValues: [that],
@@ -4952,6 +4952,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ManagerRestartError dco_decode_manager_restart_error(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return ManagerRestartError(
+      refused: dco_decode_bool(arr[0]),
+      message: dco_decode_String(arr[1]),
+    );
+  }
+
+  @protected
   ManagerState dco_decode_manager_state(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return ManagerState.values[raw as int];
@@ -6048,6 +6060,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       ans_.add(sse_decode_video_source_capability(deserializer));
     }
     return ans_;
+  }
+
+  @protected
+  ManagerRestartError sse_decode_manager_restart_error(
+      SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_refused = sse_decode_bool(deserializer);
+    var var_message = sse_decode_String(deserializer);
+    return ManagerRestartError(refused: var_refused, message: var_message);
   }
 
   @protected
@@ -7246,6 +7267,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     for (final item in self) {
       sse_encode_video_source_capability(item, serializer);
     }
+  }
+
+  @protected
+  void sse_encode_manager_restart_error(
+      ManagerRestartError self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.refused, serializer);
+    sse_encode_String(self.message, serializer);
   }
 
   @protected

@@ -129,6 +129,10 @@ async fn restart_manager_returns_setup_failure_when_endpoint_cannot_bind() {
         Ok(()) => {}
         Err(error) => panic!("failed to install test identity: {error}"),
     }
+    assert!(
+        handle.begin_manager_restart().is_err(),
+        "a restart before the first start is refused"
+    );
     handle.start_manager().await;
 
     let error = match timeout(Duration::from_secs(2), handle.restart_manager()).await {
@@ -139,6 +143,10 @@ async fn restart_manager_returns_setup_failure_when_endpoint_cannot_bind() {
     assert_eq!(
         error.to_string(),
         "Session manager setup failed before the runtime configuration was applied"
+    );
+    assert!(
+        handle.begin_manager_restart().is_ok(),
+        "a manager that cannot connect still takes the restart"
     );
 
     handle.shutdown().await;

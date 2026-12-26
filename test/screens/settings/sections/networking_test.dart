@@ -351,6 +351,94 @@ void main() {
     },
     skip: !kIsWeb,
   );
+
+  testWidgets(
+    'a refused restart puts the previous settings back and keeps the input '
+    'as unsaved',
+    (WidgetTester tester) async {
+      final controller = _FakeNetworkSettingsController(_NetworkConfigRecorder(
+        listenPort: 40142,
+        bindAddresses: const ['0.0.0.0', '::'],
+      ));
+      final telepathy = _FakeTelepathy()
+        ..restartManagerError = const ManagerRestartError(
+          refused: true,
+          message: 'Cannot restart manager while a call is active',
+        );
+      await tester.pumpNetworkSettings(
+        controller: controller,
+        stateController: StateController(),
+        telepathy: telepathy,
+      );
+
+      await tester.enterText(textFieldLabelled('Listen Port'), '40199');
+      await tester.pump();
+      await tester.tap(buttonOf(find.text('Save Changes')));
+      await tester.pumpAndSettle();
+
+      expect(controller.networkConfig.getListenPort(), 40142);
+      expect(await controller.options.getInt('listenPort'), 40142);
+      expect(
+        find.textContaining('Cannot restart manager while a call is active'),
+        findsOneWidget,
+      );
+      expect(_fieldShowing('40199'), findsOneWidget);
+      expect(
+        tester.getSemantics(buttonOf(find.text('Save Changes'))),
+        isEnabledControl(true),
+      );
+
+      // The call is over, and the same input can be saved.
+      telepathy.restartManagerError = null;
+      await tester.tap(buttonOf(find.text('Save Changes')));
+      await tester.pump();
+      await tester.pump();
+
+      expect(controller.networkConfig.getListenPort(), 40199);
+      expect(find.text('Settings saved'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 2));
+    },
+    skip: kIsWeb,
+  );
+
+  testWidgets(
+    'settings that cannot connect are saved and shown as offline until they do',
+    (WidgetTester tester) async {
+      final controller = _FakeNetworkSettingsController(_NetworkConfigRecorder(
+        listenPort: 40142,
+        bindAddresses: const ['0.0.0.0', '::'],
+      ));
+      final stateController = StateController()
+        ..setSessionManager(ManagerState.failed);
+      await tester.pumpNetworkSettings(
+        controller: controller,
+        stateController: stateController,
+        telepathy: _FakeTelepathy()
+          ..restartManagerError = const ManagerRestartError(
+            refused: false,
+            message: 'Session manager setup failed',
+          ),
+      );
+
+      await tester.enterText(textFieldLabelled('Listen Port'), '40199');
+      await tester.pump();
+      await tester.tap(buttonOf(find.text('Save Changes')));
+      await tester.pumpAndSettle();
+
+      expect(controller.networkConfig.getListenPort(), 40199);
+      expect(await controller.options.getInt('listenPort'), 40199);
+      expect(find.text('Save Changes'), findsNothing,
+          reason: 'nothing is left to save or to discard');
+      final Finder offline = find.textContaining('Telepathy is offline');
+      expect(offline, findsOneWidget);
+
+      stateController.setSessionManager(ManagerState.active);
+      await tester.pump();
+      expect(offline, findsNothing);
+      await tester.pump(const Duration(seconds: 2));
+    },
+    skip: kIsWeb,
+  );
 }
 
 extension on WidgetTester {
@@ -568,6 +656,8 @@ bool _isValidIpLiteral(String value) {
 }
 
 class _FakeTelepathy implements Telepathy {
+  ManagerRestartError? restartManagerError;
+
   @override
   bool get isDisposed => false;
 
@@ -606,7 +696,10 @@ class _FakeTelepathy implements Telepathy {
   void pauseStatistics() {}
 
   @override
-  Future<void> restartManager() async {}
+  Future<void> restartManager() async {
+    final ManagerRestartError? error = restartManagerError;
+    if (error != null) throw error;
+  }
 
   @override
   Future<PreparedIdentitySwitch> prepareIdentitySwitch({

@@ -133,8 +133,21 @@ impl Telepathy {
     }
 
     /// Restarts the session manager
-    pub async fn restart_manager(&self) -> Result<(), DartError> {
-        self.handle.restart_manager().await.map_err(DartError::from)
+    pub async fn restart_manager(&self) -> Result<(), ManagerRestartError> {
+        let restart = self
+            .handle
+            .begin_manager_restart()
+            .map_err(|error| ManagerRestartError {
+                refused: true,
+                message: error.to_string(),
+            })?;
+        restart
+            .applied()
+            .await
+            .map_err(|error| ManagerRestartError {
+                refused: false,
+                message: error.to_string(),
+            })
     }
 
     pub async fn prepare_identity_switch(
@@ -373,7 +386,13 @@ pub struct FlutterStatisticsCallback {
 /// as an error, which costs that observation alone. A signature without the
 /// `Result` would make the bridge panic in the task that delivers all of them.
 async fn notify<A>(void: &DartVoid<A>, args: A) {
-    if let Err(error) = (void.lock().await)(args).await {
+    // The lock ends with the invocation. Held until Dart answers, it would keep
+    // the next event of this kind in Rust while later events of other kinds pass it.
+    let answer = {
+        let callback = void.lock().await;
+        callback(args)
+    };
+    if let Err(error) = answer.await {
         error!(event = "frontend_callback_failed", %error);
     }
 }

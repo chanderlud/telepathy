@@ -32,13 +32,16 @@ Future<void> reportBackendError(
   String title,
   Future<void> Function() call,
 ) async {
+  final String message;
   try {
     await call();
+    return;
   } on DartError catch (error) {
-    if (context.mounted) {
-      showErrorDialog(context, title, error.message);
-    }
+    message = error.message;
+  } on ManagerRestartError catch (error) {
+    message = error.message;
   }
+  if (context.mounted) showErrorDialog(context, title, message);
 }
 
 /// Tells the user that secure storage was unavailable at startup, so the

@@ -4229,7 +4229,7 @@ fn wire__crate__flutter__Telepathy_restart_manager_impl(
             >>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| async move {
-                transform_result_sse::<_, crate::types::DartError>(
+                transform_result_sse::<_, crate::types::ManagerRestartError>(
                     (move || async move {
                         let mut api_that_guard = None;
                         let decode_indices_ =
@@ -6859,6 +6859,18 @@ impl SseDecode for Vec<crate::types::VideoSourceCapability> {
     }
 }
 
+impl SseDecode for crate::types::ManagerRestartError {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_refused = <bool>::sse_decode(deserializer);
+        let mut var_message = <String>::sse_decode(deserializer);
+        return crate::types::ManagerRestartError {
+            refused: var_refused,
+            message: var_message,
+        };
+    }
+}
+
 impl SseDecode for crate::types::ManagerState {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -7948,6 +7960,27 @@ impl flutter_rust_bridge::IntoIntoDart<crate::flutter::logging::FrontendLogLevel
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::types::ManagerRestartError {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.refused.into_into_dart().into_dart(),
+            self.message.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::types::ManagerRestartError
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::types::ManagerRestartError>
+    for crate::types::ManagerRestartError
+{
+    fn into_into_dart(self) -> crate::types::ManagerRestartError {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::types::ManagerState {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
@@ -8884,6 +8917,14 @@ impl SseEncode for Vec<crate::types::VideoSourceCapability> {
         for item in self {
             <crate::types::VideoSourceCapability>::sse_encode(item, serializer);
         }
+    }
+}
+
+impl SseEncode for crate::types::ManagerRestartError {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.refused, serializer);
+        <String>::sse_encode(self.message, serializer);
     }
 }
 

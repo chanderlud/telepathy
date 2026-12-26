@@ -6,7 +6,7 @@ use crate::common::{
     FailingAudioOutput, FailingSource, FullAudioOutput, PartialWriteOutput, PartiallyFullOutput,
     PatternAudioInput, QueueSource, RecordingAudioOutput, RecordingFullOutput, SineSource,
     TEST_SAMPLE_RATE, TestAudioInput, TestAudioOutput, bytes_to_i16_samples, make_input_state,
-    make_output_state, raw_frame_from_i16, raw_frame_with_start,
+    make_output_state, patterned_samples, raw_frame_from_i16, raw_frame_with_start,
 };
 use atomic_float::AtomicF32;
 use bytes::{Bytes, BytesMut};
@@ -23,6 +23,9 @@ use telepathy_audio::constants::MINIMUM_SILENCE_LENGTH as PRODUCTION_MINIMUM_SIL
 use telepathy_audio::internal::buffer_pool::PooledBuffer;
 use telepathy_audio::internal::processor::{input_processor, output_processor};
 use telepathy_audio::internal::state::{InputProcessorState, OutputProcessorState};
+use telepathy_audio::internal::traits::AudioInput;
+use telepathy_audio::io::AudioDataSink;
+use telepathy_audio::io::traits::ClosedOrFailed;
 use telepathy_audio::sea::codec::file::SeaFileHeader;
 use telepathy_audio::sea::decoder::SeaDecoder;
 use telepathy_audio::sea::encoder::{EncoderSettings, SeaEncoder};
@@ -980,4 +983,208 @@ fn output_processor_deafened_writes_no_samples() {
         0,
         "deafened output processor must not write any samples"
     );
+}
+
+/// How long a processor may take to finish input that is already available.
+const PROCESSOR_DEADLINE: Duration = Duration::from_secs(20);
+
+/// Runs an input processor on its own thread and fails the test when it has not
+/// returned by the deadline, which is what a processor that spins looks like.
+fn run_input_processor(
+    input: impl AudioInput + Send + 'static,
+    sink: impl AudioDataSink,
+    input_rate: usize,
+    output_rate: usize,
+    denoiser: Option<Box<DenoiseState<'static>>>,
+    state: InputProcessorState,
+) {
+    let (finished, result) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = finished.send(input_processor(
+            input,
+            sink,
+            input_rate,
+            output_rate,
+            denoiser,
+            state,
+            None,
+        ));
+    });
+    result
+        .recv_timeout(PROCESSOR_DEADLINE)
+        .expect("the input processor returns instead of spinning or panicking")
+        .expect("the input processor ends without an error");
+}
+
+/// At these rates the resampler regularly holds a whole output frame already
+/// and asks for no input, which must not be taken for the end of the stream.
+#[test]
+fn input_processor_continues_when_the_resampler_needs_no_input() {
+    for (input_rate, output_rate) in [
+        (22_050, 48_000),
+        (11_025, 48_000),
+        (48_000, 44_100),
+        (44_100, 96_000),
+    ] {
+        let (sender, receiver) = mpsc::channel();
+        run_input_processor(
+            PatternAudioInput::new(patterned_samples(input_rate)),
+            MpscSink::new(sender),
+            input_rate,
+            output_rate,
+            None,
+            InputProcessorState::default(),
+        );
+
+        let frames = receiver.try_iter().count();
+        let whole_second = output_rate / FRAME_SIZE;
+        assert!(
+            (whole_second - 6..=whole_second).contains(&frames),
+            "{input_rate} Hz to {output_rate} Hz sent {frames} of {whole_second} frames"
+        );
+    }
+}
+
+/// A microphone that is loud until the user unmutes and silent afterwards, so
+/// any loud sample sent after the unmute was captured before it.
+struct MutedMicrophone {
+    muted: Arc<AtomicBool>,
+    /// Reads served while muted before the user unmutes.
+    muted_reads_left: usize,
+    /// Reads served after the unmute. With none, the stream ends while muted.
+    reads_after_unmute: usize,
+    unmuted_again: bool,
+}
+
+impl AudioInput for MutedMicrophone {
+    fn read_into(&mut self, dst: &mut [f32]) -> Result<usize, Error> {
+        if self.muted.load(Ordering::Relaxed) {
+            if self.muted_reads_left > 0 {
+                self.muted_reads_left -= 1;
+            } else if self.reads_after_unmute > 0 {
+                self.muted.store(false, Ordering::Relaxed);
+                self.unmuted_again = true;
+            } else {
+                return Ok(0);
+            }
+        }
+        if self.unmuted_again {
+            if self.reads_after_unmute == 0 {
+                return Ok(0);
+            }
+            self.reads_after_unmute -= 1;
+        }
+        dst.fill(if self.unmuted_again { 0.0 } else { 0.8 });
+        Ok(dst.len())
+    }
+}
+
+/// Mutes the stream while it delivers one chosen frame, so the mute lands
+/// directly before the resampler's next request.
+struct MutingSink {
+    muted: Arc<AtomicBool>,
+    mute_at_frame: usize,
+    frames: Arc<std::sync::Mutex<Vec<Vec<i16>>>>,
+}
+
+impl AudioDataSink for MutingSink {
+    fn send(&self, data: PooledBuffer) -> Result<(), ClosedOrFailed> {
+        assert!(
+            !self.muted.load(Ordering::Relaxed),
+            "no frame is sent while the stream is muted"
+        );
+        let mut frames = self.frames.lock().unwrap();
+        frames.push(bytes_to_i16_samples(data.as_ref()));
+        if frames.len() == self.mute_at_frame {
+            self.muted.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+}
+
+/// Mutes a 22.05 kHz stream after each of its first eight frames in turn, which
+/// covers a mute right before a request for no input, and returns the frames
+/// sent after the unmute for each position.
+fn mute_at_each_frame(reads_after_unmute: usize) -> Vec<Vec<Vec<i16>>> {
+    (1..=8)
+        .map(|mute_at_frame| {
+            let muted = Arc::new(AtomicBool::new(false));
+            let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
+            run_input_processor(
+                MutedMicrophone {
+                    muted: muted.clone(),
+                    muted_reads_left: 50,
+                    reads_after_unmute,
+                    unmuted_again: false,
+                },
+                MutingSink {
+                    muted: muted.clone(),
+                    mute_at_frame,
+                    frames: frames.clone(),
+                },
+                22_050,
+                48_000,
+                None,
+                make_input_state(
+                    &Arc::new(AtomicF32::new(1.0)),
+                    &Arc::new(AtomicF32::new(0.0)),
+                    &muted,
+                    Arc::default(),
+                ),
+            );
+            let sent = frames.lock().unwrap().clone();
+            assert!(sent.len() >= mute_at_frame, "the mute was reached");
+            sent[mute_at_frame..].to_vec()
+        })
+        .collect()
+}
+
+#[test]
+fn input_processor_reads_on_while_muted_and_sends_nothing_captured_before_the_unmute() {
+    for (index, after_unmute) in mute_at_each_frame(60).into_iter().enumerate() {
+        assert!(
+            after_unmute.len() > 50,
+            "audio resumes after a mute at frame {}, got {} frames",
+            index + 1,
+            after_unmute.len()
+        );
+        assert!(
+            after_unmute.iter().flatten().all(|&sample| sample == 0),
+            "audio captured before the unmute was sent after a mute at frame {}",
+            index + 1
+        );
+    }
+}
+
+#[test]
+fn input_processor_ends_when_the_stream_ends_while_muted() {
+    for after_mute in mute_at_each_frame(0) {
+        assert!(after_mute.is_empty());
+    }
+}
+
+/// The resampler and RNNoise both panic on NaN, so a bad sample from a device
+/// must not reach either of them.
+#[test]
+fn input_processor_survives_samples_that_are_not_finite() {
+    for input_rate in [48_000, 44_100, 22_050] {
+        let mut samples = patterned_samples(input_rate);
+        for (offset, bad) in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX]
+            .into_iter()
+            .enumerate()
+        {
+            samples[input_rate / 4 + offset * FRAME_SIZE] = bad;
+        }
+        let (sender, receiver) = mpsc::channel();
+        run_input_processor(
+            PatternAudioInput::new(samples),
+            MpscSink::new(sender),
+            input_rate,
+            TEST_SAMPLE_RATE,
+            Some(DenoiseState::new()),
+            InputProcessorState::default(),
+        );
+        let frames = receiver.try_iter().count();
+        assert!(frames >= 94, "{input_rate} Hz sent {frames} of 100 frames");
+    }
 }

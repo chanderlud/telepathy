@@ -12,7 +12,10 @@ class Room {
   late String id;
   late List<String> peerIds;
   late String nickname;
-  List<String> online = [];
+
+  /// The members in the call now. A member who reconnects joins again before the old
+  /// connection leaves, so this holds each of them once.
+  final Set<String> online = {};
 
   Room({
     required this.id,

@@ -10,6 +10,7 @@ pub(crate) use intent::{
     DialQueue, PeerScope, ReadyRuntime, RuntimeIntent, RuntimeReadiness, RuntimeSnapshot,
 };
 pub(crate) use manager::ManagerHandle;
+pub use manager::ManagerRestart;
 
 #[cfg(all(feature = "flutter", not(target_family = "wasm")))]
 pub(crate) use flutter_rust_bridge::JoinHandle;

@@ -24,27 +24,41 @@ The split into owning actors on 2026-12-12 was sound and should stay. The remain
 
 Moving each of those decisions to one owner removes code as well as bugs. Two sets of changes were built and tested. The first combines the audio, session and small fixes and has 316 fewer production lines. The second gives the current call one owner and has 922 fewer. Both pass the main, browser, Flutter and system suites. They overlap, so the two figures cannot be added.
 
-## Defects found in current behaviour
+## Defects found
 
-Each was reproduced at `614213e1` by a test. Rates come from forced timing on one machine and say nothing about how often users meet them.
+The findings marked "fixed" were repaired with recommendation 1, see [Progress](#progress). The others are still open. Each was reproduced at `614213e1` by a test. Rates come from forced timing on one machine and say nothing about how often users meet them.
 
 | What a user sees | Evidence | Finding |
 | --- | --- | --- |
 | Two people call each other at the same moment, one directly and one through a room. One ends up in a room and the other in a direct call, each shown as connected | 96 of 300 rounds between two real clients | SESS-03 |
 | Members of two different rooms appear in each other's room | 36 of 300 rounds between two real clients | SESS-03 |
 | The microphone or noise suppression is changed while the call rings, and the other side hears the wrong pitch. A 440 Hz tone arrives near 1,310 Hz | 3 of 3 runs. Needs microphones with different sample rates | MEDIA-03, AUDIO-06 |
-| A 22.05 kHz microphone with noise suppression on sends 30 ms of sound and then silence. The call stays connected | Two real clients with a mock device | AUDIOX-01 |
-| A contact's last chat message appears in the next call, with someone else | 2 of 3 runs of the real app with a burst of attachments | API-03, API-08 |
+| A 22.05 kHz microphone with noise suppression on sends 30 ms of sound and then silence. The call stays connected | Two real clients with a mock device | AUDIOX-01, fixed |
+| A contact's last chat message appears in the next call, with someone else | 2 of 3 runs of the real app with a burst of attachments | API-03, fixed |
 | Accept is pressed just as the offer ends. The app stays on "Connecting" and then declines the next caller without showing a prompt | Real app, with the interface held for 1.0 to 1.8 seconds | API-02 |
 | A prompt is accepted while the caller's connection is being replaced and the answer is lost. Pressing End takes five seconds | 5 of 5 runs for each of three cases | SESS-01 |
 | After a caller gives up during a connection change, the callee's call slot stays taken with nothing on screen | 3 of 3 runs, still held 10 seconds after the offer's deadline | CALL-01 |
 | Two people call each other at the same moment and one hangs up. The other is left in a call that nobody else is in | 200 of 200 rounds between two real clients. Still up after 30 seconds where sampled | SESS-03 |
 | The user's own call ends with "Received an unexpected message" because the peer withdrew a different offer | 5 of 5 runs for each of two orders | SESS-03 |
-| Network settings that failed to apply and were then discarded stay live and stored | Real app | API-04 |
+| Network settings that failed to apply and were then discarded stay live and stored | Real app | API-04, fixed |
 | A contact with no connection keeps showing as online | 3 of 3 runs with a scripted peer. Should be rare | SESS-06 |
 | An unsaved room member appears up to 2.8 seconds late | 27 of 320 joins | SESS-09 |
-| A room member who reconnected and then left still shows as online | Flutter controller test, with the event sequence recorded from Rust | REV-05 |
-| Room member names show as "Anonymous" for saved contacts | Real app | API-06 |
+| A room member who reconnected and then left still shows as online | Flutter controller test, with the event sequence recorded from Rust | REV-05, fixed |
+| Room member names show as "Anonymous" for saved contacts | Real app | API-06, fixed |
+
+## Progress
+
+Recommendation 1 and the wire-format samples of recommendation 8 are built, in the pull request after the one that adds this audit.
+
+| Change | Notes |
+| --- | --- |
+| Chat and call events keep their order | [last-chat-message-shown-in-the-next-call](../../solutions/runtime-errors/last-chat-message-shown-in-the-next-call-2026-12-25.md) |
+| Microphones at 11.025 and 22.05 kHz keep sending, and a bad sample no longer ends the input thread | [microphone-silent-after-resampler-asks-for-nothing](../../solutions/runtime-errors/microphone-silent-after-resampler-asks-for-nothing-2026-12-25.md) |
+| Network settings that cannot connect are kept, and refused ones are undone | [network-settings-that-cannot-connect](../../solutions/ui-bugs/network-settings-that-cannot-connect-2026-12-25.md) |
+| Room members have their names and leave the list | [room-members-by-peer-id](../../solutions/ui-bugs/room-members-by-peer-id-2026-12-25.md) |
+| Every session message is pinned as bytes | [wire-format-pinned-as-bytes](../../solutions/conventions/wire-format-pinned-as-bytes-2026-12-25.md) |
+
+The settings fix was larger than estimated. Dart could not tell a refused restart from one that was accepted and could not connect, so the bridge now reports which it was.
 
 ## Recommendations in priority order
 
@@ -54,11 +68,11 @@ Each was reproduced at `614213e1` by a test. Rates come from forced timing on on
 
 | Fix | Size | State |
 | --- | --- | --- |
-| Release the Flutter callback lock before waiting for Dart, so a slow file save cannot reorder chat and call events (`flutter.rs:372-379`) | +7 −1 | Measured |
-| Look room members up by peer ID (`room_widget.dart:323`, `add_entry_dialog.dart:569`). Give the test fakes a contact ID that differs from the peer ID, because today's fakes hide this bug | +10 −2 | Measured |
-| Keep online room members in a set (`state_controller.dart:311-319`, `room.dart:15`) | about 5 lines | Reproduced, fix not built |
-| Read on when the resampler asks for no samples, also while muted, and bound bad samples before the resampler and the noise suppressor (`processor.rs:110-130`). The second bound can go once the scalar conversions in recommendation 7 land | +35 −8 | Measured |
-| Keep network settings that save but cannot connect, and show the app as offline. Restore the old settings only when the core refuses the restart (`networking.dart:791-886`) | about 25 lines | Reproduced, fix not built |
+| Release the Flutter callback lock before waiting for Dart, so a slow file save cannot reorder chat and call events (`flutter.rs:372-379`) | +7 −1 | Built |
+| Look room members up by peer ID (`room_widget.dart:323`, `add_entry_dialog.dart:569`). Give the test fakes a contact ID that differs from the peer ID, because today's fakes hide this bug | +10 −2 | Built |
+| Keep online room members in a set (`state_controller.dart:311-319`, `room.dart:15`) | +4 −1 | Built |
+| Read on when the resampler asks for no samples, also while muted, and bound bad samples before the resampler and the noise suppressor (`processor.rs:110-130`). The second bound can go once the scalar conversions in recommendation 7 land | +35 −8 | Built |
+| Keep network settings that save but cannot connect, and show the app as offline. Restore the old settings only when the core refuses the restart (`networking.dart:791-886`) | Rust +63 −20, Dart +116 −47 | Built |
 
 The first sketch of the resampler fix was four lines and would have spun at full speed while the user was muted. Use the measured version.
 
@@ -184,7 +198,7 @@ Dart passes one handler. Its returned future stays the acknowledgement that boun
 
 ### 8. Make the tests faster to trust
 
-1. **Pin the wire format with literal bytes first.** Every codec test encodes and decodes with the same code, so a changed field order passes. The hand-written scripted peer is the only thing that would notice today.
+1. **Pin the wire format with literal bytes first.** Built. Every codec test encoded and decoded with the same code, so a changed field order passed. Only the hand-written scripted peer would have noticed.
 2. **Test decisions as tables.** The crossing rule and the call phases are now pure or synchronous and need no network. Keep one real test for each mechanism.
 3. **Use one client builder, one gate and one event log** in the integration tests.
 4. **Delete a test only after its bug has been put back** and another test has caught it. Several tests that looked redundant assert different things.
@@ -217,7 +231,7 @@ Integration tests failed in bursts, on the base as well, while other builds and 
 
 | Step | Work | Depends on |
 | --- | --- | --- |
-| 1 | Small fixes and wire-format samples | Nothing |
+| 1 | Small fixes and wire-format samples. Built | Nothing |
 | 2 | Audio capture plan and exit report, after the resampler fix | Step 1 |
 | 3 | Crossed offers, then the session loop | Wire samples |
 | 4 | Call owner, steps 1 to 4 | Nothing. Rebase over step 3 |

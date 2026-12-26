@@ -566,7 +566,9 @@ class _AddRoomFormState extends State<_AddRoomForm> {
             children: [
               for (final String peerId in _peerIds)
                 _MemberChip(
-                  label: profilesController.contacts[peerId]?.nickname() ??
+                  label: profilesController
+                          .contactWithPeerId(peerId)
+                          ?.nickname() ??
                       _truncatePeerId(peerId),
                   onRemove: () => setState(() {
                     _peerIds.remove(peerId);

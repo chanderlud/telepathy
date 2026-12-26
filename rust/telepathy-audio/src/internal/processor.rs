@@ -35,6 +35,22 @@ use nnnoiseless::{DenoiseState, FRAME_SIZE};
 use rubato::{FixedSync, Resampler};
 use tracing::{debug, warn};
 
+/// Largest captured sample magnitude that is passed on, 24 dB above full scale.
+const MAX_CAPTURED_SAMPLE: f32 = 16.0;
+
+/// Replaces NaN with silence and limits extreme samples. The resampler and the
+/// denoiser both panic when their FFT produces a NaN, and it does so for a NaN,
+/// an infinity or a value large enough to overflow.
+fn bound_captured_samples(samples: &mut [f32]) {
+    for sample in samples {
+        *sample = if sample.is_nan() {
+            0.0
+        } else {
+            sample.clamp(-MAX_CAPTURED_SAMPLE, MAX_CAPTURED_SAMPLE)
+        };
+    }
+}
+
 /// Processes audio input and sends it to the output channel.
 ///
 /// This function handles the complete input processing pipeline:
@@ -115,22 +131,33 @@ pub fn input_processor<I: AudioInput>(
             .as_ref()
             .map(|r| r.input_frames_next())
             .unwrap_or(FRAME_SIZE);
-        let read = input.read_into(&mut pre_buf[position..in_len])?;
-        if read == 0 {
-            debug!("Resampler loop ended (EOF)");
-            break;
+        // The resampler asks for no input when it already holds enough for the
+        // next frame, so only a read that asked for samples can report the end
+        // of the stream.
+        if position < in_len {
+            let read = input.read_into(&mut pre_buf[position..in_len])?;
+            if read == 0 {
+                debug!("Resampler loop ended (EOF)");
+                break;
+            }
+            bound_captured_samples(&mut pre_buf[position..position + read]);
+            position += read;
         }
-        position += read;
 
         if state.is_muted() {
             position = 0;
             silence_length = 0;
+            // Discards what was captured before the unmute, and makes the next
+            // request ask for input so a muted stream keeps reading.
+            if let Some(resampler) = &mut resampler {
+                resampler.reset();
+            }
             continue;
-        } else if position < in_len {
-            continue;
-        } else {
-            position = 0;
         }
+        if position < in_len {
+            continue;
+        }
+        position = 0;
 
         let (target_buffer, len) = if let Some(resampler) = &mut resampler {
             // resample the data

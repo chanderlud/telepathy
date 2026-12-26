@@ -170,6 +170,23 @@ void main() {
     });
 
     test(
+        'a room member who reconnects is listed once and is gone after '
+        'leaving', () {
+      final controller = StateController();
+      final room = _roomFixture('reconnect');
+      controller.setActiveRoom(room);
+
+      // The new connection joins before the old one is reported gone.
+      controller.roomJoin('peer-ada');
+      controller.roomJoin('peer-grace');
+      controller.roomJoin('peer-ada');
+      expect(room.online, <String>['peer-ada', 'peer-grace']);
+
+      controller.roomLeave('peer-ada');
+      expect(room.online, <String>['peer-grace']);
+    });
+
+    test(
         'fast backend Connected during outgoing setup promotes lifecycle '
         'to active and clears the pending slot', () {
       final controller = StateController();

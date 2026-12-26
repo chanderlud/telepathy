@@ -87,7 +87,7 @@ class ScriptedTelepathy implements Telepathy {
   DartError? startSessionError;
   int startSessionCalls = 0;
 
-  DartError? restartManagerError;
+  ManagerRestartError? restartManagerError;
   int restartManagerCalls = 0;
 
   /// Contacts passed to `stopSession`, in order.
@@ -120,7 +120,7 @@ class ScriptedTelepathy implements Telepathy {
   @override
   Future<void> restartManager() async {
     restartManagerCalls += 1;
-    final DartError? error = restartManagerError;
+    final ManagerRestartError? error = restartManagerError;
     if (error != null) {
       throw error;
     }

@@ -157,6 +157,29 @@ class NetworkSettingsController with ChangeNotifier {
     );
   }
 
+  /// The values in [networkConfig], to put back with [restoreNetworkConfig].
+  NetworkConfigValues get networkConfigValues => (
+        listenPort: networkConfig.getListenPort(),
+        bindAddresses: networkConfig.getBindAddresses(),
+        relays: networkConfig.getRelays(),
+        dnsEndpoint: networkConfig.getDnsEndpoint(),
+        dnsOriginDomain: networkConfig.getDnsOriginDomain(),
+        pkarrRelay: networkConfig.getPkarrRelay(),
+      );
+
+  /// Puts [values] back into [networkConfig] and stores them.
+  Future<void> restoreNetworkConfig(NetworkConfigValues values) async {
+    networkConfig.update(
+      listenPort: values.listenPort,
+      bindAddresses: values.bindAddresses,
+      relays: values.relays,
+      dnsEndpoint: values.dnsEndpoint,
+      dnsOriginDomain: values.dnsOriginDomain,
+      pkarrRelay: values.pkarrRelay,
+    );
+    await saveNetworkConfig();
+  }
+
   Future<void> saveNetworkConfig() async {
     await options.setInt('listenPort', networkConfig.getListenPort());
     await options.setStringList(
@@ -315,6 +338,16 @@ class NetworkSettingsController with ChangeNotifier {
         'overlayBackgroundColor', overlayConfig.backgroundColor.toARGB32());
   }
 }
+
+/// A copy of the values a [NetworkConfig] holds.
+typedef NetworkConfigValues = ({
+  int listenPort,
+  List<String> bindAddresses,
+  List<String>? relays,
+  String? dnsEndpoint,
+  String? dnsOriginDomain,
+  String? pkarrRelay,
+});
 
 /// Factory for constructing a [NetworkConfig] from already-validated values.
 ///

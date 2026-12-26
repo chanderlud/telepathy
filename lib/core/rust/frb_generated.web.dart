@@ -465,6 +465,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       dynamic raw);
 
   @protected
+  ManagerRestartError dco_decode_manager_restart_error(dynamic raw);
+
+  @protected
   ManagerState dco_decode_manager_state(dynamic raw);
 
   @protected
@@ -932,6 +935,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<VideoSourceCapability> sse_decode_list_video_source_capability(
+      SseDeserializer deserializer);
+
+  @protected
+  ManagerRestartError sse_decode_manager_restart_error(
       SseDeserializer deserializer);
 
   @protected
@@ -1452,6 +1459,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_video_source_capability(
       List<VideoSourceCapability> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_manager_restart_error(
+      ManagerRestartError self, SseSerializer serializer);
 
   @protected
   void sse_encode_manager_state(ManagerState self, SseSerializer serializer);
