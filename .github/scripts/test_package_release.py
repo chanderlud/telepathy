@@ -15,7 +15,7 @@ from pathlib import Path
 SCRIPT = Path(__file__).with_name("package_release.sh")
 
 # What the release downloads, by artifact. A trailing slash marks a directory.
-LINUX_FILES = ("telepathy.deb", "telepathy.rpm", "telepathy/")
+LINUX_FILES = ("telepathy.deb", "telepathy.rpm", "telepathy/telepathy")
 ARTIFACTS = {
     "telepathy_windows-2022_apk": ("telepathy.apk",),
     "telepathy_windows-2022_windows": ("telepathy-windows-x64.exe", "telepathy/"),
@@ -46,6 +46,12 @@ RELEASE_SUFFIXES = (
     "noble-aarch64.rpm",
     "noble-aarch64.zip",
     "web.zip",
+)
+LINUX_ZIP_SUFFIXES = (
+    "noble-x86_64.zip",
+    "jammy-x86_64.zip",
+    "jammy-aarch64.zip",
+    "noble-aarch64.zip",
 )
 
 
@@ -94,6 +100,19 @@ class PackageReleaseTest(unittest.TestCase):
 
     def test_prerelease_tag_keeps_its_suffix(self) -> None:
         self.assert_packages("v2.8.0-rc.1", "2.8.0-rc.1")
+
+    def test_linux_zips_mark_the_app_executable(self) -> None:
+        # Downloaded artifacts have no executable bits, like the files in setUp.
+        result = self.package("v2.10.0")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for suffix in LINUX_ZIP_SUFFIXES:
+            with self.subTest(suffix):
+                path = self.directory / "dist" / f"telepathy-2.10.0-{suffix}"
+                with zipfile.ZipFile(path) as package:
+                    app = package.getinfo("telepathy/telepathy")
+                # A zip keeps the Unix mode in the high 16 bits.
+                self.assertEqual((app.external_attr >> 16) & 0o111, 0o111)
 
     def test_shell_syntax_in_a_tag_is_only_text(self) -> None:
         # Git accepts this tag. It runs a command unquoted, inside double quotes

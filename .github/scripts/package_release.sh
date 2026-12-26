@@ -32,6 +32,13 @@ mv "artifacts/telepathy_macos-15_macos/telepathy-macos-universal-unsigned.dmg" \
 mv "artifacts/telepathy_macos-15_ios/telepathy-ios-unsigned-app.zip" \
    "dist/telepathy-${VER}-ios-arm64-unsigned-app.zip"
 
+# GitHub artifacts drop executable bits, so the Linux zips need them restored.
+chmod +x \
+  artifacts/telepathy_ubuntu-24.04_linux/telepathy/telepathy \
+  artifacts/telepathy_ubuntu-22.04_linux/telepathy/telepathy \
+  artifacts/telepathy_ubuntu22.04_aarch64/telepathy/telepathy \
+  artifacts/telepathy_ubuntu24.04_aarch64/telepathy/telepathy
+
 #
 # LINUX x86_64 (built on ubuntu-24.04 -> noble)
 #
