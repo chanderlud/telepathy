@@ -56,6 +56,8 @@ where
     pub(super) telepathy: Arc<RecordingTelepathyHandle<H>>,
     pub(super) is_active: Arc<AtomicBool>,
     pub(super) session_status_probe: SessionStatusProbe,
+    /// The recorder's manager lifecycle, checked when the harness is dropped.
+    lifecycle: Option<Arc<ExactManagerLifecycle>>,
 }
 
 impl<H> ClientHarness<H>
@@ -66,6 +68,21 @@ where
     /// call with it end, while the runtime and every other session keep running.
     pub(super) async fn remove_contact(&self, contact: &Contact) {
         self.telepathy.stop_session(contact).await;
+    }
+}
+
+/// The test drops its harness on its own thread. The recorder can outlive the test
+/// on a task of the core, where a panic would not show that the test had failed.
+impl<H> Drop for ClientHarness<H>
+where
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    fn drop(&mut self) {
+        if !thread::panicking()
+            && let Some(lifecycle) = &self.lifecycle
+        {
+            lifecycle.verify();
+        }
     }
 }
 
@@ -1120,6 +1137,7 @@ where
         call_states,
         session_status_probe.clone(),
     );
+    let lifecycle = callbacks.exact_lifecycle.clone();
     let telepathy = started_handle(
         &in_process_network_config(0, relay_map),
         codec_config,
@@ -1134,6 +1152,7 @@ where
         telepathy,
         is_active,
         session_status_probe,
+        lifecycle,
     }
 }
 
@@ -1175,9 +1194,6 @@ pub(super) fn observe<A>(hook: impl Fn(A) -> Observed + Send + Sync + 'static) -
 /// mock in `src/`, which keeps test scaffolding out of the production crate.
 /// Every hook is optional: an unset observation completes at once, and prompts
 /// are accepted.
-///
-/// Deliberately not `Clone`: the exact-lifecycle check runs when the recorder is
-/// dropped, so exactly one instance must exist, owned by the handle under test.
 #[derive(Default)]
 pub(super) struct RecordingEvents {
     pub(super) session_status: Option<Observe<(SessionStatus, PublicKey)>>,
@@ -1197,8 +1213,8 @@ pub(super) struct RecordingEvents {
     pub(super) incoming_call_closed: Option<Observe<u32>>,
     pub(super) statistics: Option<Observe<Statistics>>,
     /// Exactly-`cycles` bookkeeping for [`ManagerLifecycle::Single`] and
-    /// [`ManagerLifecycle::RevisionCycles`], verified on drop.
-    pub(super) exact_lifecycle: Option<ExactManagerLifecycle>,
+    /// [`ManagerLifecycle::RevisionCycles`], verified when the client's harness is dropped.
+    pub(super) exact_lifecycle: Option<Arc<ExactManagerLifecycle>>,
 }
 
 impl RecordingEvents {
@@ -1268,8 +1284,11 @@ impl RecordingEvents {
 /// shape of a manager's lifetime under [`ManagerLifecycle::Single`] and
 /// [`ManagerLifecycle::RevisionCycles`]. A surplus fails at the observation, inside
 /// the callback, where the core's task boundary may absorb the panic (a manager that
-/// restarts under `Single` is therefore tolerated, as it was before); a shortfall
-/// fails when the owning recorder is dropped (unless the thread is already panicking).
+/// restarts under `Single` is therefore tolerated, as it was before); a shortfall of
+/// `Starting` or `Stopped` fails when the test drops the client's harness, unless the
+/// test has already failed. `Active` may fall short: it is emitted after readiness, and
+/// an iteration that a restart or shutdown ends before the callback is invoked
+/// abandons it.
 /// `Failed` is never part of an exact lifecycle and fails at the observation.
 pub(super) struct ExactManagerLifecycle {
     cycles: usize,
@@ -1306,27 +1325,13 @@ impl ExactManagerLifecycle {
     }
 
     fn verify(&self) {
-        for (name, count) in [
-            ("Starting", &self.counts[0]),
-            ("Active", &self.counts[1]),
-            ("Stopped", &self.counts[2]),
-        ] {
+        for (name, count) in [("Starting", &self.counts[0]), ("Stopped", &self.counts[2])] {
             let seen = count.load(Relaxed);
             assert!(
                 seen >= self.cycles,
                 "ManagerState::{name} observed {seen} times, expected at least {}",
                 self.cycles
             );
-        }
-    }
-}
-
-impl Drop for RecordingEvents {
-    fn drop(&mut self) {
-        if !thread::panicking()
-            && let Some(exact) = &self.exact_lifecycle
-        {
-            exact.verify();
         }
     }
 }
@@ -1370,12 +1375,12 @@ fn recording_callbacks(
         });
 
     let (exact_lifecycle, lifecycle_gate): (
-        Option<ExactManagerLifecycle>,
+        Option<Arc<ExactManagerLifecycle>>,
         Option<Observe<ManagerState>>,
     ) = match lifecycle {
-        ManagerLifecycle::Single => (Some(ExactManagerLifecycle::new(1)), None),
+        ManagerLifecycle::Single => (Some(Arc::new(ExactManagerLifecycle::new(1))), None),
         ManagerLifecycle::RevisionCycles(cycles) => {
-            (Some(ExactManagerLifecycle::new(cycles)), None)
+            (Some(Arc::new(ExactManagerLifecycle::new(cycles))), None)
         }
         ManagerLifecycle::Restartable => (None, None),
         ManagerLifecycle::StartingGate(gate) => (

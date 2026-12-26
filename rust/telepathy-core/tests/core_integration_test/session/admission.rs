@@ -320,12 +320,14 @@ async fn a_contact_whose_session_start_failed_is_admitted_when_it_dials() {
 async fn a_stalled_frontend_neither_holds_strangers_nor_keeps_contacts_out() {
     let (key, _) = identity("Alice Nakamura");
     let (bob_key, bob) = identity("Bob Okafor");
-    let mut callbacks = RecordingEvents::default();
-    callbacks.session_status = Some(observe(|_| Box::pin(pending())));
-    callbacks.call_state = Some(observe(|_| Box::pin(pending())));
-    callbacks.video_lifecycle = Some(observe(|_| Box::pin(pending())));
-    callbacks.message_received = Some(observe(|_| Box::pin(pending())));
-    callbacks.statistics = Some(observe(|_| Box::pin(pending())));
+    let callbacks = RecordingEvents {
+        session_status: Some(observe(|_| Box::pin(pending()))),
+        call_state: Some(observe(|_| Box::pin(pending()))),
+        video_lifecycle: Some(observe(|_| Box::pin(pending()))),
+        message_received: Some(observe(|_| Box::pin(pending()))),
+        statistics: Some(observe(|_| Box::pin(pending()))),
+        ..Default::default()
+    };
     let mut client = Client::new(callbacks);
     client.start(&key, std::slice::from_ref(&bob)).await;
 

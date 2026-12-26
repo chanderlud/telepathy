@@ -77,7 +77,7 @@ async fn build_peer_client(
     contacts: Vec<Contact>,
     codec_config: &CodecConfig,
 ) -> Arc<RecordingHandle> {
-    build_client_with(
+    let client = build_client_with(
         relay_map,
         identity,
         contacts,
@@ -89,8 +89,8 @@ async fn build_peer_client(
             ..Default::default()
         },
     )
-    .await
-    .telepathy
+    .await;
+    Arc::clone(&client.telepathy)
 }
 
 /// Polls the authoritative session map until `peer` has a session.
