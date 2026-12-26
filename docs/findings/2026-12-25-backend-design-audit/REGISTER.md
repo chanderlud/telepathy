@@ -20,11 +20,11 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | CALL-01 | A ringing slot does not know its offer or deadline and can be left behind | Fixed | 3 |
 | CALL-02 | Facts about one call are kept in six stores | Fixed | 3 |
 | CALL-03 | Eleven places report the end of a call | Fixed. The end is queued under the lock | 3 |
-| CALL-04 | `end_call` and call events do not name their call | Confirmed by reading. Not built | 6 |
-| CALL-05 | Two waits for a frontend answer serve only tests, and the Flutter lock delays later events | The lock effect is fixed. The two waits stay until the tests that rely on them have another hold point | 1, 6 |
+| CALL-04 | `end_call` and call events do not name their call | Fixed. Call events carry the call's ID and `end_call` takes it | 6 |
+| CALL-05 | Two waits for a frontend answer serve only tests, and the Flutter lock delays later events | The lock effect is fixed. The two waits stay. They cost a dial or a start one turn of the frontend, and about 20 places in the tests use them as their hold point | 1, 6 |
 | CALL-06 | Eight error variants are never built, and lock poisoning makes the slot fallible | Fixed | 3, 7 |
 | CALL-07 | Dropping an audio test leaves the slot taken | Fixed. Users could not reach it | 3 |
-| CALL-08 | The facade holds call policy and is mirrored for the CLI | Confirmed by reading. The mirror's removal is built | 6 |
+| CALL-08 | The facade holds call policy and is mirrored for the CLI | The mirror is removed. The start and end of a call stay in the facade, where they join the runtime, the directory and the slot | 6 |
 | CALL-09 | The chat size check repeats the wire encoding | Confirmed. Built | 7 |
 | CALL-10 | Six slot tests repeat one assertion | Fixed | 3 |
 
@@ -68,7 +68,7 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | MEDIA-02 | One statistics slot could replace the forwarder of each call | Rejected as written. A test showed an old zero overwriting new values. A version with call numbers is built and saves no lines | 9 |
 | MEDIA-03 | The announced and opened audio settings can differ | Fixed | 4 |
 | MEDIA-04 | The overlay's state and window thread have no owner | Changed. More work than first estimated. No Windows build | 9 |
-| MEDIA-05 | Video events bypass the event dispatcher | Confirmed by reading. Built with the single handler | 6 |
+| MEDIA-05 | Video events bypass the event dispatcher | Fixed | 6 |
 | MEDIA-06 | The iOS audio session stays active when setup fails | Confirmed by reading. No iOS build | 9 |
 | MEDIA-07 | Playback cannot be tested without ffplay | Confirmed by reading. Only the command seam is needed | 9 |
 | MEDIA-08 | One pending share is kept in a map and stopped twice | Confirmed. Built. Saves two lines | 7 |
@@ -80,16 +80,16 @@ Every finding from the area audits and reviews, with its final status. Where a r
 
 | ID | Finding | Status | Rec |
 | --- | --- | --- | --- |
-| API-01 | Dart rebuilds the call's state from events without a call ID | Changed. Add IDs first. A full snapshot can wait | 6 |
-| API-02 | A late answer to the accept prompt is lost | Reproduced in the real app. Built | 6 |
-| API-03 | Awaited callbacks reorder events | The order is fixed. One handler for all events is still open. The proposed pull queue is rejected | 6 |
+| API-01 | Dart rebuilds the call's state from events without a call ID | Fixed with call IDs. The full snapshot is not needed for any known defect | 6 |
+| API-02 | A late answer to the accept prompt is lost | Fixed | 6 |
+| API-03 | Awaited callbacks reorder events | Fixed. One handler receives every event. The proposed pull queue is rejected | 6 |
 | API-04 | Settings use three mechanisms and two sets of checks | The failed restart is fixed. Settings that cannot connect are kept and shown as offline, as decided on 2026-12-25. Settings as values are not built | 6 |
-| API-05 | The native facade repeats the handle | Confirmed by reading. Built | 6 |
-| API-06 | A contact has two IDs, and two screens use the wrong one | The lookups are fixed. Changing the stored key needs a rule for duplicates | 6 |
-| API-07 | Limits are written on both sides | Overstated. Only the video bitrate is checked in Dart alone | 6 |
-| API-08 | A chat message does not name its call | The reproduced case is fixed with API-03. Call IDs on messages are still open. A late message must still save its files | 6 |
-| API-09 | Starting a screen share asks twice | Confirmed by reading | 6 |
-| API-10 | Unused exports | Confirmed by reading, except `_decoders`, which selects the video decoder | 6 |
+| API-05 | The native facade repeats the handle | Fixed | 6 |
+| API-06 | A contact has two IDs, and two screens use the wrong one | The lookups are fixed, and the core names contacts by peer ID only. The stored key stays, because changing it would silently drop one of two saved contacts with the same peer ID | 6 |
+| API-07 | Limits are written on both sides | Overstated. The video bitrate, the only limit checked in Dart alone, is now checked in the core too | 6 |
+| API-08 | A chat message does not name its call | Fixed. A late message saves its files and stays out of the next conversation | 6 |
+| API-09 | Starting a screen share asks twice | Fixed | 6 |
+| API-10 | Unused exports | Fixed, except three items that are in use. `_decoders` selects the video decoder, Dart shows `SessionStatus::Unknown` before the first status, and tests build settings with the generated `default_` constructors | 6 |
 | REV-05 | A member who reconnects is listed twice and stays after leaving | Fixed | 1 |
 
 ## Audio crate
@@ -120,7 +120,7 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | TEST-04 | Better ownership makes some race tests unnecessary | Changed. Four of the six join tests stay | 8 |
 | TEST-05 | The same scenario is tested at several levels | Changed. The malformed-command scenario and both chat tests are not duplicates | 8 |
 | TEST-06 | The scripted peer keeps a second copy of the protocol | Changed. The literal bytes are in place. Sharing code is still open | 8 |
-| TEST-07 | The CLI repeats the facade and the command schema | Changed. Smaller saving than claimed. The output must still drain at shutdown | 6 |
+| TEST-07 | The CLI repeats the facade and the command schema | The CLI uses the handle directly. The event forwarder and the command list stay, because the review found that replacing them saves no lines | 6 |
 | TEST-08 | Public methods exist only for tests | Confirmed by reading. Narrow them after the call owner lands | 8 |
 
 ## Whole-system findings
