@@ -190,26 +190,27 @@ where
                                     return Ok(());
                                 }
                             };
-                            // With an offer buffered, keep reading: the caller's withdrawal
-                            // of that offer may already be queued behind it, and then the
-                            // offer must not prompt once this candidate takes over.
-                            if let Some(buffered) = transport.recv.held_offer() {
+                            // The offer can be on the session this one waits for, which would
+                            // answer it, or buffered here, where it must not prompt later.
+                            if let ProtocolMessage::Withdraw { offer_id } = message {
+                                directory.withdraw_incoming(peer, offer_id);
+                                if transport.recv.held_offer() == Some(offer_id) {
+                                    transport.recv.forget_held();
+                                    transport.buffered_offer_deadline = None;
+                                }
+                                info!(
+                                    event = "session_candidate_offer_withdrawn",
+                                    peer.id = %peer,
+                                    session.id = %state.id,
+                                    offer.id = offer_id
+                                );
+                                continue;
+                            }
+                            // With an offer buffered, keep reading: its withdrawal may already
+                            // be queued behind it.
+                            if transport.recv.held_offer().is_some() {
                                 match message {
                                     ProtocolMessage::KeepAlive => continue,
-                                    ProtocolMessage::Withdraw { offer_id } => {
-                                        directory.withdraw_incoming(peer, offer_id);
-                                        if offer_id == buffered {
-                                            transport.recv.forget_held();
-                                            transport.buffered_offer_deadline = None;
-                                            info!(
-                                                event = "session_candidate_offer_withdrawn",
-                                                peer.id = %peer,
-                                                session.id = %state.id,
-                                                offer.id = offer_id
-                                            );
-                                        }
-                                        continue;
-                                    }
                                     message => {
                                         transport.recv.hold(message);
                                         break;
