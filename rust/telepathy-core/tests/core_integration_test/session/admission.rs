@@ -41,11 +41,7 @@ struct Client {
 
 impl Client {
     /// A client whose manager has not started yet.
-    fn new(callbacks: RecordingEvents) -> Self {
-        Self::on_port(0, callbacks)
-    }
-
-    fn on_port(port: u16, mut callbacks: RecordingEvents) -> Self {
+    fn new(mut callbacks: RecordingEvents) -> Self {
         init_test_tracing();
         let call_states = Arc::new(Mutex::new(Vec::new()));
         if callbacks.call_state.is_none() {
@@ -57,7 +53,7 @@ impl Client {
         }
         let handle = TelepathyHandle::new(
             Host::default(),
-            &in_process_network_config(port, shared_relay_map()),
+            &in_process_network_config(0, shared_relay_map()),
             &ScreenshareConfig::default(),
             &Overlay::default(),
             &CodecConfig::new(true, true, 5.0),
@@ -208,33 +204,49 @@ impl StalledRoute {
 async fn a_contact_that_dials_before_the_endpoint_is_up_is_admitted() {
     let (key, _) = identity("Alice Nakamura");
     let (bob_key, bob) = identity("Bób Ødegård");
-    let reserved = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let address = reserved.local_addr().unwrap();
-    drop(reserved);
-    let client = Client::on_port(address.port(), RecordingEvents::default());
+    let client = Client::new(RecordingEvents::default());
     let dialer = bind_dialer(bob_key).await;
 
-    // As the app starts: the contacts arrive with the identity.
+    // Keep the advertised address bound while the manager chooses its own port.
+    let route = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let target = EndpointAddr::new(key.public()).with_ip_addr(route.local_addr().unwrap());
+    let mut dial = std::pin::pin!(open_scripted_session(&dialer, target));
+    let mut packet = [0; 2048];
+    let (length, from_dialer) = timeout(BOUND, async {
+        tokio::select! {
+            packet = route.recv_from(&mut packet) => packet.expect("receive Bob's first packet"),
+            _ = &mut dial => panic!("the dial must wait for Alice's endpoint"),
+        }
+    })
+    .await
+    .expect("Bob starts the dial before Alice starts her manager");
+
+    // As the app starts, the contacts arrive with the identity.
     client
         .handle
         .set_identity(&key.to_bytes(), vec![bob.clone()])
         .await
         .unwrap();
-    let (session, started) = tokio::join!(
-        open_scripted_session(
-            &dialer,
-            EndpointAddr::new(key.public()).with_ip_addr(address)
-        ),
-        client.handle.start_manager_and_wait(),
-    );
-    started.expect("the manager starts");
+    client.handle.start_manager_and_wait().await.unwrap();
+    let to_client = address_of(&key);
+    route.send_to(&packet[..length], to_client).await.unwrap();
 
-    client
-        .wait_for_session(&bob, "the contact was refused")
-        .await;
-    assert_eq!(session.0.close_reason(), None);
-    client.handle.shutdown().await;
-    dialer.close().await;
+    tokio::select! {
+        _ = async {
+            loop {
+                let (length, from) = route.recv_from(&mut packet).await.unwrap();
+                let to = if from == from_dialer { to_client } else { from_dialer };
+                route.send_to(&packet[..length], to).await.unwrap();
+            }
+        } => unreachable!("the route forwards until shutdown"),
+        _ = async {
+            let session = dial.await;
+            client.wait_for_session(&bob, "the contact was refused").await;
+            assert_eq!(session.0.close_reason(), None);
+            client.handle.shutdown().await;
+            dialer.close().await;
+        } => {},
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
