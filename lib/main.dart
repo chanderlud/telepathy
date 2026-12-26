@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -98,51 +97,69 @@ Future<void> main(List<String> args) async {
   // The callbacks below reach the backend that they are passed to.
   late final Telepathy telepathy;
 
+  /// The prompts whose dialog waits for the backend to end them.
+  final Map<int, Completer<void>> promptClosed = <int, Completer<void>>{};
+
   /// called when there is an incoming call
-  FutureOr<bool> acceptCall(
-      (String id, Uint8List? ringtone, FrontendNotify cancel) record) async {
-    final (String id, Uint8List? ringtone, FrontendNotify cancel) = record;
+  Future<void> incomingCall(IncomingCall call) async {
+    final Completer<void> closed =
+        promptClosed[call.promptId] = Completer<void>();
+    bool accept = false;
+    Contact? contact;
+    try {
+      contact = profilesController.contactWithPeerId(call.peerId);
 
-    Contact? contact = profilesController.getContact(id);
+      if (stateController.hasLiveCall) {
+        return;
+      } else if (contact == null) {
+        DebugConsole.warn('contact is null');
+        return;
+      }
 
-    if (stateController.hasLiveCall) {
-      return false;
-    } else if (contact == null) {
-      DebugConsole.warn('contact is null');
-      return false;
+      FlutterSoundHandle? handle = await playIncomingRingtone(
+        player: soundPlayer,
+        customRingtone: call.ringtone,
+      );
+
+      try {
+        if (navigatorKey.currentState == null ||
+            !navigatorKey.currentState!.mounted) {
+          return;
+        }
+
+        accept = await confirmIncomingCall(
+          navigatorKey.currentState!.context,
+          contact,
+          closed.future,
+          stopRinging: () => handle?.cancel(),
+        );
+      } finally {
+        handle?.cancel();
+      }
+    } finally {
+      promptClosed.remove(call.promptId);
+      // The prompt is always answered, so a prompt that failed to open is
+      // declined. The answer and the state change share one turn of the event
+      // loop, so no event of the call can arrive between them. The backend
+      // refuses the answer once the offer ended; there is no call to show then.
+      final bool open =
+          telepathy.answerCall(promptId: call.promptId, accept: accept);
+      if (accept && open && contact != null) {
+        // Move through the same connecting->active gate the outgoing
+        // path uses.
+        stateController.setAcceptedCall(contact, call.promptId);
+      }
     }
+  }
 
-    FlutterSoundHandle? handle = await playIncomingRingtone(
-      player: soundPlayer,
-      customRingtone: ringtone,
-    );
-
-    if (navigatorKey.currentState == null ||
-        !navigatorKey.currentState!.mounted) {
-      handle?.cancel();
-      return false;
-    }
-
-    final result = await confirmIncomingCall(
-      navigatorKey.currentState!.context,
-      contact,
-      cancel.notified(),
-      stopRinging: () => handle?.cancel(),
-    );
-
-    if (result) {
-      // Move through the same connecting->active gate the outgoing
-      // path uses.
-      stateController.setStatus('Connecting');
-      stateController.setPendingContact(contact);
-    }
-
-    return result;
+  /// called when the offer behind a prompt has ended
+  void incomingCallClosed(int promptId) {
+    promptClosed[promptId]?.complete();
   }
 
   /// called when the call state changes
-  FutureOr<void> callState(CallState state) async {
-    if (await isForUnseenCall(state,
+  Future<void> callState(int callId, CallState state) async {
+    if (await isForUnseenCall(callId, state,
         stateController: stateController, telepathy: telepathy)) {
       return;
     }
@@ -155,23 +172,20 @@ Future<void> main(List<String> args) async {
       case CallState_Connected():
         // Distinguish a first promotion (connecting -> active) from an
         // already-active room (e.g. after a `Waiting` event promoted the
-        // pending slot first). Stale callbacks for idle/ending/attempts are
-        // rejected. The start future can resolve after this callback, so it
-        // must not own promotion.
-        final attempt = stateController.currentCallAttempt;
-        if (!stateController.handleConnectedEvent(attempt)) {
+        // pending slot first). The start future can resolve after this
+        // callback, so it must not own promotion.
+        if (!stateController.handleConnectedEvent()) {
           return;
         }
         bytes = await readSeaBytes('connected');
-        if (!stateController.isCurrentCallAttempt(attempt) ||
+        if (stateController.callId != callId ||
             stateController.callLifecycle != CallLifecycle.active) {
           return;
         }
       case CallState_Waiting():
         // Rooms can wait for peers without a Connected callback. Promote the
         // pending room so its normal call controls, including hangup, render.
-        stateController
-            .promotePendingCallAttempt(stateController.currentCallAttempt);
+        stateController.promotePendingCall();
         stateController.setStatus('Waiting for peers');
         return;
       case CallState_RoomJoin():
@@ -209,14 +223,28 @@ Future<void> main(List<String> args) async {
     );
   }
 
-  FlutterCallbacks callbacks = FlutterCallbacks(
-      acceptCall: acceptCall,
-      callState: callState,
-      sessionStatus: stateController.updateSession,
-      statistics: statisticsController.setStatistics,
-      messageReceived: chatStateController.messageReceived,
-      managerActive: stateController.setSessionManager,
-      videoLifecycle: stateController.videoLifecycle);
+  /// The backend reports every event here, in order. A handler that throws
+  /// costs the event it was called for.
+  Future<void> onEvent(CoreEvent event) async {
+    switch (event) {
+      case CoreEvent_IncomingCall(:final field0):
+        await incomingCall(field0);
+      case CoreEvent_IncomingCallClosed(:final promptId):
+        incomingCallClosed(promptId);
+      case CoreEvent_Call(:final callId, :final state):
+        await callState(callId, state);
+      case CoreEvent_Session(:final peerId, :final status):
+        stateController.updateSession((peerId, status));
+      case CoreEvent_Statistics(:final field0):
+        statisticsController.setStatistics(field0);
+      case CoreEvent_Chat(:final field0):
+        await chatStateController.messageReceived(field0);
+      case CoreEvent_Manager(:final field0):
+        stateController.setSessionManager(field0);
+      case CoreEvent_Video(:final field0):
+        stateController.videoLifecycle(field0);
+    }
+  }
 
   telepathy = Telepathy(
       host: host,
@@ -224,7 +252,7 @@ Future<void> main(List<String> args) async {
       screenshareConfig: networkSettingsController.screenshareConfig,
       overlay: overlay,
       codecConfig: networkSettingsController.codecConfig,
-      callbacks: callbacks);
+      onEvent: onEvent);
 
   // The manager dials these contacts itself. It needs them before it starts, or
   // a contact that connects early would be refused.

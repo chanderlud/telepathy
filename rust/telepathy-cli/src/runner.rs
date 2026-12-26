@@ -12,17 +12,17 @@ use std::sync::Arc;
 use telepathy_audio::devices::{
     AudioHost, CpalAudioHost, MockAudioHost, MockAudioInput, MockAudioOutput,
 };
-use telepathy_core::native::NativeTelepathy;
-use telepathy_core::types::{CodecConfig, Contact, NetworkConfig};
+use telepathy_core::internal::TelepathyHandle;
+use telepathy_core::overlay::Overlay;
+use telepathy_core::types::{CodecConfig, Contact, IDENTITY_KEY_LENGTH_MESSAGE, NetworkConfig};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::{RwLock, oneshot};
+use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 
 const MAX_PARSE_LINE_LEN: usize = 240;
 
-/// Background joins and audio tests can run while later commands are handled.
-/// Only start_manager needs the write half.
-type SharedTelepathy<H> = Arc<RwLock<NativeTelepathy<StallingAudioHost<H>>>>;
+/// Shared by the command loop, background joins and audio tests.
+type SharedTelepathy<H> = Arc<TelepathyHandle<StallingAudioHost<H>>>;
 
 #[derive(Debug, Clone)]
 pub struct RunOptions {
@@ -64,7 +64,6 @@ where
     let (output_tx, output_rx) = unbounded_channel();
     let writer = spawn_writer(output_rx);
     let hub = Hub::new(event_tx);
-    let callbacks = hub.build_callbacks();
 
     let relays = opts.relay_url.clone().map(|url| vec![url]);
     let network_config = match NetworkConfig::new(
@@ -92,13 +91,14 @@ where
     };
     let codec_config = CodecConfig::new(true, true, 5.0);
     let video_config = telepathy_core::types::ScreenshareConfig::default();
-    let telepathy: SharedTelepathy<H> = Arc::new(RwLock::new(NativeTelepathy::with_host(
+    let telepathy: SharedTelepathy<H> = Arc::new(TelepathyHandle::new(
         StallingAudioHost::new(audio_host, hub.stalls().clone()),
         &network_config,
         &video_config,
+        &Overlay::default(),
         &codec_config,
-        callbacks,
-    )));
+        hub.event_handler(),
+    ));
 
     // Events are forwarded independently of command handling, so callbacks
     // that fire while a command is still running (a teardown in progress) are
@@ -126,19 +126,19 @@ where
                 let Some(envelope) = envelope else {
                     // stdin closed or failed. Unpark the frontend before shutdown.
                     hub.stalls().release_all();
-                    telepathy.read().await.shutdown().await;
+                    telepathy.shutdown().await;
                     break;
                 };
                 match envelope.cmd {
                     Command::Shutdown => {
                         // Stalls stay armed: shutdown must complete with a
                         // stalled frontend.
-                            telepathy.read().await.shutdown().await;
+                            telepathy.shutdown().await;
                         send_ack_ok(&output_tx, envelope.id);
                         break;
                     }
                     Command::AudioTest => {
-                        let telepathy = Arc::clone(&telepathy).read_owned().await;
+                        let telepathy = Arc::clone(&telepathy);
                         // Requesting the test registers it before the next command
                         // is handled, so an end_call right behind it stops the test
                         // even before the task below first runs.
@@ -147,7 +147,7 @@ where
                         let request_id = envelope.id;
                         send_ack_ok(&output_tx, request_id.clone());
                         audio_tests.spawn(async move {
-                            let result = test.await;
+                            let result = test.await.map_err(|error| error.to_string());
                             drop(telepathy);
                             let _ = events.send(Event::AudioTestResult {
                                 request_id,
@@ -176,7 +176,7 @@ where
         hub.stalls().release_all();
         audio_tests.abort_all();
         tokio::select! {
-            _ = async { telepathy.read().await.shutdown().await } => {}
+            _ = async { telepathy.shutdown().await } => {}
             _ = tokio::signal::ctrl_c() => {}
         }
     }
@@ -350,7 +350,7 @@ where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     if matches!(envelope.cmd, Command::StartManager) {
-        shared.write().await.start_manager().await;
+        shared.start_manager().await;
         return CommandOutcome::AckOk;
     }
     if let Command::JoinRoom {
@@ -358,7 +358,7 @@ where
         wait: false,
     } = envelope.cmd
     {
-        let telepathy = Arc::clone(shared).read_owned().await;
+        let telepathy = Arc::clone(shared);
         let events = hub.event_tx.clone();
         let request_id = envelope.id;
         let joins = Arc::clone(&hub.detached_joins);
@@ -370,7 +370,10 @@ where
         let task_joins = Arc::clone(&joins);
         let task_request_id = request_id.clone();
         let task = tokio::spawn(async move {
-            let result = telepathy.join_room(members).await;
+            let result = telepathy
+                .join_room(members)
+                .await
+                .map_err(|error| error.to_string());
             task_joins
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -407,7 +410,7 @@ where
         return CommandOutcome::AckOk;
     }
 
-    let telepathy = shared.read().await;
+    let telepathy = shared;
     match envelope.cmd {
         Command::SetIdentity { key_b64 } => {
             let decoded = match base64::engine::general_purpose::STANDARD.decode(key_b64) {
@@ -417,7 +420,17 @@ where
                 }
             };
 
-            match telepathy.set_identity(decoded, Vec::new()).await {
+            let key: [u8; 32] = match decoded.try_into() {
+                Ok(key) => key,
+                Err(_) => {
+                    return CommandOutcome::AckErr(IDENTITY_KEY_LENGTH_MESSAGE.to_string());
+                }
+            };
+            match telepathy
+                .set_identity(&key, Vec::new())
+                .await
+                .map_err(|error| error.to_string())
+            {
                 Ok(()) => {
                     // Contacts passed with the identity would be dialed at every
                     // start. Here only start_session dials a contact.
@@ -460,13 +473,21 @@ where
             None => CommandOutcome::AckErr(format!("unknown contact_id: {id}")),
         },
         Command::StartManager => unreachable!("handled before taking the read lock"),
-        Command::RestartManager => match telepathy.restart_manager().await {
+        Command::RestartManager => match telepathy
+            .restart_manager()
+            .await
+            .map_err(|error| error.to_string())
+        {
             Ok(()) => CommandOutcome::AckOk,
             Err(err) => CommandOutcome::AckErr(err),
         },
         Command::Shutdown | Command::AudioTest => unreachable!("handled in the command loop"),
         Command::StartSession { contact_id } => match contact_by_id(hub, &contact_id).await {
-            Ok(contact) => match telepathy.start_session(&contact).await {
+            Ok(contact) => match telepathy
+                .try_start_session(&contact)
+                .await
+                .map_err(|error| error.to_string())
+            {
                 Ok(()) => CommandOutcome::AckOk,
                 Err(err) => CommandOutcome::AckErr(err),
             },
@@ -480,8 +501,12 @@ where
             Err(err) => CommandOutcome::AckErr(err),
         },
         Command::StartCall { contact_id } => match contact_by_id(hub, &contact_id).await {
-            Ok(contact) => match telepathy.start_call(&contact).await {
-                Ok(()) => CommandOutcome::AckOk,
+            Ok(contact) => match telepathy
+                .start_call(&contact)
+                .await
+                .map_err(|error| error.to_string())
+            {
+                Ok(_) => CommandOutcome::AckOk,
                 Err(err) => CommandOutcome::AckErr(err),
             },
             Err(err) => CommandOutcome::AckErr(err),
@@ -491,24 +516,21 @@ where
             CommandOutcome::AckOk
         }
         Command::AcceptCall { request_id, accept } => {
-            let slot = { hub.pending_prompts.lock().await.remove(&request_id) };
-            match slot {
-                Some((response_tx, cancel_tx)) => {
-                    let _ = cancel_tx.send(false);
-                    match response_tx.send(accept) {
-                        Ok(()) => CommandOutcome::AckOk,
-                        Err(_) => {
-                            CommandOutcome::AckErr("accept_call prompt already closed".to_string())
-                        }
-                    }
-                }
-                None => {
+            // The request_id of an accept_call_prompt is the core's prompt id.
+            match request_id.parse::<u32>() {
+                Ok(prompt_id) if telepathy.answer_call(prompt_id, accept) => CommandOutcome::AckOk,
+                Ok(_) => CommandOutcome::AckErr("accept_call prompt already closed".to_string()),
+                Err(_) => {
                     CommandOutcome::AckErr(format!("unknown accept_call request_id: {request_id}"))
                 }
             }
         }
-        Command::JoinRoom { members, .. } => match telepathy.join_room(members).await {
-            Ok(()) => CommandOutcome::AckOk,
+        Command::JoinRoom { members, .. } => match telepathy
+            .join_room(members)
+            .await
+            .map_err(|error| error.to_string())
+        {
+            Ok(_) => CommandOutcome::AckOk,
             Err(err) => CommandOutcome::AckErr(err),
         },
         Command::SendChat {
@@ -530,7 +552,11 @@ where
                 }
 
                 let mut message = telepathy.build_chat(&contact, text, decoded);
-                match telepathy.send_chat(&mut message).await {
+                match telepathy
+                    .send_chat(&mut message)
+                    .await
+                    .map_err(|error| error.to_string())
+                {
                     Ok(()) => CommandOutcome::AckOk,
                     Err(err) => CommandOutcome::AckErr(err),
                 }
@@ -549,7 +575,10 @@ where
             telepathy.set_input_volume(value);
             CommandOutcome::AckOk
         }
-        Command::SetOutputVolumeDb { value } => match telepathy.set_output_volume(value) {
+        Command::SetOutputVolumeDb { value } => match telepathy
+            .set_output_volume(value)
+            .map_err(|error| error.to_string())
+        {
             Ok(()) => CommandOutcome::AckOk,
             Err(err) => CommandOutcome::AckErr(err),
         },
@@ -585,7 +614,7 @@ where
         },
         Command::ListDevices => CommandOutcome::Result(json!({
             "supported": false,
-            "reason": "NativeTelepathy does not currently expose list device APIs"
+            "reason": "the CLI does not report audio devices"
         })),
         Command::StallCallback { .. }
         | Command::ReleaseCallback { .. }

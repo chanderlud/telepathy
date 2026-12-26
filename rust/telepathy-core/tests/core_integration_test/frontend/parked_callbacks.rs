@@ -7,13 +7,12 @@
 //! call-video-2-1 (call-video-2.md), room-media-1 (room-media.md) and
 //! session-3 (session.md).
 
-use crate::common;
 use crate::common::{
     CallEndedPark, CallbackCapturingAudioHost, ClientHarness, DEFAULT_SAMPLE_RATE, Observe,
-    PendingAcceptProbe, RecordingCoreCallbacks, StreamErrorProbe, TwoClientShutdownGuard,
+    PendingAcceptProbe, RecordingEvents, StreamErrorProbe, TwoClientShutdownGuard,
     assert_call_slot_idle, build_client, build_client_with_accept_probe,
     build_client_with_call_ended_park, call_state_snapshot, in_process_network_config,
-    init_test_tracing, observe, shared_relay_map, start_ready_manager, wait_for_connected,
+    init_test_tracing, observe, shared_relay_map, started_handle, wait_for_connected,
     wait_for_log_line, wait_for_sessions, wait_for_slot_idle,
 };
 use iroh::{RelayMap, SecretKey};
@@ -22,11 +21,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::call::slot::CallSlotState;
-use telepathy_core::overlay::Overlay;
 use telepathy_core::types::Contact;
-use telepathy_core::types::{CallState, CodecConfig, ScreenshareConfig};
+use telepathy_core::types::{CallState, CodecConfig};
 use tokio::sync::Notify;
 use tokio::time::timeout;
 
@@ -123,14 +120,14 @@ impl CallbackPark {
 fn parked_callbacks(
     call_states: Arc<Mutex<Vec<CallState>>>,
     park: CallbackPark,
-) -> RecordingCoreCallbacks {
+) -> RecordingEvents {
     let call_state: Observe<CallState> = observe(move |state| {
         let call_states = call_states.clone();
         Box::pin(async move {
             call_states.lock().unwrap().push(state);
         })
     });
-    let mut callbacks = RecordingCoreCallbacks::default();
+    let mut callbacks = RecordingEvents::default();
     callbacks.call_state = Some(call_state);
     match park.callback {
         ParkedCallback::Statistics => callbacks.statistics = Some(park.hook()),
@@ -158,15 +155,15 @@ async fn build_client_with_park(
 ) -> ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>> {
     let network_config = in_process_network_config(0, relay_map);
     let mock = parked_callbacks(call_states, park);
-    let mut telepathy: common::RecordingTelepathyHandle<_> = TelepathyHandle::new(
-        mock_host(),
+    let telepathy = started_handle(
         &network_config,
-        &ScreenshareConfig::default(),
-        &Overlay::default(),
         codec_config,
+        mock_host(),
         mock,
-    );
-    start_ready_manager(&mut telepathy, &identity, &contacts).await;
+        &identity,
+        &contacts,
+    )
+    .await;
 
     ClientHarness {
         telepathy,

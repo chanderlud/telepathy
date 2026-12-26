@@ -4,8 +4,9 @@ use iroh::{PublicKey, RelayMap, SecretKey};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::str::FromStr;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize};
 use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -16,14 +17,13 @@ use telepathy_audio::io::StreamErrorCallback;
 use telepathy_audio::{CpalError, CpalErrorKind};
 use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::call::slot::CallSlotState;
-use telepathy_core::internal::callbacks::{CoreCallbacks, CoreStatisticsCallback};
+use telepathy_core::internal::callbacks::{EventAnswer, EventHandler};
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{
-    CallState, ChatMessage, CodecConfig, ManagerState, NetworkConfig, ScreenshareConfig,
-    SessionStatus, Statistics, VideoLifecycleEvent,
+    CallState, CodecConfig, CoreEvent, IncomingCall, ManagerState, NetworkConfig, ReceivedChat,
+    ScreenshareConfig, SessionStatus, Statistics, VideoLifecycleEvent,
 };
-use tokio::select;
 use tokio::sync::{Notify, watch};
 use tokio::time::{interval, sleep};
 use tracing::info;
@@ -44,13 +44,14 @@ pub(super) const MOCK_DEVICE_ID: &str = "mock";
 pub(super) const STALE_INPUT_DEVICE_ID: &str = "stale-input";
 pub(super) const STALE_OUTPUT_DEVICE_ID: &str = "stale-output";
 
-pub(super) type RecordingTelepathyHandle<H> = TelepathyHandle<RecordingCoreCallbacks, H>;
+pub(super) type RecordingTelepathyHandle<H> = TelepathyHandle<H>;
 
 pub(super) struct ClientHarness<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    pub(super) telepathy: RecordingTelepathyHandle<H>,
+    /// Behind an `Arc` so the recorder can answer prompts through it.
+    pub(super) telepathy: Arc<RecordingTelepathyHandle<H>>,
     pub(super) is_active: Arc<AtomicBool>,
     pub(super) session_status_probe: SessionStatusProbe,
 }
@@ -86,6 +87,34 @@ pub(super) async fn start_ready_manager<H>(
         .start_manager_and_wait()
         .await
         .expect("apply initial runtime");
+}
+
+/// Builds a harness handle on `callbacks`: starts its manager, then lets the
+/// recorder answer the core's prompts through the handle's public `answer_call`.
+pub(super) async fn started_handle<H>(
+    network_config: &NetworkConfig,
+    codec_config: &CodecConfig,
+    host: H,
+    callbacks: RecordingEvents,
+    identity: &SecretKey,
+    contacts: &[Contact],
+) -> Arc<RecordingTelepathyHandle<H>>
+where
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    let prompts = callbacks.prompts.clone();
+    let mut telepathy: RecordingTelepathyHandle<H> = TelepathyHandle::new(
+        host,
+        network_config,
+        &ScreenshareConfig::default(),
+        &Overlay::default(),
+        codec_config,
+        callbacks.handler(),
+    );
+    start_ready_manager(&mut telepathy, identity, contacts).await;
+    let telepathy = Arc::new(telepathy);
+    prompts.bind(&telepathy);
+    telepathy
 }
 
 #[derive(Clone)]
@@ -862,7 +891,7 @@ pub(super) enum RoomEventKind {
     Leave,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub(super) struct PendingAcceptProbe {
     pub(super) opened: Arc<AtomicUsize>,
     pub(super) cancelled: Arc<AtomicUsize>,
@@ -870,7 +899,42 @@ pub(super) struct PendingAcceptProbe {
     pub(super) opened_notify: Arc<Notify>,
     pub(super) cancelled_notify: Arc<Notify>,
     pub(super) accepted_notify: Arc<Notify>,
-    accept_requests: Arc<Notify>,
+    /// The prompt the core opened last.
+    latest: Arc<AtomicU32>,
+    /// Answers requested before any prompt was open; the next prompt takes one.
+    deferred: Arc<AtomicUsize>,
+    answers: PromptAnswers,
+}
+
+/// Answers the core's accept prompts for a test, through the handle's public
+/// `answer_call` once the handle exists.
+#[derive(Clone, Default)]
+pub(super) struct PromptAnswers(Arc<Mutex<Option<Answerer>>>);
+
+type Answerer = Box<dyn Fn(u32, bool) -> bool + Send + Sync>;
+
+impl PromptAnswers {
+    /// Lets the answers reach `handle`. Call once the handle exists; until then
+    /// every answer is refused.
+    pub(super) fn bind<H>(&self, handle: &Arc<RecordingTelepathyHandle<H>>)
+    where
+        H: AudioHost + Send + Sync + Clone + 'static,
+    {
+        let handle = Arc::downgrade(handle);
+        *self.0.lock().unwrap() = Some(Box::new(move |prompt_id, accept| {
+            handle
+                .upgrade()
+                .is_some_and(|handle| handle.answer_call(prompt_id, accept))
+        }));
+    }
+
+    fn answer(&self, prompt_id: u32, accept: bool) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|answer| answer(prompt_id, accept))
+    }
 }
 
 /// How many manager lifecycle cycles the recorder holds `manager_state` to.
@@ -1012,10 +1076,44 @@ impl PendingAcceptProbe {
         .await;
     }
 
-    /// Resolves the current prompt as accepted; the permit is retained when no
-    /// prompt task is waiting yet, so calling this before `wait_opened` is safe.
+    /// The core showed a prompt. An accept requested before any prompt was
+    /// open applies to it.
+    fn opened(&self, prompt_id: u32) {
+        self.latest.store(prompt_id, Relaxed);
+        let deferred = self
+            .deferred
+            .try_update(Relaxed, Relaxed, |waiting| waiting.checked_sub(1));
+        if deferred.is_ok() {
+            self.answered(prompt_id, true);
+        }
+        self.opened.fetch_add(1, Relaxed);
+        self.opened_notify.notify_waiters();
+    }
+
+    /// The core closed a prompt the user had not answered.
+    fn closed(&self, prompt_id: u32) {
+        if self.latest.load(Relaxed) == prompt_id {
+            self.cancelled.fetch_add(1, Relaxed);
+            self.cancelled_notify.notify_waiters();
+        }
+    }
+
+    fn answered(&self, prompt_id: u32, accept: bool) -> bool {
+        if !self.answers.answer(prompt_id, accept) {
+            return false;
+        }
+        self.accepted.fetch_add(1, Relaxed);
+        self.accepted_notify.notify_waiters();
+        true
+    }
+
+    /// Resolves the current prompt as accepted. An accept requested before any
+    /// prompt was open applies to the next one, so calling this before
+    /// `wait_opened` is safe.
     pub(super) fn accept(&self) {
-        self.accept_requests.notify_one();
+        if !self.answered(self.latest.load(Relaxed), true) {
+            self.deferred.fetch_add(1, Relaxed);
+        }
     }
 
     pub(super) async fn wait_accepted(&self) {
@@ -1221,8 +1319,6 @@ where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     let network_config = in_process_network_config(0, relay_map);
-    let screenshare = ScreenshareConfig::default();
-    let overlay = Overlay::default();
 
     let is_active = Arc::new(AtomicBool::new(false));
     let is_relayed = Arc::new(AtomicBool::new(false));
@@ -1239,15 +1335,15 @@ where
         Some(session_status_probe.clone()),
     );
 
-    let mut telepathy: RecordingTelepathyHandle<H> = TelepathyHandle::new(
-        host,
+    let telepathy = started_handle(
         &network_config,
-        &screenshare,
-        &overlay,
         codec_config,
+        host,
         callbacks,
-    );
-    start_ready_manager(&mut telepathy, &identity, &contacts).await;
+        &identity,
+        &contacts,
+    )
+    .await;
 
     ClientHarness {
         telepathy,
@@ -1274,8 +1370,6 @@ where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     let network_config = in_process_network_config(0, relay_map);
-    let screenshare = ScreenshareConfig::default();
-    let overlay = Overlay::default();
 
     let is_active = Arc::new(AtomicBool::new(false));
     let is_relayed = Arc::new(AtomicBool::new(false));
@@ -1292,15 +1386,15 @@ where
         Some(session_status_probe.clone()),
     );
 
-    let mut telepathy: RecordingTelepathyHandle<H> = TelepathyHandle::new(
-        host,
+    let telepathy = started_handle(
         &network_config,
-        &screenshare,
-        &overlay,
         codec_config,
+        host,
         callbacks,
-    );
-    start_ready_manager(&mut telepathy, &identity, &contacts).await;
+        &identity,
+        &contacts,
+    )
+    .await;
 
     ClientHarness {
         telepathy,
@@ -1327,8 +1421,6 @@ where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     let network_config = in_process_network_config(0, relay_map);
-    let screenshare = ScreenshareConfig::default();
-    let overlay = Overlay::default();
 
     let is_active = Arc::new(AtomicBool::new(false));
     let is_relayed = Arc::new(AtomicBool::new(false));
@@ -1345,15 +1437,15 @@ where
         Some(session_status_probe.clone()),
     );
 
-    let mut telepathy: RecordingTelepathyHandle<H> = TelepathyHandle::new(
-        host,
+    let telepathy = started_handle(
         &network_config,
-        &screenshare,
-        &overlay,
         codec_config,
+        host,
         callbacks,
-    );
-    start_ready_manager(&mut telepathy, &identity, &contacts).await;
+        &identity,
+        &contacts,
+    )
+    .await;
 
     ClientHarness {
         telepathy,
@@ -1377,8 +1469,6 @@ where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     let network_config = in_process_network_config(0, relay_map);
-    let screenshare = ScreenshareConfig::default();
-    let overlay = Overlay::default();
 
     let is_active = Arc::new(AtomicBool::new(false));
     let is_relayed = Arc::new(AtomicBool::new(false));
@@ -1395,15 +1485,15 @@ where
         Some(session_status_probe.clone()),
     );
 
-    let mut telepathy: RecordingTelepathyHandle<H> = TelepathyHandle::new(
-        host,
+    let telepathy = started_handle(
         &network_config,
-        &screenshare,
-        &overlay,
         codec_config,
+        host,
         callbacks,
-    );
-    start_ready_manager(&mut telepathy, &identity, &contacts).await;
+        &identity,
+        &contacts,
+    )
+    .await;
 
     ClientHarness {
         telepathy,
@@ -1412,126 +1502,111 @@ where
     }
 }
 
-/// Future returned by a [`RecordingCoreCallbacks`] observation hook.
+/// Future returned by a [`RecordingEvents`] observation hook.
 pub(super) type Observed = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// Hook invoked when the core reports `A`.
 pub(super) type Observe<A> = Arc<dyn Fn(A) -> Observed + Send + Sync>;
-pub(super) type AcceptCall =
-    Arc<dyn Fn(&str, Option<Vec<u8>>, &Arc<Notify>) -> tokio::task::JoinHandle<bool> + Send + Sync>;
 
 pub(super) fn observe<A>(hook: impl Fn(A) -> Observed + Send + Sync + 'static) -> Observe<A> {
     Arc::new(hook)
 }
 
-pub(super) fn accept_call(
-    hook: impl Fn(&str, Option<Vec<u8>>, &Arc<Notify>) -> tokio::task::JoinHandle<bool>
-    + Send
-    + Sync
-    + 'static,
-) -> AcceptCall {
-    Arc::new(hook)
-}
-
-/// Hand-written [`CoreCallbacks`] for the integration tests.
+/// Hand-written event handler for the integration tests.
 ///
-/// `CoreCallbacks` is the frontend boundary the core reports through, so a recording
-/// implementation is the tests' observation point. It lives here instead of as an
-/// `#[automock]`-generated mock in `src/`, which keeps test scaffolding out of the
-/// production crate. Every hook is optional: an unset observation completes at
-/// once, and calls are accepted.
+/// The core reports through one event handler, so a recording one is the
+/// tests' observation point. It lives here instead of as an `#[automock]`-generated
+/// mock in `src/`, which keeps test scaffolding out of the production crate.
+/// Every hook is optional: an unset observation completes at once, and prompts
+/// are accepted.
 ///
 /// Deliberately not `Clone`: the exact-lifecycle check runs when the recorder is
 /// dropped, so exactly one instance must exist, owned by the handle under test.
 #[derive(Default)]
-pub(super) struct RecordingCoreCallbacks {
+pub(super) struct RecordingEvents {
     pub(super) session_status: Option<Observe<(SessionStatus, PublicKey)>>,
     pub(super) manager_state: Option<Observe<ManagerState>>,
     pub(super) call_state: Option<Observe<CallState>>,
     pub(super) video_lifecycle: Option<Observe<VideoLifecycleEvent>>,
-    pub(super) message_received: Option<Observe<ChatMessage>>,
-    pub(super) get_accept_handle: Option<AcceptCall>,
+    pub(super) message_received: Option<Observe<ReceivedChat>>,
+    /// Where a recorder without an `incoming_call` hook accepts its prompts,
+    /// and where the hook's probe answers them.
+    pub(super) prompts: PromptAnswers,
+    /// The frontend fails to show every prompt, as one that cannot open its
+    /// dialog does.
+    pub(super) fail_prompts: bool,
+    pub(super) incoming_call: Option<Observe<IncomingCall>>,
+    pub(super) incoming_call_closed: Option<Observe<u32>>,
     pub(super) statistics: Option<Observe<Statistics>>,
     /// Exactly-`cycles` bookkeeping for [`ManagerLifecycle::Single`] and
     /// [`ManagerLifecycle::RevisionCycles`], verified on drop.
     pub(super) exact_lifecycle: Option<ExactManagerLifecycle>,
 }
 
-/// Statistics sink returned from [`CoreCallbacks::statistics_callback`]; its `post`
-/// hook is optional like every other observation.
-#[derive(Default)]
-pub(super) struct RecordingStatisticsCallback {
-    statistics: Option<Observe<Statistics>>,
-}
+impl RecordingEvents {
+    /// The core's handler for this recorder, which the handler then owns.
+    pub(super) fn handler(self) -> EventHandler {
+        Arc::new(move |event| self.on_event(event))
+    }
 
-impl CoreStatisticsCallback for RecordingStatisticsCallback {
-    async fn post(&self, stats: Statistics) {
-        if let Some(observe) = &self.statistics {
-            observe(stats).await;
+    fn on_event(&self, event: CoreEvent) -> EventAnswer {
+        match event {
+            CoreEvent::Manager(state) => {
+                if let Some(exact) = &self.exact_lifecycle {
+                    exact.observe(&state);
+                }
+                let observe = self.manager_state.clone();
+                Box::pin(async move {
+                    if let Some(observe) = &observe {
+                        observe(state).await;
+                    }
+                    Ok(())
+                })
+            }
+            CoreEvent::Call { state, .. } => self.observed(self.call_state.clone(), state),
+            CoreEvent::Session { peer_id, status } => {
+                let peer = PublicKey::from_str(&peer_id).expect("the core names a peer");
+                self.observed(self.session_status.clone(), (status, peer))
+            }
+            CoreEvent::Chat(message) => self.observed(self.message_received.clone(), message),
+            CoreEvent::Video(event) => self.observed(self.video_lifecycle.clone(), event),
+            CoreEvent::Statistics(stats) => self.observed(self.statistics.clone(), stats),
+            CoreEvent::IncomingCallClosed { prompt_id } => {
+                self.observed(self.incoming_call_closed.clone(), prompt_id)
+            }
+            CoreEvent::IncomingCall(call) => {
+                if self.fail_prompts {
+                    return Box::pin(async { Err("the accept prompt could not be shown".into()) });
+                }
+                if let Some(observe) = self.incoming_call.clone() {
+                    // The hook's probe decides when and how the prompt is answered.
+                    Box::pin(async move {
+                        observe(call).await;
+                        Ok(())
+                    })
+                } else {
+                    self.prompts.answer(call.prompt_id, true);
+                    Box::pin(async { Ok(()) })
+                }
+            }
         }
+    }
+
+    /// Runs `observe` on `value` when set, then answers.
+    fn observed<A: Send + 'static>(&self, observe: Option<Observe<A>>, value: A) -> EventAnswer {
+        Box::pin(async move {
+            if let Some(observe) = observe {
+                observe(value).await;
+            }
+            Ok(())
+        })
     }
 }
-
-impl CoreCallbacks for RecordingCoreCallbacks {
-    type StatisticsCallback = RecordingStatisticsCallback;
-
-    async fn session_status(&self, status: SessionStatus, peer: PublicKey) {
-        if let Some(observe) = &self.session_status {
-            observe((status, peer)).await;
-        }
-    }
-
-    async fn call_state(&self, status: CallState) {
-        if let Some(observe) = &self.call_state {
-            observe(status).await;
-        }
-    }
-
-    async fn manager_state(&self, state: ManagerState) {
-        if let Some(exact) = &self.exact_lifecycle {
-            exact.observe(&state);
-        }
-        if let Some(observe) = &self.manager_state {
-            observe(state).await;
-        }
-    }
-
-    async fn video_lifecycle(&self, event: VideoLifecycleEvent) {
-        if let Some(observe) = &self.video_lifecycle {
-            observe(event).await;
-        }
-    }
-
-    fn get_accept_handle(
-        &self,
-        contact_id: &str,
-        ringtone: Option<Vec<u8>>,
-        cancel: &Arc<Notify>,
-    ) -> tokio::task::JoinHandle<bool> {
-        match &self.get_accept_handle {
-            Some(accept) => accept(contact_id, ringtone, cancel),
-            None => tokio::spawn(async { true }),
-        }
-    }
-
-    async fn message_received(&self, chat_message: ChatMessage) {
-        if let Some(observe) = &self.message_received {
-            observe(chat_message).await;
-        }
-    }
-
-    fn statistics_callback(&self) -> RecordingStatisticsCallback {
-        RecordingStatisticsCallback {
-            statistics: self.statistics.clone(),
-        }
-    }
-}
-
-impl RecordingCoreCallbacks {
+impl RecordingEvents {
     /// Delivers chat messages to `hook` in addition to the observations the shared
     /// constructor installs.
     pub(super) fn with_message_received(
         mut self,
-        hook: impl Fn(ChatMessage) -> Observed + Send + Sync + 'static,
+        hook: impl Fn(ReceivedChat) -> Observed + Send + Sync + 'static,
     ) -> Self {
         self.message_received = Some(observe(hook));
         self
@@ -1595,7 +1670,7 @@ impl ExactManagerLifecycle {
     }
 }
 
-impl Drop for RecordingCoreCallbacks {
+impl Drop for RecordingEvents {
     fn drop(&mut self) {
         if !thread::panicking()
             && let Some(exact) = &self.exact_lifecycle
@@ -1621,7 +1696,7 @@ pub(super) fn recording_callbacks(
     connected_gate: Option<ConnectedCallbackGate>,
     call_ended_park: Option<CallEndedPark>,
     session_status_probe: Option<SessionStatusProbe>,
-) -> RecordingCoreCallbacks {
+) -> RecordingEvents {
     let session_status: Observe<(SessionStatus, PublicKey)> =
         observe(move |(status, peer): (SessionStatus, PublicKey)| {
             info!("session status got called {status:?} {peer}");
@@ -1706,37 +1781,39 @@ pub(super) fn recording_callbacks(
         })
     });
 
-    let get_accept_handle: Option<AcceptCall> = accept_probe.map(|probe| {
-        accept_call(move |_contact_id, _ringtone, cancel| {
-            info!("accept call called with pending probe");
-            let probe = probe.clone();
-            let cancel = Arc::clone(cancel);
-            tokio::spawn(async move {
-                probe.opened.fetch_add(1, Relaxed);
-                probe.opened_notify.notify_waiters();
-                select! {
-                    _ = cancel.notified() => {
-                        probe.cancelled.fetch_add(1, Relaxed);
-                        probe.cancelled_notify.notify_waiters();
-                        false
-                    }
-                    _ = probe.accept_requests.notified() => {
-                        probe.accepted.fetch_add(1, Relaxed);
-                        probe.accepted_notify.notify_waiters();
-                        true
-                    }
-                }
-            })
+    // The probe answers through the recorder's `PromptAnswers`, which the
+    // harness binds to the handle once that exists.
+    let prompts = accept_probe
+        .as_ref()
+        .map(|probe| probe.answers.clone())
+        .unwrap_or_default();
+    let incoming_call = accept_probe.as_ref().map(|probe| {
+        let probe = probe.clone();
+        observe(move |call: IncomingCall| {
+            info!("accept prompt {} opened", call.prompt_id);
+            probe.opened(call.prompt_id);
+            Box::pin(async {})
+        })
+    });
+    let incoming_call_closed = accept_probe.as_ref().map(|probe| {
+        let probe = probe.clone();
+        observe(move |prompt_id: u32| {
+            info!("accept prompt {prompt_id} closed");
+            probe.closed(prompt_id);
+            Box::pin(async {})
         })
     });
 
-    RecordingCoreCallbacks {
+    RecordingEvents {
         session_status: Some(session_status),
         manager_state,
         call_state: Some(call_state),
         video_lifecycle: None,
         message_received: None,
-        get_accept_handle,
+        prompts,
+        fail_prompts: false,
+        incoming_call,
+        incoming_call_closed,
         statistics: None,
         exact_lifecycle,
     }

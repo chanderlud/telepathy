@@ -79,7 +79,9 @@ Future<void> _pumpOverlaySettings(
 /// pending until the backend reports it connected.
 void _acceptCallFromAda(StateController calls) {
   calls.setStatus('Connecting');
-  calls.handleConnectedEvent(calls.setPendingContact(_ada));
+  calls
+    ..setPendingContact(_ada)
+    ..handleConnectedEvent();
 }
 
 void main() {

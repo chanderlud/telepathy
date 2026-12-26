@@ -1,10 +1,9 @@
-/// flutter_rust_bridge:ignore
-pub(crate) mod callbacks;
 pub mod logging;
 pub mod utils;
 
 use crate::AudioDevice;
 use crate::internal::TelepathyHandle;
+use crate::internal::callbacks::EventHandler;
 use crate::internal::runtime::PreparedIdentitySwitch as InternalPreparedIdentitySwitch;
 use crate::overlay::Overlay;
 pub use crate::types::*;
@@ -13,15 +12,11 @@ use flutter_rust_bridge::{DartFnFuture, frb};
 use std::sync::Arc;
 pub use telepathy_audio::Host;
 use telepathy_audio::devices::CpalAudioHost;
-use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
-use tracing::error;
 
-type DartVoid<A> = Arc<Mutex<dyn Fn(A) -> DartFnFuture<anyhow::Result<()>> + Send>>;
-type AcceptCallArgs = (String, Option<Vec<u8>>, FrontendNotify);
-type AcceptCall = Arc<Mutex<dyn Fn(AcceptCallArgs) -> DartFnFuture<anyhow::Result<bool>> + Send>>;
-type SessionStatusArgs = (String, SessionStatus);
-type ManagerActiveArgs = ManagerState;
+/// The Dart function the core reports every event to.
+pub type DartEventHandler =
+    Arc<dyn Fn(CoreEvent) -> DartFnFuture<anyhow::Result<()>> + Send + Sync + 'static>;
 
 #[frb(opaque)]
 pub struct StartOperation {
@@ -49,14 +44,16 @@ impl PreparedIdentitySwitch {
     }
 }
 
-/// Rust API for FRB frontend. Mirrors `impl NativeTelepathy` 1:1; both
-/// forward to `impl TelepathyHandle`.
+/// Rust API for FRB frontend. Forwards to `impl TelepathyHandle`.
 #[frb(opaque)]
 pub struct Telepathy {
-    handle: TelepathyHandle<FlutterCallbacks, CpalAudioHost>,
+    handle: TelepathyHandle<CpalAudioHost>,
 }
 
 impl Telepathy {
+    /// `on_event` receives every event for the frontend, in emission order.
+    /// A handler that throws costs the event it was called for; a prompt it
+    /// could not show is declined.
     #[frb(sync)]
     pub fn new(
         host: Arc<Host>,
@@ -64,7 +61,7 @@ impl Telepathy {
         screenshare_config: &ScreenshareConfig,
         overlay: &Overlay,
         codec_config: &CodecConfig,
-        callbacks: FlutterCallbacks,
+        on_event: impl Fn(CoreEvent) -> DartFnFuture<anyhow::Result<()>> + Send + Sync + 'static,
     ) -> Telepathy {
         Self {
             handle: TelepathyHandle::new(
@@ -73,17 +70,17 @@ impl Telepathy {
                 screenshare_config,
                 overlay,
                 codec_config,
-                callbacks,
+                frontend_handler(Arc::new(on_event)),
             ),
         }
     }
 
     /// Non-blocking: spawns the manager task and returns. The Dart side observes
-    /// the eventual `Active` transition via the `managerActive` callback. The
+    /// the eventual `Active` transition through `on_event`. The
     /// non-blocking contract is validated by the CLI system test
     /// `test_start_manager_ack_precedes_active_event`; the `()` return type
     /// prevents silent reintroduction of blocking semantics.
-    pub async fn start_manager(&mut self) {
+    pub async fn start_manager(&self) {
         self.handle.start_manager().await;
     }
 
@@ -95,6 +92,13 @@ impl Telepathy {
             .map_err(DartError::from)
     }
 
+    /// The user's answer to an open accept prompt. False when its offer has
+    /// already ended, in which case there is no call to show.
+    #[frb(sync)]
+    pub fn answer_call(&self, prompt_id: u32, accept: bool) -> bool {
+        self.handle.answer_call(prompt_id, accept)
+    }
+
     /// Creates an operation token that can cancel one pending call or room start.
     #[frb(sync)]
     pub fn new_start_operation(&self) -> StartOperation {
@@ -103,29 +107,35 @@ impl Telepathy {
         }
     }
 
-    /// Attempts to start a call through an existing session.
+    /// Attempts to start a call through an existing session. Returns the id of the call, or
+    /// nothing when `operation` was cancelled first.
     pub async fn start_call(
         &self,
         contact: &Contact,
         operation: &StartOperation,
-    ) -> Result<(), DartError> {
+    ) -> Result<Option<u32>, DartError> {
         self.handle
             .start_call_with_operation(contact, &operation.cancel)
             .await
             .map_err(DartError::from)
     }
 
-    /// Ends the current audio test, room, or call in that order
-    pub async fn end_call(&self) {
-        self.handle.end_call().await;
+    /// Ends the call or room `call_id`, if that is still the current one. Without an id it
+    /// ends the current audio test, room or call.
+    pub async fn end_call(&self, call_id: Option<u32>) {
+        match call_id {
+            Some(call_id) => self.handle.end_call_with_id(call_id).await,
+            None => self.handle.end_call().await,
+        }
     }
 
-    /// The only entry point into participating in a room.
+    /// The only entry point into participating in a room. Returns the id of the room call, or
+    /// nothing when `operation` was cancelled first.
     pub async fn join_room(
         &self,
         member_strings: Vec<String>,
         operation: &StartOperation,
-    ) -> Result<(), DartError> {
+    ) -> Result<Option<u32>, DartError> {
         self.handle
             .join_room_with_operation(member_strings, &operation.cancel)
             .await
@@ -329,70 +339,12 @@ impl Telepathy {
     }
 }
 
-#[frb(opaque)]
-pub struct FlutterCallbacks {
-    /// Prompts the user to accept a call
-    accept_call: AcceptCall,
-
-    /// Notifies the frontend that the call has disconnected or reconnected
-    call_state: DartVoid<CallState>,
-
-    /// Alerts the UI when the status of a session changes
-    session_status: DartVoid<SessionStatusArgs>,
-
-    /// Used to report statistics to the frontend
-    statistics: DartVoid<Statistics>,
-
-    /// Used to send chat messages to the frontend
-    message_received: DartVoid<ChatMessage>,
-
-    /// Alerts the UI when the manager is active and restartable
-    manager_active: DartVoid<ManagerActiveArgs>,
-
-    video_lifecycle: DartVoid<VideoLifecycleEvent>,
-}
-
-impl FlutterCallbacks {
-    #[frb(sync)]
-    pub fn new(
-        accept_call: impl Fn(AcceptCallArgs) -> DartFnFuture<anyhow::Result<bool>> + Send + 'static,
-        call_state: impl Fn(CallState) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
-        session_status: impl Fn(SessionStatusArgs) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
-        statistics: impl Fn(Statistics) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
-        message_received: impl Fn(ChatMessage) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
-        manager_active: impl Fn(ManagerActiveArgs) -> DartFnFuture<anyhow::Result<()>> + Send + 'static,
-        video_lifecycle: impl Fn(VideoLifecycleEvent) -> DartFnFuture<anyhow::Result<()>>
-        + Send
-        + 'static,
-    ) -> Self {
-        Self {
-            accept_call: Arc::new(Mutex::new(accept_call)),
-            call_state: Arc::new(Mutex::new(call_state)),
-            session_status: Arc::new(Mutex::new(session_status)),
-            statistics: Arc::new(Mutex::new(statistics)),
-            message_received: Arc::new(Mutex::new(message_received)),
-            manager_active: Arc::new(Mutex::new(manager_active)),
-            video_lifecycle: Arc::new(Mutex::new(video_lifecycle)),
-        }
-    }
-}
-
+/// The core's handler for one Dart function. The bridge returns an exception
+/// the function threw as an error, which costs that event alone.
 #[frb(ignore)]
-pub struct FlutterStatisticsCallback {
-    inner: DartVoid<Statistics>,
-}
-
-/// Delivers one observation. The bridge returns an exception the callback threw
-/// as an error, which costs that observation alone. A signature without the
-/// `Result` would make the bridge panic in the task that delivers all of them.
-async fn notify<A>(void: &DartVoid<A>, args: A) {
-    // The lock ends with the invocation. Held until Dart answers, it would keep
-    // the next event of this kind in Rust while later events of other kinds pass it.
-    let answer = {
-        let callback = void.lock().await;
-        callback(args)
-    };
-    if let Err(error) = answer.await {
-        error!(event = "frontend_callback_failed", %error);
-    }
+pub(crate) fn frontend_handler(on_event: DartEventHandler) -> EventHandler {
+    Arc::new(move |event| {
+        let on_event = Arc::clone(&on_event);
+        Box::pin(async move { on_event(event).await.map_err(Into::into) })
+    })
 }

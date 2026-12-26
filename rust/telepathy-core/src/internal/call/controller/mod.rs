@@ -7,7 +7,6 @@ use crate::internal::Result;
 use crate::internal::call::chat::chat_is_within_limits;
 use crate::internal::call::port::{CallInbox, OutgoingChat};
 use crate::internal::call::slot::{CallId, CallSlot};
-use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{DirectoryHandle, SessionRelation};
 use crate::internal::error::{AudioStreamError, CallEndMessage, Error, ErrorKind};
 use crate::internal::frontend_events::{ChatBacklog, FrontendEvents};
@@ -31,31 +30,27 @@ use tracing::{debug, error, info, instrument, warn};
 /// What a direct call needs from outside its session: the call slot it
 /// activates and releases, the local identity for incoming chat, the audio
 /// devices, the overlay, the screenshare configuration for video and the
-/// frontend callbacks. The session task that negotiated the call runs it.
-pub(crate) struct DirectCalls<C, H>
+/// frontend events. The session task that negotiated the call runs it.
+pub(crate) struct DirectCalls<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     call_slot: CallSlot,
     runtime: Arc<RuntimeIntent>,
-    callbacks: Arc<C>,
     events: FrontendEvents,
     devices: AudioDevices<H>,
     overlay: Overlay,
     screenshare_config: ScreenshareConfig,
 }
 
-impl<C, H> Clone for DirectCalls<C, H>
+impl<H> Clone for DirectCalls<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     fn clone(&self) -> Self {
         Self {
             call_slot: self.call_slot.clone(),
             runtime: Arc::clone(&self.runtime),
-            callbacks: Arc::clone(&self.callbacks),
             events: self.events.clone(),
             devices: self.devices.clone(),
             overlay: self.overlay.clone(),
@@ -64,15 +59,13 @@ where
     }
 }
 
-impl<C, H> DirectCalls<C, H>
+impl<H> DirectCalls<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     pub(crate) fn new(
         call_slot: CallSlot,
         runtime: Arc<RuntimeIntent>,
-        callbacks: Arc<C>,
         events: FrontendEvents,
         devices: AudioDevices<H>,
         overlay: Overlay,
@@ -81,7 +74,6 @@ where
         Self {
             call_slot,
             runtime,
-            callbacks,
             events,
             devices,
             overlay,
@@ -228,7 +220,7 @@ where
                 Some(io.state),
                 // The controller hears of stream errors, and nobody needs one after it.
                 &Arc::default(),
-                self.callbacks.statistics_callback(),
+                self.events.clone(),
             )
             .await?;
         audio.connect(io.connection);
@@ -423,7 +415,7 @@ where
                             }
                         }
                         ProtocolMessage::Chat { text, attachments } => {
-                            self.events.chat(&chat_backlog, ChatMessage {
+                            self.events.chat(&chat_backlog, owner, peer, ChatMessage {
                                 text,
                                 receiver: identity,
                                 timestamp: Local::now(),

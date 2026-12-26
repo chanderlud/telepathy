@@ -41,11 +41,11 @@ struct Client {
 
 impl Client {
     /// A client whose manager has not started yet.
-    fn new(callbacks: RecordingCoreCallbacks) -> Self {
+    fn new(callbacks: RecordingEvents) -> Self {
         Self::on_port(0, callbacks)
     }
 
-    fn on_port(port: u16, mut callbacks: RecordingCoreCallbacks) -> Self {
+    fn on_port(port: u16, mut callbacks: RecordingEvents) -> Self {
         init_test_tracing();
         let call_states = Arc::new(Mutex::new(Vec::new()));
         if callbacks.call_state.is_none() {
@@ -61,7 +61,7 @@ impl Client {
             &ScreenshareConfig::default(),
             &Overlay::default(),
             &CodecConfig::new(true, true, 5.0),
-            callbacks,
+            callbacks.handler(),
         );
         Self {
             handle,
@@ -211,7 +211,7 @@ async fn a_contact_that_dials_before_the_endpoint_is_up_is_admitted() {
     let reserved = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let address = reserved.local_addr().unwrap();
     drop(reserved);
-    let mut client = Client::on_port(address.port(), RecordingCoreCallbacks::default());
+    let client = Client::on_port(address.port(), RecordingEvents::default());
     let dialer = bind_dialer(bob_key).await;
 
     // As the app starts: the contacts arrive with the identity.
@@ -241,7 +241,7 @@ async fn a_contact_that_dials_before_the_endpoint_is_up_is_admitted() {
 async fn a_renamed_contacts_next_call_message_uses_the_new_name() {
     let (key, _) = identity("Alice Nakamura");
     let (bob_key, bob) = identity("Bob");
-    let mut client = Client::new(RecordingCoreCallbacks::default());
+    let mut client = Client::new(RecordingEvents::default());
     client.start(&key, std::slice::from_ref(&bob)).await;
     let endpoint = bind_scripted_peer(shared_relay_map(), bob_key).await;
     let (_connection, mut send, mut recv) = open_scripted_session(&endpoint, key.public()).await;
@@ -280,7 +280,7 @@ async fn a_renamed_contacts_next_call_message_uses_the_new_name() {
 async fn a_contact_whose_session_start_failed_is_admitted_when_it_dials() {
     let (key, _) = identity("Alice Nakamura");
     let (bob_key, bob) = identity("Bob Okafor");
-    let mut client = Client::new(RecordingCoreCallbacks::default());
+    let client = Client::new(RecordingEvents::default());
     client
         .handle
         .set_identity(&key.to_bytes(), Vec::new())
@@ -308,7 +308,7 @@ async fn a_contact_whose_session_start_failed_is_admitted_when_it_dials() {
 async fn a_stalled_frontend_neither_holds_strangers_nor_keeps_contacts_out() {
     let (key, _) = identity("Alice Nakamura");
     let (bob_key, bob) = identity("Bob Okafor");
-    let mut callbacks = RecordingCoreCallbacks::default();
+    let mut callbacks = RecordingEvents::default();
     callbacks.session_status = Some(observe(|_| Box::pin(pending())));
     callbacks.call_state = Some(observe(|_| Box::pin(pending())));
     callbacks.video_lifecycle = Some(observe(|_| Box::pin(pending())));
@@ -335,7 +335,7 @@ async fn a_stalled_frontend_neither_holds_strangers_nor_keeps_contacts_out() {
 async fn a_contact_gets_in_while_strangers_stall_their_handshakes() {
     let (key, _) = identity("Alice Nakamura");
     let (bob_key, bob) = identity("Bob Okafor");
-    let mut client = Client::new(RecordingCoreCallbacks::default());
+    let mut client = Client::new(RecordingEvents::default());
     client.start(&key, std::slice::from_ref(&bob)).await;
     let route = StalledRoute::to(address_of(&key)).await;
     let stranger = bind_dialer(SecretKey::generate()).await;
@@ -377,7 +377,7 @@ async fn a_contact_gets_in_while_strangers_stall_their_handshakes() {
 async fn a_contact_removed_during_its_handshake_is_refused() {
     let (key, _) = identity("Alice Nakamura");
     let (bob_key, bob) = identity("Bob Okafor");
-    let mut client = Client::new(RecordingCoreCallbacks::default());
+    let mut client = Client::new(RecordingEvents::default());
     client.start(&key, std::slice::from_ref(&bob)).await;
     let route = StalledRoute::to(address_of(&key)).await;
     let dialer = bind_dialer(bob_key).await;
@@ -403,7 +403,7 @@ async fn a_contact_of_the_next_profile_is_refused_until_the_switch_commits() {
     let (home_key, _) = identity("Home");
     let (colleague_key, colleague) = identity("Ngozi Adébáyò");
     let (sister_key, sister) = identity("Mei Tanaka");
-    let mut client = Client::new(RecordingCoreCallbacks::default());
+    let mut client = Client::new(RecordingEvents::default());
     client
         .start(&work_key, std::slice::from_ref(&colleague))
         .await;

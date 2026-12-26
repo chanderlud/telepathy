@@ -136,7 +136,7 @@ class ScriptedTelepathy implements Telepathy {
   StartOperation newStartOperation() => FakeStartOperation();
 
   @override
-  Future<void> endCall() async {}
+  Future<void> endCall({int? callId}) async {}
 
   @override
   Future<(List<AudioDevice>, List<AudioDevice>)> listDevices() async =>

@@ -1,5 +1,5 @@
 use crate::common::{
-    DEFAULT_SAMPLE_RATE, ManagerLifecycle, RecordingCoreCallbacks, RecordingTelepathyHandle,
+    DEFAULT_SAMPLE_RATE, ManagerLifecycle, RecordingEvents, RecordingTelepathyHandle,
     build_client_with_options, in_process_network_config, init_test_tracing, recording_callbacks,
     shared_relay_map,
 };
@@ -209,13 +209,13 @@ async fn manager_retries_after_missing_identity_until_latest_runtime_arrives() {
         None,
         None,
     );
-    let mut handle: RecordingHandle = TelepathyHandle::new(
+    let handle: RecordingHandle = TelepathyHandle::new(
         host(),
         &network_config,
         &ScreenshareConfig::default(),
         &Overlay::default(),
         &CodecConfig::new(true, true, 5.0),
-        callbacks,
+        callbacks.handler(),
     );
     let contact = match Contact::new(
         "fresh handle".to_string(),
@@ -279,7 +279,7 @@ async fn race_audit_facade_identity_switch_commit_before_first_start_never_retur
             &Overlay::default(),
             &CodecConfig::new(true, true, 5.0),
             // The manager never starts, so no callback is invoked.
-            RecordingCoreCallbacks::default(),
+            RecordingEvents::default().handler(),
         );
     handle
         .set_identity(&SecretKey::generate().to_bytes(), Vec::new())

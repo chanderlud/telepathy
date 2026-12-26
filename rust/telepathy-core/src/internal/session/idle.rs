@@ -6,7 +6,6 @@ use super::bootstrap::SessionTransport;
 use super::negotiation::{
     IncomingCallArgs, OutgoingCallArgs, OutgoingLeg, PENDING_OUTGOING_REPLACEMENT_GRACE, VoidOffers,
 };
-use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{DirectoryHandle, Rearm};
 use crate::internal::error::peer_goodbye_reason_message;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
@@ -35,9 +34,8 @@ use wasmtimer::tokio::{Interval, interval, sleep};
 /// it connects, and a call waits no longer than for an answer.
 const STREAM_OPEN_TIMEOUT: Duration = HELLO_TIMEOUT.saturating_add(OFFER_ANSWER_MARGIN);
 
-impl<C, H> Sessions<C, H>
+impl<H> Sessions<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     /// Runs session_inner as many times as needed, performs cleanup if needed

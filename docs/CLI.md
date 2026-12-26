@@ -96,22 +96,22 @@ frontend.
 
 | `kind` | Parks | `contact_id` |
 |---|---|---|
-| `manager_stopped` | the `manager_active(Stopped)` callback | not allowed |
-| `session_connecting` | the `session_status(Connecting)` callback | optional filter |
+| `manager_stopped` | the `manager_active(Stopped)` event | not allowed |
+| `session_connecting` | the `session_status(Connecting)` event | optional filter |
 | `audio_input_sample_rate` | the audio host's input format query (call and room setup) | not allowed |
 | `audio_input_open` | the audio host's input open (call and room controller setup) | not allowed |
-| `call_ended` | the terminal `call_state` `CallEnded` delivery; every other call state is delivered at once | not allowed |
-| `statistics` | the statistics callback | not allowed |
-| `message_received` | the chat `message_received` callback | not allowed |
+| `call_ended` | the terminal `call_state` `CallEnded` event; every other call state is delivered at once | not allowed |
+| `statistics` | the `statistics` event | not allowed |
+| `message_received` | the `message_received` event | not allowed |
 
 A parked callback is delivered when it is released, so its own event (for
 example `manager_active`) appears after the release.
 
 `crash_accept_prompt` arms a one-shot fault: the next matching accept-prompt
-callback emits `callback_crashed` and panics. The callback runs inside the
-core's prompt task, so the core observes the prompt task failing (a
-`JoinError`), as when the platform side of a prompt crashes. Declining or
-dropping the response is different: the core treats that as a normal decline.
+event emits `callback_crashed` and fails. A frontend that cannot show a prompt
+fails the handler, so the core declines the offer at once instead of waiting
+for its deadline. Declining through `accept_call` is different: the core
+treats that as a normal decline.
 
 `cancel_join` drops the join future the way a cancelled or timed-out caller
 would. A join parked in a synchronous audio host call is dropped at its next
@@ -221,14 +221,16 @@ Emitted when a peer's connection state changes.
 #### `call_state`
 
 Emitted when call state changes.
+`call_id` names the call or room the state belongs to. An accepted offer keeps the
+number its `accept_call_prompt` carried as `request_id`.
 `state` values:
 
 ```json
-{"kind":"event","type":"call_state","state":"Connected"}
-{"kind":"event","type":"call_state","state":"Waiting"}
-{"kind":"event","type":"call_state","state":{"RoomJoin":"<peer-id>"}}
-{"kind":"event","type":"call_state","state":{"RoomLeave":"<peer-id>"}}
-{"kind":"event","type":"call_state","state":{"CallEnded":["<reason-string>",<was_error:bool>]}}
+{"kind":"event","type":"call_state","call_id":3,"state":"Connected"}
+{"kind":"event","type":"call_state","call_id":3,"state":"Waiting"}
+{"kind":"event","type":"call_state","call_id":3,"state":{"RoomJoin":"<peer-id>"}}
+{"kind":"event","type":"call_state","call_id":3,"state":{"RoomLeave":"<peer-id>"}}
+{"kind":"event","type":"call_state","call_id":3,"state":{"CallEnded":["<reason-string>",<was_error:bool>]}}
 ```
 
 #### `statistics`
@@ -245,12 +247,12 @@ Fields are flat (not nested):
 Emitted when a chat message arrives. The next message is taken from the core only
 once this line is written, so a reader that falls behind can see a later event of
 another type first, and messages still waiting at shutdown are not printed.
-`receiver` is a peer ID string.
-`time` is an RFC 3339 UTC timestamp with millisecond precision.
+`peer` is the peer ID string of the contact who sent it.
+`time` is the time shown beside the message, as the app formats it.
 `attachments` entries include `name` and raw byte array `data` (not base64):
 
 ```json
-{"kind":"event","type":"message_received","text":"hello","receiver":"<peer-id>","time":"2025-05-07T12:00:00.000Z","attachments":[{"name":"file.txt","data":[104,101,108,108,111]}]}
+{"kind":"event","type":"message_received","call_id":3,"text":"hello","peer":"<peer-id>","time":" 9:41 AM","attachments":[{"name":"file.txt","data":[104,101,108,108,111]}]}
 ```
 
 #### `video_lifecycle`
@@ -283,7 +285,7 @@ Emitted if the caller hangs up before the prompt is answered:
 
 #### `callback_stalled`
 
-Emitted when a frontend callback or audio host call parks on an armed stall:
+Emitted when a frontend event or audio host call parks on an armed stall:
 
 ```json
 {"kind":"event","type":"callback_stalled","callback":"session_connecting","contact_id":"bob"}
@@ -291,7 +293,7 @@ Emitted when a frontend callback or audio host call parks on an armed stall:
 
 #### `callback_crashed`
 
-Emitted right before an accept-prompt callback panics on request
+Emitted right before the accept-prompt event fails on request
 (`crash_accept_prompt`):
 
 ```json
