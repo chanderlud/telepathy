@@ -5,7 +5,7 @@ Private, low-latency peer-to-peer voice chat for desktop, mobile, and the web.
 Telepathy is an open-source communication app built with Flutter, Rust, and iroh.
 It combines real-time audio, video, and text chat in a lightweight cross-platform application.
 
-Download Telepathy from [GitHub Releases](https://github.com/chanderlud/telepathy/releases) for the native experience, or try Telepathy in the [browser](https://telepathy.chanchan.dev).
+Download Telepathy from [GitHub Releases](https://github.com/chanderlud/telepathy/releases) for the native experience, or try Telepathy in the [browser](https://app.telepathy.nexus).
 
 ## Features
 
@@ -107,7 +107,7 @@ enables high quality real-time performance on any device with remarkably low res
 
 ## Learn More
 - Article: [chanchan.dev](https://chanchan.dev/work/telepathy)
-- Contact: [me@chanchan.dev](mailto:me@chanchan.dev)
+- Contact: [chander@telepathy.nexus](mailto:chander@telepathy.nexus)
 
 ## Star History
 <picture>

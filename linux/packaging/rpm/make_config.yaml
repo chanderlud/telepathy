@@ -4,7 +4,7 @@ summary: A cross-platform P2P chat application
 group: Applications/Multimedia
 vendor: Chander Luderman Miller
 packager: Chander Luderman Miller
-packagerEmail: me@chanchan.dev
+packagerEmail: chander@telepathy.nexus
 license: MIT
 url: https://github.com/chanderlud/telepathy
 
