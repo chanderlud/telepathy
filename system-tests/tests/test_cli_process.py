@@ -31,7 +31,8 @@ def _is_running(pid: int) -> bool:
     """True while pid is a live (not zombie) process."""
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # A process reaped between the open and the read fails the read with ESRCH.
         return False
     state = stat.rsplit(")", 1)[1].split()[0]
     return state not in {"Z", "X"}
