@@ -32,7 +32,7 @@ if str(SYSTEM_TEST_ROOT) not in sys.path:
 
 from harness.process import CliProcess, kill_leftover_cli_processes, terminate_all  # noqa: E402
 from peers import DNS_ORIGIN_DOMAIN, Discovery, NativePeer, new_identity  # noqa: E402
-from web_app import WebApp, network_settings  # noqa: E402
+from web_app import ALL_PERMISSIONS, WebApp, network_settings  # noqa: E402
 
 CLI_STARTUP_TIMEOUT = 30.0
 
@@ -142,13 +142,15 @@ def _pages_headers(path: Path, connect_sources: list[str]) -> list[tuple[str, st
 @pytest.fixture
 async def browser() -> AsyncIterator[Browser]:
     async with async_playwright() as playwright:
+        executable = os.environ.get("BROWSER_TEST_CHROMIUM")
         browser = await playwright.chromium.launch(
-            executable_path=os.environ.get("BROWSER_TEST_CHROMIUM") or None,
+            executable_path=executable or None,
+            # Playwright's default headless shell cannot refuse a permission.
+            channel=None if executable else "chromium",
             args=[
                 # Chromium's fake microphone plays a beep each second, so a
                 # call carries real audio without a sound card.
                 "--use-fake-device-for-media-stream",
-                "--use-fake-ui-for-media-stream",
                 "--autoplay-policy=no-user-gesture-required",
                 "--enable-unsafe-swiftshader",
             ],
@@ -172,7 +174,7 @@ async def open_app(
 
     async def open_one(name: str) -> WebApp:
         context = await browser.new_context(
-            permissions=["microphone", "clipboard-read", "clipboard-write"],
+            permissions=ALL_PERMISSIONS,
             viewport={"width": 1280, "height": 800},
         )
         try:

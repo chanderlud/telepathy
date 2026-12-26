@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
@@ -18,10 +19,14 @@ import 'package:telepathy/screens/settings/sections/audio_settings.dart';
 import 'package:telepathy/ui/ui.dart';
 
 import '../../../support/control_finders.dart';
+import '../../../support/microphone_permission.dart';
 import '../../../support/test_page.dart';
 
 void main() {
+  late FakeMicrophonePermission microphone;
+
   setUp(() {
+    microphone = FakeMicrophonePermission()..install();
     SharedPreferencesAsyncPlatform.instance =
         InMemorySharedPreferencesAsync.empty();
   });
@@ -83,6 +88,25 @@ void main() {
     expect(buttonOf(find.text('End Test')), findsNothing);
     expect(stateController.inAudioTest, isFalse);
   });
+
+  testWidgets('Sound Test does not start when the microphone is refused',
+      (WidgetTester tester) async {
+    microphone.answer = PermissionStatus.permanentlyDenied;
+    await _pumpAudioSettings(
+      tester,
+      _FakeAudioDevices(telepathy: _FakeTelepathy()),
+      _FakeAudioSettingsController(),
+    );
+    expect(microphone.requests, 0);
+
+    await tester.tap(buttonOf(find.text('Sound Test')));
+    await tester.pumpAndSettle();
+
+    expect(microphone.requests, 1);
+    expect(find.text('Error in Audio Test'), findsOneWidget);
+    expect(find.textContaining('needs the microphone'), findsOneWidget);
+    expect(buttonOf(find.text('End Test')), findsNothing);
+  }, variant: mobileApps);
 
   testWidgets('labelled switches and sliders drive audio and codec settings',
       (WidgetTester tester) async {

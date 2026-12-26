@@ -13,14 +13,19 @@ APP_START_TIMEOUT_MS = 90_000
 NETWORK_TIMEOUT_MS = 60_000
 UI_TIMEOUT_MS = 15_000
 
-# Records what each microphone request opened, so a test can check that the page
-# released it. The page looks these functions up on every call, so replacing them
-# after it loaded is enough.
-WATCH_MICROPHONE = """() => {
-  const watch = { tracks: [], contexts: [], ready: Promise.resolve() };
+# Chromium refuses every permission a context was not granted.
+OTHER_PERMISSIONS = ["clipboard-read", "clipboard-write"]
+ALL_PERMISSIONS = ["microphone", *OTHER_PERMISSIONS]
+
+# Counts the page's microphone requests and records what each one opened, so a test
+# can check when the page asks and that it releases what it got. It runs before any
+# of the page's own code.
+WATCH_MICROPHONE = """(() => {
+  const watch = { requests: 0, tracks: [], contexts: [], ready: Promise.resolve() };
   const devices = navigator.mediaDevices;
   const open = devices.getUserMedia.bind(devices);
   devices.getUserMedia = async (constraints) => {
+    watch.requests += 1;
     const ready = watch.ready;
     watch.ready = Promise.resolve();
     const stream = await open(constraints);
@@ -34,7 +39,7 @@ WATCH_MICROPHONE = """() => {
     return createSource.call(this, stream);
   };
   window.microphoneWatch = watch;
-}"""
+})();"""
 
 
 def network_settings(relay_url: str, pkarr_relay: str) -> dict[str, object]:
@@ -81,6 +86,7 @@ class WebApp:
             "  if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(value));"
             "}"
         )
+        await context.add_init_script(WATCH_MICROPHONE)
         page = await context.new_page()
         app = cls(name, context, page)
         await page.goto(url)
@@ -147,6 +153,14 @@ class WebApp:
         await page.get_by_role("button", name="Audio & Video").click()
         await page.get_by_role("button", name="Sound Test").click()
 
+    async def start_audio_test_again(self) -> None:
+        """Starts a test after another one. The app ignores the button for a moment then."""
+        page = self.page
+        await self._press_until_shown(
+            page.get_by_role("button", name="Sound Test"),
+            page.get_by_role("button", name="End Test"),
+        )
+
     async def end_audio_test(self) -> None:
         await self.page.get_by_role("button", name="End Test").click()
 
@@ -184,12 +198,32 @@ class WebApp:
     async def call(self) -> None:
         await self.call_button().click()
 
-    async def accept_call_from(self, nickname: str) -> None:
-        page = self.page
-        await expect(page.get_by_text(f"Accept call from {nickname}?")).to_be_visible(
+    async def call_again(self) -> None:
+        """Calls after another call ended. The app ignores the button for a moment then."""
+        await self._press_until_shown(self.call_button(), self.end_call_button())
+
+    async def _press_until_shown(self, button, result) -> None:
+        for _ in range(UI_TIMEOUT_MS // 1_000):
+            await button.click()
+            try:
+                await expect(result).to_be_visible(timeout=1_000)
+                return
+            except AssertionError:
+                continue
+        raise AssertionError(f"{self.name}: pressing {button} never showed {result}")
+
+    async def wait_for_call_from(self, nickname: str) -> None:
+        await expect(self.page.get_by_text(f"Accept call from {nickname}?")).to_be_visible(
             timeout=NETWORK_TIMEOUT_MS
         )
-        await page.get_by_role("button", name="Accept").click()
+
+    async def accept_call_from(self, nickname: str) -> None:
+        await self.wait_for_call_from(nickname)
+        await self.page.get_by_role("button", name="Accept").click()
+
+    async def decline_call_from(self, nickname: str) -> None:
+        await self.wait_for_call_from(nickname)
+        await self.page.get_by_role("button", name="Deny").click()
 
     async def wait_for_active_call(self) -> None:
         """Chat is enabled only while a call is connected."""
@@ -211,8 +245,23 @@ class WebApp:
         await expect(self.call_button()).to_be_visible(timeout=NETWORK_TIMEOUT_MS)
         await expect(self.chat_box()).to_be_disabled(timeout=UI_TIMEOUT_MS)
 
-    async def watch_microphone(self) -> None:
-        await self.page.evaluate(WATCH_MICROPHONE)
+    async def refuse_microphone(self) -> None:
+        """Makes the browser refuse the microphone, as when the user blocks it."""
+        await self.context.clear_permissions()
+        await self.context.grant_permissions(OTHER_PERMISSIONS)
+
+    async def allow_microphone(self) -> None:
+        await self.context.grant_permissions(ALL_PERMISSIONS)
+
+    async def close_dialog(self, title: str, message: str) -> None:
+        """Waits for the dialog with this title and message, and closes it."""
+        page = self.page
+        await expect(page.get_by_text(title, exact=True)).to_be_visible(timeout=UI_TIMEOUT_MS)
+        await expect(page.get_by_text(message)).to_be_visible()
+        await page.get_by_role("button", name="Close", exact=True).click()
+
+    async def expect_microphone_requests(self, count: int) -> None:
+        await self._expect_watched("requests", count)
 
     async def hold_microphone(self) -> None:
         """Keeps the app waiting for the next microphone it opens, but not for later ones."""
@@ -251,7 +300,7 @@ class WebApp:
     async def expect_microphone_contexts(self, *states: str) -> None:
         await self._expect_watched("contexts.map(context => context.state)", list(states))
 
-    async def _expect_watched(self, expression: str, expected: list[str]) -> None:
+    async def _expect_watched(self, expression: str, expected: list[str] | int) -> None:
         actual = None
         for _ in range(UI_TIMEOUT_MS // 100):
             actual = await self.page.evaluate(f"() => microphoneWatch.{expression}")

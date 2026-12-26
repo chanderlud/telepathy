@@ -275,7 +275,12 @@ where
                 return Err(ErrorKind::CallAlreadyActive.into());
             }
         }
-        let input = self.devices.stage_call_input().await?;
+        // The user can cancel while the browser still asks for the microphone.
+        let input = tokio::select! {
+            biased;
+            _ = operation.cancelled() => return Ok(()),
+            input = self.devices.stage_call_input() => input?,
+        };
 
         // One directory turn validates the current session, acquires or matches
         // the slot and notifies the session with that slot generation.
@@ -549,7 +554,13 @@ where
         peer_id: PublicKey,
         end_call: &Arc<Notify>,
     ) -> Result<()> {
-        match devices.setup_direct_call(rooms, peer_id, Some(owner)).await {
+        // The user can end the test while a browser still asks for the microphone.
+        let setup = tokio::select! {
+            biased;
+            _ = end_call.notified() => return Ok(()),
+            setup = devices.setup_direct_call(rooms, peer_id, Some(owner)) => setup,
+        };
+        match setup {
             Ok(mut audio_config) => {
                 audio_config.remote_configuration = audio_config.local_configuration.clone();
                 let call_span = info_span!(

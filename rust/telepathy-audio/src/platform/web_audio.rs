@@ -50,8 +50,8 @@
 
 #![cfg(target_family = "wasm")]
 
-use crate::Error;
 use crate::internal::traits::{CHANNEL_SIZE, RingBufferInput};
+use crate::{Error, WasmError};
 use rtrb::RingBuffer;
 use std::sync::Arc;
 use tracing::{error, warn};
@@ -142,13 +142,25 @@ impl Drop for ObjectUrl {
     }
 }
 
+/// Tells a refused microphone from the other reasons `getUserMedia` fails.
+fn microphone_error(error: JsValue) -> Error {
+    let refused = error
+        .dyn_ref::<js_sys::Error>()
+        .is_some_and(|error| error.name() == "NotAllowedError");
+    if refused {
+        WasmError::MicrophoneRefused.into()
+    } else {
+        error.into()
+    }
+}
+
 impl WebAudioWrapper {
     /// Creates a new WebAudioWrapper and initializes the audio input.
     ///
     /// This async method performs the complete audio initialization sequence:
     ///
-    /// 1. Creates an AudioContext with default sample rate
-    /// 2. Requests microphone access via `navigator.mediaDevices.getUserMedia`
+    /// 1. Requests microphone access via `navigator.mediaDevices.getUserMedia`
+    /// 2. Creates an AudioContext at 48 kHz, or at the browser's default sample rate
     /// 3. Creates inline AudioWorklet processor (embedded JavaScript)
     /// 4. Registers processor via Blob URL
     /// 5. Connects: MediaStreamSource -> AudioWorkletNode
@@ -168,6 +180,26 @@ impl WebAudioWrapper {
     /// - AudioContext starts in suspended state in some browsers
     /// - Call [`resume`](Self::resume) after user interaction if needed
     pub async fn new() -> Result<Self, Error> {
+        // The microphone comes first: a prompt nobody answers keeps this waiting, and an
+        // audio context opened before it would stay open too.
+        let media_devices = web_sys::window()
+            .ok_or(JsValue::from_str("unable to get window"))?
+            .navigator()
+            .media_devices()?;
+
+        let constraints = web_sys::MediaStreamConstraints::new();
+        let track_constraints = web_sys::MediaTrackConstraints::new();
+        track_constraints.set_echo_cancellation(&JsValue::FALSE);
+        track_constraints.set_noise_suppression(&JsValue::FALSE);
+        track_constraints.set_auto_gain_control(&JsValue::FALSE);
+        constraints.set_audio(&track_constraints.unchecked_into::<JsValue>());
+
+        let stream_promise = media_devices.get_user_media_with_constraints(&constraints)?;
+        let stream_value = JsFuture::from(stream_promise)
+            .await
+            .map_err(microphone_error)?;
+        let microphone = OpenMicrophone(stream_value.dyn_into::<web_sys::MediaStream>()?);
+
         let context_options = web_sys::AudioContextOptions::new();
         context_options.set_sample_rate(48_000_f32);
         let mut used_fallback_audio_context = false;
@@ -183,22 +215,6 @@ impl WebAudioWrapper {
                 OpenAudioContext(web_sys::AudioContext::new()?)
             }
         };
-
-        let media_devices = web_sys::window()
-            .ok_or(JsValue::from_str("unable to get window"))?
-            .navigator()
-            .media_devices()?;
-
-        let constraints = web_sys::MediaStreamConstraints::new();
-        let track_constraints = web_sys::MediaTrackConstraints::new();
-        track_constraints.set_echo_cancellation(&JsValue::FALSE);
-        track_constraints.set_noise_suppression(&JsValue::FALSE);
-        track_constraints.set_auto_gain_control(&JsValue::FALSE);
-        constraints.set_audio(&track_constraints.unchecked_into::<JsValue>());
-
-        let stream_promise = media_devices.get_user_media_with_constraints(&constraints)?;
-        let stream_value = JsFuture::from(stream_promise).await?;
-        let microphone = OpenMicrophone(stream_value.dyn_into::<web_sys::MediaStream>()?);
         let source = match audio_ctx.0.create_media_stream_source(&microphone.0) {
             Ok(source) => source,
             Err(error) if !used_fallback_audio_context => {

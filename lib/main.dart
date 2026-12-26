@@ -1,10 +1,8 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences/util/legacy_to_async_migration_util.dart';
 import 'package:provider/provider.dart';
@@ -44,22 +42,6 @@ Future<void> main(List<String> args) async {
   // keep frontend failures in the trace file beside the backend's events
   reportFrontendErrorsTo(
       (level, message) => logFrontend(level: level, message: message));
-
-  if (kIsWeb) {
-    PermissionStatus status = await Permission.microphone.request();
-
-    if (!status.isGranted) {
-      DebugConsole.error('Microphone permission not accepted');
-    }
-  } else {
-    if (Platform.isAndroid || Platform.isIOS) {
-      PermissionStatus status = await Permission.microphone.request();
-
-      if (!status.isGranted) {
-        DebugConsole.error('Microphone permission not accepted');
-      }
-    }
-  }
 
   const storage = FlutterSecureStorage();
 
@@ -141,13 +123,12 @@ Future<void> main(List<String> args) async {
       return false;
     }
 
-    final result = await acceptCallPrompt(
+    final result = await confirmIncomingCall(
       navigatorKey.currentState!.context,
       contact,
       cancel.notified(),
+      stopRinging: () => handle?.cancel(),
     );
-
-    handle?.cancel();
 
     if (result) {
       // Move through the same connecting->active gate the outgoing

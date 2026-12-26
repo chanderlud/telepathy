@@ -42,6 +42,21 @@ fn web_input_missing() -> crate::internal::error::Error {
         .into()
 }
 
+/// Opens the microphone, which waits for as long as the browser's prompt stays open.
+/// If the caller stops waiting, a microphone that opens later closes at once.
+///
+/// The browser calls behind `WebAudioWrapper::new` are not `Send`, and the session
+/// that sets up an incoming call runs on a `Send` task, so the wrapper is opened on
+/// a local task and handed back over a channel.
+#[cfg(target_family = "wasm")]
+async fn open_web_input() -> Result<WebAudioWrapper> {
+    let (opened, receiver) = tokio::sync::oneshot::channel();
+    crate::internal::runtime::spawn_local_task(async move {
+        let _ = opened.send(WebAudioWrapper::new().await);
+    });
+    Ok(receiver.await.map_err(|_| web_input_missing())??)
+}
+
 /// Audio input a public start opened before its directory turn. The turn
 /// that acquires the call slot also installs it there, before it notifies the
 /// session, so the session never sets up a call without it. An input that was
@@ -253,20 +268,12 @@ impl<H: AudioHost> AudioDevices<H> {
     /// and returns its sample rate. Without an owner the microphone closes again
     /// once its rate is known. An owner that lost the slot meanwhile gets no
     /// error: its negotiation checks that itself and ends as the loss requires.
-    ///
-    /// The browser calls behind `WebAudioWrapper::new` are not `Send`, and
-    /// the session that sets up an incoming call runs on a `Send` task, so the
-    /// wrapper is opened on a local task and handed back over a channel.
     #[cfg(target_family = "wasm")]
     async fn ensure_web_input(&self, owner: Option<CallSlotSnapshot>) -> Result<u32> {
         if let Some(sample_rate) = self.call_slot.web_input_sample_rate()? {
             return Ok(sample_rate);
         }
-        let (opened, receiver) = tokio::sync::oneshot::channel();
-        crate::internal::runtime::spawn_local_task(async move {
-            let _ = opened.send(WebAudioWrapper::new().await);
-        });
-        let wrapper = receiver.await.map_err(|_| web_input_missing())??;
+        let wrapper = open_web_input().await?;
         let sample_rate = wrapper.sample_rate as u32;
         if let Some(owner) = owner {
             self.call_slot.install_web_input(owner, wrapper)?;
@@ -279,7 +286,7 @@ impl<H: AudioHost> AudioDevices<H> {
     pub(crate) async fn stage_call_input(&self) -> Result<StagedCallInput> {
         cfg_if::cfg_if! {
             if #[cfg(target_family = "wasm")] {
-                let wrapper = WebAudioWrapper::new().await?;
+                let wrapper = open_web_input().await?;
                 Ok(StagedCallInput {
                     staged: Arc::new(std::sync::Mutex::new(Some(wrapper))),
                 })

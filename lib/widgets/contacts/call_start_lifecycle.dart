@@ -13,6 +13,7 @@ Future<void> runOutgoingCallStartLifecycle({
   VoidCallback? onStartAccepted,
 }) async {
   try {
+    await requireMicrophonePermission();
     await startRequest();
     if (!stateController.isCurrentCallAttempt(attempt) ||
         stateController.callLifecycle != CallLifecycle.connecting) {
