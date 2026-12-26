@@ -1,7 +1,10 @@
 //! Negotiates an offer the peer sent: slot reservation, the accept prompt
 //! and its continuity across collisions, and the answer.
 
-use super::{HandshakeDispatch, abort_negotiation_session_stopped, session_stopped_goodbye};
+use super::{
+    CallKind, HandshakeDispatch, Refusal, abort_negotiation_session_stopped, refusal_for,
+    session_stopped_goodbye,
+};
 use crate::internal::call::session_stopped_notice;
 use crate::internal::call::slot::{CallSlotState, IncomingSlotDecision, PendingDirectCallSlot};
 use crate::internal::callbacks::CoreCallbacks;
@@ -10,13 +13,12 @@ use crate::internal::error::{CALL_END_TIMEOUT, CallEndMessage};
 use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{AudioHeader, GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::room::RoomIdentity;
-use crate::internal::session::idle::{SessionIo, read_session_message};
-use crate::internal::session::{Sessions, StartPermitUse};
+use crate::internal::session::idle::{SessionIo, SessionStep};
+use crate::internal::session::{ControlReader, Sessions, StartPermitUse};
 use crate::internal::{HELLO_TIMEOUT, Result};
 use crate::types::{CallState, Contact};
 use iroh::PublicKey;
-use iroh::endpoint::{RecvStream, VarInt};
-use std::collections::VecDeque;
+use iroh::endpoint::VarInt;
 use std::sync::Arc;
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
@@ -24,7 +26,6 @@ use tokio::select;
 use tokio::sync::Notify;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, sleep_until, timeout};
-use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 use tracing::{error, info, warn};
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
@@ -49,20 +50,27 @@ where
         let connection = io.connection;
         let session_id = io.state.id;
         let call_slot = &self.call_slot;
-        // Three cases: matching room call (peer already in our room) -> room handshake;
-        // mismatched room call -> reject; direct call -> try to acquire the direct call slot.
-        if room
-            .local
-            .is_some_and(|local| Some(local.hash) == room.peer_room_hash)
-        {
+        // The same comparison a crossed offer gets. An offer for another room, or for a
+        // room when this side is in none with the peer, is refused, and an offer for this
+        // side's room joins its handshake. A direct call tries to acquire the direct call
+        // slot: the directory checks this session first, and the slot answers Busy for a
+        // room as for any other call, so no room is looked up for it.
+        let own = room.local.map(|local| CallKind::Room { hash: local.hash });
+        let theirs = CallKind::of_offer(room.peer_room_hash);
+        if let Some(refusal) = refusal_for(own, theirs) {
+            send.enqueue(&refusal.answer(offer_id))?;
+            Ok(match refusal {
+                Refusal::NotInRoom => {
+                    info!(event = "room_call_rejected_not_in_room");
+                    IncomingSlotDecision::RejectedNotInRoom
+                }
+                Refusal::Busy => {
+                    info!(event = "call_busy_sent_call_already_active");
+                    IncomingSlotDecision::Busy
+                }
+            })
+        } else if theirs != CallKind::Direct {
             Ok(IncomingSlotDecision::RoomMatch)
-        } else if room.peer_room_hash.is_some() {
-            info!(event = "room_call_rejected_not_in_room");
-            send.enqueue(&ProtocolMessage::Reject {
-                offer_id,
-                reason: RejectReason::Declined,
-            })?;
-            Ok(IncomingSlotDecision::RejectedNotInRoom)
         } else {
             // The directory validates this session and acquires the slot in one turn, so
             // a replacement cannot become current between validation and taking over a
@@ -327,7 +335,7 @@ where
                         });
                         return Ok(IncomingNegotiationOutcome::ContinueSession);
                     }
-                    result = read_prompt_interruption(&mut io.buffered_message, io.recv, args.offer_id) => {
+                    result = read_prompt_interruption(io.recv, args.offer_id) => {
                         // The caller's session was replaced by its own collision winner, which
                         // re-drives this call on the replacement. Keep the prompt and its pending
                         // generation parked for that session instead of treating it as a hang-up.
@@ -645,12 +653,11 @@ pub(in crate::internal::session) struct IncomingCallArgs<'a> {
 /// withdrawal of another offer and an answer the peer sent to one of this side's
 /// own earlier offers belong to other offers and leave the prompt open.
 async fn read_prompt_interruption(
-    buffered_message: &mut VecDeque<ProtocolMessage>,
-    recv: &mut FramedRead<RecvStream, LengthDelimitedCodec>,
+    recv: &mut ControlReader,
     offer_id: u64,
 ) -> Result<ProtocolMessage> {
     loop {
-        let message = read_session_message(buffered_message, recv).await?;
+        let message = recv.next().await?;
         match &message {
             ProtocolMessage::Withdraw {
                 offer_id: withdrawn,
@@ -679,20 +686,23 @@ struct IncomingRoomDecision {
 
 /// Outcome of [`Sessions::negotiate_incoming_call`], mapped by [`Sessions::session_inner`].
 pub(in crate::internal::session) enum IncomingNegotiationOutcome {
-    /// Handshake finished; session loop continues (`Ok(true)`).
+    /// Handshake finished.
     HandshakeComplete,
-    /// The accepted call ran until its session went away; the session loop
-    /// continues (`Ok(true)`) and reads the transport's own ending.
+    /// The accepted call ran until its session went away; the session loop reads the
+    /// transport's own ending.
     SessionLost,
-    /// Negotiation ended without handshake; session loop continues (`Ok(true)`).
+    /// Negotiation ended without handshake.
     ContinueSession,
-    /// Session was stopped during negotiation; exit session loop (`Ok(false)`).
+    /// Session was stopped during negotiation; exit session loop.
     SessionStopped,
 }
 
 impl IncomingNegotiationOutcome {
-    pub(in crate::internal::session) fn to_outcome(&self) -> bool {
-        !matches!(self, Self::SessionStopped)
+    pub(in crate::internal::session) fn to_step(&self) -> SessionStep {
+        match self {
+            Self::SessionStopped => SessionStep::Stop,
+            _ => SessionStep::LegFinished,
+        }
     }
 }
 

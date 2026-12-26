@@ -15,7 +15,7 @@ use crate::internal::media::EarlyCallState;
 use crate::internal::media::audio::AudioDevices;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::runtime::RuntimeIntent;
-use crate::internal::session::{SessionIo, SessionState, read_message};
+use crate::internal::session::{SessionIo, SessionState};
 use crate::internal::video::call::CallVideo;
 use crate::overlay::{CONNECTED, Overlay};
 use crate::types::{CallState, ChatMessage, ScreenshareConfig};
@@ -436,7 +436,7 @@ where
                     }
                 }
                 // receives and handles messages from the callee
-                result = read_message(io.recv) => {
+                result = io.recv.next() => {
                     let message: ProtocolMessage = result?;
 
                     match message {
@@ -485,6 +485,21 @@ where
                         ProtocolMessage::Withdraw { offer_id } if Some(offer_id) == accepted_offer => {
                             info!(event = "call_offer_withdrawn", peer.id = %peer, offer.id = offer_id);
                             directory.withdraw_incoming(peer, offer_id);
+                            let message = CallEndMessage::from_goodbye_reason(GoodbyeReason::None)
+                                .into_string();
+                            break Ok(CallControllerOutcome::Notify {
+                                message,
+                                remote: true,
+                            });
+                        }
+                        // The peer answered an offer of this side's that this call does
+                        // not run on. It does that only when it gave way to that offer,
+                        // which drops the offer of its own that this call answers, so the
+                        // peer is not in this call. That happens when the user withdrew
+                        // the offer and then accepted the peer's.
+                        ProtocolMessage::HelloAck { offer_id, .. } if accepted_offer.is_some() => {
+                            info!(event = "call_answered_offer_was_dropped", peer.id = %peer, offer.id = offer_id);
+                            state.expect_crossing_goodbye();
                             let message = CallEndMessage::from_goodbye_reason(GoodbyeReason::None)
                                 .into_string();
                             break Ok(CallControllerOutcome::Notify {

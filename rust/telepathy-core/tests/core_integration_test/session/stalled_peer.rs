@@ -6,8 +6,10 @@
 //! bytes, so a real session's write stalls until the test reads.
 
 use crate::common::{
-    ClientHarness, DEFAULT_SAMPLE_RATE, build_client, call_state_snapshot, init_test_tracing,
-    shared_relay_map, wait_for_connected, wait_for_log_line, wait_for_room_join_count,
+    ClientHarness, DEFAULT_SAMPLE_RATE, RecordingCoreCallbacks, RecordingTelepathyHandle,
+    accept_call, build_client, call_state_snapshot, in_process_network_config, init_test_tracing,
+    observe, shared_relay_map, start_ready_manager, wait_for_connected, wait_for_log_line,
+    wait_for_room_join_count,
 };
 use crate::scripted_peer::{
     SESSION_ALPN, ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend,
@@ -21,8 +23,12 @@ use speedy::Writable;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
+use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::call::slot::CallSlotState;
-use telepathy_core::types::{CallState, CodecConfig, Contact, SessionStatus};
+use telepathy_core::overlay::Overlay;
+use telepathy_core::types::{
+    CallState, CodecConfig, Contact, ManagerState, ScreenshareConfig, SessionStatus,
+};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 use tokio_util::bytes::Bytes;
 
@@ -597,4 +603,186 @@ async fn a_hang_up_ends_a_call_left_to_a_silent_connection() {
     assert!(hung_up.is_ok(), "end_call waited for the contact");
     assert_eq!(peer.slot(), CallSlotState::Idle);
     peer.shut_down_promptly().await;
+}
+
+/// Every manager state and session status in the order the frontend is told.
+#[derive(Clone, Default)]
+struct Timeline(Arc<Mutex<Vec<(Instant, String)>>>);
+
+impl Timeline {
+    fn record(&self, event: String) {
+        self.0.lock().unwrap().push((Instant::now(), event));
+    }
+
+    fn snapshot(&self) -> Vec<(Instant, String)> {
+        self.0.lock().unwrap().clone()
+    }
+
+    fn callbacks(&self) -> RecordingCoreCallbacks {
+        let (statuses, managers) = (self.clone(), self.clone());
+        RecordingCoreCallbacks {
+            session_status: Some(observe(move |(status, _): (SessionStatus, PublicKey)| {
+                statuses.record(format!("session {status:?}"));
+                Box::pin(async {})
+            })),
+            manager_state: Some(observe(move |state: ManagerState| {
+                managers.record(format!("manager {state:?}"));
+                Box::pin(async {})
+            })),
+            call_state: None,
+            get_accept_handle: Some(accept_call(|_, _, _| tokio::spawn(async { true }))),
+            video_lifecycle: None,
+            message_received: None,
+            statistics: None,
+            exact_lifecycle: None,
+        }
+    }
+
+    /// The Connected statuses told after `marker` and before the next manager state,
+    /// with how long after the marker each came.
+    fn connected_after(&self, marker: &str) -> Vec<Duration> {
+        let events = self.snapshot();
+        let mut found = Vec::new();
+        for (index, (marked_at, _)) in events
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, event))| event == marker)
+        {
+            found.extend(
+                events[index + 1..]
+                    .iter()
+                    .take_while(|(_, event)| !event.starts_with("manager"))
+                    .filter(|(_, event)| event.starts_with("session Connected"))
+                    .map(|(at, _)| *at - *marked_at),
+            );
+        }
+        found
+    }
+}
+
+type TimelineClient = RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>;
+
+async fn timeline_client(
+    timeline: &Timeline,
+    key: SecretKey,
+    contacts: Vec<Contact>,
+) -> TimelineClient {
+    let mut client: TimelineClient = TelepathyHandle::new(
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        &in_process_network_config(0, shared_relay_map()),
+        &ScreenshareConfig::default(),
+        &Overlay::default(),
+        &CodecConfig::new(true, true, 5.0),
+        timeline.callbacks(),
+    );
+    start_ready_manager(&mut client, &key, &contacts).await;
+    client
+}
+
+/// A contact whose first connection never opened its stream, so that session ended by
+/// itself and the contact's second connection took over.
+struct TakenOver {
+    timeline: Timeline,
+    client: TimelineClient,
+    contact: Contact,
+    endpoint: Endpoint,
+    /// Held open, because dropping it would close it.
+    _abandoned: Connection,
+    current: (Connection, ScriptedSend, ScriptedRecv),
+}
+
+impl TakenOver {
+    async fn new(window: u32) -> Self {
+        init_test_tracing();
+        let (client_key, contact_key) = loop {
+            let keys = (SecretKey::generate(), SecretKey::generate());
+            if keys.0.public() < keys.1.public() {
+                break keys;
+            }
+        };
+        let client_id = client_key.public();
+        let contact =
+            Contact::new("Nadia Okonkwo".into(), contact_key.public().to_string()).unwrap();
+        let peer = contact.get_peer_id();
+        let timeline = Timeline::default();
+        let client = timeline_client(&timeline, client_key, vec![contact.clone()]).await;
+        let endpoint = bind_scripted_peer(shared_relay_map(), contact_key).await;
+        let abandoned = endpoint.connect(client_id, SESSION_ALPN).await.unwrap();
+        timeout(PROMPTLY, async {
+            while client.session_id(&peer).await.is_none() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the silent connection becomes the session");
+        let current = open_scripted_session_with_window(&endpoint, client_id, window).await;
+        for event in [
+            "session_stream_never_opened",
+            "session_collision_candidate_promoted",
+        ] {
+            wait_for_log_line(
+                &[event, &peer.to_string()],
+                "the second connection takes over",
+            )
+            .await;
+        }
+        Self {
+            timeline,
+            client,
+            contact,
+            endpoint,
+            _abandoned: abandoned,
+            current,
+        }
+    }
+}
+
+/// SESS-06: once a contact's last session has ended, the contact stays offline.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_06_a_contact_without_a_session_stays_offline() {
+    let peer = TakenOver::new(OPEN_WINDOW).await;
+    peer.current.0.close(0u32.into(), b"contact went offline");
+    let id = peer.contact.get_peer_id();
+    timeout(PROMPTLY, async {
+        while peer.client.session_id(&id).await.is_some() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the contact's last session ends");
+    sleep(Duration::from_millis(3_500)).await;
+
+    let late = peer.timeline.connected_after("session Inactive");
+    let has_session = peer.client.session_id(&id).await.is_some();
+    peer.client.shutdown().await;
+    peer.endpoint.close().await;
+    assert!(!has_session, "precondition: the contact has no session");
+    assert!(
+        late.is_empty(),
+        "the contact is shown online without a session, {late:?} after Inactive"
+    );
+}
+
+/// SESS-06: no session status follows Stopped. The current session waits its one second
+/// for the contact to read an offer, as it does behind any stalled network.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_06_no_status_follows_stopped_after_a_takeover() {
+    let peer = TakenOver::new(STALLING_WINDOW).await;
+    peer.client.start_call(&peer.contact).await.unwrap();
+    sleep(Duration::from_millis(200)).await;
+
+    peer.client.shutdown().await;
+
+    let late = peer.timeline.connected_after("manager Stopped");
+    drop(peer.current);
+    peer.endpoint.close().await;
+    assert!(
+        late.is_empty(),
+        "a session reported Connected {late:?} after the manager stopped"
+    );
 }

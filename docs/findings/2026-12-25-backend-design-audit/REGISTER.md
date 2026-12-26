@@ -34,13 +34,13 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | --- | --- | --- | --- |
 | SESS-01 | Nobody reads the answer to a parked prompt | Reproduced. Built | 3 |
 | SESS-02 | A held call and its slot can change separately | Reproduced in a unit test. The window is about 2 µs. Built | 3 |
-| SESS-03 | Crossed offers skip the normal checks | Reproduced with two real clients. Built | 2 |
-| SESS-04 | Buffered messages can be skipped when a call starts | Reproduced with a scripted peer. No current app sends the sequence. Built | 5 |
-| SESS-05 | Waiting connections are owned by the directory and by a second registry | Confirmed by reading. The first step is built. The rest should wait for the call owner | 5 |
-| SESS-06 | A connection monitor outlives its session | Reproduced. Built | 5 |
-| SESS-07 | A replacement wait polls every 10 ms | Confirmed by reading. Built | 5 |
+| SESS-03 | Crossed offers skip the normal checks | Fixed. An old app that drops its own call can still leave the other person alone in one | 2 |
+| SESS-04 | Buffered messages can be skipped when a call starts | Fixed. No current app sends the sequence | 5 |
+| SESS-05 | Waiting connections are owned by the directory and by a second registry | The first step is done: installing a waiting connection cannot fail. The rest waits for the call owner | 5 |
+| SESS-06 | A connection monitor outlives its session | Fixed | 5 |
+| SESS-07 | A replacement wait polls every 10 ms | Fixed | 5 |
 | SESS-08 | A checked start turns back into an unchecked slot acquisition | Confirmed by reading. No failure shown. Built | 3 |
-| SESS-09 | A keepalive can end a room member's session | Reproduced with real clients. Built | 5 |
+| SESS-09 | A keepalive can end a room member's session | Fixed | 5 |
 
 ## Rooms and runtime
 

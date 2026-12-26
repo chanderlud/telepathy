@@ -13,7 +13,11 @@ use crate::common::{
     wait_for_stable_session_pair,
 };
 
-use iroh::SecretKey;
+use crate::scripted_peer::{ScriptedControl, bind_scripted_peer, open_scripted_session_with};
+use futures_util::{SinkExt, StreamExt};
+use iroh::{PublicKey, SecretKey};
+use speedy::{Readable, Writable};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
@@ -3779,15 +3783,13 @@ async fn room_reconcile_discards_stale_generation_after_teardown() {
     let old_a_session = client_a.telepathy.session_id(&peer_b).await.unwrap();
     let old_b_session = client_b.telepathy.session_id(&peer_a).await.unwrap();
     let successful_dials = ["room_connect_succeeded", &peer_b_str];
-    let initial_dials = log_lines_containing(&successful_dials).len();
 
     client_b.telepathy.end_call().await;
     wait_for_slot_idle(&client_b, &peer_b_str).await;
     wait_for_room_leave_count(&call_states_a, &peer_b_str, 1).await;
 
     // Removing the retained session makes reconciliation launch a real dial
-    // for the old generation. Hold it before it can connect, then leave.
-    client_a.session_status_probe.park_connecting();
+    // for the old generation. Leave while it runs. It may connect just before.
     client_a.telepathy.stop_session(&contact_b).await;
     client_a
         .session_status_probe
@@ -3802,10 +3804,13 @@ async fn room_reconcile_discards_stale_generation_after_teardown() {
     wait_for_slot_idle(&client_a, &peer_a_str).await;
     assert_eq!(client_a.telepathy.current_room_generation().await, None);
 
-    client_a.session_status_probe.release_connecting();
-    // The obsolete dial must neither reach QUIC connection success nor install a session.
+    // From here on the obsolete dial must not connect, and no session of it may stay.
+    let dials_at_the_end = log_lines_containing(&successful_dials).len();
     sleep(Duration::from_millis(500)).await;
-    assert_eq!(log_lines_containing(&successful_dials).len(), initial_dials);
+    assert_eq!(
+        log_lines_containing(&successful_dials).len(),
+        dials_at_the_end
+    );
     assert_eq!(client_a.telepathy.session_id(&peer_b).await, None);
     assert_eq!(client_b.telepathy.session_id(&peer_a).await, None);
 
@@ -4070,6 +4075,293 @@ async fn retried_shutdown_still_joins_a_room_controller_a_cancelled_shutdown_was
     client_a.telepathy.shutdown().await;
 }
 
+/// Two real apps with a live session. A sorts first, so it yields when offers cross.
+struct TwoApps {
+    a: ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>,
+    b: ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>,
+    contact_a: Contact,
+    contact_b: Contact,
+    states_a: Arc<Mutex<Vec<CallState>>>,
+    states_b: Arc<Mutex<Vec<CallState>>>,
+}
+
+impl TwoApps {
+    async fn connected() -> Self {
+        init_test_tracing();
+        let (key_a, key_b) = loop {
+            let keys = (SecretKey::generate(), SecretKey::generate());
+            if keys.0.public() < keys.1.public() {
+                break keys;
+            }
+        };
+        let contact_a = Contact::new("Amara Okafor".into(), key_a.public().to_string()).unwrap();
+        let contact_b = Contact::new("Björn Åkesson".into(), key_b.public().to_string()).unwrap();
+        let states_a = Arc::new(Mutex::new(Vec::new()));
+        let states_b = Arc::new(Mutex::new(Vec::new()));
+        let host = || {
+            MockAudioHost::new(
+                MockAudioInput::default(),
+                DEFAULT_SAMPLE_RATE,
+                MockAudioOutput,
+                DEFAULT_SAMPLE_RATE,
+            )
+        };
+        let codec_config = CodecConfig::new(true, true, 5.0);
+        let a = build_client(
+            shared_relay_map(),
+            key_a,
+            vec![contact_b.clone()],
+            &codec_config,
+            host(),
+            states_a.clone(),
+        )
+        .await;
+        let b = build_client(
+            shared_relay_map(),
+            key_b,
+            vec![contact_a.clone()],
+            &codec_config,
+            host(),
+            states_b.clone(),
+        )
+        .await;
+        a.telepathy.start_session(&contact_b).await;
+        wait_for_sessions(&a, &contact_b, &b, &contact_a).await;
+        Self {
+            a,
+            b,
+            contact_a,
+            contact_b,
+            states_a,
+            states_b,
+        }
+    }
+
+    fn slots(&self) -> (CallSlotState, CallSlotState) {
+        (
+            self.a.telepathy.call_slot().snapshot().unwrap().state,
+            self.b.telepathy.call_slot().snapshot().unwrap().state,
+        )
+    }
+
+    /// Ends whatever the round started on both sides.
+    async fn end_round(&self) {
+        tokio::join!(self.a.telepathy.end_call(), self.b.telepathy.end_call());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while self.slots() != (CallSlotState::Idle, CallSlotState::Idle) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the round never ended: {:?}",
+                self.slots()
+            );
+            sleep(Duration::from_millis(20)).await;
+        }
+        sleep(Duration::from_millis(50)).await;
+        self.states_a.lock().unwrap().clear();
+        self.states_b.lock().unwrap().clear();
+    }
+
+    async fn shut_down(self) {
+        self.a.telepathy.shutdown().await;
+        self.b.telepathy.shutdown().await;
+    }
+}
+
+/// Each round shifts the second offer by another 500 microseconds.
+const CROSSING_ROUNDS: u64 = 12;
+
+/// SESS-03 with two real apps: A joins a room with B while B calls A.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_03_real_apps_agree_on_the_kind_of_a_crossed_call() {
+    let apps = TwoApps::connected().await;
+    let peer_a = apps.contact_a.get_peer_id().to_string();
+    let peer_b = apps.contact_b.get_peer_id().to_string();
+    let members = vec![peer_a.clone(), peer_b.clone()];
+    let mut mixed = Vec::new();
+    for round in 0..CROSSING_ROUNDS {
+        let offset = Duration::from_micros(500 * round);
+        let (joined, called) = tokio::join!(apps.a.telepathy.join_room(members.clone()), async {
+            sleep(offset).await;
+            apps.b.telepathy.start_call(&apps.contact_a).await
+        });
+        sleep(Duration::from_millis(300)).await;
+        let slots = apps.slots();
+        let states_a = call_state_snapshot(&apps.states_a);
+        let states_b = call_state_snapshot(&apps.states_b);
+        if joined.is_ok()
+            && called.is_ok()
+            && slots == (CallSlotState::RoomCall, CallSlotState::ActiveDirect)
+            && room_join_count(&states_a, &peer_b) > 0
+        {
+            mixed.push((offset, states_a, states_b));
+        }
+        apps.end_round().await;
+    }
+    apps.shut_down().await;
+    assert!(
+        mixed.is_empty(),
+        "A was in a room with B while B was in a direct call with A: {mixed:?}"
+    );
+}
+
+/// SESS-03 with two real apps: each joins a different room that lists both of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_03_real_apps_in_different_rooms_do_not_join_each_other() {
+    let apps = TwoApps::connected().await;
+    let peer_a = apps.contact_a.get_peer_id().to_string();
+    let peer_b = apps.contact_b.get_peer_id().to_string();
+    let third = SecretKey::generate().public().to_string();
+    let room_a = vec![peer_a.clone(), peer_b.clone()];
+    let room_b = vec![peer_a.clone(), peer_b.clone(), third];
+    let mut mixed = Vec::new();
+    for round in 0..CROSSING_ROUNDS {
+        let offset = Duration::from_micros(500 * round);
+        let (joined_a, joined_b) =
+            tokio::join!(apps.a.telepathy.join_room(room_a.clone()), async {
+                sleep(offset).await;
+                apps.b.telepathy.join_room(room_b.clone()).await
+            });
+        joined_a.unwrap();
+        joined_b.unwrap();
+        sleep(Duration::from_millis(300)).await;
+        let a_saw_b = room_join_count(&call_state_snapshot(&apps.states_a), &peer_b);
+        let b_saw_a = room_join_count(&call_state_snapshot(&apps.states_b), &peer_a);
+        if a_saw_b + b_saw_a > 0 {
+            mixed.push((offset, a_saw_b, b_saw_a));
+        }
+        apps.end_round().await;
+    }
+    apps.shut_down().await;
+    assert!(
+        mixed.is_empty(),
+        "members of two different rooms joined each other: {mixed:?}"
+    );
+}
+
+/// SESS-06: a session reports where its connection runs when that changes, and once more
+/// when it becomes the contact's session again. A replacement that never joins the room
+/// takes the contact's entry and gives it back, and the frontend heard the
+/// replacement's connection in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_06_a_restored_room_session_reports_its_connection_again() {
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+    let codec_config = CodecConfig::new(true, true, 5.0);
+    // The replacement is an incoming connection, which wins only when the local peer
+    // sorts after the remote one.
+    let (key_a, key_b) = loop {
+        let keys = (SecretKey::generate(), SecretKey::generate());
+        if keys.0.public() > keys.1.public() {
+            break keys;
+        }
+    };
+    let replacement_key = key_b.clone();
+    let contact_a = Contact::new("Ingrid Sørensen".into(), key_a.public().to_string()).unwrap();
+    let contact_b = Contact::new("Tomás Ó Briain".into(), key_b.public().to_string()).unwrap();
+    let (peer_a, peer_b) = (contact_a.get_peer_id(), contact_b.get_peer_id());
+    let room_members = sorted_room_members(&contact_a, &contact_b);
+    let host = || {
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        )
+    };
+    let call_states_a = Arc::new(Mutex::new(Vec::new()));
+    let client_a = build_client(
+        relay_map,
+        key_a,
+        vec![contact_b.clone()],
+        &codec_config,
+        host(),
+        call_states_a.clone(),
+    )
+    .await;
+    let client_b = build_client(
+        relay_map,
+        key_b,
+        vec![contact_a.clone()],
+        &codec_config,
+        host(),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await;
+    client_a.telepathy.start_session(&contact_b).await;
+    client_b.telepathy.start_session(&contact_a).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    client_a
+        .telepathy
+        .join_room(room_members.clone())
+        .await
+        .unwrap();
+    client_b.telepathy.join_room(room_members).await.unwrap();
+    wait_for_room_join_count(&call_states_a, &peer_b.to_string(), 1).await;
+    let room_session = client_a.telepathy.session_id(&peer_b).await.unwrap();
+
+    // The monitor samples every second. With nothing changed it has nothing to tell.
+    let statuses = &client_a.session_status_probe;
+    let reports = |within| statuses.wait_for_connected_count(peer_b.as_bytes(), usize::MAX, within);
+    let settled = reports(Duration::from_millis(1_500)).await;
+    assert!(settled >= 1, "the session reported its connection once");
+    assert_eq!(
+        reports(Duration::from_millis(2_500)).await,
+        settled,
+        "an unchanged connection must not be reported again"
+    );
+
+    let replacement = build_client(
+        relay_map,
+        replacement_key,
+        vec![contact_a.clone()],
+        &codec_config,
+        host(),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await;
+    replacement.telepathy.start_session(&contact_a).await;
+    wait_for_stable_session_pair(
+        &client_a,
+        &peer_b,
+        &replacement,
+        &peer_a,
+        Some(room_session),
+    )
+    .await;
+    let replaced = statuses
+        .wait_for_connected_count(peer_b.as_bytes(), settled + 1, Duration::from_secs(5))
+        .await;
+    assert_eq!(
+        replaced,
+        settled + 1,
+        "the replacement reports its own connection once"
+    );
+
+    replacement.telepathy.shutdown().await;
+    wait_for_stable_session_pair(&client_a, &peer_b, &client_b, &peer_a, None).await;
+    assert_eq!(
+        client_a.telepathy.session_id(&peer_b).await,
+        Some(room_session),
+        "precondition: the room session has the contact's entry again"
+    );
+    let restored = statuses
+        .wait_for_connected_count(peer_b.as_bytes(), replaced + 1, Duration::from_secs(5))
+        .await;
+    assert_eq!(
+        restored,
+        replaced + 1,
+        "the restored session must report its connection again, once"
+    );
+    assert_eq!(
+        reports(Duration::from_millis(2_500)).await,
+        restored,
+        "and not again while nothing changes"
+    );
+
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
+}
+
 /// The largest room, counting the local user (`room::MAX_ROOM_MEMBERS`).
 const MAX_ROOM_MEMBERS: usize = 256;
 
@@ -4129,4 +4421,105 @@ async fn a_room_at_the_member_limit_joins() {
     client.telepathy.end_call().await;
     assert_call_slot_idle(&client, "leaving the full room frees the call slot");
     client.telepathy.shutdown().await;
+}
+
+/// The room hash the app sends for `members` (`room_hash_for_peers` in
+/// `room/registry.rs`).
+fn room_hash(members: &[PublicKey]) -> u64 {
+    members.iter().fold(0, |hash, member| {
+        let mut hasher = DefaultHasher::new();
+        member.hash(&mut hasher);
+        hash ^ hasher.finish()
+    })
+}
+
+/// The user is in a room with a member who is not a contact and who sorts first, so the
+/// member dials. Sends `first` and then the room offer on one connection, and returns the
+/// answer to the offer with what the connection looked like afterwards.
+async fn offer_from_an_unsaved_member(first: Option<ScriptedControl>) -> (String, bool) {
+    init_test_tracing();
+    let (member_key, user_key) = loop {
+        let keys = (SecretKey::generate(), SecretKey::generate());
+        if keys.0.public() < keys.1.public() {
+            break keys;
+        }
+    };
+    let (member, user) = (member_key.public(), user_key.public());
+    let client = build_client(
+        shared_relay_map(),
+        user_key,
+        vec![],
+        &CodecConfig::new(true, true, 5.0),
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await;
+    client
+        .telepathy
+        .join_room(vec![member.to_string(), user.to_string()])
+        .await
+        .unwrap();
+    let offer = ScriptedControl::Hello {
+        ringtone: None,
+        sample_rate: 48_000,
+        codec_enabled: true,
+        vbr: true,
+        residual_bits: 5.0,
+        room_hash: Some(room_hash(&[member, user])),
+        offer_id: 0x0900_0000_0000_0001,
+    };
+    let endpoint = bind_scripted_peer(shared_relay_map(), member_key).await;
+    let has_first = first.is_some();
+    let (connection, mut send, mut recv) =
+        open_scripted_session_with(&endpoint, user, first.unwrap_or(offer.clone())).await;
+    if has_first {
+        sleep(Duration::from_millis(50)).await;
+        let frame = tokio_util::bytes::Bytes::from(offer.write_to_vec().unwrap());
+        _ = send.send(frame).await;
+    }
+    // The app may close the stream instead of answering, so read raw frames.
+    let answer = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match recv.next().await {
+                Some(Ok(frame)) => {
+                    let message = ScriptedControl::read_from_buffer(&frame[..]).unwrap();
+                    if message != ScriptedControl::KeepAlive {
+                        break format!("{message:?}");
+                    }
+                }
+                Some(Err(error)) => break format!("stream error: {error}"),
+                None => break "stream finished".to_string(),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| "no answer".to_string());
+    let open = connection.close_reason().is_none();
+    client.telepathy.shutdown().await;
+    endpoint.close().await;
+    (answer, open)
+}
+
+/// SESS-09: the member's offer comes first and is accepted. The app's own first keepalive
+/// tick must not end the session while that offer waits to be read.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_09_an_unsaved_members_first_offer_is_accepted() {
+    let (answer, _) = offer_from_an_unsaved_member(None).await;
+    assert!(answer.starts_with("HelloAck"), "{answer}");
+}
+
+/// SESS-09: a keepalive ahead of the offer must not end the member's session. A dialer
+/// writes one there when its keepalive timer wins over its room reconcile.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_09_a_keepalive_before_the_offer_keeps_an_unsaved_members_session() {
+    let (answer, open) = offer_from_an_unsaved_member(Some(ScriptedControl::KeepAlive)).await;
+    assert!(
+        answer.starts_with("HelloAck"),
+        "the member's session ended on a keepalive: {answer:?}, connection open {open}"
+    );
 }

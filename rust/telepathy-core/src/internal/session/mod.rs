@@ -1,11 +1,13 @@
 mod bootstrap;
 mod connect;
+mod control_reader;
 mod control_writer;
 mod idle;
 mod negotiation;
 mod room_handshake;
 mod unexpected_messages;
 
+pub(crate) use control_reader::ControlReader;
 pub(crate) use control_writer::{ControlWriter, control_codec};
 pub(crate) use idle::SessionIo;
 use unexpected_messages::UnexpectedMessages;
@@ -14,6 +16,7 @@ use crate::internal::call::DirectCalls;
 use crate::internal::call::port::{CallInbox, CallPort};
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
 use crate::internal::callbacks::CoreCallbacks;
+use crate::internal::directory::DirectoryHandle;
 use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::media::AudioControls;
 use crate::internal::messages::ProtocolMessage;
@@ -164,6 +167,12 @@ pub struct SessionState {
     /// for adoption by the replacement instead of being cancelled.
     replaced_by_outbound: AtomicBool,
 
+    /// Set while the frontend has not been told where this session's connection runs
+    /// since the session last became the peer's current one, or since it was last told
+    /// another status for the peer. The directory sets and clears it in its turns, and
+    /// the connection monitor reads it.
+    status_unreported: AtomicBool,
+
     /// Set when the last direct call on this session ended with our own `Goodbye` (local
     /// hang-up or stream error) before we read the peer's. If the peer hung up at the same
     /// time, its goodbye for that finished call is still in flight. See
@@ -194,6 +203,7 @@ impl SessionState {
             call_port: Default::default(),
             finished: Default::default(),
             replaced_by_outbound: AtomicBool::new(false),
+            status_unreported: AtomicBool::new(true),
             crossing_goodbye_possible: AtomicBool::new(false),
             unexpected_messages: Default::default(),
             room_admission: AtomicU64::new(0),
@@ -250,6 +260,19 @@ impl SessionState {
 
     pub(crate) fn was_replaced_by_outbound(&self) -> bool {
         self.replaced_by_outbound.load(Relaxed)
+    }
+
+    /// The frontend has to hear this session's path again, whether or not it changed.
+    pub(crate) fn mark_status_unreported(&self) {
+        self.status_unreported.store(true, Release);
+    }
+
+    pub(crate) fn mark_status_reported(&self) {
+        self.status_unreported.store(false, Release);
+    }
+
+    pub(crate) fn status_unreported(&self) -> bool {
+        self.status_unreported.load(Acquire)
     }
 
     /// Records that the direct call on this session just ended with our goodbye, so a
@@ -377,15 +400,22 @@ impl SessionState {
         self.video.stop_all(VideoTerminalReason::Teardown).await;
     }
 
-    /// monitors the session connection to update bandwidth, latency, and push session statuses
+    /// Monitors the session connection to update bandwidth and latency every second, and
+    /// tells the frontend where the connection runs when that changed or the frontend has
+    /// not heard it. The directory decides whether this session still speaks for the peer.
     pub(crate) async fn connection_monitor(
         &self,
-        connection: Connection,
-        events: FrontendEvents,
+        connection: &Connection,
+        directory: &DirectoryHandle,
+        events: &FrontendEvents,
         peer: PublicKey,
     ) {
         let mut interval = interval(Duration::from_secs(1));
         interval.tick().await;
+        // The path this monitor last asked the directory to report. The directory may
+        // have refused, for a session that is not the peer's current one. It then marks
+        // the session unreported once it becomes current again.
+        let mut offered: Option<PrimaryPath> = None;
 
         loop {
             select! {
@@ -399,51 +429,75 @@ impl SessionState {
                     self.upload_bandwidth.store(connection.stats().udp_tx.bytes as usize, Relaxed);
                     self.download_bandwidth.store(connection.stats().udp_rx.bytes as usize, Relaxed);
 
-                    let paths = connection.paths();
-                    let mut max_data = u64::MIN;
-                    let mut primary_connection: Option<Path> = None;
-
-                    for path in paths.iter() {
-                        let stats = path.stats();
-                        // Log scalar fields only: `Path`'s Debug output includes the whole
-                        // QUIC connection state, which is costly to format every second for
-                        // every path of every session.
-                        debug!(
-                            event = "connection_path",
-                            path.id = ?path.id(),
-                            path.remote = ?path.remote_addr(),
-                            path.selected = path.is_selected(),
-                            path.rtt_ms = path.rtt().as_millis() as u64,
-                        );
-
-                        // the connection with the most bandwidth should be considered primary
-                        let bandwidth = stats.udp_rx.bytes + stats.udp_tx.bytes;
-                        if bandwidth > max_data {
-                            max_data = bandwidth;
-                            primary_connection = Some(path);
+                    match self.sample_primary_path(connection) {
+                        Some(path) if self.status_unreported() || offered.as_ref() != Some(&path) => {
+                            directory
+                                .report_connected(peer, self.id, path.status(), events.clone())
+                                .await;
+                            offered = Some(path);
                         }
-                    }
-
-                    if let Some(primary_connection) = primary_connection {
-                        self.latency.store(primary_connection.rtt().as_millis() as usize, Relaxed);
-
-                        events.session_status(
-                            SessionStatus::Connected {
-                                relayed: primary_connection.is_relay(),
-                                remote_address: match primary_connection.remote_addr() {
-                                    TransportAddr::Ip(socket) => socket.ip().to_string(),
-                                    TransportAddr::Relay(relay_url) => relay_identifier(relay_url),
-                                    TransportAddr::Custom(_) => "custom".to_string(),
-                                    _ => "unknown".to_string(),
-                                },
-                            },
-                            peer,
-                        );
-                    } else {
-                        info!(event = "no_primary_connection", peer.id = %peer)
+                        Some(_) => {}
+                        None => info!(event = "no_primary_connection", peer.id = %peer),
                     }
                 }
             }
+        }
+    }
+
+    /// Records the latency of the connection's primary path and returns what the
+    /// frontend shows of it. The path with the most traffic counts as primary.
+    fn sample_primary_path(&self, connection: &Connection) -> Option<PrimaryPath> {
+        let paths = connection.paths();
+        let mut max_data = u64::MIN;
+        let mut primary_connection: Option<Path> = None;
+
+        for path in paths.iter() {
+            let stats = path.stats();
+            // Log scalar fields only: `Path`'s Debug output includes the whole
+            // QUIC connection state, which is costly to format every second for
+            // every path of every session.
+            debug!(
+                event = "connection_path",
+                path.id = ?path.id(),
+                path.remote = ?path.remote_addr(),
+                path.selected = path.is_selected(),
+                path.rtt_ms = path.rtt().as_millis() as u64,
+            );
+
+            let bandwidth = stats.udp_rx.bytes + stats.udp_tx.bytes;
+            if bandwidth > max_data {
+                max_data = bandwidth;
+                primary_connection = Some(path);
+            }
+        }
+
+        let primary_connection = primary_connection?;
+        self.latency
+            .store(primary_connection.rtt().as_millis() as usize, Relaxed);
+        Some(PrimaryPath {
+            relayed: primary_connection.is_relay(),
+            remote_address: match primary_connection.remote_addr() {
+                TransportAddr::Ip(socket) => socket.ip().to_string(),
+                TransportAddr::Relay(relay_url) => relay_identifier(relay_url),
+                TransportAddr::Custom(_) => "custom".to_string(),
+                _ => "unknown".to_string(),
+            },
+        })
+    }
+}
+
+/// What the frontend shows of a session's connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PrimaryPath {
+    relayed: bool,
+    remote_address: String,
+}
+
+impl PrimaryPath {
+    fn status(&self) -> SessionStatus {
+        SessionStatus::Connected {
+            relayed: self.relayed,
+            remote_address: self.remote_address.clone(),
         }
     }
 }

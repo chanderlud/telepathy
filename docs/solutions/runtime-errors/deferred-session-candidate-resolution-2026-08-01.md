@@ -26,7 +26,7 @@ A session collision can defer a replacement while the predecessor still owns a p
 
 ## Root Cause
 
-The pending-candidate registry initially attached the predecessor's terminal obligation to one candidate resolution. When candidate A aborted, `try_install` removed it and created candidate B with a fresh `terminal_pending = false`. If B also aborted, predecessor cleanup released the slot through generic cleanup but no longer knew it owed the frontend a terminal call state.
+The pending-candidate registry initially attached the predecessor's terminal obligation to one candidate resolution. When candidate A aborted, `install` removed it and created candidate B with a fresh `terminal_pending = false`. If B also aborted, predecessor cleanup released the slot through generic cleanup but no longer knew it owed the frontend a terminal call state.
 
 Carrying the flag alone left another race. Cleanup could snapshot A, wait for A to complete, and resume after B replaced it. An ID check prevented cleanup from deleting B, but cleanup still read A's stale terminal flag and could end the pending call while B remained viable.
 
@@ -34,7 +34,7 @@ Prompt cancellation had a separate ordering race: notifying the platform callbac
 
 ## Solution
 
-When `try_install` replaces an aborted candidate for the same predecessor, it carries `terminal_pending` into the new resolution. A candidate for a different predecessor starts clean. Promotion still marks the active resolution as promoted before completion, removes it from the registry, and preserves the pending call.
+When `install` replaces an aborted candidate for the same predecessor, it carries `terminal_pending` into the new resolution. A candidate for a different predecessor starts clean. Promotion still marks the active resolution as promoted before completion, removes it from the registry, and preserves the pending call.
 
 After each wait, predecessor cleanup atomically resolves the completed ID against the registry's current entry. A matching final abort is removed and may consume the inherited terminal obligation. A different candidate for the same predecessor is returned as the successor, so cleanup drops session-map locks and waits for that resolution instead. A viable successor can therefore promote without a stale predecessor resolution releasing its call.
 
