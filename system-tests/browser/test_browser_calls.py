@@ -120,9 +120,12 @@ async def test_browser_calls_browser(open_app, discovery) -> None:
     kenji_peer_id = await kenji.own_peer_id()
     assert ingrid_peer_id != kenji_peer_id
 
-    await ingrid.add_contact("Kenji Watanabe", kenji_peer_id)
     await discovery.wait_for_pkarr_record(ingrid_peer_id)
+    await discovery.wait_for_pkarr_record(kenji_peer_id)
+    # Adding a contact starts a dial. Kenji must already admit Ingrid when
+    # her first dial reaches him.
     await kenji.add_contact("Ingrid Sørensen", ingrid_peer_id)
+    await ingrid.add_contact("Kenji Watanabe", kenji_peer_id)
     await ingrid.wait_until_online()
     await kenji.wait_until_online()
 
