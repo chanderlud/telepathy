@@ -20,6 +20,10 @@ tags: [start-call, notify, permit, call-slot-generation, accept-prompt, concurre
 
 # A Start Permit Must Carry the Call-Slot Generation It Was Issued For
 
+> **Update, 2026-12-26.** The call slot now holds the prompt, the acceptance, the held call and the
+> user's own offer. The types named here are gone and the rules still hold. See
+> [answer-lost-while-the-caller-reconnects](answer-lost-while-the-caller-reconnects-2026-12-26.md).
+
 Finding: the stale start permit class behind directory-1, and coverage C7 of the
 [fix plan](../../plans/2026-12-18-002-fix-network-race-audit-findings-plan.md).
 
