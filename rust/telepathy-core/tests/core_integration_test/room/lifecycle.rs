@@ -13,7 +13,11 @@ use crate::common::{
     wait_for_stable_session_pair,
 };
 
-use iroh::SecretKey;
+use crate::scripted_peer::{ScriptedControl, bind_scripted_peer, open_scripted_session_with};
+use futures_util::{SinkExt, StreamExt};
+use iroh::{PublicKey, SecretKey};
+use speedy::{Readable, Writable};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
@@ -4129,4 +4133,105 @@ async fn a_room_at_the_member_limit_joins() {
     client.telepathy.end_call().await;
     assert_call_slot_idle(&client, "leaving the full room frees the call slot");
     client.telepathy.shutdown().await;
+}
+
+/// The room hash the app sends for `members` (`room_hash_for_peers` in
+/// `room/registry.rs`).
+fn room_hash(members: &[PublicKey]) -> u64 {
+    members.iter().fold(0, |hash, member| {
+        let mut hasher = DefaultHasher::new();
+        member.hash(&mut hasher);
+        hash ^ hasher.finish()
+    })
+}
+
+/// The user is in a room with a member who is not a contact and who sorts first, so the
+/// member dials. Sends `first` and then the room offer on one connection, and returns the
+/// answer to the offer with what the connection looked like afterwards.
+async fn offer_from_an_unsaved_member(first: Option<ScriptedControl>) -> (String, bool) {
+    init_test_tracing();
+    let (member_key, user_key) = loop {
+        let keys = (SecretKey::generate(), SecretKey::generate());
+        if keys.0.public() < keys.1.public() {
+            break keys;
+        }
+    };
+    let (member, user) = (member_key.public(), user_key.public());
+    let client = build_client(
+        shared_relay_map(),
+        user_key,
+        vec![],
+        &CodecConfig::new(true, true, 5.0),
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        Arc::new(Mutex::new(Vec::new())),
+    )
+    .await;
+    client
+        .telepathy
+        .join_room(vec![member.to_string(), user.to_string()])
+        .await
+        .unwrap();
+    let offer = ScriptedControl::Hello {
+        ringtone: None,
+        sample_rate: 48_000,
+        codec_enabled: true,
+        vbr: true,
+        residual_bits: 5.0,
+        room_hash: Some(room_hash(&[member, user])),
+        offer_id: 0x0900_0000_0000_0001,
+    };
+    let endpoint = bind_scripted_peer(shared_relay_map(), member_key).await;
+    let has_first = first.is_some();
+    let (connection, mut send, mut recv) =
+        open_scripted_session_with(&endpoint, user, first.unwrap_or(offer.clone())).await;
+    if has_first {
+        sleep(Duration::from_millis(50)).await;
+        let frame = tokio_util::bytes::Bytes::from(offer.write_to_vec().unwrap());
+        _ = send.send(frame).await;
+    }
+    // The app may close the stream instead of answering, so read raw frames.
+    let answer = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match recv.next().await {
+                Some(Ok(frame)) => {
+                    let message = ScriptedControl::read_from_buffer(&frame[..]).unwrap();
+                    if message != ScriptedControl::KeepAlive {
+                        break format!("{message:?}");
+                    }
+                }
+                Some(Err(error)) => break format!("stream error: {error}"),
+                None => break "stream finished".to_string(),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| "no answer".to_string());
+    let open = connection.close_reason().is_none();
+    client.telepathy.shutdown().await;
+    endpoint.close().await;
+    (answer, open)
+}
+
+/// SESS-09: the member's offer comes first and is accepted. The app's own first keepalive
+/// tick must not end the session while that offer waits to be read.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_09_an_unsaved_members_first_offer_is_accepted() {
+    let (answer, _) = offer_from_an_unsaved_member(None).await;
+    assert!(answer.starts_with("HelloAck"), "{answer}");
+}
+
+/// SESS-09: a keepalive ahead of the offer must not end the member's session. A dialer
+/// writes one there when its keepalive timer wins over its room reconcile.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_09_a_keepalive_before_the_offer_keeps_an_unsaved_members_session() {
+    let (answer, open) = offer_from_an_unsaved_member(Some(ScriptedControl::KeepAlive)).await;
+    assert!(
+        answer.starts_with("HelloAck"),
+        "the member's session ended on a keepalive: {answer:?}, connection open {open}"
+    );
 }

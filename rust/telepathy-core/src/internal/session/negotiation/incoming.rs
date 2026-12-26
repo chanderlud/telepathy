@@ -10,7 +10,7 @@ use crate::internal::error::{CALL_END_TIMEOUT, CallEndMessage};
 use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{AudioHeader, GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::room::RoomIdentity;
-use crate::internal::session::idle::{SessionIo, read_session_message};
+use crate::internal::session::idle::{SessionIo, SessionStep, read_session_message};
 use crate::internal::session::{Sessions, StartPermitUse};
 use crate::internal::{HELLO_TIMEOUT, Result};
 use crate::types::{CallState, Contact};
@@ -679,20 +679,23 @@ struct IncomingRoomDecision {
 
 /// Outcome of [`Sessions::negotiate_incoming_call`], mapped by [`Sessions::session_inner`].
 pub(in crate::internal::session) enum IncomingNegotiationOutcome {
-    /// Handshake finished; session loop continues (`Ok(true)`).
+    /// Handshake finished.
     HandshakeComplete,
-    /// The accepted call ran until its session went away; the session loop
-    /// continues (`Ok(true)`) and reads the transport's own ending.
+    /// The accepted call ran until its session went away; the session loop reads the
+    /// transport's own ending.
     SessionLost,
-    /// Negotiation ended without handshake; session loop continues (`Ok(true)`).
+    /// Negotiation ended without handshake.
     ContinueSession,
-    /// Session was stopped during negotiation; exit session loop (`Ok(false)`).
+    /// Session was stopped during negotiation; exit session loop.
     SessionStopped,
 }
 
 impl IncomingNegotiationOutcome {
-    pub(in crate::internal::session) fn to_outcome(&self) -> bool {
-        !matches!(self, Self::SessionStopped)
+    pub(in crate::internal::session) fn to_step(&self) -> SessionStep {
+        match self {
+            Self::SessionStopped => SessionStep::Stop,
+            _ => SessionStep::LegFinished,
+        }
     }
 }
 
