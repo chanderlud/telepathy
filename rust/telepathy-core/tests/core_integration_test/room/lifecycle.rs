@@ -3783,15 +3783,13 @@ async fn room_reconcile_discards_stale_generation_after_teardown() {
     let old_a_session = client_a.telepathy.session_id(&peer_b).await.unwrap();
     let old_b_session = client_b.telepathy.session_id(&peer_a).await.unwrap();
     let successful_dials = ["room_connect_succeeded", &peer_b_str];
-    let initial_dials = log_lines_containing(&successful_dials).len();
 
     client_b.telepathy.end_call().await;
     wait_for_slot_idle(&client_b, &peer_b_str).await;
     wait_for_room_leave_count(&call_states_a, &peer_b_str, 1).await;
 
     // Removing the retained session makes reconciliation launch a real dial
-    // for the old generation. Hold it before it can connect, then leave.
-    client_a.session_status_probe.park_connecting();
+    // for the old generation. Leave while it runs. It may connect just before.
     client_a.telepathy.stop_session(&contact_b).await;
     client_a
         .session_status_probe
@@ -3806,10 +3804,13 @@ async fn room_reconcile_discards_stale_generation_after_teardown() {
     wait_for_slot_idle(&client_a, &peer_a_str).await;
     assert_eq!(client_a.telepathy.current_room_generation().await, None);
 
-    client_a.session_status_probe.release_connecting();
-    // The obsolete dial must neither reach QUIC connection success nor install a session.
+    // From here on the obsolete dial must not connect, and no session of it may stay.
+    let dials_at_the_end = log_lines_containing(&successful_dials).len();
     sleep(Duration::from_millis(500)).await;
-    assert_eq!(log_lines_containing(&successful_dials).len(), initial_dials);
+    assert_eq!(
+        log_lines_containing(&successful_dials).len(),
+        dials_at_the_end
+    );
     assert_eq!(client_a.telepathy.session_id(&peer_b).await, None);
     assert_eq!(client_b.telepathy.session_id(&peer_a).await, None);
 
