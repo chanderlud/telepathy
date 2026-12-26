@@ -1427,7 +1427,9 @@ async fn sess_03_a_direct_call_ends_as_busy_when_a_room_offer_crosses_it() {
             },
             "a contact that has left its room must not ring for the call"
         );
-        call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+        // Releasing the slot and delivering the frontend event are separate steps.
+        call.hears_one_end().await;
+        assert_eq!(call.slot(), CallSlotState::Idle);
         call.assert_only_heard_busy();
 
         // A newer contact says Busy as well, which changes nothing.
