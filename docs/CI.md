@@ -21,6 +21,11 @@ platform, including both ARM64 Linux packages. Release validates the tag and
 commit before downloading the build artifacts from that CI run. Tag artifacts
 use repository retention. Other app builds expire after seven days.
 
+After publishing, `Release` deploys the web app and pushes the new version to
+the [website](https://github.com/chanderlud/telepathy-nexus), which Cloudflare
+then deploys. The website job uses the `WEBSITE_DEPLOY_KEY` secret, a deploy key
+with write access to that repository only.
+
 Only master saves the Gradle downloads and the six native Rust build caches.
 Pull requests can restore those archives. A changed lockfile can mean a cold
 build until the next full run on master.
