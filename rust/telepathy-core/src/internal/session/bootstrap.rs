@@ -11,11 +11,10 @@ use crate::internal::directory::{
 };
 use crate::internal::error::{CallEndMessage, peer_goodbye_reason_message};
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage};
-use crate::internal::runtime::spawn_task;
 use crate::internal::session::Sessions;
 use crate::internal::session::{ControlWriter, SessionState, control_codec, read_message};
 use crate::internal::video::call::session_video;
-use crate::types::{CallState, Contact, SessionStatus};
+use crate::types::{CallState, Contact};
 use iroh::PublicKey;
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
 use std::collections::VecDeque;
@@ -336,26 +335,28 @@ where
 
         self.rooms.request_reconcile();
 
-        // connection monitor sends SessionStatus::Connected to the frontend
-        let state_clone = state.clone();
-        let events = self.events.clone();
-        let connection_clone = connection.clone();
-        spawn_task(async move {
-            state_clone
-                .connection_monitor(connection_clone, events, peer)
-                .await;
-        });
-
-        let _ = self
-            .session_outer(
+        // The connection monitor tells the frontend where the session runs. It is
+        // polled only as part of the session, so it cannot outlive it. The monitor
+        // ending first, on a closed connection, leaves the session to end by itself.
+        {
+            let session = self.session_outer(
                 peer,
                 &connection,
                 &state,
                 &contact,
                 retained_transport,
                 directory,
-            )
-            .await;
+            );
+            let monitor = state.connection_monitor(&connection, directory, &self.events, peer);
+            tokio::pin!(session, monitor);
+            let mut monitoring = true;
+            loop {
+                select! {
+                    _ = &mut session => break,
+                    _ = &mut monitor, if monitoring => monitoring = false,
+                }
+            }
+        }
         state.mark_finished();
         state.unexpected_messages.log_total();
 
@@ -445,8 +446,11 @@ where
         peer: PublicKey,
         session_generation: u64,
     ) {
-        match directory.inactive_status(peer, session_generation).await {
-            StatusDecision::Emit => self.events.session_status(SessionStatus::Inactive, peer),
+        match directory
+            .emit_inactive(peer, session_generation, self.events.clone())
+            .await
+        {
+            StatusDecision::Emit => {}
             StatusDecision::Stale => debug!(
                 event = "session_inactive_stale_outbound_attempt",
                 peer.id = %peer,
