@@ -4,6 +4,7 @@ use iroh::tls::CaTlsConfig;
 use iroh::{PublicKey, RelayMap, SecretKey};
 use std::collections::HashMap;
 use std::future::Future;
+use std::net::Ipv4Addr;
 use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::atomic::Ordering::Relaxed;
@@ -1013,9 +1014,14 @@ pub(super) fn shared_address_lookup() -> &'static MemoryLookup {
 /// [`NetworkConfig::new`] like any production configuration, with the relay map passed
 /// as-is because it carries the relay's OS-assigned QUIC port. The test relay presents
 /// a self-signed certificate, so verification is turned off for it.
+///
+/// Peers bind loopback alone. On the wildcard addresses they would also advertise and
+/// use the host's other interfaces, which another program, such as the system tests,
+/// can remove in the middle of a call.
 pub(super) fn in_process_network_config(listen_port: u16, relay_map: &RelayMap) -> NetworkConfig {
     let config = NetworkConfig::new(NetworkSettings {
         listen_port,
+        bind_addresses: vec![Ipv4Addr::LOCALHOST.to_string()],
         ..NetworkSettings::default()
     })
     .expect("in-process network configuration is valid");

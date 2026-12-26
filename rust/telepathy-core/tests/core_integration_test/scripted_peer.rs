@@ -19,6 +19,7 @@ use iroh::endpoint::{
 };
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, SecretKey};
 use speedy::{Readable, Writable};
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::timeout;
@@ -149,6 +150,10 @@ pub(super) async fn bind_scripted_peer_with_alpn(
         .relay_mode(RelayMode::Custom(relays.clone()))
         .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
         .address_lookup(common::shared_address_lookup().clone())
+        // Loopback alone, like the clients (`in_process_network_config`).
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .expect("a loopback bind address")
         .bind()
         .await
         .expect("bind the scripted peer")
