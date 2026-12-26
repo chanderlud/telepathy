@@ -111,7 +111,7 @@ where
                 }
                 IncomingClaim::Crossed(call) => {
                     info!(event = "incoming_offer_crossed_own_call", peer.id = %peer);
-                    return Ok(ClaimedOffer::Accepted(call));
+                    return Ok(ClaimedOffer::Crossed(call));
                 }
                 IncomingClaim::Paused => {
                     info!(event = "accept_prompt_paused_for_peer", peer.id = %peer);
@@ -183,7 +183,7 @@ where
                     }
                     // The caller hung up, also if this session has been replaced meanwhile.
                     Ok(ProtocolMessage::Goodbye { reason: GoodbyeReason::None }) => {
-                        io.directory.withdraw_incoming(peer, offer_id);
+                        self.call_slot.caller_left(peer, offer_id);
                     }
                     // Anything else is out of protocol or a transport that failed.
                     _ => io.directory.end_ringing(peer, io.state.id, call).await,
@@ -250,9 +250,14 @@ where
         // The prompt gets the ringtone, which can be large, so the call does not keep it.
         let ringtone = args.other_ringtone.take();
         let mut prompted = false;
+        let mut crossed = false;
         let call = match self.claim_offer(io, &args, ringtone).await? {
             ClaimedOffer::Room => None,
             ClaimedOffer::Accepted(call) => Some(call),
+            ClaimedOffer::Crossed(call) => {
+                crossed = true;
+                Some(call)
+            }
             ClaimedOffer::Prompting(call, outcome) => {
                 if let Some(refused) = self.await_answer(io, &args, call, outcome).await? {
                     return Ok(refused);
@@ -318,6 +323,16 @@ where
                 return Err(error);
             }
         };
+        // The peer can hang up on its crossing offer during the setup, on a connection that
+        // waits behind this one. The user's call then goes on with an offer of its own.
+        let offer = io.directory.incoming_offers().receive(peer, args.offer_id);
+        if crossed && offer.is_withdrawn() {
+            info!(
+                event = "crossed_offer_already_withdrawn",
+                offer.id = args.offer_id
+            );
+            return Ok(IncomingNegotiationOutcome::ContinueSession);
+        }
         call_state.remote_configuration = args.remote_audio_header.clone();
 
         let outcome = self
@@ -476,8 +491,10 @@ enum ClaimedOffer {
     /// The peer offers the room the user is in, which needs no answer from the user.
     Room,
     Prompting(CallId, PendingAnswer),
-    /// The user already accepted this offer on another session, or called this peer.
+    /// The user already accepted this offer on another session.
     Accepted(CallId),
+    /// The user called this peer, which accepts its offer.
+    Crossed(CallId),
     /// The caller has its answer.
     Refused,
     /// The offer was over before this session read it, so there was nothing to negotiate.

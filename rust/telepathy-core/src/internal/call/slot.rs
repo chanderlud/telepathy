@@ -72,6 +72,8 @@ pub(crate) type EndNotice = (String, bool);
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OwnOffer {
     pub(crate) id: u64,
+    /// Whether a session has sent it, so that the peer may know of it.
+    pub(crate) sent: bool,
     /// Fixed when its first `Hello` is written. Sending it again on another session keeps it.
     pub(crate) deadline: Option<Instant>,
 }
@@ -80,6 +82,7 @@ impl OwnOffer {
     pub(crate) fn new() -> Self {
         Self {
             id: Uuid::new_v4().as_u64_pair().0,
+            sent: false,
             deadline: None,
         }
     }
@@ -690,8 +693,19 @@ impl CallSlot {
     /// `offers` learns of it while the slot is locked, so a session that claims the offer finds
     /// either both or neither.
     pub(crate) fn withdraw(&self, peer: PublicKey, offer_id: u64, offers: &IncomingOffers) {
-        let mut current = self.lock();
+        let current = self.lock();
         offers.withdraw(peer, offer_id);
+        self.end_offered(current, peer, offer_id);
+    }
+
+    /// The caller hung up on `offer_id` with a goodbye, which names no offer and can belong to
+    /// an earlier call. This ends the call as [`Self::withdraw`] does, but the caller may still
+    /// send the offer again.
+    pub(crate) fn caller_left(&self, peer: PublicKey, offer_id: u64) {
+        self.end_offered(self.lock(), peer, offer_id);
+    }
+
+    fn end_offered(&self, mut current: MutexGuard<'_, Current>, peer: PublicKey, offer_id: u64) {
         let Some((_, direct)) = current.direct_with(peer) else {
             return;
         };
@@ -753,7 +767,7 @@ impl CallSlot {
 
     /// The user hangs up on the call `id`. An active call ends once its controller has stopped
     /// it. Any other is over at once, and the negotiation that worked on it finds it gone and
-    /// tells the peer. The user's own offer, if one is out, goes to `withdraw` in the same
+    /// tells the peer. The user's own offer, if a session sent it, goes to `withdraw` in the same
     /// moment, because a session that replaces the current one may have to deliver that.
     pub(crate) fn hang_up(&self, id: CallId, withdraw: impl FnOnce(PublicKey, u64)) {
         let mut current = self.lock();
@@ -767,9 +781,7 @@ impl CallSlot {
                 self.changed.notify_waiters();
             }
             Phase::Ringing(_) => self.refuse_prompt(id, current, PromptOutcome::Declined),
-            Phase::Dialing {
-                offer: Some(offer), ..
-            } => {
+            Phase::Dialing { offer: Some(offer) } if offer.sent => {
                 withdraw(direct.peer, offer.id);
                 self.finish(current, None);
             }
@@ -805,6 +817,19 @@ impl CallSlot {
         match &mut self.lock().direct_call(id)?.phase {
             Phase::Dialing { offer, .. } => Some(*offer.get_or_insert_with(OwnOffer::new)),
             _ => None,
+        }
+    }
+
+    /// A session is about to send the offer of the call `id`. From here on a hang-up withdraws
+    /// it. Returns `false` when the call is over, and then nothing may be sent.
+    pub(crate) fn sending_own_offer(&self, id: CallId) -> bool {
+        let mut current = self.lock();
+        match current.direct_call(id).map(|direct| &mut direct.phase) {
+            Some(Phase::Dialing { offer: Some(offer) }) => {
+                offer.sent = true;
+                true
+            }
+            _ => false,
         }
     }
 

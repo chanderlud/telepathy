@@ -377,6 +377,18 @@ async fn a_hang_up_frees_the_slot_unless_a_controller_runs_the_call() {
     callee.slot.start(callee.peer);
     let call = callee.slot.snapshot().id();
     let offer = callee.slot.own_offer(call).unwrap();
+    // The peer never heard of an offer that no session sent.
+    callee
+        .slot
+        .hang_up(call, |_, _| panic!("nothing to withdraw"));
+    assert!(!callee.slot.sending_own_offer(call));
+
+    callee.slot.start(callee.peer);
+    let unsent = offer;
+    let call = callee.slot.snapshot().id();
+    let offer = callee.slot.own_offer(call).unwrap();
+    assert_ne!(offer.id, unsent.id);
+    assert!(callee.slot.sending_own_offer(call));
     let mut withdrawn = None;
     callee
         .slot
