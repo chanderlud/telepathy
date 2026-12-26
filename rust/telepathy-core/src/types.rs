@@ -12,6 +12,7 @@ pub use iroh::{PublicKey, SecretKey};
 use serde::{Serialize, Serializer};
 use speedy::{Readable, Writable};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::ops::RangeInclusive;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::RwLock as StdRwLock;
@@ -762,6 +763,14 @@ impl ScreenshareConfig {
         framerate: u32,
         height: Option<u32>,
     ) -> Result<(), DartError> {
+        if !VIDEO_BITRATES.contains(&bitrate) {
+            return Err(format!(
+                "The video bitrate must be between {} and {} bits per second",
+                VIDEO_BITRATES.start(),
+                VIDEO_BITRATES.end()
+            )
+            .into());
+        }
         let encoder =
             platform::encoder_from_str(&encoder).map_err(|_| ErrorKind::InvalidEncoder)?;
 
@@ -805,9 +814,15 @@ impl ScreenshareConfig {
 
 impl From<ScreenshareConfigDisk> for ScreenshareConfig {
     fn from(d: ScreenshareConfigDisk) -> Self {
+        let recording_config = d.recording_config.map(|mut config| {
+            config.bitrate = config
+                .bitrate
+                .clamp(*VIDEO_BITRATES.start(), *VIDEO_BITRATES.end());
+            config
+        });
         Self {
             capabilities: Default::default(),
-            recording_config: Arc::new(RwLock::new(d.recording_config)),
+            recording_config: Arc::new(RwLock::new(recording_config)),
             width: Arc::new(AtomicU32::new(d.width)),
             height: Arc::new(AtomicU32::new(d.height)),
         }
@@ -915,6 +930,9 @@ impl Capabilities {
         self.devices.iter().map(|d| d.to_string()).collect()
     }
 }
+
+/// The bits per second a screen share can use. The slider in the settings has the same ends.
+const VIDEO_BITRATES: RangeInclusive<u32> = 500_000..=10_000_000;
 
 /// recording config for screenshare
 #[derive(Debug, Clone, Readable, Writable)]
@@ -1166,6 +1184,59 @@ mod tests {
         ));
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         assert_eq!(reason, super::VideoUnavailable::PlatformUnsupported);
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn a_video_bitrate_outside_the_slider_is_refused_and_keeps_the_settings() {
+        let config = ScreenshareConfig::default();
+        for bitrate in [0, 499_999, 10_000_001, u32::MAX] {
+            let refused = config
+                .update_recording_config(
+                    "h264_nvenc".into(),
+                    "x11grab".into(),
+                    bitrate,
+                    60,
+                    Some(720),
+                )
+                .await
+                .unwrap_err();
+
+            assert!(
+                refused.message.contains("bitrate must be between"),
+                "{bitrate}: {}",
+                refused.message
+            );
+        }
+        assert!(config.recording_config().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_stored_video_bitrate_is_brought_into_range() {
+        for (stored, loaded) in [
+            (1, 500_000),
+            (500_000, 500_000),
+            (10_000_000, 10_000_000),
+            (u32::MAX, 10_000_000),
+        ] {
+            let config = ScreenshareConfig::from(ScreenshareConfigDisk {
+                recording_config: Some(RecordingConfig {
+                    encoder: Encoder::H264Nvenc,
+                    device: Device::X11Grab,
+                    bitrate: stored,
+                    framerate: 60,
+                    height: None,
+                }),
+                width: 1_280,
+                height: 720,
+            });
+
+            assert_eq!(
+                config.recording_config().await.unwrap().bitrate(),
+                loaded,
+                "stored as {stored}"
+            );
+        }
     }
 
     #[test]
