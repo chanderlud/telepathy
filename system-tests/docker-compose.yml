@@ -6,6 +6,10 @@ services:
       - ./relay/config.toml:/config/config.toml:ro
       - ${TELEPATHY_RELAY_CERTS:-./relay/certs}:/certs:ro
     command: ["--config-path=/config/config.toml", "--dev"]
+    # Without RUST_LOG both servers log errors alone, which left relay.log and dns.log empty.
+    environment:
+      RUST_LOG: info
+      NO_COLOR: "1"
 
   iroh-dns-server:
     image: n0computer/iroh-dns-server:v1.7.0@sha256:4511f6e2085b66cba4e323824b3b10617a9e846e384ac7ea555ec7ef04f33a4e
@@ -13,3 +17,6 @@ services:
     volumes:
       - ./dns/config.dev.toml:/config/config.dev.toml:ro
     command: ["--config", "/config/config.dev.toml"]
+    environment:
+      RUST_LOG: info
+      NO_COLOR: "1"
