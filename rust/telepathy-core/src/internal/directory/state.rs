@@ -237,6 +237,42 @@ impl DirectoryState {
         }
     }
 
+    /// Whether `session_id` is the session whose connection the frontend should show
+    /// for `peer`: the current one, still running, in a directory that has not drained.
+    pub(crate) fn reports_status(&self, peer: PublicKey, session_id: Uuid) -> bool {
+        self.is_accepting()
+            && self
+                .sessions
+                .get(&peer)
+                .is_some_and(|session| session.id == session_id && !session.is_finished())
+    }
+
+    /// [`Self::reports_status`], and records that the frontend is told this session's
+    /// path in this turn.
+    pub(crate) fn take_status_report(&self, peer: PublicKey, session_id: Uuid) -> bool {
+        let reports = self.reports_status(peer, session_id);
+        if reports && let Some(session) = self.sessions.get(&peer) {
+            session.mark_status_reported();
+        }
+        reports
+    }
+
+    /// The frontend is told another status for `peer` in this turn, which replaces what
+    /// it showed for the peer's session. That session reports its path again.
+    pub(crate) fn status_told(&self, peer: PublicKey) {
+        _ = self.report_session_again(peer);
+    }
+
+    /// Whether `peer` has a session. If so it reports its connection again at its next
+    /// sample, which answers a request to connect to a contact that is already connected.
+    pub(crate) fn report_session_again(&self, peer: PublicKey) -> bool {
+        let session = self.sessions.get(&peer);
+        if let Some(session) = session {
+            session.mark_status_unreported();
+        }
+        session.is_some()
+    }
+
     pub(crate) fn sessions(&self) -> Vec<(PublicKey, Arc<SessionState>)> {
         self.sessions
             .iter()
@@ -393,6 +429,8 @@ impl DirectoryState {
     }
 
     fn publish(&mut self, peer: PublicKey, session: &Arc<SessionState>) {
+        // The frontend last heard of the peer from another session, or not at all.
+        session.mark_status_unreported();
         self.sessions.insert(peer, Arc::clone(session));
         self.changed(true);
     }
@@ -900,6 +938,69 @@ mod tests {
             false
         });
         (handle, cancel)
+    }
+
+    /// Only the peer's current, running session reports where its connection runs, and
+    /// none does once the directory drained.
+    #[test]
+    fn only_the_current_running_session_reports_its_connection() {
+        let (mut directory, _slot) = directory();
+        let amara = SecretKey::generate().public();
+        let bjorn = SecretKey::generate().public();
+        let replaced = publish(&mut directory, amara);
+        let current = publish(&mut directory, amara);
+        let other = publish(&mut directory, bjorn);
+
+        assert!(directory.reports_status(amara, current.id));
+        assert!(
+            !directory.reports_status(amara, replaced.id),
+            "a replaced session no longer speaks for the peer"
+        );
+        assert!(
+            !directory.reports_status(bjorn, current.id),
+            "a session speaks for its own peer only"
+        );
+        assert!(
+            !directory.reports_status(SecretKey::generate().public(), current.id),
+            "a peer without a session has nothing to report"
+        );
+
+        // A finished session only delivers its last messages.
+        current.mark_finished();
+        assert!(!directory.reports_status(amara, current.id));
+
+        // Told once, a path is not told again until the frontend may show something else
+        // for the peer: another status, or another session that then gave way.
+        assert!(other.status_unreported());
+        assert!(directory.take_status_report(bjorn, other.id));
+        assert!(!other.status_unreported());
+        directory.status_told(bjorn);
+        assert!(other.status_unreported());
+        assert!(directory.take_status_report(bjorn, other.id));
+        // A request to connect to a contact that is already connected gets its answer.
+        assert!(directory.report_session_again(bjorn));
+        assert!(other.status_unreported());
+        assert!(directory.take_status_report(bjorn, other.id));
+        assert!(!directory.report_session_again(SecretKey::generate().public()));
+        let restored = Arc::clone(&other);
+        publish(&mut directory, bjorn);
+        assert!(
+            !restored.status_unreported(),
+            "a replaced session has nothing to tell"
+        );
+        assert!(directory.restore_room_predecessor(
+            bjorn,
+            directory.session(&bjorn).unwrap().id,
+            &restored
+        ));
+        assert!(restored.status_unreported());
+
+        assert!(directory.reports_status(bjorn, other.id));
+        directory.drain();
+        assert!(
+            !directory.reports_status(bjorn, other.id),
+            "nothing reports after the drain"
+        );
     }
 
     #[test]

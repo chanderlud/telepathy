@@ -4,7 +4,6 @@
 use crate::internal::ALPN;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{DirectoryHandle, StatusDecision};
-use crate::internal::frontend_events::Observation;
 use crate::internal::runtime::{PeerScope, room_dials::RoomDialLaunch};
 use crate::internal::session::Sessions;
 use crate::types::SessionStatus;
@@ -278,14 +277,18 @@ where
         status: SessionStatus,
         answer_within: Option<[&CancellationToken; 2]>,
     ) {
-        let inactive = matches!(status, SessionStatus::Inactive);
-        match directory.outbound_status(peer, generation, inactive).await {
-            StatusDecision::Emit => match answer_within {
-                None => self.events.session_status(status, peer),
-                Some([scope, peer_scope]) => {
-                    let answered = self
-                        .events
-                        .emit_and_wait(Observation::Session(status, peer));
+        let (decision, answered) = directory
+            .emit_outbound_status(
+                peer,
+                generation,
+                status.clone(),
+                self.events.clone(),
+                answer_within.is_some(),
+            )
+            .await;
+        match decision {
+            StatusDecision::Emit => {
+                if let (Some(answered), Some([scope, peer_scope])) = (answered, answer_within) {
                     // Dropping `answered` abandons the callback.
                     select! {
                         biased;
@@ -295,7 +298,7 @@ where
                         _ = answered => {}
                     }
                 }
-            },
+            }
             StatusDecision::Stale => debug!(
                 event = "outbound_session_status_stale",
                 peer.id = %peer,
