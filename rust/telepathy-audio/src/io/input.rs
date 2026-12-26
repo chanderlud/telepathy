@@ -592,7 +592,7 @@ where
             return Err(Error::Config(ConfigError::MissingWebAudioWrapper));
         };
 
-        let input_sample_rate = web_audio.sample_rate as u32;
+        let input_sample_rate = web_audio.sample_rate();
         let processor_input = web_audio.get_input();
 
         // Build common components (channels, threads, state)

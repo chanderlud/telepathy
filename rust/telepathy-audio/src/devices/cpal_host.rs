@@ -28,9 +28,7 @@ use tracing::error;
 ///
 /// ## Platform Behavior
 ///
-/// - On **WASM**: Attempts to use `cpal::HostId::AudioWorklet` for better performance,
-///   falls back to cpal's default host if AudioWorklet is unavailable. The fallback
-///   is determined by cpal and may vary by browser.
+/// - On **WASM**: Uses cpal's default host, which plays through Web Audio
 /// - On **Windows**: Uses WASAPI (Windows Audio Session API)
 /// - On **macOS**: Uses CoreAudio
 /// - On **Linux**: Uses ALSA

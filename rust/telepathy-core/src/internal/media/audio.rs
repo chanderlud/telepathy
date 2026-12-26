@@ -297,7 +297,7 @@ impl<H: AudioHost> AudioDevices<H> {
             return Ok(sample_rate);
         }
         let wrapper = open_web_input().await?;
-        let sample_rate = wrapper.sample_rate as u32;
+        let sample_rate = wrapper.sample_rate();
         if let Some(owner) = owner {
             self.call_slot.install_web_input(owner, wrapper);
         }

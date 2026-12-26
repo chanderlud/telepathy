@@ -16,7 +16,9 @@
 //! [`safe_spawn`] wraps `thread::spawn` with `std::panic::catch_unwind` on
 //! WASM targets. If threading is unavailable (e.g., missing COOP/COEP headers
 //! for `SharedArrayBuffer`), the spawn panics; `safe_spawn` catches this and
-//! returns `Err(AudioError::WasmThreading(...))` instead of crashing.
+//! returns `Err(AudioError::WasmThreading(...))` instead of crashing. That needs a
+//! build that unwinds. The web app is built with `panic=abort`, where the panic
+//! ends the program.
 
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use std::thread::*;
@@ -71,7 +73,7 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
 /// On native targets this is a simple wrapper around `std::thread::spawn`.
 /// On WASM targets the call is wrapped with `std::panic::catch_unwind` so
 /// that a missing `SharedArrayBuffer` (or any other spawn-time panic) is
-/// converted into `AudioError::WasmThreading` instead of aborting.
+/// converted into `AudioError::WasmThreading`, in a build that unwinds.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn safe_spawn<F>(f: F) -> std::result::Result<JoinHandle<()>, Error>
 where
