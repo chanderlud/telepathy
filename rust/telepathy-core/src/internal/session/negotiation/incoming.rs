@@ -6,7 +6,9 @@ use super::{
     session_stopped_goodbye,
 };
 use crate::internal::call::session_stopped_notice;
-use crate::internal::call::slot::{CallSlotState, IncomingSlotDecision, PendingDirectCallSlot};
+use crate::internal::call::slot::{
+    CallSlotState, EndNotice, IncomingSlotDecision, PendingDirectCallSlot,
+};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{AcceptPromptGuard, HeldCall, IncomingReservation, PromptOffer};
 use crate::internal::error::{CALL_END_TIMEOUT, CallEndMessage};
@@ -16,7 +18,7 @@ use crate::internal::room::RoomIdentity;
 use crate::internal::session::idle::{SessionIo, SessionStep};
 use crate::internal::session::{ControlReader, Sessions, StartPermitUse};
 use crate::internal::{HELLO_TIMEOUT, Result};
-use crate::types::{CallState, Contact};
+use crate::types::Contact;
 use iroh::PublicKey;
 use iroh::endpoint::VarInt;
 use std::sync::Arc;
@@ -204,7 +206,7 @@ where
                     // The user just turned this peer down, or did not answer it.
                     info!(event = "accept_prompt_paused_for_peer", peer.id = %peer);
                     io.directory
-                        .release_pending(peer, io.state.id, &mut pending_slot)
+                        .release_pending(peer, io.state.id, &mut pending_slot, None)
                         .await;
                     io.send.enqueue(&declined)?;
                     return Ok(IncomingNegotiationOutcome::ContinueSession);
@@ -300,13 +302,12 @@ where
                         }
                         io.directory.release_pending(peer,
                             io.state.id,
-                            &mut pending_slot,
-                        )
+                            &mut pending_slot, None)
                         .await;
                         // A hang-up ends this offer even when our own dial replaced the session
                         // meanwhile; the release only matches this negotiation's generation.
                         if let Some(slot) = pending_slot.take() {
-                            slot.release();
+                            slot.release(None);
                         }
                         if let Some(cancel) = cancel_prompt.as_ref() {
                             cancel.notify_one();
@@ -332,8 +333,7 @@ where
                         }
                         io.directory.release_pending(peer,
                             io.state.id,
-                            &mut pending_slot,
-                        )
+                            &mut pending_slot, None)
                         .await;
                         _ = io.send.enqueue(&ProtocolMessage::Reject {
                             offer_id: args.offer_id,
@@ -363,8 +363,7 @@ where
                         // or sent something out-of-protocol; abort negotiation but keep the session alive.
                         io.directory.release_pending(peer,
                             io.state.id,
-                            &mut pending_slot,
-                        )
+                            &mut pending_slot, None)
                         .await;
                         // The caller withdrew this offer (or, with a plain goodbye, hung up).
                         // When our own dial replaced this session meanwhile, `release_pending`
@@ -389,7 +388,7 @@ where
                                 guard.disarm();
                             }
                             if let Some(slot) = pending_slot.take() {
-                                slot.release();
+                                slot.release(None);
                             }
                         }
                         if let Some(cancel) = cancel_prompt {
@@ -413,7 +412,7 @@ where
                 // nothing else owns it once this negotiation returns.
                 error!(event = "accept_prompt_task_failed", ?error);
                 io.directory
-                    .release_pending(peer, io.state.id, &mut pending_slot)
+                    .release_pending(peer, io.state.id, &mut pending_slot, None)
                     .await;
                 if let Some(cancel) = cancel_prompt.as_ref() {
                     cancel.notify_one();
@@ -437,7 +436,7 @@ where
             io.directory.prompts().declined(peer);
             io.send.enqueue(&declined)?;
             io.directory
-                .release_pending(peer, io.state.id, &mut pending_slot)
+                .release_pending(peer, io.state.id, &mut pending_slot, None)
                 .await;
             return Ok(IncomingNegotiationOutcome::ContinueSession);
         }
@@ -449,7 +448,6 @@ where
             offer_id: args.offer_id,
             owner,
             notice: session_stopped_notice(),
-            events: self.events.clone(),
         });
         // Keep the user's answer to this offer: if a dial collision replaces this
         // session, the caller re-drives the same offer on the replacement, which
@@ -461,12 +459,9 @@ where
                 .await
         {
             info!(event = "accepted_call_already_over", peer.id = %peer);
-            // Whatever closed the prompt has not told the frontend, which shows the call
-            // since the user accepted it. The user's own call has reported its end.
-            if prompt_generation.is_some_and(|owner| !call_slot.is_hung_up(owner)) {
-                let (message, remote) = session_stopped_notice();
-                self.events
-                    .call_state(CallState::CallEnded(message, remote));
+            // The user's own call has reported its end.
+            if let Some(owner) = prompt_generation {
+                call_slot.report_accepted_too_late(owner);
             }
             return Ok(IncomingNegotiationOutcome::SessionStopped);
         }
@@ -491,7 +486,8 @@ where
             Ok(setup) => setup,
             Err(reason) => {
                 info!(event = "accepted_call_ended_during_setup", peer.id = %peer, ?reason);
-                self.end_failed_setup(io, &args, accepted_call, CALL_END_TIMEOUT.to_string())
+                let notice = (CALL_END_TIMEOUT.to_string(), false);
+                self.end_failed_setup(io, &args, accepted_call, notice)
                     .await;
                 io.send.enqueue(&ProtocolMessage::Reject {
                     offer_id: args.offer_id,
@@ -509,10 +505,10 @@ where
             }
             Err(error) => {
                 error!(event = "setup_call_failed", ?error);
-                let message = CallEndMessage::from_error(&error);
+                let notice = (CallEndMessage::from_error(&error).into_string(), false);
                 // Release local ownership before the best-effort peer notification.
                 // A closed control stream must not leave the direct-call slot pending.
-                self.end_failed_setup(io, &args, accepted_call, message.into_string())
+                self.end_failed_setup(io, &args, accepted_call, notice)
                     .await;
                 _ = io.send.enqueue(&ProtocolMessage::Goodbye {
                     reason: GoodbyeReason::AudioDeviceError,
@@ -536,44 +532,36 @@ where
                 | IncomingNegotiationOutcome::SessionLost)
         ) && let Some(call) = accepted_call
         {
-            let (message, remote) = call.notice.clone();
-            if io
-                .directory
+            io.directory
                 .settle_unconnected(io.state.id, call, session_lost)
-                .await
-            {
-                self.events
-                    .call_state(CallState::CallEnded(message, remote));
-            }
+                .await;
         }
         outcome
     }
 
-    /// Ends a call whose setup did not finish, and tells the frontend if it still shows it.
+    /// Ends a call whose setup did not finish. The frontend hears `notice` if it still shows
+    /// the call.
     async fn end_failed_setup(
         &self,
         io: &SessionIo<'_>,
         args: &IncomingCallArgs<'_>,
         accepted_call: Option<HeldCall>,
-        message: String,
+        notice: EndNotice,
     ) {
-        let ended = match accepted_call {
+        match accepted_call {
             Some(call) => {
                 io.directory
-                    .settle_unconnected(io.state.id, call, false)
-                    .await
+                    .settle_unconnected(io.state.id, HeldCall { notice, ..call }, false)
+                    .await;
             }
             // The room owns its call, and a direct call with this peer is another call.
-            None if args.peer_room_hash.is_some() => false,
+            None if args.peer_room_hash.is_some() => {}
             // Nothing else places the user's own call once it answered this offer.
             None => {
                 io.directory
-                    .end_unanswered_if_current(args.contact.peer_id, io.state.id)
-                    .await
+                    .end_unanswered_if_current(args.contact.peer_id, io.state.id, notice)
+                    .await;
             }
-        };
-        if ended {
-            self.events.call_state(CallState::CallEnded(message, false));
         }
     }
 

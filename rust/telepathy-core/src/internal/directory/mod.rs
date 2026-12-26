@@ -24,13 +24,13 @@ pub(crate) use continuity::{
 pub(crate) use held_call::{HeldCall, HeldCalls};
 pub(crate) use prompts::{AcceptPromptGuard, PendingAcceptTransferRegistry, PromptOffer};
 pub(crate) use state::{
-    Admission, CallStart, Detached, DirectoryState, IncomingReservation, Rearm, Replacement,
-    Retirement, SessionErrorEnd, SessionRelation, StatusDecision,
+    Admission, CallStart, DirectoryState, IncomingReservation, Rearm, Replacement, Retirement,
+    SessionRelation, StatusDecision,
 };
 
 use crate::internal::Result;
 use crate::internal::call::slot::{
-    CallSlot, CallSlotSnapshot, OutgoingSlotDecision, PendingDirectCallSlot,
+    CallSlot, CallSlotSnapshot, EndNotice, OutgoingSlotDecision, PendingDirectCallSlot,
 };
 use crate::internal::frontend_events::{FrontendEvents, Observation};
 use crate::internal::media::AudioControls;
@@ -399,16 +399,16 @@ impl DirectoryHandle {
         peer: PublicKey,
         session_id: Uuid,
         awaited: Option<Uuid>,
+        notice: EndNotice,
     ) -> Result<Retirement> {
-        self.turn(move |state| state.retire(peer, session_id, awaited))
+        self.turn(move |state| state.retire(peer, session_id, awaited, notice))
             .await
             .unwrap_or(Ok(Retirement::Done {
                 still_current: false,
-                pending_call_ended: false,
             }))
     }
 
-    pub(crate) async fn stop_peer(&self, peer: PublicKey) -> Detached {
+    pub(crate) async fn stop_peer(&self, peer: PublicKey) -> Option<Arc<SessionState>> {
         self.turn(move |state| state.stop_peer(peer))
             .await
             .unwrap_or_default()
@@ -420,7 +420,7 @@ impl DirectoryHandle {
     pub(crate) async fn drain(
         &self,
         announce_stopped: impl Fn() + Clone + Send + 'static,
-    ) -> Detached {
+    ) -> Vec<Arc<SessionState>> {
         let in_turn = announce_stopped.clone();
         let drained = self
             .turn(move |state| {
@@ -431,7 +431,7 @@ impl DirectoryHandle {
         drained.unwrap_or_else(|DirectoryClosed| {
             // No turn ran, so no session of this directory can report either.
             announce_stopped();
-            Detached::default()
+            Vec::new()
         })
     }
 
@@ -526,13 +526,15 @@ impl DirectoryHandle {
         session_id: Uuid,
         call: HeldCall,
         session_lost: bool,
-    ) -> bool {
+    ) {
         let settled = {
             let call = call.clone();
             self.turn(move |state| state.settle_unconnected(session_id, call, session_lost))
                 .await
         };
-        settled.unwrap_or_else(|DirectoryClosed| self.held_calls.end_unconnected(session_id, &call))
+        if settled.is_err() {
+            self.held_calls.end_unconnected(session_id, call);
+        }
     }
 
     /// Holds an accepted call for its caller to re-drive (see
@@ -543,25 +545,26 @@ impl DirectoryHandle {
             .unwrap_or(false)
     }
 
-    /// Releases a negotiation's exact pending generation when its session may.
-    /// A slot this session may not release stays with the caller. Returns whether the
-    /// caller has to tell the frontend that the call ended.
+    /// Ends a negotiation's exact pending call when its session may. A slot this session
+    /// may not release stays with the caller.
     pub(crate) async fn release_pending(
         &self,
         peer: PublicKey,
         session_id: Uuid,
         pending_slot: &mut Option<PendingDirectCallSlot>,
-    ) -> bool {
+        notice: Option<EndNotice>,
+    ) {
         // The slot travels in a cell so that a turn which never runs (the
         // directory closed) leaves it with this caller.
         let cell = Arc::new(StdMutex::new(pending_slot.take()));
         let shared = Arc::clone(&cell);
+        let in_turn = notice.clone();
         let outcome = self
             .turn(move |state| {
                 let mut slot = shared
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                state.release_pending(peer, session_id, &mut slot)
+                state.release_pending(peer, session_id, &mut slot, in_turn)
             })
             .await;
         *pending_slot = cell
@@ -569,33 +572,33 @@ impl DirectoryHandle {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
         // A closed directory has no current session for this peer.
-        outcome.unwrap_or_else(|DirectoryClosed| {
-            pending_slot
-                .take_if(|slot| slot.can_release_if_session_absent())
-                .is_some_and(PendingDirectCallSlot::release)
-        })
+        if outcome.is_err()
+            && let Some(slot) = pending_slot.take_if(|slot| slot.can_release_if_session_absent())
+        {
+            slot.release(notice);
+        }
     }
 
     pub(crate) async fn end_unanswered_if_current(
         &self,
         peer: PublicKey,
         session_id: Uuid,
-    ) -> bool {
-        self.turn(move |state| state.end_unanswered_if_current(peer, session_id))
-            .await
-            .unwrap_or(false)
+        notice: EndNotice,
+    ) {
+        _ = self
+            .turn(move |state| state.end_unanswered_if_current(peer, session_id, notice))
+            .await;
     }
 
     pub(crate) async fn end_call_on_session_error(
         &self,
         peer: PublicKey,
         session_id: Uuid,
-        critical: bool,
-        room: bool,
-    ) -> Option<SessionErrorEnd> {
-        self.turn(move |state| state.end_call_on_session_error(peer, session_id, critical, room))
-            .await
-            .unwrap_or(None)
+        notice: EndNotice,
+    ) {
+        _ = self
+            .turn(move |state| state.end_call_on_session_error(peer, session_id, notice))
+            .await;
     }
 
     pub(crate) async fn rearm_pending_outgoing(&self, peer: PublicKey, session_id: Uuid) -> Rearm {
@@ -660,7 +663,7 @@ impl<T, U: FnOnce(T)> Drop for Unclaimed<T, U> {
 
 fn release_abandoned(slot: PendingDirectCallSlot) {
     debug!(event = "directory_reservation_abandoned");
-    slot.release();
+    slot.release(None);
 }
 
 impl DirectoryTask {
