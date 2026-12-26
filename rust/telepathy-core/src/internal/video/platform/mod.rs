@@ -319,10 +319,13 @@ impl CapabilityProbe {
 /// Holds the latest capability probe so starting or answering a share never waits on FFmpeg.
 ///
 /// A probe that found no FFmpeg runtime is not kept, so installing FFmpeg takes effect on the
-/// next query. Settings refresh the cache explicitly.
+/// next query. Settings refresh the cache explicitly. A probe can take many seconds,
+/// so it never holds up a query that the last result can answer.
 #[derive(Default)]
 pub(crate) struct CapabilityCache {
-    probe: tokio::sync::Mutex<Option<std::sync::Arc<CapabilityProbe>>>,
+    latest: std::sync::Mutex<Option<std::sync::Arc<CapabilityProbe>>>,
+    /// Held by the one probe that may run at a time.
+    probing: tokio::sync::Mutex<()>,
 }
 
 impl CapabilityCache {
@@ -339,13 +342,15 @@ impl CapabilityCache {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = CapabilityProbe>,
     {
-        let mut cached = self.probe.lock().await;
-        if let Some(found) = cached.as_ref().filter(|cached| cached.found_runtime()) {
-            return std::sync::Arc::clone(found);
+        if let Some(found) = self.found_runtime() {
+            return found;
         }
-        let fresh = std::sync::Arc::new(probe().await);
-        *cached = Some(std::sync::Arc::clone(&fresh));
-        fresh
+        let _probing = self.probing.lock().await;
+        // Another query can have probed while this one waited.
+        if let Some(found) = self.found_runtime() {
+            return found;
+        }
+        self.store(probe().await)
     }
 
     async fn refresh_with<F, Fut>(&self, probe: F) -> std::sync::Arc<CapabilityProbe>
@@ -353,10 +358,24 @@ impl CapabilityCache {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = CapabilityProbe>,
     {
-        let mut cached = self.probe.lock().await;
-        let fresh = std::sync::Arc::new(probe().await);
-        *cached = Some(std::sync::Arc::clone(&fresh));
-        fresh
+        let _probing = self.probing.lock().await;
+        self.store(probe().await)
+    }
+
+    fn found_runtime(&self) -> Option<std::sync::Arc<CapabilityProbe>> {
+        self.latest().clone().filter(|probe| probe.found_runtime())
+    }
+
+    fn store(&self, probe: CapabilityProbe) -> std::sync::Arc<CapabilityProbe> {
+        let probe = std::sync::Arc::new(probe);
+        *self.latest() = Some(std::sync::Arc::clone(&probe));
+        probe
+    }
+
+    fn latest(&self) -> std::sync::MutexGuard<'_, Option<std::sync::Arc<CapabilityProbe>>> {
+        self.latest
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -487,6 +506,36 @@ mod tests {
         cache.refresh_with(counted).await;
         cache.current_with(counted).await;
         assert_eq!(probes.load(Ordering::SeqCst), 2, "settings probe again");
+    }
+
+    /// MEDIAX-02: settings can probe for many seconds, and a share or an offer has 15
+    /// seconds to start.
+    #[tokio::test]
+    async fn a_running_refresh_does_not_hold_up_queries() {
+        let cache = CapabilityCache::default();
+        let found =
+            |decoder| async move { probe(VideoCapabilityAvailability::Available, vec![decoder]) };
+        let before = cache.current_with(|| found(Decoder::H264)).await;
+        let release = tokio::sync::Notify::new();
+        let refresh = cache.refresh_with(|| async {
+            release.notified().await;
+            found(Decoder::Hevc).await
+        });
+        let mut refresh = std::pin::pin!(refresh);
+        assert!(futures_util::poll!(&mut refresh).is_pending());
+
+        let during = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            cache.current_with(|| async { unreachable!("the last result answers the query") }),
+        )
+        .await
+        .expect("the query must not wait for the refresh");
+        assert!(std::sync::Arc::ptr_eq(&before, &during));
+
+        release.notify_one();
+        let refreshed = refresh.await;
+        let after = cache.current_with(|| found(Decoder::H264)).await;
+        assert!(std::sync::Arc::ptr_eq(&refreshed, &after));
     }
 
     #[tokio::test]
