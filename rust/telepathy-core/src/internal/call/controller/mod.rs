@@ -492,6 +492,21 @@ where
                                 remote: true,
                             });
                         }
+                        // The peer answered an offer of this side's that this call does
+                        // not run on. It does that only when it gave way to that offer,
+                        // which drops the offer of its own that this call answers, so the
+                        // peer is not in this call. That happens when the user withdrew
+                        // the offer and then accepted the peer's.
+                        ProtocolMessage::HelloAck { offer_id, .. } if accepted_offer.is_some() => {
+                            info!(event = "call_answered_offer_was_dropped", peer.id = %peer, offer.id = offer_id);
+                            state.expect_crossing_goodbye();
+                            let message = CallEndMessage::from_goodbye_reason(GoodbyeReason::None)
+                                .into_string();
+                            break Ok(CallControllerOutcome::Notify {
+                                message,
+                                remote: true,
+                            });
+                        }
                         _ => {
                             if state.unexpected_messages.may_log() {
                                 error!(event = "call_controller_unexpected_message", ?message);

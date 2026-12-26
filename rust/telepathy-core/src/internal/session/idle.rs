@@ -3,7 +3,9 @@
 //! reconciliation into negotiation.
 
 use super::bootstrap::SessionTransport;
-use super::negotiation::{IncomingCallArgs, OutgoingCallArgs, PENDING_OUTGOING_REPLACEMENT_GRACE};
+use super::negotiation::{
+    IncomingCallArgs, OutgoingCallArgs, PENDING_OUTGOING_REPLACEMENT_GRACE, VoidOffers,
+};
 use crate::internal::call::slot::CallSlotState;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{DirectoryHandle, Rearm, SessionErrorEnd};
@@ -147,6 +149,7 @@ where
             keep_alive: &mut keep_alive,
             buffered_message,
             buffered_offer_deadline,
+            void_offers: VoidOffers::default(),
             directory,
         };
 
@@ -349,16 +352,17 @@ where
                         }
                     },
                     ProtocolMessage::KeepAlive => return Ok(SessionStep::Continue),
-                    // A withdrawal outside any negotiation names an offer whose prompt
-                    // is parked for a replacement session, or one not yet seen here (its
-                    // Hello may still be in flight on another connection).
                     ProtocolMessage::Withdraw { offer_id } => {
-                        io.directory.withdraw_incoming(peer, offer_id);
-                        if io.directory.prompts().withdraw(peer, offer_id, &self.call_slot) {
-                            info!(event = "parked_accept_transfer_withdrawn", peer.id = %peer, offer.id = offer_id);
-                        } else {
-                            debug!(event = "offer_withdrawn_without_prompt", peer.id = %peer, offer.id = offer_id);
-                        }
+                        self.peer_withdrew_offer(io.directory, peer, offer_id);
+                        return Ok(SessionStep::Continue);
+                    }
+                    // The peer accepted an offer no call can start on, and now runs a
+                    // call this side is not in.
+                    ProtocolMessage::HelloAck { offer_id, .. } if io.void_offers.take(offer_id) => {
+                        info!(event = "void_offer_acceptance_ended", peer.id = %peer, offer.id = offer_id);
+                        io.send.enqueue(&ProtocolMessage::goodbye())?;
+                        // The peer may hang up on that call at the same moment.
+                        io.state.expect_crossing_goodbye();
                         return Ok(SessionStep::Continue);
                     }
                     // An answer the peer sent after this side's negotiation for that
@@ -492,6 +496,8 @@ pub(crate) struct SessionIo<'a> {
     pub(super) buffered_message: VecDeque<ProtocolMessage>,
     /// The arrival deadline of the offer in `buffered_message`, if any.
     pub(super) buffered_offer_deadline: Option<(u64, Instant)>,
+    /// Offers of this side whose acceptance is answered with a goodbye.
+    pub(super) void_offers: VoidOffers,
     /// The directory of the iteration this session belongs to.
     pub(crate) directory: &'a DirectoryHandle,
 }

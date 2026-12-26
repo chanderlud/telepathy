@@ -1,7 +1,10 @@
 //! Negotiates an offer the peer sent: slot reservation, the accept prompt
 //! and its continuity across collisions, and the answer.
 
-use super::{HandshakeDispatch, abort_negotiation_session_stopped, session_stopped_goodbye};
+use super::{
+    CallKind, HandshakeDispatch, Refusal, abort_negotiation_session_stopped, refusal_for,
+    session_stopped_goodbye,
+};
 use crate::internal::call::session_stopped_notice;
 use crate::internal::call::slot::{CallSlotState, IncomingSlotDecision, PendingDirectCallSlot};
 use crate::internal::callbacks::CoreCallbacks;
@@ -49,20 +52,27 @@ where
         let connection = io.connection;
         let session_id = io.state.id;
         let call_slot = &self.call_slot;
-        // Three cases: matching room call (peer already in our room) -> room handshake;
-        // mismatched room call -> reject; direct call -> try to acquire the direct call slot.
-        if room
-            .local
-            .is_some_and(|local| Some(local.hash) == room.peer_room_hash)
-        {
+        // The same comparison a crossed offer gets. An offer for another room, or for a
+        // room when this side is in none with the peer, is refused, and an offer for this
+        // side's room joins its handshake. A direct call tries to acquire the direct call
+        // slot: the directory checks this session first, and the slot answers Busy for a
+        // room as for any other call, so no room is looked up for it.
+        let own = room.local.map(|local| CallKind::Room { hash: local.hash });
+        let theirs = CallKind::of_offer(room.peer_room_hash);
+        if let Some(refusal) = refusal_for(own, theirs) {
+            send.enqueue(&refusal.answer(offer_id))?;
+            Ok(match refusal {
+                Refusal::NotInRoom => {
+                    info!(event = "room_call_rejected_not_in_room");
+                    IncomingSlotDecision::RejectedNotInRoom
+                }
+                Refusal::Busy => {
+                    info!(event = "call_busy_sent_call_already_active");
+                    IncomingSlotDecision::Busy
+                }
+            })
+        } else if theirs != CallKind::Direct {
             Ok(IncomingSlotDecision::RoomMatch)
-        } else if room.peer_room_hash.is_some() {
-            info!(event = "room_call_rejected_not_in_room");
-            send.enqueue(&ProtocolMessage::Reject {
-                offer_id,
-                reason: RejectReason::Declined,
-            })?;
-            Ok(IncomingSlotDecision::RejectedNotInRoom)
         } else {
             // The directory validates this session and acquires the slot in one turn, so
             // a replacement cannot become current between validation and taking over a

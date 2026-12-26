@@ -1,9 +1,12 @@
 //! Call negotiation on an idle session: incoming offers, outgoing offers and
 //! the dispatch of a negotiated call into a direct call or a room handshake.
 
+mod crossing;
 mod incoming;
 mod outgoing;
 
+pub(super) use crossing::{CallKind, Refusal, VoidOffers, refusal_for};
+use crossing::{Offering, OfferingStep};
 pub(super) use incoming::IncomingCallArgs;
 pub(super) use outgoing::OutgoingCallArgs;
 
@@ -24,6 +27,7 @@ use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, interval, timeout};
+use tracing::{debug, info};
 use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
@@ -119,6 +123,27 @@ where
         peer: PublicKey,
     ) {
         _ = timeout(WINNING_DIAL_WAIT, directory.dials().wait_landed(peer)).await;
+    }
+
+    /// Applies the peer's withdrawal of its own offer `offer_id`. It names an offer whose
+    /// prompt is parked for a replacement session, one this side holds a call for, or one
+    /// not yet seen here (its Hello may still be in flight on another connection). A call
+    /// this side offered is not that offer and is left alone.
+    pub(in crate::internal::session) fn peer_withdrew_offer(
+        &self,
+        directory: &DirectoryHandle,
+        peer: PublicKey,
+        offer_id: u64,
+    ) {
+        directory.withdraw_incoming(peer, offer_id);
+        if directory
+            .prompts()
+            .withdraw(peer, offer_id, &self.call_slot)
+        {
+            info!(event = "parked_accept_transfer_withdrawn", peer.id = %peer, offer.id = offer_id);
+        } else {
+            debug!(event = "offer_withdrawn_without_prompt", peer.id = %peer, offer.id = offer_id);
+        }
     }
 
     /// Briefly waits for a collision replacement for `peer` to materialize while a
