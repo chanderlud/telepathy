@@ -2296,6 +2296,35 @@ async fn a_second_restart_repeats_a_hang_up_of_the_second_iteration() {
     call.shut_down().await;
 }
 
+/// A member that left and rejoined on its session has a later leg, and that leg's own output
+/// task must still be retired when it ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_later_leg_of_a_rejoined_member_is_retired_when_its_output_ends() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    let (_, own_offer) = offer_room(&mut call).await;
+    call.send(ScriptedControl::hello_ack(own_offer)).await;
+    let peer = call.caller.get_peer_id().to_string();
+    wait_for_room_join_count(&call.states, &peer, 1).await;
+    call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
+        .await;
+    wait_for_room_leave_count(&call.states, &peer, 1).await;
+    let offer = call.read_offer().await;
+    call.send(ScriptedControl::hello_ack(offer)).await;
+    wait_for_room_join_count(&call.states, &peer, 2).await;
+
+    // The member's connection goes away, so its output task ends and reports that.
+    let completed = || log_lines_containing(&["room_output_completed"]).len();
+    let before = completed();
+    call.connection.close(0_u32.into(), b"the member went");
+    wait_for_log_line_count(
+        &["room_output_completed"],
+        before + 1,
+        "the rejoined member's leg is retired by its own completion",
+    )
+    .await;
+    call.shut_down().await;
+}
+
 /// The user hangs up and saves new network settings, which restarts the manager. The peer may
 /// not have read the withdrawal before its connection failed.
 #[tokio::test(flavor = "multi_thread")]
