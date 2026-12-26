@@ -56,6 +56,8 @@ The call slot holds the call in one of five phases, each with only its own data.
   again withdraws it too.
 - A connection that waits behind the current session applies every `Withdraw` as soon as it reads
   it. A replacement sends its withdrawals first, so one often arrives before the offer it names.
+- A withdrawal also ends a call that already runs, whichever connection it arrives on. The old
+  connection can look alive for a while after the caller has left it.
 
 ## Pitfalls
 
@@ -74,7 +76,8 @@ The call slot holds the call in one of five phases, each with only its own data.
 ## Remaining limits
 
 - A withdrawal can arrive on a second connection in the moment between the last check of a crossing
-  offer and the start of the call. The call then starts and ends with the peer's old connection.
+  offer and the start of the call. The user's own call then ends as if the peer had hung up. It
+  should go on with its own offer.
 - If two sessions in a row fail before their withdrawal is delivered, the other side rings until
   the offer expires.
 

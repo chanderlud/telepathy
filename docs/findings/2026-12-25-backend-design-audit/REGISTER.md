@@ -99,13 +99,13 @@ Four models reviewed the finished pull requests on 2026-12-26. These are the fin
 
 | ID | Finding | From | Status |
 | --- | --- | --- | --- |
-| FIX-01 | A hang-up that is the first thing a peer says on a waiting connection is not applied until that connection takes over. The offer can be answered meanwhile | Before the audit | Fixed |
+| FIX-01 | A hang-up that is the first thing a peer says on a waiting connection is not applied until that connection takes over. The offer can be answered meanwhile, and a call that already answered it goes on | Before the audit | Fixed. A withdrawal now ends the call it belongs to on any connection |
 | FIX-02 | A member who leaves and rejoins a muted room on one connection never hears it again | Before the audit | Fixed |
 | FIX-03 | Two overlapping refused saves can leave refused network settings in the core | #182 | Fixed |
 | FIX-04 | Stored network settings that cannot be read are replaced by defaults without IPv6 | #182 | Fixed |
 | FIX-05 | What the user types while network settings are saved is overwritten | #182 | Fixed. The form is disabled meanwhile |
 | FIX-06 | A save that a later restart replaces is reported as offline | #182 | Fixed |
-| FIX-07 | A dropped audio test keeps reporting levels | Before the audit | Fixed. Users could not reach it |
+| FIX-07 | A dropped audio test keeps reporting levels and leaves a volume entry behind | Before the audit | Fixed. Users could not reach it |
 | FIX-08 | A crossing offer with an oversized ringtone is accepted | Before the audit | Fixed |
 | FIX-09 | The live audio queues hold three seconds at 16 kHz | #181 | Fixed, see MEDIAX-03 |
 | FIX-10 | A room controller that panics is not logged | #181 | Fixed |

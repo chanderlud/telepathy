@@ -797,6 +797,7 @@ async fn a_call_that_answers_a_withdrawn_offer_ends_with_its_session() {
                 .slot
                 .activate(id, session, Some(OFFER), &callee.offers)
         );
+        assert_eq!(callee.slot.is_withdrawn(id), withdrawn);
         callee.slot.settle(id, session, true, notice());
 
         assert_eq!(callee.slot.current(), after, "withdrawn: {withdrawn}");
