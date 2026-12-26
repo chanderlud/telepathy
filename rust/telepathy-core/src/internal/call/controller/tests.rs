@@ -12,6 +12,7 @@ use crate::internal::video::call::tests::{display, from_newer_peer, iroh_pair};
 use crate::internal::video::{VideoControl, VideoMessage, VideoRejectReason, VideoSessionId};
 use crate::native::NativeCallbacks;
 use crate::overlay::Overlay;
+use crate::types::CallState;
 use crate::types::{
     CodecConfig, Contact, NetworkConfig, RecordingConfig, ScreenshareConfig, VideoStartOutcome,
     VideoUnavailable,

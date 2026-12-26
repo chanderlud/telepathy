@@ -662,7 +662,7 @@ mod prepared_switch_tests {
                 .is_some(),
             "a new owner takes the released slot"
         );
-        assert!(!slot.release_if_match(stale_owner));
+        assert!(!slot.end(stale_owner, None));
         assert_eq!(slot.current(), CallSlotState::AudioTest);
     }
 

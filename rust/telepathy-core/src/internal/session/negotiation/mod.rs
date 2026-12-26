@@ -236,7 +236,7 @@ pub(super) async fn abort_negotiation_session_stopped(
 ) -> Result<()> {
     _ = send.enqueue(&session_stopped_goodbye(state));
     directory
-        .release_pending(peer, state.id, pending_slot)
+        .release_pending(peer, state.id, pending_slot, None)
         .await;
     Ok(())
 }
