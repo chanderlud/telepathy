@@ -1,0 +1,60 @@
+//! Reads the control stream in the order the peer wrote it.
+
+use crate::internal::Result;
+use crate::internal::messages::ProtocolMessage;
+use crate::internal::session::{control_codec, read_message};
+use iroh::endpoint::RecvStream;
+use std::collections::VecDeque;
+use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
+
+/// The receiving half of a session's control stream. A deferred candidate reads ahead
+/// while it waits for promotion, and what it read is held here. Every later reader, in
+/// the idle loop, a negotiation, a direct call or a room leg, gets its messages through
+/// [`Self::next`], so nothing held can be overtaken by a message that arrived after it.
+pub(crate) struct ControlReader {
+    frames: FramedRead<RecvStream, LengthDelimitedCodec>,
+    /// Messages read before promotion, oldest first: at most an offer and the message
+    /// after it.
+    held: VecDeque<ProtocolMessage>,
+}
+
+impl ControlReader {
+    pub(crate) fn new(recv: RecvStream) -> Self {
+        Self {
+            frames: FramedRead::new(recv, control_codec()),
+            held: VecDeque::new(),
+        }
+    }
+
+    /// The next message the peer wrote. Dropping the returned future loses nothing.
+    pub(crate) async fn next(&mut self) -> Result<ProtocolMessage> {
+        match self.held.pop_front() {
+            Some(message) => Ok(message),
+            None => read_message(&mut self.frames).await,
+        }
+    }
+
+    /// Reads the message after the ones held, for a deferred candidate that must not
+    /// negotiate yet. The caller holds it or answers it.
+    pub(super) async fn read_ahead(&mut self) -> Result<ProtocolMessage> {
+        read_message(&mut self.frames).await
+    }
+
+    /// Keeps a message read ahead for the reader that follows promotion.
+    pub(super) fn hold(&mut self, message: ProtocolMessage) {
+        self.held.push_back(message);
+    }
+
+    /// The offer held first, if a message is held and it is an offer.
+    pub(super) fn held_offer(&self) -> Option<u64> {
+        match self.held.front() {
+            Some(ProtocolMessage::Hello { offer_id, .. }) => Some(*offer_id),
+            _ => None,
+        }
+    }
+
+    /// Forgets what is held, when the caller withdrew the offer held.
+    pub(super) fn forget_held(&mut self) {
+        self.held.clear();
+    }
+}

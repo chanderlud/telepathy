@@ -13,13 +13,12 @@ use crate::internal::error::{CALL_END_TIMEOUT, CallEndMessage};
 use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{AudioHeader, GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::room::RoomIdentity;
-use crate::internal::session::idle::{SessionIo, SessionStep, read_session_message};
-use crate::internal::session::{Sessions, StartPermitUse};
+use crate::internal::session::idle::{SessionIo, SessionStep};
+use crate::internal::session::{ControlReader, Sessions, StartPermitUse};
 use crate::internal::{HELLO_TIMEOUT, Result};
 use crate::types::{CallState, Contact};
 use iroh::PublicKey;
-use iroh::endpoint::{RecvStream, VarInt};
-use std::collections::VecDeque;
+use iroh::endpoint::VarInt;
 use std::sync::Arc;
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
@@ -27,7 +26,6 @@ use tokio::select;
 use tokio::sync::Notify;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, sleep_until, timeout};
-use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 use tracing::{error, info, warn};
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
@@ -337,7 +335,7 @@ where
                         });
                         return Ok(IncomingNegotiationOutcome::ContinueSession);
                     }
-                    result = read_prompt_interruption(&mut io.buffered_message, io.recv, args.offer_id) => {
+                    result = read_prompt_interruption(io.recv, args.offer_id) => {
                         // The caller's session was replaced by its own collision winner, which
                         // re-drives this call on the replacement. Keep the prompt and its pending
                         // generation parked for that session instead of treating it as a hang-up.
@@ -655,12 +653,11 @@ pub(in crate::internal::session) struct IncomingCallArgs<'a> {
 /// withdrawal of another offer and an answer the peer sent to one of this side's
 /// own earlier offers belong to other offers and leave the prompt open.
 async fn read_prompt_interruption(
-    buffered_message: &mut VecDeque<ProtocolMessage>,
-    recv: &mut FramedRead<RecvStream, LengthDelimitedCodec>,
+    recv: &mut ControlReader,
     offer_id: u64,
 ) -> Result<ProtocolMessage> {
     loop {
-        let message = read_session_message(buffered_message, recv).await?;
+        let message = recv.next().await?;
         match &message {
             ProtocolMessage::Withdraw {
                 offer_id: withdrawn,

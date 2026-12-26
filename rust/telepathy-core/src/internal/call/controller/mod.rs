@@ -15,7 +15,7 @@ use crate::internal::media::EarlyCallState;
 use crate::internal::media::audio::AudioDevices;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::runtime::RuntimeIntent;
-use crate::internal::session::{SessionIo, SessionState, read_message};
+use crate::internal::session::{SessionIo, SessionState};
 use crate::internal::video::call::CallVideo;
 use crate::overlay::{CONNECTED, Overlay};
 use crate::types::{CallState, ChatMessage, ScreenshareConfig};
@@ -436,7 +436,7 @@ where
                     }
                 }
                 // receives and handles messages from the callee
-                result = read_message(io.recv) => {
+                result = io.recv.next() => {
                     let message: ProtocolMessage = result?;
 
                     match message {

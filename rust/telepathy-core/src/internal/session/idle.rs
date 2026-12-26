@@ -12,14 +12,13 @@ use crate::internal::directory::{DirectoryHandle, Rearm, SessionErrorEnd};
 use crate::internal::error::{CallEndMessage, Error, peer_goodbye_reason_message};
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::session::Sessions;
-use crate::internal::session::{ControlWriter, SessionState, StartPermitUse, read_message};
+use crate::internal::session::{ControlReader, ControlWriter, SessionState, StartPermitUse};
 use crate::internal::{
     HELLO_TIMEOUT, KEEP_ALIVE, MAX_RINGTONE_LENGTH, OFFER_ANSWER_MARGIN, Result,
 };
 use crate::types::{CallState, Contact};
 use iroh::PublicKey;
-use iroh::endpoint::{Connection, RecvStream};
-use std::collections::VecDeque;
+use iroh::endpoint::Connection;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
@@ -27,7 +26,6 @@ use telepathy_audio::devices::AudioHost;
 use tokio::select;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, Interval, interval, sleep};
-use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 use tracing::{Span, debug, error, field, info, instrument, warn};
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
@@ -109,7 +107,6 @@ where
         let SessionTransport {
             mut send,
             mut recv,
-            buffered_message,
             buffered_offer_deadline,
         } = transport;
 
@@ -147,7 +144,6 @@ where
             connection,
             state,
             keep_alive: &mut keep_alive,
-            buffered_message,
             buffered_offer_deadline,
             void_offers: VoidOffers::default(),
             directory,
@@ -289,7 +285,7 @@ where
                 info!(event = "session_room_only_room_ended");
                 Ok(SessionStep::Stop)
             },
-            result = read_session_message(&mut io.buffered_message, io.recv) => {
+            result = io.recv.next() => {
                 info!(event = "session_message_received", ?result);
                 let mut other_ringtone = None;
                 let remote_audio_header;
@@ -493,29 +489,16 @@ impl SessionStep {
 /// Shared session transport and control handles passed through negotiation and handshake.
 pub(crate) struct SessionIo<'a> {
     pub(crate) send: &'a mut ControlWriter,
-    pub(crate) recv: &'a mut FramedRead<RecvStream, LengthDelimitedCodec>,
+    pub(crate) recv: &'a mut ControlReader,
     pub(crate) connection: &'a Connection,
     pub(crate) state: &'a Arc<SessionState>,
     pub(crate) keep_alive: &'a mut Interval,
-    /// Messages a deferred candidate read before promotion, oldest first.
-    pub(super) buffered_message: VecDeque<ProtocolMessage>,
-    /// The arrival deadline of the offer in `buffered_message`, if any.
+    /// The arrival deadline of the offer a deferred candidate read ahead, if any.
     pub(super) buffered_offer_deadline: Option<(u64, Instant)>,
     /// Offers of this side whose acceptance is answered with a goodbye.
     pub(super) void_offers: VoidOffers,
     /// The directory of the iteration this session belongs to.
     pub(crate) directory: &'a DirectoryHandle,
-}
-
-pub(super) async fn read_session_message(
-    buffered_message: &mut VecDeque<ProtocolMessage>,
-    recv: &mut FramedRead<RecvStream, LengthDelimitedCodec>,
-) -> Result<ProtocolMessage> {
-    if let Some(message) = buffered_message.pop_front() {
-        Ok(message)
-    } else {
-        read_message(recv).await
-    }
 }
 
 pub(super) fn ringtone_is_within_limit(ringtone: &Option<Vec<u8>>) -> bool {
