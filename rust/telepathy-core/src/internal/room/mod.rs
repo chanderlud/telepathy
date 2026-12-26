@@ -5,7 +5,7 @@ pub(crate) use join::{MAX_ROOM_MEMBERS, RoomJoins};
 pub(crate) use registry::{RoomIdentity, RoomRegistry};
 
 use crate::internal::Result;
-use crate::internal::call::slot::CallSlotSnapshot;
+use crate::internal::call::slot::CallId;
 use crate::internal::directory::RoomSessions;
 use crate::internal::error::Error;
 use crate::internal::frontend_events::FrontendEvents;
@@ -33,7 +33,7 @@ struct RoomController<C, H> {
     end_sessions: CancellationToken,
     end_call: Arc<Notify>,
     operation: CancellationToken,
-    room_owner: CallSlotSnapshot,
+    room_owner: CallId,
     identity: RoomIdentity,
 }
 

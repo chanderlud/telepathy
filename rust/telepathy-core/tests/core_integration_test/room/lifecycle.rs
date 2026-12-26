@@ -4417,10 +4417,25 @@ fn room_hash(members: &[PublicKey]) -> u64 {
     })
 }
 
+fn room_offer(room_hash: u64, offer_id: u64) -> ScriptedControl {
+    ScriptedControl::Hello {
+        ringtone: None,
+        sample_rate: 48_000,
+        codec_enabled: true,
+        vbr: true,
+        residual_bits: 5.0,
+        room_hash: Some(room_hash),
+        offer_id,
+    }
+}
+
 /// The user is in a room with a member who is not a contact and who sorts first, so the
-/// member dials. Sends `first` and then the room offer on one connection, and returns the
-/// answer to the offer with what the connection looked like afterwards.
-async fn offer_from_an_unsaved_member(first: Option<ScriptedControl>) -> (String, bool) {
+/// member dials. Sends what `before` makes of the room hash and then the room offer on one
+/// connection, and returns the answer to the offer with what the connection looked like
+/// afterwards.
+async fn offer_from_an_unsaved_member(
+    before: impl FnOnce(u64) -> Vec<ScriptedControl>,
+) -> (String, bool) {
     init_test_tracing();
     let (member_key, user_key) = loop {
         let keys = (SecretKey::generate(), SecretKey::generate());
@@ -4448,22 +4463,16 @@ async fn offer_from_an_unsaved_member(first: Option<ScriptedControl>) -> (String
         .join_room(vec![member.to_string(), user.to_string()])
         .await
         .unwrap();
-    let offer = ScriptedControl::Hello {
-        ringtone: None,
-        sample_rate: 48_000,
-        codec_enabled: true,
-        vbr: true,
-        residual_bits: 5.0,
-        room_hash: Some(room_hash(&[member, user])),
-        offer_id: 0x0900_0000_0000_0001,
-    };
+    let hash = room_hash(&[member, user]);
+    let mut messages = before(hash);
+    messages.push(room_offer(hash, 0x0900_0000_0000_0001));
+    let mut messages = messages.into_iter();
     let endpoint = bind_scripted_peer(shared_relay_map(), member_key).await;
-    let has_first = first.is_some();
-    let (connection, mut send, mut recv) =
-        open_scripted_session_with(&endpoint, user, first.unwrap_or(offer.clone())).await;
-    if has_first {
+    let first = messages.next().expect("the offer is always sent");
+    let (connection, mut send, mut recv) = open_scripted_session_with(&endpoint, user, first).await;
+    for message in messages {
         sleep(Duration::from_millis(50)).await;
-        let frame = tokio_util::bytes::Bytes::from(offer.write_to_vec().unwrap());
+        let frame = tokio_util::bytes::Bytes::from(message.write_to_vec().unwrap());
         _ = send.send(frame).await;
     }
     // The app may close the stream instead of answering, so read raw frames.
@@ -4493,7 +4502,7 @@ async fn offer_from_an_unsaved_member(first: Option<ScriptedControl>) -> (String
 /// tick must not end the session while that offer waits to be read.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_09_an_unsaved_members_first_offer_is_accepted() {
-    let (answer, _) = offer_from_an_unsaved_member(None).await;
+    let (answer, _) = offer_from_an_unsaved_member(|_| Vec::new()).await;
     assert!(answer.starts_with("HelloAck"), "{answer}");
 }
 
@@ -4501,9 +4510,29 @@ async fn sess_09_an_unsaved_members_first_offer_is_accepted() {
 /// writes one there when its keepalive timer wins over its room reconcile.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_09_a_keepalive_before_the_offer_keeps_an_unsaved_members_session() {
-    let (answer, open) = offer_from_an_unsaved_member(Some(ScriptedControl::KeepAlive)).await;
+    let (answer, open) = offer_from_an_unsaved_member(|_| vec![ScriptedControl::KeepAlive]).await;
     assert!(
         answer.starts_with("HelloAck"),
         "the member's session ended on a keepalive: {answer:?}, connection open {open}"
+    );
+}
+
+/// SESS-09: an offer the member withdrew before the app read it is discarded, and its next
+/// offer on the same connection is accepted.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_09_a_withdrawn_offer_keeps_an_unsaved_members_session() {
+    const WITHDRAWN: u64 = 0x0900_0000_0000_0002;
+    let (answer, open) = offer_from_an_unsaved_member(|hash| {
+        vec![
+            ScriptedControl::Withdraw {
+                offer_id: WITHDRAWN,
+            },
+            room_offer(hash, WITHDRAWN),
+        ]
+    })
+    .await;
+    assert!(
+        answer.starts_with("HelloAck"),
+        "the member's session ended on a withdrawn offer: {answer:?}, connection open {open}"
     );
 }
