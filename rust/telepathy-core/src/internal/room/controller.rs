@@ -638,13 +638,6 @@ where
             record_room_terminal_error(&mut terminal_error, error);
         }
         debug!(event = "room_processing_teardown_done");
-        self.rooms
-            .finish(
-                self.identity.generation,
-                self.room_owner,
-                outcome.into_notice(),
-            )
-            .await;
         if let Some(mut statistics_handle) = statistics_handle {
             match timeout(ROOM_TASK_JOIN_TIMEOUT, &mut statistics_handle).await {
                 Ok(Ok(())) => {}
@@ -659,6 +652,13 @@ where
                 }
             }
         }
+        self.rooms
+            .finish(
+                self.identity.generation,
+                self.room_owner,
+                outcome.into_notice(),
+            )
+            .await;
         if let Some(error) = terminal_error {
             error!(event = "room_controller_terminated_with_error", ?error);
         }
