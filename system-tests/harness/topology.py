@@ -15,6 +15,11 @@ from dataclasses import dataclass
 CLIENT_NETWORK = ipaddress.ip_network("100.80.0.0/12")
 
 
+def _random_mac() -> str:
+    """A random unicast, locally administered MAC address."""
+    return "02:" + ":".join(f"{byte:02x}" for byte in os.urandom(5))
+
+
 @dataclass(frozen=True)
 class NetworkProfile:
     name: str
@@ -221,16 +226,25 @@ class TopologyManager:
 
                 await self._delete_link_if_exists(gateway_iface)
                 await self._delete_link_if_exists(client_iface)
+                # udev's MACAddressPolicy=persistent replaces the random MAC of a new
+                # interface in the root namespace, under load seconds later. A client that
+                # resolved its gateway before then sends everything to the old address,
+                # which the gateway drops, until it resolves the gateway again. udev keeps
+                # an address that was set explicitly.
                 await self._run(
                     "ip",
                     "link",
                     "add",
                     gateway_iface,
+                    "address",
+                    _random_mac(),
                     "type",
                     "veth",
                     "peer",
                     "name",
                     client_iface,
+                    "address",
+                    _random_mac(),
                 )
                 await self._run("ip", "link", "set", client_iface, "netns", client_ns)
 
