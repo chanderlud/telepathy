@@ -2083,6 +2083,8 @@ async fn an_offer_withdrawn_before_it_crosses_is_not_answered() {
     call.send(ScriptedControl::hello(OFFER)).await;
     call.send(ScriptedControl::hello_ack(own)).await;
 
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
     call.assert_silent().await;
     assert_eq!(call.slot(), CallSlotState::ActiveDirect);
     assert_eq!(call.ends_heard(), 0, "the user's own call goes on");
@@ -2108,6 +2110,52 @@ async fn a_hang_up_on_a_waiting_connection_ends_the_setup() {
     call.hears_one_end().await;
     call.assert_no_audio_opened();
     call.shut_down().await;
+}
+
+/// The caller hangs up on a new connection after the callee answered on the old one, which
+/// stays open. The callee's speaker is still opening, or the call already runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hang_up_on_a_waiting_connection_ends_an_answered_call() {
+    for running in [false, true] {
+        let (callee_key, caller_key) = ordered_keys();
+        let gate = OutputOpenGate::default();
+        let host = audio_host().with_output_open_gate(gate.clone());
+        let mut call = ScriptedCall::connected_as(caller_key, callee_key, host).await;
+        call.send(ScriptedControl::hello(OFFER)).await;
+        call.prompts.wait_opened().await;
+        call.prompts.accept();
+        let opening = gate.clone();
+        tokio::task::spawn_blocking(move || opening.wait_until_entered())
+            .await
+            .unwrap();
+        let connected =
+            |call: &ScriptedCall| call.count(|state| matches!(state, CallState::Connected));
+        if running {
+            gate.release();
+            let deadline = Instant::now() + PROMPTLY;
+            while connected(&call) == 0 {
+                assert!(Instant::now() < deadline, "the call must connect");
+                sleep(Duration::from_millis(10)).await;
+            }
+        }
+
+        call.withdraw_on_a_waiting_connection().await;
+        gate.release();
+
+        call.hears_one_end().await;
+        call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+        assert_eq!(connected(&call), usize::from(running));
+        if !running {
+            let sent =
+                tokio::time::timeout(Duration::from_millis(500), call.connection.read_datagram())
+                    .await;
+            assert!(
+                sent.is_err(),
+                "no sound may reach a caller that left: {sent:?}"
+            );
+        }
+        call.shut_down().await;
+    }
 }
 
 /// A crossing offer is checked like any other one.
@@ -2163,10 +2211,41 @@ async fn a_member_that_rejoins_a_muted_room_hears_it_after_unmute() {
 
     call.callee.telepathy.set_muted(false);
 
-    let packet = tokio::time::timeout(PROMPTLY, call.connection.read_datagram()).await;
-    assert!(
-        matches!(&packet, Ok(Ok(packet)) if packet.len() > KEEP_ALIVE_PACKET_SIZE),
-        "the member must hear the room: {packet:?}"
-    );
+    let audio = async {
+        while call.connection.read_datagram().await.unwrap().len() == KEEP_ALIVE_PACKET_SIZE {}
+    };
+    tokio::time::timeout(PROMPTLY, audio)
+        .await
+        .expect("the member must hear the room");
+    call.shut_down().await;
+}
+
+/// A member that left keeps its connection, so only the room can stop sending to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_left_a_room_gets_no_more_of_its_audio() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    let (_, own_offer) = offer_room(&mut call).await;
+    call.send(ScriptedControl::hello_ack(own_offer)).await;
+    let peer = call.caller.get_peer_id().to_string();
+    wait_for_room_join_count(&call.states, &peer, 1).await;
+    tokio::time::timeout(PROMPTLY, call.connection.read_datagram())
+        .await
+        .expect("the member hears the room")
+        .unwrap();
+
+    call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
+        .await;
+    wait_for_room_leave_count(&call.states, &peer, 1).await;
+
+    // What was on its way still arrives. A room that kept sending would never pause.
+    let quiet = async {
+        while tokio::time::timeout(Duration::from_secs(1), call.connection.read_datagram())
+            .await
+            .is_ok()
+        {}
+    };
+    tokio::time::timeout(PROMPTLY, quiet)
+        .await
+        .expect("the member left and still hears the room");
     call.shut_down().await;
 }

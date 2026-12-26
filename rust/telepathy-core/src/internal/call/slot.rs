@@ -98,6 +98,8 @@ struct Acceptance {
     /// How long the caller may re-drive the offer on another session. Fixed when the
     /// user accepts, and gone once the caller withdraws the offer.
     until: Option<Instant>,
+    /// The caller withdrew the offer, so it has left the call.
+    withdrawn: bool,
 }
 
 impl Acceptance {
@@ -109,6 +111,7 @@ impl Acceptance {
             offer_id,
             session,
             until: (!withdrawn).then(|| Instant::now() + REDRIVE_WINDOW),
+            withdrawn,
         }
     }
 
@@ -326,6 +329,12 @@ impl Current {
         self.direct().filter(|(_, direct)| direct.peer == peer)
     }
 
+    fn is_withdrawn(&mut self, id: CallId) -> bool {
+        self.direct_call(id)
+            .and_then(|direct| direct.phase.acceptance())
+            .is_some_and(|acceptance| acceptance.withdrawn)
+    }
+
     fn direct_call(&mut self, id: CallId) -> Option<&mut DirectCall> {
         self.direct()
             .filter(|(current, _)| *current == id)
@@ -483,6 +492,16 @@ impl CallSlot {
                 .is_none_or(|direct| matches!(direct.phase, Phase::Active { hung_up: true, .. }))
         })
         .await;
+    }
+
+    /// Whether the caller withdrew the offer that the active call `id` answers.
+    pub(crate) fn is_withdrawn(&self, id: CallId) -> bool {
+        self.lock().is_withdrawn(id)
+    }
+
+    /// Resolves once [`Self::is_withdrawn`].
+    pub(crate) async fn withdrawal(&self, id: CallId) {
+        self.wait_until(|current| current.is_withdrawn(id)).await;
     }
 
     /// Waits until the slot is no longer exactly `expected`.
@@ -663,16 +682,23 @@ impl CallSlot {
         }
     }
 
-    /// The caller withdrew `offer_id`. A call that rings for it, is held for it or has not
-    /// connected yet ends, whichever session handled it. One that runs hears of it on its own
-    /// session, and no other session may take it over. The user's own call goes on.
+    /// The caller withdrew `offer_id`, on any of its connections. A call that rings for it, is
+    /// held for it or has not connected yet ends. The controller of one that runs ends it, see
+    /// [`Self::withdrawal`]. The user's own call goes on.
     ///
     /// `offers` learns of it while the slot is locked, so a session that claims the offer finds
     /// either both or neither.
     pub(crate) fn withdraw(&self, peer: PublicKey, offer_id: u64, offers: &IncomingOffers) {
-        let current = self.lock();
+        let mut current = self.lock();
         offers.withdraw(peer, offer_id);
+        if let Some((_, direct)) = current.direct_with(peer)
+            && let Some(acceptance) = direct.phase.acceptance()
+            && acceptance.offer_id == offer_id
+        {
+            acceptance.withdrawn = true;
+        }
         self.end_offered(current, peer, offer_id);
+        self.changed.notify_waiters();
     }
 
     /// The caller hung up on `offer_id` with a goodbye, which names no offer and can belong to
