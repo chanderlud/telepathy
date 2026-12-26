@@ -418,13 +418,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       dynamic raw);
 
   @protected
-  List<VideoMediaFormat> dco_decode_list_video_media_format(dynamic raw);
-
-  @protected
-  List<VideoSourceCapability> dco_decode_list_video_source_capability(
-      dynamic raw);
-
-  @protected
   ManagerRestartError dco_decode_manager_restart_error(dynamic raw);
 
   @protected
@@ -499,13 +492,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt dco_decode_usize(dynamic raw);
 
   @protected
-  VideoCapabilities dco_decode_video_capabilities(dynamic raw);
-
-  @protected
-  VideoCapabilityAvailability dco_decode_video_capability_availability(
-      dynamic raw);
-
-  @protected
   VideoCodec dco_decode_video_codec(dynamic raw);
 
   @protected
@@ -528,9 +514,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   VideoSource dco_decode_video_source(dynamic raw);
-
-  @protected
-  VideoSourceCapability dco_decode_video_source_capability(dynamic raw);
 
   @protected
   VideoStartOutcome dco_decode_video_start_outcome(dynamic raw);
@@ -886,14 +869,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       SseDeserializer deserializer);
 
   @protected
-  List<VideoMediaFormat> sse_decode_list_video_media_format(
-      SseDeserializer deserializer);
-
-  @protected
-  List<VideoSourceCapability> sse_decode_list_video_source_capability(
-      SseDeserializer deserializer);
-
-  @protected
   ManagerRestartError sse_decode_manager_restart_error(
       SseDeserializer deserializer);
 
@@ -973,13 +948,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt sse_decode_usize(SseDeserializer deserializer);
 
   @protected
-  VideoCapabilities sse_decode_video_capabilities(SseDeserializer deserializer);
-
-  @protected
-  VideoCapabilityAvailability sse_decode_video_capability_availability(
-      SseDeserializer deserializer);
-
-  @protected
   VideoCodec sse_decode_video_codec(SseDeserializer deserializer);
 
   @protected
@@ -1004,10 +972,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   VideoSource sse_decode_video_source(SseDeserializer deserializer);
-
-  @protected
-  VideoSourceCapability sse_decode_video_source_capability(
-      SseDeserializer deserializer);
 
   @protected
   VideoStartOutcome sse_decode_video_start_outcome(
@@ -1375,14 +1339,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       List<(String, Uint8List)> self, SseSerializer serializer);
 
   @protected
-  void sse_encode_list_video_media_format(
-      List<VideoMediaFormat> self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_list_video_source_capability(
-      List<VideoSourceCapability> self, SseSerializer serializer);
-
-  @protected
   void sse_encode_manager_restart_error(
       ManagerRestartError self, SseSerializer serializer);
 
@@ -1462,14 +1418,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_usize(BigInt self, SseSerializer serializer);
 
   @protected
-  void sse_encode_video_capabilities(
-      VideoCapabilities self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_video_capability_availability(
-      VideoCapabilityAvailability self, SseSerializer serializer);
-
-  @protected
   void sse_encode_video_codec(VideoCodec self, SseSerializer serializer);
 
   @protected
@@ -1496,10 +1444,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_video_source(VideoSource self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_video_source_capability(
-      VideoSourceCapability self, SseSerializer serializer);
 
   @protected
   void sse_encode_video_start_outcome(

@@ -322,17 +322,6 @@ class MockTelepathy implements Telepathy {
       VideoStopOutcome.notFound;
 
   @override
-  Future<VideoCapabilities> videoCapabilities() async =>
-      const VideoCapabilities(
-        send: VideoCapabilityAvailability.unavailable(
-            VideoUnavailable.runtimeUnavailable()),
-        receive: VideoCapabilityAvailability.unavailable(
-            VideoUnavailable.runtimeUnavailable()),
-        sendSources: [],
-        receiveFormats: [],
-      );
-
-  @override
   Future<PreparedIdentitySwitch> prepareIdentitySwitch(
           {required List<int> targetKey,
           required List<Contact> targetContacts}) =>

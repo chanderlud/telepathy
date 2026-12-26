@@ -249,10 +249,6 @@ impl Telepathy {
         self.handle.stop_video_source(identity).await
     }
 
-    pub async fn video_capabilities(&self) -> VideoCapabilities {
-        self.handle.video_capabilities().await
-    }
-
     #[frb(sync)]
     pub fn set_rms_threshold(&self, decimal: f32) {
         self.handle.set_rms_threshold(decimal)
