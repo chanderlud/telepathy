@@ -268,10 +268,14 @@ impl ScriptedCall {
     /// Hangs up on `OFFER` over a connection that waits behind the first one, and says
     /// nothing else on it.
     async fn withdraw_on_a_waiting_connection(&mut self) {
+        self.withdraw_waiting(OFFER).await;
+    }
+
+    async fn withdraw_waiting(&mut self, offer_id: u64) {
         let waiting = open_scripted_session_with(
             &self.endpoint,
             self.callee_id,
-            ScriptedControl::Withdraw { offer_id: OFFER },
+            ScriptedControl::Withdraw { offer_id },
         )
         .await;
         self.replaced.push(waiting);
@@ -279,6 +283,7 @@ impl ScriptedCall {
             &[
                 "session_candidate_offer_withdrawn",
                 &self.caller.get_peer_id().to_string(),
+                &offer_id.to_string(),
             ],
             "the callee must read what a waiting connection says",
         )
@@ -2158,6 +2163,39 @@ async fn a_hang_up_on_a_waiting_connection_ends_an_answered_call() {
     }
 }
 
+/// A withdrawal ends a running call only if it names the offer that the call answered,
+/// whichever connection it arrives on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawal_of_another_offer_leaves_a_running_call_alone() {
+    let mut answered = ScriptedCall::connected_sorting_last().await;
+    answered.send(ScriptedControl::hello(OFFER)).await;
+    answered.prompts.wait_opened().await;
+    answered.accept_prompt().await;
+    // The peer never offered the call that the user placed.
+    let mut placed = ScriptedCall::connected_sorting_last().await;
+    let own = placed.place_call().await;
+    placed.send(ScriptedControl::hello_ack(own)).await;
+    placed
+        .wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
+
+    for (call, offer_id) in [(&mut answered, OFFER + 1), (&mut placed, own)] {
+        call.send(ScriptedControl::Withdraw { offer_id }).await;
+        call.withdraw_waiting(offer_id).await;
+
+        // Longer than a call that is told to end needs.
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(call.slot(), CallSlotState::ActiveDirect);
+        assert_eq!(call.ends_heard(), 0);
+    }
+    answered
+        .send(ScriptedControl::Withdraw { offer_id: OFFER })
+        .await;
+    answered.hears_one_end().await;
+    answered.shut_down().await;
+    placed.shut_down().await;
+}
+
 /// A crossing offer is checked like any other one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crossing_offer_with_an_oversized_ringtone_is_declined() {
@@ -2239,10 +2277,10 @@ async fn a_member_that_left_a_room_gets_no_more_of_its_audio() {
 
     // What was on its way still arrives. A room that kept sending would never pause.
     let quiet = async {
-        while tokio::time::timeout(Duration::from_secs(1), call.connection.read_datagram())
-            .await
-            .is_ok()
-        {}
+        let pause = Duration::from_secs(1);
+        while let Ok(packet) = tokio::time::timeout(pause, call.connection.read_datagram()).await {
+            packet.expect("the member stays connected");
+        }
     };
     tokio::time::timeout(PROMPTLY, quiet)
         .await
