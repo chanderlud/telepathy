@@ -7,13 +7,13 @@ use crate::internal::Result;
 use crate::internal::call::slot::EndNotice;
 use crate::internal::error::{CALL_END_GENERIC, CallEndMessage, Error};
 use crate::internal::frontend_events::Observation;
-#[cfg(target_os = "ios")]
-use crate::internal::media::audio::{configure_audio_session, deactivate_audio_session};
 use crate::internal::media::connections::{
     DynamicConnection, SharedConnections, audio_input, audio_output,
 };
 use crate::internal::media::{
-    StatisticsCollectorState, audio::OutputHelper, statistics::statistics_collector,
+    StatisticsCollectorState,
+    audio::{AudioSession, OutputHelper},
+    statistics::statistics_collector,
 };
 use crate::internal::messages::{GoodbyeReason, RoomControl, RoomJoinAdmission, RoomMessage};
 use crate::internal::runtime::{JoinHandle, spawn_task};
@@ -72,6 +72,7 @@ struct RoomWorkers<O> {
     connections: HashMap<usize, RoomConnection<O>>,
     statistics_handle: Option<JoinHandle<()>>,
     terminal_error: Option<Error>,
+    audio_session: Option<AudioSession>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -117,6 +118,7 @@ where
             connections: HashMap::new(),
             statistics_handle: None,
             terminal_error: None,
+            audio_session: None,
         };
         let stop_io = CancellationToken::new();
         let outcome = self
@@ -148,9 +150,7 @@ where
         if end_sessions.is_cancelled() || operation.is_cancelled() {
             return RoomControllerOutcome::Silent;
         }
-        // on ios the audio session must be configured
-        #[cfg(target_os = "ios")]
-        configure_audio_session();
+        workers.audio_session = Some(AudioSession::activate());
 
         // moves sockets to audio_input
         let connection_sender = SharedConnections::default();
@@ -633,11 +633,11 @@ where
             connections,
             statistics_handle,
             terminal_error,
+            audio_session,
         } = workers;
         debug!(event = "room_processing_teardown_start");
         self.end_sessions.cancel();
-        #[cfg(target_os = "ios")]
-        deactivate_audio_session();
+        drop(audio_session);
         stop_io.cancel();
         let mut terminal_error = terminal_error;
         if let Some(error) =
