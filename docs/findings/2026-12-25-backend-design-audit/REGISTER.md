@@ -10,6 +10,7 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | Changed | The problem stands and the proposal was corrected |
 | Rejected | The finding or its proposal is wrong, for the reason given |
 | Fixed | Repaired in the code, see [Progress](README.md#progress) |
+| Left | Not changed, for the reason given |
 
 "Built" means that a prototype exists and was tested. "Rec" is the recommendation number in [README.md](README.md).
 
@@ -52,7 +53,7 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | ROOM-04 | The room's early audio state is unused | Rejected. Every room connection uses it, and removing it failed an existing test | 4 |
 | ROOM-05 | Direct dials are tracked in three maps | Fixed. One record per running dial | 9 |
 | ROOM-06 | A second copy of the identity, and a revision number that a token already provides | The number is replaced by the token. The identity copy stays, because it protects an old iteration that is still closing | 9 |
-| ROOM-07 | The two-step profile switch should be one call | The mismatch after a failed commit is real. The proposed replacement is rejected | None |
+| ROOM-07 | The two-step profile switch should be one call | Left, and the proposed replacement is rejected. The two sides can only disagree when the core refuses the switch before its manager has first started, and the app starts it before it shows a screen. After any other failure both are on the new profile and the core keeps trying | None |
 | ROOMX-01 | A leave is ignored after a rejoin | Rejected. A test shows that the later leave is honoured | None |
 | ROOMX-02 | A failed microphone open returns success from the join | Left. The error arrives once, as `CallEnded` with the ID the join returned. Returning it as well would show it twice | 9 |
 | ROOMX-03 | A replaced session can still be admitted to a room | Fixed | 9 |
@@ -83,7 +84,7 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | API-01 | Dart rebuilds the call's state from events without a call ID | Fixed with call IDs. The full snapshot is not needed for any known defect | 6 |
 | API-02 | A late answer to the accept prompt is lost | Fixed | 6 |
 | API-03 | Awaited callbacks reorder events | Fixed. One handler receives every event. The proposed pull queue is rejected | 6 |
-| API-04 | Settings use three mechanisms and two sets of checks | The failed restart is fixed. Settings that cannot connect are kept and shown as offline, as decided on 2026-12-25. Settings as values are not built | 6 |
+| API-04 | Settings use three mechanisms and two sets of checks | Fixed. Network and codec settings are plain values, and one call applies the network settings. The audio setters stay, because each takes effect at once and cannot fail halfway. The screen share settings stay an object, because FFmpeg has to try them | 6 |
 | API-05 | The native facade repeats the handle | Fixed | 6 |
 | API-06 | A contact has two IDs, and two screens use the wrong one | The lookups are fixed, and the core names contacts by peer ID only. The stored key stays, because changing it would silently drop one of two saved contacts with the same peer ID | 6 |
 | API-07 | Limits are written on both sides | Overstated. The video bitrate, the only limit checked in Dart alone, is now checked in the core too | 6 |
