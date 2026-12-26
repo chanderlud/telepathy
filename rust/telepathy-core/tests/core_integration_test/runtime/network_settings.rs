@@ -35,13 +35,22 @@ async fn client(lifecycle: ManagerLifecycle) -> Client {
     .await
 }
 
+/// A UDP port on loopback that nothing used a moment ago. Every client already binds
+/// loopback, so a change of settings varies the port.
+fn free_loopback_port() -> u16 {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind a loopback port");
+    socket.local_addr().expect("the bound address").port()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn valid_network_settings_are_applied_by_a_restart() {
     let client = client(ManagerLifecycle::RevisionCycles(2)).await;
+    let initial = client.telepathy.network_settings();
     let wanted = NetworkSettings {
-        bind_addresses: vec!["127.0.0.1".into()],
-        ..client.telepathy.network_settings()
+        listen_port: free_loopback_port(),
+        ..initial.clone()
     };
+    assert_ne!(wanted, initial, "precondition: the settings change");
 
     let applied = client
         .telepathy
@@ -162,9 +171,13 @@ async fn a_save_that_a_later_one_replaces_returns_the_settings_in_use() {
         ..before.clone()
     };
     let later = NetworkSettings {
-        bind_addresses: vec!["127.0.0.1".into()],
-        ..before
+        listen_port: free_loopback_port(),
+        ..before.clone()
     };
+    assert_ne!(
+        later, before,
+        "precondition: the later save changes the settings"
+    );
 
     // Joined futures are polled in order, so the first save waits when the second starts.
     let (first, second) = tokio::join!(
