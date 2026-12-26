@@ -497,6 +497,7 @@ async fn offer_protocol_hang_up_between_sessions_is_withdrawn_on_the_replacement
 /// makes it win the collision and park the prompt for the replacement.
 struct ScriptedCaller {
     callee: Harness,
+    states: Arc<Mutex<Vec<CallState>>>,
     accept_probe: PendingAcceptProbe,
     caller: Contact,
     endpoint: Endpoint,
@@ -518,13 +519,14 @@ impl ScriptedCaller {
         let endpoint = bind_scripted_peer(relay_map, key_a).await;
         shared_address_lookup().add_endpoint_info(endpoint.addr());
         let accept_probe = PendingAcceptProbe::default();
+        let states = Arc::new(Mutex::new(Vec::new()));
         let callee = build_client_with_options(
             relay_map,
             key_b,
             vec![caller.clone()],
             &CodecConfig::new(true, true, 5.0),
             mock_host(),
-            Arc::new(Mutex::new(Vec::new())),
+            states.clone(),
             Some(accept_probe.clone()),
             ManagerLifecycle::Single,
         )
@@ -543,6 +545,7 @@ impl ScriptedCaller {
         accept_probe.wait_opened().await;
         Self {
             callee,
+            states,
             accept_probe,
             caller,
             endpoint,
@@ -577,6 +580,140 @@ impl ScriptedCaller {
         .await;
         winner
     }
+
+    /// The user accepts the prompt while it is parked between two sessions.
+    async fn accept_parked_prompt(&self) {
+        self.accept_probe.accept();
+        self.accept_probe.wait_accepted().await;
+        let held = holds_within(
+            || slot_state(&self.callee) == CallSlotState::AwaitingRedrive,
+            Duration::from_secs(3),
+        )
+        .await;
+        assert!(
+            held,
+            "the accepted call waits for the caller's next session"
+        );
+    }
+
+    /// The frontend shows a call from the moment the user accepts, so it must hear
+    /// exactly one end when that call can no longer happen.
+    fn assert_one_end_heard(&self, waited: bool) {
+        let states = call_state_snapshot(&self.states);
+        assert!(
+            waited && matches!(states.as_slice(), [CallState::CallEnded(..)]),
+            "the user accepted the call and must hear one end; slot {:?}, prompts accepted {}, \
+             prompts cancelled {}, call states {states:?}",
+            slot_state(&self.callee),
+            self.accept_probe.accepted.load(Relaxed),
+            self.accept_probe.cancelled.load(Relaxed),
+        );
+    }
+
+    async fn shut_down(self) {
+        self.callee.telepathy.shutdown().await;
+        self.endpoint.close().await;
+    }
+}
+
+/// SESS-01, control: the caller does re-drive the offer the user accepted while it was
+/// parked, and the call connects.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_01_control_a_redrive_answers_a_prompt_accepted_while_parked() {
+    init_test_tracing();
+    let fixture = ScriptedCaller::new().await;
+    let winner = fixture.park_prompt_on_winning_dial().await;
+    let (mut send, mut recv) = accept_scripted_stream(&winner).await;
+    fixture.accept_parked_prompt().await;
+
+    send_scripted_control(&mut send, fixture.offer.clone()).await;
+
+    assert_eq!(
+        read_scripted_control(&mut recv).await,
+        ScriptedControl::hello_ack(fixture.offer_id)
+    );
+    assert_eq!(fixture.accept_probe.opened.load(Relaxed), 1);
+    fixture.shut_down().await;
+}
+
+/// SESS-01: the user accepts a parked prompt and the caller never re-drives the offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_01_a_prompt_accepted_while_parked_ends_when_no_offer_follows() {
+    init_test_tracing();
+    let fixture = ScriptedCaller::new().await;
+    let _winner = fixture.park_prompt_on_winning_dial().await;
+    fixture.accept_parked_prompt().await;
+    let accepted_at = Instant::now();
+
+    let heard = holds_within(
+        || call_ended(&fixture.states).is_some(),
+        CALLEE_OFFER_WINDOW + DEADLINE_SLACK,
+    )
+    .await;
+    println!(
+        "PROBE sess_01 no Hello: {:?} after the accept: slot {:?}, states {:?}",
+        accepted_at.elapsed(),
+        slot_state(&fixture.callee),
+        call_state_snapshot(&fixture.states)
+    );
+
+    fixture.assert_one_end_heard(heard);
+    fixture.shut_down().await;
+}
+
+/// SESS-01: the user accepts a parked prompt and the caller then withdraws the offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_01_a_prompt_accepted_while_parked_ends_when_the_caller_withdraws() {
+    init_test_tracing();
+    let fixture = ScriptedCaller::new().await;
+    let winner = fixture.park_prompt_on_winning_dial().await;
+    let (mut send, _recv) = accept_scripted_stream(&winner).await;
+    fixture.accept_parked_prompt().await;
+
+    send_scripted_control(
+        &mut send,
+        ScriptedControl::Withdraw {
+            offer_id: fixture.offer_id,
+        },
+    )
+    .await;
+    wait_for_slot_idle(&fixture.callee, "the withdrawal releases the slot").await;
+
+    let heard = holds_within(
+        || call_ended(&fixture.states).is_some(),
+        Duration::from_secs(3),
+    )
+    .await;
+    fixture.assert_one_end_heard(heard);
+    fixture.shut_down().await;
+}
+
+/// SESS-01: the user accepts a parked prompt and hangs up before the caller re-drives it.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_01_a_hang_up_after_accepting_a_parked_prompt_frees_the_slot() {
+    init_test_tracing();
+    let fixture = ScriptedCaller::new().await;
+    let _winner = fixture.park_prompt_on_winning_dial().await;
+    fixture.accept_parked_prompt().await;
+
+    let started = Instant::now();
+    fixture.callee.telepathy.end_call().await;
+    let took = started.elapsed();
+    let slot = slot_state(&fixture.callee);
+    let next_call = fixture.callee.telepathy.start_call(&fixture.caller).await;
+    println!("PROBE sess_01 hang-up: end_call {took:?}, slot {slot:?}, next call {next_call:?}");
+
+    assert_eq!(
+        slot,
+        CallSlotState::Idle,
+        "the slot must be free when end_call returns; it took {took:?} and the next call \
+         returned {next_call:?}"
+    );
+    assert!(
+        took < Duration::from_secs(2),
+        "end_call ran into its fallback timeout: {took:?}"
+    );
+    fixture.shut_down().await;
 }
 
 /// C13 (callee, transferred prompt): a prompt adopted by a replacement session

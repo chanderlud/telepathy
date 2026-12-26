@@ -8,27 +8,27 @@ mod outgoing;
 pub(super) use crossing::{CallKind, Refusal, VoidOffers, refusal_for};
 use crossing::{Offering, OfferingStep};
 pub(super) use incoming::IncomingCallArgs;
-pub(super) use outgoing::OutgoingCallArgs;
+pub(super) use outgoing::{OutgoingCallArgs, OutgoingLeg};
 
 use super::idle::SessionIo;
 use crate::internal::Result;
 use crate::internal::call::CallClose;
-use crate::internal::call::slot::{CallSlotSnapshot, PendingDirectCallSlot};
+use crate::internal::call::slot::CallId;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::collision::should_keep_new_session;
 use crate::internal::directory::{DirectoryHandle, Replacement};
 use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage};
 use crate::internal::room::RoomIdentity;
+use crate::internal::session::SessionState;
 use crate::internal::session::Sessions;
-use crate::internal::session::{ControlWriter, SessionState};
 use iroh::PublicKey;
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, sleep_until, timeout};
-use tracing::{debug, info};
+use tracing::debug;
 use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
@@ -47,10 +47,10 @@ where
         io: &SessionIo<'_>,
         peer: PublicKey,
         room: Option<RoomIdentity>,
-        owner: Option<CallSlotSnapshot>,
+        call: Option<CallId>,
     ) -> Result<Option<EarlyCallState>> {
         let Some(room) = room else {
-            return self.calls.setup(peer, owner).await.map(Some);
+            return self.calls.setup(peer, call).await.map(Some);
         };
         let capture = self
             .rooms
@@ -74,7 +74,7 @@ where
     pub(super) async fn perform_call_handshake_dispatch(
         &self,
         io: &mut SessionIo<'_>,
-        pending_slot: &mut Option<PendingDirectCallSlot>,
+        call: Option<CallId>,
         call_state: EarlyCallState,
         expected_room: Option<RoomIdentity>,
         accepted_offer: Option<u64>,
@@ -94,8 +94,13 @@ where
             ))
             .await?;
             Ok(HandshakeDispatch::Completed)
-        } else if let Some(_slot) = pending_slot.take() {
-            match Box::pin(self.calls.call_handshake(io, call_state, accepted_offer)).await {
+        } else if let Some(call) = call {
+            match Box::pin(
+                self.calls
+                    .call_handshake(io, call, call_state, accepted_offer),
+            )
+            .await
+            {
                 Ok(CallClose::Ended) => Ok(HandshakeDispatch::Completed),
                 Ok(CallClose::SessionLost) => Ok(HandshakeDispatch::SessionLost),
                 Err(error) if error.is_session_stopped() => Ok(HandshakeDispatch::SessionStopped),
@@ -136,19 +141,12 @@ where
         peer: PublicKey,
         offer_id: u64,
     ) {
+        debug!(event = "peer_withdrew_offer", peer.id = %peer, offer.id = offer_id);
         directory.withdraw_incoming(peer, offer_id);
-        if directory
-            .prompts()
-            .withdraw(peer, offer_id, &self.call_slot)
-        {
-            info!(event = "parked_accept_transfer_withdrawn", peer.id = %peer, offer.id = offer_id);
-        } else {
-            debug!(event = "offer_withdrawn_without_prompt", peer.id = %peer, offer.id = offer_id);
-        }
     }
 
     /// Waits until `deadline` for a collision replacement for `peer` to materialize
-    /// while the pending outgoing call `owner` could still be re-driven. An installed
+    /// while the pending outgoing `call` could still be re-driven. An installed
     /// replacement (`Replaced`) and a deferred candidate (`CandidateRegistered`) both
     /// stop the wait at once, as does the end of that call.
     ///
@@ -160,7 +158,7 @@ where
         directory: &DirectoryHandle,
         peer: PublicKey,
         session_id: Uuid,
-        owner: CallSlotSnapshot,
+        call: CallId,
         deadline: Instant,
         claim_terminal: bool,
     ) -> PendingOutgoingWait {
@@ -182,7 +180,7 @@ where
                         return PendingOutgoingWait::Elapsed;
                     }
                 }
-                _ = self.call_slot.wait_for_change(owner) => return PendingOutgoingWait::Elapsed,
+                _ = self.call_slot.wait_until_over(call) => return PendingOutgoingWait::Elapsed,
                 _ = sleep_until(deadline) => return PendingOutgoingWait::Elapsed,
             }
         }
@@ -224,19 +222,4 @@ fn session_stopped_goodbye(state: &SessionState) -> ProtocolMessage {
         GoodbyeReason::SessionStopped
     };
     ProtocolMessage::Goodbye { reason }
-}
-
-/// Sends a session-stopped `Goodbye` and releases this negotiation's pending generation.
-pub(super) async fn abort_negotiation_session_stopped(
-    directory: &DirectoryHandle,
-    peer: PublicKey,
-    state: &SessionState,
-    send: &mut ControlWriter,
-    pending_slot: &mut Option<PendingDirectCallSlot>,
-) -> Result<()> {
-    _ = send.enqueue(&session_stopped_goodbye(state));
-    directory
-        .release_pending(peer, state.id, pending_slot, None)
-        .await;
-    Ok(())
 }

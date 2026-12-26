@@ -629,11 +629,11 @@ async fn offers_withdrawn_at_wire_speed_open_only_a_few_prompts() {
         }
     }
 
-    assert_eq!(
-        call.prompts_opened(),
-        3,
-        "a caller may give up on three prompts"
-    );
+    let caller = call.caller.get_peer_id().to_string();
+    let given_up = log_lines_containing(&["accept_prompt_offer_withdrawn", &caller]).len();
+    assert_eq!(given_up, 3, "a caller may give up on three prompts");
+    // One that is withdrawn before the frontend was asked never shows.
+    assert!(call.prompts_opened() <= given_up);
     call.shut_down().await;
 }
 
@@ -1813,5 +1813,59 @@ async fn call_01_an_offer_nobody_redrives_frees_the_slot_at_its_deadline() {
         .await;
     assert_eq!(call.prompts_opened(), 1);
     assert_eq!(call.ends_heard(), 0, "the user never answered this call");
+    call.shut_down().await;
+}
+
+/// The caller's own dial replaces the session under an open prompt, and the caller sends the
+/// same offer again on the new one. The user is asked once and answers there.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_prompt_moves_to_the_callers_replacement_session() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+
+    call.replace_session().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    wait_for_log_line(
+        &[
+            "accept_prompt_transferred",
+            &call.caller.get_peer_id().to_string(),
+        ],
+        "the new session takes the open prompt over",
+    )
+    .await;
+    call.accept_prompt().await;
+
+    assert_eq!(call.prompts_opened(), 1);
+    assert_eq!(call.prompts.cancelled.load(Relaxed), 0);
+    call.shut_down().await;
+}
+
+/// The user declines while the caller is between two sessions, so nobody can tell the caller
+/// yet. The offer is refused without a prompt once it arrives, also after the pause that
+/// follows a decline.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_declined_between_two_sessions_is_refused_when_it_arrives() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+    call.replace_session().await;
+
+    let started = Instant::now();
+    call.callee.telepathy.end_call().await;
+    assert_eq!(call.slot(), CallSlotState::Idle);
+    assert!(started.elapsed() < Duration::from_secs(1));
+    sleep(FIRST_PROMPT_PAUSE).await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::Reject {
+            offer_id: OFFER,
+            reason: ScriptedRejectReason::Declined,
+        }
+    );
+    assert_eq!(call.prompts_opened(), 1);
+    assert_eq!(call.ends_heard(), 0);
     call.shut_down().await;
 }

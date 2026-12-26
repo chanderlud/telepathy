@@ -12,7 +12,7 @@ pub mod session;
 pub(crate) mod video;
 
 use crate::AudioDevice;
-use crate::internal::call::slot::{CallSlot, CallSlotLease, CallSlotSnapshot, CallSlotState};
+use crate::internal::call::slot::{CallId, CallSlot, CallSlotLease, CallSlotState, Exclusive};
 use crate::internal::call::{CallPorts, DirectCalls};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{CallStart, CurrentDirectory, RoomSessions};
@@ -328,24 +328,13 @@ where
         } else if owner.state == CallSlotState::Idle {
             warn!("end_call failed to end anything");
             return;
-        } else if owner.state == CallSlotState::RoomCall && self.rooms.end_call(owner).await {
+        } else if owner.state == CallSlotState::RoomCall && self.rooms.end_call(owner.id()).await {
             debug!("ending room");
-        } else if let Some(peer) = owner.direct_peer {
-            // An offer that has not been answered yet may be parked on the callee's side
-            // by a dial collision; remember the hang-up so a replacement session can
-            // deliver it.
-            if owner.state == CallSlotState::PendingOutgoing {
-                self.directories
-                    .record_withdrawn_offer(peer, owner.generation);
-            }
+        } else if owner.direct_peer.is_some() {
             debug!("ending call");
-            // The call can lose its session at any moment. A hang-up recorded first keeps
-            // it from being held, and one that comes second finds it held.
-            if let Some(current) = self.call_slot.hang_up(owner)
-                && current.state == CallSlotState::AwaitingRedrive
-            {
-                self.directories.hang_up_held_call(current);
-            }
+            self.call_slot.hang_up(owner.id(), |peer, offer_id| {
+                self.directories.record_withdrawn_offer(peer, offer_id);
+            });
         } else {
             warn!("end_call failed to end anything");
             return;
@@ -501,10 +490,10 @@ where
                     ready?;
                 }
             }
-            let Some(lease) = CallSlotLease::acquire(&call_slot, CallSlotState::AudioTest) else {
+            let Some(lease) = CallSlotLease::acquire(&call_slot, Exclusive::AudioTest) else {
                 return Err(ErrorKind::CallAlreadyActive.into());
             };
-            let owner = lease.owner();
+            let call = lease.id();
             // Dropped in this order however the test ends, also when its caller drops it: a
             // test requested once the slot is free must not find this one registered.
             let _running = (registration, lease);
@@ -513,8 +502,7 @@ where
             }
 
             let peer_id = SecretKey::generate().public();
-            let result =
-                Self::run_audio_test(&devices, &callbacks, owner, peer_id, &end_call).await;
+            let result = Self::run_audio_test(&devices, &callbacks, call, peer_id, &end_call).await;
 
             audio.reset_peer_output_volume(&peer_id)?;
             result
@@ -524,7 +512,7 @@ where
     async fn run_audio_test(
         devices: &AudioDevices<H>,
         callbacks: &C,
-        owner: CallSlotSnapshot,
+        call: CallId,
         peer_id: PublicKey,
         end_call: &Arc<Notify>,
     ) -> Result<()> {
@@ -532,7 +520,7 @@ where
         let capture = tokio::select! {
             biased;
             _ = end_call.notified() => return Ok(()),
-            capture = devices.plan_call_capture(Some(owner)) => capture,
+            capture = devices.plan_call_capture(Some(call)) => capture,
         };
         match capture {
             Ok(capture) => {
@@ -548,7 +536,7 @@ where
                 async {
                     let mut audio = devices
                         .start_call_audio(
-                            owner,
+                            call,
                             &audio_config,
                             None,
                             end_call,

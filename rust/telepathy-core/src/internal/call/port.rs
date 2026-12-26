@@ -4,7 +4,7 @@
 //! is still open, so nothing queued for one call can reach the next.
 
 use crate::internal::call::slot::CallSlot;
-use crate::internal::call::slot::{CallSlotSnapshot, CallSlotState};
+use crate::internal::call::slot::{CallId, CallSlotState};
 use crate::internal::directory::CurrentDirectory;
 use crate::internal::error::{Error, ErrorKind};
 use crate::internal::messages::{Attachment, ProtocolMessage};
@@ -72,7 +72,7 @@ impl OutgoingChat {
 /// The sending half of a call's port.
 #[derive(Clone, Debug)]
 pub(crate) struct CallPort {
-    owner: CallSlotSnapshot,
+    owner: CallId,
     chat: Sender<OutgoingChat>,
     video: Sender<VideoCommand>,
 }
@@ -86,7 +86,7 @@ pub(crate) struct CallInbox {
 
 impl CallPort {
     /// Opens a port for the call that owns `owner`.
-    pub(crate) fn open(owner: CallSlotSnapshot) -> (Self, CallInbox) {
+    pub(crate) fn open(owner: CallId) -> (Self, CallInbox) {
         let (chat, chat_receiver) = channel(CALL_CHAT_CAPACITY);
         let (video, video_receiver) = channel(CALL_VIDEO_CAPACITY);
         (
@@ -98,7 +98,7 @@ impl CallPort {
         )
     }
 
-    pub(crate) fn owner(&self) -> CallSlotSnapshot {
+    pub(crate) fn owner(&self) -> CallId {
         self.owner
     }
 
@@ -144,26 +144,17 @@ impl CallPorts {
     /// and the current session for `peer` must have registered a port for the
     /// same owner that it has not closed.
     pub(crate) async fn open_port(&self, peer: PublicKey) -> Option<CallPort> {
-        let owner = self.call_slot.snapshot();
-        if owner.state != CallSlotState::ActiveDirect || owner.direct_peer != Some(peer) {
+        let call = self.call_slot.snapshot();
+        if call.state != CallSlotState::ActiveDirect || call.direct_peer != Some(peer) {
             return None;
         }
-        self.directories.session(&peer).await?.call_port(owner)
+        self.directories.session(&peer).await?.call_port(call.id())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use iroh::SecretKey;
-
-    fn owner(generation: u64) -> CallSlotSnapshot {
-        CallSlotSnapshot {
-            state: CallSlotState::ActiveDirect,
-            direct_peer: Some(SecretKey::generate().public()),
-            generation,
-        }
-    }
 
     fn chat(text: &str) -> OutgoingChat {
         OutgoingChat::new(text.to_string(), Vec::new())
@@ -171,7 +162,7 @@ mod tests {
 
     #[tokio::test]
     async fn closing_the_inbox_fails_a_send_waiting_for_capacity() {
-        let (port, mut inbox) = CallPort::open(owner(7));
+        let (port, mut inbox) = CallPort::open(CallId(7));
         for index in 0..CALL_CHAT_CAPACITY {
             port.send_chat(chat(&format!("Takt {index} — ♩ = 96")))
                 .await
