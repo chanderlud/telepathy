@@ -346,19 +346,30 @@ impl<'a> CallVideo<'a> {
                 send.enqueue(&ProtocolMessage::video(withdraw))?;
             }
             VideoCommand::Stop { session_id, result } => {
-                let stopped = self
+                let stopping = self
                     .sessions
-                    .stop(session_id, VideoTerminalReason::Stopped)
+                    .begin_stop(session_id, VideoTerminalReason::Stopped)
                     .await;
                 self.offers.take_if(|offer| offer.session_id == session_id);
-                if stopped.is_none() {
+                let Some(stopping) = stopping else {
                     let _ = result.send(VideoStopOutcome::NotFound);
                     return Ok(());
+                };
+                let first = stopping.is_first();
+                // The user hears that the share stopped once its process has exited. The
+                // call goes on meanwhile.
+                spawn_task(async move {
+                    stopping.finished().await;
+                    let _ = result.send(if first {
+                        VideoStopOutcome::Stopped
+                    } else {
+                        VideoStopOutcome::NotFound
+                    });
+                });
+                if first {
+                    let control = VideoControl::stop(session_id, VideoTerminalReason::Stopped);
+                    send.enqueue(&ProtocolMessage::video(control))?;
                 }
-                let control = VideoControl::stop(session_id, VideoTerminalReason::Stopped);
-                let sent = send.enqueue(&ProtocolMessage::video(control));
-                let _ = result.send(VideoStopOutcome::Stopped);
-                sent?;
             }
         }
         Ok(())
@@ -377,9 +388,9 @@ impl<'a> CallVideo<'a> {
                 self.offers.take_if(|offer| offer.session_id == session_id);
                 if self
                     .sessions
-                    .stop(session_id, VideoTerminalReason::Failed)
+                    .begin_stop(session_id, VideoTerminalReason::Failed)
                     .await
-                    .is_some()
+                    .is_some_and(|stopping| stopping.is_first())
                 {
                     return Some(VideoControl::stop(session_id, VideoTerminalReason::Failed));
                 }
@@ -423,7 +434,7 @@ impl<'a> CallVideo<'a> {
                     self.admission = None;
                 }
                 self.offers.take_if(|offer| offer.session_id == session_id);
-                self.sessions.stop(session_id, reason).await;
+                self.sessions.begin_stop(session_id, reason).await;
                 None
             }
         }
@@ -462,6 +473,7 @@ impl<'a> CallVideo<'a> {
         }
         let deadline = Instant::now() + VIDEO_NEGOTIATION_TIMEOUT;
         let config = self.config;
+        let sessions = self.sessions;
         self.admission = Some(VideoAdmission {
             session_id,
             descriptor,
@@ -470,7 +482,10 @@ impl<'a> CallVideo<'a> {
                 select! {
                     biased;
                     _ = sleep_until(deadline) => Err(VideoUnavailable::RuntimeUnavailable),
-                    prepared = config.prepare_video_receiver(descriptor) => prepared,
+                    prepared = async {
+                        sessions.receiver_vacated(descriptor.source()).await;
+                        config.prepare_video_receiver(descriptor).await
+                    } => prepared,
                 }
             }),
         });

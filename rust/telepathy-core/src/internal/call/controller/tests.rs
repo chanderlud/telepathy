@@ -491,3 +491,128 @@ async fn hang_up_answers_a_blocked_video_start_and_closes_chat() {
     );
     call.finish().await;
 }
+
+/// Who stops the running share before the call is probed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum StoppedBy {
+    Nobody,
+    LocalUser,
+    Peer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Probe {
+    Chat,
+    HangUp,
+}
+
+/// A gated worker stands in for an FFmpeg process that is slow
+/// to exit. It finishes only once the test releases it. Returns whether the
+/// probe reached the peer before the release.
+async fn probe_reaches_peer_while_worker_finishes(stopped_by: StoppedBy, probe: Probe) -> bool {
+    const HOLD: Duration = Duration::from_secs(2);
+    let mut call = DirectCall::connect(None).await;
+    let peer = call.client.id();
+    let state = call.handle.directories.session(&peer).await.unwrap();
+    let session_id = VideoSessionId::new();
+    let launch = state
+        .video
+        .admit(session_id, display(1280, 720))
+        .await
+        .unwrap();
+    let (cancelled, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let worker = {
+        let (stop, cancelled, release) = (
+            launch.cancellation().clone(),
+            cancelled.clone(),
+            release.clone(),
+        );
+        async move {
+            stop.cancelled().await;
+            cancelled.notify_one();
+            release.notified().await;
+            crate::types::VideoTerminalReason::Stopped
+        }
+    };
+    assert!(state.video.install(&launch, worker).await);
+    let identity = crate::types::VideoSessionIdentity {
+        peer_id: peer.to_string(),
+        session_id,
+    };
+    let DirectCall {
+        handle,
+        contact,
+        send,
+        recv,
+        ..
+    } = &mut call;
+    if stopped_by == StoppedBy::Peer {
+        let stop = VideoControl::stop(session_id, crate::types::VideoTerminalReason::Stopped);
+        write_message(send, &ProtocolMessage::video(stop))
+            .await
+            .unwrap();
+    }
+    let stopping = async {
+        if stopped_by == StoppedBy::LocalUser {
+            handle.stop_video_source(identity).await;
+        }
+    };
+    let probing = async {
+        if stopped_by != StoppedBy::Nobody {
+            timeout(Duration::from_secs(10), cancelled.notified())
+                .await
+                .expect("the share is stopping");
+        }
+        let started = std::time::Instant::now();
+        let acting = async {
+            match probe {
+                Probe::Chat => {
+                    let mut chat = handle.build_chat(contact, "Hörst du mich? 👋".into(), vec![]);
+                    handle.send_chat(&mut chat).await.unwrap();
+                }
+                Probe::HangUp => handle.end_call().await,
+            }
+        };
+        let observing = async {
+            loop {
+                match (
+                    probe,
+                    read_message(recv)
+                        .await
+                        .expect("the control stream is open"),
+                ) {
+                    (Probe::Chat, ProtocolMessage::Chat { .. })
+                    | (Probe::HangUp, ProtocolMessage::Goodbye { .. }) => break started.elapsed(),
+                    _ => {}
+                }
+            }
+        };
+        let releasing = async {
+            tokio::time::sleep(HOLD).await;
+            release.notify_one();
+        };
+        let ((), arrived, ()) = tokio::join!(acting, observing, releasing);
+        arrived < HOLD
+    };
+    let ((), before_release) = tokio::join!(stopping, probing);
+    if probe == Probe::Chat {
+        call.finish().await;
+    } else {
+        call.close().await;
+    }
+    before_release
+}
+
+/// MEDIA-01: stopping a share must not hold up the rest of the call until the share's
+/// process has exited.
+#[tokio::test(flavor = "multi_thread")]
+async fn media_01_a_stopping_share_holds_up_neither_chat_nor_a_hang_up() {
+    for stopped_by in [StoppedBy::Nobody, StoppedBy::LocalUser, StoppedBy::Peer] {
+        for probe in [Probe::Chat, Probe::HangUp] {
+            assert!(
+                probe_reaches_peer_while_worker_finishes(stopped_by, probe).await,
+                "{probe:?} waited for the worker of a share stopped by {stopped_by:?}"
+            );
+        }
+    }
+}
