@@ -276,6 +276,7 @@ async def test_microphone_opened_too_late_for_a_held_call_closes(
 ) -> None:
     app = await open_app("ingrid-browser")
     cli = await _pair_with_waiting_winning_dial(app, start_cli, discovery)
+    browser_peer_id = await app.own_peer_id()
     await app.hold_microphone()
 
     await cli.command("start_call", contact_id="browser")
@@ -290,10 +291,7 @@ async def test_microphone_opened_too_late_for_a_held_call_closes(
     await cli.process.crash()
     restarted = await start_cli("tomas-cli-restarted", same_identity_as=cli)
     await restarted.command(
-        "add_contact",
-        id="browser",
-        nickname="Ingrid Sørensen",
-        peer_id=await app.own_peer_id(),
+        "add_contact", id="browser", nickname="Ingrid Sørensen", peer_id=browser_peer_id
     )
     await restarted.command("start_session", contact_id="browser")
     await app.expect_microphone_tracks("live", "ended")

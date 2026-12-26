@@ -616,13 +616,17 @@ fn deactivate_audio_session() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use telepathy_audio::devices::{MockAudioHost, MockAudioInput};
     use telepathy_audio::internal::traits::AudioOutput;
     use tokio::sync::mpsc::unbounded_channel;
 
     /// A speaker whose write blocks until the test ends it.
     #[derive(Clone)]
-    struct BlockedSpeaker(kanal::Receiver<()>);
+    struct BlockedSpeaker {
+        release: kanal::Receiver<()>,
+        entered: Arc<AtomicBool>,
+    }
 
     impl AudioOutput for BlockedSpeaker {
         fn is_full(&self) -> bool {
@@ -633,7 +637,8 @@ mod tests {
             &mut self,
             samples: &[f32],
         ) -> std::result::Result<usize, telepathy_audio::Error> {
-            let _ = self.0.recv();
+            self.entered.store(true, Relaxed);
+            let _ = self.release.recv();
             Ok(samples.len())
         }
     }
@@ -643,7 +648,11 @@ mod tests {
     async fn a_stalled_speaker_holds_at_most_a_second_of_audio() {
         for (sample_rate, frames) in [(16_000, 33), (48_000, 100), (96_000, 200)] {
             let (release, blocked) = kanal::unbounded();
-            let speaker = BlockedSpeaker(blocked);
+            let entered = Arc::new(AtomicBool::new(false));
+            let speaker = BlockedSpeaker {
+                release: blocked,
+                entered: entered.clone(),
+            };
             let host = MockAudioHost::new(MockAudioInput::default(), 48_000, speaker, 48_000);
             let controls = AudioControls::new(&crate::types::CodecConfig::new(false, false, 5.0));
             let devices = AudioDevices::new(host, Arc::new(controls), &CallSlot::default());
@@ -659,11 +668,18 @@ mod tests {
                 .await
                 .unwrap();
             let sender = output.sender();
-
-            for _ in 0..6_000 {
+            let send = || {
                 sender
                     .try_send(Bytes::from_static(&[1; 960]))
-                    .expect("a full queue must not look like a closed one");
+                    .expect("a full queue must not look like a closed one")
+            };
+
+            while !entered.load(Relaxed) {
+                send();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            for _ in 0..6_000 {
+                send();
             }
 
             assert_eq!(sender.len(), frames, "at {sample_rate} Hz");
