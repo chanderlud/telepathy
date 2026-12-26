@@ -40,7 +40,7 @@ pub(crate) struct RuntimeIntent {
     pub(crate) identity_session_gate: Arc<Mutex<()>>,
 
     /// Network configuration for p2p connections
-    pub(super) network_config: NetworkConfig,
+    pub(crate) network_config: NetworkConfig,
 }
 
 impl RuntimeIntent {
