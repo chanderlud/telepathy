@@ -72,6 +72,7 @@ class NativePeer:
     name: str
     process: CliProcess
     peer_id: str
+    secret_key: str
 
     async def command(self, cmd: str, **args: Any) -> dict:
         response = await self.process.send({"cmd": cmd, "args": args})
