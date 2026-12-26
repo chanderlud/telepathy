@@ -131,3 +131,36 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: pages deploy web-artifact/telepathy --project-name=telepathy --branch=main
+
+  update_website:
+    name: Update telepathy.nexus
+    needs:
+      - checks_passed
+      - publish_release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    steps:
+      # The key is a deploy key that can only write to the website's repository.
+      # Cloudflare builds and deploys the site when its main branch changes.
+      - uses: actions/checkout@v7
+        with:
+          repository: chanderlud/telepathy-nexus
+          ssh-key: ${{ secrets.WEBSITE_DEPLOY_KEY }}
+
+      - name: Point the website at this release
+        env:
+          TAG: ${{ needs.checks_passed.outputs.tag }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          npm run update-release -- "$TAG"
+          if git diff --quiet; then
+            echo "The website already describes $TAG."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --all --message "Update to Telepathy $TAG"
+          git push
