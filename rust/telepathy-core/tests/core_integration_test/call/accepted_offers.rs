@@ -1074,13 +1074,8 @@ async fn a_call_moves_to_a_session_that_waited_behind_the_old_one() {
     call.shut_down().await;
 }
 
-/// The user is in the accepted call, and the caller's second connection waits behind it
-/// with the same offer and then a hang-up already read. Losing the first connection
-/// promotes the second.
-async fn promote_with_buffered_goodbye(
-    call: &mut ScriptedCall,
-    reason: u32,
-) -> (Connection, ScriptedSend, ScriptedRecv) {
+/// Starts an accepted call and waits for a second connection to buffer its offer.
+async fn open_waiting_offer(call: &mut ScriptedCall) -> (Connection, ScriptedSend, ScriptedRecv) {
     call.send(ScriptedControl::hello(OFFER)).await;
     call.prompts.wait_opened().await;
     call.accept_prompt().await;
@@ -1094,9 +1089,24 @@ async fn promote_with_buffered_goodbye(
         "the waiting session reads the offer",
     )
     .await;
+    (connection, send, recv)
+}
+
+/// Promotes the waiting connection after both the offer and Goodbye were buffered.
+async fn promote_with_buffered_goodbye(
+    call: &mut ScriptedCall,
+    reason: u32,
+) -> (Connection, ScriptedSend, ScriptedRecv) {
+    let (connection, mut send, recv) = open_waiting_offer(call).await;
     send_scripted_control(&mut send, ScriptedControl::Goodbye { reason }).await;
-    // Nothing reports the second buffered frame. Loopback delivers it well within this.
-    sleep(Duration::from_millis(500)).await;
+    wait_for_log_line(
+        &[
+            "session_candidate_followup_buffered",
+            &call.caller.get_peer_id().to_string(),
+        ],
+        "the waiting session reads the Goodbye before promotion",
+    )
+    .await;
     call.connection.close(0u32.into(), b"path lost");
     (connection, send, recv)
 }
@@ -1138,7 +1148,17 @@ async fn sess_04_a_replacement_goodbye_buffered_behind_an_offer_holds_the_call()
         read_scripted_control(&mut recv).await,
         ScriptedControl::hello_ack(OFFER)
     );
-    sleep(Duration::from_secs(3)).await;
+    let promoted_session = call
+        .callee
+        .telepathy
+        .session_id(&call.caller.get_peer_id())
+        .await
+        .expect("the promoted session answered the offer");
+    wait_for_log_line(
+        &["accepted_call_held", &promoted_session.to_string()],
+        "the promoted session held the call because of the replacement Goodbye",
+    )
+    .await;
     assert_eq!(call.slot(), CallSlotState::AwaitingRedrive);
     call.shut_down().await;
 }
@@ -1147,13 +1167,7 @@ async fn sess_04_a_replacement_goodbye_buffered_behind_an_offer_holds_the_call()
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_04_control_a_hang_up_after_promotion_ends_the_call() {
     let mut call = ScriptedCall::connected_sorting_last().await;
-    call.send(ScriptedControl::hello(OFFER)).await;
-    call.prompts.wait_opened().await;
-    call.accept_prompt().await;
-    let (_connection, mut send, mut recv) =
-        open_scripted_session(&call.endpoint, call.callee_id).await;
-    send_scripted_control(&mut send, ScriptedControl::hello(OFFER)).await;
-    sleep(Duration::from_millis(500)).await;
+    let (_connection, mut send, mut recv) = open_waiting_offer(&mut call).await;
     call.connection.close(0u32.into(), b"path lost");
     assert_eq!(
         read_scripted_control(&mut recv).await,
@@ -1169,14 +1183,17 @@ async fn sess_04_control_a_hang_up_after_promotion_ends_the_call() {
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_04_control_a_buffered_withdrawal_is_not_skipped() {
     let mut call = ScriptedCall::connected_sorting_last().await;
-    call.send(ScriptedControl::hello(OFFER)).await;
-    call.prompts.wait_opened().await;
-    call.accept_prompt().await;
-    let (_connection, mut send, mut recv) =
-        open_scripted_session(&call.endpoint, call.callee_id).await;
-    send_scripted_control(&mut send, ScriptedControl::hello(OFFER)).await;
+    let (_connection, mut send, mut recv) = open_waiting_offer(&mut call).await;
     send_scripted_control(&mut send, ScriptedControl::Withdraw { offer_id: OFFER }).await;
-    sleep(Duration::from_millis(500)).await;
+    wait_for_log_line(
+        &[
+            "session_candidate_offer_withdrawn",
+            &call.caller.get_peer_id().to_string(),
+            &OFFER.to_string(),
+        ],
+        "the waiting session processes the Withdraw before promotion",
+    )
+    .await;
     call.connection.close(0u32.into(), b"path lost");
     call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
     call.hears_one_end().await;
