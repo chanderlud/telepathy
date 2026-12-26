@@ -19,6 +19,3 @@ String roomHash({required List<String> peers}) =>
 
 bool validatePeerId({required String peerId}) =>
     RustLib.instance.api.crateFlutterUtilsValidatePeerId(peerId: peerId);
-
-Future<bool> screenshareAvailable() =>
-    RustLib.instance.api.crateFlutterUtilsScreenshareAvailable();

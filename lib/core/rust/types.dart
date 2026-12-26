@@ -12,7 +12,7 @@ part 'types.freezed.dart';
 // These functions are ignored because they are not marked as `pub`: `clamp_contact_output_volume`, `contact_output_volume_from_parts`, `contact_output_volume_in_range`, `field_error`, `formats`, `new`, `parse_bind_addresses`, `poison_field_error`, `prepare_video_receiver`, `prepare_video_sender`, `relay_map_from_urls`, `serialize_timestamp_rfc3339_utc`, `video_capabilities`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ScreenshareConfigDisk`, `VideoCapabilities`, `VideoCapabilityAvailability`, `VideoSourceCapability`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `hash`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `speedy_convert_slice_endianness`, `speedy_convert_slice_endianness`, `speedy_flip_endianness`, `speedy_flip_endianness`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_slice_as_bytes`, `speedy_slice_as_bytes`, `speedy_slice_from_bytes`, `speedy_slice_from_bytes`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`
-// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `set_address_lookup`, `set_relay_map`, `set_tls_config`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `get_peer_id`, `set_address_lookup`, `set_relay_map`, `set_tls_config`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Capabilities>>
 abstract class Capabilities implements RustOpaqueInterface {
@@ -28,17 +28,11 @@ abstract class Capabilities implements RustOpaqueInterface {
 abstract class ChatMessage implements RustOpaqueInterface {
   List<(String, Uint8List)> attachments();
 
-  PublicKey get receiver;
-
   String get text;
-
-  set receiver(PublicKey receiver);
 
   set text(String text);
 
   void clearAttachments();
-
-  bool isSender({required String identity});
 
   String time();
 }
@@ -88,8 +82,6 @@ abstract class Contact implements RustOpaqueInterface {
           nickname: nickname,
           peerId: peerId,
           outputVolume: outputVolume);
-
-  Future<PublicKey> getPeerId();
 
   String id();
 
@@ -374,12 +366,6 @@ enum ManagerState {
 /// enum (rather than only a free-form message) lets the frontend route the
 /// error to the corresponding input.
 enum NetworkConfigField {
-  /// The supplied listen port is not representable as a `u16`. The
-  /// rust setter takes `u16` so the frontend validator should already
-  /// have caught this, but the variant is kept for completeness in
-  /// case a future caller bypasses validation.
-  listenPort,
-
   /// One or more bind addresses failed to parse as an `IpAddr`.
   bindAddresses,
 
@@ -388,12 +374,6 @@ enum NetworkConfigField {
 
   /// The DNS endpoint failed to parse as a [`SocketAddr`].
   dnsEndpoint,
-
-  /// The DNS origin domain is invalid. The current rust setter does
-  /// not validate the origin domain itself, but the variant is
-  /// reserved for future tightening and lets the frontend surface a
-  /// targeted error rather than a generic message.
-  dnsOriginDomain,
 
   /// The Pkarr relay URL failed to parse as a [`url::Url`].
   pkarrRelay,

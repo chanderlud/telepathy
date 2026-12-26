@@ -27,9 +27,8 @@ final Uint8List _png = base64Decode(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
 
 /// A message the local user sent, as the backend builds it for sending.
-FakeChatMessage _sent(String text, {FakeContact? to}) => FakeChatMessage(
+FakeChatMessage _sent(String text) => FakeChatMessage(
       text: text,
-      senderPeerId: (to ?? _ada).peerId(),
       time: '09:41',
     );
 
@@ -90,7 +89,7 @@ void main() {
       () async {
     final File sent = File('/home/ada/Documents/budget.pdf');
     chat.messageSent(
-      _sent('Here is the budget', to: _grace),
+      _sent('Here is the budget'),
       sentText: 'Here is the budget',
       sentAttachments: [('budget.pdf', _bytes('mine'), file: sent)],
     );
