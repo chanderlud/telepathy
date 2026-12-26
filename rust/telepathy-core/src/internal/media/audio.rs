@@ -27,6 +27,10 @@ use tracing::{debug, error, warn};
 /// direct calls.
 const ROOM_CODEC: CodecOptions = (true, true, 5_f32);
 
+/// The rate noise suppression works at. It also stands in for a microphone rate
+/// that peers refuse.
+const STANDARD_SAMPLE_RATE: u32 = 48_000;
+
 /// Device access for a call or room. Workers share live controls without
 /// retaining the runtime or session directory.
 #[derive(Clone)]
@@ -261,16 +265,17 @@ impl<H: AudioHost> AudioDevices<H> {
         // Held through the query, so the setups of a replaced session and of its
         // replacement ask the device one after the other.
         let input_device = audio.input_device.lock().await;
-        // rnnoise requires a 48kHz sample rate
         let sample_rate = if denoise.is_some() {
-            48_000
+            STANDARD_SAMPLE_RATE
         } else {
-            cfg_if::cfg_if! {
-                if #[cfg(target_family = "wasm")] {
-                    input_sample_rate
-                } else {
-                    self.host.input_sample_rate(input_device.as_deref())?
-                }
+            #[cfg(target_family = "wasm")]
+            let device_rate = input_sample_rate;
+            #[cfg(not(target_family = "wasm"))]
+            let device_rate = self.host.input_sample_rate(input_device.as_deref())?;
+            if AudioHeader::accepts_sample_rate(device_rate) {
+                device_rate
+            } else {
+                STANDARD_SAMPLE_RATE
             }
         };
 

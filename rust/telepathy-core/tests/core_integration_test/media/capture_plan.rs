@@ -26,8 +26,9 @@ struct QueryGate {
 type DeviceLog = Arc<Mutex<Vec<(Option<String>, u32)>>>;
 
 /// Two microphones with different rates. Both capture the same 440 Hz tone.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct TwoMicrophones {
+    headset_rate: u32,
     /// Makes the headset the system default, which no Telepathy setting shows.
     headset_is_default: Arc<AtomicBool>,
     queries: DeviceLog,
@@ -36,10 +37,23 @@ struct TwoMicrophones {
     playback: Playback,
 }
 
+impl Default for TwoMicrophones {
+    fn default() -> Self {
+        Self {
+            headset_rate: HEADSET_RATE,
+            headset_is_default: Default::default(),
+            queries: Default::default(),
+            opened: Default::default(),
+            gate: None,
+            playback: Playback::default(),
+        }
+    }
+}
+
 impl TwoMicrophones {
     fn rate_of(&self, device: Option<&str>) -> u32 {
         if device == Some(HEADSET) || self.headset_is_default.load(Relaxed) {
-            HEADSET_RATE
+            self.headset_rate
         } else {
             DEFAULT_SAMPLE_RATE
         }
@@ -184,13 +198,20 @@ enum Change {
 }
 
 async fn direct_call_pitch(change: Change) -> f64 {
+    direct_call_pitch_with(change, HEADSET_RATE).await
+}
+
+async fn direct_call_pitch_with(change: Change, headset_rate: u32) -> f64 {
     init_test_tracing();
     let relay_map = shared_relay_map();
     let codec = CodecConfig::new(false, false, 5.0);
     let (key_a, key_b) = (SecretKey::generate(), SecretKey::generate());
     let contact_a = Contact::new("Amara Osei".into(), key_a.public().to_string()).unwrap();
     let contact_b = Contact::new("Søren Ødegård".into(), key_b.public().to_string()).unwrap();
-    let microphones = TwoMicrophones::default();
+    let microphones = TwoMicrophones {
+        headset_rate,
+        ..Default::default()
+    };
     let listener = TwoMicrophones::default();
     let accept = PendingAcceptProbe::default();
     let caller = build_client(
@@ -264,6 +285,14 @@ async fn media_03_control_headset_selected_before_a_direct_call() {
 #[tokio::test(flavor = "multi_thread")]
 async fn media_03_direct_call_headset_selected_while_ringing() {
     assert_tone(direct_call_pitch(Change::HeadsetWhileRinging).await);
+}
+
+/// AUDIOX-03: a peer refuses to play these rates, so they are not announced.
+#[tokio::test(flavor = "multi_thread")]
+async fn audiox_03_microphone_rates_that_a_peer_refuses_are_resampled() {
+    for headset_rate in [8_000, 176_400, 192_000] {
+        assert_tone(direct_call_pitch_with(Change::HeadsetBeforeCall, headset_rate).await);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
