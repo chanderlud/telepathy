@@ -30,6 +30,9 @@ The accept prompt was a callback, and its return value was the user's answer. Wh
 the core stopped waiting for that value. The app could not know, so it showed a call as connecting
 that did not exist. A call on screen makes the app decline the next caller.
 
+The app later checked the offer once more after Accept, which made this rare. An offer that ended
+between that check and the core's receipt of the answer still left the app waiting.
+
 No event said which call it belonged to either. Dart numbered its own attempts and compared the
 number after every `await`.
 
