@@ -124,7 +124,7 @@ impl<H: AudioHost> AudioDevices<H> {
         let audio = &self.controls;
         let (codec_enabled, vbr, residual_bits) = codec_options;
         // Channel for receiving processed audio data
-        let (sender, receiver) = kanal::unbounded_async();
+        let (sender, receiver) = kanal::bounded_async(LIVE_QUEUE_FRAMES);
         let reporter = StreamReporter::new(
             AudioStreamDirection::Input,
             stream_error,
@@ -195,7 +195,7 @@ impl<H: AudioHost> AudioDevices<H> {
         let audio = &self.controls;
         let device_id = audio.output_device.lock().await.clone();
         // Create the input channel
-        let (sender, receiver) = kanal::unbounded();
+        let (sender, receiver) = kanal::bounded(LIVE_QUEUE_FRAMES);
         // Get the shared volume multiplier
         let output_volume = audio.output_volume_for_peer(peer)?;
         let reporter = StreamReporter::new(AudioStreamDirection::Output, stream_error, end_call);
@@ -453,6 +453,11 @@ impl<I> InputHelper<I> {
     }
 }
 
+/// How many 10 ms frames can wait between an audio processor and the network. Past a
+/// second, live audio is too old to be worth playing, so new frames are dropped until
+/// the reader catches up.
+const LIVE_QUEUE_FRAMES: usize = 100;
+
 /// An `AudioDataSink` backed by a `kanal` channel.
 struct KanalSink {
     sender: kanal::Sender<Bytes>,
@@ -468,7 +473,11 @@ impl KanalSink {
 
 impl AudioDataSink for KanalSink {
     fn send(&self, data: Bytes) -> std::result::Result<(), ClosedOrFailed> {
-        self.sender.send(data).map_err(|_| ClosedOrFailed::Closed)
+        // The frame is dropped when the queue is full. Waiting would stall the device.
+        self.sender
+            .try_send(data)
+            .map(|_queued| ())
+            .map_err(|_| ClosedOrFailed::Closed)
     }
 }
 
@@ -533,8 +542,27 @@ pub(crate) async fn loopback(
     }
 }
 
+/// The device's audio session, which is active until this is dropped. Only iOS has
+/// one. Take it before the streams open, so a failed setup gives it back.
+pub(crate) struct AudioSession(());
+
+impl AudioSession {
+    pub(crate) fn activate() -> Self {
+        #[cfg(target_os = "ios")]
+        configure_audio_session();
+        Self(())
+    }
+}
+
+impl Drop for AudioSession {
+    fn drop(&mut self) {
+        #[cfg(target_os = "ios")]
+        deactivate_audio_session();
+    }
+}
+
 #[cfg(target_os = "ios")]
-pub(crate) fn configure_audio_session() {
+fn configure_audio_session() {
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{class, msg_send};
     use objc2_foundation::ns_string;
@@ -569,7 +597,7 @@ pub(crate) fn configure_audio_session() {
 }
 
 #[cfg(target_os = "ios")]
-pub(crate) fn deactivate_audio_session() {
+fn deactivate_audio_session() {
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{class, msg_send};
 
@@ -582,5 +610,79 @@ pub(crate) fn deactivate_audio_session() {
         if success == Bool::NO {
             tracing::error!("Failed to deactivate AVAudioSession.");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use telepathy_audio::devices::{MockAudioHost, MockAudioInput};
+    use telepathy_audio::internal::traits::AudioOutput;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    /// A speaker whose write blocks until the test ends it.
+    #[derive(Clone)]
+    struct BlockedSpeaker(kanal::Receiver<()>);
+
+    impl AudioOutput for BlockedSpeaker {
+        fn is_full(&self) -> bool {
+            false
+        }
+
+        fn write_samples(
+            &mut self,
+            samples: &[f32],
+        ) -> std::result::Result<usize, telepathy_audio::Error> {
+            let _ = self.0.recv();
+            Ok(samples.len())
+        }
+    }
+
+    /// MEDIAX-03: a minute of audio arrives while the output processor is stalled.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stalled_speaker_holds_at_most_a_second_of_audio() {
+        let (release, blocked) = kanal::unbounded();
+        let speaker = BlockedSpeaker(blocked);
+        let host = MockAudioHost::new(MockAudioInput::default(), 48_000, speaker, 48_000);
+        let controls = AudioControls::new(&crate::types::CodecConfig::new(false, false, 5.0));
+        let devices = AudioDevices::new(host, Arc::new(controls), &CallSlot::default());
+        let mut output = devices
+            .setup_output(
+                iroh::SecretKey::generate().public(),
+                48_000.0,
+                false,
+                &StatisticsCollectorState::new(None),
+                Arc::default(),
+                unbounded_channel().0,
+            )
+            .await
+            .unwrap();
+        let sender = output.sender();
+
+        for _ in 0..6_000 {
+            sender
+                .try_send(Bytes::from_static(&[1; 960]))
+                .expect("a full queue must not look like a closed one");
+        }
+
+        assert_eq!(sender.len(), LIVE_QUEUE_FRAMES);
+        drop(release);
+    }
+
+    #[test]
+    fn a_microphone_nobody_reads_drops_new_frames_and_keeps_running() {
+        let (sender, receiver) = kanal::bounded_async(LIVE_QUEUE_FRAMES);
+        let sink = KanalSink::new(sender);
+        for frame in 0..=LIVE_QUEUE_FRAMES {
+            let frame = Bytes::from(frame.to_be_bytes().to_vec());
+            assert!(sink.send(frame).is_ok(), "a full queue is not an error");
+        }
+
+        assert_eq!(receiver.len(), LIVE_QUEUE_FRAMES);
+        let receiver = receiver.to_sync();
+        let first = receiver.recv().unwrap();
+        assert_eq!(first, 0_usize.to_be_bytes().as_slice(), "the order is kept");
+        drop(receiver);
+        assert!(sink.send(Bytes::new()).is_err());
     }
 }

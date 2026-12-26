@@ -5,9 +5,9 @@ use crate::internal::Result;
 use crate::internal::call::slot::CallId;
 use crate::internal::error::{AudioStreamError, Error};
 use crate::internal::frontend_events::FrontendEvents;
-use crate::internal::media::audio::{AudioDevices, InputHelper, OutputHelper, loopback};
-#[cfg(target_os = "ios")]
-use crate::internal::media::audio::{configure_audio_session, deactivate_audio_session};
+use crate::internal::media::audio::{
+    AudioDevices, AudioSession, InputHelper, OutputHelper, loopback,
+};
 use crate::internal::media::connections::{ConstConnection, audio_input, audio_output};
 use crate::internal::media::statistics::{StatisticsReporter, statistics_collector};
 use crate::internal::media::{EarlyCallState, StatisticsCollectorState};
@@ -39,6 +39,7 @@ pub(crate) struct CallAudio<H: AudioHost> {
     reporter: StatisticsReporter,
     stop: CancellationToken,
     network: Option<(NetworkWorker, NetworkWorker)>,
+    session: AudioSession,
 }
 
 impl<H: AudioHost + Clone> AudioDevices<H> {
@@ -54,9 +55,7 @@ impl<H: AudioHost + Clone> AudioDevices<H> {
         end_call: &Arc<Notify>,
         events: FrontendEvents,
     ) -> Result<CallAudio<H>> {
-        // on ios the audio session must be configured
-        #[cfg(target_os = "ios")]
-        configure_audio_session();
+        let audio_session = AudioSession::activate();
 
         let statistics_state = StatisticsCollectorState::new(session);
         let loss = Arc::clone(&statistics_state.loss);
@@ -107,6 +106,7 @@ impl<H: AudioHost + Clone> AudioDevices<H> {
             reporter,
             stop,
             network: None,
+            session: audio_session,
         })
     }
 }
@@ -156,6 +156,7 @@ impl<H: AudioHost> CallAudio<H> {
             statistics,
             stop,
             network,
+            session,
             ..
         } = self;
         stop.cancel();
@@ -173,9 +174,7 @@ impl<H: AudioHost> CallAudio<H> {
         }
 
         debug!(event = "call_teardown_start");
-        // on ios the audio session must be deactivated
-        #[cfg(target_os = "ios")]
-        deactivate_audio_session();
+        drop(session);
         statistics.await?;
         // dropping the input and output helpers closes the device streams
         debug!(event = "call_teardown_done");
