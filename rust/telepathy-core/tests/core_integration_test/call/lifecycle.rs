@@ -1329,6 +1329,7 @@ async fn reset_sessions_clears_pending_outgoing_slot() {
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
+    let accept_probe_b = PendingAcceptProbe::default();
 
     let client_a = build_client(
         relay_map,
@@ -1341,11 +1342,11 @@ async fn reset_sessions_clears_pending_outgoing_slot() {
             MockAudioOutput,
             DEFAULT_SAMPLE_RATE,
         ),
-        call_states_a.clone(),
+        call_states_a,
     )
     .await;
 
-    let client_b = build_client(
+    let client_b = build_client_with_accept_probe(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -1356,13 +1357,13 @@ async fn reset_sessions_clears_pending_outgoing_slot() {
             MockAudioOutput,
             DEFAULT_SAMPLE_RATE,
         ),
-        call_states_b.clone(),
+        call_states_b,
+        accept_probe_b.clone(),
     )
     .await;
 
     client_a.telepathy.start_session(&contact_b).await;
-    client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    common::wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     // Drive an outgoing dial through the public `start_call` API.
     client_a
@@ -1371,7 +1372,9 @@ async fn reset_sessions_clears_pending_outgoing_slot() {
         .await
         .expect("alice should start the outgoing call");
 
-    // Confirm we are exercising the real acquisition path, not a bypass.
+    // The remote prompt proves the outgoing offer was sent. Keep it unanswered so
+    // shutdown drains a pending call, regardless of how quickly it reaches Bob.
+    accept_probe_b.wait_opened().await;
     let before = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         before.state,
@@ -1380,16 +1383,8 @@ async fn reset_sessions_clears_pending_outgoing_slot() {
     );
     assert_eq!(before.direct_peer, Some(peer_id_b));
 
-    // Terminal teardown via `shutdown` -> `reset_sessions`. Per-session
-    // `release_pending` no-ops on the empty post-drain map; deterministic
-    // `clear_pending_direct` is what actually clears the slot.
     client_a.telepathy.shutdown().await;
     client_b.telepathy.shutdown().await;
-
-    // Per-session teardown runs asynchronously; re-check after a beat to catch a
-    // delayed teardown re-pending the slot.
-    wait_for_slot_idle(&client_a, &peer_id_b.to_string()).await;
-    sleep(Duration::from_millis(200)).await;
 
     let after = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
