@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Telepathy is a peer-to-peer voice, text, attachment, and screen-sharing application built with Flutter, Rust, and [iroh](https://docs.iroh.computer/). This policy covers the open-source application and the official web deployment at [telepathy.chanchan.dev](https://telepathy.chanchan.dev/). Other deployments and distribution services may handle data under their own policies.
+Telepathy is a peer-to-peer voice, text, attachment, and screen-sharing application built with Flutter, Rust, and [iroh](https://docs.iroh.computer/). This policy covers the open-source application and the official web deployment at [app.telepathy.nexus](https://app.telepathy.nexus/). Other deployments and distribution services may handle data under their own policies.
 
 ## Communications
 
@@ -52,4 +52,4 @@ For a broader reset, manually delete downloads and logs, then clear the applicat
 
 End-to-end encryption protects content in transit; it does not prevent endpoint compromise, communication with an incorrectly verified peer, recipient recording, local data exposure, traffic analysis, denial of service, or vulnerabilities in Telepathy and its dependencies.
 
-Report suspected vulnerabilities privately according to [SECURITY.md](SECURITY.md). General privacy questions may be opened as a repository issue or sent to [me@chanchan.dev](mailto:me@chanchan.dev).
+Report suspected vulnerabilities privately according to [SECURITY.md](SECURITY.md). General privacy questions may be opened as a repository issue or sent to [chander@telepathy.nexus](mailto:chander@telepathy.nexus).

@@ -9,7 +9,7 @@ The latest stable release and current `master` branch receive security fixes; ol
 ## Reporting
 
 Do not report suspected vulnerabilities in a public issue, discussion, or pull request.
-Email [me@chanchan.dev](mailto:me@chanchan.dev) with the subject **Telepathy security report**.
+Email [security@telepathy.nexus](mailto:security@telepathy.nexus) with the subject **Telepathy security report**.
 Include the likely impact, affected version and platform, and clear reproduction steps or a proof of concept where practical.
 Remove private keys, message contents, attachments, and other sensitive data unless they are essential to the report.
 
