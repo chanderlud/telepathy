@@ -1,64 +1,67 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:telepathy/controllers/chat_controller.dart';
+import 'package:telepathy/controllers/state_controller.dart';
 
-Future<ui.Image> decodeWithTarget(
-  Uint8List bytes,
-  int? cacheWidth,
-  int? cacheHeight,
-) async {
-  final codec = await ui.instantiateImageCodec(
-    bytes,
-    targetWidth: cacheWidth,
-    targetHeight: cacheHeight,
-  );
-  final frame = await codec.getNextFrame();
-  return frame.image;
-}
+import '../../widgets/chat/support/fake_chat_message.dart';
+import '../../widgets/home/support/layout_harness.dart' show FakeSoundPlayer;
 
 void main() {
-  test('large image decodes to target dimensions with bounded allocation',
-      () async {
-    final recorder = ui.PictureRecorder();
-    final canvas = ui.Canvas(recorder);
-    canvas.drawRect(const ui.Rect.fromLTWH(0, 0, 100, 100), ui.Paint());
-    final picture = recorder.endRecording();
-    // 20000x20000 RGBA would be 1.6 GB decoded; target 800x800 is 2.56 MB.
-    final source = await picture.toImage(20000, 20000);
-    final byteData = await source.toByteData(format: ui.ImageByteFormat.png);
-    final bytes = byteData!.buffer.asUint8List();
+  TestWidgetsFlutterBinding.ensureInitialized();
 
-    final decoded = await decodeWithTarget(bytes, 800, 800);
-    expect(decoded.width, 800);
-    expect(decoded.height, 800);
+  test('a large chat image decodes to an 800 pixel square preview', () async {
+    // A pre-encoded, 1-bit PNG with a white left half and black right half.
+    // A full-size RGBA bitmap would be 1.6 GB.
+    final Uint8List bytes =
+        await File('test/core/utils/fixtures/chat-preview-20000.png')
+            .readAsBytes();
+    final ui.ImmutableBuffer buffer = await ui.ImmutableBuffer.fromUint8List(
+      bytes,
+    );
+    addTearDown(buffer.dispose);
+    final ui.ImageDescriptor source = await ui.ImageDescriptor.encoded(buffer);
+    addTearDown(source.dispose);
+    expect((source.width, source.height), (20000, 20000));
 
-    // Peak allocation for the decoded bitmap is width*height*4 bytes.
-    // If the engine decoded full-size first, this test would allocate
-    // ~1.6 GB and likely OOM in the test runner; passing proves the
-    // engine subsamples to the target before final allocation.
-    expect(decoded.width * decoded.height * 4, 800 * 800 * 4);
+    final StateController calls = StateController();
+    addTearDown(calls.dispose);
+    final ChatStateController chat =
+        ChatStateController(FakeSoundPlayer(), calls);
+    addTearDown(chat.dispose);
+    chat.messageSent(
+      FakeChatMessage(text: 'The preview', time: '09:41'),
+      sentText: 'The preview',
+      sentAttachments: [('preview.png', bytes, file: null)],
+    );
 
-    source.dispose();
-    picture.dispose();
-    decoded.dispose();
-  });
+    final Image? preview = chat.messages.single.attachments.single.preview;
+    expect(preview, isNotNull);
+    final ImageProvider provider = preview!.image;
+    addTearDown(() async {
+      await provider.evict();
+    });
+    final ImageStream stream = provider.resolve(ImageConfiguration.empty);
+    final Completer<ImageInfo> decoded = Completer<ImageInfo>();
+    final ImageStreamListener listener = ImageStreamListener(
+      (ImageInfo info, bool _) => decoded.complete(info),
+      onError: decoded.completeError,
+    );
+    stream.addListener(listener);
+    addTearDown(() => stream.removeListener(listener));
 
-  test('decoded target image preserves basic content', () async {
-    final recorder = ui.PictureRecorder();
-    final canvas = ui.Canvas(recorder);
-    canvas.drawRect(const ui.Rect.fromLTWH(0, 0, 100, 100), ui.Paint());
-    final picture = recorder.endRecording();
-    final source = await picture.toImage(2000, 2000);
-    final byteData = await source.toByteData(format: ui.ImageByteFormat.png);
-    final bytes = byteData!.buffer.asUint8List();
+    final ImageInfo frame = await decoded.future;
+    addTearDown(frame.dispose);
+    expect((frame.image.width, frame.image.height), (800, 800));
+    expect(frame.sizeBytes, 800 * 800 * 4);
 
-    final decoded = await decodeWithTarget(bytes, 800, 800);
-    expect(decoded.width, 800);
-    expect(decoded.height, 800);
-
-    source.dispose();
-    picture.dispose();
-    decoded.dispose();
+    final ByteData? rgba =
+        await frame.image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    expect(rgba!.getUint32((400 * 800 + 200) * 4), 0xffffffff);
+    expect(rgba.getUint32((400 * 800 + 600) * 4), 0x000000ff);
   });
 }
