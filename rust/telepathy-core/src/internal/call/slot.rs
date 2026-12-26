@@ -543,11 +543,6 @@ impl CallSlot {
         }
     }
 
-    pub(crate) fn release(&self) {
-        let inner = self.lock();
-        self.return_to_idle(inner);
-    }
-
     /// Waits until the owner represented by [expected] has released the slot.
     /// A newer generation also proves that this owner released before replacement.
     pub async fn wait_for_release(&self, expected: CallSlotSnapshot) {
@@ -667,6 +662,33 @@ impl CallSlot {
         {
             self.return_to_idle(inner);
         }
+    }
+}
+
+/// Holds the slot in a state no peer is part of until it is dropped, and never releases a
+/// later owner's slot.
+pub(crate) struct CallSlotLease {
+    slot: CallSlot,
+    owner: CallSlotSnapshot,
+}
+
+impl CallSlotLease {
+    /// Takes an idle slot. Returns `None` when a call or another lease holds it.
+    pub(crate) fn acquire(slot: &CallSlot, state: CallSlotState) -> Option<Self> {
+        Some(Self {
+            slot: slot.clone(),
+            owner: slot.try_acquire_with_snapshot(state)?,
+        })
+    }
+
+    pub(crate) fn owner(&self) -> CallSlotSnapshot {
+        self.owner
+    }
+}
+
+impl Drop for CallSlotLease {
+    fn drop(&mut self) {
+        self.slot.release_if_match(self.owner);
     }
 }
 
@@ -796,6 +818,12 @@ mod tests {
     const ACCEPTANCE_WINDOW: Duration = Duration::from_secs(10);
 
     impl CallSlot {
+        /// Releases the slot whoever owns it.
+        pub(crate) fn release(&self) {
+            let inner = self.lock();
+            self.return_to_idle(inner);
+        }
+
         /// Puts an idle slot straight into `state`, for tests that start from it.
         pub(crate) fn try_acquire(&self, state: CallSlotState, peer: Option<PublicKey>) -> bool {
             let mut inner = self.lock();
