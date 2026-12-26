@@ -269,12 +269,12 @@ impl DirectoryHandle {
 
     /// Records a public start's attempt and enqueues its dial in one turn,
     /// provided `revision` and `queue` still identify the live iteration and
-    /// `peer_revision` shows the contact was not removed since the start recorded it.
+    /// `peer_token` shows the contact was not removed since the start recorded it.
     pub(crate) async fn submit_start(
         &self,
         runtime: Arc<RuntimeIntent>,
         revision: u64,
-        peer_revision: u64,
+        peer_token: CancellationToken,
         queue: DialQueue,
         permit: OwnedPermit<(PublicKey, u64)>,
         peer: PublicKey,
@@ -283,7 +283,7 @@ impl DirectoryHandle {
             if !state.is_accepting() {
                 return Err(crate::internal::error::ErrorKind::RuntimeNotReady.into());
             }
-            runtime.submit_if_current(revision, peer, peer_revision, &queue, || {
+            runtime.submit_if_current(revision, peer, &peer_token, &queue, || {
                 let attempt_id = state.begin_direct_attempt(peer);
                 permit.send((peer, attempt_id));
             })

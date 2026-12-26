@@ -376,9 +376,16 @@ pub(crate) async fn audio_output(
         while let Some(payload) = jitter.pop_due(Instant::now()) {
             match payload {
                 Some(payload) => {
-                    if sender.try_send(payload).is_err() {
-                        info!("audio_output ended with closed channel");
-                        break 'outer Ok(());
+                    match sender.try_send(payload) {
+                        Ok(true) => {}
+                        // The output processor stalled for so long that its queue is full.
+                        Ok(false) => {
+                            loss.fetch_add(FRAME_SIZE, Relaxed);
+                        }
+                        Err(_) => {
+                            info!("audio_output ended with closed channel");
+                            break 'outer Ok(());
+                        }
                     }
                 }
                 None => {

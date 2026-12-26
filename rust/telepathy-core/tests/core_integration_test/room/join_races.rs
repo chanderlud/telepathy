@@ -3,18 +3,22 @@
 
 use crate::common::{
     CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DeviceSelectionOperation,
-    DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID, ManagerLifecycle, StreamErrorProbe,
-    build_client, build_client_with, call_state_snapshot, init_test_tracing, shared_relay_map,
+    DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID, ManagerLifecycle, OutputOpenGate,
+    StreamErrorProbe, build_client, build_client_with, call_state_snapshot, init_test_tracing,
+    log_lines_containing, room_join_count, shared_relay_map, sorted_room_members,
+    wait_for_room_join_count, wait_for_sessions,
 };
 use iroh::SecretKey;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
-use telepathy_audio::devices::{AudioDeviceList, AudioHost, DeviceError};
+use telepathy_audio::devices::{
+    AudioDeviceList, AudioHost, DeviceError, MockAudioHost, MockAudioInput, MockAudioOutput,
+};
 use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
 use telepathy_audio::io::StreamErrorCallback;
 use telepathy_core::internal::call::slot::{CallSlotSnapshot, CallSlotState};
-use telepathy_core::types::{CallState, CodecConfig};
+use telepathy_core::types::{CallState, CodecConfig, Contact};
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
@@ -818,4 +822,104 @@ async fn manager_iteration_change_during_input_setup_preserves_hangup() {
     assert!(client.telepathy.current_room_generation().await.is_none());
     assert!(call_state_snapshot(&states).is_empty());
     client.telepathy.shutdown().await;
+}
+
+/// ROOMX-03: a member's session is replaced while the speaker for it opens. The host
+/// parks `open_output` until then, as a device that is slow to open does. The new
+/// session has not joined, so the room must not show the member as present.
+#[tokio::test(flavor = "multi_thread")]
+async fn roomx_03_a_session_replaced_while_its_speaker_opens_is_not_admitted() {
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+    let codec = CodecConfig::new(true, true, 5.0);
+    let (key_a, key_b) = loop {
+        let local = SecretKey::generate();
+        let member = SecretKey::generate();
+        if local.public() > member.public() {
+            break (local, member);
+        }
+    };
+    let contact_a = Contact::new("Amara Osei".into(), key_a.public().to_string()).unwrap();
+    let contact_b = Contact::new("Søren Ødegård".into(), key_b.public().to_string()).unwrap();
+    let peer_b = contact_b.get_peer_id();
+    let room = sorted_room_members(&contact_a, &contact_b);
+    let states = Arc::new(Mutex::new(Vec::new()));
+    let gate = OutputOpenGate::default();
+    let host = CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
+        .with_output_open_gate(gate.clone());
+    let local = build_client(
+        relay_map,
+        key_a,
+        vec![contact_b.clone()],
+        &codec,
+        host,
+        states.clone(),
+    )
+    .await;
+    let member = build_client(
+        relay_map,
+        key_b.clone(),
+        vec![contact_a.clone()],
+        &codec,
+        MockAudioHost::<MockAudioInput, MockAudioOutput>::default(),
+        Default::default(),
+    )
+    .await;
+    local.telepathy.start_session(&contact_b).await;
+    member.telepathy.start_session(&contact_a).await;
+    wait_for_sessions(&local, &contact_b, &member, &contact_a).await;
+    let joining = local.telepathy.session_id(&peer_b).await.unwrap();
+
+    local.telepathy.join_room(room.clone()).await.unwrap();
+    member.telepathy.join_room(room.clone()).await.unwrap();
+    let parked = gate.clone();
+    tokio::task::spawn_blocking(move || parked.wait_until_entered())
+        .await
+        .unwrap();
+
+    let replacement = build_client(
+        relay_map,
+        key_b,
+        vec![contact_a.clone()],
+        &codec,
+        MockAudioHost::<MockAudioInput, MockAudioOutput>::default(),
+        Default::default(),
+    )
+    .await;
+    replacement.telepathy.start_session(&contact_a).await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let current = local.telepathy.session_id(&peer_b).await;
+            if current.is_some_and(|id| id != joining) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the replacement becomes the current session");
+    assert_eq!(
+        room_join_count(&call_state_snapshot(&states), &peer_b.to_string()),
+        0
+    );
+    gate.release();
+    let member_id = peer_b.to_string();
+    let joins = || room_join_count(&call_state_snapshot(&states), &member_id);
+    let handled = async {
+        while joins() == 0
+            && log_lines_containing(&["room_join_replaced_during_setup", &member_id]).is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), handled)
+        .await
+        .expect("the room answers the replaced session's join");
+    let admitted = joins();
+    replacement.telepathy.join_room(room).await.unwrap();
+    wait_for_room_join_count(&states, &peer_b.to_string(), 1).await;
+    replacement.telepathy.shutdown().await;
+    member.telepathy.shutdown().await;
+    local.telepathy.shutdown().await;
+    assert_eq!(admitted, 0, "the replaced session was admitted");
 }

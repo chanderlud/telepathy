@@ -107,19 +107,17 @@ enum Readiness {
 struct DesiredRuntime {
     snapshot: RuntimeSnapshot,
     readiness: Readiness,
-    /// Per-peer revision and scope within the current runtime revision. Removing
+    /// The scope of each peer's work within the current runtime revision. Removing
     /// a contact retires only that peer: its token is cancelled and its entry
     /// dropped, while the rest of the runtime keeps running. An entry lives only
     /// while the peer is a desired contact or a worker holds its [`PeerScope`],
     /// so a refused stranger leaves nothing behind.
     peers: HashMap<PublicKey, PeerIntent>,
-    /// Source of peer revisions. It never resets, so an entry created after a
-    /// removal or eviction never repeats a revision a start recorded earlier.
-    last_peer_revision: u64,
 }
 
 struct PeerIntent {
-    revision: u64,
+    /// Also identifies the entry: one created after a removal or eviction has
+    /// another token than a start recorded earlier.
     token: CancellationToken,
     /// Live [`PeerScope`]s taken from this entry.
     holders: usize,
@@ -131,7 +129,6 @@ struct PeerIntent {
 pub(crate) struct PeerScope {
     runtime: Arc<RuntimeIntent>,
     peer: PublicKey,
-    revision: u64,
     token: CancellationToken,
 }
 
@@ -145,14 +142,14 @@ impl Deref for PeerScope {
 
 impl Drop for PeerScope {
     fn drop(&mut self) {
-        self.runtime.release_peer_scope(self.peer, self.revision);
+        self.runtime.release_peer_scope(self.peer, &self.token);
     }
 }
 
 /// What a public start captured when it recorded its contact.
 pub(crate) struct RecordedStart {
     pub(crate) revision: u64,
-    pub(crate) peer_revision: u64,
+    pub(crate) peer_token: CancellationToken,
     pub(crate) superseded: CancellationToken,
     pub(crate) ready: Option<ReadyRuntime>,
 }
@@ -160,15 +157,16 @@ pub(crate) struct RecordedStart {
 impl DesiredRuntime {
     fn peer(&mut self, peer: PublicKey) -> &mut PeerIntent {
         let cancellation = &self.snapshot.cancellation;
-        let last_revision = &mut self.last_peer_revision;
-        self.peers.entry(peer).or_insert_with(|| {
-            *last_revision = last_revision.wrapping_add(1);
-            PeerIntent {
-                revision: *last_revision,
-                token: cancellation.child_token(),
-                holders: 0,
-            }
+        self.peers.entry(peer).or_insert_with(|| PeerIntent {
+            token: cancellation.child_token(),
+            holders: 0,
         })
+    }
+
+    fn has_peer_token(&self, peer: PublicKey, token: &CancellationToken) -> bool {
+        self.peers
+            .get(&peer)
+            .is_some_and(|intent| intent.token == *token)
     }
 
     fn is_desired(&self, peer: PublicKey) -> bool {
@@ -205,7 +203,6 @@ impl Default for DesiredRuntime {
                 cancellation: CancellationToken::new(),
             },
             peers: HashMap::new(),
-            last_peer_revision: 0,
         }
     }
 }
@@ -347,20 +344,19 @@ impl RuntimeIntent {
         PeerScope {
             runtime: Arc::clone(self),
             peer,
-            revision: intent.revision,
             token: intent.token.clone(),
         }
     }
 
-    /// Releases one hold on the entry `revision` identifies. The last hold on a
+    /// Releases one hold on the entry `token` identifies. The last hold on a
     /// peer that is not a desired contact drops the entry. A removal or runtime
     /// replacement since the hold was taken already dropped it.
-    fn release_peer_scope(&self, peer: PublicKey, revision: u64) {
+    fn release_peer_scope(&self, peer: PublicKey, token: &CancellationToken) {
         let mut runtime = self.desired_infallible();
         let Some(intent) = runtime
             .peers
             .get_mut(&peer)
-            .filter(|intent| intent.revision == revision)
+            .filter(|intent| intent.token == *token)
         else {
             return;
         };
@@ -373,7 +369,7 @@ impl RuntimeIntent {
     pub(super) async fn record_start(self: &Arc<Self>, contact: &Contact) -> Result<RecordedStart> {
         // A request already waiting behind a prepared switch must not add
         // the old identity's contact to the replacement when the gate opens.
-        // The peer's revision is held from before the wait, so a removal of the
+        // The peer's scope is held from before the wait, so a removal of the
         // contact while the start waits supersedes it instead of the start
         // adding the contact back.
         let (expected, superseded, original_queue, peer_scope) = {
@@ -397,13 +393,8 @@ impl RuntimeIntent {
         if runtime.snapshot.revision != expected {
             return Err(ErrorKind::RuntimeSuperseded.into());
         }
-        let peer_revision = peer_scope.revision;
-        if runtime
-            .peers
-            .get(&contact.peer_id)
-            .map(|intent| intent.revision)
-            != Some(peer_revision)
-        {
+        let peer_token = peer_scope.token.clone();
+        if !runtime.has_peer_token(contact.peer_id, &peer_token) {
             return Err(ErrorKind::RuntimeSuperseded.into());
         }
         if let Some(original) = original_queue.as_ref() {
@@ -422,7 +413,7 @@ impl RuntimeIntent {
             .dial = true;
         let recorded = RecordedStart {
             revision: expected,
-            peer_revision,
+            peer_token,
             superseded,
             ready: runtime.ready().cloned(),
         };
@@ -525,7 +516,7 @@ impl RuntimeIntent {
         &self,
         revision: u64,
         peer: PublicKey,
-        peer_revision: u64,
+        peer_token: &CancellationToken,
         queue: &DialQueue,
         submit: impl FnOnce(),
     ) -> Result<()> {
@@ -534,7 +525,7 @@ impl RuntimeIntent {
             return Err(ErrorKind::RuntimeSuperseded.into());
         }
         // A removal of this contact after the start recorded it supersedes the start.
-        if runtime.peers.get(&peer).map(|intent| intent.revision) != Some(peer_revision) {
+        if !runtime.has_peer_token(peer, peer_token) {
             return Err(ErrorKind::RuntimeSuperseded.into());
         }
         if self.stop_manager.is_cancelled() {
@@ -720,7 +711,7 @@ mod prepared_switch_tests {
         let stale = state.submit_if_current(
             first,
             contact.peer_id,
-            recorded.peer_revision,
+            &recorded.peer_token,
             &captured.queue,
             || submissions += 1,
         );
@@ -729,13 +720,9 @@ mod prepared_switch_tests {
             super::ErrorKind::RuntimeNotReady
         ));
         state
-            .submit_if_current(
-                first,
-                contact.peer_id,
-                recorded.peer_revision,
-                &retry,
-                || submissions += 1,
-            )
+            .submit_if_current(first, contact.peer_id, &recorded.peer_token, &retry, || {
+                submissions += 1
+            })
             .unwrap();
         assert_eq!(submissions, 1);
 
@@ -797,7 +784,7 @@ mod prepared_switch_tests {
         let superseded = state.submit_if_current(
             removed_start.revision,
             removed.peer_id,
-            removed_start.peer_revision,
+            &removed_start.peer_token,
             &queue,
             || submissions += 1,
         );
@@ -809,7 +796,7 @@ mod prepared_switch_tests {
             .submit_if_current(
                 kept_start.revision,
                 kept.peer_id,
-                kept_start.peer_revision,
+                &kept_start.peer_token,
                 &queue,
                 || submissions += 1,
             )
@@ -934,7 +921,7 @@ mod prepared_switch_tests {
         drop(room_accept);
         assert_eq!(entries(), 0);
 
-        // A desired contact keeps its entry, and so its revision, without holders.
+        // A desired contact keeps its entry, and so its token, without holders.
         drop(state.desired_peer_scope(contact.peer_id).unwrap());
         assert_eq!(entries(), 1);
         let recorded = state.record_start(&contact).await.unwrap();
@@ -963,7 +950,7 @@ mod prepared_switch_tests {
         let stale = state.submit_if_current(
             recorded.revision,
             contact.peer_id,
-            recorded.peer_revision,
+            &recorded.peer_token,
             &queue,
             || panic!("a start recorded before the removal must not submit"),
         );
