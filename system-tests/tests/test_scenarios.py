@@ -1867,6 +1867,10 @@ async def test_session_client_disappears_and_reappears(
     assert not _has_error_event(bob_after_restart)
 
 
+# How long a CLI may take to answer a command that waits for nothing.
+START_MANAGER_ACK_BOUND_SECONDS = 10.0
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
 async def test_start_manager_ack_precedes_active_event(
@@ -1892,31 +1896,27 @@ async def test_start_manager_ack_precedes_active_event(
         await actor.start()
         await _set_identity_on_actor(actor, _generate_identity())
 
-        loop = asyncio.get_running_loop()
-        ack_start = loop.time()
-        ack = await actor.send({"cmd": "start_manager", "args": {}})
-        ack_elapsed = loop.time() - ack_start
-
+        # Nothing reaches the relay, so the manager cannot become active, and the ack
+        # must not wait for it.
+        await topology.cut(namespace)
+        try:
+            ack = await asyncio.wait_for(
+                actor.send({"cmd": "start_manager", "args": {}}),
+                timeout=START_MANAGER_ACK_BOUND_SECONDS,
+            )
+        except asyncio.TimeoutError as error:
+            raise AssertionError(
+                "start_manager was not acked while the manager could not become active; "
+                "the wait-for-active path appears to have been restored"
+            ) from error
+        finally:
+            await topology.restore(namespace)
         assert ack.get("ok") is True, f"start_manager ack failed: {ack}"
 
-        active_event = await actor.expect_event(
+        await actor.expect_event(
             lambda event: _manager_state_from_event(event) == "Active",
             timeout=30.0,
         )
-        active_elapsed = loop.time() - ack_start
-
-        assert active_elapsed > ack_elapsed, (
-            "manager_active Active was observed before the start_manager ack, "
-            "indicating start_manager blocked until Active. "
-            f"ack_elapsed={ack_elapsed:.3f}s, active_elapsed={active_elapsed:.3f}s"
-        )
-        assert ack_elapsed < 1.0, (
-            f"start_manager ack took {ack_elapsed:.3f}s — the manager spawn "
-            "should return near-instantly; the wait-for-active path appears to "
-            "have been restored"
-        )
-
-        _ = active_event
     finally:
         await actor.terminate()
 
