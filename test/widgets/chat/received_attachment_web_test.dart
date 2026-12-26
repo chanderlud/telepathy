@@ -19,7 +19,7 @@ import 'package:web/web.dart' as web;
 import '../../support/fake_contact.dart';
 import '../../support/test_page.dart';
 import '../home/support/layout_harness.dart' show FakeSoundPlayer;
-import 'support/fake_chat_message.dart';
+import 'support/received_chat.dart';
 
 @JS('HTMLAnchorElement.prototype')
 external JSObject get _anchorPrototype;
@@ -40,23 +40,18 @@ void main() {
     addTearDown(chat.dispose);
     final FakeContact ada =
         FakeContact(id: 'peer-ada', contactNickname: 'Ada Lovelace');
-    calls.setPendingContact(ada);
-    calls.setActiveContact(ada);
+    calls.setAcceptedCall(ada, 1);
+    calls.handleConnectedEvent();
   });
 
   Future<ChatAttachment> receive(WidgetTester tester, String name) async {
-    final Completer<void> handled = Completer<void>();
-    chat.addListener(handled.complete);
-    chat.messageReceived(FakeChatMessage(
+    await chat.messageReceived(receivedChat(
       text: 'The notes',
-      senderPeerId: 'peer-ada',
       time: '09:41',
       attachments: [
         (name, Uint8List.fromList(const [1, 2, 3]))
       ],
     ));
-    await handled.future;
-    chat.removeListener(handled.complete);
     return chat.messages.last.attachments.single;
   }
 

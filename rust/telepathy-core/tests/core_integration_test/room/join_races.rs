@@ -422,7 +422,7 @@ async fn race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot() {
     // while the orphan is parked.
     let end_call = timeout(ORPHAN_STEP_BOUND, client.telepathy.end_call()).await;
     let retry = match timeout(ORPHAN_STEP_BOUND, client.telepathy.join_room(vec![])).await {
-        Ok(Ok(())) => "ok".to_string(),
+        Ok(Ok(_)) => "ok".to_string(),
         Ok(Err(error)) => format!("error: {error}"),
         Err(elapsed) => format!("timed out: {elapsed}"),
     };
@@ -580,7 +580,7 @@ async fn race_room_controller_shutdown_never_returns_while_join_controller_is_in
     let join_outcome = match timeout(ORPHAN_STEP_BOUND, join_task).await {
         Err(_) => "still pending".to_string(),
         Ok(Err(join_error)) => format!("join task failed: {join_error}"),
-        Ok(Ok(Ok(()))) => "Ok: the join completed".to_string(),
+        Ok(Ok(Ok(_))) => "Ok: the join completed".to_string(),
         Ok(Ok(Err(error))) => format!("Err: {error}"),
     };
     let room_after_shutdown = client.telepathy.current_room_generation().await;
@@ -692,7 +692,7 @@ async fn race_room_controller_shutdown_during_pre_spawn_join_publishes_no_room()
         "shutdown must return while the join is parked before its controller exists"
     );
     assert_eq!(
-        join_outcome, "Ok(())",
+        join_outcome, "Ok(None)",
         "the join must resolve once its device query returns"
     );
     assert!(

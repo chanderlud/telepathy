@@ -3,8 +3,6 @@ use flutter_rust_bridge::frb;
 use iroh::{PublicKey, SecretKey};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::str::FromStr;
-#[cfg(not(target_family = "wasm"))]
-use tokio::process::Command;
 
 #[frb(sync)]
 pub fn generate_keys() -> (String, Vec<u8>) {
@@ -45,17 +43,4 @@ pub fn room_hash(peers: Vec<String>) -> Result<String, DartError> {
 #[frb(sync)]
 pub fn validate_peer_id(peer_id: String) -> bool {
     PublicKey::from_str(&peer_id).is_ok()
-}
-
-pub async fn screenshare_available() -> bool {
-    #[cfg(target_family = "wasm")]
-    return false;
-
-    #[cfg(not(target_family = "wasm"))]
-    if let Ok(status) = Command::new("ffmpeg").status().await {
-        // ffmpeg with no arguments returns status 1
-        status.code() == Some(1)
-    } else {
-        false
-    }
 }

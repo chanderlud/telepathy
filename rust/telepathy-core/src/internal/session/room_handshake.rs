@@ -2,7 +2,6 @@
 //! terminal controls and leaves without stranding latched notifications.
 
 use crate::internal::Result;
-use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{ProtocolMessage, RoomControl, RoomJoinAdmission, RoomMessage};
 use crate::internal::room::RoomIdentity;
@@ -21,9 +20,8 @@ use tracing::{debug, info, instrument, warn};
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::timeout;
 
-impl<C, H> Sessions<C, H>
+impl<H> Sessions<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     /// Manages connection with one room peer

@@ -1,13 +1,17 @@
-//! Ordered delivery of frontend observations that never makes the emitter wait.
+//! Ordered delivery of frontend events that never makes the emitter wait.
 //!
 //! Resource owners (session workers, call and room controllers, the manager)
-//! hand every observation for the frontend to one dispatcher task instead of
-//! awaiting the callback themselves, so a frontend that stops answering delays
-//! neither later observations nor any teardown that joins those owners.
+//! hand every event for the frontend to one dispatcher task instead of
+//! awaiting the handler themselves, so a frontend that stops answering delays
+//! neither later events nor any teardown that joins those owners.
 use crate::internal::SESSION_MAX_FRAME_LENGTH;
-use crate::internal::callbacks::CoreCallbacks;
+use crate::internal::call::slot::CallId;
+use crate::internal::callbacks::EventHandler;
 use crate::internal::runtime::spawn_task;
-use crate::types::{CallState, ChatMessage, ManagerState, SessionStatus};
+use crate::types::{
+    CallState, ChatFile, ChatMessage, CoreEvent, IncomingCall, ManagerState, ReceivedChat,
+    SessionStatus, Statistics, VideoLifecycleEvent,
+};
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use iroh::PublicKey;
@@ -39,9 +43,16 @@ type Dispatcher = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 #[derive(Debug)]
 pub(crate) enum Observation {
     Manager(ManagerState),
-    Call(CallState),
+    Call(CallId, CallState),
     Session(SessionStatus, PublicKey),
-    Chat(ChatMessage),
+    Chat(ReceivedChat),
+    /// A video session's phase, delivered in order with the call's other events.
+    Video(VideoLifecycleEvent),
+    Statistics(Statistics),
+    /// Shows an accept prompt the user answers through `answer_call`.
+    IncomingCall(IncomingCall),
+    /// The offer behind a prompt ended before the user answered it.
+    IncomingCallClosed(CallId),
 }
 
 impl From<ManagerState> for Observation {
@@ -50,9 +61,15 @@ impl From<ManagerState> for Observation {
     }
 }
 
-impl From<CallState> for Observation {
-    fn from(state: CallState) -> Self {
-        Self::Call(state)
+impl From<VideoLifecycleEvent> for Observation {
+    fn from(event: VideoLifecycleEvent) -> Self {
+        Self::Video(event)
+    }
+}
+
+impl From<Statistics> for Observation {
+    fn from(sample: Statistics) -> Self {
+        Self::Statistics(sample)
     }
 }
 
@@ -85,6 +102,8 @@ enum Dispatch {
     Deliver {
         observation: Observation,
         answered: Option<oneshot::Sender<()>>,
+        /// Hears of a handler that failed.
+        failed: Option<oneshot::Sender<()>>,
         cancellation: Option<CancellationToken>,
         charge: Option<ChatCharge>,
     },
@@ -92,15 +111,12 @@ enum Dispatch {
 }
 
 impl FrontendEvents {
-    /// Creates the dispatcher for `callbacks`. It exits once every
+    /// Creates the dispatcher that delivers to `on_event`. It exits once every
     /// `FrontendEvents` handle is dropped and every delivery it started has
     /// been answered or abandoned.
-    pub(crate) fn new<C>(callbacks: Arc<C>) -> Self
-    where
-        C: CoreCallbacks + Send + Sync + 'static,
-    {
+    pub(crate) fn new(on_event: EventHandler) -> Self {
         let (sender, receiver) = unbounded_channel();
-        let dispatcher: Dispatcher = Box::pin(dispatch(callbacks, receiver).in_current_span());
+        let dispatcher: Dispatcher = Box::pin(dispatch(on_event, receiver).in_current_span());
         Self {
             inner: Arc::new(Inner {
                 sender,
@@ -114,14 +130,46 @@ impl FrontendEvents {
         self.send(observation.into(), None, None, None);
     }
 
-    /// Delivers a call state without waiting for the frontend to answer.
-    pub(crate) fn call_state(&self, state: CallState) {
-        self.emit(state);
+    /// Delivers a state of `call` without waiting for the frontend to answer.
+    pub(crate) fn call_state(&self, call: CallId, state: CallState) {
+        self.emit(Observation::Call(call, state));
+    }
+
+    /// Shows an accept prompt. The receiver resolves if the frontend failed to show it,
+    /// and with an error once the frontend has handled it.
+    pub(crate) fn incoming_call(&self, call: IncomingCall) -> oneshot::Receiver<()> {
+        let (failed, receiver) = oneshot::channel();
+        self.start();
+        let _ = self.inner.sender.send(Dispatch::Deliver {
+            observation: Observation::IncomingCall(call),
+            answered: None,
+            failed: Some(failed),
+            cancellation: None,
+            charge: None,
+        });
+        receiver
+    }
+
+    /// Closes an accept prompt that the user did not answer.
+    pub(crate) fn incoming_call_closed(&self, call: CallId) {
+        self.emit(Observation::IncomingCallClosed(call));
     }
 
     /// Delivers a session status without waiting for the frontend to answer.
     pub(crate) fn session_status(&self, status: SessionStatus, peer: PublicKey) {
         self.emit(Observation::Session(status, peer));
+    }
+
+    /// Delivers a video session's phase and waits for the frontend to answer,
+    /// so a stalled frontend holds one event of the session's forwarder.
+    pub(crate) async fn video(&self, event: VideoLifecycleEvent) {
+        let _ = self.emit_and_wait(Observation::Video(event)).await;
+    }
+
+    /// Delivers a statistics sample and waits for the frontend to answer, so
+    /// a stalled frontend holds one sample of the call's forwarder.
+    pub(crate) async fn statistics(&self, sample: Statistics) {
+        let _ = self.emit_and_wait(Observation::Statistics(sample)).await;
     }
 
     /// Delivers `observation` without waiting for the frontend to answer, and
@@ -152,7 +200,28 @@ impl FrontendEvents {
     /// without limit what a remote peer sends. That also abandons the call's
     /// unanswered messages. Any other end of the call leaves them to be
     /// delivered, because a peer can hang up right after its last message.
-    pub(crate) fn chat(&self, backlog: &ChatBacklog, message: ChatMessage) {
+    pub(crate) fn chat(
+        &self,
+        backlog: &ChatBacklog,
+        call: CallId,
+        peer: PublicKey,
+        message: ChatMessage,
+    ) {
+        let time = message.time();
+        let message = ReceivedChat {
+            call_id: call.0,
+            peer_id: peer.to_string(),
+            text: message.text,
+            time,
+            attachments: message
+                .attachments
+                .into_iter()
+                .map(|attachment| ChatFile {
+                    name: attachment.name,
+                    data: attachment.data,
+                })
+                .collect(),
+        };
         let charge = backlog.charge(&message);
         let abandoned = backlog.inner.overflowed.clone();
         self.send(
@@ -186,6 +255,7 @@ impl FrontendEvents {
         let _ = self.inner.sender.send(Dispatch::Deliver {
             observation,
             answered,
+            failed: None,
             cancellation,
             charge,
         });
@@ -223,7 +293,7 @@ impl ChatBacklog {
         self.inner.overflowed.cancelled().await;
     }
 
-    fn charge(&self, message: &ChatMessage) -> ChatCharge {
+    fn charge(&self, message: &ReceivedChat) -> ChatCharge {
         let bytes = message.text.len()
             + message
                 .attachments
@@ -265,22 +335,43 @@ impl Drop for ChatCharge {
     }
 }
 
-fn invoke<C>(callbacks: &C, observation: Observation) -> Delivery<'_>
-where
-    C: CoreCallbacks + Send + Sync + 'static,
-{
-    match observation {
-        Observation::Manager(state) => Box::pin(callbacks.manager_state(state)),
-        Observation::Call(state) => Box::pin(callbacks.call_state(state)),
-        Observation::Session(status, peer) => Box::pin(callbacks.session_status(status, peer)),
-        Observation::Chat(message) => Box::pin(callbacks.message_received(message)),
-    }
+/// Hands `event` to the frontend and logs a handler that failed, which costs
+/// that event alone. `failed` hears of that too.
+fn invoke(
+    on_event: &EventHandler,
+    observation: Observation,
+    failed: Option<oneshot::Sender<()>>,
+) -> Delivery<'static> {
+    let event = match observation {
+        Observation::Manager(state) => CoreEvent::Manager(state),
+        Observation::Call(call, state) => CoreEvent::Call {
+            call_id: call.0,
+            state,
+        },
+        Observation::Session(status, peer) => CoreEvent::Session {
+            peer_id: peer.to_string(),
+            status,
+        },
+        Observation::Chat(message) => CoreEvent::Chat(message),
+        Observation::Video(event) => CoreEvent::Video(event),
+        Observation::Statistics(sample) => CoreEvent::Statistics(sample),
+        Observation::IncomingCallClosed(call) => {
+            CoreEvent::IncomingCallClosed { prompt_id: call.0 }
+        }
+        Observation::IncomingCall(call) => CoreEvent::IncomingCall(call),
+    };
+    let on_event = Arc::clone(on_event);
+    Box::pin(async move {
+        if let Err(error) = on_event(event).await {
+            error!(event = "frontend_callback_failed", %error);
+            if let Some(failed) = failed {
+                let _ = failed.send(());
+            }
+        }
+    })
 }
 
-async fn dispatch<C>(callbacks: Arc<C>, mut receiver: UnboundedReceiver<Dispatch>)
-where
-    C: CoreCallbacks + Send + Sync + 'static,
-{
+async fn dispatch(on_event: EventHandler, mut receiver: UnboundedReceiver<Dispatch>) {
     let mut in_flight = FuturesUnordered::new();
     // The cancellation of each peer's latest unanswered session status.
     let mut session_statuses: HashMap<PublicKey, CancellationToken> = HashMap::new();
@@ -288,7 +379,7 @@ where
         select! {
             biased;
             next = receiver.recv() => match next {
-                Some(Dispatch::Deliver { observation, answered, mut cancellation, charge }) => {
+                Some(Dispatch::Deliver { observation, answered, failed, mut cancellation, charge }) => {
                     // A session status's own token: a newer status for the peer
                     // cancels it, and so does its end, so the entry can be forgotten.
                     // A status someone waits for keeps its delivery.
@@ -307,7 +398,7 @@ where
                         session_token = Some(superseded);
                     }
                     let delivery = deliver(
-                        invoke(&*callbacks, observation),
+                        invoke(&on_event, observation, failed),
                         answered,
                         cancellation,
                         charge,
@@ -380,21 +471,59 @@ async fn deliver(
 
 /// Everything the frontend would hear, in order, for tests that need no dispatcher.
 #[cfg(test)]
-pub(crate) struct Heard(UnboundedReceiver<Dispatch>);
+pub(crate) struct Heard {
+    receiver: UnboundedReceiver<Dispatch>,
+    states: Vec<CallState>,
+    shown: HashMap<CallId, Option<oneshot::Sender<()>>>,
+    closed: Vec<CallId>,
+}
 
 #[cfg(test)]
 impl Heard {
+    fn collect(&mut self) {
+        while let Ok(dispatch) = self.receiver.try_recv() {
+            let Dispatch::Deliver {
+                observation,
+                failed,
+                ..
+            } = dispatch
+            else {
+                continue;
+            };
+            match observation {
+                Observation::Call(_, state) => self.states.push(state),
+                Observation::IncomingCall(call) => {
+                    self.shown.insert(CallId(call.prompt_id), failed);
+                }
+                Observation::IncomingCallClosed(call) => self.closed.push(call),
+                _ => {}
+            }
+        }
+    }
+
     /// The call states emitted since the last look.
     pub(crate) fn call_states(&mut self) -> Vec<CallState> {
-        std::iter::from_fn(|| self.0.try_recv().ok())
-            .filter_map(|dispatch| match dispatch {
-                Dispatch::Deliver {
-                    observation: Observation::Call(state),
-                    ..
-                } => Some(state),
-                _ => None,
-            })
-            .collect()
+        self.collect();
+        std::mem::take(&mut self.states)
+    }
+
+    /// How many prompts the frontend was asked to show.
+    pub(crate) fn prompts_shown(&mut self) -> usize {
+        self.collect();
+        self.shown.len()
+    }
+
+    /// Whether the frontend was told to close the prompt of `call`.
+    pub(crate) fn is_closed(&mut self, call: CallId) -> bool {
+        self.collect();
+        self.closed.contains(&call)
+    }
+
+    /// The frontend fails to show the prompt of `call`.
+    pub(crate) fn fail_prompt(&mut self, call: CallId) {
+        self.collect();
+        let failed = self.shown.get_mut(&call).and_then(Option::take);
+        let _ = failed.expect("the prompt is shown").send(());
     }
 }
 
@@ -406,7 +535,13 @@ impl FrontendEvents {
             sender,
             unstarted: Mutex::new(None),
         });
-        (Self { inner }, Heard(receiver))
+        let heard = Heard {
+            receiver,
+            states: Vec::new(),
+            shown: HashMap::new(),
+            closed: Vec::new(),
+        };
+        (Self { inner }, heard)
     }
 }
 
@@ -418,16 +553,21 @@ impl Default for FrontendEvents {
     }
 }
 
-#[cfg(all(test, feature = "native"))]
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::native::NativeCallbacks;
+    use crate::internal::callbacks::EventAnswer;
+    use crate::types::{
+        VideoLifecycleEvent, VideoPhase, VideoRole, VideoSessionId, VideoSessionIdentity,
+        VideoSource,
+    };
     use iroh::SecretKey;
     use std::sync::atomic::Ordering::SeqCst;
     use std::time::Duration;
+    use tokio::sync::Semaphore;
     use tokio::time::{sleep, timeout};
 
-    /// A status callback the frontend has not answered, counted while the
+    /// A session status the frontend has not answered, counted while the
     /// dispatcher retains it.
     struct Unanswered(Arc<AtomicUsize>);
 
@@ -441,28 +581,23 @@ pub(crate) mod tests {
     async fn a_stalled_frontend_retains_one_session_status_per_peer() {
         let invoked = Arc::new(Mutex::new(Vec::new()));
         let retained = Arc::new(AtomicUsize::new(0));
-        let session_status = {
+        let handler = {
             let (invoked, retained) = (Arc::clone(&invoked), Arc::clone(&retained));
-            move |(peer, status): (String, SessionStatus)| -> Delivery<'static> {
-                invoked.lock().unwrap().push((peer, status));
+            move |event: CoreEvent| -> EventAnswer {
+                let CoreEvent::Session { peer_id, status } = event else {
+                    return Box::pin(async { Ok(()) });
+                };
+                invoked.lock().unwrap().push((peer_id, status));
                 retained.fetch_add(1, SeqCst);
                 let unanswered = Unanswered(Arc::clone(&retained));
                 Box::pin(async move {
                     let _unanswered = unanswered;
-                    pending::<()>().await
+                    pending::<()>().await;
+                    Ok(())
                 })
             }
         };
-        let callbacks = NativeCallbacks::new(
-            |_, _, _, _| {},
-            |_| Box::pin(async {}),
-            session_status,
-            |_| Box::pin(async {}),
-            |_| Box::pin(async {}),
-            |_| Box::pin(async {}),
-            |_| Box::pin(async {}),
-        );
-        let events = FrontendEvents::new(Arc::new(callbacks));
+        let events = FrontendEvents::new(Arc::new(handler));
         let amara = SecretKey::generate().public();
         let bjorn = SecretKey::generate().public();
 
@@ -510,47 +645,109 @@ pub(crate) mod tests {
             "the dial's wait for its Connecting answer must stay open"
         );
     }
+
+    /// Video events go through the dispatcher, so they keep order with the
+    /// call states of their call, and a frontend that has not answered one
+    /// holds the next.
+    #[tokio::test]
+    async fn a_video_event_waits_for_the_frontend_to_answer_the_one_before() {
+        let states = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&states);
+        let events = FrontendEvents::new(Arc::new(move |event| {
+            if let CoreEvent::Call { state, .. } = event {
+                recorded.lock().unwrap().push(state);
+            }
+            Box::pin(async { Ok(()) }) as EventAnswer
+        }));
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let release = Arc::new(Semaphore::new(0));
+        // Recorded through the dispatcher before the video events, so order is
+        // checked across kinds.
+        events.call_state(CallId(7), CallState::Connected);
+        let video = {
+            let (events, heard, release) = (events.clone(), heard.clone(), release.clone());
+            tokio::spawn(async move {
+                for phase in [VideoPhase::Active, VideoPhase::Terminal] {
+                    events
+                        .video(VideoLifecycleEvent {
+                            identity: VideoSessionIdentity {
+                                peer_id: String::new(),
+                                session_id: VideoSessionId([0; 16]),
+                            },
+                            role: VideoRole::Sender,
+                            source: VideoSource::Display,
+                            phase,
+                            terminal_reason: None,
+                        })
+                        .await;
+                    heard.lock().unwrap().push(format!("{phase:?}"));
+                    let _ = release.acquire().await;
+                }
+            })
+        };
+        events.flush_invocations().await;
+        timeout(Duration::from_secs(1), async {
+            while heard.lock().unwrap().is_empty() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the first video event is delivered");
+        tokio::task::yield_now().await;
+        assert_eq!(
+            *heard.lock().unwrap(),
+            ["Active"],
+            "the second waits for the first's answer"
+        );
+        release.add_permits(2);
+        let _ = video.await;
+        assert_eq!(*heard.lock().unwrap(), ["Active", "Terminal"]);
+        assert_eq!(states.lock().unwrap().len(), 1);
+    }
 }
 
 #[cfg(all(test, feature = "flutter"))]
 mod flutter_tests {
     use super::*;
-    use crate::flutter::FlutterCallbacks;
+    use crate::flutter::frontend_handler;
     use chrono::Local;
     use iroh::SecretKey;
+    use std::sync::Mutex as StdMutex;
     use tokio::sync::Semaphore;
 
     /// A contact sends a file and a message, then hangs up. Dart is still saving the
     /// file when the message and the end of the call arrive.
     #[tokio::test]
     async fn a_message_reaches_dart_before_the_end_of_its_call() {
-        let heard = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::new(StdMutex::new(Vec::new()));
         let disk = Arc::new(Semaphore::new(0));
         let (chats, states, saving) = (heard.clone(), heard.clone(), disk.clone());
-        let events = FrontendEvents::new(Arc::new(FlutterCallbacks::new(
-            |_| Box::pin(async { Ok(false) }),
-            move |state| {
-                states.lock().unwrap().push(format!("{state:?}"));
-                Box::pin(async { Ok(()) })
-            },
-            |_| Box::pin(async { Ok(()) }),
-            |_| Box::pin(async { Ok(()) }),
-            move |message: ChatMessage| {
-                chats.lock().unwrap().push(message.text);
-                let saving = saving.clone();
-                Box::pin(async move {
-                    let _saved = saving.acquire().await?;
-                    Ok(())
-                })
-            },
-            |_| Box::pin(async { Ok(()) }),
-            |_| Box::pin(async { Ok(()) }),
-        )));
+        // One Dart function, as the binding passes to the core. The dispatcher
+        // invokes it for each event in turn without waiting for the answer.
+        let events = FrontendEvents::new(frontend_handler(Arc::new(move |event: CoreEvent| {
+            match &event {
+                CoreEvent::Chat(message) => {
+                    chats.lock().unwrap().push(message.text.clone());
+                    let saving = saving.clone();
+                    return Box::pin(async move {
+                        let _saved = saving.acquire().await?;
+                        Ok(())
+                    });
+                }
+                CoreEvent::Call { state, .. } => {
+                    states.lock().unwrap().push(format!("{state:?}"));
+                }
+                _ => {}
+            }
+            Box::pin(async { Ok(()) }) as _
+        })));
         let backlog = ChatBacklog::default();
         let receiver = SecretKey::generate().public();
         for text in ["here are the scans", "the diagnosis is on page two"] {
             events.chat(
                 &backlog,
+                CallId(7),
+                receiver,
                 ChatMessage {
                     text: text.to_string(),
                     receiver,
@@ -559,7 +756,7 @@ mod flutter_tests {
                 },
             );
         }
-        events.call_state(CallState::CallEnded(String::new(), true));
+        events.call_state(CallId(7), CallState::CallEnded(String::new(), true));
         events.flush_invocations().await;
         disk.add_permits(2);
         while heard.lock().unwrap().len() < 3 {

@@ -166,7 +166,6 @@ pub(crate) async fn probe_capabilities() -> CapabilityProbe {
     let devices = devices.unwrap_or_default();
     let video = video_capabilities(capture_encoders, decoders.as_deref(), &devices);
     let compatibility = Capabilities {
-        _available: capture_encoders.is_some() && decoders.is_some(),
         encoders: encoders.unwrap_or_default(),
         _decoders: decoders.unwrap_or_default(),
         devices,
@@ -863,7 +862,6 @@ mod tests {
     #[test]
     fn sender_start_rejects_encoder_removed_after_preflight() {
         let capabilities = Capabilities {
-            _available: true,
             encoders: vec![Encoder::Libx264],
             _decoders: Vec::new(),
             devices: vec![Device::GdiGrab],
@@ -886,7 +884,6 @@ mod tests {
     #[test]
     fn sender_start_rejects_device_removed_after_preflight() {
         let capabilities = Capabilities {
-            _available: true,
             encoders: vec![Encoder::H264Nvenc],
             _decoders: Vec::new(),
             devices: vec![Device::DesktopDuplication],
@@ -909,7 +906,6 @@ mod tests {
     #[test]
     fn sender_start_uses_directional_capability_when_receiver_is_unavailable() {
         let capabilities = Capabilities {
-            _available: false,
             encoders: vec![Encoder::H264Nvenc],
             _decoders: Vec::new(),
             devices: vec![Device::GdiGrab],

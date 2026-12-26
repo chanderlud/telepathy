@@ -5,8 +5,8 @@ use super::{
 };
 use crate::internal::Result;
 use crate::internal::call::slot::EndNotice;
-use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::error::{CALL_END_GENERIC, CallEndMessage, Error};
+use crate::internal::frontend_events::Observation;
 #[cfg(target_os = "ios")]
 use crate::internal::media::audio::{configure_audio_session, deactivate_audio_session};
 use crate::internal::media::connections::{
@@ -75,9 +75,8 @@ impl RoomControllerOutcome {
     }
 }
 
-impl<C, H> RoomController<C, H>
+impl<H> RoomController<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     #[instrument(name = "room.controller", skip_all,
@@ -217,7 +216,7 @@ where
 
         workers.statistics_handle = Some(spawn_task(statistics_collector(
             statistics_state.clone(),
-            self.callbacks.statistics_callback(),
+            self.events.clone(),
             stop_io.clone(),
             self.devices.controls.efficiency_mode.load(Relaxed),
             self.devices.controls.statistics_paused.clone(),
@@ -600,7 +599,8 @@ where
     /// It is abandoned when the controller's I/O stops, so an observation the
     /// frontend has not answered by teardown is never delivered late.
     fn observe(&self, state: CallState, stop_io: &CancellationToken) {
-        self.events.emit_until(state, stop_io.clone());
+        self.events
+            .emit_until(Observation::Call(self.room_owner, state), stop_io.clone());
     }
 
     async fn cleanup_room_controller(

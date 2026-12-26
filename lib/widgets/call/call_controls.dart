@@ -13,14 +13,10 @@ import 'package:telepathy/ui/ui.dart';
 
 class VideoControlActions {
   const VideoControlActions({
-    required this.videoCapabilities,
-    required this.isSourceConfigured,
     required this.requestDisplay,
     required this.stop,
   });
 
-  final Future<VideoCapabilities> Function() videoCapabilities;
-  final Future<bool> Function(VideoSource source) isSourceConfigured;
   final Future<VideoStartOutcome> Function(Contact contact) requestDisplay;
   final Future<VideoStopOutcome> Function(VideoSessionIdentity identity) stop;
 }
@@ -64,10 +60,6 @@ class _CallControlsState extends State<CallControls> {
   VideoControlActions _videoActions(Telepathy telepathy) {
     return widget.videoActions ??
         VideoControlActions(
-          videoCapabilities: telepathy.videoCapabilities,
-          isSourceConfigured: (source) => context
-              .read<NetworkSettingsController>()
-              .isVideoSourceConfigured(source),
           requestDisplay: (contact) => telepathy.requestVideoSource(
             contact: contact,
             source: VideoSource.display,
@@ -121,14 +113,12 @@ class _CallControlsState extends State<CallControls> {
   Future<void> _toggleScreenshare(Telepathy telepathy, StateController state,
       Contact contact, VideoSessionIdentity? identity) async {
     if (_videoBusy) return;
-    final attempt = state.currentCallAttempt;
+    final callId = state.callId;
     bool currentCall() =>
         mounted &&
-        state.isCurrentCallAttempt(attempt) &&
+        state.callId == callId &&
         state.callLifecycle == CallLifecycle.active &&
         identical(state.activeContact, contact);
-    // A share that started meanwhile turns this press into a no-op, not a stop.
-    bool canStart() => currentCall() && !state.isSendingScreenshare;
     final actions = _videoActions(telepathy);
     setState(() => _videoBusy = true);
     try {
@@ -136,25 +126,6 @@ class _CallControlsState extends State<CallControls> {
         // Stopped and NotFound both mean the share is gone; its terminal
         // event updates the controls.
         await actions.stop(identity);
-        return;
-      }
-      final capabilities = await actions.videoCapabilities();
-      if (!canStart()) return;
-      final send = capabilities.send;
-      if (send is VideoCapabilityAvailability_Unavailable) {
-        _showUnavailable(send.field0);
-        return;
-      }
-      if (!capabilities.sendSources
-          .any((c) => c.source == VideoSource.display)) {
-        _showUnavailable(
-            const VideoUnavailable.sourceUnavailable(VideoSource.display));
-        return;
-      }
-      final configured = await actions.isSourceConfigured(VideoSource.display);
-      if (!canStart()) return;
-      if (!configured) {
-        _showUnavailable(const VideoUnavailable.configurationUnavailable());
         return;
       }
       final outcome = await actions.requestDisplay(contact);

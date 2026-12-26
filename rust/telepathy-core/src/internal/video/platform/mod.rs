@@ -294,13 +294,7 @@ impl CapabilityProbe {
             .copied()
             .filter(|decoder| decoder.codec() == codec)
             .min_by_key(|decoder| decoder.preference())
-            .map(|decoder| {
-                PlaybackConfig::new(
-                    decoder,
-                    local.width.load(std::sync::atomic::Ordering::Relaxed),
-                    local.height.load(std::sync::atomic::Ordering::Relaxed),
-                )
-            })
+            .map(|decoder| PlaybackConfig::new(decoder, local.width, local.height))
             .ok_or(VideoUnavailable::FormatUnavailable(
                 VideoMediaFormat::MpegTs(codec),
             ))

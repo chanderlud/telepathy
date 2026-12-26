@@ -665,6 +665,9 @@ class _FakeTelepathy implements Telepathy {
   void dispose() {}
 
   @override
+  bool answerCall({required int promptId, required bool accept}) => false;
+
+  @override
   Future<void> audioTest() async {}
 
   @override
@@ -677,13 +680,14 @@ class _FakeTelepathy implements Telepathy {
   }
 
   @override
-  Future<void> endCall() async {}
+  Future<void> endCall({int? callId}) async {}
 
   @override
-  Future<void> joinRoom({
+  Future<int?> joinRoom({
     required List<String> memberStrings,
     required StartOperation operation,
-  }) async {}
+  }) async =>
+      null;
 
   @override
   Future<(List<AudioDevice>, List<AudioDevice>)> listDevices() async =>
@@ -764,10 +768,11 @@ class _FakeTelepathy implements Telepathy {
   Future<void> shutdown() async {}
 
   @override
-  Future<void> startCall({
+  Future<int?> startCall({
     required Contact contact,
     required StartOperation operation,
-  }) async {}
+  }) async =>
+      null;
 
   @override
   Future<void> startManager() async {}
@@ -784,15 +789,6 @@ class _FakeTelepathy implements Telepathy {
     required VideoSessionIdentity identity,
   }) async =>
       VideoStopOutcome.notFound;
-
-  @override
-  Future<VideoCapabilities> videoCapabilities() async =>
-      const VideoCapabilities(
-        send: VideoCapabilityAvailability.available(),
-        receive: VideoCapabilityAvailability.available(),
-        sendSources: [],
-        receiveFormats: [],
-      );
 
   @override
   Future<void> startSession({required Contact contact}) async {}

@@ -15,7 +15,6 @@ use unexpected_messages::UnexpectedMessages;
 use crate::internal::call::DirectCalls;
 use crate::internal::call::port::{CallInbox, CallPort};
 use crate::internal::call::slot::{CallId, CallSlot};
-use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::DirectoryHandle;
 use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::media::AudioControls;
@@ -31,7 +30,7 @@ use iroh::{PublicKey, TransportAddr};
 use speedy::Readable;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
@@ -49,23 +48,20 @@ use wasmtimer::tokio::interval;
 /// negotiation, a direct call or a room handshake. A worker never reaches the
 /// live directory through this: it carries the handle of the iteration that
 /// spawned it, so a late completion can only reach that iteration.
-pub(crate) struct Sessions<C, H>
+pub(crate) struct Sessions<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     pub(crate) runtime: Arc<RuntimeIntent>,
     pub(crate) call_slot: CallSlot,
     pub(crate) audio: Arc<AudioControls>,
     pub(crate) rooms: Arc<RoomRegistry>,
-    pub(crate) callbacks: Arc<C>,
     pub(crate) events: FrontendEvents,
-    calls: DirectCalls<C, H>,
+    calls: DirectCalls<H>,
 }
 
-impl<C, H> Sessions<C, H>
+impl<H> Sessions<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     pub(crate) fn new(
@@ -73,16 +69,14 @@ where
         call_slot: CallSlot,
         audio: Arc<AudioControls>,
         rooms: Arc<RoomRegistry>,
-        callbacks: Arc<C>,
         events: FrontendEvents,
-        calls: DirectCalls<C, H>,
+        calls: DirectCalls<H>,
     ) -> Self {
         Self {
             runtime,
             call_slot,
             audio,
             rooms,
-            callbacks,
             events,
             calls,
         }
@@ -97,9 +91,8 @@ where
     }
 }
 
-impl<C, H> Clone for Sessions<C, H>
+impl<H> Clone for Sessions<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     fn clone(&self) -> Self {
@@ -108,7 +101,6 @@ where
             call_slot: self.call_slot.clone(),
             audio: Arc::clone(&self.audio),
             rooms: Arc::clone(&self.rooms),
-            callbacks: Arc::clone(&self.callbacks),
             events: self.events.clone(),
             calls: self.calls.clone(),
         }
@@ -130,7 +122,7 @@ pub struct SessionState {
     pub start_call: Notify,
 
     /// The call the latest start on this session was issued for.
-    started_call: AtomicU64,
+    started_call: AtomicU32,
 
     pub(crate) reconcile_room_call: Notify,
 
@@ -184,7 +176,7 @@ impl SessionState {
         Self {
             id: Uuid::new_v4(),
             start_call: Notify::new(),
-            started_call: AtomicU64::new(0),
+            started_call: AtomicU32::new(0),
             reconcile_room_call: Notify::new(),
             stop_session: Default::default(),
             latency: Default::default(),

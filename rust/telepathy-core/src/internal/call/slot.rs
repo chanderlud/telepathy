@@ -5,14 +5,13 @@
 //! it: the offer the user placed, the prompt that asks the user, the user's consent to the
 //! peer's offer, and the wait for a caller whose session was lost. All of that changes under
 //! one lock and goes away with the call.
-use crate::internal::Result;
 use crate::internal::call::session_stopped_notice;
 use crate::internal::directory::{IncomingOffers, OfferOver, REDRIVE_WINDOW};
-use crate::internal::error::{CallEndMessage, Error};
+use crate::internal::error::CallEndMessage;
 use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::messages::GoodbyeReason;
-use crate::internal::runtime::{JoinHandle, spawn_task};
-use crate::types::CallState;
+use crate::internal::runtime::spawn_task;
+use crate::types::{CallState, IncomingCall};
 use iroh::PublicKey;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
@@ -20,7 +19,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 #[cfg(target_family = "wasm")]
 use telepathy_audio::WebAudioWrapper;
-use tokio::sync::{Notify, oneshot, watch};
+use tokio::sync::{Notify, oneshot};
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -47,8 +46,8 @@ pub enum CallSlotState {
 
 /// Names one call from when it takes the slot until it ends. A simultaneous dial and a hold
 /// keep it, so whoever carries it can tell its own call from a later one with the same peer.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct CallId(pub(crate) u64);
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct CallId(pub(crate) u32);
 
 /// What held the slot at one moment. `generation` is the [`CallId`] of the call, or of the
 /// last one while the slot is idle.
@@ -56,7 +55,7 @@ pub(crate) struct CallId(pub(crate) u64);
 pub struct CallSlotSnapshot {
     pub state: CallSlotState,
     pub direct_peer: Option<PublicKey>,
-    pub generation: u64,
+    pub generation: u32,
 }
 
 impl CallSlotSnapshot {
@@ -140,8 +139,8 @@ pub(crate) enum PromptOutcome {
     Declined,
     /// The offer reached its deadline.
     Unanswered,
-    /// The platform prompt died without an answer.
-    Failed(Error),
+    /// The frontend could not show the prompt.
+    NotShown,
 }
 
 /// The wait of a negotiation for the answer to an open prompt. The user may accept at the very
@@ -217,26 +216,10 @@ struct Prompt {
     /// The session whose negotiation waits for the outcome. Once the receiver is closed that
     /// negotiation is gone, and the prompt waits for the offer on another session.
     listener: (Uuid, oneshot::Sender<PromptOutcome>),
-    /// Closes the platform prompt.
-    cancel: Arc<Notify>,
-    /// Tells the prompt's task that the prompt is closed. The value is what a user hears who
-    /// accepted it just too late, unless the frontend needs no notice.
-    closed: watch::Sender<Option<EndNotice>>,
+    /// Stops the task that watches the prompt.
+    _watch: DropGuard,
     offers: IncomingOffers,
 }
-
-impl Prompt {
-    /// Closes the platform prompt. A user who accepts it at that moment hears `too_late`.
-    /// This happens while the slot is locked, so whoever finds that the call does not ring any
-    /// more also finds the notice.
-    fn close(&self, too_late: Option<EndNotice>) {
-        self.closed.send_replace(too_late);
-        self.cancel.notify_one();
-    }
-}
-
-/// Opens the platform prompt, which closes when the notification fires.
-pub(crate) type OpenPrompt = Box<dyn FnOnce(&Arc<Notify>) -> JoinHandle<bool> + Send>;
 
 struct Call {
     id: CallId,
@@ -302,7 +285,7 @@ impl Phase {
 }
 
 struct Current {
-    last_id: u64,
+    last_id: u32,
     call: Option<Call>,
     /// The web build's microphone, from when the call opens it until its audio takes it.
     #[cfg(target_family = "wasm")]
@@ -329,15 +312,6 @@ impl Current {
         self.call.as_ref().is_some_and(|call| call.id == id)
     }
 
-    /// Whether the slot holds a call the frontend shows, whose end it is going to hear.
-    fn is_shown(&self) -> bool {
-        match self.call.as_ref().map(|call| &call.kind) {
-            Some(CallKind::Direct(direct)) => !matches!(direct.phase, Phase::Ringing(_)),
-            Some(CallKind::Exclusive(holder)) => matches!(holder, Exclusive::Room),
-            None => false,
-        }
-    }
-
     fn direct(&mut self) -> Option<(CallId, &mut DirectCall)> {
         match &mut self.call {
             Some(Call {
@@ -356,6 +330,11 @@ impl Current {
         self.direct()
             .filter(|(current, _)| *current == id)
             .map(|(_, direct)| direct)
+    }
+
+    fn rings(&mut self, id: CallId) -> bool {
+        self.direct_call(id)
+            .is_some_and(|direct| matches!(direct.phase, Phase::Ringing(_)))
     }
 
     /// Takes the call `id` out of the slot if it rings.
@@ -575,10 +554,11 @@ impl CallSlot {
         let Some(call) = current.call.take() else {
             return;
         };
+        let id = call.id;
         let notice = match call.kind {
             CallKind::Direct(DirectCall { peer, phase, .. }) => match phase {
-                Phase::Ringing(prompt) => {
-                    prompt.close(notice);
+                Phase::Ringing(_) => {
+                    self.events.incoming_call_closed(id);
                     None
                 }
                 Phase::Held { notice: held, .. } => {
@@ -592,7 +572,7 @@ impl CallSlot {
         };
         if let Some((message, remote)) = notice {
             self.events
-                .call_state(CallState::CallEnded(message, remote));
+                .call_state(id, CallState::CallEnded(message, remote));
         }
         #[cfg(target_family = "wasm")]
         let input = current.web_input.take();
@@ -780,7 +760,10 @@ impl CallSlot {
                 drop(current);
                 self.changed.notify_waiters();
             }
-            Phase::Ringing(_) => self.refuse_prompt(id, current, PromptOutcome::Declined),
+            Phase::Ringing(_) => {
+                self.events.incoming_call_closed(id);
+                self.refuse_prompt(id, current, PromptOutcome::Declined);
+            }
             Phase::Dialing { offer: Some(offer) } if offer.sent => {
                 withdraw(direct.peer, offer.id);
                 self.finish(current, None);
@@ -801,10 +784,11 @@ impl CallSlot {
         match current.direct_with(peer) {
             Some((id, direct)) => match direct.phase {
                 Phase::Ringing(_) => {
+                    self.events.incoming_call_closed(id);
                     self.accept_prompt(id, current);
                     StartedCall::Answered(id)
                 }
-                Phase::Dialing { .. } | Phase::Accepted(_) => StartedCall::InProgress,
+                Phase::Dialing { .. } | Phase::Accepted(_) => StartedCall::InProgress(id),
                 Phase::Active { .. } | Phase::Held { .. } => StartedCall::Busy,
             },
             None => StartedCall::Busy,
@@ -874,7 +858,7 @@ impl CallSlot {
         offer: PromptOffer,
         session: Uuid,
         offers: &IncomingOffers,
-        open: OpenPrompt,
+        ringtone: Option<Vec<u8>>,
     ) -> IncomingClaim {
         let mut current = self.lock();
         let owner = current.snapshot();
@@ -893,12 +877,12 @@ impl CallSlot {
         };
         match current.direct_with(peer) {
             None if idle => {}
-            None => return IncomingClaim::Busy { owner, open },
+            None => return IncomingClaim::Busy { owner, ringtone },
             Some((id, direct)) => match &mut direct.phase {
                 Phase::Dialing { .. } => return IncomingClaim::Crossed(id),
                 Phase::Accepted(acceptance) | Phase::Held { acceptance, .. } => {
                     if !acceptance.carries_to(offer.offer_id, session) {
-                        return IncomingClaim::Busy { owner, open };
+                        return IncomingClaim::Busy { owner, ringtone };
                     }
                     direct.phase = Phase::Accepted(Acceptance {
                         session: Some(session),
@@ -913,7 +897,7 @@ impl CallSlot {
                         given_up: true,
                     });
                 }
-                Phase::Active { .. } => return IncomingClaim::Busy { owner, open },
+                Phase::Active { .. } => return IncomingClaim::Busy { owner, ringtone },
                 Phase::Ringing(prompt) if prompt.offer.offer_id == offer.offer_id => {
                     prompt.listener = (session, listener);
                     return IncomingClaim::Prompting {
@@ -923,8 +907,8 @@ impl CallSlot {
                     };
                 }
                 // The peer moved on to another offer, which is another call.
-                Phase::Ringing(prompt) => {
-                    prompt.close(Some(session_stopped_notice()));
+                Phase::Ringing(_) => {
+                    self.events.incoming_call_closed(id);
                     current.call = None;
                     self.changed.notify_waiters();
                 }
@@ -933,21 +917,25 @@ impl CallSlot {
         if !offers.may_prompt(peer) {
             return IncomingClaim::Paused;
         }
-        let cancel = Arc::new(Notify::new());
-        let (closed, closing) = watch::channel(None);
+        let watch = CancellationToken::new();
+        let settled = watch.clone();
         let call = current.begin_direct(
             peer,
             Phase::Ringing(Prompt {
                 offer,
                 listener: (session, listener),
-                cancel: Arc::clone(&cancel),
-                closed,
+                _watch: watch.drop_guard(),
                 offers: offers.clone(),
             }),
         );
+        let not_shown = self.events.incoming_call(IncomingCall {
+            prompt_id: call.0,
+            peer_id: peer.to_string(),
+            ringtone,
+        });
         spawn_task(
             self.clone()
-                .run_prompt(call, open, cancel, offer.deadline, closing),
+                .watch_prompt(call, offer.deadline, not_shown, settled),
         );
         IncomingClaim::Prompting {
             call,
@@ -956,77 +944,43 @@ impl CallSlot {
         }
     }
 
-    /// Runs the platform prompt of the call `id` until the user answers, the offer reaches
-    /// its `deadline` or something else closes it. An answer that is ready counts even then,
-    /// because the frontend shows a call from the moment the user accepts it. One that comes
-    /// after the prompt closed is waited for, however long the frontend takes to report it.
-    async fn run_prompt(
+    /// Ends the call `id` at the offer's `deadline` if it still rings then, or at once when
+    /// the frontend could not show the prompt.
+    async fn watch_prompt(
         self,
         id: CallId,
-        open: OpenPrompt,
-        cancel: Arc<Notify>,
         deadline: Instant,
-        mut closed: watch::Receiver<Option<EndNotice>>,
+        not_shown: oneshot::Receiver<()>,
+        settled: CancellationToken,
     ) {
-        if closed.has_changed().unwrap_or(true) {
-            return;
-        }
-        let mut prompt = open(&cancel);
-        let over = async {
-            tokio::select! {
-                _ = sleep_until(deadline) => {
-                    self.settle_prompt(id, Ok(None));
-                }
-                _ = closed.changed() => {}
+        let not_shown = async {
+            if not_shown.await.is_err() {
+                std::future::pending().await
             }
         };
-        let answer = tokio::select! {
-            biased;
-            answer = &mut prompt => answer,
-            _ = over => prompt.await,
+        let refused = tokio::select! {
+            _ = settled.cancelled() => return,
+            _ = sleep_until(deadline) => PromptOutcome::Unanswered,
+            _ = not_shown => PromptOutcome::NotShown,
         };
-        let accepted = matches!(answer, Ok(true));
-        let in_time = self.settle_prompt(id, answer.map(Some).map_err(Error::from));
-        if accepted && !in_time {
-            self.report_accepted_too_late(closed.borrow().clone());
-        }
-    }
-
-    /// Tells the frontend that the call it shows since the user accepted its prompt was over
-    /// by then. If a newer call has taken the slot, the frontend shows that one and must not
-    /// take this for its end.
-    fn report_accepted_too_late(&self, notice: Option<EndNotice>) {
-        let current = self.lock();
-        if !current.is_shown()
-            && let Some((message, remote)) = notice
-        {
-            info!(event = "accepted_call_already_over");
-            self.events
-                .call_state(CallState::CallEnded(message, remote));
-        }
-    }
-
-    /// Settles the prompt of the call `id` with the user's answer, or without one at the
-    /// offer's deadline. Returns `false` when that call does not ring any more.
-    fn settle_prompt(&self, id: CallId, answer: Result<Option<bool>>) -> bool {
         let mut current = self.lock();
-        let rings = current
-            .direct_call(id)
-            .is_some_and(|direct| matches!(direct.phase, Phase::Ringing(_)));
-        if !rings {
-            return false;
+        if current.rings(id) {
+            self.events.incoming_call_closed(id);
+            self.refuse_prompt(id, current, refused);
         }
-        let refused = match answer {
-            Ok(Some(true)) => {
-                self.accept_prompt(id, current);
-                return true;
-            }
-            Ok(Some(false)) => PromptOutcome::Declined,
-            Ok(None) => PromptOutcome::Unanswered,
-            Err(error) => PromptOutcome::Failed(error),
-        };
-        self.refuse_prompt(id, current, refused);
-        true
+    }
+
+    /// The user's answer to the prompt of the call `id`. Returns `false` when that call does
+    /// not ring any more, so there is no call to show.
+    pub(crate) fn answer(&self, id: CallId, accept: bool) -> bool {
+        let mut current = self.lock();
+        let rings = current.rings(id);
+        if rings && accept {
+            self.accept_prompt(id, current);
+        } else if rings {
+            self.refuse_prompt(id, current, PromptOutcome::Declined);
+        }
+        rings
     }
 
     /// The user accepts the offer the call `id` rings for. The negotiation that waits for the
@@ -1036,7 +990,6 @@ impl CallSlot {
         let Some((peer, prompt)) = current.take_ringing(id) else {
             return;
         };
-        prompt.close(None);
         // The outcome goes out while the slot is locked. Whether the negotiation got it decides
         // who has the call.
         let (session, listener) = prompt.listener;
@@ -1073,17 +1026,12 @@ impl CallSlot {
             return;
         };
         let offer_id = prompt.offer.offer_id;
-        let mut too_late = None;
         // Before the slot is free, so the same offer on another session finds the answer.
         match &outcome {
             PromptOutcome::Declined => prompt.offers.declined(peer, offer_id),
-            PromptOutcome::Unanswered => {
-                prompt.offers.unanswered(peer);
-                too_late = Some(session_stopped_notice());
-            }
-            PromptOutcome::Accepted | PromptOutcome::Failed(_) => {}
+            PromptOutcome::Unanswered => prompt.offers.unanswered(peer),
+            PromptOutcome::Accepted | PromptOutcome::NotShown => {}
         }
-        prompt.close(too_late);
         drop(current);
         self.changed.notify_waiters();
         match prompt.listener.1.send(outcome) {
@@ -1143,7 +1091,7 @@ impl CallSlot {
             return false;
         }
         if !std::mem::replace(&mut direct.connected, true) {
-            self.events.call_state(CallState::Connected);
+            self.events.call_state(id, CallState::Connected);
         }
         true
     }
@@ -1196,7 +1144,7 @@ pub(crate) enum IncomingClaim {
     Busy {
         owner: CallSlotSnapshot,
         /// Given back for another try.
-        open: OpenPrompt,
+        ringtone: Option<Vec<u8>>,
     },
 }
 
@@ -1207,7 +1155,7 @@ pub(crate) enum StartedCall {
     /// The peer was calling, so this accepted its offer.
     Answered(CallId),
     /// The user already placed or accepted a call with this peer.
-    InProgress,
+    InProgress(CallId),
     Busy,
 }
 

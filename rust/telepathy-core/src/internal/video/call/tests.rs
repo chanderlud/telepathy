@@ -586,8 +586,8 @@ async fn concurrent_stop_during_call_end_reports_one_terminal_event() {
 mod direct_call {
     use super::*;
     use crate::internal::call::slot::CallSlotState;
+    use crate::internal::callbacks::{EventAnswer, EventHandler};
     use crate::internal::directory::Admission;
-    use crate::native::NativeCallbacks;
     use crate::overlay::Overlay;
     use crate::types::{CodecConfig, NetworkConfig};
 
@@ -602,19 +602,11 @@ mod direct_call {
             &ScreenshareConfig::default(),
             &Overlay::default(),
             &CodecConfig::default(),
-            NativeCallbacks::new(
-                |_, _, _, _| {},
-                |_| Box::pin(async {}),
-                |_| Box::pin(async {}),
-                |_| Box::pin(async {}),
-                |_| Box::pin(async {}),
-                |_| Box::pin(async {}),
-                |_| Box::pin(async {}),
-            ),
+            Arc::new(|_| Box::pin(async { Ok(()) }) as EventAnswer) as EventHandler,
         );
         let peer = SecretKey::generate().public();
         let state = Arc::new(SessionState::new(super::session_video(
-            &handle.callbacks,
+            &handle.events,
             peer,
         )));
         let (directory, task) = crate::internal::directory::DirectoryHandle::new(

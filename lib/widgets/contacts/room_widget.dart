@@ -137,7 +137,7 @@ class RoomWidgetState extends State<RoomWidget> {
                     outgoingSoundHandle?.cancel();
                     stateController.cancelCurrentStartOperation();
                     if (!stateController.beginCallEnding()) return;
-                    await telepathy.endCall();
+                    await telepathy.endCall(callId: stateController.callId);
                     stateController.endOfCall();
 
                     List<int> bytes = await readSeaBytes('call_ended');
@@ -177,14 +177,12 @@ class RoomWidgetState extends State<RoomWidget> {
                     final Room target = widget.room;
                     final operation = telepathy.newStartOperation();
                     stateController.setStatus('Connecting');
-                    final attempt =
-                        stateController.setPendingRoom(target, operation);
+                    stateController.setPendingRoom(target, operation);
 
                     await runOutgoingCallStartLifecycle(
                       context: context,
                       stateController: stateController,
                       player: player,
-                      attempt: attempt,
                       startRequest: () => telepathy.joinRoom(
                         memberStrings: target.peerIds,
                         operation: operation,
