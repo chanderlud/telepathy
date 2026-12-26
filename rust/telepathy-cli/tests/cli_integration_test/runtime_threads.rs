@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 fn spawn(extra_args: &[&str]) -> Cli {
     let mut command = Cli::command();
     command
-        .args(["--bind-address", "127.0.0.1"])
         .args(extra_args)
         .env_remove("TELEPATHY_CLI_WORKER_THREADS");
     Cli::from_command(command)

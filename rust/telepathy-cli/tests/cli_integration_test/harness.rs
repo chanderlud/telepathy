@@ -3,11 +3,14 @@
 //! wait is bounded, and the process is always reaped on drop.
 
 use base64::Engine;
+use iroh_relay::server::{RelayConfig, RelayUrls, Server, ServerConfig};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
+use std::net::{Ipv4Addr, TcpListener};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
+use tokio::runtime::{Builder, Runtime};
 
 /// How long a correct CLI needs to answer a command, or to exit after
 /// acknowledging `shutdown`.
@@ -19,10 +22,12 @@ pub(crate) struct Cli {
     child: Child,
     stdin: ChildStdin,
     lines: Receiver<String>,
+    _relay: Server,
+    _relay_runtime: Runtime,
 }
 
 impl Cli {
-    /// A CLI with the mock audio host and no other options.
+    /// A CLI with the mock audio host and a private loopback relay.
     pub(crate) fn spawn() -> Self {
         Self::from_command(Self::command())
     }
@@ -36,7 +41,34 @@ impl Cli {
     }
 
     pub(crate) fn from_command(mut command: Command) -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind the relay");
+        let mut relay = RelayConfig::from_http_listener(listener).expect("configure the relay");
+        let url = format!("http://{}", relay.http_bind_addr);
+        // The CLI requires a relay that can name its own URL in the handshake.
+        relay.relay_urls = Some(RelayUrls::new([url.parse().unwrap()]).expect("relay URL"));
+        let mut config = ServerConfig::default();
+        config.relay = Some(relay);
+        let relay_runtime = Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("build the relay runtime");
+        let relay = relay_runtime
+            .block_on(Server::spawn(config))
+            .expect("start the relay");
+
+        // Use OS-assigned ports and keep discovery traffic on loopback.
         let mut child = command
+            .env_remove("TELEPATHY_LISTEN_PORT")
+            .env_remove("TELEPATHY_BIND_ADDRESSES")
+            .args(["--bind-address", "127.0.0.1", "--listen-port", "0"])
+            .args(["--relay-url", &url, "--pkarr-relay", &url])
+            .args([
+                "--dns-endpoint",
+                "127.0.0.1:9",
+                "--dns-origin-domain",
+                "telepathy.test",
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -57,6 +89,8 @@ impl Cli {
             child,
             stdin,
             lines,
+            _relay: relay,
+            _relay_runtime: relay_runtime,
         }
     }
 
