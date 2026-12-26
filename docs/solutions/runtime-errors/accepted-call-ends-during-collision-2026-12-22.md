@@ -17,7 +17,7 @@ symptoms:
 root_cause: async_timing
 resolution_type: code_fix
 related_components:
-  - rust/telepathy-core/src/internal/directory/held_call.rs
+  - rust/telepathy-core/src/internal/directory/continuity.rs
   - rust/telepathy-core/src/internal/directory/state.rs
   - rust/telepathy-core/src/internal/call/slot.rs
   - rust/telepathy-core/src/internal/call/controller/mod.rs
@@ -26,6 +26,10 @@ tags: [session-collision, glare, call-slot, call-state, re-drive]
 ---
 
 # A Dial Collision Ended an Accepted Call on Screen While It Went On
+
+> **Update, 2026-12-26.** The call slot now holds the prompt, the acceptance, the held call and the
+> user's own offer. The types named here are gone and the rules still hold. See
+> [answer-lost-while-the-caller-reconnects](answer-lost-while-the-caller-reconnects-2026-12-26.md).
 
 Finding: [SEC-001](../../findings/2026-12-19-security-audit/SEC-001-replaying-an-accepted-offer-id-after-the-call-en.md).
 

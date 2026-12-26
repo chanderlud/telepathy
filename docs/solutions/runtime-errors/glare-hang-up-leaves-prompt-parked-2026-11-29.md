@@ -21,6 +21,10 @@ tags: [session-collision, glare, accept-prompt, prompt-transfer, goodbye, hang-u
 
 # Hang-Up During a Glare Replacement Leaves the Callee's Prompt Parked
 
+> **Update, 2026-12-26.** The call slot now holds the prompt, the acceptance, the held call and the
+> user's own offer. The types named here are gone and the rules still hold. See
+> [answer-lost-while-the-caller-reconnects](answer-lost-while-the-caller-reconnects-2026-12-26.md).
+
 ## Problem
 
 Issue #91. Alice calls Bob while both are dialing each other. Bob sorts first,

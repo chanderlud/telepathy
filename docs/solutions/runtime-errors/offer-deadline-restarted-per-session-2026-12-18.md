@@ -22,6 +22,10 @@ tags: [offer-deadline, hello-timeout, deferred-candidate, prompt-transfer, re-dr
 
 # An Offer's Deadline Restarted With Every Session That Handled It
 
+> **Update, 2026-12-26.** The call slot now holds the prompt, the acceptance, the held call and the
+> user's own offer. The types named here are gone and the rules still hold. See
+> [answer-lost-while-the-caller-reconnects](answer-lost-while-the-caller-reconnects-2026-12-26.md).
+
 Finding: [session-1](../../findings/2026-12-18-network-race-audit/session.md#session-1-a-promoted-deferred-candidate-prompts-for-an-offer-the-caller-abandoned-while-it-was-parked).
 
 ## Problem

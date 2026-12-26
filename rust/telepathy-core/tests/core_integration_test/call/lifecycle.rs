@@ -845,7 +845,6 @@ async fn stale_incoming_owner_cannot_release_replacement_matched_generation() {
     )
     .await;
     predecessor_client_a.telepathy.shutdown().await;
-    accept_probe_b.wait_cancelled().await;
 
     let after_predecessor = client_b.telepathy.call_slot().snapshot();
     if after_predecessor != pending_owner {
@@ -856,15 +855,26 @@ async fn stale_incoming_owner_cannot_release_replacement_matched_generation() {
         after_predecessor, pending_owner,
         "stale incoming owner must not release generation retained by replacement session"
     );
+    assert_eq!(
+        accept_probe_b.cancelled.load(Relaxed),
+        0,
+        "the offer may still arrive on the replacement, so its prompt stays open"
+    );
 
     replacement_client_a
         .telepathy
         .start_call(&contact_b)
         .await
-        .expect("replacement should match retained incoming generation");
+        .expect("replacement should call with an offer of its own");
     accept_probe_b.wait_opened_count(2).await;
+    accept_probe_b.wait_cancelled().await;
     let replacement_owner = client_b.telepathy.call_slot().snapshot();
-    assert_eq!(replacement_owner, pending_owner);
+    assert_eq!(replacement_owner.state, CallSlotState::PendingIncoming);
+    assert_eq!(replacement_owner.direct_peer, Some(peer_a));
+    assert_ne!(
+        replacement_owner.generation, pending_owner.generation,
+        "another offer is another call, which the first prompt cannot answer"
+    );
 
     replacement_client_a.telepathy.end_call().await;
     accept_probe_b.wait_cancelled_count(2).await;

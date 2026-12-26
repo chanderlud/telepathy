@@ -1,5 +1,5 @@
 use crate::internal::Result;
-use crate::internal::call::slot::{CallSlot, CallSlotLease, CallSlotState};
+use crate::internal::call::slot::{CallSlot, CallSlotLease, Exclusive};
 use crate::internal::directory::DirectoryHandle;
 use crate::internal::error::ErrorKind;
 use crate::types::{Contact, NetworkConfig};
@@ -580,7 +580,7 @@ impl RuntimeIntent {
         contacts: Vec<Contact>,
     ) -> Result<PreparedIdentitySwitch> {
         let session_gate = self.identity_session_gate.clone().lock_owned().await;
-        let lease = CallSlotLease::acquire(slot, CallSlotState::IdentitySwitch)
+        let lease = CallSlotLease::acquire(slot, Exclusive::IdentitySwitch)
             .ok_or(ErrorKind::ManagerRestartDuringCall)?;
         Ok(PreparedIdentitySwitch {
             identity,
@@ -607,7 +607,8 @@ impl PreparedIdentitySwitch {
 
 #[cfg(test)]
 mod prepared_switch_tests {
-    use super::{CallSlot, CallSlotLease, CallSlotState, RuntimeIntent};
+    use super::{CallSlot, CallSlotLease, Exclusive, RuntimeIntent};
+    use crate::internal::call::slot::CallSlotState;
     use crate::internal::error::ErrorKind;
     use crate::types::Contact;
     use iroh::SecretKey;
@@ -654,12 +655,11 @@ mod prepared_switch_tests {
     #[test]
     fn dropped_lease_releases_only_its_exact_slot_generation() {
         let slot = CallSlot::default();
-        let lease = CallSlotLease::acquire(&slot, CallSlotState::IdentitySwitch).unwrap();
-        let stale_owner = lease.owner();
+        let lease = CallSlotLease::acquire(&slot, Exclusive::IdentitySwitch).unwrap();
+        let stale_owner = lease.id();
         drop(lease);
         assert!(
-            slot.try_acquire_with_snapshot(CallSlotState::AudioTest)
-                .is_some(),
+            slot.acquire(Exclusive::AudioTest).is_some(),
             "a new owner takes the released slot"
         );
         assert!(!slot.end(stale_owner, None));

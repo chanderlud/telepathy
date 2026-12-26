@@ -13,7 +13,7 @@ root_cause: missing_validation
 resolution_type: code_fix
 related_components:
   - rust/telepathy-core/src/internal/directory/prompt_limit.rs
-  - rust/telepathy-core/src/internal/directory/prompts.rs
+  - rust/telepathy-core/src/internal/directory/continuity.rs
   - rust/telepathy-core/src/internal/session/negotiation/incoming.rs
   - rust/telepathy-core/src/internal/runtime/retry.rs
 tags: [accept-prompt, call-offer, rate-limit, backoff]
