@@ -40,7 +40,7 @@ use tokio::sync::{Mutex, Notify};
 use tokio::time::interval;
 use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::interval;
@@ -349,13 +349,7 @@ impl SessionState {
         loop {
             self.start_call.notified().await;
             let target = self.start_call_generation.load(Acquire);
-            let current = match call_slot.snapshot() {
-                Ok(current) => current,
-                Err(error) => {
-                    warn!(event = "start_call_permit_unverified", %error);
-                    continue;
-                }
-            };
+            let current = call_slot.snapshot();
             let usable = match purpose {
                 StartPermitUse::Dial => current.state == CallSlotState::PendingOutgoing,
                 StartPermitUse::Accept => matches!(

@@ -176,7 +176,7 @@ where
                 }
 
                 while let Some(transport) = &mut transport {
-                    let slot_before_read = self.call_slot.snapshot()?;
+                    let slot_before_read = self.call_slot.snapshot();
                     select! {
                         _ = candidate.cancelled() => {
                             connection.close(VarInt::from_u32(0), b"session candidate canceled");
@@ -230,9 +230,9 @@ where
                                     // An offer the user accepted continues its call here.
                                     && !self
                                         .call_slot
-                                        .can_carry_acceptance(peer, *offer_id, state.id)?
+                                        .can_carry_acceptance(peer, *offer_id, state.id)
                             ) {
-                                let slot_after_read = self.call_slot.snapshot()?;
+                                let slot_after_read = self.call_slot.snapshot();
                                 let predecessor_current =
                                     directory.is_current(peer, old_state.id).await;
                                 !candidate.is_cancelled()

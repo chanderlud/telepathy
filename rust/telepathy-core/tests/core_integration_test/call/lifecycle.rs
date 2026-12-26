@@ -446,11 +446,7 @@ async fn cancelled_idempotent_retry_preserves_original_pending_call_generation()
         .expect("original outgoing call should start");
     accept_probe_b.wait_opened().await;
 
-    let original_owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("original pending call slot snapshot should succeed");
+    let original_owner = client_a.telepathy.call_slot().snapshot();
     assert_eq!(original_owner.state, CallSlotState::PendingOutgoing);
     assert_eq!(original_owner.direct_peer, Some(contact_b.get_peer_id()));
 
@@ -469,11 +465,7 @@ async fn cancelled_idempotent_retry_preserves_original_pending_call_generation()
     }
     .expect("retry should complete without disturbing the original offer");
 
-    let owner_after_retry = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed after retry cancellation");
+    let owner_after_retry = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         owner_after_retry, original_owner,
         "cancelling a matched retry must not release or replace original call ownership"
@@ -487,11 +479,7 @@ async fn cancelled_idempotent_retry_preserves_original_pending_call_generation()
     wait_for_connected(&call_states_a, "original caller").await;
     wait_for_connected(&call_states_b, "peer").await;
 
-    let connected_owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("connected call slot snapshot should succeed");
+    let connected_owner = client_a.telepathy.call_slot().snapshot();
     assert_eq!(connected_owner.state, CallSlotState::ActiveDirect);
     assert_eq!(connected_owner.direct_peer, original_owner.direct_peer);
     assert_eq!(
@@ -669,11 +657,7 @@ async fn stale_collision_loser_cleanup_preserves_replacement_pending_outgoing() 
         .await
         .expect("client a should start the pending outgoing call");
     predecessor_accept_probe.wait_opened().await;
-    let pending_owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("pending outgoing call slot snapshot should succeed");
+    let pending_owner = client_a.telepathy.call_slot().snapshot();
     assert_eq!(pending_owner.state, CallSlotState::PendingOutgoing);
     assert_eq!(pending_owner.direct_peer, Some(peer_b));
 
@@ -721,11 +705,7 @@ async fn stale_collision_loser_cleanup_preserves_replacement_pending_outgoing() 
         Some(predecessor_id),
     )
     .await;
-    let replacement_owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("replacement call slot snapshot should succeed");
+    let replacement_owner = client_a.telepathy.call_slot().snapshot();
     if replacement_owner != pending_owner {
         replacement_client_b.telepathy.shutdown().await;
         client_a.telepathy.shutdown().await;
@@ -748,11 +728,7 @@ async fn stale_collision_loser_cleanup_preserves_replacement_pending_outgoing() 
     )
     .await;
 
-    let connected_owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("connected replacement call slot snapshot should succeed");
+    let connected_owner = client_a.telepathy.call_slot().snapshot();
     assert_eq!(connected_owner.state, CallSlotState::ActiveDirect);
     assert_eq!(connected_owner.direct_peer, pending_owner.direct_peer);
     assert_eq!(connected_owner.generation, pending_owner.generation);
@@ -838,11 +814,7 @@ async fn stale_incoming_owner_cannot_release_replacement_matched_generation() {
         .await
         .expect("predecessor should start incoming call");
     accept_probe_b.wait_opened().await;
-    let pending_owner = client_b
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("callee pending slot snapshot should succeed");
+    let pending_owner = client_b.telepathy.call_slot().snapshot();
     assert_eq!(pending_owner.state, CallSlotState::PendingIncoming);
     assert_eq!(pending_owner.direct_peer, Some(peer_a));
 
@@ -875,11 +847,7 @@ async fn stale_incoming_owner_cannot_release_replacement_matched_generation() {
     predecessor_client_a.telepathy.shutdown().await;
     accept_probe_b.wait_cancelled().await;
 
-    let after_predecessor = client_b
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("callee slot snapshot should succeed after predecessor cleanup");
+    let after_predecessor = client_b.telepathy.call_slot().snapshot();
     if after_predecessor != pending_owner {
         replacement_client_a.telepathy.shutdown().await;
         client_b.telepathy.shutdown().await;
@@ -895,11 +863,7 @@ async fn stale_incoming_owner_cannot_release_replacement_matched_generation() {
         .await
         .expect("replacement should match retained incoming generation");
     accept_probe_b.wait_opened_count(2).await;
-    let replacement_owner = client_b
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("replacement-matched slot snapshot should succeed");
+    let replacement_owner = client_b.telepathy.call_slot().snapshot();
     assert_eq!(replacement_owner, pending_owner);
 
     replacement_client_a.telepathy.end_call().await;
@@ -1093,11 +1057,7 @@ async fn deferred_collision_before_prompt_preserves_original_call() {
         CONTROL_HELLO,
         "the predecessor must receive the original offer before the collision"
     );
-    let pending_owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("pending outgoing call slot snapshot should succeed");
+    let pending_owner = client_a.telepathy.call_slot().snapshot();
     assert_eq!(pending_owner.state, CallSlotState::PendingOutgoing);
     assert_eq!(pending_owner.direct_peer, Some(peer_b));
 
@@ -1151,11 +1111,7 @@ async fn deferred_collision_before_prompt_preserves_original_call() {
     .await;
     replacement_accept_probe.wait_opened().await;
 
-    let prompted_owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("caller slot snapshot should succeed after replacement prompt");
+    let prompted_owner = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         prompted_owner, pending_owner,
         "original outgoing ownership must survive collision through replacement prompt"
@@ -1247,11 +1203,7 @@ async fn aborted_deferred_collision_terminalizes_original_call_once() {
         CONTROL_HELLO,
         "the predecessor must receive the original offer before the collision"
     );
-    let pending_owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("pending outgoing call slot snapshot should succeed");
+    let pending_owner = client_a.telepathy.call_slot().snapshot();
     assert_eq!(pending_owner.state, CallSlotState::PendingOutgoing);
     assert_eq!(pending_owner.direct_peer, Some(peer_b));
 
@@ -1286,10 +1238,7 @@ async fn aborted_deferred_collision_terminalizes_original_call_once() {
         client_a.telepathy.session_id(&peer_b).await,
         Some(predecessor_id)
     );
-    assert_eq!(
-        client_a.telepathy.call_slot().snapshot().unwrap(),
-        pending_owner
-    );
+    assert_eq!(client_a.telepathy.call_slot().snapshot(), pending_owner);
 
     predecessor.close(0u32.into(), b"predecessor stopped");
     client_a
@@ -1413,11 +1362,7 @@ async fn repeated_start_call_same_outgoing_does_not_queue_stale_permit() {
     // hundred ms. Without the bug, the slot must remain Idle because no permit was queued.
     sleep(Duration::from_secs(2)).await;
 
-    let final_snapshot = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed after teardown");
+    let final_snapshot = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         final_snapshot.state,
         CallSlotState::Idle,
@@ -1499,11 +1444,7 @@ async fn reset_sessions_clears_pending_outgoing_slot() {
         .expect("alice should start the outgoing call");
 
     // Confirm we are exercising the real acquisition path, not a bypass.
-    let before = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed while pending");
+    let before = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         before.state,
         CallSlotState::PendingOutgoing,
@@ -1522,11 +1463,7 @@ async fn reset_sessions_clears_pending_outgoing_slot() {
     wait_for_slot_idle(&client_a, &peer_id_b.to_string()).await;
     sleep(Duration::from_millis(200)).await;
 
-    let after = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed after reset_sessions");
+    let after = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         after.state,
         CallSlotState::Idle,
@@ -1602,11 +1539,7 @@ async fn reset_sessions_clears_pending_incoming_slot() {
         .expect("alice should start the outgoing call");
     accept_probe_b.wait_opened().await;
 
-    let before = client_b
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed while pending incoming");
+    let before = client_b.telepathy.call_slot().snapshot();
     assert_eq!(
         before.state,
         CallSlotState::PendingIncoming,
@@ -1635,11 +1568,7 @@ async fn reset_sessions_clears_pending_incoming_slot() {
 
     wait_for_slot_idle(&client_b, &peer_id_a.to_string()).await;
 
-    let after = client_b
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed after reset_sessions");
+    let after = client_b.telepathy.call_slot().snapshot();
     assert_eq!(
         after.state,
         CallSlotState::Idle,
@@ -1787,18 +1716,10 @@ async fn remote_shutdown_during_pending_acceptance_ends_call_and_clears_caller_s
         .await
         .expect("caller should start the outgoing call");
     accept_probe_b.wait_opened().await;
-    let caller_pending = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("caller slot snapshot should succeed");
+    let caller_pending = client_a.telepathy.call_slot().snapshot();
     assert_eq!(caller_pending.state, CallSlotState::PendingOutgoing);
     assert_eq!(caller_pending.direct_peer, Some(peer_b));
-    let callee_pending = client_b
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("callee slot snapshot should succeed");
+    let callee_pending = client_b.telepathy.call_slot().snapshot();
     assert_eq!(callee_pending.state, CallSlotState::PendingIncoming);
     assert_eq!(callee_pending.direct_peer, Some(peer_a));
 
@@ -1822,11 +1743,7 @@ async fn remote_shutdown_during_pending_acceptance_ends_call_and_clears_caller_s
     }
 
     let caller_states = call_state_snapshot(&call_states_a);
-    let caller_slot = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("final caller slot snapshot should succeed");
+    let caller_slot = client_a.telepathy.call_slot().snapshot();
     let caller_session_present = client_a.telepathy.session(&peer_b).await.is_some();
     let caller_session_active = client_a.is_active.load(Relaxed);
     client_a.telepathy.shutdown().await;
@@ -1914,11 +1831,7 @@ async fn reset_sessions_cancels_public_pending_outgoing_acceptance() {
     client_b.telepathy.shutdown().await;
     accept_probe_b.wait_cancelled().await;
 
-    let after = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed after reset_sessions");
+    let after = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         after.state,
         CallSlotState::Idle,
@@ -2020,11 +1933,7 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
     .expect("restart_manager should not hang waiting for the new manager to come online")
     .expect("restart_manager should succeed while the slot is idle");
 
-    let after_restart = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed after restart");
+    let after_restart = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         after_restart.state,
         CallSlotState::Idle,
@@ -2127,11 +2036,7 @@ async fn parked_connected_callback_does_not_block_end_call() {
     // The call holds the ActiveDirect slot for peer_b.
     connected_gate_a.wait_for_connected().await;
 
-    let active_snapshot = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("active slot snapshot should succeed while Connected is parked");
+    let active_snapshot = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         active_snapshot.state,
         CallSlotState::ActiveDirect,
@@ -2230,11 +2135,7 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
         .expect("client_a should start the outgoing call");
     wait_for_connected(&call_states_a, "parked_call_ended_wedge_test").await;
 
-    let active_snapshot = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("active slot snapshot should succeed once Connected is observed");
+    let active_snapshot = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         active_snapshot.state,
         CallSlotState::ActiveDirect,
@@ -3437,7 +3338,7 @@ async fn transferred_accept_prompt_timeout_cancels_without_reparking() {
     let accept_probe_b = &fixture.accept_probe_b;
     let peer_a = fixture.contact_a.get_peer_id();
     let predecessor_id = client_b.telepathy.session_id(&peer_a).await.unwrap();
-    let original_owner = client_b.telepathy.call_slot().snapshot().unwrap();
+    let original_owner = client_b.telepathy.call_slot().snapshot();
     assert_eq!(original_owner.state, CallSlotState::PendingIncoming);
     assert_eq!(original_owner.direct_peer, Some(peer_a));
 
@@ -3464,10 +3365,7 @@ async fn transferred_accept_prompt_timeout_cancels_without_reparking() {
         "the winning session must adopt the original unanswered prompt",
     )
     .await;
-    assert_eq!(
-        client_b.telepathy.call_slot().snapshot().unwrap(),
-        original_owner
-    );
+    assert_eq!(client_b.telepathy.call_slot().snapshot(), original_owner);
     assert_eq!(accept_probe_b.cancelled.load(Relaxed), 0);
 
     wait_for_log_line(

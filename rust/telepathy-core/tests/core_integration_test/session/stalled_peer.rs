@@ -144,7 +144,7 @@ impl ScriptedContact {
     }
 
     fn slot(&self) -> CallSlotState {
-        self.client.telepathy.call_slot().snapshot().unwrap().state
+        self.client.telepathy.call_slot().snapshot().state
     }
 
     async fn shut_down_promptly(&self) {
@@ -487,12 +487,12 @@ async fn a_hang_up_does_not_wait_for_a_contact_to_open_its_stream() {
     assert_eq!(peer.slot(), CallSlotState::Idle);
     // The next call belongs to the user again, and is the only one the contact gets.
     telepathy.start_call(&peer.contact).await.unwrap();
-    let next = telepathy.call_slot().snapshot().unwrap();
+    let next = telepathy.call_slot().snapshot();
     let (mut send, mut recv) = open_scripted_stream(&silent, ScriptedControl::KeepAlive).await;
     let ScriptedControl::Hello { offer_id, .. } = read_scripted_control(&mut recv).await else {
         panic!("the client offers the second call");
     };
-    assert_eq!(telepathy.call_slot().snapshot().unwrap(), next);
+    assert_eq!(telepathy.call_slot().snapshot(), next);
     send_scripted_control(&mut send, ScriptedControl::hello_ack(offer_id)).await;
     wait_for_connected(&peer.states, "the second call").await;
     assert!(

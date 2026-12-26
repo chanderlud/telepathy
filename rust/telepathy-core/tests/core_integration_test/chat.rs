@@ -442,11 +442,7 @@ async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_
         .expect("client a starts the first call");
     peer_b.accept_call().await;
     wait_for_connected(&call_states_a, "hang-up-chat client_a").await;
-    let first_owner_a = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("snapshot a");
+    let first_owner_a = client_a.telepathy.call_slot().snapshot();
 
     // Larger than the stream's receive window, so it stalls while B is not reading.
     let large_text = "Holiday photos from Ålesund 📷";
@@ -502,7 +498,7 @@ async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_
         "BUG protocol_transport-2: a send waiting for capacity when the call ended must fail"
     );
     assert_ne!(
-        client_a.telepathy.call_slot().snapshot().unwrap(),
+        client_a.telepathy.call_slot().snapshot(),
         first_owner_a,
         "a's first call releases its slot"
     );

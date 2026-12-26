@@ -633,7 +633,6 @@ mod direct_call {
             handle
                 .call_slot
                 .try_acquire(CallSlotState::ActiveDirect, Some(peer))
-                .unwrap()
         );
 
         // The audio controller has exited, but call teardown still owns the call slot.
@@ -647,7 +646,7 @@ mod direct_call {
 
         // Poll an actual start until preparation yields, then hang up and redial the same peer.
         let slot = &handle.call_slot;
-        let first = slot.snapshot().unwrap();
+        let first = slot.snapshot();
         let first_call = state.open_call_port(first);
         let commands = handle.call_ports.direct_video_commands(peer).await.unwrap();
         let (_prepared, preparing) = oneshot::channel();
@@ -655,12 +654,9 @@ mod direct_call {
         tokio::pin!(starting);
         assert!(futures_util::poll!(&mut starting).is_pending());
         drop(first_call);
-        assert!(slot.release_if_match(first).unwrap());
-        assert!(
-            slot.try_acquire(CallSlotState::ActiveDirect, Some(peer))
-                .unwrap()
-        );
-        let mut replacement = state.open_call_port(slot.snapshot().unwrap());
+        assert!(slot.release_if_match(first));
+        assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer)));
+        let mut replacement = state.open_call_port(slot.snapshot());
         assert_eq!(starting.await, VideoStartOutcome::NoSession);
         assert!(matches!(
             replacement.video.try_recv(),
