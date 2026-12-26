@@ -325,14 +325,6 @@ class _RecordingTelepathy implements Telepathy {
       VideoStopOutcome.notFound;
 
   @override
-  Future<VideoCapabilities> videoCapabilities() async =>
-      const VideoCapabilities(
-        send: VideoCapabilityAvailability.available(),
-        receive: VideoCapabilityAvailability.available(),
-        sendSources: [],
-        receiveFormats: [],
-      );
-  @override
   Future<void> startSession({required Contact contact}) async {
     startSessionCalls += 1;
   }

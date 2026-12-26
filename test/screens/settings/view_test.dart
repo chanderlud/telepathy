@@ -296,15 +296,6 @@ class _FakeScreenshareConfig implements ScreenshareConfig {
     required int framerate,
     int? height,
   }) async {}
-
-  @override
-  Future<VideoCapabilities> videoCapabilities() async =>
-      const VideoCapabilities(
-        send: VideoCapabilityAvailability.available(),
-        receive: VideoCapabilityAvailability.available(),
-        sendSources: [],
-        receiveFormats: [],
-      );
 }
 
 class _FakeCapabilities implements Capabilities {

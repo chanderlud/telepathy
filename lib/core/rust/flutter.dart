@@ -147,6 +147,4 @@ abstract class Telepathy implements RustOpaqueInterface {
   /// Records a contact that was added or changed, so the backend admits it when
   /// it connects and uses its current name. It does not dial the contact.
   void updateContact({required Contact contact});
-
-  Future<VideoCapabilities> videoCapabilities();
 }

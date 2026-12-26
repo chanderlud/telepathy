@@ -722,7 +722,7 @@ impl ScreenshareConfig {
         self.capabilities.refresh().await.compatibility().clone()
     }
 
-    pub async fn video_capabilities(&self) -> VideoCapabilities {
+    pub(crate) async fn video_capabilities(&self) -> VideoCapabilities {
         self.capabilities.current().await.video().clone()
     }
 
