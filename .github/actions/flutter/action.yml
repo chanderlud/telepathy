@@ -4,9 +4,6 @@ inputs:
   save-pub:
     description: Populate this runner platform's pub cache on a miss
     default: 'false'
-  cache-sdk:
-    description: Cache the SDK on images where extracting the archive is costly
-    default: 'false'
 runs:
   using: composite
   steps:
@@ -14,7 +11,6 @@ runs:
       with:
         channel: stable
         version: 3.50.1
-        cache-sdk: ${{ inputs.cache-sdk }}
 
     # setup-flutter sets PUB_CACHE under RUNNER_TEMP, including on Windows.
     - uses: actions/cache/restore@v6
