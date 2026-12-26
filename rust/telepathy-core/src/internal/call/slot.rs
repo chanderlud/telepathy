@@ -518,23 +518,25 @@ impl CallSlot {
             == Some(owner.generation)
     }
 
-    /// Resolves once the user hung up on the call with `peer` that owns the slot.
-    pub(crate) async fn hang_up_requested(&self, peer: PublicKey) {
+    /// Resolves once the user hung up on the call with `peer` that owns the slot, and
+    /// returns that call.
+    pub(crate) async fn hang_up_requested(&self, peer: PublicKey) -> CallSlotSnapshot {
         loop {
             let changed = self.released.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            let requested = {
+            let current = {
                 let inner = self
                     .inner
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                inner.state != CallSlotState::Idle
-                    && inner.direct_peer == Some(peer)
-                    && inner.hung_up == Some(inner.generation)
+                inner.snapshot()
             };
-            if requested {
-                return;
+            if current.state != CallSlotState::Idle
+                && current.direct_peer == Some(peer)
+                && self.is_hung_up(current)
+            {
+                return current;
             }
             changed.await;
         }
