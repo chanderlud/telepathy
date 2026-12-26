@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show InternetAddress;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -187,6 +188,72 @@ void main() {
     );
   });
 
+  testWidgets('a relay the backend refuses is shown under its own input',
+      (WidgetTester tester) async {
+    for (final (String section, String input, NetworkSettingsField field)
+        in <(String, String, NetworkSettingsField)>[
+      ('Use Custom Relays', 'Relay URLs', NetworkSettingsField.relays),
+      (
+        'Use Custom Pkarr Relay',
+        'Pkarr Relay',
+        NetworkSettingsField.pkarrRelay
+      ),
+    ]) {
+      final String message = 'refused $input';
+      await tester.pumpNetworkSettings(
+        controller: _controller(),
+        stateController: StateController(),
+        telepathy: _FakeTelepathy()
+          ..refusal = NetworkSettingsError(field: field, message: message),
+      );
+      final Finder toggle = toggleIn(
+          find.ancestor(of: find.text(section), matching: find.byType(Row)));
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+          textFieldLabelled(input), 'https://relay.example.com');
+      await tester.pump();
+      final Finder save = buttonOf(find.text('Save Changes'));
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+
+      final Finder inputField = find.ancestor(
+          of: textFieldLabelled(input), matching: find.byType(TpTextField));
+      expect(tester.widget<TpTextField>(inputField).errorText, message);
+      expect(find.text(message), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('a saved form shows the settings as the backend wrote them',
+      (WidgetTester tester) async {
+    final controller = _controller();
+    await tester.pumpNetworkSettings(
+      controller: controller,
+      stateController: StateController(),
+      telepathy: _FakeTelepathy()
+        ..written = const NetworkSettings(
+          listenPort: 40142,
+          bindAddresses: <String>['0.0.0.0', '::'],
+          relays: <String>['https://relay.example.com/'],
+        ),
+    );
+    await tester.tap(toggleIn(find.ancestor(
+        of: find.text('Use Custom Relays'), matching: find.byType(Row))));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+        textFieldLabelled('Relay URLs'), 'https://relay.example.com');
+    await tester.pump();
+    await tester.tap(buttonOf(find.text('Save Changes')));
+    await tester.pumpAndSettle();
+
+    expect(_fieldShowing('https://relay.example.com/'), findsOneWidget);
+    expect(find.text('Save Changes'), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+  });
+
   testWidgets(
       'a refusal that names no setting is shown above the form and under no '
       'field', (WidgetTester tester) async {
@@ -359,6 +426,67 @@ void main() {
     },
     skip: kIsWeb,
   );
+
+  testWidgets('nothing can be changed or saved during an audio test',
+      (WidgetTester tester) async {
+    final controller = _controller();
+    final stateController = StateController();
+    await tester.pumpNetworkSettings(
+      controller: controller,
+      stateController: stateController,
+      telepathy: _FakeTelepathy(),
+    );
+    final Finder port = textFieldLabelled('Listen Port');
+    await tester.enterText(port, '40199');
+    await tester.pump();
+
+    stateController.setInAudioTest(true);
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('cannot be changed during an active call'),
+        findsOneWidget);
+    expect(tester.widget<EditableText>(port).readOnly, isTrue);
+    final Finder save = buttonOf(find.text('Save Changes'));
+    expect(tester.getSemantics(save), isEnabledControl(false));
+    await tester.tap(save, warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(controller.networkSettings.listenPort, 40142);
+
+    stateController.setInAudioTest(false);
+    await tester.pumpAndSettle();
+    expect(_fieldShowing('40199'), findsOneWidget);
+    expect(tester.getSemantics(save), isEnabledControl(true));
+  }, skip: kIsWeb);
+
+  testWidgets('nothing can be typed or switched while a save runs',
+      (WidgetTester tester) async {
+    final restart = Completer<void>();
+    final controller = _controller();
+    await tester.pumpNetworkSettings(
+      controller: controller,
+      stateController: StateController(),
+      telepathy: _FakeTelepathy()..restart = restart.future,
+    );
+    final Finder port = textFieldLabelled('Listen Port');
+    final Finder relays = toggleIn(find.ancestor(
+      of: find.text('Use Custom Relays'),
+      matching: find.byType(Row),
+    ));
+    await tester.enterText(port, '40199');
+    await tester.pump();
+    await tester.tap(buttonOf(find.text('Save Changes')));
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<EditableText>(port).readOnly, isTrue);
+    expect(tester.getSemantics(relays), isEnabledControl(false));
+
+    restart.complete();
+    await tester.pumpAndSettle();
+    expect(_fieldShowing('40199'), findsOneWidget);
+    expect(tester.widget<EditableText>(port).readOnly, isFalse);
+    expect(tester.getSemantics(relays), isEnabledControl(true));
+    await tester.pump(const Duration(seconds: 2));
+  }, skip: kIsWeb);
 }
 
 extension on WidgetTester {
@@ -414,6 +542,12 @@ class _FakeTelepathy implements Telepathy {
 
   /// Why the core cannot connect with settings it took over.
   String? connectionError;
+
+  /// The settings as the core writes them, if that differs from what it was given.
+  NetworkSettings? written;
+
+  /// The restart that a save waits for.
+  Future<void>? restart;
 
   @override
   bool get isDisposed => false;
@@ -472,8 +606,9 @@ class _FakeTelepathy implements Telepathy {
         );
       }
     }
+    await restart;
     return AppliedNetworkSettings(
-        settings: settings, connectionError: connectionError);
+        settings: written ?? settings, connectionError: connectionError);
   }
 
   @override

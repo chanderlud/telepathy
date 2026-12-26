@@ -306,12 +306,28 @@ mod tests {
     use super::AudioControls;
     use crate::types::CodecConfig;
     use std::sync::atomic::Ordering::Relaxed;
+    use telepathy_audio::sea::encoder::MAX_VBR_EFFORT;
 
     #[test]
     fn new_initializes_input_multiplier_at_unity_gain() {
         let state = AudioControls::new(&CodecConfig::default());
 
         assert_eq!(state.get_input_volume().load(Relaxed), 1.0);
+    }
+
+    #[test]
+    fn a_vbr_effort_past_the_highest_is_limited() {
+        let past_the_highest = CodecConfig {
+            vbr_effort: u8::MAX,
+            ..CodecConfig::default()
+        };
+
+        let started_with = AudioControls::new(&past_the_highest);
+        assert_eq!(started_with.codec_config().vbr_effort, MAX_VBR_EFFORT);
+
+        let changed_later = AudioControls::new(&CodecConfig::default());
+        changed_later.set_codec_config(past_the_highest);
+        assert_eq!(changed_later.codec_config().vbr_effort, MAX_VBR_EFFORT);
     }
 
     #[test]
