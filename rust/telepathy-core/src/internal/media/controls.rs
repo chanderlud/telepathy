@@ -3,7 +3,7 @@ use crate::internal::error::ErrorKind;
 use crate::internal::{MAX_RINGTONE_LENGTH, Result};
 use crate::types::{CodecConfig, Contact};
 use atomic_float::AtomicF32;
-use iroh::PublicKey;
+use iroh::{PublicKey, SecretKey};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -12,6 +12,7 @@ use telepathy_audio::error::AudioFileError;
 use telepathy_audio::internal::utils::db_to_multiplier;
 use telepathy_audio::player::check_sea_file;
 use tokio::sync::{Mutex, Notify, RwLock};
+use tracing::error;
 
 /// Shared by all streams and sessions on a handle. Open streams retain their
 /// atomic controls while new streams read the latest device preferences.
@@ -116,6 +117,7 @@ impl AudioControls {
         Some(AudioTestRegistration {
             controls: Arc::clone(self),
             end,
+            peer: SecretKey::generate().public(),
         })
     }
 
@@ -277,9 +279,15 @@ impl PeerVolume {
 pub(crate) struct AudioTestRegistration {
     controls: Arc<AudioControls>,
     end: Arc<Notify>,
+    /// Stands in for the peer that the test plays.
+    peer: PublicKey,
 }
 
 impl AudioTestRegistration {
+    pub(crate) fn peer(&self) -> PublicKey {
+        self.peer
+    }
+
     /// Notified when `end_call` asks the test to end.
     pub(crate) fn end(&self) -> &Arc<Notify> {
         &self.end
@@ -290,6 +298,9 @@ impl Drop for AudioTestRegistration {
     fn drop(&mut self) {
         lock_audio_test(&self.controls.end_audio_test)
             .take_if(|registered| Arc::ptr_eq(registered, &self.end));
+        if let Err(error) = self.controls.reset_peer_output_volume(&self.peer) {
+            error!(event = "audio_test_volume_reset_failed", %error);
+        }
     }
 }
 
@@ -313,6 +324,17 @@ mod tests {
         let state = AudioControls::new(&CodecConfig::default());
 
         assert_eq!(state.get_input_volume().load(Relaxed), 1.0);
+    }
+
+    #[test]
+    fn an_audio_test_leaves_no_volume_behind() {
+        let audio = std::sync::Arc::new(AudioControls::new(&CodecConfig::default()));
+        for _ in 0..3 {
+            let test = audio.register_audio_test().expect("no test is running");
+            audio.output_volume_for_peer(test.peer()).unwrap();
+        }
+
+        assert!(audio.peer_output_volumes.lock().unwrap().is_empty());
     }
 
     #[test]
