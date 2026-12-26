@@ -60,3 +60,5 @@ The `*_releases_the_microphone` tests in `system-tests/browser` read the state o
 tracks `getUserMedia` returned. `test_failed_audio_worklet_releases_the_microphone` makes
 `addModule` reject. `test_call_moved_to_a_replacement_session_sends_audio` covers the held call,
 and `test_microphone_opened_too_late_for_its_call_closes` the owner check on installing.
+`test_microphone_opened_too_late_for_a_held_call_closes` covers a call that was connected on a
+replacement session and then lost its caller.

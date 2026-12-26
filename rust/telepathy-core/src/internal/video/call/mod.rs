@@ -36,7 +36,8 @@ use wasmtimer::{std::Instant, tokio::sleep_until};
 
 /// The video sessions of one peer session, with a task that hands their
 /// lifecycle events to the dispatcher one at a time, so they reach the frontend
-/// in order with the call's other events and a stalled frontend holds one.
+/// in their own order and a stalled frontend holds one. The last ones of a call can
+/// reach it after the call's end.
 pub(in crate::internal) fn session_video(
     frontend: &FrontendEvents,
     peer: PublicKey,
