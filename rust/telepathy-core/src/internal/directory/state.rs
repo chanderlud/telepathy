@@ -54,8 +54,6 @@ pub(crate) enum Admission {
         predecessor: Arc<SessionState>,
         candidate: PendingSessionCandidateLease,
     },
-    /// The live predecessor keeps the peer and no candidate can wait.
-    KeptExisting { predecessor: Arc<SessionState> },
 }
 
 /// One step of retiring a finished session.
@@ -422,16 +420,12 @@ impl DirectoryState {
                 predecessor: Some(predecessor),
             }
         } else {
-            match self.candidates.try_install(peer, predecessor.id) {
-                Some(candidate) => {
-                    // A pending outgoing call may be waiting for this candidate.
-                    self.changed(true);
-                    Admission::Deferred {
-                        predecessor,
-                        candidate,
-                    }
-                }
-                None => Admission::KeptExisting { predecessor },
+            let candidate = self.candidates.install(peer, predecessor.id);
+            // A pending outgoing call may be waiting for this candidate.
+            self.changed(true);
+            Admission::Deferred {
+                predecessor,
+                candidate,
             }
         }
     }

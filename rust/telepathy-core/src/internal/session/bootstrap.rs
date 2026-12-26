@@ -313,23 +313,6 @@ where
                     old_session.id = %old_state.id
                 );
             }
-            Admission::KeptExisting {
-                predecessor: old_state,
-            } => {
-                drop(dial_landing.take());
-                drop(incoming_candidate);
-                warn!(
-                    event = "session_collision_kept_existing",
-                    peer.id = %peer,
-                    peer.local = %local_peer,
-                    session.id = %state.id,
-                    old_session.id = %old_state.id,
-                    connection.side.client = connection.side().is_client()
-                );
-                state.teardown().await;
-                connection.close(VarInt::from_u32(0), &[]);
-                return Ok(());
-            }
         }
         drop(dial_landing);
 
