@@ -17,7 +17,7 @@ SCRIPT = Path(__file__).with_name("package_release.sh")
 # What the release downloads, by artifact. A trailing slash marks a directory.
 LINUX_FILES = ("telepathy.deb", "telepathy.rpm", "telepathy/")
 ARTIFACTS = {
-    "telepathy_windows-2022_apk": ("telepathy.apk",),
+    "telepathy_ubuntu-24.04_apk": ("telepathy.apk",),
     "telepathy_windows-2022_windows": ("telepathy-windows-x64.exe", "telepathy/"),
     "telepathy_macos-15_macos": ("telepathy-macos-universal-unsigned.dmg",),
     "telepathy_macos-15_ios": ("telepathy-ios-unsigned-app.zip",),
@@ -79,6 +79,10 @@ class PackageReleaseTest(unittest.TestCase):
             [path.name for path in dist.iterdir()],
             [f"telepathy-{version}-{suffix}" for suffix in RELEASE_SUFFIXES],
         )
+        self.assertEqual(
+            (dist / f"telepathy-{version}-android.apk").read_text(encoding="utf-8"),
+            "telepathy_ubuntu-24.04_apk telepathy.apk",
+        )
         # The two Linux releases and architectures differ only by their folder.
         self.assertEqual(
             (dist / f"telepathy-{version}-jammy-aarch64.deb").read_text(encoding="utf-8"),
@@ -105,7 +109,7 @@ class PackageReleaseTest(unittest.TestCase):
         self.assertEqual(list(self.directory.rglob("marker")), [])
 
     def test_missing_build_fails(self) -> None:
-        (self.directory / "artifacts/telepathy_windows-2022_apk/telepathy.apk").unlink()
+        (self.directory / "artifacts/telepathy_ubuntu-24.04_apk/telepathy.apk").unlink()
 
         self.assertNotEqual(self.package("v2.10.0").returncode, 0)
 

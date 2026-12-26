@@ -10,14 +10,20 @@ its output before starting.
 | Pull request | The jobs for the files it changes since it left `master` |
 | Pull request labelled `skip ci` | None |
 | Push to `master` | Every job |
-| `v*` tag | Every job except the launch checks, which need debug builds, and the ARM64 build, which `Release` runs |
+| `v*` tag | Every job except the launch checks, which need debug builds |
 | Manual run of the `CI` workflow | Every job |
 
 A pull request is compared as a whole on every push, so a cancelled or failed
 run never hides an earlier commit. The full run on `master` catches anything the
 rules missed and fills the build caches that pull requests read. `Release`
 publishes the artifacts of a successful tag run, so tag runs build every
-platform.
+platform, including both ARM64 Linux packages. Release validates the tag and
+commit before downloading the build artifacts from that CI run. Tag artifacts
+use repository retention. Other app builds expire after seven days.
+
+Only master saves the Gradle downloads and the six native Rust build caches.
+Pull requests can restore those archives. A changed lockfile can mean a cold
+build until the next full run on master.
 
 ## Stacked pull requests
 
@@ -26,9 +32,9 @@ top one is compared with `master` rather than its base branch, so it runs the
 checks for the whole stack.
 
 Removing the label starts the checks, for example once the pull request below
-has merged. Removing any other label also starts a new run, which replaces one
-in progress. Adding `skip ci` does not stop a run that has started. If the
-labels cannot be read, `Select Jobs` fails and nothing runs.
+has merged. Removing any other label leaves the current run alone. Adding
+`skip ci` does not stop a run that has started. If the labels cannot be read,
+`Select Jobs` fails and nothing runs.
 
 ## What a change runs
 
@@ -53,6 +59,21 @@ labels cannot be read, `Select Jobs` fails and nothing runs.
 A pull request that touches several rows runs all of their jobs. A moved file
 counts under both its old and new path. Browser tests also run the web build
 they download.
+
+## Rust checks
+
+Rust builds and tests start after lint. The two test jobs each run the full
+core integration suite five times, for ten iterations in total. Group one
+also runs the ordinary suite. The Test Rust job combines both JUnit reports
+and fails if either group fails. The system tests keep three seeded sweeps
+in CI and ten nightly.
+
+## Before pushing bridge changes
+
+After changing a public Rust API, [regenerate the bindings](../.agents/skills/frb-bindings/SKILL.md)
+with the pinned toolchain and commit the results. Check the diff locally before
+pushing. The bindings job runs alongside the builds, so stale files can fail
+CI after other runners have already started.
 
 ## Check a selection
 
@@ -104,7 +125,7 @@ and `test_action_pins.py`, which CI runs beside the selection tests, rejects a t
    using the job's own ID:
 
    ```yaml
-   if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'my_job') }}
+   if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'my_job') }}
    ```
 
    GitHub skips a job when a job it needs was skipped, unless its condition
@@ -117,6 +138,12 @@ and `test_action_pins.py`, which CI runs beside the selection tests, rejects a t
 ### Add a Flutter build
 
 Add the image and target to `FLUTTER_BUILDS`, which supplies the matrix in
-[build-flutter.yml](../.github/workflows/build-flutter.yml). For a new target,
-add a rule for its platform directory and a launch check in
-[smoke.yml](../.github/workflows/smoke.yml).
+[ci.yml](../.github/workflows/ci.yml). Each matrix entry calls
+[build-flutter.yml](../.github/workflows/build-flutter.yml) for one build
+and its consumers. Browser tests follow web. Desktop and Android launch
+checks follow their own builds. Only Ubuntu 24.04 launches the Linux app.
+The iOS simulator builds from source alongside the device build.
+
+For a new target, add a rule for its platform directory and a launch check in
+[smoke.yml](../.github/workflows/smoke.yml). Keep cancellation on the parent CI
+workflow so concurrent launches on the same ref can finish independently.

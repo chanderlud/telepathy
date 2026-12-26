@@ -1,8 +1,7 @@
 name: Release
 
-# Fires when the CI workflow completes, then downloads CI's build_flutter
-# artifacts instead of rebuilding them. The gate validates CI provenance before
-# any privileged job consumes its artifacts.
+# Fires when the CI workflow completes, then downloads its build artifacts.
+# Validate provenance before any privileged job reads them.
 on:
   workflow_run:
     workflows: [CI]
@@ -58,17 +57,9 @@ jobs:
             echo "run_id=$RUN_ID"
           } >> "$GITHUB_OUTPUT"
 
-  build_linux_arm64:
-    needs: checks_passed
-    uses: ./.github/workflows/build-linux-arm64.yml
-    with:
-      sha: ${{ needs.checks_passed.outputs.sha }}
-
   publish_release:
     name: Prepare & upload release assets
-    needs:
-      - checks_passed
-      - build_linux_arm64
+    needs: checks_passed
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -83,18 +74,13 @@ jobs:
         with:
           ref: ${{ needs.checks_passed.outputs.sha }}
 
-      - name: Download all artifacts from CI run
+      - name: Download build artifacts from CI run
         uses: actions/download-artifact@v8
         with:
           path: artifacts
+          pattern: telepathy_*
           run-id: ${{ needs.checks_passed.outputs.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Download aarch64 artifacts from current release run
-        uses: actions/download-artifact@v8
-        with:
-          path: artifacts
-          pattern: telepathy_ubuntu*_aarch64
 
       - name: Rename and package files
         # A tag may contain shell syntax. An expression inside the script would

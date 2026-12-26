@@ -27,6 +27,11 @@ def used_actions() -> Iterator[tuple[str, str]]:
             for caller in [job, *job.get("steps", [])]:
                 if "uses" in caller:
                     yield path.name, caller["uses"]
+    for path in sorted((WORKFLOWS.parent / "actions").rglob("action.y*ml")):
+        action = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for step in action["runs"].get("steps", []):
+            if "uses" in step:
+                yield str(path.relative_to(WORKFLOWS.parent)), step["uses"]
 
 
 class ActionPinsTest(unittest.TestCase):

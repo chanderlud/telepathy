@@ -1,0 +1,29 @@
+name: Install Flutter and locked packages
+description: Restore pub downloads across jobs, with one writer per OS in a full run.
+inputs:
+  save-pub:
+    description: Populate this runner platform's pub cache on a miss
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: flutter-actions/setup-flutter@0e3ac53a5126c46be01612423cf26b5d59018adc # v5.0
+      with:
+        channel: stable
+        version: 3.50.1
+
+    # setup-flutter sets PUB_CACHE under RUNNER_TEMP, including on Windows.
+    - uses: actions/cache/restore@v6
+      id: pub
+      with:
+        path: ${{ runner.temp }}/flutter/pub-cache
+        key: pub-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pubspec.lock') }}
+
+    - run: flutter pub get --enforce-lockfile
+      shell: bash
+
+    - uses: actions/cache/save@v6
+      if: inputs.save-pub == 'true' && steps.pub.outputs.cache-hit != 'true'
+      with:
+        path: ${{ runner.temp }}/flutter/pub-cache
+        key: ${{ steps.pub.outputs.cache-primary-key }}

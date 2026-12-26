@@ -12,7 +12,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Unrelated label removals must not cancel the run checking this ref.
+  group: ${{ github.workflow }}-${{ github.event.action == 'unlabeled' && github.event.label.name != 'skip ci' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -30,6 +31,7 @@ jobs:
   # "skip ci" label. Pushes to master, tags and manual runs run every job.
   # docs/CI.md explains the rules and how to add a job.
   select_jobs:
+    if: github.event.action != 'unlabeled' || github.event.label.name == 'skip ci'
     runs-on: ubuntu-24.04
     name: Select Jobs
     timeout-minutes: 5
@@ -70,7 +72,7 @@ jobs:
 
   lint_rust:
     needs: select_jobs
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'lint_rust') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'lint_rust') }}
     runs-on: ubuntu-latest
     name: Lint Rust
 
@@ -78,7 +80,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Linux Prerequisites
-        run: sudo apt-get update && sudo apt-get install clang cmake git ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libasound2-dev
+        run: bash .github/scripts/install_rust_deps.sh libasound2-dev
 
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
@@ -98,21 +100,17 @@ jobs:
 
   lint_flutter:
     needs: select_jobs
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'lint_flutter') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'lint_flutter') }}
     runs-on: ubuntu-latest
     name: Lint Flutter
 
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup Flutter SDK
-        uses: flutter-actions/setup-flutter@0e3ac53a5126c46be01612423cf26b5d59018adc # v5.0
+      - name: Setup Flutter SDK and packages
+        uses: ./.github/actions/flutter
         with:
-          channel: stable
-          version: 3.50.1
-
-      - name: Get Packages
-        run: flutter pub get --enforce-lockfile
+          save-pub: true
 
       - name: Check Dart formatting
         run: dart format --output=none --set-exit-if-changed .
@@ -122,7 +120,7 @@ jobs:
 
   check_frb_bindings:
     needs: select_jobs
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'check_frb_bindings') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'check_frb_bindings') }}
     runs-on: ubuntu-latest
     name: Check FRB Bindings
     timeout-minutes: 15
@@ -131,16 +129,10 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Linux Prerequisites
-        run: sudo apt-get update && sudo apt-get install clang cmake git ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libasound2-dev
+        run: bash .github/scripts/install_rust_deps.sh libasound2-dev
 
-      - name: Setup Flutter SDK
-        uses: flutter-actions/setup-flutter@0e3ac53a5126c46be01612423cf26b5d59018adc # v5.0
-        with:
-          channel: stable
-          version: 3.50.1
-
-      - name: Get Packages
-        run: flutter pub get --enforce-lockfile
+      - name: Setup Flutter SDK and packages
+        uses: ./.github/actions/flutter
 
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
@@ -197,7 +189,7 @@ jobs:
 
   test_flutter:
     needs: [select_jobs, lint_flutter]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'test_flutter') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'test_flutter') }}
     runs-on: ubuntu-latest
     name: Test Flutter
     timeout-minutes: 30
@@ -206,7 +198,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Linux Prerequisites
-        run: sudo apt-get update && sudo apt-get install clang cmake git ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libasound2-dev
+        run: bash .github/scripts/install_rust_deps.sh libasound2-dev
 
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
@@ -219,14 +211,8 @@ jobs:
       - name: Build telepathy_core for tests
         run: cargo build --locked --manifest-path rust/Cargo.toml -p telepathy_core --lib
 
-      - name: Setup Flutter SDK
-        uses: flutter-actions/setup-flutter@0e3ac53a5126c46be01612423cf26b5d59018adc # v5.0
-        with:
-          channel: stable
-          version: 3.50.1
-
-      - name: Get Packages
-        run: flutter pub get --enforce-lockfile
+      - name: Setup Flutter SDK and packages
+        uses: ./.github/actions/flutter
 
       - name: Run Flutter tests
         run: flutter test test
@@ -236,18 +222,22 @@ jobs:
 
   test_rust:
     needs: [select_jobs, lint_rust]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'test_rust') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'test_rust') }}
     runs-on: ubuntu-latest
-    name: Test Rust
-    # The stress step waits out real protocol deadlines ten times, which takes
-    # about 30 minutes.
+    # Both groups run the full integration binary five times, even if a peer fails.
+    name: Test Rust [stress group ${{ matrix.stress_group }}]
     timeout-minutes: 60
+
+    strategy:
+      fail-fast: false
+      matrix:
+        stress_group: [1, 2]
 
     steps:
       - uses: actions/checkout@v7
 
       - name: Linux Prerequisites
-        run: sudo apt-get update && sudo apt-get install clang cmake git ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libasound2-dev
+        run: bash .github/scripts/install_rust_deps.sh libasound2-dev
 
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
@@ -255,6 +245,7 @@ jobs:
           toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           cache: true
           cache-workspaces: rust
+          cache-save-if: ${{ matrix.stress_group == 1 }}
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
@@ -263,6 +254,7 @@ jobs:
           fallback: none
 
       - name: Run Rust tests
+        if: matrix.stress_group == 1
         run: |
           cd rust
           cargo nextest run --profile ci --all-targets -E 'not kind(=bench) and not binary(=core_integration_test)'
@@ -271,23 +263,63 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           cd rust
-          cargo nextest run --profile ci-stress -p telepathy_core --test core_integration_test --features integration-testing --stress-count 10
+          cargo nextest run --profile ci-stress -p telepathy_core --test core_integration_test --features integration-testing --stress-count 5 --no-fail-fast
 
-      - name: Report Rust test flakes
+      - name: Collect nextest reports
         if: ${{ !cancelled() }}
-        run: python3 .github/scripts/report_flakes.py nextest rust/target/nextest/ci/junit.xml rust/target/nextest/ci-stress/junit.xml
+        env:
+          STRESS_GROUP: ${{ matrix.stress_group }}
+        run: |
+          directory="nextest-junit/$STRESS_GROUP"
+          mkdir -p "$directory"
+          # Upload this attempt even if nextest did not produce a report.
+          echo "$GITHUB_RUN_ATTEMPT" > "$directory/run-attempt.txt"
+          for profile in ci ci-stress; do
+            report="rust/target/nextest/$profile/junit.xml"
+            if [ -f "$report" ]; then
+              cp "$report" "$directory/$profile.xml"
+            fi
+          done
 
       - name: Upload nextest reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: nextest-junit
-          path: rust/target/nextest/*/junit.xml
-          if-no-files-found: ignore
+          name: nextest-junit-${{ matrix.stress_group }}
+          path: nextest-junit/
+          overwrite: true
+
+  # Keep the Test Rust check and combine both groups' results in its summary.
+  test_rust_report:
+    needs: [select_jobs, test_rust]
+    if: ${{ !cancelled() && needs.test_rust.result != 'skipped' && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'test_rust') }}
+    runs-on: ubuntu-latest
+    name: Test Rust
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download nextest reports
+        uses: actions/download-artifact@v8
+        with:
+          pattern: nextest-junit-*
+          path: nextest-junit
+          merge-multiple: true
+
+      - name: Report Rust test flakes
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/report_flakes.py nextest nextest-junit/1/ci.xml nextest-junit/1/ci-stress.xml nextest-junit/2/ci-stress.xml
+
+      - name: Check Rust test result
+        if: ${{ !cancelled() }}
+        env:
+          TEST_RESULT: ${{ needs.test_rust.result }}
+        run: test "$TEST_RESULT" = success
 
   build_rust:
-    needs: [select_jobs, lint_rust, test_rust]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'build_rust') }}
+    needs: [select_jobs, lint_rust]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'build_rust') }}
     runs-on: ${{ matrix.info.image }}
     name: Build Rust [${{ matrix.info.image }} ${{ matrix.info.target }}]
 
@@ -314,7 +346,8 @@ jobs:
 
       - name: Linux Prerequisites
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install clang cmake git ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libasound2-dev
+        # Only the Linux target links ALSA. Android uses the NDK.
+        run: bash .github/scripts/install_rust_deps.sh ${{ matrix.info.target == 'x86_64-unknown-linux-gnu' && 'libasound2-dev' || '' }}
 
       - name: Setup Android SDK
         if: matrix.info.target == 'aarch64-linux-android'
@@ -332,21 +365,25 @@ jobs:
         run: |
           export TARGET_TRIPLE="aarch64-linux-android"
           export TARGET_API="26"
-          echo "${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_PATH
-          echo "${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$TARGET_API/$TARGET_TRIPLE" >> $GITHUB_PATH
+          echo "${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+          echo "${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/$TARGET_API/$TARGET_TRIPLE" >> "$GITHUB_PATH"
 
       - name: Configure Rust for Android
         if: matrix.info.target == 'aarch64-linux-android'
         run: |
           NDK_PATH="${{ steps.setup-ndk.outputs.ndk-path }}"
-          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++" >> $GITHUB_ENV
-          echo "RUSTFLAGS=-L $NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/26/" >> $GITHUB_ENV
+          echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-L $NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/26/" >> "$GITHUB_ENV"
 
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           target: ${{ matrix.info.target }}
+          # Both macOS architectures and iOS have the same host, but different objects.
+          cache-key: ${{ matrix.info.target }}
+          # The six archives together take over 2 GB. Share the master copies.
+          cache-save-if: ${{ github.ref == 'refs/heads/master' }}
           cache: true
           cache-workspaces: rust
 
@@ -360,12 +397,14 @@ jobs:
             IOS_CLANG="$(xcrun --sdk iphoneos --find clang)"
             IOS_AR="$(xcrun --sdk iphoneos --find ar)"
 
-            echo "SDKROOT=$IOS_SDK" >> "$GITHUB_ENV"
-            echo "IPHONEOS_DEPLOYMENT_TARGET=18.0" >> "$GITHUB_ENV"
-            echo "CC_aarch64_apple_ios=$IOS_CLANG" >> "$GITHUB_ENV"
-            echo "AR_aarch64_apple_ios=$IOS_AR" >> "$GITHUB_ENV"
-            echo "CARGO_TARGET_AARCH64_APPLE_IOS_LINKER=$IOS_CLANG" >> "$GITHUB_ENV"
-            echo "CFLAGS_aarch64_apple_ios=-target arm64-apple-ios -isysroot $IOS_SDK -miphoneos-version-min=18.0" >> "$GITHUB_ENV"
+            {
+              echo "SDKROOT=$IOS_SDK"
+              echo "IPHONEOS_DEPLOYMENT_TARGET=18.0"
+              echo "CC_aarch64_apple_ios=$IOS_CLANG"
+              echo "AR_aarch64_apple_ios=$IOS_AR"
+              echo "CARGO_TARGET_AARCH64_APPLE_IOS_LINKER=$IOS_CLANG"
+              echo "CFLAGS_aarch64_apple_ios=-target arm64-apple-ios -isysroot $IOS_SDK -miphoneos-version-min=18.0"
+            } >> "$GITHUB_ENV"
           fi
 
       - name: Build
@@ -373,35 +412,39 @@ jobs:
 
   system_tests:
     needs: [select_jobs, lint_rust]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'system_tests') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'system_tests') }}
     uses: ./.github/workflows/system-tests.yml
     with:
       sweep_indices: '[0,1,2]'
 
   build_flutter:
     needs: [select_jobs, lint_rust, lint_flutter]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'build_flutter') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'build_flutter') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        info: ${{ fromJSON(needs.select_jobs.outputs.flutter_builds) }}
     uses: ./.github/workflows/build-flutter.yml
     with:
-      skip-cache: false
-      builds: ${{ needs.select_jobs.outputs.flutter_builds }}
+      image: ${{ matrix.info.image }}
+      target: ${{ matrix.info.target }}
+      browser_tests: ${{ contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'browser_tests') }}
+      smoke: ${{ contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'smoke') && !startsWith(github.ref, 'refs/tags/') }}
 
-  # The Release workflow builds ARM64 itself for a tag.
   build_linux_arm64:
     needs: [select_jobs, lint_rust, lint_flutter]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'build_linux_arm64') && !startsWith(github.ref, 'refs/tags/') }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'build_linux_arm64') }}
     uses: ./.github/workflows/build-linux-arm64.yml
     with:
       sha: ${{ github.sha }}
 
-  browser_tests:
-    needs: [select_jobs, build_flutter]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'browser_tests') }}
-    uses: ./.github/workflows/browser-tests.yml
-
-  smoke:
-    needs: [select_jobs, build_flutter]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON(needs.select_jobs.outputs.jobs), 'smoke') && !startsWith(github.ref, 'refs/tags/') }}
+  # The simulator needs its own build. The device archive cannot run on it.
+  smoke_ios:
+    needs: [select_jobs, lint_rust, lint_flutter]
+    if: >-
+      ${{ !cancelled() && !failure() && !startsWith(github.ref, 'refs/tags/') &&
+          contains(fromJSON(needs.select_jobs.outputs.jobs || '[]'), 'smoke') &&
+          contains(fromJSON(needs.select_jobs.outputs.flutter_builds).*.target, 'ios') }}
     uses: ./.github/workflows/smoke.yml
     with:
-      builds: ${{ needs.select_jobs.outputs.flutter_builds }}
+      target: ios
