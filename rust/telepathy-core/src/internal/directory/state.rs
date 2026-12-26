@@ -117,12 +117,17 @@ pub(crate) enum SessionErrorEnd {
     PendingOutgoing,
 }
 
-/// How a pending outgoing call waiting on a collision can continue.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReplacementProgress {
+/// How a pending outgoing call that lost its session can continue.
+#[derive(Debug)]
+pub(crate) enum Replacement {
+    /// Another session took the peer's entry and re-drives the call.
     Replaced,
-    CandidateRegistered,
-    None,
+    /// A deferred candidate waits behind the session. It re-drives the call once it is
+    /// promoted.
+    Candidate,
+    /// Neither yet. The receiver was subscribed in the turn that decided, so a session
+    /// or candidate that arrives afterwards always wakes it.
+    Wait(watch::Receiver<u64>),
 }
 
 /// Outcome of re-driving a pending outgoing call on a new session.
@@ -288,28 +293,27 @@ impl DirectoryState {
         }
     }
 
-    pub(crate) fn replacement_progress(
+    /// Looks for what replaces `session_id` for a pending outgoing call. With
+    /// `claim_terminal`, a candidate found here also owes the call's end if it aborts,
+    /// which is decided in the same turn, so the caller can leave the call to it.
+    pub(crate) fn replacement_for(
         &self,
         peer: PublicKey,
         session_id: Uuid,
-    ) -> ReplacementProgress {
+        claim_terminal: bool,
+    ) -> Replacement {
         if self.relation(peer, session_id) == SessionRelation::Replaced {
-            ReplacementProgress::Replaced
-        } else if self.candidates.resolution_for(peer, session_id).is_some() {
-            ReplacementProgress::CandidateRegistered
-        } else {
-            ReplacementProgress::None
+            return Replacement::Replaced;
         }
-    }
-
-    pub(crate) fn has_candidate(&self, peer: PublicKey, predecessor: Uuid) -> bool {
-        self.candidates.resolution_for(peer, predecessor).is_some()
-    }
-
-    pub(crate) fn claim_terminal_resolution(&self, peer: PublicKey, predecessor: Uuid) -> bool {
-        self.candidates
-            .claim_terminal_resolution(peer, predecessor)
-            .is_some()
+        let candidate = if claim_terminal {
+            self.candidates.claim_terminal_resolution(peer, session_id)
+        } else {
+            self.candidates.resolution_for(peer, session_id)
+        };
+        match candidate {
+            Some(_) => Replacement::Candidate,
+            None => Replacement::Wait(self.changes.subscribe()),
+        }
     }
 
     // Outbound status generations.
@@ -419,10 +423,14 @@ impl DirectoryState {
             }
         } else {
             match self.candidates.try_install(peer, predecessor.id) {
-                Some(candidate) => Admission::Deferred {
-                    predecessor,
-                    candidate,
-                },
+                Some(candidate) => {
+                    // A pending outgoing call may be waiting for this candidate.
+                    self.changed(true);
+                    Admission::Deferred {
+                        predecessor,
+                        candidate,
+                    }
+                }
                 None => Admission::KeptExisting { predecessor },
             }
         }
@@ -1502,7 +1510,10 @@ mod tests {
         let predecessor = publish(&mut directory, peer);
         let _pending = outgoing(&directory, peer, predecessor.id);
         let (_candidate, lease) = defer(&mut directory, peer);
-        assert!(directory.claim_terminal_resolution(peer, predecessor.id));
+        assert!(matches!(
+            directory.replacement_for(peer, predecessor.id, true),
+            Replacement::Candidate
+        ));
 
         let Retirement::WaitForCandidate(resolution) =
             directory.retire(peer, predecessor.id, None).unwrap()

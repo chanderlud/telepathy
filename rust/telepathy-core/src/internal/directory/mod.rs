@@ -24,8 +24,8 @@ pub(crate) use continuity::{
 pub(crate) use held_call::{HeldCall, HeldCalls};
 pub(crate) use prompts::{AcceptPromptGuard, PendingAcceptTransferRegistry, PromptOffer};
 pub(crate) use state::{
-    Admission, CallStart, Detached, DirectoryState, IncomingReservation, Rearm,
-    ReplacementProgress, Retirement, SessionErrorEnd, SessionRelation, StatusDecision,
+    Admission, CallStart, Detached, DirectoryState, IncomingReservation, Rearm, Replacement,
+    Retirement, SessionErrorEnd, SessionRelation, StatusDecision,
 };
 
 use crate::internal::Result;
@@ -218,26 +218,17 @@ impl DirectoryHandle {
             .await;
     }
 
-    pub(crate) async fn replacement_progress(
+    /// See [`DirectoryState::replacement_for`]. A closed directory has no replacement
+    /// and nothing to wait for.
+    pub(crate) async fn replacement_for(
         &self,
         peer: PublicKey,
         session_id: Uuid,
-    ) -> ReplacementProgress {
-        self.turn(move |state| state.replacement_progress(peer, session_id))
+        claim_terminal: bool,
+    ) -> Option<Replacement> {
+        self.turn(move |state| state.replacement_for(peer, session_id, claim_terminal))
             .await
-            .unwrap_or(ReplacementProgress::None)
-    }
-
-    pub(crate) async fn has_candidate(&self, peer: PublicKey, predecessor: Uuid) -> bool {
-        self.turn(move |state| state.has_candidate(peer, predecessor))
-            .await
-            .unwrap_or(false)
-    }
-
-    pub(crate) async fn claim_terminal_resolution(&self, peer: PublicKey, predecessor: Uuid) {
-        _ = self
-            .turn(move |state| state.claim_terminal_resolution(peer, predecessor))
-            .await;
+            .ok()
     }
 
     // Outbound status generations. A closed directory reports every status stale.
