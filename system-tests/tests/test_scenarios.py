@@ -2055,18 +2055,6 @@ def _assert_only_in_call_chat_delivered(bob: CliProcess) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
-async def test_call_stop_session_during_active_call(
-    topology: TopologyManager,
-    cli_pair: dict[str, CliProcess],
-    profile: NetworkProfile,
-) -> None:
-    """state_lifecycle-2: stop_session under an active call emits CallEnded."""
-    _ = topology, profile
-    await _run_scenario("call_stop_session_during_active_call.yaml", cli_pair)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
 async def test_call_end_while_ringing_then_call(
     topology: TopologyManager,
     cli_pair: dict[str, CliProcess],

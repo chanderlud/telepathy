@@ -8,7 +8,8 @@ use crate::internal::call::port::{CallPorts, OutgoingChat};
 use crate::internal::error::{Error, ErrorKind};
 use crate::internal::messages::Attachment;
 use crate::types::ChatMessage;
-use speedy::{LittleEndian, Writable, Writer};
+#[cfg(test)]
+use speedy::Writable;
 use std::mem;
 use tracing::warn;
 
@@ -61,78 +62,18 @@ impl CallPorts {
     }
 }
 
-/// Counts a `speedy` encoding without allocating its payload and rejects writes
-/// that would exceed the session frame limit.
-struct BoundedSizeWriter {
-    size: usize,
-}
-
-impl BoundedSizeWriter {
-    fn new() -> Self {
-        Self { size: 0 }
-    }
-}
-
-impl Writer<LittleEndian> for BoundedSizeWriter {
-    fn write_bytes(&mut self, bytes: &[u8]) -> std::result::Result<(), speedy::Error> {
-        self.size = self
-            .size
-            .checked_add(bytes.len())
-            .filter(|&size| size <= SESSION_MAX_FRAME_LENGTH)
-            .ok_or_else(|| speedy::Error::custom("chat frame exceeds maximum size"))?;
-        Ok(())
-    }
-
-    fn context(&self) -> &LittleEndian {
-        static CONTEXT: LittleEndian = LittleEndian {};
-        &CONTEXT
-    }
-
-    fn context_mut(&mut self) -> &mut LittleEndian {
-        panic!("the bounded size writer does not mutate its serialization context")
-    }
-}
-
-/// A borrowed representation of the `ProtocolMessage::Chat` wire format.
-struct ChatFrame<'a> {
-    text: &'a str,
-    attachments: &'a [Attachment],
-}
-
-impl Writable<LittleEndian> for ChatFrame<'_> {
-    fn write_to<T: ?Sized + Writer<LittleEndian>>(
-        &self,
-        writer: &mut T,
-    ) -> std::result::Result<(), speedy::Error> {
-        // `Chat` is the sixth `ProtocolMessage` variant and uses Speedy's
-        // default u32 enum tag and collection-length encodings.
-        writer.write_u32(5)?;
-        write_sized_bytes(writer, self.text.as_bytes())?;
-        let attachment_count = u32::try_from(self.attachments.len())
-            .map_err(|_| speedy::Error::custom("too many chat attachments"))?;
-        writer.write_u32(attachment_count)?;
-        for attachment in self.attachments {
-            write_sized_bytes(writer, attachment.name.as_bytes())?;
-            write_sized_bytes(writer, &attachment.data)?;
-        }
-        Ok(())
-    }
-}
-
-fn write_sized_bytes<T: ?Sized + Writer<LittleEndian>>(
-    writer: &mut T,
-    bytes: &[u8],
-) -> std::result::Result<(), speedy::Error> {
-    let length = u32::try_from(bytes.len())
-        .map_err(|_| speedy::Error::custom("chat field exceeds wire length"))?;
-    writer.write_u32(length)?;
-    writer.write_bytes(bytes)
-}
-
 fn chat_message_fits_frame(text: &str, attachments: &[Attachment]) -> bool {
-    ChatFrame { text, attachments }
-        .write_to(&mut BoundedSizeWriter::new())
-        .is_ok()
+    // Enum tag, text length, and attachment count, then each name and data length.
+    let metadata = 3 * size_of::<u32>() as u64;
+    let attachment_metadata = 2 * size_of::<u32>() as u64;
+    let size = attachments
+        .iter()
+        .try_fold(metadata + text.len() as u64, |size, attachment| {
+            size.checked_add(attachment_metadata)
+                .and_then(|size| size.checked_add(attachment.name.len() as u64))
+                .and_then(|size| size.checked_add(attachment.data.len() as u64))
+        });
+    size.is_some_and(|size| size <= SESSION_MAX_FRAME_LENGTH as u64)
 }
 
 /// Whether a message is small enough for a frontend to show, on either side.
@@ -197,14 +138,6 @@ mod tests {
         };
 
         assert!(!chat_message_fits_frame("", &[attachment(), attachment()]));
-    }
-
-    #[test]
-    fn chat_frame_handles_overflow_safe_accumulation() {
-        let mut writer = BoundedSizeWriter { size: usize::MAX };
-
-        assert!(writer.write_bytes(&[0]).is_err());
-        assert_eq!(writer.size, usize::MAX);
     }
 
     #[test]

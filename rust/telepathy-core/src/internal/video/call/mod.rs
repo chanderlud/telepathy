@@ -20,7 +20,6 @@ use iroh::{
     PublicKey,
     endpoint::{Connection, RecvStream},
 };
-use std::collections::HashMap;
 use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, sleep_until};
@@ -125,6 +124,7 @@ pub(in crate::internal) async fn prepare_video_start(
 
 /// A local offer waiting for the peer's Ready.
 struct PendingOffer {
+    session_id: VideoSessionId,
     config: RecordingConfig,
     deadline: Instant,
 }
@@ -162,7 +162,7 @@ pub(in crate::internal) struct CallVideo<'a> {
     sessions: &'a Arc<VideoSessions>,
     config: &'a ScreenshareConfig,
     connection: &'a Connection,
-    offers: HashMap<VideoSessionId, PendingOffer>,
+    offers: Option<PendingOffer>,
     admission: Option<VideoAdmission<'a>>,
     streams: InboundStreams,
     accepting: bool,
@@ -184,7 +184,7 @@ impl<'a> CallVideo<'a> {
             sessions,
             config,
             connection,
-            offers: HashMap::new(),
+            offers: None,
             admission: None,
             streams: InboundStreams::new(),
             accepting: true,
@@ -214,11 +214,6 @@ impl<'a> CallVideo<'a> {
                 video.session = ?admission.session_id
             );
         }
-        for session_id in std::mem::take(&mut self.offers).into_keys() {
-            self.sessions
-                .stop(session_id, VideoTerminalReason::Teardown)
-                .await;
-        }
         self.sessions.stop_all(VideoTerminalReason::Teardown).await;
     }
 
@@ -234,9 +229,8 @@ impl<'a> CallVideo<'a> {
             ..
         } = self;
         let expiry = offers
-            .iter()
-            .min_by_key(|(_, offer)| offer.deadline)
-            .map(|(session_id, offer)| (*session_id, offer.deadline));
+            .as_ref()
+            .map(|offer| (offer.session_id, offer.deadline));
         select! {
             biased;
             session_id = async move {
@@ -272,7 +266,7 @@ impl<'a> CallVideo<'a> {
         let reply = match action {
             VideoAction::Command(command) => return self.handle_command(peer, send, command).await,
             VideoAction::Expire(session_id) => {
-                self.offers.remove(&session_id);
+                self.offers.take_if(|offer| offer.session_id == session_id);
                 self.sessions
                     .expire_offer(session_id)
                     .await
@@ -337,8 +331,11 @@ impl<'a> CallVideo<'a> {
                     session_id,
                 };
                 if result.send(VideoStartOutcome::Requested(identity)).is_ok() {
-                    self.offers
-                        .insert(session_id, PendingOffer { config, deadline });
+                    self.offers = Some(PendingOffer {
+                        session_id,
+                        config,
+                        deadline,
+                    });
                     return Ok(());
                 }
                 // The caller went away after the offer was queued. Withdraw it.
@@ -353,7 +350,7 @@ impl<'a> CallVideo<'a> {
                     .sessions
                     .stop(session_id, VideoTerminalReason::Stopped)
                     .await;
-                self.offers.remove(&session_id);
+                self.offers.take_if(|offer| offer.session_id == session_id);
                 if stopped.is_none() {
                     let _ = result.send(VideoStopOutcome::NotFound);
                     return Ok(());
@@ -377,7 +374,7 @@ impl<'a> CallVideo<'a> {
             Err(unreadable) => {
                 // Only this session is affected; the call and other sessions carry on.
                 let session_id = unreadable.session_id();
-                self.offers.remove(&session_id);
+                self.offers.take_if(|offer| offer.session_id == session_id);
                 if self
                     .sessions
                     .stop(session_id, VideoTerminalReason::Failed)
@@ -396,7 +393,8 @@ impl<'a> CallVideo<'a> {
             VideoMessage::Offer(descriptor) => self.receive_offer(session_id, descriptor).await,
             VideoMessage::Ready => {
                 let launch = self.sessions.ready(session_id).await?;
-                let Some(offer) = self.offers.remove(&session_id) else {
+                let Some(offer) = self.offers.take_if(|offer| offer.session_id == session_id)
+                else {
                     // Offers and their sessions change together, so this only guards a bug.
                     self.sessions
                         .stop(session_id, VideoTerminalReason::Failed)
@@ -412,7 +410,7 @@ impl<'a> CallVideo<'a> {
                 None
             }
             VideoMessage::Reject(_) => {
-                self.offers.remove(&session_id);
+                self.offers.take_if(|offer| offer.session_id == session_id);
                 self.sessions.rejected(session_id).await;
                 None
             }
@@ -424,7 +422,7 @@ impl<'a> CallVideo<'a> {
                 {
                     self.admission = None;
                 }
-                self.offers.remove(&session_id);
+                self.offers.take_if(|offer| offer.session_id == session_id);
                 self.sessions.stop(session_id, reason).await;
                 None
             }

@@ -27,11 +27,11 @@
 //! use telepathy_audio::devices::CpalAudioHost;
 //! use telepathy_audio::io::AudioInputBuilder;
 //! use telepathy_audio::adapters::MpscSink;
-//! use telepathy_audio::internal::buffer_pool::PooledBuffer;
+//! use bytes::Bytes;
 //! use std::sync::mpsc;
 //!
 //! let host = CpalAudioHost::new();
-//! let (tx, _rx) = mpsc::channel::<PooledBuffer>();
+//! let (tx, _rx) = mpsc::channel::<Bytes>();
 //! let _input = AudioInputBuilder::new()
 //!     .sink(MpscSink::new(tx))
 //!     .build(&host)
@@ -64,7 +64,6 @@
 
 use crate::devices::AudioHost;
 use crate::error::{ConfigError, Error};
-use crate::internal::buffer_pool::{DEFAULT_POOL_CAPACITY, PooledBuffer};
 use crate::internal::processor::input_processor;
 use crate::internal::state::InputProcessorState;
 use crate::internal::thread::{self, JoinHandle};
@@ -76,42 +75,43 @@ use crate::io::{ProcessorEnd, ProcessorExitCallback};
 use crate::platform::web_audio::WebAudioWrapper;
 use crate::sea::encoder::{EncoderSettings, MAX_VBR_EFFORT, SeaEncoder};
 use atomic_float::AtomicF32;
+use bytes::Bytes;
 use nnnoiseless::{DenoiseState, RnnModel};
 use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
 use std::sync::Condvar;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::AtomicBool;
 
 /// Configuration for an audio input stream. Prefer [`AudioInputBuilder`].
 ///
 /// When `denoise_enabled` is `true` the processor upsamples to 48 kHz for
 /// RNNoise and outputs 48 kHz; otherwise it passes through at the device's
 /// native rate. The encoder sample rate always matches the processor's output.
-pub struct AudioInputConfig {
+struct AudioInputConfig {
     /// Input device ID; `None` selects the system default.
-    pub device_id: Option<String>,
+    device_id: Option<String>,
     /// Optional custom RNNoise model. `None` uses the default model.
-    pub denoise_model: Option<RnnModel>,
+    denoise_model: Option<RnnModel>,
     /// Input gain. 1.0 = unity; values < 1.0 attenuate, > 1.0 amplify.
-    pub volume: f32,
+    volume: f32,
     /// RMS threshold for silence detection. 0.0 disables it.
-    pub rms_threshold: f32,
+    rms_threshold: f32,
     /// When true, the SEA codec encodes the processor output.
-    pub codec_enabled: bool,
+    codec_enabled: bool,
     /// Codec bitrate mode.
-    pub codec_mode: CodecBitrateMode,
+    codec_mode: CodecBitrateMode,
     /// Codec residual bits (typically 2.0–8.0). Higher = better, larger.
-    pub codec_residual_bits: f32,
+    codec_residual_bits: f32,
     /// VBR encoder effort, 0..=[`MAX_VBR_EFFORT`]. 0 (the default) uses the
     /// fast encoder; higher values spend more CPU per frame for better
     /// quality at the same bitrate. Ignored in CBR mode. See
     /// [`RECOMMENDED_VBR_EFFORT`](crate::sea::encoder::RECOMMENDED_VBR_EFFORT).
-    pub codec_vbr_effort: u8,
+    codec_vbr_effort: u8,
     /// Stream-error callback; `None` falls back to a default log path.
-    pub error_callback: Option<StreamErrorCallback>,
+    error_callback: Option<StreamErrorCallback>,
     /// Output rate override (only when denoise is disabled). When denoise is
     /// enabled, output is always 48 kHz and this field is ignored.
-    pub output_sample_rate: Option<u32>,
+    output_sample_rate: Option<u32>,
 }
 
 impl Default for AudioInputConfig {
@@ -157,13 +157,10 @@ where
 
 /// Internal context for building audio input, shared between native and WASM
 struct InputBuildContext {
-    input_volume: Arc<AtomicF32>,
-    rms_threshold: Arc<AtomicF32>,
-    muted: Arc<AtomicBool>,
     processor_handle: JoinHandle<()>,
 }
 
-impl AudioInputBuilder<Box<dyn Fn(PooledBuffer) + Send + 'static>> {
+impl AudioInputBuilder<Box<dyn Fn(Bytes) + Send + 'static>> {
     /// Creates a new audio input builder with default configuration.
     pub fn new() -> Self {
         AudioInputBuilder {
@@ -180,7 +177,7 @@ impl AudioInputBuilder<Box<dyn Fn(PooledBuffer) + Send + 'static>> {
     }
 }
 
-impl Default for AudioInputBuilder<Box<dyn Fn(PooledBuffer) + Send + 'static>> {
+impl Default for AudioInputBuilder<Box<dyn Fn(Bytes) + Send + 'static>> {
     fn default() -> Self {
         Self::new()
     }
@@ -263,8 +260,7 @@ where
     /// and have the changes immediately affect audio processing.
     ///
     /// Use this when you need to share mute control with other components,
-    /// such as a core state manager. The muted state can still be controlled
-    /// via the handle's `mute()` and `unmute()` methods after building.
+    /// such as a core state manager.
     pub fn muted_shared(mut self, muted: &Arc<AtomicBool>) -> Self {
         self.shared_muted = Some(muted.clone());
         self
@@ -390,13 +386,10 @@ where
 
     /// Sets the callback for receiving processed audio data.
     ///
-    /// The callback receives processed audio frames as `PooledBuffer`.
-    pub fn callback<G>(
-        self,
-        callback: G,
-    ) -> AudioInputBuilder<Box<dyn Fn(PooledBuffer) + Send + 'static>>
+    /// The callback receives processed audio frames as `Bytes`.
+    pub fn callback<G>(self, callback: G) -> AudioInputBuilder<Box<dyn Fn(Bytes) + Send + 'static>>
     where
-        G: Fn(PooledBuffer) + Send + 'static,
+        G: Fn(Bytes) + Send + 'static,
     {
         AudioInputBuilder {
             config: self.config,
@@ -475,13 +468,7 @@ where
 
         // create denoiser if needed
         let denoiser = self.config.denoise_model.map(DenoiseState::from_model);
-        let state = InputProcessorState::new(
-            &input_volume,
-            &rms_threshold,
-            &muted,
-            rms_sender,
-            DEFAULT_POOL_CAPACITY,
-        );
+        let state = InputProcessorState::new(&input_volume, &rms_threshold, &muted, rms_sender);
         let output_rate = if denoiser.is_some() {
             48_000
         } else {
@@ -515,12 +502,7 @@ where
             )
         })?;
 
-        Ok(InputBuildContext {
-            input_volume,
-            rms_threshold,
-            muted,
-            processor_handle,
-        })
+        Ok(InputBuildContext { processor_handle })
     }
 
     /// Builds and starts the audio input stream.
@@ -561,9 +543,6 @@ where
         Ok(AudioInputHandle {
             _stream: Some(stream),
             _processor_handle: Some(context.processor_handle),
-            input_volume: context.input_volume,
-            rms_threshold: context.rms_threshold,
-            muted: context.muted,
         })
     }
 
@@ -613,7 +592,7 @@ where
             return Err(Error::Config(ConfigError::MissingWebAudioWrapper));
         };
 
-        let input_sample_rate = web_audio.sample_rate as u32;
+        let input_sample_rate = web_audio.sample_rate();
         let processor_input = web_audio.get_input();
 
         // Build common components (channels, threads, state)
@@ -626,65 +605,19 @@ where
             _stream: None,
             _web_audio: Some(web_audio),
             _processor_handle: Some(context.processor_handle),
-            input_volume: context.input_volume,
-            rms_threshold: context.rms_threshold,
-            muted: context.muted,
         })
     }
 }
 
 /// Handle to a running audio input stream.
 ///
-/// All control methods (`mute`, `unmute`, `set_volume`, …) are thread-safe via
-/// the underlying atomics. Dropping the handle closes the stream, which ends the
-/// processor thread without waiting for it; there is no separate cleanup call.
+/// Dropping the handle closes the stream, which ends the processor thread
+/// without waiting for it; there is no separate cleanup call.
 pub struct AudioInputHandle<S> {
     _stream: Option<S>,
     #[cfg(target_family = "wasm")]
     _web_audio: Option<WebAudioWrapper>,
     _processor_handle: Option<JoinHandle<()>>,
-    input_volume: Arc<AtomicF32>,
-    rms_threshold: Arc<AtomicF32>,
-    muted: Arc<AtomicBool>,
-}
-
-impl<S> AudioInputHandle<S> {
-    /// Mutes the audio input.
-    ///
-    /// When muted, no audio data will be processed or sent to the callback.
-    pub fn mute(&self) {
-        self.muted.store(true, Relaxed);
-    }
-
-    /// Unmutes the audio input.
-    pub fn unmute(&self) {
-        self.muted.store(false, Relaxed);
-    }
-
-    /// Returns whether the input is currently muted.
-    pub fn is_muted(&self) -> bool {
-        self.muted.load(Relaxed)
-    }
-
-    /// Sets the input volume multiplier.
-    pub fn set_volume(&self, volume: f32) {
-        self.input_volume.store(volume, Relaxed);
-    }
-
-    /// Gets the current input volume multiplier.
-    pub fn volume(&self) -> f32 {
-        self.input_volume.load(Relaxed)
-    }
-
-    /// Sets the RMS threshold for silence detection.
-    pub fn set_rms_threshold(&self, threshold: f32) {
-        self.rms_threshold.store(threshold, Relaxed);
-    }
-
-    /// Gets the current RMS threshold.
-    pub fn rms_threshold(&self) -> f32 {
-        self.rms_threshold.load(Relaxed)
-    }
 }
 
 /// Codec bit rate mode for input encoding.

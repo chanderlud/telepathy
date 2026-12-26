@@ -1,11 +1,11 @@
 use crate::common::{
-    CallbackCapturingAudioHost, DEFAULT_SAMPLE_RATE, DeviceSelectionOperation,
+    CallbackCapturingAudioHost, CallbackSpec, DEFAULT_SAMPLE_RATE, DeviceSelectionOperation,
     DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID, ManagerLifecycle,
     PendingAcceptProbe, STALE_INPUT_DEVICE_ID, STALE_OUTPUT_DEVICE_ID, StreamErrorProbe,
-    assert_call_slot_idle, assert_no_call_ended_contains, build_client,
-    build_client_with_accept_probe, build_client_with_options, call_state_snapshot,
-    init_test_tracing, shared_relay_map, sorted_room_members, wait_for_call_ended_contains,
-    wait_for_connected, wait_for_initial_sessions, wait_for_slot_idle,
+    assert_call_slot_idle, assert_no_call_ended_contains, build_client, build_client_with,
+    build_client_with_accept_probe, call_state_snapshot, init_test_tracing, shared_relay_map,
+    sorted_room_members, wait_for_call_ended_contains, wait_for_connected,
+    wait_for_initial_sessions, wait_for_slot_idle,
 };
 
 use iroh::SecretKey;
@@ -1047,7 +1047,7 @@ async fn stale_output_device_fails_audio_test_and_allows_retry() {
     )
     .expect("contact invalid");
     let device_probe = DeviceSelectionProbe::default();
-    let client = build_client_with_options(
+    let client = build_client_with(
         relay_map,
         key,
         vec![contact],
@@ -1055,8 +1055,10 @@ async fn stale_output_device_fails_audio_test_and_allows_retry() {
         CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
             .with_device_selection_probe(device_probe.clone()),
         Arc::new(Mutex::new(Vec::new())),
-        None,
-        ManagerLifecycle::Restartable,
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
     )
     .await;
 

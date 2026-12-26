@@ -1,10 +1,9 @@
 use crate::common::{
-    DEFAULT_SAMPLE_RATE, ManagerLifecycle, RecordingEvents, RecordingTelepathyHandle,
-    build_client_with_options, in_process_network_config, init_test_tracing, recording_callbacks,
-    shared_relay_map,
+    CallbackSpec, DEFAULT_SAMPLE_RATE, ManagerLifecycle, RecordingEvents, RecordingTelepathyHandle,
+    SessionStatusProbe, build_client_with, in_process_network_config, init_test_tracing,
+    shared_relay_map, unstarted_handle,
 };
 use iroh::SecretKey;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
@@ -12,7 +11,7 @@ use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::call::slot::CallSlotState;
 use telepathy_core::internal::error::{Error, ErrorKind};
 use telepathy_core::overlay::Overlay;
-use telepathy_core::types::{CallState, CodecConfig, Contact, ScreenshareConfig};
+use telepathy_core::types::{CodecConfig, Contact, ScreenshareConfig};
 use tokio::time::{sleep, timeout};
 
 type RecordingHandle = RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>;
@@ -44,15 +43,17 @@ async fn wait_for_start_readiness(handle: &RecordingHandle, contact: &Contact) {
 async fn restartable_client(
     identity: SecretKey,
 ) -> crate::common::ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>> {
-    build_client_with_options(
+    build_client_with(
         shared_relay_map(),
         identity,
         Vec::new(),
         &CodecConfig::new(true, true, 5.0),
         host(),
         Arc::new(Mutex::new(Vec::new())),
-        None,
-        ManagerLifecycle::Restartable,
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
     )
     .await
 }
@@ -198,24 +199,13 @@ async fn commit_returns_after_committed_revision_is_applied() {
 async fn manager_retries_after_missing_identity_until_latest_runtime_arrives() {
     init_test_tracing();
     let network_config = in_process_network_config(0, shared_relay_map());
-    let callbacks = recording_callbacks(
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(Mutex::new(Vec::<CallState>::new())),
-        None,
-        ManagerLifecycle::Restartable,
-        None,
-        None,
-        None,
-        None,
-    );
-    let handle: RecordingHandle = TelepathyHandle::new(
-        host(),
+    let handle: RecordingHandle = unstarted_handle(
         &network_config,
-        &ScreenshareConfig::default(),
-        &Overlay::default(),
-        &CodecConfig::new(true, true, 5.0),
-        callbacks.handler(),
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
+        SessionStatusProbe::default(),
     );
     let contact = match Contact::new(
         "fresh handle".to_string(),

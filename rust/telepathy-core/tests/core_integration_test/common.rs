@@ -1,3 +1,4 @@
+use crate::signals::Gate;
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::tls::CaTlsConfig;
 use iroh::{PublicKey, RelayMap, SecretKey};
@@ -11,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
 use std::thread;
 use std::time::Duration;
 use telepathy_audio::devices::{AudioHost, DeviceDirection, DeviceError};
-use telepathy_audio::devices::{MockAudioInput, MockAudioOutput};
+use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
 use telepathy_audio::io::StreamErrorCallback;
 use telepathy_audio::{CpalError, CpalErrorKind};
@@ -427,131 +428,6 @@ impl OutputOpenGate {
     }
 }
 
-/// Parks the frontend's answer to the room's `Waiting` observation so a test
-/// can drive teardown while the frontend has not answered it. Tests observe
-/// `wait_for_waiting` before triggering `end_call`, then `release` only after
-/// teardown has settled.
-#[derive(Clone, Default)]
-pub(super) struct WaitingCallbackGate {
-    released: Arc<AtomicBool>,
-    parked: Arc<Notify>,
-    saw_waiting: Arc<AtomicBool>,
-    saw_notify: Arc<Notify>,
-}
-
-impl WaitingCallbackGate {
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-
-    pub(super) fn release(&self) {
-        self.released.store(true, Relaxed);
-        self.parked.notify_one();
-    }
-
-    pub(super) async fn wait_for_waiting(&self) {
-        if self.saw_waiting.load(Relaxed) {
-            return;
-        }
-        self.saw_notify.notified().await;
-    }
-
-    async fn wait(&self) {
-        if self.released.load(Relaxed) {
-            return;
-        }
-        self.parked.notified().await;
-    }
-
-    fn mark_waiting(&self) {
-        self.saw_waiting.store(true, Relaxed);
-        self.saw_notify.notify_one();
-    }
-}
-
-/// Parks the frontend's answer to a `Connected` observation so a test can
-/// drive `end_call` while the frontend has not answered it. Tests observe
-/// `wait_for_connected` before triggering `end_call`, then `release` only
-/// after teardown has settled.
-#[derive(Clone, Default)]
-pub(super) struct ConnectedCallbackGate {
-    released: Arc<AtomicBool>,
-    parked: Arc<Notify>,
-    saw_connected: Arc<AtomicBool>,
-    saw_notify: Arc<Notify>,
-}
-
-impl ConnectedCallbackGate {
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-
-    pub(super) fn release(&self) {
-        self.released.store(true, Relaxed);
-        self.parked.notify_one();
-    }
-
-    pub(super) async fn wait_for_connected(&self) {
-        if self.saw_connected.load(Relaxed) {
-            return;
-        }
-        self.saw_notify.notified().await;
-    }
-
-    async fn wait(&self) {
-        if self.released.load(Relaxed) {
-            return;
-        }
-        self.parked.notified().await;
-    }
-
-    fn mark_connected(&self) {
-        self.saw_connected.store(true, Relaxed);
-        self.saw_notify.notify_one();
-    }
-}
-
-/// Parks the terminal `CallEnded` observation so a test can verify the call
-/// slot is released while the Dart callback is still parked. Reproduces the
-/// wedge bug: a stalled frontend must NOT keep backend ownership held.
-#[derive(Clone, Default)]
-pub(super) struct CallEndedPark {
-    released: Arc<AtomicBool>,
-    parked: Arc<Notify>,
-    saw_call_ended: Arc<AtomicBool>,
-    saw_notify: Arc<Notify>,
-}
-
-impl CallEndedPark {
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-
-    pub(super) fn release(&self) {
-        self.released.store(true, Relaxed);
-        self.parked.notify_one();
-    }
-
-    pub(super) async fn wait_for_call_ended(&self) {
-        if self.saw_call_ended.load(Relaxed) {
-            return;
-        }
-        self.saw_notify.notified().await;
-    }
-
-    async fn wait(&self) {
-        if self.released.load(Relaxed) {
-            return;
-        }
-        self.parked.notified().await;
-    }
-
-    fn mark_call_ended(&self) {
-        self.saw_call_ended.store(true, Relaxed);
-        self.saw_notify.notify_one();
-    }
-}
-
 impl StreamErrorProbe {
     pub(super) fn new() -> Self {
         Self {
@@ -767,33 +643,19 @@ impl AudioHost for CallbackCapturingAudioHost {
     type InputStream = GatedInputStream;
     type OutputStream = ();
 
-    fn list_input_devices(
-        &self,
-    ) -> Result<Vec<telepathy_audio::devices::AudioDeviceInfo>, telepathy_audio::devices::DeviceError>
-    {
-        Ok(vec![telepathy_audio::devices::AudioDeviceInfo {
-            name: "Mock Input".to_string(),
-            id: "mock".to_string(),
-        }])
-    }
-
-    fn list_output_devices(
-        &self,
-    ) -> Result<Vec<telepathy_audio::devices::AudioDeviceInfo>, telepathy_audio::devices::DeviceError>
-    {
-        Ok(vec![telepathy_audio::devices::AudioDeviceInfo {
-            name: "Mock Output".to_string(),
-            id: "mock".to_string(),
-        }])
-    }
-
     fn list_all_devices(
         &self,
     ) -> Result<telepathy_audio::devices::AudioDeviceList, telepathy_audio::devices::DeviceError>
     {
         Ok(telepathy_audio::devices::AudioDeviceList {
-            input_devices: self.list_input_devices()?,
-            output_devices: self.list_output_devices()?,
+            input_devices: vec![telepathy_audio::devices::AudioDeviceInfo {
+                name: "Mock Input".to_string(),
+                id: "mock".to_string(),
+            }],
+            output_devices: vec![telepathy_audio::devices::AudioDeviceInfo {
+                name: "Mock Output".to_string(),
+                id: "mock".to_string(),
+            }],
         })
     }
 
@@ -813,13 +675,6 @@ impl AudioHost for CallbackCapturingAudioHost {
                 id: STALE_INPUT_DEVICE_ID.to_string(),
             });
         }
-        Ok(DEFAULT_SAMPLE_RATE)
-    }
-
-    fn output_sample_rate(
-        &self,
-        _: Option<&str>,
-    ) -> Result<u32, telepathy_audio::devices::DeviceError> {
         Ok(DEFAULT_SAMPLE_RATE)
     }
 
@@ -941,104 +796,14 @@ impl PromptAnswers {
 /// `Single` pins to one activation; `RevisionCycles` pins manager retries caused
 /// by desired-runtime revision changes; `Restartable` accepts any number so
 /// `restart_manager()` tests are not held to an exact count.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(super) enum ManagerLifecycle {
+    #[default]
     Single,
     RevisionCycles(usize),
     Restartable,
-    StartingGate(ManagerStartingGate),
-    ActiveGate(ManagerActiveGate),
-}
-
-#[derive(Debug, Clone, Default)]
-pub(super) struct ManagerStartingGate {
-    /// Number of manager setup iterations that have parked on the gate.
-    entries: Arc<AtomicUsize>,
-    started_notify: Arc<Notify>,
-    released: Arc<AtomicBool>,
-    released_notify: Arc<Notify>,
-}
-
-impl ManagerStartingGate {
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-
-    pub(super) async fn wait_started(&self) {
-        self.wait_entries(1).await;
-    }
-
-    /// Waits until `count` setup iterations (the initial start plus any
-    /// restarts) have parked on the gate.
-    pub(super) async fn wait_entries(&self, count: usize) {
-        loop {
-            let notified = self.started_notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.entries.load(Relaxed) >= count {
-                return;
-            }
-            notified.await;
-        }
-    }
-
-    pub(super) fn release(&self) {
-        self.released.store(true, Relaxed);
-        self.released_notify.notify_waiters();
-    }
-
-    async fn wait_released(&self) {
-        let notified = self.released_notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if self.released.load(Relaxed) {
-            return;
-        }
-        self.entries.fetch_add(1, Relaxed);
-        self.started_notify.notify_waiters();
-        notified.await;
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub(super) struct ManagerActiveGate {
-    active: Arc<AtomicBool>,
-    active_notify: Arc<Notify>,
-    released: Arc<AtomicBool>,
-    released_notify: Arc<Notify>,
-}
-
-impl ManagerActiveGate {
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-
-    pub(super) async fn wait_active(&self) {
-        let notified = self.active_notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if self.active.load(Relaxed) {
-            return;
-        }
-        notified.await;
-    }
-
-    pub(super) fn release(&self) {
-        self.released.store(true, Relaxed);
-        self.released_notify.notify_waiters();
-    }
-
-    async fn wait_released(&self) {
-        let notified = self.released_notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if self.released.load(Relaxed) {
-            return;
-        }
-        self.active.store(true, Relaxed);
-        self.active_notify.notify_waiters();
-        notified.await;
-    }
+    StartingGate(Gate),
+    ActiveGate(Gate),
 }
 
 impl PendingAcceptProbe {
@@ -1263,15 +1028,14 @@ pub(super) async fn build_client<H>(
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    build_client_with_options(
+    build_client_with(
         relay_map,
         identity,
         contacts,
         codec_config,
         host,
         call_states,
-        None,
-        ManagerLifecycle::Single,
+        CallbackSpec::default(),
     )
     .await
 }
@@ -1288,55 +1052,61 @@ pub(super) async fn build_client_with_accept_probe<H>(
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    build_client_with_options(
+    build_client_with(
         relay_map,
         identity,
         contacts,
         codec_config,
         host,
         call_states,
-        Some(accept_probe),
-        ManagerLifecycle::Single,
+        CallbackSpec {
+            accept_probe: Some(accept_probe),
+            ..Default::default()
+        },
     )
     .await
 }
 
-/// Like `build_client`, but parks the `Waiting` call-state observation on
-/// `waiting_gate` until the test releases it. Used to reproduce the local
-/// hangup race where `end_call` arrives while the frontend has not answered
-/// Waiting.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn build_client_with_waiting_gate<H>(
+/// What a client's frontend does differently from one that answers every event at
+/// once, accepts every call and sees one manager lifetime.
+#[derive(Default)]
+pub(super) struct CallbackSpec {
+    pub(super) accept_probe: Option<PendingAcceptProbe>,
+    pub(super) fail_prompts: bool,
+    pub(super) lifecycle: ManagerLifecycle,
+    /// These hold the frontend's answer to the call state they are named for.
+    pub(super) waiting_gate: Option<Gate>,
+    pub(super) connected_gate: Option<Gate>,
+    pub(super) call_ended_gate: Option<Gate>,
+    /// Takes the place of what `lifecycle` does with a manager state.
+    pub(super) manager_state: Option<Observe<ManagerState>>,
+    pub(super) message_received: Option<Observe<ReceivedChat>>,
+    pub(super) statistics: Option<Observe<Statistics>>,
+}
+
+/// Builds a client whose frontend follows `spec` and starts its manager.
+pub(super) async fn build_client_with<H>(
     relay_map: &RelayMap,
     identity: SecretKey,
     contacts: Vec<Contact>,
     codec_config: &CodecConfig,
     host: H,
     call_states: Arc<Mutex<Vec<CallState>>>,
-    waiting_gate: WaitingCallbackGate,
+    spec: CallbackSpec,
 ) -> ClientHarness<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    let network_config = in_process_network_config(0, relay_map);
-
     let is_active = Arc::new(AtomicBool::new(false));
-    let is_relayed = Arc::new(AtomicBool::new(false));
     let session_status_probe = SessionStatusProbe::default();
     let callbacks = recording_callbacks(
+        spec,
         is_active.clone(),
-        is_relayed.clone(),
         call_states,
-        None,
-        ManagerLifecycle::Single,
-        Some(waiting_gate),
-        None,
-        None,
-        Some(session_status_probe.clone()),
+        session_status_probe.clone(),
     );
-
     let telepathy = started_handle(
-        &network_config,
+        &in_process_network_config(0, relay_map),
         codec_config,
         host,
         callbacks,
@@ -1352,154 +1122,26 @@ where
     }
 }
 
-/// Like `build_client`, but parks the `Connected` call-state observation on
-/// `connected_gate` until the test releases it. Used to reproduce the
-/// direct-call deadlock where `end_call` arrives while the frontend has not
-/// answered `Connected`.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn build_client_with_connected_gate<H>(
-    relay_map: &RelayMap,
-    identity: SecretKey,
-    contacts: Vec<Contact>,
-    codec_config: &CodecConfig,
-    host: H,
-    call_states: Arc<Mutex<Vec<CallState>>>,
-    connected_gate: ConnectedCallbackGate,
-) -> ClientHarness<H>
-where
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
-    let network_config = in_process_network_config(0, relay_map);
-
-    let is_active = Arc::new(AtomicBool::new(false));
-    let is_relayed = Arc::new(AtomicBool::new(false));
-    let session_status_probe = SessionStatusProbe::default();
-    let callbacks = recording_callbacks(
-        is_active.clone(),
-        is_relayed.clone(),
-        call_states,
-        None,
-        ManagerLifecycle::Single,
-        None,
-        Some(connected_gate),
-        None,
-        Some(session_status_probe.clone()),
-    );
-
-    let telepathy = started_handle(
-        &network_config,
-        codec_config,
-        host,
-        callbacks,
-        &identity,
-        &contacts,
+/// A handle whose manager the test starts itself.
+pub(super) fn unstarted_handle(
+    network_config: &NetworkConfig,
+    spec: CallbackSpec,
+    session_status_probe: SessionStatusProbe,
+) -> RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>> {
+    let callbacks = recording_callbacks(spec, Arc::default(), Arc::default(), session_status_probe);
+    TelepathyHandle::new(
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        network_config,
+        &ScreenshareConfig::default(),
+        &Overlay::default(),
+        &CodecConfig::new(true, true, 5.0),
+        callbacks.handler(),
     )
-    .await;
-
-    ClientHarness {
-        telepathy,
-        is_active,
-        session_status_probe,
-    }
-}
-
-/// Like `build_client`, but parks the terminal `CallEnded` call-state
-/// observation on `call_ended_park` until the test releases it. Used to
-/// verify the call slot and room state are released while the frontend
-/// callback is still parked.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn build_client_with_call_ended_park<H>(
-    relay_map: &RelayMap,
-    identity: SecretKey,
-    contacts: Vec<Contact>,
-    codec_config: &CodecConfig,
-    host: H,
-    call_states: Arc<Mutex<Vec<CallState>>>,
-    call_ended_park: CallEndedPark,
-) -> ClientHarness<H>
-where
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
-    let network_config = in_process_network_config(0, relay_map);
-
-    let is_active = Arc::new(AtomicBool::new(false));
-    let is_relayed = Arc::new(AtomicBool::new(false));
-    let session_status_probe = SessionStatusProbe::default();
-    let callbacks = recording_callbacks(
-        is_active.clone(),
-        is_relayed.clone(),
-        call_states,
-        None,
-        ManagerLifecycle::Single,
-        None,
-        None,
-        Some(call_ended_park),
-        Some(session_status_probe.clone()),
-    );
-
-    let telepathy = started_handle(
-        &network_config,
-        codec_config,
-        host,
-        callbacks,
-        &identity,
-        &contacts,
-    )
-    .await;
-
-    ClientHarness {
-        telepathy,
-        is_active,
-        session_status_probe,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn build_client_with_options<H>(
-    relay_map: &RelayMap,
-    identity: SecretKey,
-    contacts: Vec<Contact>,
-    codec_config: &CodecConfig,
-    host: H,
-    call_states: Arc<Mutex<Vec<CallState>>>,
-    accept_probe: Option<PendingAcceptProbe>,
-    lifecycle: ManagerLifecycle,
-) -> ClientHarness<H>
-where
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
-    let network_config = in_process_network_config(0, relay_map);
-
-    let is_active = Arc::new(AtomicBool::new(false));
-    let is_relayed = Arc::new(AtomicBool::new(false));
-    let session_status_probe = SessionStatusProbe::default();
-    let callbacks = recording_callbacks(
-        is_active.clone(),
-        is_relayed.clone(),
-        call_states,
-        accept_probe,
-        lifecycle,
-        None,
-        None,
-        None,
-        Some(session_status_probe.clone()),
-    );
-
-    let telepathy = started_handle(
-        &network_config,
-        codec_config,
-        host,
-        callbacks,
-        &identity,
-        &contacts,
-    )
-    .await;
-
-    ClientHarness {
-        telepathy,
-        is_active,
-        session_status_probe,
-    }
 }
 
 /// Future returned by a [`RecordingEvents`] observation hook.
@@ -1601,17 +1243,6 @@ impl RecordingEvents {
         })
     }
 }
-impl RecordingEvents {
-    /// Delivers chat messages to `hook` in addition to the observations the shared
-    /// constructor installs.
-    pub(super) fn with_message_received(
-        mut self,
-        hook: impl Fn(ReceivedChat) -> Observed + Send + Sync + 'static,
-    ) -> Self {
-        self.message_received = Some(observe(hook));
-        self
-    }
-}
 
 /// Exactly `cycles` observations each of `Starting`, `Active`, and `Stopped`: the
 /// shape of a manager's lifetime under [`ManagerLifecycle::Single`] and
@@ -1680,46 +1311,44 @@ impl Drop for RecordingEvents {
     }
 }
 
-/// `lifecycle` controls how many `manager_state` activations the recorder holds the
-/// manager to (see `ManagerLifecycle`). `waiting_gate`, `connected_gate`, and
-/// `call_ended_park`, when set, park the `Waiting`, `Connected`, and
-/// `CallEnded` call-state observations respectively until the test releases
-/// them.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn recording_callbacks(
+/// The recorder for `spec`. It adds each call state to `call_states` once the
+/// frontend has answered it.
+fn recording_callbacks(
+    spec: CallbackSpec,
     is_active: Arc<AtomicBool>,
-    is_relayed: Arc<AtomicBool>,
     call_states: Arc<Mutex<Vec<CallState>>>,
-    accept_probe: Option<PendingAcceptProbe>,
-    lifecycle: ManagerLifecycle,
-    waiting_gate: Option<WaitingCallbackGate>,
-    connected_gate: Option<ConnectedCallbackGate>,
-    call_ended_park: Option<CallEndedPark>,
-    session_status_probe: Option<SessionStatusProbe>,
+    session_status_probe: SessionStatusProbe,
 ) -> RecordingEvents {
+    let CallbackSpec {
+        accept_probe,
+        fail_prompts,
+        lifecycle,
+        waiting_gate,
+        connected_gate,
+        call_ended_gate,
+        manager_state,
+        message_received,
+        statistics,
+    } = spec;
     let session_status: Observe<(SessionStatus, PublicKey)> =
         observe(move |(status, peer): (SessionStatus, PublicKey)| {
             info!("session status got called {status:?} {peer}");
-            let park_connecting = session_status_probe
-                .as_ref()
-                .is_some_and(|probe| probe.record(peer.as_bytes(), status.clone()));
+            let park_connecting = session_status_probe.record(peer.as_bytes(), status.clone());
             let session_status_probe = session_status_probe.clone();
             let is_active = is_active.clone();
-            let is_relayed = is_relayed.clone();
             Box::pin(async move {
-                if park_connecting && let Some(probe) = session_status_probe {
-                    probe.wait_for_connecting_release().await;
+                if park_connecting {
+                    session_status_probe.wait_for_connecting_release().await;
                 }
-                if let SessionStatus::Connected { relayed, .. } = status {
-                    is_active.store(true, Relaxed);
-                    is_relayed.store(relayed, Relaxed);
-                } else if matches!(status, SessionStatus::Inactive) {
-                    is_active.store(false, Relaxed);
+                match status {
+                    SessionStatus::Connected { .. } => is_active.store(true, Relaxed),
+                    SessionStatus::Inactive => is_active.store(false, Relaxed),
+                    SessionStatus::Connecting | SessionStatus::Unknown => {}
                 }
             })
         });
 
-    let (exact_lifecycle, manager_state): (
+    let (exact_lifecycle, lifecycle_gate): (
         Option<ExactManagerLifecycle>,
         Option<Observe<ManagerState>>,
     ) = match lifecycle {
@@ -1734,7 +1363,7 @@ pub(super) fn recording_callbacks(
                 let gate = gate.clone();
                 Box::pin(async move {
                     if matches!(state, ManagerState::Starting) {
-                        gate.wait_released().await;
+                        gate.pass().await;
                     }
                 })
             })),
@@ -1745,7 +1374,7 @@ pub(super) fn recording_callbacks(
                 let gate = gate.clone();
                 Box::pin(async move {
                     if matches!(state, ManagerState::Active) {
-                        gate.wait_released().await;
+                        gate.pass().await;
                     }
                 })
             })),
@@ -1755,27 +1384,15 @@ pub(super) fn recording_callbacks(
     let call_state: Observe<CallState> = observe(move |state| {
         info!("got call state: {state:?}");
         let call_states = call_states.clone();
-        let waiting_gate = waiting_gate.clone();
-        let connected_gate = connected_gate.clone();
-        let call_ended_park = call_ended_park.clone();
+        let gate = match state {
+            CallState::Waiting => waiting_gate.clone(),
+            CallState::Connected => connected_gate.clone(),
+            CallState::CallEnded(..) => call_ended_gate.clone(),
+            CallState::RoomJoin(_) | CallState::RoomLeave(_) => None,
+        };
         Box::pin(async move {
-            if matches!(state, CallState::Waiting)
-                && let Some(gate) = waiting_gate.as_ref()
-            {
-                gate.mark_waiting();
-                gate.wait().await;
-            }
-            if matches!(state, CallState::Connected)
-                && let Some(gate) = connected_gate.as_ref()
-            {
-                gate.mark_connected();
-                gate.wait().await;
-            }
-            if matches!(state, CallState::CallEnded(_, _))
-                && let Some(park) = call_ended_park.as_ref()
-            {
-                park.mark_call_ended();
-                park.wait().await;
+            if let Some(gate) = gate {
+                gate.pass().await;
             }
             call_states.lock().unwrap().push(state);
         })
@@ -1806,15 +1423,15 @@ pub(super) fn recording_callbacks(
 
     RecordingEvents {
         session_status: Some(session_status),
-        manager_state,
+        manager_state: manager_state.or(lifecycle_gate),
         call_state: Some(call_state),
         video_lifecycle: None,
-        message_received: None,
+        message_received,
         prompts,
-        fail_prompts: false,
+        fail_prompts,
         incoming_call,
         incoming_call_closed,
-        statistics: None,
+        statistics,
         exact_lifecycle,
     }
 }

@@ -1,13 +1,13 @@
 use crate::common::{
-    CallbackCapturingAudioHost, DEFAULT_SAMPLE_RATE, ManagerLifecycle, PendingAcceptProbe,
-    RecordingOutput, RoomEventKind, SequencedInput, StreamErrorProbe, TwoClientShutdownGuard,
-    assert_call_slot_idle, assert_no_call_ended_contains, assert_room_event_sequence, build_client,
-    build_client_with_accept_probe, build_client_with_options, call_state_snapshot,
-    init_test_tracing, shared_relay_map, simulated_realtime_denied, simulated_stream_error,
-    simulated_xrun, sorted_room_members, stream_error_scenario, wait_for_call_ended_contains,
-    wait_for_connected, wait_for_initial_sessions, wait_for_no_extra_room_leave,
-    wait_for_room_join_count, wait_for_room_leave_count, wait_for_slot_idle,
-    wait_for_slot_room_call,
+    CallbackCapturingAudioHost, CallbackSpec, DEFAULT_SAMPLE_RATE, ManagerLifecycle,
+    PendingAcceptProbe, RecordingOutput, RoomEventKind, SequencedInput, StreamErrorProbe,
+    TwoClientShutdownGuard, assert_call_slot_idle, assert_no_call_ended_contains,
+    assert_room_event_sequence, build_client, build_client_with, build_client_with_accept_probe,
+    call_state_snapshot, init_test_tracing, shared_relay_map, simulated_realtime_denied,
+    simulated_stream_error, simulated_xrun, sorted_room_members, stream_error_scenario,
+    wait_for_call_ended_contains, wait_for_connected, wait_for_initial_sessions,
+    wait_for_no_extra_room_leave, wait_for_room_join_count, wait_for_room_leave_count,
+    wait_for_slot_idle, wait_for_slot_room_call,
 };
 
 use iroh::SecretKey;
@@ -109,15 +109,17 @@ async fn audio_test_input_stream_error_propagates_and_clears_state() {
 
     let input_error_probe = StreamErrorProbe::new();
     let output_error_probe = StreamErrorProbe::new();
-    let client = build_client_with_options(
+    let client = build_client_with(
         relay_map,
         key,
         vec![contact],
         &codec_config,
         CallbackCapturingAudioHost::new(input_error_probe.clone(), output_error_probe),
         Arc::new(Mutex::new(Vec::new())),
-        None,
-        ManagerLifecycle::Restartable,
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
     )
     .await;
 
@@ -150,15 +152,17 @@ async fn call_07_a_dropped_audio_test_frees_the_call_slot() {
     let key = SecretKey::generate();
     let contact = Contact::new("Zoë Kravitz".to_string(), key.public().to_string()).unwrap();
     let input_probe = StreamErrorProbe::new();
-    let client = build_client_with_options(
+    let client = build_client_with(
         shared_relay_map(),
         key,
         vec![contact],
         &CodecConfig::new(false, false, 5.0),
         CallbackCapturingAudioHost::new(input_probe.clone(), StreamErrorProbe::new()),
         Arc::new(Mutex::new(Vec::new())),
-        None,
-        ManagerLifecycle::Restartable,
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
     )
     .await;
 
@@ -189,15 +193,17 @@ async fn audio_test_output_stream_error_propagates_and_clears_state() {
 
     let input_error_probe = StreamErrorProbe::new();
     let output_error_probe = StreamErrorProbe::new();
-    let client = build_client_with_options(
+    let client = build_client_with(
         relay_map,
         key,
         vec![contact],
         &codec_config,
         CallbackCapturingAudioHost::new(input_error_probe, output_error_probe.clone()),
         Arc::new(Mutex::new(Vec::new())),
-        None,
-        ManagerLifecycle::Restartable,
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
     )
     .await;
 
@@ -234,15 +240,17 @@ async fn audio_test_ended_before_it_runs_never_opens_a_device() {
     let contact = Contact::new("Ingrid Bergström".to_string(), key.public().to_string())
         .expect("contact invalid");
     let input_probe = StreamErrorProbe::new();
-    let client = build_client_with_options(
+    let client = build_client_with(
         shared_relay_map(),
         key,
         vec![contact],
         &CodecConfig::new(false, false, 5.0),
         CallbackCapturingAudioHost::new(input_probe.clone(), StreamErrorProbe::new()),
         Arc::new(Mutex::new(Vec::new())),
-        None,
-        ManagerLifecycle::Restartable,
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
     )
     .await;
 
@@ -672,15 +680,17 @@ async fn audio_test_stream_diagnostic_keeps_stream_running(
 
     let input_error_probe = StreamErrorProbe::new();
     let output_error_probe = StreamErrorProbe::new();
-    let client = build_client_with_options(
+    let client = build_client_with(
         relay_map,
         key,
         vec![contact],
         &codec_config,
         CallbackCapturingAudioHost::new(input_error_probe.clone(), output_error_probe.clone()),
         Arc::new(Mutex::new(Vec::new())),
-        None,
-        ManagerLifecycle::Restartable,
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
     )
     .await;
 

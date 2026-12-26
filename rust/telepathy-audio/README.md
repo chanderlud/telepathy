@@ -8,7 +8,6 @@ A standalone audio processing library for the Telepathy project, providing devic
 - **Audio Capture**: High-quality audio input with optional RNNoise noise suppression
 - **Audio Playback**: Low-latency audio output with automatic resampling
 - **Codec Support**: SEA codec encoding/decoding for efficient network transmission
-- **SIMD Optimization**: Hardware-accelerated audio processing with automatic CPU feature detection (x86_64 AVX2/AVX-512, WASM SIMD v128)
 - **Cross-Platform**: Native support for Windows, macOS, Linux, iOS, Android, and WebAssembly
 
 ## Usage
@@ -41,7 +40,7 @@ use telepathy_audio::RnnModel;
 let host = CpalAudioHost::new();
 
 // Create an audio input with processing
-let input = AudioInputBuilder::new()
+let _input = AudioInputBuilder::new()
     .volume(1.0)
     .denoise(RnnModel::default()) // Enable noise suppression with default model
     .rms_threshold(0.01)  // Silence detection threshold
@@ -51,11 +50,6 @@ let input = AudioInputBuilder::new()
     })
     .build(&host)
     .unwrap();
-
-// Control the input stream
-input.mute();
-input.set_volume(0.8);
-input.unmute();
 
 // Stream stops when handle is dropped
 ```
@@ -89,7 +83,7 @@ let host = CpalAudioHost::new();
 let (tx, rx) = mpsc::channel::<Bytes>();
 
 // Create an audio output
-let output = AudioOutputBuilder::new()
+let _output = AudioOutputBuilder::new()
     .sample_rate(48000)
     .volume(1.0)
     .source(MpscSource::new(rx))
@@ -100,10 +94,6 @@ let output = AudioOutputBuilder::new()
 // tx.send(Bytes::from_static(&[0u8; 960])).unwrap();
 let _ = tx;
 
-// Control the output
-output.set_volume(0.8);
-output.deafen();   // Silence output
-output.undeafen(); // Resume output
 ```
 
 ### Multiple Outputs
@@ -173,17 +163,7 @@ let _ = tx;
 > **Note on Sample Rates**: The *input* processor's *output* sample rate depends on the configuration:
 >
 > - **Denoise enabled**: Always outputs at 48kHz (required by RNNoise). Input is upsampled to 48kHz for noise suppression processing.
-> - **Denoise disabled with custom `output_sample_rate`**: Uses the specified rate. Useful for matching network requirements without denoising.
-> - **Denoise disabled without custom rate**: Uses the device's native sample rate (pass-through, no resampling).
->
-> ```rust
-> // Example: Custom output sample rate without denoising
-> let input = AudioInputBuilder::new()
->     .output_sample_rate(48000) // Force 48kHz output. Do not enable denoising.
->     .callback(|data| { /* ... */ })
->     .build(&host)
->     .unwrap();
-> ```
+> - **Denoise disabled**: Uses the device's native sample rate (pass-through, no resampling).
 
 ## Architecture Notes
 
@@ -254,7 +234,6 @@ fn setup_audio(wrapper: WebAudioWrapper) -> Result<(), telepathy_audio::Error> {
 2. **Output**: Uses `build` (no permissions needed)
 3. **Sample Rate**: Fixed at 48kHz for Web Audio API compatibility
 4. **Threading**: Uses Web Workers for processor threads (via `wasm_thread` crate)
-5. **Buffer Management**: Output uses shared `Arc<Mutex<Vec<f32>>>` instead of cpal stream
 
 ### WASM Threading Requirements
 
@@ -271,7 +250,7 @@ Cross-Origin-Embedder-Policy: require-corp
 
 **Main Thread Blocking:**
 
-Blocking operations (like `JoinHandle::join()`) should not be called on the browser's main thread. The library's `Drop` implementations call `join()` on processor threads, so `AudioInputHandle` and `AudioOutputHandle` should be dropped from a Web Worker or async context, not the main thread.
+Blocking operations (like `JoinHandle::join()`) should not be called on the browser's main thread. Dropping an `AudioInputHandle` or `AudioOutputHandle` does not wait for its processor thread, so it is safe there.
 
 **Thread Spawning Overhead:**
 
