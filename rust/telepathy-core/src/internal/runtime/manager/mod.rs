@@ -123,7 +123,7 @@ impl ManagerHandle {
         runtime.require_manager_started()?;
         let RecordedStart {
             revision,
-            peer_revision,
+            peer_token,
             superseded,
             ready,
         } = runtime.record_start(contact).await?;
@@ -160,7 +160,7 @@ impl ManagerHandle {
                 .submit_start(
                     Arc::clone(runtime),
                     revision,
-                    peer_revision,
+                    peer_token,
                     queue.clone(),
                     permit,
                     contact.peer_id,
