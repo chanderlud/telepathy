@@ -235,41 +235,10 @@ class _FakeAudioDevices extends AudioDevices {
 
 class _FakeNetworkSettingsController extends NetworkSettingsController {
   _FakeNetworkSettingsController({required super.options}) {
-    codecConfig = _FakeCodecConfig();
+    codecConfig = const CodecConfig(
+        enabled: true, vbr: true, residualBits: 5, vbrEffort: 0);
     screenshareConfig = _FakeScreenshareConfig();
   }
-}
-
-class _FakeCodecConfig implements CodecConfig {
-  @override
-  void dispose() {}
-
-  @override
-  bool get isDisposed => false;
-
-  @override
-  void setEnabled({required bool enabled}) {}
-
-  @override
-  void setResidualBits({required double residualBits}) {}
-
-  @override
-  void setVbr({required bool vbr}) {}
-
-  @override
-  (bool, bool, double) toValues() => (true, true, 5);
-
-  @override
-  int maxVbrEffort() => 6;
-
-  @override
-  int recommendedVbrEffort() => 2;
-
-  @override
-  void setVbrEffort({required int effort}) {}
-
-  @override
-  int vbrEffort() => 0;
 }
 
 class _FakeScreenshareConfig implements ScreenshareConfig {

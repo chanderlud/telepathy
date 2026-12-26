@@ -22,8 +22,8 @@ use telepathy_core::internal::callbacks::{EventAnswer, EventHandler};
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{
-    CallState, CodecConfig, CoreEvent, IncomingCall, ManagerState, NetworkConfig, ReceivedChat,
-    ScreenshareConfig, SessionStatus, Statistics, VideoLifecycleEvent,
+    CallState, CodecConfig, CoreEvent, IncomingCall, ManagerState, NetworkConfig, NetworkSettings,
+    ReceivedChat, ScreenshareConfig, SessionStatus, Statistics, VideoLifecycleEvent,
 };
 use tokio::sync::{Notify, watch};
 use tokio::time::{interval, sleep};
@@ -1002,14 +1002,10 @@ pub(super) fn shared_address_lookup() -> &'static MemoryLookup {
 /// as-is because it carries the relay's OS-assigned QUIC port. The test relay presents
 /// a self-signed certificate, so verification is turned off for it.
 pub(super) fn in_process_network_config(listen_port: u16, relay_map: &RelayMap) -> NetworkConfig {
-    let config = NetworkConfig::new(
+    let config = NetworkConfig::new(NetworkSettings {
         listen_port,
-        vec!["0.0.0.0".to_string()],
-        None,
-        None,
-        None,
-        None,
-    )
+        ..NetworkSettings::default()
+    })
     .expect("in-process network configuration is valid");
     config.set_relay_map(Some(relay_map.clone()));
     config.set_address_lookup(Some(shared_address_lookup().clone()));

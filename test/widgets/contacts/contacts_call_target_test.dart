@@ -250,6 +250,18 @@ class _RecordingTelepathy implements Telepathy {
   @override
   void pauseStatistics() {}
   @override
+  NetworkSettings networkSettings() =>
+      const NetworkSettings(listenPort: 0, bindAddresses: <String>['0.0.0.0']);
+
+  @override
+  Future<AppliedNetworkSettings> applyNetworkSettings(
+          {required NetworkSettings settings}) async =>
+      AppliedNetworkSettings(settings: settings);
+
+  @override
+  void setCodecConfig({required CodecConfig config}) {}
+
+  @override
   Future<void> restartManager() async {}
 
   @override

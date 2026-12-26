@@ -273,8 +273,7 @@ void main() {
         'the restart-manager button shows the backend error instead of '
         'dropping it', (WidgetTester tester) async {
       stateController.setSessionManager(ManagerState.failed);
-      telepathy.restartManagerError = const ManagerRestartError(
-        refused: true,
+      telepathy.restartManagerError = const DartError(
         message: restartDuringCall,
       );
 

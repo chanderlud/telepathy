@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
+import 'package:telepathy/core/constants/audio_constants.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/types.dart';
@@ -420,14 +421,28 @@ class _AudioSettingsState extends State<AudioSettings> {
           builder: (BuildContext context,
               NetworkSettingsController networkSettingsController, _) {
             final codecConfig = networkSettingsController.codecConfig;
-            final values = codecConfig.toValues();
-            final bool codecEnabled = values.$1;
-            final bool codecVbr = values.$2;
-            final double residualBits = values.$3.clamp(2.0, 8.0).toDouble();
-            final int maxVbrEffort = codecConfig.maxVbrEffort();
-            final int recommendedVbrEffort = codecConfig.recommendedVbrEffort();
+            final bool codecEnabled = codecConfig.enabled;
+            final bool codecVbr = codecConfig.vbr;
+            final double residualBits =
+                codecConfig.residualBits.clamp(2.0, 8.0).toDouble();
             final int vbrEffort =
-                codecConfig.vbrEffort().clamp(0, maxVbrEffort).toInt();
+                codecConfig.vbrEffort.clamp(0, maxVbrEffort).toInt();
+            void updateCodec({
+              bool? enabled,
+              bool? vbr,
+              double? residualBits,
+              int? vbrEffort,
+            }) {
+              unawaited(networkSettingsController.updateCodec(
+                enabled: enabled,
+                vbr: vbr,
+                residualBits: residualBits,
+                vbrEffort: vbrEffort,
+              ));
+              context.read<Telepathy>().setCodecConfig(
+                  config: networkSettingsController.codecConfig);
+            }
+
             final String vbrEffortLabel = vbrEffort == 0
                 ? 'Off'
                 : vbrEffort == recommendedVbrEffort
@@ -444,8 +459,7 @@ class _AudioSettingsState extends State<AudioSettings> {
                     value: codecEnabled,
                     semanticLabel: 'Enable Codec',
                     onChanged: (enabled) {
-                      unawaited(networkSettingsController
-                          .updateCodecEnabled(enabled));
+                      updateCodec(enabled: enabled);
                     },
                   ),
                 ),
@@ -457,8 +471,7 @@ class _AudioSettingsState extends State<AudioSettings> {
                       value: codecVbr,
                       semanticLabel: 'Variable Bitrate (VBR)',
                       onChanged: (vbr) {
-                        unawaited(
-                            networkSettingsController.updateCodecVbr(vbr));
+                        updateCodec(vbr: vbr);
                       },
                     ),
                   ),
@@ -481,8 +494,7 @@ class _AudioSettingsState extends State<AudioSettings> {
                         label: vbrEffortLabel,
                         semanticLabel: 'VBR Effort',
                         onChanged: (value) {
-                          unawaited(networkSettingsController
-                              .updateCodecVbrEffort(value.round()));
+                          updateCodec(vbrEffort: value.round());
                         },
                       ),
                   ],
@@ -498,8 +510,7 @@ class _AudioSettingsState extends State<AudioSettings> {
                     label: residualBits.toStringAsFixed(1),
                     semanticLabel: 'Residual Bits',
                     onChanged: (value) {
-                      unawaited(networkSettingsController
-                          .updateCodecResidualBits(value));
+                      updateCodec(residualBits: value);
                     },
                   ),
                 ],

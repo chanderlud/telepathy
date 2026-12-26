@@ -1,7 +1,7 @@
 //! Endpoint setup against real relays on this machine.
 use super::{ONLINE_TIMEOUT, wait_online};
 use crate::internal::runtime::RuntimeIntent;
-use crate::types::NetworkConfig;
+use crate::types::{NetworkConfig, NetworkSettings};
 use iroh::tls::CaTlsConfig;
 use iroh::{Endpoint, RelayConfig, RelayMap, RelayUrl, SecretKey, Watcher};
 use iroh_relay::server::{
@@ -36,8 +36,11 @@ async fn run_relay(knows_its_url: bool) -> (Server, RelayUrl) {
 /// Binds the endpoint the app would use with these relays.
 async fn bind_endpoint(relays: RelayMap) -> Endpoint {
     let loopback = vec![Ipv4Addr::LOCALHOST.to_string()];
-    let config = NetworkConfig::new(0, loopback, None, None, None, None)
-        .expect("build the network settings");
+    let config = NetworkConfig::new(NetworkSettings {
+        bind_addresses: loopback,
+        ..NetworkSettings::default()
+    })
+    .expect("build the network settings");
     config.set_relay_map(Some(relays));
     // The relay's certificate is self-signed.
     config.set_tls_config(Some(CaTlsConfig::insecure_skip_verify()));

@@ -10,6 +10,7 @@ import 'package:shared_preferences_platform_interface/in_memory_shared_preferenc
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:telepathy/app_providers.dart';
 import 'package:telepathy/controllers/index.dart';
+import 'package:telepathy/core/constants/audio_constants.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/overlay.dart' as rust;
 import 'package:telepathy/core/rust/types.dart';
@@ -107,9 +108,18 @@ class MockApp {
 
     final NetworkSettingsController network =
         NetworkSettingsController(options: options)
-          ..networkConfig = MockAppNetworkConfig()
+          ..networkSettings = const NetworkSettings(
+            listenPort: 40142,
+            bindAddresses: <String>['0.0.0.0', '::'],
+          )
           ..screenshareConfig = MockAppScreenshareConfig()
-          ..codecConfig = MockAppCodecConfig()
+          // The recommended effort, so its row shows "2 (Recommended)".
+          ..codecConfig = const CodecConfig(
+            enabled: true,
+            vbr: true,
+            residualBits: 5,
+            vbrEffort: recommendedVbrEffort,
+          )
           ..overlayConfig = OverlayConfig(
             enabled: true,
             x: 24,
@@ -200,35 +210,6 @@ class MockAppTelepathy extends MockTelepathy {
       );
 }
 
-class MockAppNetworkConfig implements NetworkConfig {
-  @override
-  int getListenPort() => 40142;
-
-  @override
-  List<String> getBindAddresses() => const <String>['0.0.0.0', '::'];
-
-  @override
-  List<String>? getRelays() => null;
-
-  @override
-  String? getDnsEndpoint() => null;
-
-  @override
-  String? getDnsOriginDomain() => null;
-
-  @override
-  String? getPkarrRelay() => null;
-
-  @override
-  void dispose() {}
-
-  @override
-  bool get isDisposed => false;
-
-  @override
-  Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
 class MockAppScreenshareConfig implements ScreenshareConfig {
   @override
   Future<Capabilities> capabilities() async => MockAppCapabilities();
@@ -256,40 +237,6 @@ class MockAppCapabilities implements Capabilities {
 
   @override
   List<String> devices() => const <String>[':0.0+0,0', ':0.0+2560,0'];
-
-  @override
-  void dispose() {}
-
-  @override
-  bool get isDisposed => false;
-}
-
-class MockAppCodecConfig implements CodecConfig {
-  @override
-  (bool, bool, double) toValues() => (true, true, 5.0);
-
-  @override
-  void setEnabled({required bool enabled}) {}
-
-  @override
-  void setVbr({required bool vbr}) {}
-
-  @override
-  void setResidualBits({required double residualBits}) {}
-
-  /// The recommended beam-search effort, so the VBR effort row shows a
-  /// realistic "2 (Recommended)" label.
-  @override
-  int vbrEffort() => 2;
-
-  @override
-  int maxVbrEffort() => 6;
-
-  @override
-  int recommendedVbrEffort() => 2;
-
-  @override
-  void setVbrEffort({required int effort}) {}
 
   @override
   void dispose() {}

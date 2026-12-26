@@ -233,6 +233,18 @@ class MockTelepathy implements Telepathy {
   void resumeStatistics() {}
 
   @override
+  NetworkSettings networkSettings() =>
+      const NetworkSettings(listenPort: 0, bindAddresses: <String>['0.0.0.0']);
+
+  @override
+  Future<AppliedNetworkSettings> applyNetworkSettings(
+          {required NetworkSettings settings}) async =>
+      AppliedNetworkSettings(settings: settings);
+
+  @override
+  void setCodecConfig({required CodecConfig config}) {}
+
+  @override
   Future<void> restartManager() async {
     _stateController.setSessionManager(ManagerState.starting);
     await Future<void>.delayed(const Duration(milliseconds: 800));
