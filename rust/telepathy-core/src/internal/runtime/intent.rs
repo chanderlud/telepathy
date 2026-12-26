@@ -1,5 +1,5 @@
 use crate::internal::Result;
-use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
+use crate::internal::call::slot::{CallSlot, CallSlotLease, CallSlotState};
 use crate::internal::directory::DirectoryHandle;
 use crate::internal::error::ErrorKind;
 use crate::types::{Contact, NetworkConfig};
@@ -546,37 +546,13 @@ impl RuntimeIntent {
     }
 }
 
-/// Exact call-slot ownership held between prepare and commit.
-struct PreparedSwitchLease {
-    slot: CallSlot,
-    snapshot: CallSlotSnapshot,
-}
-
-impl PreparedSwitchLease {
-    fn acquire(slot: &CallSlot) -> Result<Self> {
-        let snapshot = slot
-            .try_acquire_with_snapshot(CallSlotState::IdentitySwitch)
-            .ok_or(ErrorKind::ManagerRestartDuringCall)?;
-        Ok(Self {
-            slot: slot.clone(),
-            snapshot,
-        })
-    }
-}
-
-impl Drop for PreparedSwitchLease {
-    fn drop(&mut self) {
-        self.slot.release_if_match(self.snapshot);
-    }
-}
-
 /// Validated target plus its exact prepared-switch lease.
 pub struct PreparedIdentitySwitch {
     identity: SecretKey,
     contacts: Vec<Contact>,
     runtime: Arc<RuntimeIntent>,
     _session_gate: tokio::sync::OwnedMutexGuard<()>,
-    _lease: PreparedSwitchLease,
+    _lease: CallSlotLease,
 }
 
 impl RuntimeIntent {
@@ -604,7 +580,8 @@ impl RuntimeIntent {
         contacts: Vec<Contact>,
     ) -> Result<PreparedIdentitySwitch> {
         let session_gate = self.identity_session_gate.clone().lock_owned().await;
-        let lease = PreparedSwitchLease::acquire(slot)?;
+        let lease = CallSlotLease::acquire(slot, CallSlotState::IdentitySwitch)
+            .ok_or(ErrorKind::ManagerRestartDuringCall)?;
         Ok(PreparedIdentitySwitch {
             identity,
             contacts,
@@ -630,7 +607,7 @@ impl PreparedIdentitySwitch {
 
 #[cfg(test)]
 mod prepared_switch_tests {
-    use super::{CallSlot, CallSlotState, PreparedSwitchLease, RuntimeIntent};
+    use super::{CallSlot, CallSlotLease, CallSlotState, RuntimeIntent};
     use crate::internal::error::ErrorKind;
     use crate::types::Contact;
     use iroh::SecretKey;
@@ -677,19 +654,15 @@ mod prepared_switch_tests {
     #[test]
     fn dropped_lease_releases_only_its_exact_slot_generation() {
         let slot = CallSlot::default();
-        match PreparedSwitchLease::acquire(&slot) {
-            Ok(lease) => {
-                let stale_snapshot = lease.snapshot;
-                drop(lease);
-                assert!(
-                    slot.try_acquire_with_snapshot(CallSlotState::AudioTest)
-                        .is_some(),
-                    "a new owner takes the released slot"
-                );
-                assert!(!slot.release_if_match(stale_snapshot));
-            }
-            Err(error) => panic!("lease acquisition failed: {error}"),
-        }
+        let lease = CallSlotLease::acquire(&slot, CallSlotState::IdentitySwitch).unwrap();
+        let stale_owner = lease.owner();
+        drop(lease);
+        assert!(
+            slot.try_acquire_with_snapshot(CallSlotState::AudioTest)
+                .is_some(),
+            "a new owner takes the released slot"
+        );
+        assert!(!slot.release_if_match(stale_owner));
         assert_eq!(slot.current(), CallSlotState::AudioTest);
     }
 
