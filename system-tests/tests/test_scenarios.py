@@ -2121,11 +2121,20 @@ async def _double_hang_up(alice: CliProcess, bob: CliProcess, offset: float | No
     await bob_hang_up
 
 
-def _assert_no_call_ended_since(actor_name: str, actor: CliProcess, start_index: int) -> None:
+def _assert_call_not_ended(actor_name: str, actor: CliProcess, start_index: int) -> None:
+    """The call that connected after start_index has not ended.
+
+    The CallEnded of an earlier call can arrive after the next call has
+    started, so only the CallEnded of this call's id counts.
+    """
+    messages = actor.stdout_lines()[start_index:]
+    connected = next(message for message in messages if _is_call_state(message, "Connected"))
     ended = [
         message
-        for message in actor.stdout_lines()[start_index:]
-        if message.get("kind") == "event" and _is_call_state(message, "CallEnded")
+        for message in messages
+        if message.get("kind") == "event"
+        and _is_call_state(message, "CallEnded")
+        and message.get("call_id") == connected["call_id"]
     ]
     assert not ended, f"{actor_name} call ended without a hang-up: {ended}"
 
@@ -2183,8 +2192,8 @@ async def test_call_double_hang_up_then_next_call_connects(
         alice, bob, label="the final call after the double hang-ups"
     )
     await asyncio.sleep(3.0)
-    _assert_no_call_ended_since("alice", alice, alice_index)
-    _assert_no_call_ended_since("bob", bob, bob_index)
+    _assert_call_not_ended("alice", alice, alice_index)
+    _assert_call_not_ended("bob", bob, bob_index)
 
 
 async def _connect_with_parked_winning_dial(
