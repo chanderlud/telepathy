@@ -6,7 +6,7 @@
 use crate::internal::Result;
 use crate::internal::call::chat::chat_is_within_limits;
 use crate::internal::call::port::{CallInbox, OutgoingChat};
-use crate::internal::call::slot::{CallId, CallSlot};
+use crate::internal::call::slot::{Activation, CallId, CallSlot};
 use crate::internal::directory::{DirectoryHandle, SessionRelation};
 use crate::internal::error::{AudioStreamError, CallEndMessage, Error, ErrorKind};
 use crate::internal::frontend_events::{ChatBacklog, FrontendEvents};
@@ -110,11 +110,15 @@ where
     ) -> Result<CallClose> {
         let state = io.state;
         let call_slot = &self.call_slot;
-        if !io
+        let activation = io
             .directory
             .activate_call(call_state.peer, state.id, call, accepted_offer)
-            .await
-        {
+            .await;
+        if activation == Activation::OfferWithdrawn {
+            info!(event = "crossed_offer_withdrawn_before_its_answer", peer.id = %call_state.peer);
+            return Ok(CallClose::OfferWithdrawn);
+        }
+        if activation == Activation::CallOver {
             if state.stop_session.is_cancelled()
                 || !io.directory.is_current(call_state.peer, state.id).await
             {
@@ -511,6 +515,8 @@ pub(crate) enum CallClose {
     /// The session under the call went away. The caller may re-drive the call on
     /// a replacement.
     SessionLost,
+    /// It never started, see [`Activation::OfferWithdrawn`].
+    OfferWithdrawn,
 }
 
 /// How a call ended and what the frontend hears about it.

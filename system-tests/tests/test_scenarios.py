@@ -2187,6 +2187,163 @@ async def test_call_double_hang_up_then_next_call_connects(
     _assert_no_call_ended_since("bob", bob, bob_index)
 
 
+async def _connect_with_parked_winning_dial(
+    actors: dict[str, CliProcess],
+) -> tuple[tuple[str, CliProcess], tuple[str, CliProcess]]:
+    """Connects the pair on the dial of the peer that sorts last. The dial of the other one,
+    which wins against it, waits until `session_connecting` is released. Returns the winner
+    and the loser."""
+    winner, loser = sorted(actors.items(), key=lambda item: item[1].identity_peer_id)
+    winner_name, winner_cli = winner
+    loser_name, loser_cli = loser
+    winner_index = len(winner_cli.stdout_lines())
+    loser_index = len(loser_cli.stdout_lines())
+    await _add_contact(winner_cli, loser_name, loser_cli.identity_peer_id)
+    await _add_contact(loser_cli, winner_name, winner_cli.identity_peer_id)
+    await _arm_stall(winner_cli, winner_name, "session_connecting", loser_name)
+    start = {"cmd": "start_session", "args": {"contact_id": loser_name}}
+    await _send_ok(winner_cli, winner_name, start)
+    await _wait_for_stall(winner_cli, winner_index, "session_connecting", loser_name)
+    start = {"cmd": "start_session", "args": {"contact_id": winner_name}}
+    await _send_ok(loser_cli, loser_name, start)
+    for name, actor, index, peer in (
+        (winner_name, winner_cli, winner_index, loser_cli),
+        (loser_name, loser_cli, loser_index, winner_cli),
+    ):
+        await _wait_for_message_since(
+            actor,
+            index,
+            lambda message, peer=peer: _is_session_status(
+                message, peer.identity_peer_id, "Connected"
+            ),
+            timeout=45.0,
+            description=f"{name} session on the losing dial",
+        )
+    return winner, loser
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_hang_up_during_a_network_cut_stops_the_ringing(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+) -> None:
+    """The caller hangs up while nothing it sends arrives, and a new connection is about to
+    replace the one that rings. Whichever of them gets through first, the callee must stop
+    ringing well before the offer expires by itself."""
+    _ = profile
+    (caller_name, caller), (callee_name, callee) = await _connect_with_parked_winning_dial(
+        cli_pair
+    )
+    callee_index = len(callee.stdout_lines())
+    await _send_ok(
+        caller, caller_name, {"cmd": "start_call", "args": {"contact_id": callee_name}}
+    )
+    prompt = await _wait_for_message_since(
+        callee,
+        callee_index,
+        lambda message: message.get("type") == "accept_call_prompt",
+        timeout=20.0,
+        description="the callee rings",
+    )
+    rings_since = asyncio.get_running_loop().time()
+
+    await topology.cut(caller.namespace)
+    await _send_ok(caller, caller_name, {"cmd": "end_call", "args": {}})
+    await _release_stall(caller, caller_name, "session_connecting")
+    await asyncio.sleep(1.0)
+    await topology.restore(caller.namespace)
+
+    await _wait_for_message_since(
+        callee,
+        callee_index,
+        lambda message: message.get("type") == "accept_call_canceled"
+        and message.get("request_id") == prompt["request_id"],
+        timeout=20.0,
+        description="the callee stops ringing",
+    )
+    rang_for = asyncio.get_running_loop().time() - rings_since
+    assert rang_for < 8.0, f"the callee rang for {rang_for:.1f}s, until its offer expired"
+
+    # Nothing of the call is left on either side.
+    await _call_and_wait_connected_since(
+        cli_pair["alice"], cli_pair["bob"], label="the call after the hang-up"
+    )
+
+
+# When the peer hangs up after both users have called each other, while the winning
+# connection takes over. The outcome depends on what arrives first.
+CROSSED_HANG_UP_OFFSETS = (0.0, 0.01, 0.05, 0.2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hang_up_after", CROSSED_HANG_UP_OFFSETS)
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_hang_up_on_crossed_calls_leaves_nobody_in_a_call_alone(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+    hang_up_after: float,
+) -> None:
+    """Both users call each other while the connection is replaced, and one hangs up. The other
+    one's call either ends or rings at the first one, who can take it."""
+    _ = topology, profile
+    (staying_name, staying), (leaving_name, leaving) = await _connect_with_parked_winning_dial(
+        cli_pair
+    )
+    staying_index = len(staying.stdout_lines())
+    await asyncio.gather(
+        _send_ok(
+            staying, staying_name, {"cmd": "start_call", "args": {"contact_id": leaving_name}}
+        ),
+        _send_ok(
+            leaving, leaving_name, {"cmd": "start_call", "args": {"contact_id": staying_name}}
+        ),
+    )
+    await _release_stall(staying, staying_name, "session_connecting")
+    await asyncio.sleep(hang_up_after)
+    await _send_ok(leaving, leaving_name, {"cmd": "end_call", "args": {}})
+    leaving_index = len(leaving.stdout_lines())
+
+    def outcome() -> str | None:
+        for message in leaving.stdout_lines()[leaving_index:]:
+            if message.get("type") == "accept_call_prompt":
+                return "rings"
+        for message in staying.stdout_lines()[staying_index:]:
+            if message.get("kind") == "event" and _is_call_state(message, "CallEnded"):
+                return "ended"
+        return None
+
+    # An offer that nobody answers ends after twelve seconds.
+    deadline = asyncio.get_running_loop().time() + 20.0
+    while (result := outcome()) is None:
+        assert asyncio.get_running_loop().time() < deadline, (
+            f"{staying_name} is in a call that {leaving_name} left: "
+            f"{staying.stdout_lines()[staying_index:][-10:]}"
+        )
+        await asyncio.sleep(0.05)
+    if result == "rings":
+        prompt = next(
+            message
+            for message in leaving.stdout_lines()[leaving_index:]
+            if message.get("type") == "accept_call_prompt"
+        )
+        accept = {"request_id": prompt["request_id"], "accept": True}
+        await _send_ok(leaving, leaving_name, {"cmd": "accept_call", "args": accept})
+        for name, actor, index in (
+            (staying_name, staying, staying_index),
+            (leaving_name, leaving, leaving_index),
+        ):
+            await _wait_for_message_since(
+                actor,
+                index,
+                lambda message: _is_call_state(message, "Connected"),
+                timeout=20.0,
+                description=f"{name} connects the call that goes on",
+            )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
 async def test_chat_without_call_does_not_block(

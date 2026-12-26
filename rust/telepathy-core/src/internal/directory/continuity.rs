@@ -17,11 +17,9 @@ use wasmtimer::std::Instant;
 /// offer; matches the callee's offer window.
 pub(crate) const REDRIVE_WINDOW: Duration = HELLO_TIMEOUT;
 
-/// Offers the user hung up on, per peer. The hang-up may never have reached the peer when a
-/// collision replaces the session that carried it. So two sessions of the peer send a
-/// `Withdraw` for each, while the peer's prompt can still be open: the one that is there and
-/// the next. More would only repeat it, and an older app that is dialing ends its own call on
-/// any `Withdraw`.
+/// Offers the user hung up on, per peer. No session learns whether the peer read what it sent
+/// before its connection failed. So every session of the peer sends a `Withdraw` for each, once,
+/// for as long as the peer's prompt can still be open.
 #[derive(Clone, Default)]
 pub(crate) struct WithdrawnOffers {
     inner: Arc<StdMutex<HashMap<PublicKey, Vec<Withdrawal>>>>,
@@ -31,8 +29,8 @@ pub(crate) struct WithdrawnOffers {
 struct Withdrawal {
     offer_id: u64,
     at: Instant,
-    /// The first session that told the peer.
-    sent_on: Option<Uuid>,
+    /// The sessions that told the peer.
+    sent_on: Vec<Uuid>,
 }
 
 impl WithdrawnOffers {
@@ -43,7 +41,7 @@ impl WithdrawnOffers {
         withdrawn.push(Withdrawal {
             offer_id,
             at: Instant::now(),
-            sent_on: None,
+            sent_on: Vec::new(),
         });
         drop(inner);
         self.recorded.notify_waiters();
@@ -55,17 +53,14 @@ impl WithdrawnOffers {
         let Some(withdrawn) = inner.get_mut(&peer) else {
             return Vec::new();
         };
+        withdrawn.retain(|held| held.at.elapsed() < REDRIVE_WINDOW);
         let mut unsent = Vec::new();
-        withdrawn.retain_mut(|held| {
-            if held.at.elapsed() >= REDRIVE_WINDOW {
-                return false;
+        for held in withdrawn {
+            if !held.sent_on.contains(&session) {
+                held.sent_on.push(session);
+                unsent.push(held.offer_id);
             }
-            if held.sent_on == Some(session) {
-                return true;
-            }
-            unsent.push(held.offer_id);
-            held.sent_on.replace(session).is_none()
-        });
+        }
         unsent
     }
 
@@ -86,12 +81,10 @@ impl WithdrawnOffers {
     /// `session` told `peer` in another way that the user left the call of `offer_id`.
     pub(crate) fn mark_sent(&self, peer: PublicKey, offer_id: u64, session: Uuid) {
         let mut inner = self.inner.lock().unwrap();
-        if let Some(withdrawn) = inner.get_mut(&peer) {
-            withdrawn.retain_mut(|held| {
-                held.offer_id != offer_id
-                    || held.sent_on == Some(session)
-                    || held.sent_on.replace(session).is_none()
-            });
+        for held in inner.get_mut(&peer).into_iter().flatten() {
+            if held.offer_id == offer_id && !held.sent_on.contains(&session) {
+                held.sent_on.push(session);
+            }
         }
     }
 
@@ -329,10 +322,10 @@ mod tests {
         assert!(!offers.receive(peer, OFFER).is_withdrawn());
     }
 
-    /// The session that is there and the next one send a withdrawal once each. One that waits
-    /// hears of it.
-    #[tokio::test]
-    async fn two_sessions_send_a_withdrawal_once_each() {
+    /// Every session sends a withdrawal once, until the peer's prompt has expired. One that
+    /// waits hears of it.
+    #[tokio::test(start_paused = true)]
+    async fn every_session_sends_a_withdrawal_once() {
         let withdrawn = WithdrawnOffers::default();
         let peer = SecretKey::generate().public();
         let other_peer = SecretKey::generate().public();
@@ -344,15 +337,15 @@ mod tests {
         withdrawn.mark_sent(peer, OFFER, carried);
 
         assert_eq!(waiting.await, [OFFER]);
-        for session in [carried, replacement, Uuid::new_v4()] {
-            assert!(withdrawn.take_unsent(peer, session).is_empty());
+        assert!(withdrawn.take_unsent(other_peer, carried).is_empty());
+        for third_or_later in [Uuid::new_v4(), Uuid::new_v4()] {
+            assert_eq!(withdrawn.take_unsent(peer, third_or_later), [OFFER]);
+            for told in [carried, replacement, third_or_later] {
+                assert!(withdrawn.take_unsent(peer, told).is_empty());
+            }
         }
 
-        withdrawn.record(peer, OFFER);
-        assert!(withdrawn.take_unsent(other_peer, carried).is_empty());
-        assert_eq!(withdrawn.take_unsent(peer, carried), [OFFER]);
-        assert!(withdrawn.take_unsent(peer, carried).is_empty());
-        assert_eq!(withdrawn.take_unsent(peer, replacement), [OFFER]);
+        tokio::time::advance(REDRIVE_WINDOW).await;
         assert!(withdrawn.take_unsent(peer, Uuid::new_v4()).is_empty());
     }
 }

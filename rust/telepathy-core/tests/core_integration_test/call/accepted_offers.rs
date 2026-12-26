@@ -2077,6 +2077,39 @@ async fn a_call_the_replacement_cannot_place_again_is_withdrawn() {
     call.shut_down().await;
 }
 
+/// The user hangs up while the connections to the peer fail one after the other. No session
+/// learns whether the peer read the withdrawal, so each one sends it until the peer's prompt
+/// has expired.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_new_session_withdraws_an_offer_the_peer_may_still_ring_for() {
+    let mut call = ScriptedCall::connected().await;
+    let offer_id = call.place_call().await;
+    call.callee.telepathy.end_call().await;
+    let hung_up_at = Instant::now();
+    let withdrawal = ScriptedControl::Withdraw { offer_id };
+    assert_eq!(read_scripted_control(&mut call.recv).await, withdrawal);
+
+    for session in 2..=5 {
+        call.replace_session().await;
+        assert_eq!(
+            read_scripted_control(&mut call.recv).await,
+            withdrawal,
+            "session {session} tells the peer first"
+        );
+        call.assert_silent().await;
+    }
+    assert!(
+        hung_up_at.elapsed() < ACCEPTANCE_WINDOW,
+        "the peer still rings"
+    );
+
+    sleep(ACCEPTANCE_WINDOW.saturating_sub(hung_up_at.elapsed())).await;
+    call.replace_session().await;
+    call.assert_silent().await;
+    assert_eq!(call.ends_heard(), 0, "the user knows of an own hang-up");
+    call.shut_down().await;
+}
+
 /// The peer hung up on its offer before it sent anything else on its new connection. Its
 /// offer then arrives on the old one, next to the user's own call.
 #[tokio::test(flavor = "multi_thread")]
