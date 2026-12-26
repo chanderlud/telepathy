@@ -1,7 +1,6 @@
-//! Offer continuity across a collision replacement: the pending outgoing offer
-//! and its deadline, withdrawn offers still worth delivering, the callee's
-//! record of each peer's offers and our dials still connecting.
-use super::prompts::PARKED_ACCEPT_TRANSFER_TIMEOUT;
+//! Offer continuity across a collision replacement: withdrawn offers still worth
+//! delivering, the callee's record of each peer's offers and our dials still connecting.
+use super::prompt_limit::PromptLimits;
 use crate::internal::HELLO_TIMEOUT;
 use iroh::PublicKey;
 use std::collections::{HashMap, VecDeque};
@@ -10,80 +9,12 @@ use std::time::Duration;
 use tokio::sync::Notify;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::Instant;
-use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
 
-/// The pending outgoing direct call's offer: its id and the caller's deadline,
-/// fixed at the first `Hello` write.
-#[derive(Clone, Copy)]
-struct OutgoingOffer {
-    generation: u64,
-    offer_id: u64,
-    deadline: Option<Instant>,
-}
-
-/// The offer of the pending outgoing direct call, keyed by its call-slot generation.
-#[derive(Clone, Default)]
-pub(crate) struct OutgoingOffers {
-    current: Arc<StdMutex<Option<OutgoingOffer>>>,
-}
-
-impl OutgoingOffers {
-    /// Returns the offer id for the pending outgoing call with slot `generation`. A call
-    /// re-driven on a collision replacement keeps its generation and so its offer id;
-    /// a new call gets a fresh one.
-    pub(crate) fn offer_for(&self, generation: Option<u64>) -> u64 {
-        let mut current = self.current.lock().unwrap();
-        if let (Some(generation), Some(held)) = (generation, *current)
-            && held.generation == generation
-        {
-            return held.offer_id;
-        }
-        let offer_id = Uuid::new_v4().as_u64_pair().0;
-        if let Some(generation) = generation {
-            *current = Some(OutgoingOffer {
-                generation,
-                offer_id,
-                deadline: None,
-            });
-        }
-        offer_id
-    }
-
-    /// The caller's deadline for `offer_id`: `window` from the first call, which the
-    /// caller makes right after its first `Hello` write, and the same instant for a
-    /// re-drive of the same offer. Offers that are not tracked (room calls) get a
-    /// deadline from now.
-    pub(crate) fn deadline_for(&self, offer_id: u64, window: Duration) -> Instant {
-        let mut current = self.current.lock().unwrap();
-        match current.as_mut() {
-            Some(held) if held.offer_id == offer_id => {
-                *held.deadline.get_or_insert_with(|| Instant::now() + window)
-            }
-            _ => Instant::now() + window,
-        }
-    }
-
-    /// The caller's deadline for `offer_id`, if an earlier `Hello` for it was written.
-    pub(crate) fn recorded_deadline(&self, offer_id: u64) -> Option<Instant> {
-        self.current
-            .lock()
-            .unwrap()
-            .filter(|held| held.offer_id == offer_id)
-            .and_then(|held| held.deadline)
-    }
-
-    /// The offer id of the pending outgoing call with slot `generation`, once its
-    /// negotiation has assigned one.
-    pub(crate) fn offer_id_for(&self, generation: u64) -> Option<u64> {
-        self.current
-            .lock()
-            .unwrap()
-            .filter(|held| held.generation == generation)
-            .map(|held| held.offer_id)
-    }
-}
+/// How long an accepted answer or a withdrawal stays worth delivering to a re-driven
+/// offer; matches the callee's offer window.
+pub(crate) const REDRIVE_WINDOW: Duration = HELLO_TIMEOUT;
 
 /// Offers the user hung up on, per peer, with when they were withdrawn. A
 /// replacement session sends a `Withdraw` for each, because the hang-up may never
@@ -100,9 +31,7 @@ impl WithdrawnOffers {
     pub(crate) fn record(&self, peer: PublicKey, offer_id: u64) {
         let mut inner = self.inner.lock().unwrap();
         let withdrawn = inner.entry(peer).or_default();
-        withdrawn.retain(|(held, at)| {
-            *held != offer_id && at.elapsed() < PARKED_ACCEPT_TRANSFER_TIMEOUT
-        });
+        withdrawn.retain(|(held, at)| *held != offer_id && at.elapsed() < REDRIVE_WINDOW);
         withdrawn.push((offer_id, Instant::now()));
     }
 
@@ -115,7 +44,7 @@ impl WithdrawnOffers {
             .remove(&peer)
             .unwrap_or_default()
             .into_iter()
-            .filter(|(_, at)| at.elapsed() < PARKED_ACCEPT_TRANSFER_TIMEOUT)
+            .filter(|(_, at)| at.elapsed() < REDRIVE_WINDOW)
             .map(|(offer_id, _)| offer_id)
             .collect()
     }
@@ -146,12 +75,35 @@ pub(crate) struct IncomingOffer {
     /// When the offer's prompt expires: `HELLO_TIMEOUT` from first receipt.
     pub(crate) deadline: Instant,
     withdrawn: bool,
+    declined: bool,
 }
 
 impl IncomingOffer {
     pub(crate) fn is_withdrawn(&self) -> bool {
         self.withdrawn
     }
+
+    /// How the offer is over, if it is. `deadline` is when it expires, which can be earlier
+    /// than the one in this record.
+    pub(crate) fn over(&self, deadline: Instant) -> Option<OfferOver> {
+        if self.withdrawn {
+            Some(OfferOver::Withdrawn)
+        } else if self.declined {
+            Some(OfferOver::Declined)
+        } else {
+            (Instant::now() >= deadline).then_some(OfferOver::Expired)
+        }
+    }
+}
+
+/// Why a peer's offer can no longer ask the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OfferOver {
+    Withdrawn,
+    /// The user declined it. The caller may not know yet, because no session was there to
+    /// tell it.
+    Declined,
+    Expired,
 }
 
 #[derive(Clone, Copy)]
@@ -163,9 +115,11 @@ struct IncomingOfferRecord {
 
 /// The callee's record of each peer's offers: one deadline per offer, from the
 /// first time any session of the peer received its `Hello`, kept across
-/// re-drives, prompt transfers and deferred candidates.
+/// re-drives, prompt transfers and deferred candidates. It also decides when the peer's next
+/// offer may ask the user (see [`PromptLimits`]).
 #[derive(Clone, Default)]
 pub(crate) struct IncomingOffers {
+    limits: PromptLimits,
     inner: Arc<StdMutex<HashMap<PublicKey, VecDeque<IncomingOfferRecord>>>>,
 }
 
@@ -180,6 +134,28 @@ impl IncomingOffers {
     /// Records that the caller withdrew `offer_id`.
     pub(crate) fn withdraw(&self, peer: PublicKey, offer_id: u64) {
         self.upsert(peer, offer_id, |offer| offer.withdrawn = true);
+    }
+
+    /// Records that the user declined `offer_id`.
+    pub(crate) fn declined(&self, peer: PublicKey, offer_id: u64) {
+        self.upsert(peer, offer_id, |offer| offer.declined = true);
+        self.limits.declined(peer, Instant::now());
+    }
+
+    /// Records that the user let an offer of `peer` expire.
+    pub(crate) fn unanswered(&self, peer: PublicKey) {
+        self.limits.declined(peer, Instant::now());
+    }
+
+    /// Records that the user accepted an offer of `peer` or called it, so it may prompt
+    /// again at once.
+    pub(crate) fn accepted(&self, peer: PublicKey) {
+        self.limits.lift(peer);
+    }
+
+    /// Claims a prompt for `peer` unless the user turned it down a moment ago.
+    pub(crate) fn may_prompt(&self, peer: PublicKey) -> bool {
+        self.limits.open(peer, Instant::now())
     }
 
     fn upsert(
@@ -207,6 +183,7 @@ impl IncomingOffers {
                     offer: IncomingOffer {
                         deadline: now + HELLO_TIMEOUT,
                         withdrawn: false,
+                        declined: false,
                     },
                 });
                 records.len() - 1
@@ -217,9 +194,10 @@ impl IncomingOffers {
         record.offer
     }
 
-    /// Forgets `peer`'s offers, when the contact is retired.
+    /// Forgets `peer`'s offers and its pause, when the contact is retired.
     pub(crate) fn clear_peer(&self, peer: PublicKey) {
         self.inner.lock().unwrap().remove(&peer);
+        self.limits.lift(peer);
     }
 
     pub(crate) fn clear_all(&self) {

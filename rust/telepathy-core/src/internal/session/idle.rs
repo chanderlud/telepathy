@@ -4,15 +4,14 @@
 
 use super::bootstrap::SessionTransport;
 use super::negotiation::{
-    IncomingCallArgs, OutgoingCallArgs, PENDING_OUTGOING_REPLACEMENT_GRACE, VoidOffers,
+    IncomingCallArgs, OutgoingCallArgs, OutgoingLeg, PENDING_OUTGOING_REPLACEMENT_GRACE, VoidOffers,
 };
-use crate::internal::call::slot::CallSlotState;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{DirectoryHandle, Rearm};
 use crate::internal::error::peer_goodbye_reason_message;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::session::Sessions;
-use crate::internal::session::{ControlReader, ControlWriter, SessionState, StartPermitUse};
+use crate::internal::session::{ControlReader, ControlWriter, SessionState};
 use crate::internal::{
     HELLO_TIMEOUT, KEEP_ALIVE, MAX_RINGTONE_LENGTH, OFFER_ANSWER_MARGIN, Result,
 };
@@ -76,12 +75,10 @@ where
                     }
                 };
                 // A peer that connects and never opens the stream must not hold the
-                // session's teardown or a call. A call the user has not ended ends with
-                // this session.
+                // session's teardown or a call, which ends with this session.
                 let stream_result = select! {
                     biased;
                     _ = state.stop_session.cancelled() => return Ok(()),
-                    never = self.end_unplaced_calls(peer) => match never {},
                     result = opened => result,
                     _ = sleep(STREAM_OPEN_TIMEOUT) => {
                         warn!(event = "session_stream_never_opened", peer.id = %peer);
@@ -165,7 +162,6 @@ where
                 (Ok(_), _) => {}
                 (Err(error), room_only) => {
                     let peer = contact.peer_id;
-                    let call_slot = &self.call_slot;
                     let in_room = self.rooms.contains(&peer).await;
                     // A critical transport error with a pending outgoing call is usually a
                     // dial glare: the peer's collision winner tore down this session's
@@ -175,12 +171,8 @@ where
                     // ending the call just before the replacement installs. When a deferred
                     // candidate is already parked on this session, the existing candidate
                     // resolution owns preservation, and the wait returns at once.
-                    let call = call_slot.snapshot();
-                    let pending_call = (call.state == CallSlotState::PendingOutgoing
-                        && call.direct_peer == Some(peer))
-                    .then_some(call);
                     if error.is_session_critical()
-                        && let Some(pending_call) = pending_call
+                        && let Some(pending_call) = self.call_slot.own_call(peer)
                     {
                         self.wait_for_pending_outgoing_replacement(
                             directory,
@@ -219,20 +211,6 @@ where
         state.mark_finished();
         send.finish().await;
         Ok(())
-    }
-
-    /// Ends each outgoing call to `peer` that the user hangs up on while this session has
-    /// no control stream to place it on. Never returns.
-    async fn end_unplaced_calls(&self, peer: PublicKey) -> std::convert::Infallible {
-        loop {
-            let call = self.call_slot.hang_up_requested(peer).await;
-            if call.state == CallSlotState::PendingOutgoing {
-                self.call_slot.end(call, None);
-            } else {
-                // The call runs on a session that this one replaced, which ends it.
-                self.call_slot.wait_for_change(call).await;
-            }
-        }
     }
 
     /// One step of the idle loop: waits for the next event on the session and handles it.
@@ -301,22 +279,6 @@ where
                             .buffered_offer_deadline
                             .take_if(|(buffered, _)| *buffered == offered)
                             .map_or(offer.deadline, |(_, deadline)| deadline.min(offer.deadline));
-                        if offer.is_withdrawn() {
-                            info!(event = "incoming_offer_withdrawn_discarded", peer.id = %peer, offer.id = offered);
-                            return Ok(SessionStep::Continue);
-                        }
-                        if Instant::now() >= offer_deadline_on_arrival
-                            && !self
-                                .call_slot
-                                .can_carry_acceptance(peer, offered, io.state.id)
-                        {
-                            info!(event = "incoming_offer_expired_discarded", peer.id = %peer, offer.id = offered);
-                            _ = io.send.enqueue(&ProtocolMessage::Reject {
-                                offer_id: offered,
-                                reason: RejectReason::Unanswered,
-                            });
-                            return Ok(SessionStep::Continue);
-                        }
 
                         remote_audio_header = audio_header;
                         peer_room_hash = room_hash;
@@ -381,18 +343,13 @@ where
                     .await?;
                 Ok(outcome.to_step())
             }
-            _ = io.state.start_call_requested(&self.call_slot, StartPermitUse::Dial) => {
-                let room = self.rooms.active_for(&contact.peer_id).await;
-                if let Some(room) = room {
-                    Span::current().record("room.hash", room.hash);
-                    Span::current().record("room.generation", room.generation);
-                }
+            call = io.state.start_call_requested(&self.call_slot) => {
                 let outcome = self
                     .negotiate_outgoing_call(
                         io,
                         OutgoingCallArgs {
                             contact: &self.current_contact(contact),
-                            room,
+                            leg: OutgoingLeg::Direct(call),
                         },
                     )
                     .await?;
@@ -417,7 +374,7 @@ where
                         io,
                         OutgoingCallArgs {
                             contact,
-                            room: Some(room),
+                            leg: OutgoingLeg::Room(room),
                         },
                     )
                     .await?;

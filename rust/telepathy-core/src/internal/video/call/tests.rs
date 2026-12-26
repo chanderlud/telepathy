@@ -646,7 +646,7 @@ mod direct_call {
 
         // Poll an actual start until preparation yields, then hang up and redial the same peer.
         let slot = &handle.call_slot;
-        let first = slot.snapshot();
+        let first = slot.snapshot().id();
         let first_call = state.open_call_port(first);
         let commands = handle.call_ports.direct_video_commands(peer).await.unwrap();
         let (_prepared, preparing) = oneshot::channel();
@@ -656,7 +656,7 @@ mod direct_call {
         drop(first_call);
         assert!(slot.end(first, None));
         assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer)));
-        let mut replacement = state.open_call_port(slot.snapshot());
+        let mut replacement = state.open_call_port(slot.snapshot().id());
         assert_eq!(starting.await, VideoStartOutcome::NoSession);
         assert!(matches!(
             replacement.video.try_recv(),

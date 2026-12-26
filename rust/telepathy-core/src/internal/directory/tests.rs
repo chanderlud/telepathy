@@ -1,8 +1,8 @@
 //! The directory task: mailbox saturation, closure, drain and late completions.
 use super::*;
-use crate::internal::call::slot::CallSlotState;
+use crate::internal::call::slot::tests::TestPrompt;
+use crate::internal::call::slot::{CallSlotState, IncomingClaim};
 use crate::internal::media::audio::StagedCallInput;
-use crate::internal::session::StartPermitUse;
 use crate::internal::video::VideoSessions;
 use iroh::SecretKey;
 use std::future::{Future, poll_fn};
@@ -27,6 +27,18 @@ fn spawn_directory(slot: &CallSlot) -> DirectoryHandle {
     let (directory, task) = DirectoryHandle::new(slot.clone(), Default::default());
     tokio::spawn(task.run());
     directory
+}
+
+async fn incoming(directory: &DirectoryHandle, peer: PublicKey, session: Uuid) -> CallId {
+    let offer = PromptOffer {
+        offer_id: OFFER,
+        deadline: tokio::time::Instant::now() + crate::internal::HELLO_TIMEOUT,
+    };
+    let (_prompt, open) = TestPrompt::new();
+    match directory.reserve_incoming(peer, session, offer, open).await {
+        IncomingReservation::Claimed(IncomingClaim::Prompting { call, .. }) => call,
+        _ => panic!("the current session must ask the user"),
+    }
 }
 
 async fn publish(directory: &DirectoryHandle, peer: PublicKey) -> Arc<SessionState> {
@@ -57,7 +69,7 @@ async fn start(directory: &DirectoryHandle, peer: PublicKey) -> CallStart {
 /// Whether `session` holds a start permit the idle loop would act on. A stale
 /// permit is consumed and discarded by the check.
 fn dial_permit_ready(session: &SessionState, slot: &CallSlot) -> bool {
-    let mut requested = pin!(session.start_call_requested(slot, StartPermitUse::Dial));
+    let mut requested = pin!(session.start_call_requested(slot));
     requested
         .as_mut()
         .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
@@ -144,6 +156,27 @@ async fn start_dropped_after_its_turn_ran_still_hands_the_call_to_the_session() 
     );
 }
 
+/// The user accepts an offer whose negotiation is gone before it learned that the prompt is
+/// open. The call waits for the caller like any other accepted one, and then ends.
+#[tokio::test(start_paused = true)]
+async fn an_answer_to_an_offer_whose_reservation_nobody_read_is_held() {
+    let slot = CallSlot::default();
+    let directory = spawn_directory(&slot);
+    let peer = SecretKey::generate().public();
+    let session = publish(&directory, peer).await;
+    {
+        let mut reservation = pin!(incoming(&directory, peer, session.id));
+        assert!(poll_once(reservation.as_mut()));
+        let _ = directory.sessions().await;
+        assert_eq!(slot.current(), CallSlotState::PendingIncoming);
+        assert!(matches!(start(&directory, peer).await, CallStart::Started));
+    }
+    assert_eq!(slot.current(), CallSlotState::AwaitingRedrive);
+
+    tokio::time::sleep(REDRIVE_WINDOW + std::time::Duration::from_millis(1)).await;
+    assert_eq!(slot.current(), CallSlotState::Idle);
+}
+
 #[tokio::test]
 async fn incoming_candidate_lease_dropped_while_the_mailbox_is_full_is_still_observed() {
     let slot = CallSlot::default();
@@ -171,11 +204,7 @@ async fn closed_directory_answers_as_if_every_session_were_absent() {
     let directory = spawn_directory(&slot);
     let peer = SecretKey::generate().public();
     let accepted = publish(&directory, peer).await;
-    let IncomingReservation::Acquired { slot: incoming, .. } =
-        directory.reserve_incoming(peer, accepted.id, OFFER).await
-    else {
-        panic!("the current session must acquire the idle slot");
-    };
+    let incoming = incoming(&directory, peer, accepted.id).await;
 
     directory.close().await;
     assert_eq!(
@@ -192,11 +221,9 @@ async fn closed_directory_answers_as_if_every_session_were_absent() {
             .await,
         Admission::Stopped
     ));
-    let mut pending = Some(incoming);
     directory
-        .release_pending(peer, accepted.id, &mut pending, None)
+        .settle(peer, accepted.id, incoming, false, notice())
         .await;
-    assert!(pending.is_none());
     assert_eq!(
         slot.current(),
         CallSlotState::Idle,
@@ -245,11 +272,7 @@ async fn drain_rejects_new_work_and_keeps_serving_cleanup() {
     let directory = spawn_directory(&slot);
     let peer = SecretKey::generate().public();
     let drained = publish(&directory, peer).await;
-    let IncomingReservation::Acquired { slot: incoming, .. } =
-        directory.reserve_incoming(peer, drained.id, OFFER).await
-    else {
-        panic!("the current session must acquire the idle slot");
-    };
+    let incoming = incoming(&directory, peer, drained.id).await;
 
     let sessions = directory.drain(|| {}).await;
     assert_eq!(sessions.len(), 1);
@@ -277,11 +300,9 @@ async fn drain_rejects_new_work_and_keeps_serving_cleanup() {
             still_current: false
         }
     ));
-    let mut pending = Some(incoming);
     directory
-        .release_pending(peer, drained.id, &mut pending, None)
+        .settle(peer, drained.id, incoming, false, notice())
         .await;
-    assert!(pending.is_none());
 }
 
 #[tokio::test]
@@ -367,6 +388,7 @@ async fn failed_directory_signals_the_sessions_and_candidates_it_held() {
     else {
         panic!("a losing connection waits behind the live predecessor");
     };
+    assert!(matches!(start(&directory, peer).await, CallStart::Started));
 
     assert!(
         directory
@@ -390,6 +412,11 @@ async fn failed_directory_signals_the_sessions_and_candidates_it_held() {
     assert!(
         candidate.is_cancelled(),
         "a deferred candidate must not wait on a directory that is gone"
+    );
+    assert_eq!(
+        slot.current(),
+        CallSlotState::Idle,
+        "the next iteration must not place a call the user made on this one"
     );
 }
 

@@ -10,28 +10,22 @@ mod availability;
 mod candidates;
 pub(crate) mod collision;
 mod continuity;
-mod held_call;
 mod prompt_limit;
-mod prompts;
 mod state;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use availability::IncomingCandidateLease;
 pub(crate) use continuity::{
-    InFlightDial, InFlightDials, IncomingOffers, OutgoingOffers, WithdrawnOffers,
+    InFlightDial, InFlightDials, IncomingOffers, OfferOver, REDRIVE_WINDOW, WithdrawnOffers,
 };
-pub(crate) use held_call::{HeldCall, HeldCalls};
-pub(crate) use prompts::{AcceptPromptGuard, PendingAcceptTransferRegistry, PromptOffer};
 pub(crate) use state::{
     Admission, CallStart, DirectoryState, IncomingReservation, Rearm, Replacement, Retirement,
     SessionRelation, StatusDecision,
 };
 
 use crate::internal::Result;
-use crate::internal::call::slot::{
-    CallSlot, CallSlotSnapshot, EndNotice, OutgoingSlotDecision, PendingDirectCallSlot,
-};
+use crate::internal::call::slot::{CallId, CallSlot, EndNotice, OpenPrompt, PromptOffer};
 use crate::internal::frontend_events::{FrontendEvents, Observation};
 use crate::internal::media::AudioControls;
 use crate::internal::media::audio::StagedCallInput;
@@ -64,11 +58,9 @@ pub(crate) struct DirectoryClosed;
 pub(crate) struct DirectoryHandle {
     turns: mpsc::Sender<Turn>,
     exited: CancellationToken,
-    prompts: PendingAcceptTransferRegistry,
-    offers: OutgoingOffers,
+    call_slot: CallSlot,
     withdrawn: WithdrawnOffers,
     incoming_offers: IncomingOffers,
-    held_calls: HeldCalls,
     dials: InFlightDials,
 }
 
@@ -82,17 +74,15 @@ pub(crate) struct DirectoryTask {
 
 impl DirectoryHandle {
     pub(crate) fn new(call_slot: CallSlot, audio: Arc<AudioControls>) -> (Self, DirectoryTask) {
-        let state = DirectoryState::new(call_slot, audio);
+        let state = DirectoryState::new(call_slot.clone(), audio);
         let (turns, receiver) = mpsc::channel(DIRECTORY_QUEUE_CAPACITY);
         let exited = CancellationToken::new();
         let handle = Self {
             turns,
             exited: exited.clone(),
-            prompts: state.prompts.clone(),
-            offers: state.offers.clone(),
+            call_slot,
             withdrawn: state.withdrawn.clone(),
             incoming_offers: state.incoming_offers.clone(),
-            held_calls: state.held_calls.clone(),
             dials: state.dials.clone(),
         };
         let task = DirectoryTask {
@@ -121,20 +111,6 @@ impl DirectoryHandle {
         response.await.map_err(|_| DirectoryClosed)
     }
 
-    /// Runs a turn whose result carries ownership. The reply runs `undo` if it
-    /// is dropped unread: in the turn when the requester has already gone, or
-    /// later when the requester goes before reading a delivered reply. A
-    /// dropped request therefore never strands a reservation.
-    async fn turn_or_undo<T: Send + 'static>(
-        &self,
-        transition: impl FnOnce(&mut DirectoryState) -> T + Send + 'static,
-        undo: impl FnOnce(T) + Send + 'static,
-    ) -> std::result::Result<T, DirectoryClosed> {
-        self.turn(move |state| Unclaimed::new(transition(state), undo))
-            .await
-            .map(Unclaimed::claim)
-    }
-
     /// Resolves once the directory task has exited.
     pub(crate) async fn exited(&self) {
         self.exited.cancelled().await;
@@ -147,15 +123,7 @@ impl DirectoryHandle {
         self.exited().await;
     }
 
-    // Registries the synchronous prompt guard and offer bookkeeping use directly.
-
-    pub(crate) fn prompts(&self) -> &PendingAcceptTransferRegistry {
-        &self.prompts
-    }
-
-    pub(crate) fn offers(&self) -> &OutgoingOffers {
-        &self.offers
-    }
+    // Registries the offer bookkeeping uses directly.
 
     pub(crate) fn withdrawn(&self) -> &WithdrawnOffers {
         &self.withdrawn
@@ -165,14 +133,10 @@ impl DirectoryHandle {
         &self.incoming_offers
     }
 
-    /// Records that the caller withdrew `offer_id` and ends the call held for it.
+    /// Records that the caller withdrew `offer_id` and ends a call that waits for it.
     pub(crate) fn withdraw_incoming(&self, peer: PublicKey, offer_id: u64) {
-        self.incoming_offers.withdraw(peer, offer_id);
-        self.held_calls.withdraw(peer, offer_id);
-    }
-
-    pub(crate) fn held_calls(&self) -> &HeldCalls {
-        &self.held_calls
+        self.call_slot
+            .withdraw(peer, offer_id, &self.incoming_offers);
     }
 
     pub(crate) fn dials(&self) -> &InFlightDials {
@@ -459,135 +423,64 @@ impl DirectoryHandle {
     // Pending direct-call ownership. A closed directory behaves as if the
     // session were absent.
 
-    pub(crate) async fn reserve_outgoing(
-        &self,
-        peer: PublicKey,
-        session_id: Uuid,
-        stop_session: CancellationToken,
-    ) -> OutgoingSlotDecision {
-        self.turn_or_undo(
-            move |state| state.reserve_outgoing(peer, session_id, stop_session.is_cancelled()),
-            |decision| {
-                if let OutgoingSlotDecision::Acquired(slot) = decision {
-                    release_abandoned(slot);
-                }
-            },
-        )
-        .await
-        .unwrap_or(OutgoingSlotDecision::SessionStopped)
+    /// Whether `session_id` may place the user's call `id` now.
+    pub(crate) async fn may_place(&self, peer: PublicKey, session_id: Uuid, id: CallId) -> bool {
+        self.turn(move |state| state.may_place(peer, session_id, id))
+            .await
+            .unwrap_or(false)
     }
 
+    /// Claims the call slot for an incoming offer (see [`DirectoryState::reserve_incoming`]).
+    /// A requester that goes away leaves an open prompt to its deadline.
     pub(crate) async fn reserve_incoming(
         &self,
         peer: PublicKey,
         session_id: Uuid,
-        offer_id: u64,
+        offer: PromptOffer,
+        open: OpenPrompt,
     ) -> IncomingReservation {
-        self.turn_or_undo(
-            move |state| state.reserve_incoming(peer, session_id, offer_id),
-            |reservation| {
-                if let IncomingReservation::Acquired { slot, .. } = reservation {
-                    release_abandoned(slot);
-                }
-            },
-        )
-        .await
-        .unwrap_or(IncomingReservation::Stale { absent: true })
+        self.turn(move |state| state.reserve_incoming(peer, session_id, offer, open))
+            .await
+            .unwrap_or(IncomingReservation::Stale { absent: true })
     }
 
-    /// Records the user's acceptance (see [`DirectoryState::accept_incoming`]). A closed
-    /// directory has ended every pending call.
-    pub(crate) async fn accept_incoming(
-        &self,
-        peer: PublicKey,
-        session_id: Uuid,
-        offer_id: u64,
-        owner: Option<CallSlotSnapshot>,
-    ) -> bool {
-        self.turn(move |state| state.accept_incoming(peer, session_id, offer_id, owner))
-            .await
-            .unwrap_or(false)
+    /// Ends the call `id` if it still rings (see [`DirectoryState::end_ringing`]). A closed
+    /// directory has ended every such call.
+    pub(crate) async fn end_ringing(&self, peer: PublicKey, session_id: Uuid, id: CallId) {
+        _ = self
+            .turn(move |state| state.end_ringing(peer, session_id, id))
+            .await;
     }
 
     pub(crate) async fn activate_call(
         &self,
         peer: PublicKey,
         session_id: Uuid,
-    ) -> Option<CallSlotSnapshot> {
-        self.turn(move |state| state.activate_call(peer, session_id))
-            .await
-            .unwrap_or(None)
-    }
-
-    /// Settles an accepted call that did not connect (see
-    /// [`DirectoryState::settle_unconnected`]). A closed directory holds nothing.
-    pub(crate) async fn settle_unconnected(
-        &self,
-        session_id: Uuid,
-        call: HeldCall,
-        session_lost: bool,
-    ) {
-        let settled = {
-            let call = call.clone();
-            self.turn(move |state| state.settle_unconnected(session_id, call, session_lost))
-                .await
-        };
-        if settled.is_err() {
-            self.held_calls.end_unconnected(session_id, call);
-        }
-    }
-
-    /// Holds an accepted call for its caller to re-drive (see
-    /// [`DirectoryState::hold_call`]). A closed directory holds nothing.
-    pub(crate) async fn hold_call(&self, session_id: Uuid, call: HeldCall) -> bool {
-        self.turn(move |state| state.hold_call(session_id, call))
+        id: CallId,
+        answered: Option<u64>,
+    ) -> bool {
+        self.turn(move |state| state.activate_call(peer, session_id, id, answered))
             .await
             .unwrap_or(false)
     }
 
-    /// Ends a negotiation's exact pending call when its session may. A slot this session
-    /// may not release stays with the caller.
-    pub(crate) async fn release_pending(
+    /// Settles the call `id` that a negotiation gives up (see [`DirectoryState::settle`]). A
+    /// closed directory has no session that could continue it.
+    pub(crate) async fn settle(
         &self,
         peer: PublicKey,
         session_id: Uuid,
-        pending_slot: &mut Option<PendingDirectCallSlot>,
-        notice: Option<EndNotice>,
-    ) {
-        // The slot travels in a cell so that a turn which never runs (the
-        // directory closed) leaves it with this caller.
-        let cell = Arc::new(StdMutex::new(pending_slot.take()));
-        let shared = Arc::clone(&cell);
-        let in_turn = notice.clone();
-        let outcome = self
-            .turn(move |state| {
-                let mut slot = shared
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                state.release_pending(peer, session_id, &mut slot, in_turn)
-            })
-            .await;
-        *pending_slot = cell
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
-        // A closed directory has no current session for this peer.
-        if outcome.is_err()
-            && let Some(slot) = pending_slot.take_if(|slot| slot.can_release_if_session_absent())
-        {
-            slot.release(notice);
-        }
-    }
-
-    pub(crate) async fn end_unanswered_if_current(
-        &self,
-        peer: PublicKey,
-        session_id: Uuid,
+        id: CallId,
+        session_lost: bool,
         notice: EndNotice,
     ) {
-        _ = self
-            .turn(move |state| state.end_unanswered_if_current(peer, session_id, notice))
+        let in_turn = notice.clone();
+        let settled = self
+            .turn(move |state| state.settle(peer, session_id, id, session_lost, in_turn))
             .await;
+        if settled.is_err() {
+            self.call_slot.settle(id, session_id, false, notice);
+        }
     }
 
     pub(crate) async fn end_call_on_session_error(
@@ -636,34 +529,6 @@ impl DirectoryHandle {
         }
         response.await.unwrap_or(CallStart::NoSession)
     }
-}
-
-/// A turn result that owns something its requester must take over. Dropping
-/// it unclaimed hands the value to `undo`.
-struct Unclaimed<T, U: FnOnce(T)>(Option<(T, U)>);
-
-impl<T, U: FnOnce(T)> Unclaimed<T, U> {
-    fn new(value: T, undo: U) -> Self {
-        Self(Some((value, undo)))
-    }
-
-    fn claim(mut self) -> T {
-        let (value, _) = self.0.take().expect("a reply is claimed once");
-        value
-    }
-}
-
-impl<T, U: FnOnce(T)> Drop for Unclaimed<T, U> {
-    fn drop(&mut self) {
-        if let Some((value, undo)) = self.0.take() {
-            undo(value);
-        }
-    }
-}
-
-fn release_abandoned(slot: PendingDirectCallSlot) {
-    debug!(event = "directory_reservation_abandoned");
-    slot.release(None);
 }
 
 impl DirectoryTask {
@@ -741,20 +606,10 @@ impl CurrentDirectory {
         self.get()?.session(peer).await
     }
 
-    /// Ends the call `owner` if it is held for its caller to re-drive, because the user
-    /// hung up on it.
-    pub(crate) fn hang_up_held_call(&self, owner: CallSlotSnapshot) {
+    /// Records that the user hung up on the own `offer_id` to `peer`. It may be parked on the
+    /// callee's side by a dial collision, and then a replacement session delivers the hang-up.
+    pub(crate) fn record_withdrawn_offer(&self, peer: PublicKey, offer_id: u64) {
         if let Some(directory) = self.get() {
-            directory.held_calls().hang_up(owner);
-        }
-    }
-
-    /// Records that the user hung up on the pending outgoing call to `peer` with
-    /// slot `generation`, once its negotiation has assigned the offer an id.
-    pub(crate) fn record_withdrawn_offer(&self, peer: PublicKey, generation: u64) {
-        if let Some(directory) = self.get()
-            && let Some(offer_id) = directory.offers().offer_id_for(generation)
-        {
             directory.withdrawn().record(peer, offer_id);
         }
     }
