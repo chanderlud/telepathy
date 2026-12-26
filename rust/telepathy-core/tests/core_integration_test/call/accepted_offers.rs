@@ -283,7 +283,7 @@ impl ScriptedCall {
     }
 
     fn slot(&self) -> CallSlotState {
-        self.callee.telepathy.call_slot().snapshot().unwrap().state
+        self.callee.telepathy.call_slot().snapshot().state
     }
 
     async fn wait_for_slot(&self, state: CallSlotState, within: Duration) {
@@ -1765,5 +1765,53 @@ async fn a_failed_setup_for_a_crossed_offer_ends_the_users_own_call() {
         assert_eq!(call.slot(), CallSlotState::Idle);
         assert_eq!(call.ends_heard(), ends + 1);
     }
+    call.shut_down().await;
+}
+
+/// CALL-01: the caller's own dial replaces the session under an open prompt, and the
+/// caller hangs up before it sends the offer again.
+#[tokio::test(flavor = "multi_thread")]
+async fn call_01_an_offer_withdrawn_on_the_replacement_frees_the_slot() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+
+    call.replace_session_with(ScriptedControl::Withdraw { offer_id: OFFER })
+        .await;
+
+    call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+    assert_eq!(call.prompts_opened(), 1);
+    assert_eq!(call.ends_heard(), 0, "the user never answered this call");
+    call.place_call().await;
+    call.shut_down().await;
+}
+
+/// CALL-01, control: the same withdrawal on the session that holds the prompt.
+#[tokio::test(flavor = "multi_thread")]
+async fn call_01_control_an_offer_withdrawn_on_its_own_session_frees_the_slot() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+
+    call.send(ScriptedControl::Withdraw { offer_id: OFFER })
+        .await;
+
+    call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+    call.shut_down().await;
+}
+
+/// CALL-01: the same replacement, after which the caller never mentions the offer again.
+#[tokio::test(flavor = "multi_thread")]
+async fn call_01_an_offer_nobody_redrives_frees_the_slot_at_its_deadline() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+
+    call.replace_session().await;
+
+    call.wait_for_slot(CallSlotState::Idle, ACCEPTANCE_WINDOW + PROMPTLY)
+        .await;
+    assert_eq!(call.prompts_opened(), 1);
+    assert_eq!(call.ends_heard(), 0, "the user never answered this call");
     call.shut_down().await;
 }

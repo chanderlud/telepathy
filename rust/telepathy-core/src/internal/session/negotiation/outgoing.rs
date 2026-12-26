@@ -19,7 +19,7 @@ use crate::internal::room::RoomIdentity;
 use crate::internal::session::Sessions;
 use crate::internal::session::idle::{SessionIo, SessionStep};
 use crate::internal::{HELLO_TIMEOUT, OFFER_ANSWER_MARGIN};
-use crate::types::{CallState, Contact};
+use crate::types::Contact;
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
@@ -230,7 +230,7 @@ where
                             their_offer,
                             Some(own_call),
                         )
-                        .await?;
+                        .await;
                 }
 
                 match self
@@ -294,7 +294,7 @@ where
             match io
                 .directory
                 .reserve_outgoing(peer, io.state.id, io.state.stop_session.clone())
-                .await?
+                .await
             {
                 OutgoingSlotDecision::SessionStopped => {
                     info!(event = "outgoing_call_cancelled_before_acquire");
@@ -320,21 +320,15 @@ where
             Err(error) if error.is_session_critical() => return Err(error),
             response => response,
         };
-        let (message, remote) = match &response {
+        let notice = match &response {
             Err(error) => (CallEndMessage::from_error(error).into_string(), false),
             Ok(HelloResponse::EndedWith(message)) => (message.clone(), true),
             Ok(_) => session_stopped_notice(),
         };
-        // The frontend hears of the end only after the slot is released, so it can place
-        // the next call. A room leg holds no slot and ends without a report.
-        if io
-            .directory
-            .release_pending(peer, io.state.id, &mut pending_slot)
-            .await?
-        {
-            self.events
-                .call_state(CallState::CallEnded(message, remote));
-        }
+        // A room leg holds no slot and ends without a report.
+        io.directory
+            .release_pending(peer, io.state.id, &mut pending_slot, Some(notice))
+            .await;
         Ok(match response? {
             HelloResponse::Completed => OutgoingNegotiationOutcome::HandshakeComplete,
             HelloResponse::SessionStopped => OutgoingNegotiationOutcome::SessionStopped,

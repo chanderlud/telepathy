@@ -1,5 +1,4 @@
 //! One endpoint and all the work that must finish before the next bind.
-use crate::internal::call::session_stopped_notice;
 use crate::internal::directory::{CurrentDirectory, DirectoryHandle};
 use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::runtime::{
@@ -9,7 +8,7 @@ use crate::internal::runtime::{
 };
 use crate::internal::session::Sessions;
 use crate::internal::{Result, callbacks::CoreCallbacks, error::ErrorKind};
-use crate::types::{CallState, ManagerState};
+use crate::types::ManagerState;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use iroh::endpoint::Incoming;
 use iroh::{Endpoint, PublicKey};
@@ -349,20 +348,16 @@ where
         self.scope.cancel();
         self.room_dials.cancel_all();
         self.sessions.rooms.revoke_admission();
-        // One directory turn tells the frontend the manager stopped, detaches and
-        // signals every session and rejects new admissions. The directory keeps
-        // serving cleanup until the workers that depend on it have joined.
+        // One directory turn tells the frontend the manager stopped, ends what is left of a
+        // direct call, detaches and signals every session and rejects new admissions. The
+        // directory keeps serving cleanup until the workers that depend on it have joined.
         let events = states.clone();
-        let detached = self
+        let sessions = self
             .directory
             .drain(move || events.emit(ManagerState::Stopped))
             .await;
-        for session in detached.sessions {
+        for session in sessions {
             session.teardown().await;
-        }
-        if detached.call_ended {
-            let (message, remote) = session_stopped_notice();
-            states.call_state(CallState::CallEnded(message, remote));
         }
         self.sessions.rooms.reset_active().await;
         let mut result = Ok(());

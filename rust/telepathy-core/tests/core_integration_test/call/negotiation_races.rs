@@ -243,11 +243,7 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
         "alice's call controller exits on bob's goodbye",
     )
     .await;
-    let owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed");
+    let owner = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         owner.state,
         CallSlotState::ActiveDirect,
@@ -617,7 +613,7 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
         .expect("caller should reserve the outgoing offer");
     accept_probe_b.wait_opened().await;
     let call_slot = &client_a.telepathy.call_slot();
-    let pending = call_slot.snapshot().unwrap();
+    let pending = call_slot.snapshot();
     assert_eq!(pending.state, CallSlotState::PendingOutgoing);
     assert_eq!(pending.direct_peer, Some(peer_b));
     accept_probe_b.accept();
@@ -627,7 +623,7 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
     )
     .await;
 
-    assert_eq!(call_slot.snapshot().unwrap(), pending);
+    assert_eq!(call_slot.snapshot(), pending);
     client_a.session_status_probe.release_connecting();
     wait_for_stable_session_pair(&client_a, &peer_b, &client_b, &peer_a, Some(predecessor)).await;
     let winner = client_a.telepathy.session_id(&peer_b).await.unwrap();
@@ -652,7 +648,7 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
          {before_connected:?}"
     );
 
-    let active = call_slot.snapshot().unwrap();
+    let active = call_slot.snapshot();
     assert_eq!(active.state, CallSlotState::ActiveDirect);
     assert_eq!(active.direct_peer, Some(peer_b));
     assert_eq!(active.generation, pending.generation);

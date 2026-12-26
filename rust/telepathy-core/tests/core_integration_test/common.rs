@@ -1837,11 +1837,7 @@ pub(super) fn assert_call_slot_idle<H>(client: &ClientHarness<H>, message: &str)
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    let snapshot = client
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed");
+    let snapshot = client.telepathy.call_slot().snapshot();
     assert_eq!(snapshot.state, CallSlotState::Idle, "{message}");
 }
 
@@ -2216,11 +2212,7 @@ where
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
         poll.tick().await;
-        let snapshot = client
-            .telepathy
-            .call_slot()
-            .snapshot()
-            .expect("call slot snapshot should succeed");
+        let snapshot = client.telepathy.call_slot().snapshot();
         if snapshot.state == CallSlotState::Idle {
             return;
         }
@@ -2247,11 +2239,7 @@ pub(super) async fn assert_slot_remains_outside_direct_call_states<H>(
     let deadline = tokio::time::Instant::now() + window;
     loop {
         poll.tick().await;
-        let snapshot = client
-            .telepathy
-            .call_slot()
-            .snapshot()
-            .expect("call slot snapshot should succeed");
+        let snapshot = client.telepathy.call_slot().snapshot();
         assert!(
             !(snapshot.direct_peer == Some(*peer)
                 && matches!(
@@ -2279,11 +2267,7 @@ where
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
         poll.tick().await;
-        let snapshot = client
-            .telepathy
-            .call_slot()
-            .snapshot()
-            .expect("call slot snapshot should succeed");
+        let snapshot = client.telepathy.call_slot().snapshot();
         if snapshot.state == CallSlotState::RoomCall {
             return;
         }
@@ -2307,11 +2291,7 @@ where
     let mut observed: Option<CallSlotState> = None;
     loop {
         poll.tick().await;
-        let snapshot = client
-            .telepathy
-            .call_slot()
-            .snapshot()
-            .expect("call slot snapshot should succeed");
+        let snapshot = client.telepathy.call_slot().snapshot();
         if snapshot.direct_peer == Some(*peer)
             && matches!(
                 snapshot.state,

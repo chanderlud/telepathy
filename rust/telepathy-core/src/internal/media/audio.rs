@@ -79,7 +79,7 @@ impl StagedCallInput {
     /// Moves the staged input into the call slot `owner` just acquired. Runs
     /// inside a directory turn, so it never waits.
     #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
-    pub(crate) fn install(&self, call_slot: &CallSlot, owner: CallSlotSnapshot) -> Result<()> {
+    pub(crate) fn install(&self, call_slot: &CallSlot, owner: CallSlotSnapshot) {
         #[cfg(target_family = "wasm")]
         {
             let staged = self
@@ -88,10 +88,9 @@ impl StagedCallInput {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take();
             if let Some(input) = staged {
-                call_slot.install_web_input(owner, input)?;
+                call_slot.install_web_input(owner, input);
             }
         }
-        Ok(())
     }
 }
 
@@ -174,7 +173,7 @@ impl<H: AudioHost> AudioDevices<H> {
             // input error instead of a panic that would take down the app.
             let wrapper = self
                 .call_slot
-                .take_web_input(owner)?
+                .take_web_input(owner)
                 .ok_or_else(web_input_missing)?;
 
             builder = builder.web_audio_wrapper(wrapper);
@@ -298,13 +297,13 @@ impl<H: AudioHost> AudioDevices<H> {
     /// error: its negotiation checks that itself and ends as the loss requires.
     #[cfg(target_family = "wasm")]
     async fn ensure_web_input(&self, owner: Option<CallSlotSnapshot>) -> Result<u32> {
-        if let Some(sample_rate) = self.call_slot.web_input_sample_rate()? {
+        if let Some(sample_rate) = self.call_slot.web_input_sample_rate() {
             return Ok(sample_rate);
         }
         let wrapper = open_web_input().await?;
         let sample_rate = wrapper.sample_rate as u32;
         if let Some(owner) = owner {
-            self.call_slot.install_web_input(owner, wrapper)?;
+            self.call_slot.install_web_input(owner, wrapper);
         }
         Ok(sample_rate)
     }

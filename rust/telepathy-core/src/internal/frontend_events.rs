@@ -378,6 +378,46 @@ async fn deliver(
     }
 }
 
+/// Everything the frontend would hear, in order, for tests that need no dispatcher.
+#[cfg(test)]
+pub(crate) struct Heard(UnboundedReceiver<Dispatch>);
+
+#[cfg(test)]
+impl Heard {
+    /// The call states emitted since the last look.
+    pub(crate) fn call_states(&mut self) -> Vec<CallState> {
+        std::iter::from_fn(|| self.0.try_recv().ok())
+            .filter_map(|dispatch| match dispatch {
+                Dispatch::Deliver {
+                    observation: Observation::Call(state),
+                    ..
+                } => Some(state),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+impl FrontendEvents {
+    pub(crate) fn recorded() -> (Self, Heard) {
+        let (sender, receiver) = unbounded_channel();
+        let inner = Arc::new(Inner {
+            sender,
+            unstarted: Mutex::new(None),
+        });
+        (Self { inner }, Heard(receiver))
+    }
+}
+
+#[cfg(test)]
+impl Default for FrontendEvents {
+    /// Observations nobody hears.
+    fn default() -> Self {
+        Self::recorded().0
+    }
+}
+
 #[cfg(all(test, feature = "native"))]
 pub(crate) mod tests {
     use super::*;
@@ -386,30 +426,6 @@ pub(crate) mod tests {
     use std::sync::atomic::Ordering::SeqCst;
     use std::time::Duration;
     use tokio::time::{sleep, timeout};
-
-    /// Events that nothing listens to, for tests that check state only.
-    pub(crate) fn silent_events() -> FrontendEvents {
-        recorded_call_states().0
-    }
-
-    /// Events whose call states are kept in the order the frontend hears them.
-    pub(crate) fn recorded_call_states() -> (FrontendEvents, Arc<Mutex<Vec<CallState>>>) {
-        let states = Arc::new(Mutex::new(Vec::new()));
-        let recorded = Arc::clone(&states);
-        let events = FrontendEvents::new(Arc::new(NativeCallbacks::new(
-            |_, _, _, _| {},
-            move |state| {
-                recorded.lock().unwrap().push(state);
-                Box::pin(async {})
-            },
-            |_| Box::pin(async {}),
-            |_| Box::pin(async {}),
-            |_| Box::pin(async {}),
-            |_| Box::pin(async {}),
-            |_| Box::pin(async {}),
-        )));
-        (events, states)
-    }
 
     /// A status callback the frontend has not answered, counted while the
     /// dispatcher retains it.
