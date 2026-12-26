@@ -230,7 +230,7 @@ where
                             their_offer,
                             Some(own_call),
                         )
-                        .await?;
+                        .await;
                 }
 
                 match self
@@ -294,7 +294,7 @@ where
             match io
                 .directory
                 .reserve_outgoing(peer, io.state.id, io.state.stop_session.clone())
-                .await?
+                .await
             {
                 OutgoingSlotDecision::SessionStopped => {
                     info!(event = "outgoing_call_cancelled_before_acquire");
@@ -330,7 +330,7 @@ where
         if io
             .directory
             .release_pending(peer, io.state.id, &mut pending_slot)
-            .await?
+            .await
         {
             self.events
                 .call_state(CallState::CallEnded(message, remote));

@@ -640,14 +640,9 @@ where
             record_room_terminal_error(&mut terminal_error, error);
         }
         debug!(event = "room_processing_teardown_done");
-        if let Err(error) = self
-            .rooms
+        self.rooms
             .finish(self.identity.generation, self.room_owner)
-            .await
-        {
-            warn!(event = "room_call_slot_release_failed_on_teardown", ?error);
-            record_room_terminal_error(&mut terminal_error, error);
-        }
+            .await;
         if let Some(mut statistics_handle) = statistics_handle {
             match timeout(ROOM_TASK_JOIN_TIMEOUT, &mut statistics_handle).await {
                 Ok(Ok(())) => {}

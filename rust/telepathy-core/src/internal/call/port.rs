@@ -144,7 +144,7 @@ impl CallPorts {
     /// and the current session for `peer` must have registered a port for the
     /// same owner that it has not closed.
     pub(crate) async fn open_port(&self, peer: PublicKey) -> Option<CallPort> {
-        let owner = self.call_slot.snapshot().ok()?;
+        let owner = self.call_slot.snapshot();
         if owner.state != CallSlotState::ActiveDirect || owner.direct_peer != Some(peer) {
             return None;
         }

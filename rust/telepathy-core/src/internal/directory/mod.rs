@@ -464,17 +464,17 @@ impl DirectoryHandle {
         peer: PublicKey,
         session_id: Uuid,
         stop_session: CancellationToken,
-    ) -> Result<OutgoingSlotDecision> {
+    ) -> OutgoingSlotDecision {
         self.turn_or_undo(
             move |state| state.reserve_outgoing(peer, session_id, stop_session.is_cancelled()),
             |decision| {
-                if let Ok(OutgoingSlotDecision::Acquired(slot)) = decision {
+                if let OutgoingSlotDecision::Acquired(slot) = decision {
                     release_abandoned(slot);
                 }
             },
         )
         .await
-        .unwrap_or(Ok(OutgoingSlotDecision::SessionStopped))
+        .unwrap_or(OutgoingSlotDecision::SessionStopped)
     }
 
     pub(crate) async fn reserve_incoming(
@@ -482,17 +482,17 @@ impl DirectoryHandle {
         peer: PublicKey,
         session_id: Uuid,
         offer_id: u64,
-    ) -> Result<IncomingReservation> {
+    ) -> IncomingReservation {
         self.turn_or_undo(
             move |state| state.reserve_incoming(peer, session_id, offer_id),
             |reservation| {
-                if let Ok(IncomingReservation::Acquired { slot, .. }) = reservation {
+                if let IncomingReservation::Acquired { slot, .. } = reservation {
                     release_abandoned(slot);
                 }
             },
         )
         .await
-        .unwrap_or(Ok(IncomingReservation::Stale { absent: true }))
+        .unwrap_or(IncomingReservation::Stale { absent: true })
     }
 
     /// Records the user's acceptance (see [`DirectoryState::accept_incoming`]). A closed
@@ -503,20 +503,20 @@ impl DirectoryHandle {
         session_id: Uuid,
         offer_id: u64,
         owner: Option<CallSlotSnapshot>,
-    ) -> Result<bool> {
+    ) -> bool {
         self.turn(move |state| state.accept_incoming(peer, session_id, offer_id, owner))
             .await
-            .unwrap_or(Ok(false))
+            .unwrap_or(false)
     }
 
     pub(crate) async fn activate_call(
         &self,
         peer: PublicKey,
         session_id: Uuid,
-    ) -> Result<Option<CallSlotSnapshot>> {
+    ) -> Option<CallSlotSnapshot> {
         self.turn(move |state| state.activate_call(peer, session_id))
             .await
-            .unwrap_or(Ok(None))
+            .unwrap_or(None)
     }
 
     /// Settles an accepted call that did not connect (see
@@ -526,7 +526,7 @@ impl DirectoryHandle {
         session_id: Uuid,
         call: HeldCall,
         session_lost: bool,
-    ) -> Result<bool> {
+    ) -> bool {
         let settled = {
             let call = call.clone();
             self.turn(move |state| state.settle_unconnected(session_id, call, session_lost))
@@ -537,10 +537,10 @@ impl DirectoryHandle {
 
     /// Holds an accepted call for its caller to re-drive (see
     /// [`DirectoryState::hold_call`]). A closed directory holds nothing.
-    pub(crate) async fn hold_call(&self, session_id: Uuid, call: HeldCall) -> Result<bool> {
+    pub(crate) async fn hold_call(&self, session_id: Uuid, call: HeldCall) -> bool {
         self.turn(move |state| state.hold_call(session_id, call))
             .await
-            .unwrap_or(Ok(false))
+            .unwrap_or(false)
     }
 
     /// Releases a negotiation's exact pending generation when its session may.
@@ -551,7 +551,7 @@ impl DirectoryHandle {
         peer: PublicKey,
         session_id: Uuid,
         pending_slot: &mut Option<PendingDirectCallSlot>,
-    ) -> Result<bool> {
+    ) -> bool {
         // The slot travels in a cell so that a turn which never runs (the
         // directory closed) leaves it with this caller.
         let cell = Arc::new(StdMutex::new(pending_slot.take()));
@@ -572,7 +572,7 @@ impl DirectoryHandle {
         outcome.unwrap_or_else(|DirectoryClosed| {
             pending_slot
                 .take_if(|slot| slot.can_release_if_session_absent())
-                .map_or(Ok(false), PendingDirectCallSlot::release)
+                .is_some_and(PendingDirectCallSlot::release)
         })
     }
 
@@ -580,10 +580,10 @@ impl DirectoryHandle {
         &self,
         peer: PublicKey,
         session_id: Uuid,
-    ) -> Result<bool> {
+    ) -> bool {
         self.turn(move |state| state.end_unanswered_if_current(peer, session_id))
             .await
-            .unwrap_or(Ok(false))
+            .unwrap_or(false)
     }
 
     pub(crate) async fn end_call_on_session_error(
@@ -592,20 +592,16 @@ impl DirectoryHandle {
         session_id: Uuid,
         critical: bool,
         room: bool,
-    ) -> Result<Option<SessionErrorEnd>> {
+    ) -> Option<SessionErrorEnd> {
         self.turn(move |state| state.end_call_on_session_error(peer, session_id, critical, room))
             .await
-            .unwrap_or(Ok(None))
+            .unwrap_or(None)
     }
 
-    pub(crate) async fn rearm_pending_outgoing(
-        &self,
-        peer: PublicKey,
-        session_id: Uuid,
-    ) -> Result<Rearm> {
+    pub(crate) async fn rearm_pending_outgoing(&self, peer: PublicKey, session_id: Uuid) -> Rearm {
         self.turn(move |state| state.rearm_pending_outgoing(peer, session_id))
             .await
-            .unwrap_or(Ok(Rearm::NotPending))
+            .unwrap_or(Rearm::NotPending)
     }
 
     // Public starts.
@@ -620,7 +616,7 @@ impl DirectoryHandle {
         peer: PublicKey,
         operation: CancellationToken,
         input: StagedCallInput,
-    ) -> Result<CallStart> {
+    ) -> CallStart {
         let (reply, response) = oneshot::channel();
         let sent = self
             .turns
@@ -633,9 +629,9 @@ impl DirectoryHandle {
             }))
             .await;
         if sent.is_err() {
-            return Ok(CallStart::NoSession);
+            return CallStart::NoSession;
         }
-        response.await.unwrap_or(Ok(CallStart::NoSession))
+        response.await.unwrap_or(CallStart::NoSession)
     }
 }
 
@@ -664,9 +660,7 @@ impl<T, U: FnOnce(T)> Drop for Unclaimed<T, U> {
 
 fn release_abandoned(slot: PendingDirectCallSlot) {
     debug!(event = "directory_reservation_abandoned");
-    if let Err(error) = slot.release() {
-        warn!(event = "directory_reservation_release_failed", error = %error);
-    }
+    slot.release();
 }
 
 impl DirectoryTask {

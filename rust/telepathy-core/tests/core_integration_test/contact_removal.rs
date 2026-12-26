@@ -349,11 +349,7 @@ async fn race_audit_facade_removing_bystander_contact_ends_active_call() {
 
     let ended_a = call_ended_after(&call_states_a, after_connected_a).await;
     let ended_b = call_ended_after(&call_states_b, after_connected_b).await;
-    let slot = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed");
+    let slot = client_a.telepathy.call_slot().snapshot();
 
     client_a.telepathy.shutdown().await;
     client_b.telepathy.shutdown().await;

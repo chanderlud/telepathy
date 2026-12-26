@@ -87,7 +87,7 @@ async fn stale_incoming_prompt_transport_stop_releases_slot_before_room_join() {
     accept_probe_b.wait_opened().await;
 
     let callee_session = client_b.telepathy.session_id(&peer_a).await.unwrap();
-    let pending = client_b.telepathy.call_slot().snapshot().unwrap();
+    let pending = client_b.telepathy.call_slot().snapshot();
     assert_eq!(pending.state, CallSlotState::PendingIncoming);
     assert_eq!(pending.direct_peer, Some(peer_a));
 
@@ -348,11 +348,7 @@ async fn aborted_room_admission_discards_latched_start_call_permit() {
     // Every slot acquisition bumps the ownership generation and releases keep
     // it, so an unchanged generation after the window proves nothing claimed
     // the slot, even for a stray dial too brief for the state sampler to see.
-    let room_slot_b = client_b
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed");
+    let room_slot_b = client_b.telepathy.call_slot().snapshot();
     assert_eq!(room_slot_b.state, CallSlotState::RoomCall);
 
     // Bob hangs up while his controller is still opening the output for the
@@ -377,11 +373,7 @@ async fn aborted_room_admission_discards_latched_start_call_permit() {
         Duration::from_secs(2),
     )
     .await;
-    let idle_slot_b = client_b
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed");
+    let idle_slot_b = client_b.telepathy.call_slot().snapshot();
     assert_eq!(
         (idle_slot_b.state, idle_slot_b.generation),
         (CallSlotState::Idle, room_slot_b.generation),
@@ -496,11 +488,7 @@ async fn cancelled_room_join_after_acquisition_does_not_publish_or_promote_room(
 
     let states = call_state_snapshot(&call_states);
     let published_room = client.telepathy.current_room_generation().await.is_some();
-    let cancelled_slot = client
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("cancelled room slot snapshot should succeed");
+    let cancelled_slot = client.telepathy.call_slot().snapshot();
     let promoted = states
         .iter()
         .any(|state| matches!(state, CallState::Waiting | CallState::Connected));
@@ -2425,11 +2413,7 @@ async fn parked_call_ended_callback_does_not_wedge_room_slot_ownership() {
         .await
         .expect("client_a should have RoomState after first join");
 
-    let slot_in_room = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("room slot snapshot should succeed while room is active");
+    let slot_in_room = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         slot_in_room.state,
         telepathy_core::internal::call::slot::CallSlotState::RoomCall,
@@ -4139,8 +4123,8 @@ impl TwoApps {
 
     fn slots(&self) -> (CallSlotState, CallSlotState) {
         (
-            self.a.telepathy.call_slot().snapshot().unwrap().state,
-            self.b.telepathy.call_slot().snapshot().unwrap().state,
+            self.a.telepathy.call_slot().snapshot().state,
+            self.b.telepathy.call_slot().snapshot().state,
         )
     }
 

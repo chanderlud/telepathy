@@ -75,10 +75,7 @@ where
             // The directory validates this session and acquires the slot in one turn, so
             // a replacement cannot become current between validation and taking over a
             // matching pending generation.
-            let owner = match directory
-                .reserve_incoming(peer, session_id, offer_id)
-                .await?
-            {
+            let owner = match directory.reserve_incoming(peer, session_id, offer_id).await {
                 IncomingReservation::Acquired { slot, accepted } => {
                     return Ok(IncomingSlotDecision::Acquired { slot, accepted });
                 }
@@ -103,10 +100,7 @@ where
                     call_slot.wait_for_change(owner),
                 )
                 .await;
-                match directory
-                    .reserve_incoming(peer, session_id, offer_id)
-                    .await?
-                {
+                match directory.reserve_incoming(peer, session_id, offer_id).await {
                     IncomingReservation::Acquired { slot, accepted } => {
                         return Ok(IncomingSlotDecision::Acquired { slot, accepted });
                     }
@@ -192,7 +186,7 @@ where
                 let transferred = io.directory.prompts().take_valid(
                     peer,
                     args.offer_id,
-                    self.call_slot.snapshot().ok(),
+                    Some(self.call_slot.snapshot()),
                 );
                 prompt_generation = slot.release_snapshot();
                 pending_slot = Some(slot);
@@ -211,7 +205,7 @@ where
                     info!(event = "accept_prompt_paused_for_peer", peer.id = %peer);
                     io.directory
                         .release_pending(peer, io.state.id, &mut pending_slot)
-                        .await?;
+                        .await;
                     io.send.enqueue(&declined)?;
                     return Ok(IncomingNegotiationOutcome::ContinueSession);
                 } else {
@@ -308,11 +302,11 @@ where
                             io.state.id,
                             &mut pending_slot,
                         )
-                        .await?;
+                        .await;
                         // A hang-up ends this offer even when our own dial replaced the session
                         // meanwhile; the release only matches this negotiation's generation.
                         if let Some(slot) = pending_slot.take() {
-                            slot.release()?;
+                            slot.release();
                         }
                         if let Some(cancel) = cancel_prompt.as_ref() {
                             cancel.notify_one();
@@ -340,7 +334,7 @@ where
                             io.state.id,
                             &mut pending_slot,
                         )
-                        .await?;
+                        .await;
                         _ = io.send.enqueue(&ProtocolMessage::Reject {
                             offer_id: args.offer_id,
                             reason: RejectReason::Unanswered,
@@ -371,7 +365,7 @@ where
                             io.state.id,
                             &mut pending_slot,
                         )
-                        .await?;
+                        .await;
                         // The caller withdrew this offer (or, with a plain goodbye, hung up).
                         // When our own dial replaced this session meanwhile, `release_pending`
                         // keeps the generation for the replacement, but no re-drive is coming:
@@ -395,7 +389,7 @@ where
                                 guard.disarm();
                             }
                             if let Some(slot) = pending_slot.take() {
-                                slot.release()?;
+                                slot.release();
                             }
                         }
                         if let Some(cancel) = cancel_prompt {
@@ -420,7 +414,7 @@ where
                 error!(event = "accept_prompt_task_failed", ?error);
                 io.directory
                     .release_pending(peer, io.state.id, &mut pending_slot)
-                    .await?;
+                    .await;
                 if let Some(cancel) = cancel_prompt.as_ref() {
                     cancel.notify_one();
                 }
@@ -444,7 +438,7 @@ where
             io.send.enqueue(&declined)?;
             io.directory
                 .release_pending(peer, io.state.id, &mut pending_slot)
-                .await?;
+                .await;
             return Ok(IncomingNegotiationOutcome::ContinueSession);
         }
 
@@ -464,7 +458,7 @@ where
             && !io
                 .directory
                 .accept_incoming(peer, io.state.id, args.offer_id, prompt_generation)
-                .await?
+                .await
         {
             info!(event = "accepted_call_already_over", peer.id = %peer);
             // Whatever closed the prompt has not told the frontend, which shows the call
@@ -498,7 +492,7 @@ where
             Err(reason) => {
                 info!(event = "accepted_call_ended_during_setup", peer.id = %peer, ?reason);
                 self.end_failed_setup(io, &args, accepted_call, CALL_END_TIMEOUT.to_string())
-                    .await?;
+                    .await;
                 io.send.enqueue(&ProtocolMessage::Reject {
                     offer_id: args.offer_id,
                     reason,
@@ -519,7 +513,7 @@ where
                 // Release local ownership before the best-effort peer notification.
                 // A closed control stream must not leave the direct-call slot pending.
                 self.end_failed_setup(io, &args, accepted_call, message.into_string())
-                    .await?;
+                    .await;
                 _ = io.send.enqueue(&ProtocolMessage::Goodbye {
                     reason: GoodbyeReason::AudioDeviceError,
                 });
@@ -546,7 +540,7 @@ where
             if io
                 .directory
                 .settle_unconnected(io.state.id, call, session_lost)
-                .await?
+                .await
             {
                 self.events
                     .call_state(CallState::CallEnded(message, remote));
@@ -562,12 +556,12 @@ where
         args: &IncomingCallArgs<'_>,
         accepted_call: Option<HeldCall>,
         message: String,
-    ) -> Result<()> {
+    ) {
         let ended = match accepted_call {
             Some(call) => {
                 io.directory
                     .settle_unconnected(io.state.id, call, false)
-                    .await?
+                    .await
             }
             // The room owns its call, and a direct call with this peer is another call.
             None if args.peer_room_hash.is_some() => false,
@@ -575,13 +569,12 @@ where
             None => {
                 io.directory
                     .end_unanswered_if_current(args.contact.peer_id, io.state.id)
-                    .await?
+                    .await
             }
         };
         if ended {
             self.events.call_state(CallState::CallEnded(message, false));
         }
-        Ok(())
     }
 
     /// Answers an offer the user accepted, or a room offer, and runs its call. The caller

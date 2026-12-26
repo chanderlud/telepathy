@@ -119,10 +119,7 @@ where
     ) -> Result<CallClose> {
         let state = io.state;
         let call_slot = &self.call_slot;
-        let Some(expected_active) = io
-            .directory
-            .activate_call(call_state.peer, state.id)
-            .await?
+        let Some(expected_active) = io.directory.activate_call(call_state.peer, state.id).await
         else {
             if state.stop_session.is_cancelled()
                 || !io.directory.is_current(call_state.peer, state.id).await
@@ -137,10 +134,10 @@ where
                 return Err(ErrorKind::SessionStopped.into());
             }
             // The user hung up first, so the call ends without having started.
-            let ending = call_slot.snapshot()?;
+            let ending = call_slot.snapshot();
             if ending.direct_peer == Some(call_state.peer) && call_slot.is_hung_up(ending) {
                 info!(event = "call_hung_up_before_it_started", peer.id = %call_state.peer);
-                call_slot.end(ending)?;
+                call_slot.end(ending);
                 let answer = match accepted_offer {
                     Some(offer_id) => ProtocolMessage::Reject {
                         offer_id,
@@ -184,7 +181,7 @@ where
                             events: self.events.clone(),
                         },
                     )
-                    .await?
+                    .await
             }
             _ => false,
         };
@@ -194,7 +191,7 @@ where
             self.overlay.hide();
             return Ok(CallClose::SessionLost);
         }
-        let slot_released = call_slot.release_if_match(expected_active)?;
+        let slot_released = call_slot.release_if_match(expected_active);
         if slot_released {
             // hide the overlay
             self.overlay.hide();
@@ -431,7 +428,7 @@ where
                     break Ok(CallControllerOutcome::Notify { message, remote: false });
                 }
                 action = video.next_action() => {
-                    if call_slot.snapshot()? == owner {
+                    if call_slot.snapshot() == owner {
                         video.apply(action, peer, io.send).await?;
                     }
                 }
