@@ -39,8 +39,8 @@ class SettingsPageState extends State<SettingsPage>
   bool? showMenu;
 
   final TextEditingController _searchController = TextEditingController();
-  final GlobalKey<NetworkSettingsState> _key =
-      GlobalKey<NetworkSettingsState>();
+  final GlobalKey<NetworkSettingsSectionState> _key =
+      GlobalKey<NetworkSettingsSectionState>();
 
   late AnimationController _animationController;
   late Animation<Offset> _menuSlideAnimation;
@@ -182,8 +182,9 @@ class SettingsPageState extends State<SettingsPage>
                                   ),
                                 SettingsSection.profiles =>
                                   const ProfileSettings(),
-                                SettingsSection.networking => NetworkSettings(
-                                    key: _key, constraints: constraints),
+                                SettingsSection.networking =>
+                                  NetworkSettingsSection(
+                                      key: _key, constraints: constraints),
                                 SettingsSection.general =>
                                   GeneralSettings(constraints: constraints),
                                 SettingsSection.logs => LogsSettings(

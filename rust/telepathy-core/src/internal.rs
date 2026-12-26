@@ -32,7 +32,8 @@ use crate::internal::runtime::{
 use crate::internal::session::{SessionState, Sessions};
 use crate::overlay::Overlay;
 use crate::types::{
-    ChatMessage, CodecConfig, Contact, NetworkConfig, ScreenshareConfig, VideoCapabilities,
+    AppliedNetworkSettings, ChatMessage, CodecConfig, Contact, NetworkConfig, NetworkSettings,
+    NetworkSettingsError, ParsedNetworkSettings, ScreenshareConfig, VideoCapabilities,
     VideoSessionIdentity, VideoSource, VideoStartOutcome, VideoStopOutcome,
 };
 use chrono::Local;
@@ -416,6 +417,37 @@ where
     /// Restarts the session manager
     pub async fn restart_manager(&self) -> Result<()> {
         self.begin_manager_restart()?.applied().await
+    }
+
+    /// Validates `settings`, takes them over and restarts the session manager with them. An
+    /// error means that nothing has changed.
+    pub async fn apply_network_settings(
+        &self,
+        settings: NetworkSettings,
+    ) -> std::result::Result<AppliedNetworkSettings, NetworkSettingsError> {
+        let settings = ParsedNetworkSettings::try_from(settings)?;
+        let applied = NetworkSettings::from(&settings);
+        let network = &self.runtime.network_config;
+        let previous = network.replace(settings);
+        let restart = self.begin_manager_restart().map_err(|error| {
+            network.replace(previous);
+            NetworkSettingsError::refused(error)
+        })?;
+        let connection_error = restart.applied().await.err();
+        Ok(AppliedNetworkSettings {
+            settings: applied,
+            connection_error: connection_error.map(|error| error.to_string()),
+        })
+    }
+
+    /// The settings in use.
+    pub fn network_settings(&self) -> NetworkSettings {
+        self.runtime.network_config.settings()
+    }
+
+    /// Takes effect when the next call or audio test starts.
+    pub fn set_codec_config(&self, config: CodecConfig) {
+        self.audio.set_codec_config(config);
     }
 
     /// Starts a restart of the session manager. An error means that it was refused and
