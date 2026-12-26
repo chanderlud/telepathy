@@ -356,6 +356,22 @@ class TopologyManager:
         """Ends a `cut` on a client whose profile shapes nothing."""
         await self._netem(client_namespace, "del", "root")
 
+    async def reset_tcp(self, client_namespace: str) -> None:
+        """Resets each TCP connection of the client, such as its relay connection, as soon
+        as it sends. During a `cut` alone, TCP keeps what the client sent and delivers it
+        after the `restore`."""
+        await self._client_tcp_reject(client_namespace, "-I")
+
+    async def allow_tcp(self, client_namespace: str) -> None:
+        """Ends `reset_tcp`."""
+        await self._client_tcp_reject(client_namespace, "-D")
+
+    async def _client_tcp_reject(self, client_namespace: str, action: str) -> None:
+        await self._run(
+            "ip", "netns", "exec", client_namespace,
+            "iptables", action, "OUTPUT", "-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset",
+        )  # fmt: skip
+
     async def _netem(self, client_namespace: str, action: str, *args: str) -> None:
         iface = self._client_ifaces[client_namespace]
         await self._run(

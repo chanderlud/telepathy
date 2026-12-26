@@ -2280,43 +2280,69 @@ async def test_hang_up_right_before_a_manager_restart_stops_the_ringing(
     profile: NetworkProfile,
 ) -> None:
     """Saving network settings restarts the caller's manager, also just after a hang-up."""
-    _ = topology, profile
-    alice = cli_pair["alice"]
-    bob = cli_pair["bob"]
-    await _connect_pair_sessions(alice, bob)
+    _ = profile
+    # The caller's key sorts first, so its new connection replaces the one the callee still
+    # holds from before the restart. The other way round, the callee would keep the stale
+    # connection, which nobody answers on, until it times out.
+    (caller_name, caller), (callee_name, callee) = sorted(
+        cli_pair.items(), key=lambda item: item[1].identity_peer_id
+    )
+    await _connect_pair_sessions(cli_pair["alice"], cli_pair["bob"])
+    loop = asyncio.get_running_loop()
     # The app pauses a caller that gives up on more calls in a row.
     for round_index in range(3):
-        bob_index = len(bob.stdout_lines())
-        await _send_ok(alice, "alice", {"cmd": "start_call", "args": {"contact_id": "bob"}})
+        callee_index = len(callee.stdout_lines())
+        await _send_ok(
+            caller, caller_name, {"cmd": "start_call", "args": {"contact_id": callee_name}}
+        )
         prompt = await _wait_for_message_since(
-            bob,
-            bob_index,
+            callee,
+            callee_index,
             lambda message: message.get("type") == "accept_call_prompt",
             timeout=30.0,
-            description=f"bob rings in round {round_index}",
+            description=f"the callee rings in round {round_index}",
         )
-        rings_since = asyncio.get_running_loop().time()
+        rings_since = loop.time()
 
-        async def hang_up_and_restart() -> None:
-            await _send_ok(alice, "alice", {"cmd": "end_call", "args": {}})
-            await _send_ok(
-                alice, "alice", {"cmd": "restart_manager", "args": {}}, timeout=30.0
-            )
+        # Nothing the caller sends arrives until its old endpoint is closed, so the session
+        # that rings cannot deliver the hang-up, not even by a retransmission. Only the
+        # restarted manager can.
+        await topology.cut(caller.namespace)
+        await topology.reset_tcp(caller.namespace)
+        await _send_ok(caller, caller_name, {"cmd": "end_call", "args": {}})
+        caller_index = len(caller.stdout_lines())
+        restart = _start_teardown(caller, {"cmd": "restart_manager", "args": {}})
+        # The next manager starts once the previous one has closed its endpoint.
+        await _wait_for_message_since(
+            caller,
+            caller_index,
+            lambda message: _manager_state_from_event(message) == "Starting",
+            timeout=10.0,
+            description=f"the caller's next manager starts in round {round_index}",
+        )
+        await topology.allow_tcp(caller.namespace)
+        await topology.restore(caller.namespace)
+        await _expect_teardown_ack(
+            restart,
+            caller_name,
+            "restart_manager",
+            finding="FIX-13",
+            situation=f"in round {round_index}",
+        )
 
-        async def ringing_time() -> float:
-            await _wait_for_message_since(
-                bob,
-                bob_index,
-                lambda message: message.get("type") == "accept_call_canceled"
-                and message.get("request_id") == prompt["request_id"],
-                timeout=20.0,
-                description=f"bob stops ringing in round {round_index}",
-            )
-            return asyncio.get_running_loop().time() - rings_since
-
-        rang_for, _ = await asyncio.gather(ringing_time(), hang_up_and_restart())
+        await _wait_for_message_since(
+            callee,
+            callee_index,
+            lambda message: message.get("type") == "accept_call_canceled"
+            and message.get("request_id") == prompt["request_id"],
+            timeout=20.0,
+            description=f"the callee stops ringing in round {round_index}",
+        )
+        rang_for = loop.time() - rings_since
         # An offer expires by itself after ten seconds.
-        assert rang_for < 9.0, f"bob rang for {rang_for:.1f}s in round {round_index}"
+        assert rang_for < 8.0, (
+            f"the callee rang for {rang_for:.1f}s in round {round_index}, until the offer expired"
+        )
 
 
 # When the peer hangs up after both users have called each other, while the winning
