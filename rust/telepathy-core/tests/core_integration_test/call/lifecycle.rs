@@ -6,8 +6,7 @@ use crate::common::{
     assert_call_slot_idle, assert_no_busy_end, assert_no_call_ended_before_connected, build_client,
     build_client_with, build_client_with_accept_probe, call_state_snapshot, init_test_tracing,
     log_lines_containing, shared_relay_map, wait_for_active_transport, wait_for_connected,
-    wait_for_log_line, wait_for_sessions, wait_for_slot_idle, wait_for_slot_owned_by,
-    wait_for_stable_session_pair,
+    wait_for_log_line, wait_for_sessions, wait_for_slot_idle, wait_for_stable_session_pair,
 };
 use crate::scripted_peer::{
     ScriptedControl, bind_scripted_peer, open_scripted_session, open_scripted_session_with_window,
@@ -1785,10 +1784,12 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
         .expect("contact a invalid");
     let contact_b = Contact::new("client-b".to_string(), key_b.public().to_string())
         .expect("contact b invalid");
+    let peer_id_a = contact_a.get_peer_id();
     let peer_id_b = contact_b.get_peer_id();
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
+    let accept_probe_b = PendingAcceptProbe::default();
 
     // `client_a` needs a multi-lifecycle mock; `client_b` uses the standard
     // single-lifecycle builder.
@@ -1811,7 +1812,7 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
     )
     .await;
 
-    let client_b = build_client(
+    let client_b = build_client_with_accept_probe(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -1823,6 +1824,7 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_b.clone(),
+        accept_probe_b.clone(),
     )
     .await;
 
@@ -1836,24 +1838,24 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
     };
 
     client_a.telepathy.start_session(&contact_b).await;
-    client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    common::wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    // `restart_manager` rejects a non-idle slot; drain any in-flight dial first.
-    client_a
+    let pre_restart_session_a = client_a.telepathy.session_id(&peer_id_b).await.unwrap();
+    let pre_restart_session_b = client_b.telepathy.session_id(&peer_id_a).await.unwrap();
+
+    // Hold the first call at Bob's prompt. Wait for its withdrawal on both sides
+    // so Bob has no accepted call to hold when Alice's transport closes.
+    let first_call = client_a
         .telepathy
         .start_call(&contact_b)
         .await
-        .expect("alice should start the outgoing call");
+        .expect("Alice should start the outgoing call")
+        .expect("the start was not cancelled");
+    accept_probe_b.wait_opened().await;
     client_a.telepathy.end_call().await;
-    wait_for_slot_idle(&client_a, &peer_id_b.to_string()).await;
-
-    let pre_restart_session_id = client_a
-        .telepathy
-        .session(&peer_id_b)
-        .await
-        .map(|s| s.id())
-        .expect("client_a should have a session for contact_b before restart");
+    accept_probe_b.wait_cancelled().await;
+    wait_for_slot_idle(&client_a, "Alice before restart").await;
+    wait_for_slot_idle(&client_b, "Bob before restart").await;
 
     // Bound the wait for the restarted manager to apply the requested revision.
     tokio::time::timeout(
@@ -1875,28 +1877,45 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
         "no peer should own the slot after restart_manager; got {after_restart:?}"
     );
 
-    // Wait for the full post-restart session pair to stabilize; `restart_manager`
-    // re-spawns asynchronously after the new manager activates and `client_b`'s
-    // pre-restart transport may still be tearing down.
-    wait_for_stable_session_pair(
-        &client_a,
-        &peer_id_b,
-        &client_b,
-        &contact_a.get_peer_id(),
-        Some(pre_restart_session_id),
+    // Bob can still be tearing down the old session. The new call can wait for
+    // Alice's session attempt, which restart_manager schedules before returning.
+    wait_for_log_line(
+        &["session_cleaned_up", &pre_restart_session_b.to_string()],
+        "Bob's pre-restart session should finish",
     )
     .await;
+    let fresh_call = tokio::time::timeout(
+        Duration::from_secs(15),
+        client_a.telepathy.start_call(&contact_b),
+    )
+    .await
+    .expect("Alice's new session attempt should finish")
+    .expect("start_call after restart_manager should succeed")
+    .expect("the start was not cancelled");
+    assert!(fresh_call > first_call);
 
-    client_a
-        .telepathy
-        .start_call(&contact_b)
-        .await
-        .expect("start_call after restart_manager should succeed");
-
-    wait_for_slot_owned_by(&client_a, &peer_id_b).await;
+    accept_probe_b.wait_opened_count(2).await;
+    accept_probe_b.accept();
+    tokio::join!(
+        wait_for_connected(&call_states_a, "Alice's fresh call"),
+        wait_for_connected(&call_states_b, "Bob's fresh call"),
+    );
+    let fresh_owner = client_a.telepathy.call_slot().snapshot();
+    assert_eq!(fresh_owner.state, CallSlotState::ActiveDirect);
+    assert_eq!(fresh_owner.direct_peer, Some(peer_id_b));
+    assert_eq!(fresh_owner.generation, fresh_call);
+    assert_ne!(
+        client_a.telepathy.session_id(&peer_id_b).await.unwrap(),
+        pre_restart_session_a
+    );
+    assert_ne!(
+        client_b.telepathy.session_id(&peer_id_a).await.unwrap(),
+        pre_restart_session_b
+    );
 
     client_a.telepathy.end_call().await;
-    wait_for_slot_idle(&client_a, &peer_id_b.to_string()).await;
+    wait_for_slot_idle(&client_a, "Alice after restart").await;
+    wait_for_slot_idle(&client_b, "Bob after restart").await;
 
     shutdown_guard.disarm();
     drop(shutdown_guard);
