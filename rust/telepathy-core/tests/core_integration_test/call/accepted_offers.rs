@@ -1869,3 +1869,77 @@ async fn an_offer_declined_between_two_sessions_is_refused_when_it_arrives() {
     assert_eq!(call.ends_heard(), 0);
     call.shut_down().await;
 }
+
+/// The user hangs up while the app still opens its devices, before it sent any offer. The
+/// peer must hear nothing of that call, because an older app that is dialing ends its own
+/// call on a withdrawal it does not know.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_ended_before_its_offer_was_sent_says_nothing_to_the_peer() {
+    let (mut call, setup) = ScriptedCall::connected_with_setup_gate().await;
+    call.use_input_device(MOCK_DEVICE_ID).await;
+    call.callee
+        .telepathy
+        .start_call(&call.caller)
+        .await
+        .unwrap();
+    call.wait_for_setup(MOCK_DEVICE_ID, 1).await;
+
+    call.callee.telepathy.end_call().await;
+    setup.release();
+
+    call.assert_silent().await;
+    call.place_call().await;
+    call.shut_down().await;
+}
+
+/// Both users call at once, and the peer hangs up on a second connection that waits behind
+/// the first. Its offer then arrives on the first. The user sorts first and would give way to
+/// it, and would be alone in that call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crossing_offer_withdrawn_on_another_connection_is_not_answered() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    let own_offer = call.place_call().await;
+    let (_connection, mut send, _recv) =
+        open_scripted_session(&call.endpoint, call.callee_id).await;
+    let peer = call.caller.get_peer_id().to_string();
+    send_scripted_control(&mut send, ScriptedControl::hello(OFFER)).await;
+    wait_for_log_line(
+        &["session_candidate_message_buffered", &peer],
+        "the waiting session reads the offer",
+    )
+    .await;
+    send_scripted_control(&mut send, ScriptedControl::Withdraw { offer_id: OFFER }).await;
+    wait_for_log_line(
+        &["session_candidate_offer_withdrawn", &peer],
+        "the waiting session reads the withdrawal",
+    )
+    .await;
+
+    call.send(ScriptedControl::hello(OFFER)).await;
+
+    call.assert_silent().await;
+    assert_eq!(call.slot(), CallSlotState::PendingOutgoing);
+    call.send(ScriptedControl::hello_ack(own_offer)).await;
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
+    call.shut_down().await;
+}
+
+/// The microphone disappears while the caller's session is replaced, so the replacement cannot
+/// place the call again. The peer has the offer from the first session and must hear that the
+/// call is over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_the_replacement_cannot_place_again_is_withdrawn() {
+    let mut call = ScriptedCall::connected().await;
+    let offer_id = call.place_call().await;
+    call.use_input_device(STALE_INPUT_DEVICE_ID).await;
+
+    call.replace_session().await;
+
+    call.hears_one_end().await;
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::Withdraw { offer_id }
+    );
+    call.shut_down().await;
+}

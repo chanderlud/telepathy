@@ -17,7 +17,7 @@ use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::room::RoomIdentity;
 use crate::internal::session::Sessions;
-use crate::internal::session::idle::{SessionIo, SessionStep};
+use crate::internal::session::idle::{SessionIo, SessionStep, send_withdrawals};
 use crate::internal::{HELLO_TIMEOUT, OFFER_ANSWER_MARGIN};
 use crate::types::Contact;
 use std::time::Duration;
@@ -86,6 +86,9 @@ where
                     }
                     if hung_up {
                         _ = io.send.enqueue(&ProtocolMessage::goodbye());
+                        io.directory
+                            .withdrawn()
+                            .mark_sent(peer, offer.offer_id, io.state.id);
                         return Ok(HelloResponse::EndedSilently);
                     }
                 }
@@ -96,6 +99,12 @@ where
                     .await?
                 {
                     HandshakeDispatch::Completed | HandshakeDispatch::SessionLost => {
+                        // A user who hung up before the call started was reported by a goodbye.
+                        io.directory.withdrawn().mark_sent(
+                            args.contact.peer_id,
+                            offer.offer_id,
+                            io.state.id,
+                        );
                         io.keep_alive.reset();
                         Ok(HelloResponse::Completed)
                     }
@@ -194,6 +203,19 @@ where
                 offer_id: their_offer,
                 ..
             } => {
+                // The peer hung up on it already, on a connection that waits behind this one.
+                // It answers this side's offer then.
+                let known = io.directory.incoming_offers();
+                if known
+                    .receive(args.contact.peer_id, their_offer)
+                    .is_withdrawn()
+                {
+                    info!(
+                        event = "crossed_offer_already_withdrawn",
+                        offer.id = their_offer
+                    );
+                    return Ok(HelloResponse::Continue);
+                }
                 info!(event = "simultaneous_dial_detected_yielding");
                 if !audio_header.is_valid() {
                     warn!(event = "invalid_audio_header_rejected");
@@ -338,16 +360,25 @@ where
             None => Some(OwnOffer::new()),
         };
         // The user hung up before anything was sent.
-        let Some(OwnOffer {
-            id: offer_id,
-            deadline: mut hello_deadline,
-        }) = own_offer
-        else {
+        let Some(own_offer) = own_offer else {
             return Ok(HelloResponse::EndedSilently);
         };
-        let Some(mut call_state) = self.early_state(io, peer, room, call).await? else {
-            info!(event = "outgoing_room_leg_without_room", peer.id = %peer);
-            return Ok(HelloResponse::EndedSilently);
+        let offer_id = own_offer.id;
+        let mut hello_deadline = own_offer.deadline;
+        let mut call_state = match self.early_state(io, peer, room, call).await {
+            Ok(Some(call_state)) => call_state,
+            Ok(None) => {
+                info!(event = "outgoing_room_leg_without_room", peer.id = %peer);
+                return Ok(HelloResponse::EndedSilently);
+            }
+            Err(error) => {
+                // The call ends here. The peer may still ring for the offer that an earlier
+                // session sent, unless yet another session takes it over.
+                if own_offer.sent && io.directory.is_current(peer, io.state.id).await {
+                    _ = io.send.enqueue(&ProtocolMessage::Withdraw { offer_id });
+                }
+                return Err(error);
+            }
         };
         // The caller waits strictly longer than the callee's window, so the callee
         // normally decides expiry and says so. A ringtone extends it further: the
@@ -359,6 +390,13 @@ where
             } else {
                 Default::default()
             };
+        // A withdrawal names an earlier offer, so the peer has to read it before this one.
+        send_withdrawals(io.send, io.directory, peer, io.state);
+        // The user may have hung up during the setup.
+        if call.is_some_and(|call| !self.call_slot.sending_own_offer(call)) {
+            info!(event = "outgoing_call_over_before_its_offer", peer.id = %peer);
+            return Ok(HelloResponse::EndedSilently);
+        }
         let hello_end = io.send.enqueue(&ProtocolMessage::Hello {
             ringtone: other_ringtone,
             audio_header: call_state.capture.header().clone(),
@@ -413,6 +451,9 @@ where
                     if io.state.was_replaced_by_outbound() {
                         _ = io.send.enqueue(&session_stopped_goodbye(io.state));
                     } else {
+                        io.directory
+                            .withdrawn()
+                            .mark_sent(peer, offer_id, io.state.id);
                         io.send.enqueue(&ProtocolMessage::Withdraw { offer_id })?;
                     }
                     return Ok(HelloResponse::EndedSilently);
