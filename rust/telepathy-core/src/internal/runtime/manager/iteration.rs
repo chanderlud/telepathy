@@ -97,11 +97,11 @@ where
         scope: CancellationToken,
     ) -> Self {
         // The previous iteration closed its directory before its endpoint, so
-        // this one starts from an empty directory.
+        // this one starts from an empty directory. Only undelivered hang-ups carry over.
         let (directory, task) =
             DirectoryHandle::new(sessions.call_slot.clone(), Arc::clone(&sessions.audio));
         let directory_task = spawn_task(task.run());
-        directories.install(&directory);
+        directories.install(&directory, endpoint.id());
         Self {
             sessions,
             directories,

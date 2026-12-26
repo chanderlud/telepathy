@@ -55,6 +55,9 @@ The call slot holds the call in one of five phases, each with only its own data.
   before its connection failed, so every session sends each withdrawal once, always before a newer
   offer, until the peer's prompt has expired. A replacement that cannot place the call again
   withdraws it too.
+- That holds across a restart of the manager, which follows a change of the network settings. The
+  next iteration takes the undelivered hang-ups over, unless it runs as another identity: that would
+  tell the peer who else the user is.
 - A connection that waits behind the current session applies every `Withdraw` as soon as it reads
   it. A replacement sends its withdrawals first, so one often arrives before the offer it names.
 - When two calls cross, `CallSlot::activate` decides whether the peer still wants its own. It checks
@@ -83,5 +86,6 @@ The call slot holds the call in one of five phases, each with only its own data.
 `offer_protocol_hang_up_while_the_replacement_takes_over_is_always_withdrawn` replace real sessions.
 `every_new_session_withdraws_an_offer_the_peer_may_still_ring_for` lets one connection after the
 other fail, and `a_crossing_offer_withdrawn_before_the_held_answer_leaves_the_users_call` withdraws
-in the last moment before the answer. Two system tests do the same to real clients, where the
-network decides what arrives first.
+in the last moment before the answer. `a_restarted_manager_repeats_the_hang_up` and
+`quitting_right_after_a_hang_up_still_tells_the_peer` stop the manager. The `hang_up` system tests do
+the same to real clients, where the network decides what arrives first.

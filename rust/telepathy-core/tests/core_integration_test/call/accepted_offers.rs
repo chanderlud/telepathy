@@ -2110,6 +2110,58 @@ async fn every_new_session_withdraws_an_offer_the_peer_may_still_ring_for() {
     call.shut_down().await;
 }
 
+/// The user hangs up and saves new network settings, which restarts the manager. The peer may
+/// not have read the withdrawal before its connection failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_manager_repeats_the_hang_up() {
+    let mut call = ScriptedCall::connected().await;
+    let offer_id = call.place_call().await;
+    call.callee.telepathy.end_call().await;
+
+    call.callee.telepathy.restart_manager().await.unwrap();
+    let (_connection, _send, mut recv) =
+        open_scripted_session(&call.endpoint, call.callee_id).await;
+
+    assert_eq!(
+        read_scripted_control(&mut recv).await,
+        ScriptedControl::Withdraw { offer_id }
+    );
+    call.shut_down().await;
+}
+
+/// The user hangs up and quits while a new session is about to place the call again. The peer
+/// rings for the offer that the first session sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn quitting_right_after_a_hang_up_still_tells_the_peer() {
+    let (caller_key, callee_key) = ordered_keys();
+    let gate = InputSampleRateGate::default();
+    gate.release();
+    let host = audio_host().with_input_sample_rate_gate(gate.clone());
+    let mut call = ScriptedCall::connected_as(caller_key, callee_key, host).await;
+    call.use_input_device(MOCK_DEVICE_ID).await;
+    let offer_id = call.place_call().await;
+    gate.hold();
+    call.replace_session().await;
+    call.wait_for_setup(MOCK_DEVICE_ID, 2).await;
+
+    call.callee.telepathy.end_call().await;
+    let peer = call.caller.get_peer_id();
+    let release_once_stopped = async {
+        while call.callee.telepathy.session_id(&peer).await.is_some() {
+            sleep(Duration::from_millis(5)).await;
+        }
+        gate.release();
+    };
+    let ((), (), told) = tokio::join!(
+        call.callee.telepathy.shutdown(),
+        release_once_stopped,
+        read_scripted_control(&mut call.recv),
+    );
+
+    assert_eq!(told, ScriptedControl::Withdraw { offer_id });
+    call.endpoint.close().await;
+}
+
 /// The peer hung up on its offer before it sent anything else on its new connection. Its
 /// offer then arrives on the old one, next to the user's own call.
 #[tokio::test(flavor = "multi_thread")]
