@@ -110,12 +110,7 @@ where
         // The user hung up on an offer to this peer while a collision was replacing the
         // session that carried it, so the hang-up may never have reached the peer, whose
         // prompt is then parked waiting for a re-drive. Withdraw the offer first thing.
-        for offer_id in directory.withdrawn().take(peer) {
-            info!(event = "withdrawn_offer_sent", peer.id = %peer, session.id = %state.id, offer.id = offer_id);
-            if let Err(error) = send.enqueue(&ProtocolMessage::Withdraw { offer_id }) {
-                warn!(event = "withdrawn_offer_send_failed", ?error, peer.id = %peer);
-            }
-        }
+        send_withdrawals(&mut send, directory, peer, state);
 
         // the dialer for room sessions always starts a call
         if connection.side().is_client()
@@ -343,6 +338,14 @@ where
                     .await?;
                 Ok(outcome.to_step())
             }
+            // The user hung up on an offer that another session sent, which this one replaced
+            // or is about to replace. The call is over, so nothing else brings it up here.
+            withdrawn = io.directory.withdrawn().next_unsent(contact.peer_id, io.state.id) => {
+                for offer_id in withdrawn {
+                    send_withdrawal(io.send, contact.peer_id, io.state, offer_id);
+                }
+                Ok(SessionStep::Continue)
+            }
             call = io.state.start_call_requested(&self.call_slot) => {
                 let outcome = self
                     .negotiate_outgoing_call(
@@ -430,6 +433,25 @@ pub(crate) struct SessionIo<'a> {
     pub(super) void_offers: VoidOffers,
     /// The directory of the iteration this session belongs to.
     pub(crate) directory: &'a DirectoryHandle,
+}
+
+/// Tells the peer about every offer the user hung up on that this session has not mentioned.
+pub(super) fn send_withdrawals(
+    send: &mut ControlWriter,
+    directory: &DirectoryHandle,
+    peer: PublicKey,
+    state: &SessionState,
+) {
+    for offer_id in directory.withdrawn().take_unsent(peer, state.id) {
+        send_withdrawal(send, peer, state, offer_id);
+    }
+}
+
+fn send_withdrawal(send: &mut ControlWriter, peer: PublicKey, state: &SessionState, offer_id: u64) {
+    info!(event = "withdrawn_offer_sent", peer.id = %peer, session.id = %state.id, offer.id = offer_id);
+    if let Err(error) = send.enqueue(&ProtocolMessage::Withdraw { offer_id }) {
+        warn!(event = "withdrawn_offer_send_failed", ?error, peer.id = %peer);
+    }
 }
 
 pub(super) fn ringtone_is_within_limit(ringtone: &Option<Vec<u8>>) -> bool {

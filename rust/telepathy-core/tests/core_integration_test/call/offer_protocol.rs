@@ -491,6 +491,59 @@ async fn offer_protocol_hang_up_between_sessions_is_withdrawn_on_the_replacement
     callee.endpoint.close().await;
 }
 
+/// The caller hangs up around the moment the replacement takes the call over. The callee's
+/// prompt is parked for the replacement, so the withdrawal has to reach it there, whether
+/// the hang-up came before the replacement started, before it sent the offer again or after.
+#[tokio::test(flavor = "multi_thread")]
+async fn offer_protocol_hang_up_while_the_replacement_takes_over_is_always_withdrawn() {
+    const ROUNDS: u32 = 40;
+    init_test_tracing();
+    let mut callee = scripted_callee("Ingrid Sørensen", "Tomás Ortega").await;
+    let callee_id = callee.callee.get_peer_id();
+    let mut unheard = Vec::new();
+    for round in 0..ROUNDS {
+        let caller = &callee.caller.telepathy;
+        caller.start_call(&callee.callee).await.unwrap();
+        let offer = next_offer(&mut callee.recv).await;
+        let replaced = caller.session_id(&callee_id).await;
+        callee.lose_session().await;
+
+        let after_takeover = Duration::from_micros(50) * round;
+        let caller = &callee.caller.telepathy;
+        let hang_up = async {
+            loop {
+                let current = caller.session_id(&callee_id).await;
+                if current.is_some() && current != replaced {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            sleep(after_takeover).await;
+            caller.end_call().await;
+        };
+        let ((connection, send, recv), ()) = tokio::join!(
+            open_scripted_session(&callee.endpoint, callee.caller_id),
+            hang_up
+        );
+        (callee.connection, callee.send, callee.recv) = (connection, send, recv);
+
+        let withdrawal = ScriptedControl::Withdraw { offer_id: offer };
+        let heard = tokio::time::timeout(Duration::from_secs(2), async {
+            while read_scripted_control(&mut callee.recv).await != withdrawal {}
+        })
+        .await;
+        if heard.is_err() {
+            unheard.push(after_takeover);
+        }
+    }
+    callee.caller.telepathy.shutdown().await;
+    callee.endpoint.close().await;
+    assert!(
+        unheard.is_empty(),
+        "the callee keeps ringing after hang-ups this long after the takeover: {unheard:?}"
+    );
+}
+
 /// The callee side of a prompt glare: B (the real callee, lower key) has its
 /// own dial parked at `Connecting` while the scripted caller A dialed B and
 /// sent an offer, so B's prompt is open on A's connection. Releasing B's dial

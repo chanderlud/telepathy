@@ -9,6 +9,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::Instant;
+use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
 
@@ -16,37 +17,82 @@ use wasmtimer::std::Instant;
 /// offer; matches the callee's offer window.
 pub(crate) const REDRIVE_WINDOW: Duration = HELLO_TIMEOUT;
 
-/// Offers the user hung up on, per peer, with when they were withdrawn. A
-/// replacement session sends a `Withdraw` for each, because the hang-up may never
-/// have reached the peer while a collision replaced the session that carried it.
+/// Offers the user hung up on, per peer. The hang-up may never have reached the peer when a
+/// collision replaces the session that carried it. So two sessions of the peer send a
+/// `Withdraw` for each, while the peer's prompt can still be open: the one that is there and
+/// the next. More would only repeat it, and an older app that is dialing ends its own call on
+/// any `Withdraw`.
 #[derive(Clone, Default)]
 pub(crate) struct WithdrawnOffers {
     inner: Arc<StdMutex<HashMap<PublicKey, Vec<Withdrawal>>>>,
+    recorded: Arc<Notify>,
 }
 
-/// An offer id and when the user withdrew it.
-type Withdrawal = (u64, Instant);
+struct Withdrawal {
+    offer_id: u64,
+    at: Instant,
+    /// The first session that told the peer.
+    sent_on: Option<Uuid>,
+}
 
 impl WithdrawnOffers {
     pub(crate) fn record(&self, peer: PublicKey, offer_id: u64) {
         let mut inner = self.inner.lock().unwrap();
         let withdrawn = inner.entry(peer).or_default();
-        withdrawn.retain(|(held, at)| *held != offer_id && at.elapsed() < REDRIVE_WINDOW);
-        withdrawn.push((offer_id, Instant::now()));
+        withdrawn.retain(|held| held.offer_id != offer_id && held.at.elapsed() < REDRIVE_WINDOW);
+        withdrawn.push(Withdrawal {
+            offer_id,
+            at: Instant::now(),
+            sent_on: None,
+        });
+        drop(inner);
+        self.recorded.notify_waiters();
     }
 
-    /// Takes the withdrawals for `peer` that are still worth sending: after the
-    /// offer window the peer's prompt has expired on its own.
-    pub(crate) fn take(&self, peer: PublicKey) -> Vec<u64> {
-        self.inner
-            .lock()
-            .unwrap()
-            .remove(&peer)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(_, at)| at.elapsed() < REDRIVE_WINDOW)
-            .map(|(offer_id, _)| offer_id)
-            .collect()
+    /// The withdrawals `session` has not sent to `peer` yet. It has to send them now.
+    pub(crate) fn take_unsent(&self, peer: PublicKey, session: Uuid) -> Vec<u64> {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(withdrawn) = inner.get_mut(&peer) else {
+            return Vec::new();
+        };
+        let mut unsent = Vec::new();
+        withdrawn.retain_mut(|held| {
+            if held.at.elapsed() >= REDRIVE_WINDOW {
+                return false;
+            }
+            if held.sent_on == Some(session) {
+                return true;
+            }
+            unsent.push(held.offer_id);
+            held.sent_on.replace(session).is_none()
+        });
+        unsent
+    }
+
+    /// Resolves with [`Self::take_unsent`] once there is any. Dropping the future loses none.
+    pub(crate) async fn next_unsent(&self, peer: PublicKey, session: Uuid) -> Vec<u64> {
+        loop {
+            let recorded = self.recorded.notified();
+            tokio::pin!(recorded);
+            recorded.as_mut().enable();
+            let unsent = self.take_unsent(peer, session);
+            if !unsent.is_empty() {
+                return unsent;
+            }
+            recorded.await;
+        }
+    }
+
+    /// `session` told `peer` in another way that the user left the call of `offer_id`.
+    pub(crate) fn mark_sent(&self, peer: PublicKey, offer_id: u64, session: Uuid) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(withdrawn) = inner.get_mut(&peer) {
+            withdrawn.retain_mut(|held| {
+                held.offer_id != offer_id
+                    || held.sent_on == Some(session)
+                    || held.sent_on.replace(session).is_none()
+            });
+        }
     }
 
     /// Forgets `peer`'s withdrawals, when the contact is retired.
@@ -260,6 +306,7 @@ impl Drop for InFlightDial {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::FutureExt;
     use iroh::SecretKey;
 
     const OFFER: u64 = 0x5f3a_9c1e_d2b4_8e07;
@@ -280,5 +327,32 @@ mod tests {
             offers.withdraw(peer, OFFER + later);
         }
         assert!(!offers.receive(peer, OFFER).is_withdrawn());
+    }
+
+    /// The session that is there and the next one send a withdrawal once each. One that waits
+    /// hears of it.
+    #[tokio::test]
+    async fn two_sessions_send_a_withdrawal_once_each() {
+        let withdrawn = WithdrawnOffers::default();
+        let peer = SecretKey::generate().public();
+        let other_peer = SecretKey::generate().public();
+        let (carried, replacement) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut waiting = std::pin::pin!(withdrawn.next_unsent(peer, replacement));
+        assert!(waiting.as_mut().now_or_never().is_none());
+
+        withdrawn.record(peer, OFFER);
+        withdrawn.mark_sent(peer, OFFER, carried);
+
+        assert_eq!(waiting.await, [OFFER]);
+        for session in [carried, replacement, Uuid::new_v4()] {
+            assert!(withdrawn.take_unsent(peer, session).is_empty());
+        }
+
+        withdrawn.record(peer, OFFER);
+        assert!(withdrawn.take_unsent(other_peer, carried).is_empty());
+        assert_eq!(withdrawn.take_unsent(peer, carried), [OFFER]);
+        assert!(withdrawn.take_unsent(peer, carried).is_empty());
+        assert_eq!(withdrawn.take_unsent(peer, replacement), [OFFER]);
+        assert!(withdrawn.take_unsent(peer, Uuid::new_v4()).is_empty());
     }
 }
