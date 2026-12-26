@@ -978,6 +978,12 @@ pub(super) fn init_test_tracing() {
     });
 }
 
+/// How long a test waits for the manager to set up or tear down an endpoint before
+/// it reports a hang. Setting one up lists the host's network interfaces, which took
+/// 11 s on a host where other tests were creating and removing network namespaces.
+/// The manager itself waits 30 s for readiness.
+pub(super) const MANAGER_BOUND: Duration = Duration::from_secs(30);
+
 pub(super) fn shared_relay_map() -> &'static RelayMap {
     RELAY_INIT.call_once(|| {
         // Initialise the shared address lookup eagerly so subsequent

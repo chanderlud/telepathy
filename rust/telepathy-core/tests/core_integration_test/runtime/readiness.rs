@@ -1,5 +1,5 @@
 use crate::common::{
-    CallbackSpec, ManagerLifecycle, RecordingTelepathyHandle, SessionStatusProbe,
+    CallbackSpec, MANAGER_BOUND, ManagerLifecycle, RecordingTelepathyHandle, SessionStatusProbe,
     in_process_network_config, init_test_tracing, shared_relay_map, unstarted_handle,
 };
 use crate::signals::Gate;
@@ -92,7 +92,7 @@ async fn restart_manager_returns_setup_failure_when_endpoint_cannot_bind() {
     );
     handle.start_manager().await;
 
-    let error = match timeout(Duration::from_secs(2), handle.restart_manager()).await {
+    let error = match timeout(MANAGER_BOUND, handle.restart_manager()).await {
         Ok(Err(error)) => error,
         Ok(Ok(())) => panic!("restart manager succeeded despite occupied endpoint port"),
         Err(_) => panic!("restart manager did not return setup failure"),
@@ -137,7 +137,7 @@ async fn start_manager_and_waits_for_runtime_application() {
 
     gate.wait_entered().await;
     gate.release();
-    match timeout(Duration::from_secs(2), start).await {
+    match timeout(MANAGER_BOUND, start).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => panic!("manager runtime did not apply: {error}"),
         Err(_) => panic!("start manager did not wait for runtime application"),
@@ -160,14 +160,14 @@ async fn blocked_active_callback_does_not_block_shutdown_after_runtime_is_ready(
         Err(error) => panic!("failed to install test identity: {error}"),
     }
 
-    match timeout(Duration::from_secs(2), handle.start_manager_and_wait()).await {
+    match timeout(MANAGER_BOUND, handle.start_manager_and_wait()).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => panic!("manager runtime did not apply: {error}"),
         Err(_) => panic!("manager runtime did not become ready"),
     }
     gate.wait_entered().await;
 
-    match timeout(Duration::from_secs(2), handle.shutdown()).await {
+    match timeout(MANAGER_BOUND, handle.shutdown()).await {
         Ok(()) => {}
         Err(_) => panic!("blocked Active callback prevented manager shutdown"),
     }
@@ -211,7 +211,7 @@ async fn restart_manager_returns_superseded_when_identity_changes_before_setup()
         Err(error) => panic!("failed to supersede test identity: {error}"),
     }
 
-    let error = match timeout(Duration::from_secs(2), &mut restart).await {
+    let error = match timeout(MANAGER_BOUND, &mut restart).await {
         Ok(Err(error)) => error,
         Ok(Ok(())) => panic!("superseded restart completed successfully"),
         Err(_) => panic!("superseded restart did not return"),
@@ -222,7 +222,7 @@ async fn restart_manager_returns_superseded_when_identity_changes_before_setup()
     );
 
     gate.release();
-    match timeout(Duration::from_secs(2), handle.restart_manager()).await {
+    match timeout(MANAGER_BOUND, handle.restart_manager()).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => panic!("latest runtime did not apply: {error}"),
         Err(_) => panic!("latest runtime did not apply"),
@@ -257,23 +257,17 @@ async fn restart_manager_returns_stopped_when_shutdown_interrupts_setup() {
 
     // The restart cancels the gated first setup; the manager loops back into
     // setup for the new revision and parks on the still-closed gate again.
-    if timeout(Duration::from_secs(2), gate.wait_entries(2))
-        .await
-        .is_err()
-    {
+    if timeout(MANAGER_BOUND, gate.wait_entries(2)).await.is_err() {
         panic!("restarted manager setup did not reach the starting gate");
     }
 
     // Shutdown interrupts the gated setup instead of waiting for the
     // `Starting` callback, so it must finish while the gate stays closed.
-    if timeout(Duration::from_secs(5), handle.shutdown())
-        .await
-        .is_err()
-    {
+    if timeout(MANAGER_BOUND, handle.shutdown()).await.is_err() {
         panic!("shutdown waited on the gated manager setup instead of interrupting it");
     }
 
-    let error = match timeout(Duration::from_secs(2), restart).await {
+    let error = match timeout(MANAGER_BOUND, restart).await {
         Ok(Err(error)) => error,
         Ok(Ok(())) => panic!("restart completed successfully after shutdown"),
         Err(_) => panic!("restart did not return after shutdown"),
@@ -324,7 +318,7 @@ async fn prepared_token_commits_origin_runtime_after_origin_revision_applies() {
     );
 
     gate.release();
-    match timeout(Duration::from_secs(2), commit).await {
+    match timeout(MANAGER_BOUND, commit).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => panic!("origin runtime did not apply: {error}"),
         Err(_) => panic!("prepared token did not wait for origin runtime application"),
@@ -369,7 +363,7 @@ async fn try_start_session_waits_for_runtime_then_dials() {
     );
 
     gate.release();
-    match timeout(Duration::from_secs(5), start_session).await {
+    match timeout(MANAGER_BOUND, start_session).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => panic!("try_start_session failed after gate release: {error}"),
         Err(_) => panic!("try_start_session did not complete after gate release"),
