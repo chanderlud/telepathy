@@ -203,9 +203,14 @@ pub(crate) struct AudioHeader {
 }
 
 impl AudioHeader {
+    /// Whether a peer plays audio at this rate. The limits keep a peer from choosing the
+    /// size of the receiver's resampler, and released versions check the same ones.
+    pub(crate) fn accepts_sample_rate(sample_rate: u32) -> bool {
+        sample_rate > 8_000 && sample_rate < 128_000
+    }
+
     pub(crate) fn is_valid(&self) -> bool {
-        self.sample_rate < 128_000
-            && self.sample_rate > 8_000
+        Self::accepts_sample_rate(self.sample_rate)
             && self.residual_bits <= 8_f64
             && self.residual_bits >= 2_f64
     }

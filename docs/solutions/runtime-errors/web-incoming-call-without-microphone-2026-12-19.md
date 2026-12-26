@@ -20,7 +20,7 @@ tags: [wasm, web-audio, incoming-call, microphone, send]
 ## Problem
 
 On the web build the microphone is a `WebAudioWrapper` kept in one slot.
-`AudioDevices::setup_call` reads its sample rate and `setup_input` takes it,
+`AudioDevices::plan_capture` reads its sample rate and `setup_input` takes it,
 both with `expect`. Outgoing starts (staged and installed in the start's
 directory turn), room joins and the audio test open it first. An accepted
 incoming call does not: the session goes from the user's answer straight to
@@ -33,10 +33,10 @@ and sessions run on `Send` tasks.
 ## Solution
 
 > **Updated 2026-12-22.** The input now lives in `CallSlot`, for the owner that opened it, and closes
-> when that call ends. Room joins and the audio test open theirs in `setup_call` too. See
+> when that call ends. Room joins and the audio test open theirs in `plan_capture` too. See
 > [The Web Build Left the Microphone Open](web-microphone-owned-by-the-call-slot-2026-12-22.md).
 
-- `setup_call` calls `ensure_web_input` first. If no input is installed it
+- `plan_capture` calls `ensure_web_input` first. If no input is installed it
   opens one on a local task (`spawn_local_task`) and receives
   the wrapper, which is `Send`, over a oneshot channel. An input installed by
   a start in the meantime wins; the extra one is closed.

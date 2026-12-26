@@ -761,7 +761,7 @@ async fn room_input_task_panic_clears_ownership_and_notifies_once() {
 
     wait_for_call_ended_contains(
         &call_states,
-        "The call ended unexpectedly",
+        "Microphone error",
         false,
         "room input task panic",
     )
@@ -2531,8 +2531,8 @@ async fn cold_room_join_admits_member_before_room_state_publication() {
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
 
-    // Gate B's `setup_call` -> `input_sample_rate` (helpers.rs:447). With the
-    // gate held, B's `join_room_with_operation` stalls in `setup_call`
+    // Gate B's `plan_room_capture` -> `input_sample_rate` (helpers.rs:447). With the
+    // gate held, B's `join_room_with_operation` stalls in `plan_room_capture`
     // (internal.rs:527) BEFORE it publishes its `RoomState` (internal.rs:632).
     // During that window B's `is_in_room(peer)` returns false because
     // `room_state` is still None, so B's `session_manager` (core.rs:338-343)
@@ -2581,7 +2581,7 @@ async fn cold_room_join_admits_member_before_room_state_publication() {
     let client_b = Arc::new(client_b);
 
     // Start B's room join in a spawned task. B acquires the RoomCall slot
-    // (internal.rs:474), enters `setup_call`, and parks on the gated
+    // (internal.rs:474), enters `plan_room_capture`, and parks on the gated
     // `input_sample_rate`. It cannot publish its `RoomState` until the gate
     // is released. The InputSampleRateGate blocks on a sync Condvar, so B's
     // join must run on a dedicated worker thread.
@@ -2591,7 +2591,7 @@ async fn cold_room_join_admits_member_before_room_state_publication() {
         tokio::spawn(async move { client_b.telepathy.join_room(members).await })
     };
 
-    // Deterministically confirm B is parked inside `setup_call` before A
+    // Deterministically confirm B is parked inside `plan_room_capture` before A
     // joins: the probe records InputSampleRate before the gate blocks.
     device_probe_b
         .wait_for(DeviceSelectionOperation::InputSampleRate, MOCK_DEVICE_ID, 1)
@@ -2620,7 +2620,7 @@ async fn cold_room_join_admits_member_before_room_state_publication() {
         "B must admit A before publishing RoomState"
     );
 
-    // Release the input-sample-rate gate so B's `setup_call` returns and B's
+    // Release the input-sample-rate gate so B's `plan_room_capture` returns and B's
     // `join_room` can publish its `RoomState` and iterate its own member list.
     // Await B's join before asserting so the blocking gate/task can never be
     // stranded by an earlier assertion failure.

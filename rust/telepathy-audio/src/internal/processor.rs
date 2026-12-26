@@ -27,13 +27,14 @@ use crate::internal::processing::*;
 use crate::internal::state::{InputProcessorState, OutputProcessorState};
 use crate::internal::traits::{AudioInput, AudioOutput};
 use crate::internal::utils::resampler_factory;
+use crate::io::ProcessorEnd;
 use crate::io::traits::{AudioDataSink, AudioDataSource, ClosedOrFailed};
 use crate::sea::decoder::SeaDecoder;
 use crate::sea::encoder::SeaEncoder;
 use audioadapter_buffers::direct::InterleavedSlice;
 use nnnoiseless::{DenoiseState, FRAME_SIZE};
 use rubato::{FixedSync, Resampler};
-use tracing::{debug, warn};
+use tracing::warn;
 
 /// Largest captured sample magnitude that is passed on, 24 dB above full scale.
 const MAX_CAPTURED_SAMPLE: f32 = 16.0;
@@ -88,17 +89,17 @@ fn bound_captured_samples(samples: &mut [f32]) {
 ///
 /// # Returns
 ///
-/// Returns `Ok(())` when the input stream ends or channel closes, or an error
-/// if processing fails.
+/// Returns whether the input stream ended or the sink closed, or an error if
+/// processing fails.
 pub fn input_processor<I: AudioInput>(
     mut input: I,
-    sink: impl AudioDataSink,
+    sink: &impl AudioDataSink,
     input_rate: usize,
     output_rate: usize,
     mut denoiser: Option<Box<DenoiseState>>,
     state: InputProcessorState,
     mut encoder_option: Option<SeaEncoder>,
-) -> Result<(), Error> {
+) -> Result<ProcessorEnd, Error> {
     // the maximum value for i16 as f32
     let max_i16_f32 = i16::MAX as f32;
 
@@ -137,8 +138,7 @@ pub fn input_processor<I: AudioInput>(
         if position < in_len {
             let read = input.read_into(&mut pre_buf[position..in_len])?;
             if read == 0 {
-                debug!("Resampler loop ended (EOF)");
-                break;
+                return Ok(ProcessorEnd::DeviceEnded);
             }
             bound_captured_samples(&mut pre_buf[position..position + read]);
             position += read;
@@ -224,16 +224,13 @@ pub fn input_processor<I: AudioInput>(
         // send buffer to network
         match sink.send(pooled) {
             Ok(()) => (),
-            Err(ClosedOrFailed::Closed) => break,
+            Err(ClosedOrFailed::Closed) => return Ok(ProcessorEnd::ChannelClosed),
             // propagate failures
             Err(ClosedOrFailed::Failed(error)) => {
                 return Err(Error::Channel(ChannelError::DataSinkFailed(error)));
             }
         }
     }
-
-    debug!("Input processor ended");
-    Ok(())
 }
 
 /// Processes audio output from the network and sends it to the output device.
@@ -273,15 +270,15 @@ pub fn input_processor<I: AudioInput>(
 ///
 /// # Returns
 ///
-/// Returns `Ok(())` when the input channel closes, or an error if processing fails.
+/// Returns when the source closes, or an error if processing fails.
 pub fn output_processor<O: AudioOutput>(
-    source: impl AudioDataSource,
+    source: &impl AudioDataSource,
     mut output: O,
     input_rate: usize,
     output_rate: usize,
     state: OutputProcessorState,
     mut decoder_option: Option<SeaDecoder>,
-) -> Result<(), Error> {
+) -> Result<ProcessorEnd, Error> {
     // base scale to convert i16 to f32
     let scale = 1_f32 / i16::MAX as f32;
 
@@ -367,6 +364,5 @@ pub fn output_processor<O: AudioOutput>(
     if malformed_frames > 0 {
         warn!(malformed_frames, "output_frames_malformed_total");
     }
-    debug!("Output processor ended");
-    Ok(())
+    Ok(ProcessorEnd::ChannelClosed)
 }

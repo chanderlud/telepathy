@@ -1,28 +1,35 @@
 use crate::internal::Result;
 use crate::internal::call::slot::{CallSlot, CallSlotSnapshot};
-use crate::internal::error::AudioStreamError;
-use crate::internal::media::{AudioControls, EarlyCallState, StatisticsCollectorState};
+use crate::internal::error::{AudioStreamDirection, AudioStreamError};
+use crate::internal::media::{AudioControls, CapturePlan, CodecOptions, StatisticsCollectorState};
 use crate::internal::messages::AudioHeader;
-use crate::internal::room::RoomRegistry;
 use bytes::Bytes;
 use iroh::PublicKey;
 use kanal::AsyncReceiver;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 #[cfg(target_family = "wasm")]
 use telepathy_audio::WebAudioWrapper;
 use telepathy_audio::devices::AudioHost;
 use telepathy_audio::internal::buffer_pool::PooledBuffer;
 use telepathy_audio::io::{
     AudioDataSink, AudioDataSource, AudioInputBuilder, AudioInputHandle, AudioOutputBuilder,
-    AudioOutputHandle, CodecBitrateMode, traits::ClosedOrFailed,
+    AudioOutputHandle, CodecBitrateMode, ProcessorEnd, traits::ClosedOrFailed,
 };
 use telepathy_audio::{CpalError, CpalErrorKind};
 use tokio::select;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, error::TryRecvError};
 use tokio_util::sync::CancellationToken;
-use tracing::{error, warn};
+use tracing::{debug, error, warn};
+
+/// The codec options of every room stream, whatever the user selected for
+/// direct calls.
+const ROOM_CODEC: CodecOptions = (true, true, 5_f32);
+
+/// The rate noise suppression works at. It also stands in for a microphone rate
+/// that peers refuse.
+const STANDARD_SAMPLE_RATE: u32 = 48_000;
 
 /// Device access for a call or room. Workers share live controls without
 /// retaining the runtime or session directory.
@@ -103,14 +110,15 @@ impl<H: AudioHost> AudioDevices<H> {
         Ok(self.host.list_all_devices()?)
     }
 
-    /// helper method to set up audio input stack using the telepathy-audio library
+    /// Opens the input stream that `plan` describes.
     ///
     /// `owner` is the call slot this input belongs to.
     #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
     pub(crate) async fn setup_input(
         &self,
         owner: CallSlotSnapshot,
-        codec_options: (bool, bool, f32),
+        plan: &CapturePlan,
+        codec_options: CodecOptions,
         statistics_state: &StatisticsCollectorState,
         end_call: &Arc<Notify>,
         stream_error: UnboundedSender<AudioStreamError>,
@@ -119,28 +127,25 @@ impl<H: AudioHost> AudioDevices<H> {
         let (codec_enabled, vbr, residual_bits) = codec_options;
         // Channel for receiving processed audio data
         let (sender, receiver) = kanal::unbounded_async();
-        let input_end_call = end_call.clone();
-
-        let input_device_id = audio.input_device.lock().await.clone();
+        let reporter = StreamReporter::new(
+            AudioStreamDirection::Input,
+            stream_error,
+            Arc::clone(end_call),
+        );
+        let exit_reporter = reporter.clone();
+        let retirement = reporter.retirement();
 
         let mut builder = AudioInputBuilder::new()
-            .device(input_device_id)
+            .device(plan.input_device.clone())
+            // The device can open at another rate than it reported, when the
+            // system default changed since. The peer plays the announced rate.
+            .output_sample_rate(plan.header.sample_rate)
             .input_volume_shared(audio.get_input_volume())
             .rms_threshold_shared(audio.get_rms_threshold())
             .muted_shared(&audio.muted)
             .rms_shared(&statistics_state.input_rms)
-            .on_error(move |error| {
-                if is_stream_diagnostic(&error) {
-                    warn!(error = %error, "input_stream_diagnostic");
-                    return;
-                }
-                error!(error = %error, "input_stream_error");
-                report_stream_error(
-                    &stream_error,
-                    &input_end_call,
-                    AudioStreamError::input(error.to_string()),
-                );
-            })
+            .on_error(move |error| reporter.device_error(&error))
+            .on_exit(move |exit| exit_reporter.processor_exit(exit))
             .sink(KanalSink::new(sender));
 
         if codec_enabled {
@@ -155,16 +160,16 @@ impl<H: AudioHost> AudioDevices<H> {
                 )
                 // encoder-only, so the local preference applies even when the
                 // peer is the one that asked for VBR
-                .codec_vbr_effort(audio.codec_config.vbr_effort());
+                .codec_vbr_effort(plan.codec_vbr_effort);
         }
 
-        if audio.denoise.load(Relaxed) {
-            builder = builder.denoise(audio.denoise_model.read().await.clone());
+        if let Some(model) = &plan.denoise {
+            builder = builder.denoise(model.clone());
         }
 
         #[cfg(target_family = "wasm")]
         {
-            // `setup_call` opens the input for every call kind, so it is
+            // `plan_capture` opens the input for every call kind, so it is
             // present here; a call that reaches this without it ends with an
             // input error instead of a panic that would take down the app.
             let wrapper = self
@@ -175,7 +180,8 @@ impl<H: AudioHost> AudioDevices<H> {
             builder = builder.web_audio_wrapper(wrapper);
         }
 
-        Ok(InputHelper::new(builder.build(&self.host)?, receiver))
+        let handle = builder.build(&self.host)?;
+        Ok(InputHelper::new(retirement, handle, receiver))
     }
 
     /// helper method to set up audio output stack using the telepathy-audio library
@@ -194,6 +200,9 @@ impl<H: AudioHost> AudioDevices<H> {
         let (sender, receiver) = kanal::unbounded();
         // Get the shared volume multiplier
         let output_volume = audio.output_volume_for_peer(peer)?;
+        let reporter = StreamReporter::new(AudioStreamDirection::Output, stream_error, end_call);
+        let exit_reporter = reporter.clone();
+        let retirement = reporter.retirement();
         // Create the audio output using the builder
         let handle = AudioOutputBuilder::new()
             .source(KanalSource::new(receiver))
@@ -204,33 +213,43 @@ impl<H: AudioHost> AudioDevices<H> {
             .rms_shared(&statistics_state.output_rms)
             .loss_shared(&statistics_state.loss)
             .codec(codec_enabled)
-            .on_error(move |error| {
-                if is_stream_diagnostic(&error) {
-                    warn!(error = %error, "output_stream_diagnostic");
-                    return;
-                }
-                error!(error = %error, "output_stream_error");
-                report_stream_error(
-                    &stream_error,
-                    &end_call,
-                    AudioStreamError::output(error.to_string()),
-                );
-            })
+            .on_error(move |error| reporter.device_error(&error))
+            .on_exit(move |exit| exit_reporter.processor_exit(exit))
             .build(&self.host)?;
 
-        Ok(OutputHelper::new(handle, sender))
+        Ok(OutputHelper::new(retirement, handle, sender))
     }
 
-    /// helper method to set up EarlyCallState
-    ///
-    /// `owner` is the call slot the setup is for. A member's leg of a room call
-    /// passes none, because the room owns the slot and its input.
-    #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
-    pub(crate) async fn setup_call(
+    /// Reads the microphone settings for a direct call or audio test.
+    /// `owner` is the call slot the setup is for, if the caller knows it.
+    pub(crate) async fn plan_call_capture(
         &self,
-        peer: PublicKey,
         owner: Option<CallSlotSnapshot>,
-    ) -> Result<EarlyCallState> {
+    ) -> Result<Arc<CapturePlan>> {
+        let codec = &self.controls.codec_config;
+        let codec_options = (
+            codec.enabled.load(Relaxed),
+            codec.vbr.load(Relaxed),
+            codec.residual_bits.load(Relaxed),
+        );
+        self.plan_capture(owner, codec_options).await
+    }
+
+    /// Reads the microphone settings for a room. Every member's leg announces
+    /// this plan, because the room opens one input for all of them.
+    pub(crate) async fn plan_room_capture(
+        &self,
+        owner: CallSlotSnapshot,
+    ) -> Result<Arc<CapturePlan>> {
+        self.plan_capture(Some(owner), ROOM_CODEC).await
+    }
+
+    #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
+    async fn plan_capture(
+        &self,
+        owner: Option<CallSlotSnapshot>,
+        (codec_enabled, vbr, residual_bits): CodecOptions,
+    ) -> Result<Arc<CapturePlan>> {
         // The web build opens the microphone here, except for an outgoing start,
         // which installed it already. A failure (no device, permission refused)
         // is a setup error the caller already reports.
@@ -238,30 +257,39 @@ impl<H: AudioHost> AudioDevices<H> {
         let input_sample_rate = self.ensure_web_input(owner).await?;
 
         let audio = &self.controls;
-        // rnnoise requires a 48kHz sample rate
-        let sample_rate = if audio.denoise.load(Relaxed) {
-            48_000
+        let denoise = if audio.denoise.load(Relaxed) {
+            Some(audio.denoise_model.read().await.clone())
         } else {
-            cfg_if::cfg_if! {
-                if #[cfg(target_family = "wasm")] {
-                    input_sample_rate
-                } else {
-                    let device_id = audio.input_device.lock().await;
-                    self.host.input_sample_rate(device_id.as_deref())?
-                }
+            None
+        };
+        // Held through the query, so the setups of a replaced session and of its
+        // replacement ask the device one after the other.
+        let input_device = audio.input_device.lock().await;
+        let sample_rate = if denoise.is_some() {
+            STANDARD_SAMPLE_RATE
+        } else {
+            #[cfg(target_family = "wasm")]
+            let device_rate = input_sample_rate;
+            #[cfg(not(target_family = "wasm"))]
+            let device_rate = self.host.input_sample_rate(input_device.as_deref())?;
+            if AudioHeader::accepts_sample_rate(device_rate) {
+                device_rate
+            } else {
+                STANDARD_SAMPLE_RATE
             }
         };
 
-        Ok(EarlyCallState {
-            peer,
-            local_configuration: AudioHeader {
+        Ok(Arc::new(CapturePlan::new(
+            input_device.clone(),
+            denoise,
+            audio.codec_config.vbr_effort(),
+            AudioHeader {
                 sample_rate,
-                codec_enabled: audio.codec_config.enabled.load(Relaxed),
-                vbr: audio.codec_config.vbr.load(Relaxed),
-                residual_bits: audio.codec_config.residual_bits.load(Relaxed) as f64,
+                codec_enabled,
+                vbr,
+                residual_bits: residual_bits as f64,
             },
-            remote_configuration: AudioHeader::default(),
-        })
+        )))
     }
 
     /// Opens the microphone for `owner` unless the call slot already holds one,
@@ -297,23 +325,6 @@ impl<H: AudioHost> AudioDevices<H> {
     }
 }
 
-impl<H: AudioHost> AudioDevices<H> {
-    /// The early state of a direct call or audio test. While a room is live its
-    /// state is reused, so the call keeps the room's sample rate and codec.
-    pub(crate) async fn setup_direct_call(
-        &self,
-        rooms: &RoomRegistry,
-        peer: PublicKey,
-        owner: Option<CallSlotSnapshot>,
-    ) -> Result<EarlyCallState> {
-        if let Some(mut state) = rooms.early_state().await {
-            state.peer = peer;
-            return Ok(state);
-        }
-        self.setup_call(peer, owner).await
-    }
-}
-
 /// cpal delivers some conditions through the stream error callback while the
 /// stream keeps running, so they are logged instead of ending the call or audio
 /// test. `RealtimeDenied` means the audio thread could not get real-time
@@ -327,26 +338,90 @@ fn is_stream_diagnostic(error: &CpalError) -> bool {
     )
 }
 
-fn report_stream_error(
-    sender: &UnboundedSender<AudioStreamError>,
-    end_call: &Notify,
-    error: AudioStreamError,
-) {
-    let sent = sender.send(error).is_ok();
-    if !sent {
-        end_call.notify_one();
+/// Reports the failure of one stream, in its device or in its processor thread,
+/// to the call or room that opened it.
+#[derive(Clone)]
+struct StreamReporter {
+    direction: AudioStreamDirection,
+    retired: Arc<AtomicBool>,
+    errors: UnboundedSender<AudioStreamError>,
+    end_call: Arc<Notify>,
+}
+
+impl StreamReporter {
+    fn new(
+        direction: AudioStreamDirection,
+        errors: UnboundedSender<AudioStreamError>,
+        end_call: Arc<Notify>,
+    ) -> Self {
+        Self {
+            direction,
+            retired: Arc::default(),
+            errors,
+            end_call,
+        }
+    }
+
+    /// Marks the stream as no longer in use once it drops.
+    fn retirement(&self) -> StreamRetirement {
+        StreamRetirement(Arc::clone(&self.retired))
+    }
+
+    fn device_error(&self, error: &CpalError) {
+        if is_stream_diagnostic(error) {
+            warn!(direction = ?self.direction, %error, "audio_stream_diagnostic");
+            return;
+        }
+        self.report(error.to_string());
+    }
+
+    fn processor_exit(&self, exit: std::result::Result<ProcessorEnd, telepathy_audio::Error>) {
+        match exit {
+            // The network side let go of the stream, because its peer left or
+            // its call ended.
+            Ok(ProcessorEnd::ChannelClosed) => {}
+            Ok(ProcessorEnd::DeviceEnded) => self.report("the device stopped".to_string()),
+            Err(error) => self.report(error.to_string()),
+        }
+    }
+
+    fn report(&self, message: String) {
+        if self.retired.load(Relaxed) {
+            debug!(direction = ?self.direction, message, "retired_audio_stream_ended");
+            return;
+        }
+        error!(direction = ?self.direction, message, "audio_stream_failed");
+        let error = AudioStreamError::new(self.direction, message, Arc::clone(&self.retired));
+        if self.errors.send(error).is_err() {
+            self.end_call.notify_one();
+        }
+    }
+}
+
+struct StreamRetirement(Arc<AtomicBool>);
+
+impl Drop for StreamRetirement {
+    fn drop(&mut self) {
+        self.0.store(true, Relaxed);
     }
 }
 
 pub(crate) struct OutputHelper<O> {
+    /// Declared first, so the stream is retired before its device closes.
+    _retirement: StreamRetirement,
     _handle: AudioOutputHandle<O>,
     sender: Option<kanal::Sender<Bytes>>,
 }
 
 impl<O> OutputHelper<O> {
     /// Creates a new OutputHelper and stores the handle in the shared storage
-    fn new(handle: AudioOutputHandle<O>, sender: kanal::Sender<Bytes>) -> Self {
+    fn new(
+        retirement: StreamRetirement,
+        handle: AudioOutputHandle<O>,
+        sender: kanal::Sender<Bytes>,
+    ) -> Self {
         Self {
+            _retirement: retirement,
             _handle: handle,
             sender: Some(sender),
         }
@@ -358,14 +433,21 @@ impl<O> OutputHelper<O> {
 }
 
 pub(crate) struct InputHelper<I> {
+    /// Declared first, so the stream is retired before its device closes.
+    _retirement: StreamRetirement,
     _handle: AudioInputHandle<I>,
     receiver: Option<kanal::AsyncReceiver<PooledBuffer>>,
 }
 
 impl<I> InputHelper<I> {
     /// Creates a new InputHelper and stores the handle in the shared storage
-    fn new(handle: AudioInputHandle<I>, receiver: kanal::AsyncReceiver<PooledBuffer>) -> Self {
+    fn new(
+        retirement: StreamRetirement,
+        handle: AudioInputHandle<I>,
+        receiver: kanal::AsyncReceiver<PooledBuffer>,
+    ) -> Self {
         Self {
+            _retirement: retirement,
             _handle: handle,
             receiver: Some(receiver),
         }

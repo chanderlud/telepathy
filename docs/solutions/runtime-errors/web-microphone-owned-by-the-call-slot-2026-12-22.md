@@ -44,7 +44,7 @@ through `return_to_idle`, which closes an input no audio took.
 - An outgoing start installs its input in the directory turn that acquires the slot.
 - The input closes after the slot lock is released, because closing calls into the browser.
 - A connected call that is held for its caller to re-drive has no input, because its audio took it
-  and closed it. The resumed call opens a new one in `setup_call`. A call held before it connected
+  and closed it. The resumed call opens a new one in `plan_capture`. A call held before it connected
   keeps its input for the resumed call, and the input closes with the slot if nobody re-drives it.
 
 While setup runs, `OpenMicrophone` stops its tracks on drop and `OpenAudioContext` closes its

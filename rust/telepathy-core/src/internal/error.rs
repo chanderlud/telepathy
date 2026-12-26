@@ -8,6 +8,8 @@ use iroh::endpoint::InvalidSocketAddr;
 use iroh::endpoint::{BindError, ConnectionError};
 use std::fmt::{Display, Formatter};
 use std::net::AddrParseError;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use telepathy_audio::devices::DeviceError;
 use tokio::task::JoinError;
 use tokio::time::error::Elapsed;
@@ -353,21 +355,26 @@ pub(crate) enum AudioStreamDirection {
 pub struct AudioStreamError {
     direction: AudioStreamDirection,
     message: String,
+    /// Set once the stream this error came from is no longer in use.
+    retired: Arc<AtomicBool>,
 }
 
 impl AudioStreamError {
-    pub(crate) fn input(message: String) -> Self {
+    pub(crate) fn new(
+        direction: AudioStreamDirection,
+        message: String,
+        retired: Arc<AtomicBool>,
+    ) -> Self {
         Self {
-            direction: AudioStreamDirection::Input,
+            direction,
             message,
+            retired,
         }
     }
 
-    pub(crate) fn output(message: String) -> Self {
-        Self {
-            direction: AudioStreamDirection::Output,
-            message,
-        }
+    /// Whether the call or room gave up the stream after it reported this error.
+    pub(crate) fn is_retired(&self) -> bool {
+        self.retired.load(Relaxed)
     }
 
     pub(crate) fn remote_reason(&self) -> GoodbyeReason {
@@ -578,14 +585,22 @@ mod tests {
 
     #[test]
     fn from_stream_error_distinguishes_input_and_output_directions() {
-        let input_error = AudioStreamError::input("cpal driver reset".to_string());
+        let input_error = AudioStreamError::new(
+            AudioStreamDirection::Input,
+            "cpal driver reset".to_string(),
+            Arc::default(),
+        );
         assert_eq!(
             CallEndMessage::from_stream_error(&input_error).into_string(),
             CALL_END_AUDIO_INPUT_FAILURE,
             "input stream errors must surface as the microphone copy"
         );
 
-        let output_error = AudioStreamError::output("device unplugged".to_string());
+        let output_error = AudioStreamError::new(
+            AudioStreamDirection::Output,
+            "device unplugged".to_string(),
+            Arc::default(),
+        );
         assert_eq!(
             CallEndMessage::from_stream_error(&output_error).into_string(),
             CALL_END_AUDIO_OUTPUT_FAILURE,

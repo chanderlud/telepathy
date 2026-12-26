@@ -10,7 +10,7 @@ pub(super) use outgoing::OutgoingCallArgs;
 use super::idle::SessionIo;
 use crate::internal::Result;
 use crate::internal::call::CallClose;
-use crate::internal::call::slot::{CallSlotState, PendingDirectCallSlot};
+use crate::internal::call::slot::{CallSlotSnapshot, CallSlotState, PendingDirectCallSlot};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::collision::should_keep_new_session;
 use crate::internal::directory::{DirectoryHandle, ReplacementProgress};
@@ -35,6 +35,25 @@ where
     C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
+    /// The early state an offer or an answer announces. A room leg announces the
+    /// plan its room captures with. Returns `None` when that room has ended.
+    async fn early_state(
+        &self,
+        io: &SessionIo<'_>,
+        peer: PublicKey,
+        room: Option<RoomIdentity>,
+        owner: Option<CallSlotSnapshot>,
+    ) -> Result<Option<EarlyCallState>> {
+        let Some(room) = room else {
+            return self.calls.setup(peer, owner).await.map(Some);
+        };
+        let capture = self
+            .rooms
+            .await_capture_plan(&io.state.stop_session, &peer, room)
+            .await?;
+        Ok(capture.map(|capture| EarlyCallState::new(peer, capture)))
+    }
+
     /// Routes a negotiated call into [`room_handshake`] or [`call_handshake`] depending on call kind.
     ///
     /// `accepted_offer` is the peer's offer this side accepted, when this side is the

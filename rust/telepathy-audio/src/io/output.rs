@@ -35,13 +35,13 @@ use crate::internal::state::OutputProcessorState;
 use crate::internal::thread::{self, JoinHandle};
 use crate::io::StreamErrorCallback;
 use crate::io::traits::AudioDataSource;
+use crate::io::{ProcessorEnd, ProcessorExitCallback};
 use crate::sea::codec::file::SeaFileHeader;
 use crate::sea::decoder::SeaDecoder;
 use atomic_float::AtomicF32;
 use nnnoiseless::FRAME_SIZE;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use tracing::{debug, error};
 
 /// Configuration for an audio output stream. Prefer [`AudioOutputBuilder`].
 pub struct AudioOutputConfig {
@@ -86,6 +86,7 @@ where
     shared_deafened: Option<Arc<AtomicBool>>,
     shared_rms: Option<Arc<AtomicF32>>,
     shared_loss: Option<Arc<AtomicUsize>>,
+    on_exit: Option<ProcessorExitCallback>,
 }
 
 impl AudioOutputBuilder<Box<dyn AudioDataSource>> {
@@ -98,6 +99,7 @@ impl AudioOutputBuilder<Box<dyn AudioDataSource>> {
             shared_deafened: None,
             shared_rms: None,
             shared_loss: None,
+            on_exit: None,
         }
     }
 }
@@ -115,6 +117,7 @@ where
             shared_deafened: self.shared_deafened,
             shared_rms: self.shared_rms,
             shared_loss: self.shared_loss,
+            on_exit: self.on_exit,
         }
     }
 
@@ -210,6 +213,16 @@ where
         self
     }
 
+    /// Sets a callback that hears how the processor thread ended, before the
+    /// source closes. It ends without an error only when the source closes.
+    pub fn on_exit<F>(mut self, callback: F) -> Self
+    where
+        F: FnOnce(Result<ProcessorEnd, Error>) + Send + 'static,
+    {
+        self.on_exit = Some(Box::new(callback));
+        self
+    }
+
     /// Builds and starts the audio output stream.
     ///
     /// Delegates device opening to the provided [`AudioHost`] implementation via
@@ -269,20 +282,18 @@ where
             None
         };
 
-        // Spawn processor thread (safe_spawn catches panics on WASM when threading is unavailable)
-        let processor_handle = thread::safe_spawn(move || {
-            if let Err(e) = output_processor(
-                source,
-                processor_output,
-                self.config.sample_rate as usize,
-                output_rate as usize,
-                state,
-                decoder,
-            ) {
-                error!("Output processor error: {}", e);
-            }
-            debug!("Output processor thread ended");
-        })?;
+        let source_rate = self.config.sample_rate as usize;
+        let processor_handle =
+            thread::spawn_processor("output", source, self.on_exit, move |source| {
+                output_processor(
+                    source,
+                    processor_output,
+                    source_rate,
+                    output_rate as usize,
+                    state,
+                    decoder,
+                )
+            })?;
 
         Ok(AudioOutputHandle {
             _stream: Some(stream),
@@ -303,8 +314,8 @@ impl Default for AudioOutputBuilder<Box<dyn AudioDataSource>> {
 /// Handle to a running audio output stream.
 ///
 /// All control methods (`deafen`, `undeafen`, `set_volume`, …) are thread-safe
-/// via the underlying atomics. Dropping the handle tears down the stream and
-/// joins the processor thread; there is no separate cleanup call.
+/// via the underlying atomics. Dropping the handle closes the stream. The
+/// processor thread ends on its own once the source closes.
 pub struct AudioOutputHandle<S> {
     _stream: Option<S>,
     _processor_handle: Option<JoinHandle<()>>,

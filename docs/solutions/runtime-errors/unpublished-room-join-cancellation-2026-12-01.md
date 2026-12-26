@@ -28,7 +28,7 @@ Findings: [room_controller-1, room_controller-2, room_controller-3](../../findin
 
 ## Problem
 
-`join_room_with_operation` claims the `RoomCall` slot, then runs `setup_call`
+`join_room_with_operation` claims the `RoomCall` slot, then runs `plan_room_capture`
 (a device query), spawns the room controller, waits for the controller to open
 its input, and only then publishes `RoomState`. During that window the join was
 reachable through exactly one signal: the caller's private `operation` token.
@@ -79,8 +79,8 @@ and `shutdown()` waited on its controller forever. The system test
 `test_room_shutdown_during_join_setup_exits` caught this in 2 of 24 CI attempts.
 The slot is cleared only when the join publishes or its lease is dropped.
 
-`join_room_with_operation` also yields once after `setup_call` and re-checks
-the token. `setup_call` can block the worker on a synchronous device query.
+`join_room_with_operation` also yields once after `plan_room_capture` and re-checks
+the token. `plan_room_capture` can block the worker on a synchronous device query.
 Without a yield, a caller that aborted or timed out the join during the query
 had to wait until the join reached `ready_receiver`, by which time the
 controller was already spawned and opening the input device.

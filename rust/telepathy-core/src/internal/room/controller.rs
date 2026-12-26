@@ -159,7 +159,8 @@ where
             _ = operation.cancelled() => return RoomControllerOutcome::Silent,
             result = self.devices.setup_input(
                 self.room_owner,
-                (true, true, 5_f32), // hard coded room codec options
+                &self.capture,
+                self.capture.codec_options(),
                 &statistics_state,
                 end_call,
                 stream_error_sender.clone(),
@@ -248,6 +249,11 @@ where
                 }
                 error = stream_error_receiver.recv(), if stream_errors_open => {
                     if let Some(error) = error {
+                        // A leg can fail while its member leaves or reconnects.
+                        if error.is_retired() {
+                            info!(event = "room_retired_stream_error_ignored", ?error);
+                            continue;
+                        }
                         let message = CallEndMessage::from_stream_error(&error).into_string();
                         let remote_reason = error.remote_reason();
                         // Each installed handshake owns the framed control writer, so terminal

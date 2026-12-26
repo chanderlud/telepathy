@@ -26,13 +26,13 @@ Moving each of those decisions to one owner removes code as well as bugs. Two se
 
 ## Defects found
 
-The findings marked "fixed" were repaired with recommendation 1, see [Progress](#progress). The others are still open. Each was reproduced at `614213e1` by a test. Rates come from forced timing on one machine and say nothing about how often users meet them.
+The findings marked "fixed" have been repaired, see [Progress](#progress). The others are still open. Each was reproduced at `614213e1` by a test. Rates come from forced timing on one machine and say nothing about how often users meet them.
 
 | What a user sees | Evidence | Finding |
 | --- | --- | --- |
 | Two people call each other at the same moment, one directly and one through a room. One ends up in a room and the other in a direct call, each shown as connected | 96 of 300 rounds between two real clients | SESS-03 |
 | Members of two different rooms appear in each other's room | 36 of 300 rounds between two real clients | SESS-03 |
-| The microphone or noise suppression is changed while the call rings, and the other side hears the wrong pitch. A 440 Hz tone arrives near 1,310 Hz | 3 of 3 runs. Needs microphones with different sample rates | MEDIA-03, AUDIO-06 |
+| The microphone or noise suppression is changed while the call rings, and the other side hears the wrong pitch. A 440 Hz tone arrives near 1,310 Hz | 3 of 3 runs. Needs microphones with different sample rates | MEDIA-03, AUDIO-06, fixed |
 | A 22.05 kHz microphone with noise suppression on sends 30 ms of sound and then silence. The call stays connected | Two real clients with a mock device | AUDIOX-01, fixed |
 | A contact's last chat message appears in the next call, with someone else | 2 of 3 runs of the real app with a burst of attachments | API-03, fixed |
 | Accept is pressed just as the offer ends. The app stays on "Connecting" and then declines the next caller without showing a prompt | Real app, with the interface held for 1.0 to 1.8 seconds | API-02 |
@@ -48,7 +48,7 @@ The findings marked "fixed" were repaired with recommendation 1, see [Progress](
 
 ## Progress
 
-Recommendation 1 and the wire-format samples of recommendation 8 are built, in the pull request after the one that adds this audit.
+Recommendations 1 and 4 and the wire-format samples of recommendation 8 are built, in the pull requests stacked on the one that adds this audit.
 
 | Change | Notes |
 | --- | --- |
@@ -57,6 +57,7 @@ Recommendation 1 and the wire-format samples of recommendation 8 are built, in t
 | Network settings that cannot connect are kept, and refused ones are undone | [network-settings-that-cannot-connect](../../solutions/ui-bugs/network-settings-that-cannot-connect-2026-12-25.md) |
 | Room members have their names and leave the list | [room-members-by-peer-id](../../solutions/ui-bugs/room-members-by-peer-id-2026-12-25.md) |
 | Every session message is pinned as bytes | [wire-format-pinned-as-bytes](../../solutions/conventions/wire-format-pinned-as-bytes-2026-12-25.md) |
+| A call or room chooses its audio settings once, a failed audio processor ends the call, and microphones at 8, 176.4 and 192 kHz work | [call-audio-settings-read-twice](../../solutions/runtime-errors/call-audio-settings-read-twice-2026-12-25.md) |
 
 The settings fix was larger than estimated. Dart could not tell a refused restart from one that was accepted and could not connect, so the bridge now reports which it was.
 
@@ -232,7 +233,7 @@ Integration tests failed in bursts, on the base as well, while other builds and 
 | Step | Work | Depends on |
 | --- | --- | --- |
 | 1 | Small fixes and wire-format samples. Built | Nothing |
-| 2 | Audio capture plan and exit report, after the resampler fix | Step 1 |
+| 2 | Audio capture plan and exit report, after the resampler fix. Built | Step 1 |
 | 3 | Crossed offers, then the session loop | Wire samples |
 | 4 | Call owner, steps 1 to 4 | Nothing. Rebase over step 3 |
 | 5 | Call owner, steps 5 to 8 | Steps 3 and 4 |

@@ -45,7 +45,7 @@ suppressor both panic when their FFT produces a NaN.
 Skipping the empty read is not enough. A muted processor never gives the resampler a frame to
 process, so it would ask for nothing forever and spin at full speed.
 
-## Remaining limit
+## Related
 
-A processor thread that fails for another reason still only writes a log line, and the call
-stays connected and silent. Recommendation 4 of the audit covers that.
+A processor thread that fails for another reason ends its call. See
+[call-audio-settings-read-twice](call-audio-settings-read-twice-2026-12-25.md).

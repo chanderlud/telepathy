@@ -66,7 +66,7 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | --- | --- | --- | --- |
 | MEDIA-01 | Stopping a video share holds up the call's other controls | Shown with a held worker. Include stops that come from the peer | 9 |
 | MEDIA-02 | One statistics slot could replace the forwarder of each call | Rejected as written. A test showed an old zero overwriting new values. A version with call numbers is built and saves no lines | 9 |
-| MEDIA-03 | The announced and opened audio settings can differ | Reproduced in a direct call. Shown with a pause in a room. Built | 4 |
+| MEDIA-03 | The announced and opened audio settings can differ | Fixed | 4 |
 | MEDIA-04 | The overlay's state and window thread have no owner | Changed. More work than first estimated. No Windows build | 9 |
 | MEDIA-05 | Video events bypass the event dispatcher | Confirmed by reading. Built with the single handler | 6 |
 | MEDIA-06 | The iOS audio session stays active when setup fails | Confirmed by reading. No iOS build | 9 |
@@ -96,19 +96,19 @@ Every finding from the area audits and reviews, with its final status. Where a r
 
 | ID | Finding | Status | Rec |
 | --- | --- | --- | --- |
-| AUDIO-01 | A processor thread fails without telling anyone | Reproduced. Built without the proposed join, which would hang | 4 |
+| AUDIO-01 | A processor thread fails without telling anyone | Fixed without the proposed join, which would hang | 4 |
 | AUDIO-02 | Three versions of the ring buffer wait | Changed. Device callbacks need a read that never blocks. Keep the two fades | 7 |
 | AUDIO-03 | Internal modules are public for tests | Changed. Hide the conversion code and keep the integration tests | 7 |
 | AUDIO-04 | The buffer pool costs more than it saves | Changed. The proposed replacement copied each frame. A corrected version is built | 7 |
 | AUDIO-05 | The sound player repeats the output path | Changed. Merge the Flutter objects first | 7 |
-| AUDIO-06 | Sample rates are checked by three rules, and two can disagree | Reproduced. Built as part of the capture plan. Keep the limit on a peer's rate | 4 |
+| AUDIO-06 | Sample rates are checked by three rules, and two can disagree | Fixed as part of the capture plan. The limit on a peer's rate stays | 4 |
 | AUDIO-07 | Hand-written SIMD saves about 1 µs per frame | Confirmed by measurement. Built, with defined results for NaN and infinity | 7 |
 | AUDIO-08 | Items with no caller | Confirmed. Built. Partial reads and `SeaResidualSize::from` stay | 7 |
 | AUDIO-09 | The audio host has a different shape on the web | Overstated. Only the `sample_rate()` accessor is worth adding | 7 |
 | AUDIO-10 | Documentation describes behaviour the crate does not have | Confirmed by reading | 7 |
 | AUDIOX-01 | A request for no samples ends the microphone | Fixed | 1 |
 | AUDIOX-02 | One NaN sample crashes the input thread | Fixed. It also affected the resampler on every platform | 1 |
-| AUDIOX-03 | The rate limit for peers rejects some working microphones | Confirmed by reading for 8, 176.4 and 192 kHz | 4 |
+| AUDIOX-03 | The rate limit for peers rejects some working microphones | Fixed. A microphone at such a rate is announced as 48 kHz and resampled. The limit stays | 4 |
 
 ## Tests and CLI
 

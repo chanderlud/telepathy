@@ -176,7 +176,7 @@ where
     /// the slot generation it was issued for, so the idle session discards any
     /// permit the room's acquisition made stale. Reconciliation handles any
     /// room that still needs this peer.
-    fn abandon_room_handshake(&self, send: &mut ControlWriter) {
+    pub(super) fn abandon_room_handshake(&self, send: &mut ControlWriter) {
         _ = send.enqueue(&ProtocolMessage::goodbye());
         self.rooms.request_reconcile();
     }

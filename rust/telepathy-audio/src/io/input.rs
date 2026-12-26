@@ -71,6 +71,7 @@ use crate::internal::thread::{self, JoinHandle};
 use crate::internal::traits::AudioInput;
 use crate::io::StreamErrorCallback;
 use crate::io::traits::AudioDataSink;
+use crate::io::{ProcessorEnd, ProcessorExitCallback};
 #[cfg(target_family = "wasm")]
 use crate::platform::web_audio::WebAudioWrapper;
 use crate::sea::encoder::{EncoderSettings, MAX_VBR_EFFORT, SeaEncoder};
@@ -80,7 +81,6 @@ use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
 use std::sync::Condvar;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use tracing::{debug, error};
 
 /// Configuration for an audio input stream. Prefer [`AudioInputBuilder`].
 ///
@@ -149,6 +149,7 @@ where
     shared_muted: Option<Arc<AtomicBool>>,
     /// Optional shared atomic for rms state (enables real-time synchronization)
     shared_rms: Option<Arc<AtomicF32>>,
+    on_exit: Option<ProcessorExitCallback>,
     /// Pre-initialized WebAudioWrapper for WASM audio input
     #[cfg(target_family = "wasm")]
     web_audio_wrapper: Option<WebAudioWrapper>,
@@ -172,6 +173,7 @@ impl AudioInputBuilder<Box<dyn Fn(PooledBuffer) + Send + 'static>> {
             shared_rms_threshold: None,
             shared_muted: None,
             shared_rms: None,
+            on_exit: None,
             #[cfg(target_family = "wasm")]
             web_audio_wrapper: None,
         }
@@ -321,6 +323,17 @@ where
         self
     }
 
+    /// Sets a callback that hears how the processor thread ended, before the
+    /// sink closes. Until the handle is dropped, every ending but
+    /// [`ProcessorEnd::ChannelClosed`] means that capture has failed.
+    pub fn on_exit<F>(mut self, callback: F) -> Self
+    where
+        F: FnOnce(Result<ProcessorEnd, Error>) + Send + 'static,
+    {
+        self.on_exit = Some(Box::new(callback));
+        self
+    }
+
     /// Sets the output sample rate when denoising is disabled.
     ///
     /// This allows forcing a specific output sample rate (e.g., 48kHz for network
@@ -392,6 +405,7 @@ where
             shared_rms_threshold: self.shared_rms_threshold,
             shared_muted: self.shared_muted,
             shared_rms: self.shared_rms,
+            on_exit: self.on_exit,
             #[cfg(target_family = "wasm")]
             web_audio_wrapper: self.web_audio_wrapper,
         }
@@ -406,6 +420,7 @@ where
             shared_rms_threshold: self.shared_rms_threshold,
             shared_muted: self.shared_muted,
             shared_rms: self.shared_rms,
+            on_exit: self.on_exit,
             #[cfg(target_family = "wasm")]
             web_audio_wrapper: self.web_audio_wrapper,
         }
@@ -488,8 +503,8 @@ where
         };
 
         // spawn processor thread
-        let processor_handle = thread::safe_spawn(move || {
-            if let Err(e) = input_processor(
+        let processor_handle = thread::spawn_processor("input", sink, self.on_exit, move |sink| {
+            input_processor(
                 processor_input,
                 sink,
                 input_rate as usize,
@@ -497,10 +512,7 @@ where
                 denoiser,
                 state,
                 encoder,
-            ) {
-                error!("Input processor error: {}", e);
-            }
-            debug!("Input processor thread ended");
+            )
         })?;
 
         Ok(InputBuildContext {
@@ -624,8 +636,8 @@ where
 /// Handle to a running audio input stream.
 ///
 /// All control methods (`mute`, `unmute`, `set_volume`, …) are thread-safe via
-/// the underlying atomics. Dropping the handle tears down the stream and
-/// signals the processor to exit; there is no separate cleanup call.
+/// the underlying atomics. Dropping the handle closes the stream, which ends the
+/// processor thread without waiting for it; there is no separate cleanup call.
 pub struct AudioInputHandle<S> {
     _stream: Option<S>,
     #[cfg(target_family = "wasm")]

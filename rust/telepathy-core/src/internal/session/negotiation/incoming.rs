@@ -467,7 +467,7 @@ where
         };
         let setup = select! {
             biased;
-            setup = self.calls.setup(&self.rooms, peer, prompt_generation) => Ok(setup),
+            setup = self.early_state(io, peer, args.room, prompt_generation) => Ok(setup),
             _ = call_slot.hang_up_requested(peer), if accepted_call.is_some() => {
                 Err(RejectReason::Declined)
             }
@@ -487,7 +487,12 @@ where
             }
         };
         let mut call_state = match setup {
-            Ok(call_state) => call_state,
+            Ok(Some(call_state)) => call_state,
+            Ok(None) => {
+                info!(event = "incoming_room_leg_without_room", peer.id = %peer);
+                self.abandon_room_handshake(io.send);
+                return Ok(IncomingNegotiationOutcome::HandshakeComplete);
+            }
             Err(error) => {
                 error!(event = "setup_call_failed", ?error);
                 let message = CallEndMessage::from_error(&error);

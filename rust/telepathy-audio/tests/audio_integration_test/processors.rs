@@ -61,7 +61,7 @@ fn input_processor_encodes_frames_with_sea() {
     let handle = thread::spawn(move || {
         input_processor(
             input,
-            MpscSink::new(tx),
+            &MpscSink::new(tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
             None,
@@ -129,7 +129,7 @@ fn output_processor_decodes_frames_with_sea() {
     let (output, recorded) = RecordingAudioOutput::new();
 
     output_processor(
-        source,
+        &source,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
@@ -155,7 +155,7 @@ fn play_and_count_loss(frames: Vec<Bytes>, decoder: Option<SeaDecoder>) -> (Vec<
     let (output, recorded) = RecordingAudioOutput::new();
 
     output_processor(
-        QueueSource::new(frames),
+        &QueueSource::new(frames),
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
@@ -228,7 +228,7 @@ fn output_processor_raw_frame_writes_exact_sample_values() {
     let (output, recorded) = RecordingAudioOutput::new();
 
     output_processor(
-        source,
+        &source,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
@@ -248,7 +248,7 @@ fn output_processor_ignores_malformed_raw_frame() {
     let (output, recorded) = RecordingAudioOutput::new();
 
     output_processor(
-        source,
+        &source,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
@@ -265,7 +265,7 @@ fn output_processor_source_failures_propagate() {
     let (output, _recorded) = RecordingAudioOutput::new();
 
     let err = output_processor(
-        FailingSource,
+        &FailingSource,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
@@ -286,7 +286,7 @@ fn output_processor_sink_failures_propagate() {
     let source = QueueSource::new(vec![raw_frame_with_start(0)]);
 
     let err = output_processor(
-        source,
+        &source,
         FailingAudioOutput,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
@@ -315,7 +315,7 @@ fn run_input_and_measure_rms(input_volume: f32) -> f32 {
     let handle = thread::spawn(move || {
         input_processor(
             input,
-            MpscSink::new(tx),
+            &MpscSink::new(tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
             None,
@@ -384,7 +384,7 @@ fn input_processor_volume_zero_yields_silence() {
     let handle = thread::spawn(move || {
         input_processor(
             input,
-            MpscSink::new(tx),
+            &MpscSink::new(tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
             None,
@@ -413,7 +413,7 @@ fn input_processor_updates_rms_atomic() {
     let handle = thread::spawn(move || {
         input_processor(
             input,
-            MpscSink::new(tx),
+            &MpscSink::new(tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
             None,
@@ -447,7 +447,7 @@ fn input_processor_drops_frames_after_silence_threshold() {
     let handle = thread::spawn(move || {
         input_processor(
             input,
-            MpscSink::new(tx),
+            &MpscSink::new(tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
             None,
@@ -492,7 +492,7 @@ fn input_processor_resumes_after_silence_when_signal_returns() {
     let handle = thread::spawn(move || {
         input_processor(
             input,
-            MpscSink::new(tx),
+            &MpscSink::new(tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
             None,
@@ -542,7 +542,7 @@ fn input_processor_boundary_silence_length_equals_threshold() {
     let handle = thread::spawn(move || {
         input_processor(
             input,
-            MpscSink::new(tx),
+            &MpscSink::new(tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
             None,
@@ -590,7 +590,7 @@ fn output_processor_counts_dropped_samples_when_full() {
     let state = make_output_state(&output_volume, rms_sender, &deafened, loss_sender.clone());
 
     output_processor(
-        source,
+        &source,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
@@ -612,7 +612,7 @@ fn output_processor_skips_write_samples_when_always_full() {
     let (output, recorded) = RecordingFullOutput::new();
 
     output_processor(
-        source,
+        &source,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
@@ -645,7 +645,7 @@ fn output_processor_partial_full_window_counts_only_dropped() {
     let state = make_output_state(&output_volume, rms_sender, &deafened, loss_sender.clone());
 
     output_processor(
-        source,
+        &source,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
@@ -680,7 +680,7 @@ fn input_processor_passes_all_frames_with_denoiser() {
     let handle = thread::spawn(move || {
         input_processor(
             input,
-            MpscSink::new(output_tx),
+            &MpscSink::new(output_tx),
             input_rate,
             output_rate,
             denoiser,
@@ -730,7 +730,7 @@ fn output_processor_resampling_delivers_all_frames() {
     let input_rate = TEST_SAMPLE_RATE;
     let output_rate = 44_100;
 
-    output_processor(source, output, input_rate, output_rate, state, None).unwrap();
+    output_processor(&source, output, input_rate, output_rate, state, None).unwrap();
 
     let samples = flatten_recorded(&recorded);
     let expected_samples = TEST_FRAMES * FRAME_SIZE * output_rate / input_rate;
@@ -762,7 +762,7 @@ fn output_processor_resampling_48k_to_96k() {
     let (output, recorded) = RecordingAudioOutput::new();
 
     output_processor(
-        source,
+        &source,
         output,
         48_000,
         96_000,
@@ -784,7 +784,7 @@ fn output_processor_resampling_48k_to_8k() {
     let (output, recorded) = RecordingAudioOutput::new();
 
     output_processor(
-        source,
+        &source,
         output,
         48_000,
         8_000,
@@ -813,7 +813,7 @@ fn input_processor_muted_sends_no_frames() {
     let handle = thread::spawn(move || {
         input_processor(
             input,
-            MpscSink::new(output_tx),
+            &MpscSink::new(output_tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
             None,
@@ -880,7 +880,7 @@ fn input_processor_unmute_resumes_emission() {
     let handle = thread::spawn(move || {
         input_processor(
             input,
-            MpscSink::new(output_tx),
+            &MpscSink::new(output_tx),
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
             None,
@@ -920,7 +920,7 @@ fn output_processor_records_partial_write_loss() {
     let state = make_output_state(&output_volume, rms_sender, &deafened, loss_sender.clone());
 
     output_processor(
-        source,
+        &source,
         output,
         TEST_SAMPLE_RATE,
         TEST_SAMPLE_RATE,
@@ -964,7 +964,7 @@ fn output_processor_deafened_writes_no_samples() {
 
     let handle = thread::spawn(move || {
         output_processor(
-            MpscSource::new(input_rx),
+            &MpscSource::new(input_rx),
             output,
             TEST_SAMPLE_RATE,
             TEST_SAMPLE_RATE,
@@ -1002,7 +1002,7 @@ fn run_input_processor(
     thread::spawn(move || {
         let _ = finished.send(input_processor(
             input,
-            sink,
+            &sink,
             input_rate,
             output_rate,
             denoiser,

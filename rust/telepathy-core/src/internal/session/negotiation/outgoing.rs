@@ -372,7 +372,10 @@ where
             .directory
             .offers()
             .offer_for(owner.map(|owner| owner.generation));
-        let mut call_state = self.calls.setup(&self.rooms, peer, owner).await?;
+        let Some(mut call_state) = self.early_state(io, peer, args.room, owner).await? else {
+            info!(event = "outgoing_room_leg_without_room", peer.id = %peer);
+            return Ok(HelloResponse::EndedSilently);
+        };
         // The caller waits strictly longer than the callee's window, so the callee
         // normally decides expiry and says so. A ringtone extends it further: the
         // callee's window starts only once the whole Hello, ringtone included, arrived.
@@ -385,7 +388,7 @@ where
             };
         let hello_end = io.send.enqueue(&ProtocolMessage::Hello {
             ringtone: other_ringtone,
-            audio_header: call_state.local_configuration.clone(),
+            audio_header: call_state.capture.header().clone(),
             room_hash: args.room.map(|room| room.hash),
             offer_id,
         })?;
