@@ -78,12 +78,21 @@ struct Acceptance {
     until: Option<Instant>,
 }
 
+/// The peer's offer behind a pending incoming call, for as long as that call rings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RingingOffer {
+    generation: u64,
+    offer_id: u64,
+}
+
 struct CallSlotInner {
     state: CallSlotState,
     direct_peer: Option<PublicKey>,
     /// Monotonic ownership token; bumped on every transition from idle to a non-idle state
     /// and preserved across simultaneous-dial match.
     generation: u64,
+    /// The offer the last incoming call rang for.
+    ringing: Option<RingingOffer>,
     /// The last acceptance the user gave.
     acceptance: Option<Acceptance>,
     /// The generation of the last direct call the user hung up on.
@@ -148,6 +157,7 @@ impl Default for CallSlot {
                 state: CallSlotState::Idle,
                 direct_peer: None,
                 generation: 0,
+                ringing: None,
                 acceptance: None,
                 hung_up: None,
                 connected: None,
@@ -275,6 +285,17 @@ impl CallSlot {
         state: CallSlotState,
         peer: PublicKey,
     ) -> Result<(CallSlotAcquireResult, Option<CallSlotSnapshot>)> {
+        self.acquire_or_match(state, peer, None)
+    }
+
+    /// As [`Self::try_acquire_or_match_with_snapshot`]. A newly acquired incoming call
+    /// also records the `offer_id` it rings for.
+    fn acquire_or_match(
+        &self,
+        state: CallSlotState,
+        peer: PublicKey,
+        offer_id: Option<u64>,
+    ) -> Result<(CallSlotAcquireResult, Option<CallSlotSnapshot>)> {
         let mut inner = self
             .inner
             .lock()
@@ -296,6 +317,11 @@ impl CallSlot {
             inner.state = state;
             inner.direct_peer = Some(peer);
             inner.generation = inner.generation.wrapping_add(1);
+            let generation = inner.generation;
+            inner.ringing = offer_id.map(|offer_id| RingingOffer {
+                generation,
+                offer_id,
+            });
             // Capture the ownership snapshot under the same lock that performed the
             // acquisition. A release keyed on this snapshot can never match a state
             // that a concurrent caller transitioned to after this method returned.
@@ -687,6 +713,40 @@ impl CallSlot {
         };
         Ok(self.end(pending)? && pending.state == CallSlotState::PendingOutgoing)
     }
+
+    /// Releases the incoming call `owner` if the user has still not answered it. Returns
+    /// whether this did. The user never saw it as a call, so nobody has to hear of it.
+    pub(crate) fn release_ringing(&self, owner: CallSlotSnapshot) -> Result<bool> {
+        let inner = self
+            .inner
+            .lock()
+            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+        let ringing = inner.snapshot() == owner && inner.is_unanswered();
+        if ringing {
+            self.return_to_idle(inner);
+        }
+        Ok(ringing)
+    }
+
+    /// Releases the call that rings for `peer`'s `offer_id`, which the caller withdrew,
+    /// whichever session still handles its prompt.
+    pub(crate) fn withdraw_ringing(&self, peer: PublicKey, offer_id: u64) {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ringing = RingingOffer {
+            generation: inner.generation,
+            offer_id,
+        };
+        if inner.state == CallSlotState::PendingIncoming
+            && inner.direct_peer == Some(peer)
+            && inner.ringing == Some(ringing)
+            && inner.is_unanswered()
+        {
+            self.return_to_idle(inner);
+        }
+    }
 }
 
 /// Early slot-acquisition decision for an incoming `Hello`.
@@ -736,9 +796,10 @@ impl PendingDirectCallSlot {
     pub(crate) fn try_acquire_incoming(
         call_slot: &CallSlot,
         peer: PublicKey,
+        offer_id: u64,
     ) -> Result<Option<Self>> {
         let (result, snapshot) =
-            call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)?;
+            call_slot.acquire_or_match(CallSlotState::PendingIncoming, peer, Some(offer_id))?;
         match result {
             CallSlotAcquireResult::Acquired | CallSlotAcquireResult::MatchedPendingIncoming => {
                 Ok(Some(Self {
@@ -1422,7 +1483,7 @@ mod tests {
         assert_eq!(matched, Some(acquired));
         // Whether a match may release the slot is the caller's protocol rule:
         // an incoming match against pending outgoing owns no release.
-        let incoming = PendingDirectCallSlot::try_acquire_incoming(&slot, peer)
+        let incoming = PendingDirectCallSlot::try_acquire_incoming(&slot, peer, OFFER)
             .unwrap()
             .expect("the incoming match must be acquired");
         assert!(

@@ -635,7 +635,7 @@ impl DirectoryState {
             // The same holds for an accepted call that is still connecting on the session
             // this one replaced.
             None if !accepted && self.call_slot.is_accepted_from(peer)? => None,
-            None => PendingDirectCallSlot::try_acquire_incoming(&self.call_slot, peer)?,
+            None => PendingDirectCallSlot::try_acquire_incoming(&self.call_slot, peer, offer_id)?,
         };
         Ok(match slot {
             Some(slot) => IncomingReservation::Acquired {

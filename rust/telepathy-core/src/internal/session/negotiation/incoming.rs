@@ -223,6 +223,15 @@ where
                         &cancel,
                     ));
                     cancel_prompt = Some(cancel);
+                    if let Some(owner) = prompt_generation {
+                        let offer = PromptOffer {
+                            offer_id: args.offer_id,
+                            deadline: args.offer_deadline,
+                        };
+                        io.directory
+                            .prompts()
+                            .expire_at_deadline(peer, offer, owner, call_slot);
+                    }
                 }
             }
         }
@@ -317,7 +326,10 @@ where
                         // callee decides expiry and tells the caller, whose own window
                         // is longer.
                         info!(event = "accept_prompt_offer_expired", peer.id = %peer, offer.id = args.offer_id);
-                        io.directory.prompts().declined(peer);
+                        match prompt_generation {
+                            Some(owner) => io.directory.prompts().expire(peer, owner, call_slot),
+                            None => io.directory.prompts().declined(peer),
+                        }
                         if let Some(cancel) = cancel_prompt.as_ref() {
                             cancel.notify_one();
                         }

@@ -212,6 +212,42 @@ impl PendingAcceptTransferRegistry {
         });
     }
 
+    /// Ends the call `owner` at `offer`'s deadline if it still rings, whichever session
+    /// handles its prompt then, and also when none does.
+    pub(crate) fn expire_at_deadline(
+        &self,
+        peer: PublicKey,
+        offer: PromptOffer,
+        owner: CallSlotSnapshot,
+        call_slot: &CallSlot,
+    ) {
+        let registry = self.clone();
+        let call_slot = call_slot.clone();
+        spawn_task(async move {
+            sleep_until(offer.deadline).await;
+            registry.expire(peer, owner, &call_slot);
+        });
+    }
+
+    /// Ends the call `owner` whose offer ran out unanswered. The first to get here counts
+    /// it for the prompt pause.
+    pub(crate) fn expire(&self, peer: PublicKey, owner: CallSlotSnapshot, call_slot: &CallSlot) {
+        match call_slot.release_ringing(owner) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                warn!(event = "ringing_call_expiry_failed", %error);
+                return;
+            }
+        }
+        self.declined(peer);
+        let parked = self.inner.lock().unwrap().remove(&peer);
+        if let Some(parked) = parked {
+            info!(event = "parked_accept_transfer_expired", peer.id = %peer);
+            parked.cancel.notify_one();
+        }
+    }
+
     /// Closes the parked prompt for `peer` when it answers `offer_id`, because the
     /// caller withdrew that offer, releasing the pending generation it retained.
     /// Returns whether one was parked.

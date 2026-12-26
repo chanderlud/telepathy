@@ -111,9 +111,10 @@ impl HeldCalls {
         }
     }
 
-    /// The caller withdrew `offer_id`: no session may take an accepted call over with it
-    /// any more, and one held for it ends.
+    /// The caller withdrew `offer_id`: a call that rings for it is over, no session may
+    /// take an accepted call over with it any more, and one held for it ends.
     pub(crate) fn withdraw(&self, peer: PublicKey, offer_id: u64) {
+        self.call_slot.withdraw_ringing(peer, offer_id);
         self.call_slot.withdraw_acceptance(peer, Some(offer_id));
         self.end_if(|call| call.peer == peer && call.offer_id == offer_id);
     }
