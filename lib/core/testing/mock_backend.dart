@@ -57,9 +57,6 @@ class MockContact implements Contact {
   String peerId() => _peerId;
 
   @override
-  Future<PublicKey> getPeerId() async => MockPublicKey();
-
-  @override
   String nickname() => _nickname;
 
   @override
@@ -74,14 +71,6 @@ class MockContact implements Contact {
   @override
   Contact pubClone() => this;
 
-  @override
-  void dispose() {}
-
-  @override
-  bool get isDisposed => false;
-}
-
-class MockPublicKey implements PublicKey {
   @override
   void dispose() {}
 
