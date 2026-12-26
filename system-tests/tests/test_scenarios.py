@@ -426,9 +426,11 @@ async def wait_for_relay_ready(actor: CliProcess, timeout: float = 30.0) -> dict
         await asyncio.sleep(0.05)
 
     transcript = "\n".join(str(message) for message in actor.stdout_lines())
+    stderr = "\n".join(actor.stderr_lines())
     raise AssertionError(
         "manager_active Active event not observed within timeout.\n"
-        f"Captured stdout transcript:\n{transcript}"
+        f"Captured stdout transcript:\n{transcript}\n"
+        f"Captured stderr:\n{stderr}"
     )
 
 
