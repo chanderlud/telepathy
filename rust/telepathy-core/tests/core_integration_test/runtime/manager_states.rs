@@ -4,7 +4,7 @@
 //! these tests reproduce. Every test here FAILS on the current code.
 
 use crate::common::{
-    CallbackSpec, DEFAULT_SAMPLE_RATE, ManagerLifecycle, RecordingTelepathyHandle,
+    CallbackSpec, DEFAULT_SAMPLE_RATE, MANAGER_BOUND, ManagerLifecycle, RecordingTelepathyHandle,
     SessionStatusProbe, build_client, build_client_with, call_state_snapshot,
     in_process_network_config, init_test_tracing, observe, shared_address_lookup, shared_relay_map,
     unstarted_handle, wait_for_connected, wait_for_sessions, wait_for_slot_idle,
@@ -68,7 +68,7 @@ async fn start_ready(handle: &mut RecordingHandle) {
         .set_identity(&identity.to_bytes(), Vec::new())
         .await
         .expect("failed to install test identity");
-    match timeout(Duration::from_secs(10), handle.start_manager_and_wait()).await {
+    match timeout(MANAGER_BOUND, handle.start_manager_and_wait()).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => panic!("manager runtime did not apply: {error}"),
         Err(_) => panic!("manager runtime did not become ready"),
@@ -167,7 +167,7 @@ async fn race_state_lifecycle_shutdown_does_not_wait_for_stalled_stopped_callbac
         panic!("manager never reached the Stopped callback");
     }
 
-    let completed_while_parked = timeout(Duration::from_secs(3), shutdown).await.is_ok();
+    let completed_while_parked = timeout(MANAGER_BOUND, shutdown).await.is_ok();
     gate.release();
     assert!(
         completed_while_parked,
@@ -217,7 +217,7 @@ async fn race_state_lifecycle_restart_manager_is_not_pinned_by_stalled_stopped_c
         panic!("manager never reached the Stopped callback");
     }
 
-    let completed_while_parked = timeout(Duration::from_secs(3), restart).await.is_ok();
+    let completed_while_parked = timeout(MANAGER_BOUND, restart).await.is_ok();
     gate.release();
     assert!(
         completed_while_parked,
@@ -408,7 +408,7 @@ async fn race_state_lifecycle_shutdown_interrupting_setup_parks_on_stopped_callb
         panic!("shutdown did not move the manager past the gated Starting callback");
     }
 
-    let completed_while_parked = timeout(Duration::from_secs(3), shutdown).await.is_ok();
+    let completed_while_parked = timeout(MANAGER_BOUND, shutdown).await.is_ok();
     starting_gate.release();
     stopped_gate.release();
     assert!(
