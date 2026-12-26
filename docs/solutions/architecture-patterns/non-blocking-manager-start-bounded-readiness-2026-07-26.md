@@ -37,11 +37,11 @@ The challenge: keep `start_manager` non-blocking for UI responsiveness while ens
 
 Three pieces, in this order:
 
-1. **Non-blocking `start_manager`** — spawn the manager task and return immediately. The eventual `Active` transition is observed via the existing `managerActive` callback. The Flutter `StateController._sessionManagerState` field already powers the UI status pill, so the UI renders in `Starting` and promotes itself to `Active` asynchronously.
+1. **Non-blocking `start_manager`** — spawn the manager task and return immediately. The eventual `Active` transition is observed through `CoreEvent::Manager`. The Flutter `StateController._sessionManagerState` field already powers the UI status pill, so the UI renders in `Starting` and promotes itself to `Active` asynchronously.
 
    ```rust
-   // flutter.rs / native.rs
-   pub async fn start_manager(&mut self) {
+   // flutter.rs
+   pub async fn start_manager(&self) {
        self.handle.start_manager().await;
    }
    ```
