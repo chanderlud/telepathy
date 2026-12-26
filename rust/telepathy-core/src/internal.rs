@@ -13,7 +13,7 @@ pub(crate) mod video;
 
 use crate::AudioDevice;
 use crate::internal::call::slot::{CallSlot, CallSlotLease, CallSlotSnapshot, CallSlotState};
-use crate::internal::call::{CallPorts, DirectCalls, session_stopped_notice};
+use crate::internal::call::{CallPorts, DirectCalls};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{CallStart, CurrentDirectory, RoomSessions};
 use crate::internal::error::{Error, ErrorKind};
@@ -30,8 +30,8 @@ use crate::internal::runtime::{
 use crate::internal::session::{SessionState, Sessions};
 use crate::overlay::Overlay;
 use crate::types::{
-    CallState, ChatMessage, CodecConfig, Contact, NetworkConfig, ScreenshareConfig,
-    VideoCapabilities, VideoSessionIdentity, VideoSource, VideoStartOutcome, VideoStopOutcome,
+    ChatMessage, CodecConfig, Contact, NetworkConfig, ScreenshareConfig, VideoCapabilities,
+    VideoSessionIdentity, VideoSource, VideoStartOutcome, VideoStopOutcome,
 };
 use chrono::Local;
 use futures_util::FutureExt;
@@ -123,13 +123,13 @@ where
         callbacks: C,
     ) -> Self {
         let runtime = Arc::new(RuntimeIntent::new(network_config));
-        let call_slot = CallSlot::default();
+        let callbacks = Arc::new(callbacks);
+        let events = FrontendEvents::new(Arc::clone(&callbacks));
+        let call_slot = CallSlot::new(events.clone());
         let audio = Arc::new(AudioControls::new(codec_config));
         let devices = AudioDevices::new(host, Arc::clone(&audio), &call_slot);
         let rooms = Arc::new(RoomRegistry::new(&call_slot));
         let directories = Arc::new(CurrentDirectory::default());
-        let callbacks = Arc::new(callbacks);
-        let events = FrontendEvents::new(Arc::clone(&callbacks));
         let direct_calls = DirectCalls::new(
             call_slot.clone(),
             Arc::clone(&runtime),
@@ -468,16 +468,10 @@ where
         }
         // The directory removes the entry and releases its pending call in one turn,
         // so a replacement that has already been published keeps its slot.
-        if let Some(directory) = self.directories.get() {
-            let detached = directory.stop_peer(contact.peer_id).await;
-            for session in detached.sessions {
-                session.teardown().await;
-            }
-            if detached.call_ended {
-                let (message, remote) = session_stopped_notice();
-                self.events
-                    .call_state(CallState::CallEnded(message, remote));
-            }
+        if let Some(directory) = self.directories.get()
+            && let Some(session) = directory.stop_peer(contact.peer_id).await
+        {
+            session.teardown().await;
         }
         self.rooms.request_reconcile();
     }

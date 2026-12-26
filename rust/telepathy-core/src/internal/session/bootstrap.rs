@@ -9,12 +9,12 @@ use crate::internal::directory::collision::should_keep_new_session;
 use crate::internal::directory::{
     Admission, DirectoryHandle, InFlightDial, IncomingCandidateLease, Retirement, StatusDecision,
 };
-use crate::internal::error::{CallEndMessage, peer_goodbye_reason_message};
+use crate::internal::error::peer_goodbye_reason_message;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage};
 use crate::internal::session::Sessions;
 use crate::internal::session::{ControlReader, ControlWriter, SessionState};
 use crate::internal::video::call::session_video;
-use crate::types::{CallState, Contact};
+use crate::types::Contact;
 use iroh::PublicKey;
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
 use std::sync::Arc;
@@ -363,8 +363,15 @@ where
         // pending ownership and removes the entry in one turn, after any deferred
         // candidate behind this session has resolved.
         let mut awaited = None;
-        let (still_current, pending_call_ended) = loop {
-            match directory.retire(peer, state.id, awaited).await? {
+        let still_current = loop {
+            let message = peer_goodbye_reason_message(
+                &self.current_contact(&contact).nickname,
+                GoodbyeReason::SessionStopped,
+            );
+            match directory
+                .retire(peer, state.id, awaited, (message, true))
+                .await?
+            {
                 Retirement::WaitForCandidate(resolution) => {
                     if awaited.is_none() {
                         info!(
@@ -376,10 +383,7 @@ where
                     resolution.completed().await;
                     awaited = Some(resolution.id());
                 }
-                Retirement::Done {
-                    still_current,
-                    pending_call_ended,
-                } => break (still_current, pending_call_ended),
+                Retirement::Done { still_current } => break still_current,
             }
         };
         if still_current {
@@ -391,16 +395,6 @@ where
                 peer.id = %peer,
                 session.id = %state.id
             );
-        }
-
-        if pending_call_ended {
-            warn!(event = "session_error_while_call_pending_candidate_aborted");
-            let message = CallEndMessage::from_text(peer_goodbye_reason_message(
-                &self.current_contact(&contact).nickname,
-                GoodbyeReason::SessionStopped,
-            ));
-            self.events
-                .call_state(CallState::CallEnded(message.into_string(), true));
         }
 
         // avoid sending session statuses for dummy contacts

@@ -1,7 +1,7 @@
 //! Per-handle room admission, publication and teardown. The manager and
 //! controller share snapshots and signals, never the storage locks.
 use crate::internal::Result;
-use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
+use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState, EndNotice};
 use crate::internal::error::ErrorKind;
 use crate::internal::media::CapturePlan;
 use crate::internal::messages::RoomMessage;
@@ -281,9 +281,14 @@ impl RoomRegistry {
         }
     }
 
-    pub(super) async fn finish(&self, generation: u64, owner: CallSlotSnapshot) {
+    pub(super) async fn finish(
+        &self,
+        generation: u64,
+        owner: CallSlotSnapshot,
+        notice: Option<EndNotice>,
+    ) {
         self.clear_generation(generation).await;
-        self.slot.release_if_match(owner);
+        self.slot.end(owner, notice);
     }
 
     async fn clear_generation(&self, room_generation: u64) {
@@ -503,7 +508,7 @@ impl Drop for PendingRoomJoin<'_> {
             pending.take();
         }
         if !self.controller_spawned {
-            self.registry.slot.release_if_match(self.owner);
+            self.registry.slot.end(self.owner, None);
         }
     }
 }
@@ -826,7 +831,7 @@ mod tests {
             .unwrap();
         drop(receiver);
         stop.cancel();
-        rooms.finish(original.generation, first_owner).await;
+        rooms.finish(original.generation, first_owner, None).await;
 
         let mut retry = rooms.begin_join(&peers, &operation).unwrap();
         let current = retry.identity();
@@ -861,12 +866,12 @@ mod tests {
             receiver.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)
         ));
-        rooms.finish(original.generation, first_owner).await;
+        rooms.finish(original.generation, first_owner, None).await;
         assert_eq!(slot.snapshot(), owner);
         assert_eq!(rooms.active_for(&peers[0]).await, Some(current));
         assert!(!rooms.is_current_dial(&peers[0], original.generation).await);
         assert!(rooms.is_current_dial(&peers[0], current.generation).await);
-        rooms.finish(current.generation, owner).await;
+        rooms.finish(current.generation, owner, None).await;
         assert_eq!(slot.current(), CallSlotState::Idle);
     }
 
@@ -882,7 +887,7 @@ mod tests {
 
         // A failed controller can release the slot before the caller observes
         // the closed ready channel and drops its guard.
-        assert!(slot.release_if_match(first.owner()));
+        assert!(slot.end(first.owner(), None));
         let retry = rooms.begin_join(&peers, &operation).unwrap();
         let (_, retry_completion) = rooms.pending_for(&peers[0]).unwrap().unwrap();
         assert!(first_completion.is_cancelled());
@@ -912,7 +917,7 @@ mod tests {
         assert!(cancel.is_cancelled());
         assert_eq!(slot.snapshot(), owner);
         assert!(!rooms.admits(&peers[0]).await.unwrap());
-        assert!(slot.release_if_match(owner));
+        assert!(slot.end(owner, None));
         let retry = rooms.begin_join(&peers, &operation).unwrap();
         assert_ne!(owner, retry.owner());
         assert!(!rooms.cancel_if_match(owner));

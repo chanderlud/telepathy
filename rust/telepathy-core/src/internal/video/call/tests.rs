@@ -654,7 +654,7 @@ mod direct_call {
         tokio::pin!(starting);
         assert!(futures_util::poll!(&mut starting).is_pending());
         drop(first_call);
-        assert!(slot.release_if_match(first));
+        assert!(slot.end(first, None));
         assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer)));
         let mut replacement = state.open_call_port(slot.snapshot());
         assert_eq!(starting.await, VideoStartOutcome::NoSession);

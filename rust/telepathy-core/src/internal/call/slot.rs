@@ -1,3 +1,6 @@
+use crate::internal::call::session_stopped_notice;
+use crate::internal::frontend_events::FrontendEvents;
+use crate::types::CallState;
 use iroh::PublicKey;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 #[cfg(target_family = "wasm")]
@@ -142,16 +145,24 @@ impl CallSlotInner {
     }
 }
 
+/// What the user hears when a call ends: the message, and whether the remote side caused it.
+pub(crate) type EndNotice = (String, bool);
+
 #[derive(Clone)]
 pub struct CallSlot {
     inner: Arc<StdMutex<CallSlotInner>>,
     /// Notified on every release, transition and hang-up.
     released: Arc<Notify>,
+    /// Call states are emitted while the slot is locked. The frontend cannot tell which call
+    /// one belongs to, so it has to hear a call's last one before the next call's first.
+    /// Emitting queues the state and never waits or calls back into the slot.
+    events: FrontendEvents,
 }
 
-impl Default for CallSlot {
-    fn default() -> Self {
+impl CallSlot {
+    pub(crate) fn new(events: FrontendEvents) -> Self {
         Self {
+            events,
             inner: Arc::new(StdMutex::new(CallSlotInner {
                 state: CallSlotState::Idle,
                 direct_peer: None,
@@ -225,10 +236,17 @@ impl CallSlot {
             .map(|input| input.sample_rate as u32)
     }
 
-    /// Returns the slot to idle, closes a microphone no audio took, and wakes the waiters.
-    fn return_to_idle(&self, mut inner: MutexGuard<'_, CallSlotInner>) {
+    /// Ends the call that holds the slot: frees it, tells the frontend unless the user hung
+    /// up or there is no `notice`, closes a microphone no audio took, and wakes the waiters.
+    fn finish(&self, mut inner: MutexGuard<'_, CallSlotInner>, notice: Option<EndNotice>) {
         inner.state = CallSlotState::Idle;
         inner.direct_peer = None;
+        if let Some((message, remote)) = notice
+            && inner.hung_up != Some(inner.generation)
+        {
+            self.events
+                .call_state(CallState::CallEnded(message, remote));
+        }
         #[cfg(target_family = "wasm")]
         let input = inner.web_input.take();
         // Closing the input calls into the browser, so the lock goes first.
@@ -377,8 +395,8 @@ impl CallSlot {
 
     /// Records that the user accepted `peer`'s `offer_id` on `session`, which the call
     /// `owner` answers. The frontend shows an accepted incoming call from here on, so only
-    /// the negotiation that answers it may release the slot, and reports the end. Returns
-    /// `false` when `owner` had already lost the slot.
+    /// the negotiation that answers it may end it. Returns `false` when `owner` had already
+    /// lost the slot.
     pub(crate) fn accept(
         &self,
         owner: CallSlotSnapshot,
@@ -398,6 +416,17 @@ impl CallSlot {
             until,
         });
         true
+    }
+
+    /// Tells the frontend that the call `owner`, which the user accepted just after it ended,
+    /// is over. Whoever ended it stayed silent, because the user had not answered it then.
+    pub(crate) fn report_accepted_too_late(&self, owner: CallSlotSnapshot) {
+        let inner = self.lock();
+        if inner.hung_up != Some(owner.generation) {
+            let (message, remote) = session_stopped_notice();
+            self.events
+                .call_state(CallState::CallEnded(message, remote));
+        }
     }
 
     /// Whether the slot is pending for an offer from `peer` that the user accepted.
@@ -463,11 +492,15 @@ impl CallSlot {
         }
     }
 
-    /// Records that the call `owner` connected. Returns `false` for a call that resumed on
-    /// another session, which the frontend already shows as connected.
-    pub(crate) fn mark_connected(&self, owner: CallSlotSnapshot) -> bool {
+    /// Tells the frontend that the call `owner` connected, unless it already shows it as
+    /// connected because the call resumed on another session.
+    pub(crate) fn report_connected(&self, owner: CallSlotSnapshot) {
         let mut inner = self.lock();
-        inner.connected.replace(owner.generation) != Some(owner.generation)
+        if inner.is_owned_by(owner)
+            && inner.connected.replace(owner.generation) != Some(owner.generation)
+        {
+            self.events.call_state(CallState::Connected);
+        }
     }
 
     /// Records that the user hung up on the call `owner`, in whatever state it is now,
@@ -558,32 +591,22 @@ impl CallSlot {
         }
     }
 
-    /// Releases the slot only if the current state, peer, and generation still match `expected`.
+    /// Ends the call `owner`, only if the state, peer and generation it names still hold the
+    /// slot, so a stale owner cannot end a newer call or one that has moved on. The frontend
+    /// hears the `notice`, once and never after a hang-up. `None` is for an end the frontend
+    /// already knows or never has to. Returns whether this ended the call.
     ///
-    /// Use this after observing a [`CallSlotSnapshot`] for `expected` to avoid the classic
-    /// "release a newer call's slot" race: between snapshotting and releasing, another path
-    /// may have already released and re-acquired the slot for a different call. The
-    /// generation check additionally guards against release/reacquire cycles that reuse the
-    /// same `(state, peer)` pair — a stale snapshot from the prior owner will not match the
-    /// post-reacquire slot.
-    pub(crate) fn release_if_match(&self, expected: CallSlotSnapshot) -> bool {
+    /// Call this last, once the call's audio and video have stopped: a frontend reacting to
+    /// the notice can place the next call at once.
+    pub(crate) fn end(&self, owner: CallSlotSnapshot, notice: Option<EndNotice>) -> bool {
         let inner = self.lock();
-        if inner.state == expected.state
-            && inner.direct_peer == expected.direct_peer
-            && inner.generation == expected.generation
-        {
-            self.return_to_idle(inner);
-            true
+        let owned = inner.snapshot() == owner;
+        if owned {
+            self.finish(inner, notice);
         } else {
-            warn!(
-                event = "call_slot_release_skipped_snapshot_mismatch",
-                ?expected,
-                actual.state = ?inner.state,
-                actual.direct_peer = ?inner.direct_peer,
-                actual.generation = inner.generation
-            );
-            false
+            warn!(event = "call_end_skipped_not_owner", ?owner, current = ?inner.snapshot());
         }
+        owned
     }
 
     /// Atomically claims the call slot from idle, capturing the ownership
@@ -614,26 +637,16 @@ impl CallSlot {
         }
     }
 
-    /// Ends the call `owner` if it still holds the slot. Returns whether the caller has to
-    /// tell the frontend: whoever releases a call reports its end, so it is reported once,
-    /// and a user who hung up needs no notice of it.
-    pub(crate) fn end(&self, owner: CallSlotSnapshot) -> bool {
-        self.release_if_match(owner) && !self.is_hung_up(owner)
-    }
-
     /// Ends a pending call nobody has answered, only the one with `peer` if given. An
     /// accepted call (see [`Self::accept`]), an active one and every other owner keep the
-    /// slot. Returns whether the caller has to tell the frontend, as [`Self::end`] does. An
-    /// unanswered prompt closes by itself, so that is only for the user's own call.
-    pub(crate) fn end_unanswered(&self, peer: Option<PublicKey>) -> bool {
-        let pending = {
-            let inner = self.lock();
-            if !inner.is_unanswered() || (peer.is_some() && inner.direct_peer != peer) {
-                return false;
-            }
-            inner.snapshot()
-        };
-        self.end(pending) && pending.state == CallSlotState::PendingOutgoing
+    /// slot. The `notice` is only for the user's own call, because an unanswered prompt
+    /// closes by itself.
+    pub(crate) fn end_unanswered(&self, peer: Option<PublicKey>, notice: EndNotice) {
+        let inner = self.lock();
+        if inner.is_unanswered() && (peer.is_none() || inner.direct_peer == peer) {
+            let own_call = inner.state == CallSlotState::PendingOutgoing;
+            self.finish(inner, own_call.then_some(notice));
+        }
     }
 
     /// Releases the incoming call `owner` if the user has still not answered it. Returns
@@ -642,7 +655,7 @@ impl CallSlot {
         let inner = self.lock();
         let ringing = inner.snapshot() == owner && inner.is_unanswered();
         if ringing {
-            self.return_to_idle(inner);
+            self.finish(inner, None);
         }
         ringing
     }
@@ -660,7 +673,7 @@ impl CallSlot {
             && inner.ringing == Some(ringing)
             && inner.is_unanswered()
         {
-            self.return_to_idle(inner);
+            self.finish(inner, None);
         }
     }
 }
@@ -688,7 +701,7 @@ impl CallSlotLease {
 
 impl Drop for CallSlotLease {
     fn drop(&mut self) {
-        self.slot.release_if_match(self.owner);
+        self.slot.end(self.owner, None);
     }
 }
 
@@ -794,12 +807,10 @@ impl PendingDirectCallSlot {
         self.release_if_session_absent
     }
 
-    /// Releases the pending slot when negotiation fails before handshake. Returns whether
-    /// that ended a call the frontend has to hear about (see [`CallSlot::end`]).
-    pub(crate) fn release(self) -> bool {
-        match self.release_snapshot {
-            Some(owner) => self.call_slot.end(owner),
-            None => false,
+    /// Ends the pending call when its negotiation fails before the handshake.
+    pub(crate) fn release(self, notice: Option<EndNotice>) {
+        if let Some(owner) = self.release_snapshot {
+            self.call_slot.end(owner, notice);
         }
     }
 }
@@ -807,8 +818,10 @@ impl PendingDirectCallSlot {
 #[cfg(test)]
 mod tests {
     use super::{
-        CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState, PendingDirectCallSlot,
+        CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState, EndNotice,
+        PendingDirectCallSlot,
     };
+    use crate::internal::frontend_events::FrontendEvents;
     use iroh::{PublicKey, SecretKey};
     use std::time::Duration;
     use tokio::time::Instant;
@@ -817,11 +830,21 @@ mod tests {
     const OFFER: u64 = 0x5f3a_9c1e_d2b4_8e07;
     const ACCEPTANCE_WINDOW: Duration = Duration::from_secs(10);
 
+    impl Default for CallSlot {
+        fn default() -> Self {
+            Self::new(FrontendEvents::default())
+        }
+    }
+
+    fn notice() -> EndNotice {
+        ("Session was stopped".into(), false)
+    }
+
     impl CallSlot {
         /// Releases the slot whoever owns it.
         pub(crate) fn release(&self) {
             let inner = self.lock();
-            self.return_to_idle(inner);
+            self.finish(inner, None);
         }
 
         /// Puts an idle slot straight into `state`, for tests that start from it.
@@ -880,10 +903,10 @@ mod tests {
         let other = SecretKey::generate().public();
 
         assert!(slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer)));
-        assert!(!slot.end_unanswered(Some(other)));
+        slot.end_unanswered(Some(other), notice());
         assert_eq!(slot.current(), CallSlotState::PendingOutgoing);
 
-        assert!(slot.end_unanswered(Some(peer)));
+        slot.end_unanswered(Some(peer), notice());
         assert_eq!(slot.current(), CallSlotState::Idle);
     }
 
@@ -913,14 +936,17 @@ mod tests {
             (CallSlotState::PendingOutgoing, false, true),
             (CallSlotState::PendingOutgoing, true, false),
         ] {
-            let slot = CallSlot::default();
+            let (events, mut heard) = FrontendEvents::recorded();
+            let slot = CallSlot::new(events);
             let peer = SecretKey::generate().public();
             assert!(slot.try_acquire(state, Some(peer)));
             if hung_up {
                 slot.hang_up(slot.snapshot()).unwrap();
             }
 
-            assert_eq!(slot.end_unanswered(None), reported);
+            slot.end_unanswered(None, notice());
+
+            assert_eq!(!heard.call_states().is_empty(), reported);
             assert_eq!(slot.current(), CallSlotState::Idle);
             assert_eq!(slot.snapshot().direct_peer, None);
         }
@@ -932,7 +958,7 @@ mod tests {
         let peer = SecretKey::generate().public();
 
         assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer)));
-        assert!(!slot.end_unanswered(None));
+        slot.end_unanswered(None, notice());
         assert_eq!(slot.current(), CallSlotState::ActiveDirect);
         assert_eq!(slot.snapshot().direct_peer, Some(peer));
     }
@@ -942,7 +968,7 @@ mod tests {
         let slot = CallSlot::default();
 
         assert!(slot.try_acquire(CallSlotState::RoomCall, None));
-        assert!(!slot.end_unanswered(None));
+        slot.end_unanswered(None, notice());
         assert_eq!(slot.current(), CallSlotState::RoomCall);
         assert_eq!(slot.snapshot().direct_peer, None);
     }
@@ -952,7 +978,7 @@ mod tests {
         let slot = CallSlot::default();
 
         assert!(slot.try_acquire(CallSlotState::AudioTest, None));
-        assert!(!slot.end_unanswered(None));
+        slot.end_unanswered(None, notice());
         assert_eq!(slot.current(), CallSlotState::AudioTest);
         assert_eq!(slot.snapshot().direct_peer, None);
     }
@@ -960,7 +986,7 @@ mod tests {
     #[test]
     fn call_slot_end_unanswered_on_idle_is_noop() {
         let slot = CallSlot::default();
-        assert!(!slot.end_unanswered(None));
+        slot.end_unanswered(None, notice());
         assert_eq!(slot.current(), CallSlotState::Idle);
     }
 
@@ -1127,9 +1153,9 @@ mod tests {
     #[test]
     fn an_acceptance_ends_with_its_call_a_hang_up_or_a_withdrawal() {
         let end: [fn(&CallSlot, PublicKey, CallSlotSnapshot); 5] = [
-            |slot, _, owner| assert!(slot.end(owner)),
+            |slot, _, owner| assert!(slot.end(owner, None)),
             |slot, peer, owner| {
-                assert!(slot.end(owner));
+                assert!(slot.end(owner, None));
                 assert!(slot.try_acquire(CallSlotState::PendingIncoming, Some(peer)));
             },
             |slot, _, owner| assert!(slot.hang_up(owner).is_some()),
@@ -1155,6 +1181,45 @@ mod tests {
         tokio::time::advance(ACCEPTANCE_WINDOW / 2).await;
 
         assert!(!slot.carry_acceptance(peer, OFFER, Uuid::new_v4()));
+    }
+
+    /// The frontend cannot tell which call a state belongs to. A call that waits for the slot
+    /// connects as soon as it is free, and the end of the call before it must come first.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_calls_end_is_heard_before_anything_of_the_next_call() {
+        use crate::types::CallState;
+
+        const ROUNDS: usize = 20_000;
+        let (events, mut heard) = FrontendEvents::recorded();
+        let slot = CallSlot::new(events);
+        let peer = SecretKey::generate().public();
+        for _ in 0..ROUNDS {
+            slot.try_acquire(CallSlotState::ActiveDirect, Some(peer));
+            let first = slot.snapshot();
+            let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let next = {
+                let (slot, start) = (slot.clone(), start.clone());
+                tokio::task::spawn_blocking(move || {
+                    start.wait();
+                    while !slot.try_acquire(CallSlotState::ActiveDirect, Some(peer)) {
+                        std::hint::spin_loop();
+                    }
+                    slot.report_connected(slot.snapshot());
+                })
+            };
+            start.wait();
+            assert!(slot.end(first, Some(notice())));
+            next.await.unwrap();
+            slot.release();
+        }
+
+        let states = heard.call_states();
+        assert_eq!(states.len(), 2 * ROUNDS);
+        let out_of_order = states
+            .chunks(2)
+            .filter(|round| !matches!(round, [CallState::CallEnded(..), CallState::Connected]))
+            .count();
+        assert_eq!(out_of_order, 0, "of {ROUNDS} rounds");
     }
 
     /// Every path into a call activates the slot, so none can start one the user hung up on.
@@ -1409,7 +1474,7 @@ mod tests {
             "activate_direct_call must preserve the acquisition generation"
         );
 
-        let released = slot.release_if_match(acquisition_snapshot);
+        let released = slot.end(acquisition_snapshot, None);
         assert!(
             !released,
             "cancelling the original operation must not release the active slot a \
@@ -1446,7 +1511,7 @@ mod tests {
         let replacement = owner_b.expect("replacement must carry an ownership snapshot");
         assert_ne!(replacement.generation, acquisition_snapshot.generation);
 
-        let released = slot.release_if_match(acquisition_snapshot);
+        let released = slot.end(acquisition_snapshot, None);
         assert!(
             !released,
             "cancelling the original operation must not release a replacement \
@@ -1495,7 +1560,7 @@ mod tests {
         assert_eq!(snapshot.state, CallSlotState::PendingOutgoing);
         assert_eq!(snapshot.direct_peer, Some(peer_a));
 
-        assert!(slot.release_if_match(snapshot));
+        assert!(slot.end(snapshot, None));
         assert_eq!(slot.current(), CallSlotState::Idle);
 
         assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer_b)));
@@ -1504,7 +1569,7 @@ mod tests {
             direct_peer: Some(peer_a),
             generation: 1,
         };
-        assert!(!slot.release_if_match(stale));
+        assert!(!slot.end(stale, None));
         assert_eq!(slot.current(), CallSlotState::ActiveDirect);
         assert_eq!(slot.snapshot().direct_peer, Some(peer_b));
     }
@@ -1533,7 +1598,7 @@ mod tests {
         };
         wait.recv().unwrap();
 
-        assert!(!slot.release_if_match(failing_snapshot));
+        assert!(!slot.end(failing_snapshot, None));
         assert_eq!(slot.current(), CallSlotState::ActiveDirect);
         assert_eq!(slot.snapshot().direct_peer, Some(peer_b));
         releaser.join().unwrap();
@@ -1585,7 +1650,7 @@ mod tests {
 
         // The fixed expectation from before must NOT match the new owner, so the
         // teardown's `release_if_match` returns false and the slot is preserved.
-        assert!(!slot.release_if_match(expected_active));
+        assert!(!slot.end(expected_active, None));
         assert_eq!(slot.current(), CallSlotState::ActiveDirect);
         assert_eq!(slot.snapshot().direct_peer, Some(peer_b));
         releaser.join().unwrap();
@@ -1635,7 +1700,7 @@ mod tests {
         };
         wait.recv().unwrap();
 
-        assert!(!slot.release_if_match(expected_room));
+        assert!(!slot.end(expected_room, None));
         assert_eq!(slot.current(), CallSlotState::ActiveDirect);
         assert_eq!(slot.snapshot().direct_peer, Some(peer));
         releaser.join().unwrap();
@@ -1683,13 +1748,13 @@ mod tests {
 
         // The stale teardown snapshot from the first call MUST NOT release the slot now
         // owned by the second call.
-        assert!(!slot.release_if_match(first));
+        assert!(!slot.end(first, None));
         assert_eq!(slot.current(), CallSlotState::ActiveDirect);
         assert_eq!(slot.snapshot().direct_peer, Some(peer));
         assert_eq!(slot.snapshot().generation, first_generation + 1);
 
         // The matching snapshot from the second call MUST still release correctly.
-        assert!(slot.release_if_match(second));
+        assert!(slot.end(second, None));
         assert_eq!(slot.current(), CallSlotState::Idle);
     }
 
@@ -1741,7 +1806,7 @@ mod tests {
         assert_eq!(reacquired.generation, outgoing_generation + 1);
         assert_ne!(matched, reacquired);
 
-        assert!(!slot.release_if_match(matched));
+        assert!(!slot.end(matched, None));
         assert_eq!(slot.current(), CallSlotState::PendingOutgoing);
         assert_eq!(slot.snapshot().direct_peer, Some(peer));
     }
@@ -1784,12 +1849,12 @@ mod tests {
 
         // The older room's teardown snapshot MUST NOT release the slot now owned by the
         // newer room.
-        assert!(!slot.release_if_match(first_room));
+        assert!(!slot.end(first_room, None));
         assert_eq!(slot.current(), CallSlotState::RoomCall);
         assert_eq!(slot.snapshot().generation, first_generation + 1);
 
         // The newer room's teardown snapshot MUST still release correctly.
-        assert!(slot.release_if_match(second_room));
+        assert!(slot.end(second_room, None));
         assert_eq!(slot.current(), CallSlotState::Idle);
     }
 }

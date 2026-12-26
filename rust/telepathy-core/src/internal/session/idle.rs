@@ -8,15 +8,15 @@ use super::negotiation::{
 };
 use crate::internal::call::slot::CallSlotState;
 use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::directory::{DirectoryHandle, Rearm, SessionErrorEnd};
-use crate::internal::error::{CallEndMessage, peer_goodbye_reason_message};
+use crate::internal::directory::{DirectoryHandle, Rearm};
+use crate::internal::error::peer_goodbye_reason_message;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::session::Sessions;
 use crate::internal::session::{ControlReader, ControlWriter, SessionState, StartPermitUse};
 use crate::internal::{
     HELLO_TIMEOUT, KEEP_ALIVE, MAX_RINGTONE_LENGTH, OFFER_ANSWER_MARGIN, Result,
 };
-use crate::types::{CallState, Contact};
+use crate::types::Contact;
 use iroh::PublicKey;
 use iroh::endpoint::Connection;
 use std::sync::Arc;
@@ -192,37 +192,14 @@ where
                         )
                         .await;
                     }
-                    // The directory reads the slot owner and the current session in one
-                    // turn; a split read could observe a newer call's slot between the two
-                    // checks and release it.
-                    let call_ended = match directory
-                        .end_call_on_session_error(
-                            peer,
-                            state.id,
-                            error.is_session_critical(),
-                            room_only || in_room,
-                        )
-                        .await
-                    {
-                        Some(SessionErrorEnd::Active) => Some((
-                            CallEndMessage::from_error(&error),
-                            false,
-                            "session_error_while_call_active",
-                        )),
-                        Some(SessionErrorEnd::PendingOutgoing) => Some((
-                            CallEndMessage::from_text(peer_goodbye_reason_message(
-                                &self.current_contact(contact).nickname,
-                                GoodbyeReason::SessionStopped,
-                            )),
-                            true,
-                            "session_error_while_call_pending",
-                        )),
-                        None => None,
-                    };
-                    if let Some((message, remote, event)) = call_ended {
-                        warn!(event, ?error);
-                        self.events
-                            .call_state(CallState::CallEnded(message.into_string(), remote));
+                    if error.is_session_critical() && !room_only && !in_room {
+                        let message = peer_goodbye_reason_message(
+                            &self.current_contact(contact).nickname,
+                            GoodbyeReason::SessionStopped,
+                        );
+                        directory
+                            .end_call_on_session_error(peer, state.id, (message, true))
+                            .await;
                     }
 
                     if room_only || error.is_session_critical() {
@@ -250,7 +227,7 @@ where
         loop {
             let call = self.call_slot.hang_up_requested(peer).await;
             if call.state == CallSlotState::PendingOutgoing {
-                self.call_slot.release_if_match(call);
+                self.call_slot.end(call, None);
             } else {
                 // The call runs on a session that this one replaced, which ends it.
                 self.call_slot.wait_for_change(call).await;

@@ -47,7 +47,7 @@ impl PendingAcceptTransfer {
     /// Cancels the prompt and releases the pending generation it retained.
     pub(crate) fn close(self, call_slot: &CallSlot) {
         if let Some(generation) = self.generation {
-            call_slot.release_if_match(generation);
+            call_slot.end(generation, None);
         }
         self.cancel.notify_one();
     }
@@ -415,7 +415,7 @@ mod tests {
             &call_slot,
         );
 
-        call_slot.release_if_match(stale);
+        call_slot.end(stale, None);
         call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer);
 
         let adopted = registry.take_valid(peer, OFFER, Some(call_slot.snapshot()));
@@ -445,7 +445,7 @@ mod tests {
             &call_slot,
         );
 
-        call_slot.release_if_match(released);
+        call_slot.end(released, None);
 
         let adopted = registry.take_valid(peer, OFFER, Some(call_slot.snapshot()));
         assert!(
@@ -482,7 +482,7 @@ mod tests {
             Arc::new(Notify::new()),
             &call_slot,
         );
-        call_slot.release_if_match(call_slot.snapshot());
+        call_slot.end(call_slot.snapshot(), None);
         call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer);
         let adopted = registry.take_valid(peer, OFFER, Some(call_slot.snapshot()));
         assert!(
