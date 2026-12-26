@@ -199,6 +199,8 @@ where
                 }
             }
         }
+        // The session can end in the same moment as the user hangs up.
+        send_withdrawals(&mut send, directory, peer, state);
         // A candidate waiting for this session can take over now. It must not wait for
         // this session's peer to receive the last messages.
         state.mark_finished();

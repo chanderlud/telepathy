@@ -627,7 +627,9 @@ mod direct_call {
             Arc::clone(&handle.audio),
         );
         tokio::spawn(task.run());
-        handle.directories.install(&directory);
+        handle
+            .directories
+            .install(&directory, iroh::SecretKey::generate().public());
         assert!(matches!(
             directory
                 .admit(peer, Arc::clone(&state), true, Default::default())
