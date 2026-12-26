@@ -4,7 +4,7 @@
 use crate::common::{
     CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, Observed, build_client, build_client_with,
     init_test_tracing, observe, shared_relay_map, wait_for_connected, wait_for_initial_sessions,
-    wait_for_log_line,
+    wait_for_log_line, wait_for_slot_idle,
 };
 use crate::scripted_peer::{ScriptedAttachment, ScriptedControl, ScriptedFrame, ScriptedPeer};
 use crate::signals::EventLog;
@@ -826,4 +826,66 @@ async fn a_message_at_every_limit_is_sent_and_received() {
         assert_eq!(named(received[0].attachments.iter()), attachments);
     }
     chat.finish().await;
+}
+
+/// API-03: the frontend drops a message of a call it no longer shows, so each message has to
+/// name the call it arrived in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_names_the_call_it_arrived_in() {
+    init_test_tracing();
+    let codec_config = CodecConfig::new(true, true, 5.0);
+    let (key_a, key_b) = (SecretKey::generate(), SecretKey::generate());
+    let contact_a = Contact::new("Chloé Lefèvre".into(), key_a.public().to_string()).unwrap();
+    let contact_b = Contact::new("Jürgen Groß".into(), key_b.public().to_string()).unwrap();
+    let call_states_a = Arc::new(Mutex::new(Vec::new()));
+    let call_states_b = Arc::new(Mutex::new(Vec::new()));
+    let received = EventLog::default();
+    let recorder = received.clone();
+    let client_a = build_chat_client(
+        key_a,
+        vec![contact_b.clone()],
+        &codec_config,
+        call_states_a.clone(),
+        move |message| {
+            recorder.record((message.call_id, message.text.clone()));
+            Box::pin(async {})
+        },
+    )
+    .await;
+    let client_b = build_chat_probed_client(
+        key_b,
+        vec![contact_a.clone()],
+        &codec_config,
+        call_states_b.clone(),
+        EventLog::default(),
+    )
+    .await;
+    client_a.telepathy.start_session(&contact_b).await;
+    wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+
+    let mut expected = Vec::new();
+    for text in ["Erster Anruf", "Zweiter Anruf"] {
+        call_states_a.lock().unwrap().clear();
+        call_states_b.lock().unwrap().clear();
+        let call_id = client_a.telepathy.start_call(&contact_b).await.unwrap();
+        let call_id = call_id.expect("nothing cancelled the start");
+        wait_for_connected(&call_states_a, text).await;
+        wait_for_connected(&call_states_b, text).await;
+        let mut message = client_b
+            .telepathy
+            .build_chat(&contact_a, text.into(), Vec::new());
+        client_b.telepathy.send_chat(&mut message).await.unwrap();
+        expected.push((call_id, text.to_string()));
+        assert!(received.wait_for_len(expected.len()).await);
+
+        client_a.telepathy.end_call().await;
+        let peer = contact_a.get_peer_id().to_string();
+        wait_for_slot_idle(&client_a, &contact_b.get_peer_id().to_string()).await;
+        wait_for_slot_idle(&client_b, &peer).await;
+    }
+
+    assert_eq!(received.snapshot(), expected);
+    assert_ne!(expected[0].0, expected[1].0);
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
 }

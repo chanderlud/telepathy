@@ -188,6 +188,7 @@ class _RecordingTelepathy implements Telepathy {
   final List<Completer<int?>> joinRoomCallers = [];
   final List<List<String>> joinRoomMemberStrings = [];
   int endCallCalls = 0;
+  final List<int?> endedCallIds = [];
   int startSessionCalls = 0;
   int stopSessionCalls = 0;
   int setContactOutputVolumeCalls = 0;
@@ -234,6 +235,7 @@ class _RecordingTelepathy implements Telepathy {
   @override
   Future<void> endCall({int? callId}) {
     endCallCalls += 1;
+    endedCallIds.add(callId);
     return endCallCompleter?.future ?? Future<void>.value();
   }
 
@@ -1405,6 +1407,79 @@ void main() {
         nickname: 'Hangup Regression Room',
       );
     });
+
+    testWidgets('every End button ends the call on screen by its id',
+        (WidgetTester tester) async {
+      _stubOutgoingRingtone(tester);
+      final ProfilesController seededProfilesController =
+          await _seedActiveProfile();
+      final Contact contact =
+          FakeContact(id: 'contact-ines', contactNickname: 'Inês Álvarez');
+      void inRoom(int callId) {
+        stateController.setPendingRoom(alpha);
+        expect(stateController.takesEventOf(callId), isTrue);
+        stateController.promotePendingCall();
+      }
+
+      final List<(int, void Function(int), Widget)> screens =
+          <(int, void Function(int), Widget)>[
+        (
+          7,
+          (int callId) => stateController.setAcceptedCall(contact, callId),
+          ContactWidget(contact: contact)
+        ),
+        (8, inRoom, RoomWidget(room: alpha)),
+        (9, inRoom, const RoomDetailsWidget()),
+      ];
+      for (final (int callId, void Function(int) show, Widget screen)
+          in screens) {
+        show(callId);
+        await tester.pumpWidget(_harness(
+          stateController: stateController,
+          profilesController: seededProfilesController,
+          telepathy: telepathy,
+          player: _FakeSoundPlayer(_FakeSoundHandle()),
+          child: screen,
+        ));
+        await tester.tap(find.bySemanticsLabel('End call icon'),
+            warnIfMissed: false);
+        await _flushAsync(tester);
+        expect(stateController.callLifecycle, CallLifecycle.idle);
+        await tester.pump(const Duration(seconds: 1));
+      }
+
+      expect(telepathy.endedCallIds, <int?>[7, 8, 9]);
+    });
+
+    testWidgets('a call that ends while its sound loads leaves the next silent',
+        (WidgetTester tester) async {
+      final sound = Completer<ByteData>();
+      tester.binding.defaultBinaryMessenger.setMockMessageHandler(
+          'flutter/assets', (ByteData? _) => sound.future);
+      final player = _ControlledSoundPlayer(_FakeSoundHandle());
+      final Contact contact =
+          FakeContact(id: 'contact-ines', contactNickname: 'Inês Álvarez');
+      _markContactConnected(stateController, contact);
+      await tester.pumpWidget(_harness(
+        stateController: stateController,
+        profilesController: profilesController,
+        telepathy: telepathy,
+        player: player,
+        child: ContactWidget(contact: contact),
+      ));
+      await tester.tap(_callButton);
+      await _flushAsync(tester);
+      telepathy.startCallCallers.single.complete(5);
+      await _flushAsync(tester);
+
+      stateController.endOfCall();
+      stateController.setAcceptedCall(contact, 6);
+      sound.complete(ByteData(0));
+      await _flushAsync(tester);
+
+      expect(player.playCalls, 0, reason: 'call 6 came in, so nothing rings');
+      await tester.pump(const Duration(seconds: 1));
+    }, variant: TargetPlatformVariant.desktop());
 
     testWidgets('a locked output device does not stop room end cleanup',
         (WidgetTester tester) async {

@@ -271,6 +271,38 @@ async def test_microphone_opened_too_late_for_its_call_closes(
     await cli.event(_hears_audio, timeout=30)
 
 
+async def test_microphone_opened_too_late_for_a_held_call_closes(
+    open_app, start_cli, discovery
+) -> None:
+    app = await open_app("ingrid-browser")
+    cli = await _pair_with_waiting_winning_dial(app, start_cli, discovery)
+    browser_peer_id = await app.own_peer_id()
+    await app.hold_microphone()
+
+    await cli.command("start_call", contact_id="browser")
+    await app.accept_call_from("Tomás Ortega")
+    await app.expect_microphone_tracks("live")
+    # The replacement session connects the call with a microphone of its own.
+    await cli.command("release_callback", kind="session_connecting")
+    await app.wait_for_active_call()
+    await app.expect_microphone_tracks("live", "live")
+    # The caller crashes and connects again without calling. The app keeps showing the
+    # call for a while, in case the caller repeats its offer.
+    await cli.process.crash()
+    restarted = await start_cli("tomas-cli-restarted", same_identity_as=cli)
+    await restarted.command(
+        "add_contact", id="browser", nickname="Ingrid Sørensen", peer_id=browser_peer_id
+    )
+    await restarted.command("start_session", contact_id="browser")
+    await app.expect_microphone_tracks("live", "ended")
+    await expect(app.end_call_button()).to_be_visible()
+
+    await app.release_microphone()
+
+    await app.expect_microphone_tracks("ended", "ended")
+    await expect(app.end_call_button()).to_be_visible()
+
+
 async def test_opening_the_app_leaves_the_microphone_closed(open_app) -> None:
     app = await open_app("ingrid-browser")
 

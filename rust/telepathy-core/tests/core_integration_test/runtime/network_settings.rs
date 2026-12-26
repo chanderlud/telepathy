@@ -5,7 +5,8 @@ use crate::common::{
     init_test_tracing, shared_relay_map,
 };
 use iroh::SecretKey;
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
+use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::types::{CodecConfig, NetworkSettings, NetworkSettingsField};
 
@@ -113,6 +114,102 @@ async fn network_settings_that_cannot_connect_are_kept_and_say_why() {
 
     assert!(applied.connection_error.is_some());
     assert_eq!(applied.settings, wanted);
+    assert_eq!(client.telepathy.network_settings(), wanted);
+    client.telepathy.shutdown().await;
+}
+
+/// Both saves are refused, so neither may leave its settings behind, however they overlap.
+#[test]
+fn overlapping_refused_network_settings_change_nothing() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let client = runtime.block_on(client(ManagerLifecycle::Single));
+    let before = client.telepathy.network_settings();
+    runtime
+        .block_on(client.telepathy.join_room(Vec::new()))
+        .unwrap();
+    for _ in 0..300 {
+        let together = Barrier::new(2);
+        std::thread::scope(|scope| {
+            for listen_port in [40_211, 40_212] {
+                let (together, telepathy, before) = (&together, &client.telepathy, &before);
+                let handle = runtime.handle();
+                scope.spawn(move || {
+                    let settings = NetworkSettings {
+                        listen_port,
+                        ..before.clone()
+                    };
+                    together.wait();
+                    handle
+                        .block_on(telepathy.apply_network_settings(settings))
+                        .expect_err("a restart would end the room");
+                });
+            }
+        });
+        assert_eq!(client.telepathy.network_settings(), before);
+    }
+    runtime.block_on(async {
+        client.telepathy.end_call().await;
+        client.telepathy.shutdown().await;
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_that_a_later_one_replaces_returns_the_settings_in_use() {
+    let client = client(ManagerLifecycle::Restartable).await;
+    let before = client.telepathy.network_settings();
+    let unreachable = NetworkSettings {
+        relays: Some(vec!["https://127.0.0.1:9/".into()]),
+        ..before.clone()
+    };
+    let later = NetworkSettings {
+        bind_addresses: vec!["127.0.0.1".into()],
+        ..before
+    };
+
+    // Joined futures are polled in order, so the first save waits when the second starts.
+    let (first, second) = tokio::join!(
+        client.telepathy.apply_network_settings(unreachable),
+        client.telepathy.apply_network_settings(later.clone()),
+    );
+
+    for applied in [first.unwrap(), second.unwrap()] {
+        assert_eq!(applied.settings, later);
+        assert_eq!(applied.connection_error, None);
+    }
+    assert_eq!(client.telepathy.network_settings(), later);
+    client.telepathy.shutdown().await;
+}
+
+/// The user switches the profile while the settings still connect. The later restart takes
+/// the settings along, so the save must not call them unreachable.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_that_replaces_a_save_keeps_its_settings() {
+    let client = client(ManagerLifecycle::Restartable).await;
+    let wanted = NetworkSettings {
+        relays: Some(vec!["https://127.0.0.1:9/".into()]),
+        ..client.telepathy.network_settings()
+    };
+    let save = client.telepathy.apply_network_settings(wanted.clone());
+    let switch_profile = async {
+        let taken_over = async {
+            while client.telepathy.network_settings() != wanted {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), taken_over)
+            .await
+            .expect("the save takes the settings over before it connects");
+        client
+            .telepathy
+            .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
+            .await
+            .expect("the save does not block a profile switch");
+    };
+
+    let (applied, ()) = tokio::join!(save, switch_profile);
+
+    let applied = applied.expect("the settings were taken over");
+    assert_eq!(applied.connection_error, None);
     assert_eq!(client.telepathy.network_settings(), wanted);
     client.telepathy.shutdown().await;
 }

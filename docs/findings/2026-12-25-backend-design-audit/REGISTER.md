@@ -69,13 +69,13 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | MEDIA-02 | One statistics slot could replace the forwarder of each call | Rejected as written. A test showed an old zero overwriting new values. The version with call numbers saves no lines, so the forwarders stay | 9 |
 | MEDIA-03 | The announced and opened audio settings can differ | Fixed | 4 |
 | MEDIA-04 | The overlay's state and window thread have no owner | Left. It needs a Windows machine to test the window thread. The fields nothing read are gone | 9 |
-| MEDIA-05 | Video events bypass the event dispatcher | Fixed | 6 |
+| MEDIA-05 | Video events bypass the event dispatcher | Fixed. They keep their own order, and the last ones can arrive after the call's end. The app ignores those | 6 |
 | MEDIA-06 | The iOS audio session stays active when setup fails | Fixed. Only CI builds it, and no failed setup was tried on a device | 9 |
 | MEDIA-07 | Playback cannot be tested without ffplay | Fixed. A stand-in process takes the place of ffplay | 9 |
 | MEDIA-08 | One pending share is kept in a map and stopped twice | Fixed | 7 |
 | MEDIAX-01 | An old call can clear the next call's overlay values | Fixed | 9 |
 | MEDIAX-02 | A capability refresh blocks readers of the cached value | Fixed | 9 |
-| MEDIAX-03 | Live audio queues have no limit | Fixed. Each queue holds one second. A full output device never filled it | 9 |
+| MEDIAX-03 | Live audio queues have no limit | Fixed. Each queue holds one second at its stream's sample rate. A full output device never filled it | 9 |
 
 ## Frontend API
 
@@ -92,6 +92,23 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | API-09 | Starting a screen share asks twice | Fixed | 6 |
 | API-10 | Unused exports | Fixed, except three items that are in use. `_decoders` selects the video decoder, Dart shows `SessionStatus::Unknown` before the first status, and tests build settings with the generated `default_` constructors | 6 |
 | REV-05 | A member who reconnects is listed twice and stays after leaving | Fixed | 1 |
+
+## Review of the finished changes
+
+Four models reviewed the finished pull requests on 2026-12-26. These are the findings that led to a change.
+
+| ID | Finding | From | Status |
+| --- | --- | --- | --- |
+| FIX-01 | A hang-up that is the first thing a peer says on a waiting connection is not applied until that connection takes over. The offer can be answered meanwhile, and a call that already answered it goes on | Before the audit | Fixed. A withdrawal now ends the call it belongs to on any connection |
+| FIX-02 | A member who leaves and rejoins a muted room on one connection never hears it again | Before the audit | Fixed |
+| FIX-03 | Two overlapping refused saves can leave refused network settings in the core | #182 | Fixed |
+| FIX-04 | Stored network settings that cannot be read are replaced by defaults without IPv6 | #182 | Fixed |
+| FIX-05 | What the user types while network settings are saved is overwritten | #182 | Fixed. The form is disabled meanwhile |
+| FIX-06 | A save that a later restart replaces is reported as offline | #182 | Fixed |
+| FIX-07 | A dropped audio test keeps reporting levels and leaves a volume entry behind | Before the audit | Fixed. Users could not reach it |
+| FIX-08 | A crossing offer with an oversized ringtone is accepted | Before the audit | Fixed |
+| FIX-09 | The live audio queues hold three seconds at 16 kHz | #181 | Fixed, see MEDIAX-03 |
+| FIX-10 | A room controller that panics is not logged | #181 | Fixed |
 
 ## Audio crate
 

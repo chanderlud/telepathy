@@ -15,7 +15,7 @@ use telepathy_audio::io::{
     AudioDataSink, AudioDataSource, AudioInputBuilder, AudioInputHandle, AudioOutputBuilder,
     AudioOutputHandle, CodecBitrateMode, ProcessorEnd, traits::ClosedOrFailed,
 };
-use telepathy_audio::{CpalError, CpalErrorKind};
+use telepathy_audio::{CpalError, CpalErrorKind, FRAME_SIZE};
 use tokio::select;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, error::TryRecvError};
@@ -124,7 +124,7 @@ impl<H: AudioHost> AudioDevices<H> {
         let audio = &self.controls;
         let (codec_enabled, vbr, residual_bits) = codec_options;
         // Channel for receiving processed audio data
-        let (sender, receiver) = kanal::bounded_async(LIVE_QUEUE_FRAMES);
+        let (sender, receiver) = kanal::bounded_async(live_queue_frames(plan.header.sample_rate));
         let reporter = StreamReporter::new(
             AudioStreamDirection::Input,
             stream_error,
@@ -195,7 +195,7 @@ impl<H: AudioHost> AudioDevices<H> {
         let audio = &self.controls;
         let device_id = audio.output_device.lock().await.clone();
         // Create the input channel
-        let (sender, receiver) = kanal::bounded(LIVE_QUEUE_FRAMES);
+        let (sender, receiver) = kanal::bounded(live_queue_frames(remote_sample_rate as u32));
         // Get the shared volume multiplier
         let output_volume = audio.output_volume_for_peer(peer)?;
         let reporter = StreamReporter::new(AudioStreamDirection::Output, stream_error, end_call);
@@ -226,13 +226,15 @@ impl<H: AudioHost> AudioDevices<H> {
     ) -> Result<Arc<CapturePlan>> {
         let codec = self.controls.codec_config();
         let codec_options = (codec.enabled, codec.vbr, codec.residual_bits);
-        self.plan_capture(owner, codec_options).await
+        self.plan_capture(owner, codec_options, codec.vbr_effort)
+            .await
     }
 
     /// Reads the microphone settings for a room. Every member's leg announces
     /// this plan, because the room opens one input for all of them.
     pub(crate) async fn plan_room_capture(&self, owner: CallId) -> Result<Arc<CapturePlan>> {
-        self.plan_capture(Some(owner), ROOM_CODEC).await
+        let vbr_effort = self.controls.codec_config().vbr_effort;
+        self.plan_capture(Some(owner), ROOM_CODEC, vbr_effort).await
     }
 
     #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
@@ -240,6 +242,7 @@ impl<H: AudioHost> AudioDevices<H> {
         &self,
         owner: Option<CallId>,
         (codec_enabled, vbr, residual_bits): CodecOptions,
+        vbr_effort: u8,
     ) -> Result<Arc<CapturePlan>> {
         // The web build opens the microphone here, except for an outgoing start,
         // which installed it already. A failure (no device, permission refused)
@@ -273,7 +276,7 @@ impl<H: AudioHost> AudioDevices<H> {
         Ok(Arc::new(CapturePlan::new(
             input_device.clone(),
             denoise,
-            audio.codec_config().vbr_effort,
+            vbr_effort,
             AudioHeader {
                 sample_rate,
                 codec_enabled,
@@ -449,10 +452,11 @@ impl<I> InputHelper<I> {
     }
 }
 
-/// How many 10 ms frames can wait between an audio processor and the network. Past a
-/// second, live audio is too old to be worth playing, so new frames are dropped until
-/// the reader catches up.
-const LIVE_QUEUE_FRAMES: usize = 100;
+/// How many frames can wait between an audio processor and the network: a second of audio.
+/// Older audio is not worth playing, so new frames are dropped until the reader catches up.
+fn live_queue_frames(sample_rate: u32) -> usize {
+    (sample_rate as usize / FRAME_SIZE).max(1)
+}
 
 /// An `AudioDataSink` backed by a `kanal` channel.
 struct KanalSink {
@@ -612,13 +616,17 @@ fn deactivate_audio_session() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use telepathy_audio::devices::{MockAudioHost, MockAudioInput};
     use telepathy_audio::internal::traits::AudioOutput;
     use tokio::sync::mpsc::unbounded_channel;
 
     /// A speaker whose write blocks until the test ends it.
     #[derive(Clone)]
-    struct BlockedSpeaker(kanal::Receiver<()>);
+    struct BlockedSpeaker {
+        release: kanal::Receiver<()>,
+        entered: Arc<AtomicBool>,
+    }
 
     impl AudioOutput for BlockedSpeaker {
         fn is_full(&self) -> bool {
@@ -629,7 +637,8 @@ mod tests {
             &mut self,
             samples: &[f32],
         ) -> std::result::Result<usize, telepathy_audio::Error> {
-            let _ = self.0.recv();
+            self.entered.store(true, Relaxed);
+            let _ = self.release.recv();
             Ok(samples.len())
         }
     }
@@ -637,44 +646,58 @@ mod tests {
     /// MEDIAX-03: a minute of audio arrives while the output processor is stalled.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_stalled_speaker_holds_at_most_a_second_of_audio() {
-        let (release, blocked) = kanal::unbounded();
-        let speaker = BlockedSpeaker(blocked);
-        let host = MockAudioHost::new(MockAudioInput::default(), 48_000, speaker, 48_000);
-        let controls = AudioControls::new(&crate::types::CodecConfig::new(false, false, 5.0));
-        let devices = AudioDevices::new(host, Arc::new(controls), &CallSlot::default());
-        let mut output = devices
-            .setup_output(
-                iroh::SecretKey::generate().public(),
-                48_000.0,
-                false,
-                &StatisticsCollectorState::new(None),
-                Arc::default(),
-                unbounded_channel().0,
-            )
-            .await
-            .unwrap();
-        let sender = output.sender();
+        for (sample_rate, frames) in [(16_000, 33), (48_000, 100), (96_000, 200)] {
+            let (release, blocked) = kanal::unbounded();
+            let entered = Arc::new(AtomicBool::new(false));
+            let speaker = BlockedSpeaker {
+                release: blocked,
+                entered: entered.clone(),
+            };
+            let host = MockAudioHost::new(MockAudioInput::default(), 48_000, speaker, 48_000);
+            let controls = AudioControls::new(&crate::types::CodecConfig::new(false, false, 5.0));
+            let devices = AudioDevices::new(host, Arc::new(controls), &CallSlot::default());
+            let mut output = devices
+                .setup_output(
+                    iroh::SecretKey::generate().public(),
+                    sample_rate as f64,
+                    false,
+                    &StatisticsCollectorState::new(None),
+                    Arc::default(),
+                    unbounded_channel().0,
+                )
+                .await
+                .unwrap();
+            let sender = output.sender();
+            let send = || {
+                sender
+                    .try_send(Bytes::from_static(&[1; 960]))
+                    .expect("a full queue must not look like a closed one")
+            };
 
-        for _ in 0..6_000 {
-            sender
-                .try_send(Bytes::from_static(&[1; 960]))
-                .expect("a full queue must not look like a closed one");
+            while !entered.load(Relaxed) {
+                send();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            for _ in 0..6_000 {
+                send();
+            }
+
+            assert_eq!(sender.len(), frames, "at {sample_rate} Hz");
+            drop(release);
         }
-
-        assert_eq!(sender.len(), LIVE_QUEUE_FRAMES);
-        drop(release);
     }
 
     #[test]
     fn a_microphone_nobody_reads_drops_new_frames_and_keeps_running() {
-        let (sender, receiver) = kanal::bounded_async(LIVE_QUEUE_FRAMES);
+        let limit = live_queue_frames(48_000);
+        let (sender, receiver) = kanal::bounded_async(limit);
         let sink = KanalSink::new(sender);
-        for frame in 0..=LIVE_QUEUE_FRAMES {
+        for frame in 0..=limit {
             let frame = Bytes::from(frame.to_be_bytes().to_vec());
             assert!(sink.send(frame).is_ok(), "a full queue is not an error");
         }
 
-        assert_eq!(receiver.len(), LIVE_QUEUE_FRAMES);
+        assert_eq!(receiver.len(), limit);
         let receiver = receiver.to_sync();
         let first = receiver.recv().unwrap();
         assert_eq!(first, 0_usize.to_be_bytes().as_slice(), "the order is kept");

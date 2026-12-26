@@ -302,8 +302,24 @@ async fn a_peer_cannot_fill_the_trace_with_unexpected_messages() {
     assert_eq!(recorded, UNEXPECTED_MESSAGE_RECORDS);
     let total = format!("\"count\":{}", 5 * FLOOD);
     assert_eq!(records_of(&trace, &total), 1, "one record holds the total");
-    assert_eq!(records_of(&trace, "audio_datagram_too_short"), 1);
-    let total = format!("\"short_datagrams\":{FLOOD}");
-    assert_eq!(records_of(&trace, &total), 1, "one record holds the total");
+    // Datagrams that wait when the call ends are read, and reported, by the room.
+    let short_datagrams: Vec<usize> = trace
+        .lines()
+        .filter_map(|record| record.split("\"short_datagrams\":").nth(1))
+        .map(|rest| {
+            let digits = rest.chars().take_while(char::is_ascii_digit);
+            digits.collect::<String>().parse().unwrap()
+        })
+        .collect();
+    assert_eq!(
+        short_datagrams.iter().sum::<usize>(),
+        FLOOD,
+        "{short_datagrams:?}"
+    );
+    assert_eq!(
+        records_of(&trace, "audio_datagram_too_short"),
+        short_datagrams.len(),
+        "each stream reports the first one"
+    );
     traced.finish().await;
 }
