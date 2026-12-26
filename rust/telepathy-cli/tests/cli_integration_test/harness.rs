@@ -292,13 +292,6 @@ impl Cli {
         assert!(sent.success(), "harness: kill -INT {pid} failed");
     }
 
-    #[cfg(target_os = "linux")]
-    pub(crate) fn thread_count(&self) -> usize {
-        std::fs::read_dir(format!("/proc/{}/task", self.child.id()))
-            .expect("read the CLI's task list")
-            .count()
-    }
-
     /// Shuts the CLI down and requires it to exit successfully on its own.
     pub(crate) fn shutdown(mut self) {
         self.command_ok(json!({"id": "shutdown-1", "cmd": "shutdown"}));
