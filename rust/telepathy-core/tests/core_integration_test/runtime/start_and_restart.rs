@@ -29,8 +29,15 @@ fn runtime_config() -> NetworkConfig {
 }
 
 fn mock_handle(lifecycle: ManagerLifecycle) -> RecordingHandle {
+    mock_handle_with_config(&runtime_config(), lifecycle)
+}
+
+fn mock_handle_with_config(
+    network_config: &NetworkConfig,
+    lifecycle: ManagerLifecycle,
+) -> RecordingHandle {
     unstarted_handle(
-        &runtime_config(),
+        network_config,
         CallbackSpec {
             lifecycle,
             ..Default::default()
@@ -83,11 +90,16 @@ async fn race_audit_runtime_restart_manager_never_returns_without_a_started_mana
     handle.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+/// The clock is paused, so the test does not wait out the readiness deadline. The
+/// shared relay needs a second runtime thread to start, so this uses no relay.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn race_audit_runtime_start_manager_and_wait_times_out_during_setup() {
     init_test_tracing();
     let gate = Gate::default();
-    let handle = mock_handle(ManagerLifecycle::StartingGate(gate.clone()));
+    let handle = mock_handle_with_config(
+        &NetworkConfig::default(),
+        ManagerLifecycle::StartingGate(gate.clone()),
+    );
     handle
         .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
         .await
@@ -101,7 +113,8 @@ async fn race_audit_runtime_start_manager_and_wait_times_out_during_setup() {
         .expect("manager did not enter Starting");
 
     let readiness_bound = Duration::from_secs(30);
-    let outcome = tokio::time::timeout_at(started_at + readiness_bound + HANG_BOUND, start).await;
+    tokio::time::advance(readiness_bound).await;
+    let outcome = timeout(HANG_BOUND, start).await;
     let elapsed = started_at.elapsed();
     handle.shutdown().await;
 
