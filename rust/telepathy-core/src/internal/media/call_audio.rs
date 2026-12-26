@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize};
 use telepathy_audio::devices::AudioHost;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::{debug, error, info};
 
 type NetworkWorker = JoinHandle<std::result::Result<(), Error>>;
@@ -38,6 +38,8 @@ pub(crate) struct CallAudio<H: AudioHost> {
     statistics: JoinHandle<()>,
     reporter: StatisticsReporter,
     stop: CancellationToken,
+    /// Ends the workers and the statistics of an audio test whose caller drops it.
+    _stop_on_drop: DropGuard,
     network: Option<(NetworkWorker, NetworkWorker)>,
     session: AudioSession,
 }
@@ -104,6 +106,7 @@ impl<H: AudioHost + Clone> AudioDevices<H> {
             remote_sample_rate: call_state.remote_configuration.sample_rate,
             statistics,
             reporter,
+            _stop_on_drop: stop.clone().drop_guard(),
             stop,
             network: None,
             session: audio_session,
