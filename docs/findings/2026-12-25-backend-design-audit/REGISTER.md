@@ -112,6 +112,7 @@ Four models reviewed the finished pull requests on 2026-12-26. These are the fin
 | FIX-11 | The peer hangs up on its crossing offer just before the app answers it, and the user's own call ends too | Before the audit | Fixed. The user's own call goes on |
 | FIX-12 | A hang-up is lost when two connections in a row fail before they deliver it, and the other side rings until the offer expires | Before the audit | Fixed. Every new connection repeats it while the other side may ring |
 | FIX-13 | A hang-up is lost when the manager restarts or the app quits right after it | Before the audit | Fixed. The restarted manager repeats it |
+| FIX-14 | A room member who leaves and rejoins on the same connection can go silent both ways | Before the audit | Fixed. The old output task's end no longer retires the new one |
 
 ## Audio crate
 
