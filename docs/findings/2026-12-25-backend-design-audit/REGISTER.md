@@ -25,7 +25,7 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | CALL-06 | Eight error variants are never built, and lock poisoning makes the slot fallible | Fixed | 3, 7 |
 | CALL-07 | Dropping an audio test leaves the slot taken | Fixed. Users could not reach it | 3 |
 | CALL-08 | The facade holds call policy and is mirrored for the CLI | The mirror is removed. The start and end of a call stay in the facade, where they join the runtime, the directory and the slot | 6 |
-| CALL-09 | The chat size check repeats the wire encoding | Confirmed. Built | 7 |
+| CALL-09 | The chat size check repeats the wire encoding | Fixed | 7 |
 | CALL-10 | Six slot tests repeat one assertion | Fixed | 3 |
 
 ## Sessions and negotiation
@@ -71,7 +71,7 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | MEDIA-05 | Video events bypass the event dispatcher | Fixed | 6 |
 | MEDIA-06 | The iOS audio session stays active when setup fails | Confirmed by reading. No iOS build | 9 |
 | MEDIA-07 | Playback cannot be tested without ffplay | Confirmed by reading. Only the command seam is needed | 9 |
-| MEDIA-08 | One pending share is kept in a map and stopped twice | Confirmed. Built. Saves two lines | 7 |
+| MEDIA-08 | One pending share is kept in a map and stopped twice | Fixed | 7 |
 | MEDIAX-01 | An old call can clear the next call's overlay values | Shown with a pause. Built | 9 |
 | MEDIAX-02 | A capability refresh blocks readers of the cached value | Shown with a pause | 9 |
 | MEDIAX-03 | Live audio queues have no limit | Shown with a stalled worker. Rejected for a full output device, which drops frames | 9 |
@@ -97,15 +97,15 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | ID | Finding | Status | Rec |
 | --- | --- | --- | --- |
 | AUDIO-01 | A processor thread fails without telling anyone | Fixed without the proposed join, which would hang | 4 |
-| AUDIO-02 | Three versions of the ring buffer wait | Changed. Device callbacks need a read that never blocks. Keep the two fades | 7 |
-| AUDIO-03 | Internal modules are public for tests | Changed. Hide the conversion code and keep the integration tests | 7 |
-| AUDIO-04 | The buffer pool costs more than it saves | Changed. The proposed replacement copied each frame. A corrected version is built | 7 |
-| AUDIO-05 | The sound player repeats the output path | Changed. Merge the Flutter objects first | 7 |
+| AUDIO-02 | Three versions of the ring buffer wait | Fixed for the sound player: its writer waits with a bound, and its output callback wakes it once. The fades stay, and device callbacks keep a read that never blocks | 7 |
+| AUDIO-03 | Internal modules are public for tests | Left. The conversions are now five safe functions with defined results, so no caller can misuse them, and the integration tests need the module | 7 |
+| AUDIO-04 | The buffer pool costs more than it saves | Fixed with plain `Bytes` | 7 |
+| AUDIO-05 | The sound player repeats the output path | Left. The review halved the saving, and merging the Flutter objects first would change the app's API and every fake for no known defect | 7 |
 | AUDIO-06 | Sample rates are checked by three rules, and two can disagree | Fixed as part of the capture plan. The limit on a peer's rate stays | 4 |
-| AUDIO-07 | Hand-written SIMD saves about 1 µs per frame | Confirmed by measurement. Built, with defined results for NaN and infinity | 7 |
-| AUDIO-08 | Items with no caller | Confirmed. Built. Partial reads and `SeaResidualSize::from` stay | 7 |
-| AUDIO-09 | The audio host has a different shape on the web | Overstated. Only the `sample_rate()` accessor is worth adding | 7 |
-| AUDIO-10 | Documentation describes behaviour the crate does not have | Confirmed by reading | 7 |
+| AUDIO-07 | Hand-written SIMD saves about 1 µs per frame | Fixed. ARM and Safari were not timed | 7 |
+| AUDIO-08 | Items with no caller | Fixed. Partial reads and `SeaResidualSize::from` stay | 7 |
+| AUDIO-09 | The audio host has a different shape on the web | Fixed as far as confirmed: the web microphone has a `sample_rate()` accessor | 7 |
+| AUDIO-10 | Documentation describes behaviour the crate does not have | Fixed | 7 |
 | AUDIOX-01 | A request for no samples ends the microphone | Fixed | 1 |
 | AUDIOX-02 | One NaN sample crashes the input thread | Fixed. It also affected the resampler on every platform | 1 |
 | AUDIOX-03 | The rate limit for peers rejects some working microphones | Fixed. A microphone at such a rate is announced as 48 kHz and resampled. The limit stays | 4 |
@@ -114,14 +114,14 @@ Every finding from the area audits and reviews, with its final status. Where a r
 
 | ID | Finding | Status | Rec |
 | --- | --- | --- | --- |
-| TEST-01 | Tests observe private state, log lines and real time | Changed. 246 of 252 async tests use several threads, so paused time only suits new tests | 8 |
-| TEST-02 | The harness is rebuilt in many modules | Confirmed by reading. Partly built | 8 |
-| TEST-03 | Networked tests repeat pure policy decisions | Confirmed by reading. Keep one real test for each mechanism | 8 |
-| TEST-04 | Better ownership makes some race tests unnecessary | Changed. Four of the six join tests stay | 8 |
-| TEST-05 | The same scenario is tested at several levels | Changed. The malformed-command scenario and both chat tests are not duplicates | 8 |
-| TEST-06 | The scripted peer keeps a second copy of the protocol | Changed. The literal bytes are in place. Sharing code is still open | 8 |
+| TEST-01 | Tests observe private state, log lines and real time | One readiness test uses a paused clock. The other timed tests cross real connections, which a paused clock cannot drive | 8 |
+| TEST-02 | The harness is rebuilt in many modules | Fixed. One builder, one gate and one event log, 819 lines fewer | 8 |
+| TEST-03 | Networked tests repeat pure policy decisions | Left. The call phases have their own table tests now, and each networked test that remains is the one real test of its mechanism | 8 |
+| TEST-04 | Better ownership makes some race tests unnecessary | Two start tests are removed. Their bug can no longer be set up. Four of the six join tests stay | 8 |
+| TEST-05 | The same scenario is tested at several levels | Three room tests and four system tests are removed. Each bug was put back and another test caught it. The rest are not duplicates | 8 |
+| TEST-06 | The scripted peer keeps a second copy of the protocol | The second scripted protocol is gone. The scripted peer keeps its own copy on purpose, so a change to the wire format fails a test | 8 |
 | TEST-07 | The CLI repeats the facade and the command schema | The CLI uses the handle directly. The event forwarder and the command list stay, because the review found that replacing them saves no lines | 6 |
-| TEST-08 | Public methods exist only for tests | Confirmed by reading. Narrow them after the call owner lands | 8 |
+| TEST-08 | Public methods exist only for tests | Left. The four observers are what the integration tests watch for states that have no event, such as a room that must not be published yet | 8 |
 
 ## Whole-system findings
 

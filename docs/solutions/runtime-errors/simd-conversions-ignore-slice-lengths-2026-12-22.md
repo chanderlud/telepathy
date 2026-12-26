@@ -20,6 +20,9 @@ tags: [audio, simd, avx2, wasm, bounds]
 
 Finding: [SEC-029](../../findings/2026-12-19-security-audit/SEC-029-safe-wide-i16-to-f32-overruns-a-shorter-output-s.md).
 
+> **Updated 2026-12-26.** The vector code is gone. Every target runs one scalar version, which cost
+> 0.6 µs more per 10 ms frame on x86 when it was measured.
+
 ## Problem
 
 The AVX2 i16 to f32 loop was bounded by the input alone, so safe code could write
