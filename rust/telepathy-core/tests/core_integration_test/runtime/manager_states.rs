@@ -106,6 +106,12 @@ async fn repeated_readiness_waits_follow_identity_changes_without_duplicate_star
             .get_endpoint_info(replacement.public())
             .is_some()
     );
+    // The replacement's Active is emitted after readiness and abandoned if
+    // shutdown ends its iteration before the callback is invoked.
+    assert_eq!(
+        wait_for_states(&log, 5).await,
+        ["Starting", "Active", "Stopped", "Starting", "Active"]
+    );
     handle.shutdown().await;
     assert_eq!(
         log.snapshot(),
@@ -240,6 +246,8 @@ async fn race_state_lifecycle_restart_invokes_manager_states_in_order_past_stall
     let log = ManagerStateLog::default();
     let mut handle = gated_handle(None, &gate, &log);
     start_ready(&mut handle).await;
+    // The restart would abandon an Active that the dispatcher has not invoked yet.
+    assert_eq!(wait_for_states(&log, 2).await, ["Starting", "Active"]);
     let handle = Arc::new(handle);
 
     let restart = {
