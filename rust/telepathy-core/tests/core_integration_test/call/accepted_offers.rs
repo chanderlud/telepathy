@@ -1218,7 +1218,23 @@ async fn a_call_both_sides_placed_moves_to_the_replacement_session() {
 
     call.callee.telepathy.end_call().await;
     call.accepted_at = Instant::now();
-    call.connection.close(0u32.into(), b"path lost");
+    let used_session = call
+        .callee
+        .telepathy
+        .session_id(&call.caller.get_peer_id())
+        .await
+        .expect("the call ended on a live session");
+    // After hanging up, finish the stream and wait for the callee to retire it.
+    // The next dial sorts last and would wait behind a session still being torn down.
+    call.send
+        .get_mut()
+        .finish()
+        .expect("finish the control stream");
+    wait_for_log_line(
+        &["session_cleaned_up", &used_session.to_string()],
+        "the session that carried the hung-up call has retired",
+    )
+    .await;
     call.replace_session().await;
     call.replay_asks_again().await;
     call.shut_down().await;
