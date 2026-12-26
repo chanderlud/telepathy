@@ -21,7 +21,7 @@
 //! | Linux    | ALSA    | OS threads |✅|✅|
 //! | Android  | AAudio  |  OS threads |✅|✅|
 //! | iOS      | CoreAudio  |  OS threads |✅|✅|
-//! | Web      | AudioWorklet/WebAudio | Web Workers |✅|✅|
+//! | Web      | Web Audio | Web Workers |✅|✅|
 //!
 //! ## Module Organization
 //!

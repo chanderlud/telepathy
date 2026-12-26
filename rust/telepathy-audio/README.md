@@ -234,7 +234,6 @@ fn setup_audio(wrapper: WebAudioWrapper) -> Result<(), telepathy_audio::Error> {
 2. **Output**: Uses `build` (no permissions needed)
 3. **Sample Rate**: Fixed at 48kHz for Web Audio API compatibility
 4. **Threading**: Uses Web Workers for processor threads (via `wasm_thread` crate)
-5. **Buffer Management**: Output uses shared `Arc<Mutex<Vec<f32>>>` instead of cpal stream
 
 ### WASM Threading Requirements
 
@@ -251,7 +250,7 @@ Cross-Origin-Embedder-Policy: require-corp
 
 **Main Thread Blocking:**
 
-Blocking operations (like `JoinHandle::join()`) should not be called on the browser's main thread. The library's `Drop` implementations call `join()` on processor threads, so `AudioInputHandle` and `AudioOutputHandle` should be dropped from a Web Worker or async context, not the main thread.
+Blocking operations (like `JoinHandle::join()`) should not be called on the browser's main thread. Dropping an `AudioInputHandle` or `AudioOutputHandle` does not wait for its processor thread, so it is safe there.
 
 **Thread Spawning Overhead:**
 

@@ -538,10 +538,7 @@ impl CallSlot {
     #[cfg(target_family = "wasm")]
     pub(crate) fn web_input_sample_rate(&self) -> Option<u32> {
         let current = self.lock();
-        current
-            .web_input
-            .as_ref()
-            .map(|input| input.sample_rate as u32)
+        current.web_input.as_ref().map(WebAudioWrapper::sample_rate)
     }
 
     // The end of a call.
