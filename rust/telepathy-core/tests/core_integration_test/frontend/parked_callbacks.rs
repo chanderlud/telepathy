@@ -8,23 +8,22 @@
 //! session-3 (session.md).
 
 use crate::common::{
-    CallEndedPark, CallbackCapturingAudioHost, ClientHarness, DEFAULT_SAMPLE_RATE, Observe,
-    PendingAcceptProbe, RecordingEvents, StreamErrorProbe, TwoClientShutdownGuard,
-    assert_call_slot_idle, build_client, build_client_with_accept_probe,
-    build_client_with_call_ended_park, call_state_snapshot, in_process_network_config,
-    init_test_tracing, observe, shared_relay_map, started_handle, wait_for_connected,
-    wait_for_log_line, wait_for_sessions, wait_for_slot_idle,
+    CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, Observe,
+    PendingAcceptProbe, StreamErrorProbe, TwoClientShutdownGuard, assert_call_slot_idle,
+    build_client, build_client_with, build_client_with_accept_probe, call_state_snapshot,
+    init_test_tracing, observe, shared_relay_map, wait_for_connected, wait_for_log_line,
+    wait_for_sessions, wait_for_slot_idle,
 };
-use iroh::{RelayMap, SecretKey};
+use crate::signals::Gate;
+use iroh::SecretKey;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::call::slot::CallSlotState;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig};
-use tokio::sync::Notify;
 use tokio::time::timeout;
 
 /// The observation a [`CallbackPark`] holds inside the frontend.
@@ -48,10 +47,7 @@ enum ParkedCallback {
 struct CallbackPark {
     callback: ParkedCallback,
     armed: Arc<AtomicBool>,
-    entered: Arc<AtomicUsize>,
-    entered_notify: Arc<Notify>,
-    released: Arc<AtomicBool>,
-    released_notify: Arc<Notify>,
+    gate: Gate,
 }
 
 impl CallbackPark {
@@ -59,10 +55,7 @@ impl CallbackPark {
         Self {
             callback,
             armed: Arc::default(),
-            entered: Arc::default(),
-            entered_notify: Arc::default(),
-            released: Arc::default(),
-            released_notify: Arc::default(),
+            gate: Gate::default(),
         }
     }
 
@@ -70,70 +63,32 @@ impl CallbackPark {
         self.armed.store(true, Relaxed);
     }
 
-    async fn wait_entered(&self) {
-        loop {
-            let notified = self.entered_notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.entered.load(Relaxed) >= 1 {
-                return;
-            }
-            notified.await;
-        }
-    }
-
-    fn release(&self) {
-        self.released.store(true, Relaxed);
-        self.released_notify.notify_waiters();
-    }
-
-    async fn wait_released(&self) {
-        let notified = self.released_notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if self.released.load(Relaxed) {
-            return;
-        }
-        self.entered.fetch_add(1, Relaxed);
-        self.entered_notify.notify_waiters();
-        notified.await;
-    }
-
     /// An observation hook that resolves at once until the park is armed, then
-    /// waits for [`Self::release`].
+    /// waits at the gate.
     fn hook<A>(&self) -> Observe<A> {
         let park = self.clone();
         observe(move |_| {
             let park = park.clone();
             Box::pin(async move {
                 if park.armed.load(Relaxed) {
-                    park.wait_released().await;
+                    park.gate.pass().await;
                 }
             })
         })
     }
-}
 
-/// Every observation resolves immediately except the parked one once the park
-/// is armed. Mirrors `recording_callbacks` in `common.rs`, which has no
-/// control point for statistics or chat delivery.
-fn parked_callbacks(
-    call_states: Arc<Mutex<Vec<CallState>>>,
-    park: CallbackPark,
-) -> RecordingEvents {
-    let call_state: Observe<CallState> = observe(move |state| {
-        let call_states = call_states.clone();
-        Box::pin(async move {
-            call_states.lock().unwrap().push(state);
-        })
-    });
-    let mut callbacks = RecordingEvents::default();
-    callbacks.call_state = Some(call_state);
-    match park.callback {
-        ParkedCallback::Statistics => callbacks.statistics = Some(park.hook()),
-        ParkedCallback::MessageReceived => callbacks.message_received = Some(park.hook()),
+    fn spec(&self) -> CallbackSpec {
+        match self.callback {
+            ParkedCallback::Statistics => CallbackSpec {
+                statistics: Some(self.hook()),
+                ..Default::default()
+            },
+            ParkedCallback::MessageReceived => CallbackSpec {
+                message_received: Some(self.hook()),
+                ..Default::default()
+            },
+        }
     }
-    callbacks
 }
 
 fn mock_host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
@@ -143,33 +98,6 @@ fn mock_host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
         MockAudioOutput,
         DEFAULT_SAMPLE_RATE,
     )
-}
-
-async fn build_client_with_park(
-    relay_map: &RelayMap,
-    identity: SecretKey,
-    contacts: Vec<Contact>,
-    codec_config: &CodecConfig,
-    call_states: Arc<Mutex<Vec<CallState>>>,
-    park: CallbackPark,
-) -> ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>> {
-    let network_config = in_process_network_config(0, relay_map);
-    let mock = parked_callbacks(call_states, park);
-    let telepathy = started_handle(
-        &network_config,
-        codec_config,
-        mock_host(),
-        mock,
-        &identity,
-        &contacts,
-    )
-    .await;
-
-    ClientHarness {
-        telepathy,
-        is_active: Arc::new(AtomicBool::new(false)),
-        session_status_probe: Default::default(),
-    }
 }
 
 fn is_call_ended(state: &CallState) -> bool {
@@ -182,7 +110,7 @@ struct ReleaseOnDrop(CallbackPark);
 
 impl Drop for ReleaseOnDrop {
     fn drop(&mut self) {
-        self.0.release();
+        self.0.gate.release();
     }
 }
 
@@ -222,13 +150,14 @@ async fn race_audit_call_video_parked_statistics_post_pins_call_teardown() {
     let accept_probe_b = PendingAcceptProbe::default();
     let park_a = CallbackPark::new(ParkedCallback::Statistics);
 
-    let client_a = build_client_with_park(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
         &codec_config,
+        mock_host(),
         call_states_a.clone(),
-        park_a.clone(),
+        park_a.spec(),
     )
     .await;
     let client_b = build_client_with_accept_probe(
@@ -265,7 +194,7 @@ async fn race_audit_call_video_parked_statistics_post_pins_call_teardown() {
     // Park Alice's statistics collector inside `post` so it cannot observe its
     // cancellation once the call ends.
     park_a.arm();
-    tokio::time::timeout(Duration::from_secs(10), park_a.wait_entered())
+    tokio::time::timeout(Duration::from_secs(10), park_a.gate.wait_entered())
         .await
         .expect("alice's statistics collector parks inside `post` once armed");
 
@@ -338,7 +267,7 @@ struct ParkedChatCall {
 
 impl Drop for ParkedChatCall {
     fn drop(&mut self) {
-        self.park_a.release();
+        self.park_a.gate.release();
         if self.shutdown_done {
             return;
         }
@@ -375,13 +304,14 @@ impl ParkedChatCall {
         let accept_probe_b = PendingAcceptProbe::default();
         let park_a = CallbackPark::new(ParkedCallback::MessageReceived);
 
-        let client_a = build_client_with_park(
+        let client_a = build_client_with(
             relay_map,
             key_a,
             vec![contact_b.clone()],
             &codec_config,
+            mock_host(),
             call_states_a.clone(),
-            park_a.clone(),
+            park_a.spec(),
         )
         .await;
         let client_b = build_client_with_accept_probe(
@@ -435,7 +365,7 @@ impl ParkedChatCall {
             .send_chat(&mut chat)
             .await
             .expect("bob queues the chat line for the active call");
-        tokio::time::timeout(Duration::from_secs(10), call.park_a.wait_entered())
+        tokio::time::timeout(Duration::from_secs(10), call.park_a.gate.wait_entered())
             .await
             .expect("alice's controller parks inside `message_received` once armed");
         call
@@ -443,7 +373,7 @@ impl ParkedChatCall {
 
     fn finish(mut self) {
         self.shutdown_done = true;
-        self.park_a.release();
+        self.park_a.gate.release();
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
                 self.client_a.telepathy.shutdown().await;
@@ -575,18 +505,21 @@ async fn race_audit_call_video_parked_message_received_pins_end_call() {
 async fn race_audit_room_media_shutdown_pinned_by_parked_room_call_ended() {
     init_test_tracing();
     let call_states = Arc::new(Mutex::new(Vec::new()));
-    let call_ended_park = CallEndedPark::new();
+    let call_ended_gate = Gate::default();
     let host = CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new());
     host.panic_input.store(true, Ordering::Relaxed);
     let client = Arc::new(
-        build_client_with_call_ended_park(
+        build_client_with(
             shared_relay_map(),
             SecretKey::generate(),
             vec![],
             &CodecConfig::new(true, true, 5.0),
             host,
             call_states.clone(),
-            call_ended_park.clone(),
+            CallbackSpec {
+                call_ended_gate: Some(call_ended_gate.clone()),
+                ..Default::default()
+            },
         )
         .await,
     );
@@ -596,12 +529,9 @@ async fn race_audit_room_media_shutdown_pinned_by_parked_room_call_ended() {
         .await
         .expect("join_room must return while CallEnded is parked")
         .expect("join_room result");
-    timeout(
-        Duration::from_secs(15),
-        call_ended_park.wait_for_call_ended(),
-    )
-    .await
-    .expect("the controller must reach its terminal CallEnded delivery");
+    timeout(Duration::from_secs(15), call_ended_gate.wait_entered())
+        .await
+        .expect("the controller must reach its terminal CallEnded delivery");
 
     // Step 2: backend ownership is fully released before the parked observation.
     wait_for_slot_idle(&client, "none").await;
@@ -618,7 +548,7 @@ async fn race_audit_room_media_shutdown_pinned_by_parked_room_call_ended() {
     let outcome = timeout(Duration::from_secs(8), shutdown).await;
     let pinned = outcome.is_err();
     // Let the parked callback finish so the test can tear down either way.
-    call_ended_park.release();
+    call_ended_gate.release();
     if let Ok(joined) = outcome {
         let _ = joined;
     }
@@ -672,16 +602,19 @@ async fn race_audit_session_shutdown_waits_for_parked_call_ended_callback() {
     let peer_b = contact_b.get_peer_id();
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let call_ended_park_a = CallEndedPark::new();
+    let call_ended_gate_a = Gate::default();
 
-    let client_a = build_client_with_call_ended_park(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
         &codec_config,
         mock_host(),
         call_states_a.clone(),
-        call_ended_park_a.clone(),
+        CallbackSpec {
+            call_ended_gate: Some(call_ended_gate_a.clone()),
+            ..Default::default()
+        },
     )
     .await;
     let client_b = build_client(
@@ -709,12 +642,9 @@ async fn race_audit_session_shutdown_waits_for_parked_call_ended_callback() {
     tokio::time::timeout(Duration::from_secs(15), client_b.telepathy.end_call())
         .await
         .expect("client_b end_call returns");
-    tokio::time::timeout(
-        Duration::from_secs(15),
-        call_ended_park_a.wait_for_call_ended(),
-    )
-    .await
-    .expect("client_a must reach the parked CallEnded callback");
+    tokio::time::timeout(Duration::from_secs(15), call_ended_gate_a.wait_entered())
+        .await
+        .expect("client_a must reach the parked CallEnded callback");
     wait_for_slot_idle(&client_a, &peer_b.to_string()).await;
     assert_call_slot_idle(
         &client_a,
@@ -731,7 +661,7 @@ async fn race_audit_session_shutdown_waits_for_parked_call_ended_callback() {
         .is_ok();
     // Let the parked callback go so a pinned shutdown can finish for cleanup
     // (a future that already completed must not be polled again).
-    call_ended_park_a.release();
+    call_ended_gate_a.release();
     let completed_after_release = if completed_within_bound {
         None
     } else {

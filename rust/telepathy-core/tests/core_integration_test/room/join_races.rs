@@ -2,9 +2,9 @@
 //! See docs/findings/2026-12-01-core-race-hunt/room_controller.md
 
 use crate::common::{
-    CallbackCapturingAudioHost, ClientHarness, DeviceSelectionOperation, DeviceSelectionProbe,
-    InputSampleRateGate, MOCK_DEVICE_ID, StreamErrorProbe, build_client, call_state_snapshot,
-    init_test_tracing, shared_relay_map,
+    CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DeviceSelectionOperation,
+    DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID, ManagerLifecycle, StreamErrorProbe,
+    build_client, build_client_with, call_state_snapshot, init_test_tracing, shared_relay_map,
 };
 use iroh::SecretKey;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -757,14 +757,13 @@ async fn dropped_join_after_spawn_keeps_slot_until_controller_finishes_input_set
 
 #[tokio::test(flavor = "multi_thread")]
 async fn manager_iteration_change_during_input_setup_preserves_hangup() {
-    use crate::common::{ManagerLifecycle, build_client_with_options};
     use telepathy_core::internal::error::{Error, ErrorKind};
 
     init_test_tracing();
     let key = SecretKey::generate();
     let gate = InputOpenGate::default();
     let states = Arc::new(Mutex::new(Vec::new()));
-    let client = build_client_with_options(
+    let client = build_client_with(
         shared_relay_map(),
         key.clone(),
         vec![],
@@ -777,8 +776,10 @@ async fn manager_iteration_change_during_input_setup_preserves_hangup() {
             input_open_gate: gate.clone(),
         },
         states.clone(),
-        None,
-        ManagerLifecycle::RevisionCycles(2),
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::RevisionCycles(2),
+            ..Default::default()
+        },
     )
     .await;
 

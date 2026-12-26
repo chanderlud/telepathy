@@ -2,22 +2,19 @@
 //! See docs/findings/2026-12-01-core-race-hunt/protocol_transport.md
 
 use crate::common::{
-    ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, SessionStatusProbe, build_client,
-    in_process_network_config, init_test_tracing, recording_callbacks, shared_relay_map,
-    started_handle, wait_for_connected, wait_for_initial_sessions, wait_for_log_line,
+    CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, Observed, build_client, build_client_with,
+    init_test_tracing, observe, shared_relay_map, wait_for_connected, wait_for_initial_sessions,
+    wait_for_log_line,
 };
 use crate::scripted_peer::{ScriptedAttachment, ScriptedControl, ScriptedFrame, ScriptedPeer};
+use crate::signals::EventLog;
 use iroh::SecretKey;
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::call::slot::CallSlotState;
 use telepathy_core::types::{CallState, CodecConfig};
 use telepathy_core::types::{ChatFile, Contact, ReceivedChat};
-use tokio::sync::Notify;
 
 /// Capacity of one call's chat queue (`call::port::CALL_CHAT_CAPACITY`).
 const SESSION_CHAT_CHANNEL_CAPACITY: usize = 8;
@@ -137,59 +134,19 @@ fn named<'a>(attachments: impl Iterator<Item = &'a ChatFile>) -> Vec<(String, Ve
         .collect()
 }
 
-#[derive(Clone, Default)]
-struct ChatProbe {
-    messages: Arc<Mutex<Vec<RecordedChat>>>,
-    changed: Arc<Notify>,
+fn recorded(message: &ReceivedChat) -> RecordedChat {
+    (message.text.clone(), named(message.attachments.iter()))
 }
 
-impl ChatProbe {
-    fn record(&self, message: &ReceivedChat) {
-        self.messages
-            .lock()
-            .unwrap()
-            .push((message.text.clone(), named(message.attachments.iter())));
-        self.changed.notify_waiters();
-    }
-
-    fn len(&self) -> usize {
-        self.messages.lock().unwrap().len()
-    }
-
-    fn snapshot(&self) -> Vec<String> {
-        let messages = self.messages.lock().unwrap();
-        messages.iter().map(|(text, _)| text.clone()).collect()
-    }
-
-    fn attachments(&self) -> Vec<Vec<(String, Vec<u8>)>> {
-        let messages = self.messages.lock().unwrap();
-        messages
-            .iter()
-            .map(|(_, attachments)| attachments.clone())
-            .collect()
-    }
-
-    /// Waits (bounded) until at least `expected` chat messages arrived.
-    async fn wait_for_count(&self, expected: usize) -> bool {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let notified = self.changed.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.len() >= expected {
-                return true;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return false;
-            }
-            if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                return self.len() >= expected;
-            }
-        }
-    }
+fn texts(received: &EventLog<RecordedChat>) -> Vec<String> {
+    let received = received.snapshot().into_iter();
+    received.map(|(text, _)| text).collect()
 }
 
-type ChatCallbackFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+fn attachments(received: &EventLog<RecordedChat>) -> Vec<Vec<(String, Vec<u8>)>> {
+    let received = received.snapshot().into_iter();
+    received.map(|(_, attachments)| attachments).collect()
+}
 
 /// Client whose chat event handler is `on_message`.
 async fn build_chat_client(
@@ -197,46 +154,28 @@ async fn build_chat_client(
     contacts: Vec<Contact>,
     codec_config: &CodecConfig,
     call_states: Arc<Mutex<Vec<CallState>>>,
-    on_message: impl Fn(ReceivedChat) -> ChatCallbackFuture + Send + Sync + 'static,
+    on_message: impl Fn(ReceivedChat) -> Observed + Send + Sync + 'static,
 ) -> ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>> {
-    let session_status_probe = SessionStatusProbe::default();
-    let is_active = Arc::new(AtomicBool::new(false));
-    let is_relayed = Arc::new(AtomicBool::new(false));
-    let callbacks = recording_callbacks(
-        is_active.clone(),
-        is_relayed.clone(),
-        call_states,
-        None,
-        ManagerLifecycle::Single,
-        None,
-        None,
-        None,
-        Some(session_status_probe.clone()),
-    )
-    .with_message_received(on_message);
-
-    let network_config = in_process_network_config(0, shared_relay_map());
     let host = MockAudioHost::new(
         MockAudioInput::default(),
         DEFAULT_SAMPLE_RATE,
         MockAudioOutput,
         DEFAULT_SAMPLE_RATE,
     );
-    let telepathy = started_handle(
-        &network_config,
+    let spec = CallbackSpec {
+        message_received: Some(observe(on_message)),
+        ..Default::default()
+    };
+    build_client_with(
+        shared_relay_map(),
+        identity,
+        contacts,
         codec_config,
         host,
-        callbacks,
-        &identity,
-        &contacts,
+        call_states,
+        spec,
     )
-    .await;
-
-    ClientHarness {
-        telepathy,
-        is_active,
-        session_status_probe,
-    }
+    .await
 }
 
 /// Client whose chat events are recorded into `probe`.
@@ -245,15 +184,15 @@ async fn build_chat_probed_client(
     contacts: Vec<Contact>,
     codec_config: &CodecConfig,
     call_states: Arc<Mutex<Vec<CallState>>>,
-    probe: ChatProbe,
+    received: EventLog<RecordedChat>,
 ) -> ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>> {
     build_chat_client(
         identity,
         contacts,
         codec_config,
         call_states,
-        move |message: ReceivedChat| -> ChatCallbackFuture {
-            probe.record(&message);
+        move |message| {
+            received.record(recorded(&message));
             Box::pin(async {})
         },
     )
@@ -293,7 +232,7 @@ async fn race_protocol_transport_stale_chat_is_flushed_on_the_next_call() {
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let chat_probe_b = ChatProbe::default();
+    let chat_probe_b = EventLog::default();
     let client_a = build_client(
         relay_map,
         key_a,
@@ -364,7 +303,7 @@ async fn race_protocol_transport_stale_chat_is_flushed_on_the_next_call() {
         .expect("send_chat inside an active call must return promptly")
         .expect("chat inside an active call is accepted");
     // The session channel is FIFO, so a flushed stale message would arrive first.
-    let delivered = chat_probe_b.wait_for_count(1).await;
+    let delivered = chat_probe_b.wait_for_len(1).await;
 
     client_a.telepathy.end_call().await;
     client_a.telepathy.shutdown().await;
@@ -372,7 +311,7 @@ async fn race_protocol_transport_stale_chat_is_flushed_on_the_next_call() {
 
     assert!(delivered, "the in-call chat must reach B");
     assert_eq!(
-        chat_probe_b.snapshot(),
+        texts(&chat_probe_b),
         vec![live_text.to_string()],
         "BUG protocol_transport-2: B must receive only the chat sent during this call; chat \
          queued outside a call must not be flushed into a later call"
@@ -560,8 +499,8 @@ async fn large_attachments_sent_at_the_same_time_both_arrive() {
     let contact_b = Contact::new("Marisol Ibáñez".to_string(), key_b.public().to_string()).unwrap();
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let chat_probe_a = ChatProbe::default();
-    let chat_probe_b = ChatProbe::default();
+    let chat_probe_a = EventLog::default();
+    let chat_probe_b = EventLog::default();
     let client_a = build_chat_probed_client(
         key_a,
         vec![contact_b.clone()],
@@ -612,10 +551,8 @@ async fn large_attachments_sent_at_the_same_time_both_arrive() {
     );
     sent_by_a.unwrap();
     sent_by_b.unwrap();
-    let (arrived_at_a, arrived_at_b) = tokio::join!(
-        chat_probe_a.wait_for_count(1),
-        chat_probe_b.wait_for_count(1)
-    );
+    let (arrived_at_a, arrived_at_b) =
+        tokio::join!(chat_probe_a.wait_for_len(1), chat_probe_b.wait_for_len(1));
 
     assert!(
         arrived_at_a && arrived_at_b,
@@ -623,11 +560,11 @@ async fn large_attachments_sent_at_the_same_time_both_arrive() {
     );
     // `assert_eq!` would print the megabytes.
     assert!(
-        chat_probe_b.attachments() == [coast],
+        attachments(&chat_probe_b) == [coast],
         "b gets a's file whole"
     );
     assert!(
-        chat_probe_a.attachments() == [garden],
+        attachments(&chat_probe_a) == [garden],
         "a gets b's file whole"
     );
     client_a.telepathy.end_call().await;
@@ -650,7 +587,7 @@ struct ScriptedChat {
     client: ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>,
     contact: Contact,
     peer: ScriptedPeer,
-    texts: ChatProbe,
+    texts: EventLog<RecordedChat>,
     received: Arc<Mutex<Vec<ReceivedChat>>>,
 }
 
@@ -669,7 +606,7 @@ impl ScriptedChat {
         let contact =
             Contact::new("Nguyễn Thị Minh".into(), peer_key.public().to_string()).unwrap();
         let states = Arc::new(Mutex::new(Vec::new()));
-        let texts = ChatProbe::default();
+        let texts = EventLog::default();
         let received = Arc::new(Mutex::new(Vec::new()));
         let client = build_chat_client(
             client_key,
@@ -679,10 +616,10 @@ impl ScriptedChat {
             {
                 let texts = texts.clone();
                 let received = Arc::clone(&received);
-                move |message: ReceivedChat| -> ChatCallbackFuture {
+                move |message: ReceivedChat| -> Observed {
                     let mut received = received.lock().unwrap();
                     received.push(message);
-                    texts.record(received.last().unwrap());
+                    texts.record(recorded(received.last().unwrap()));
                     Box::pin(async {})
                 }
             },
@@ -731,8 +668,8 @@ impl ScriptedChat {
             .await;
 
         // Messages arrive in order, so the first one was handled by now.
-        assert!(self.texts.wait_for_count(1).await, "the call continues");
-        let lengths: Vec<_> = self.texts.snapshot().iter().map(String::len).collect();
+        assert!(self.texts.wait_for_len(1).await, "the call continues");
+        let lengths: Vec<_> = texts(&self.texts).iter().map(String::len).collect();
         assert_eq!(lengths, [ordinary.len()], "only the ordinary message");
         assert_eq!(
             self.client.telepathy.call_slot().current(),
@@ -882,7 +819,7 @@ async fn a_message_at_every_limit_is_sent_and_received() {
             attachments: vec![attachment; MAX_ATTACHMENTS],
         })
         .await;
-    assert!(chat.texts.wait_for_count(1).await);
+    assert!(chat.texts.wait_for_len(1).await);
     {
         let received = chat.received.lock().unwrap();
         assert_eq!(received[0].text, text);
