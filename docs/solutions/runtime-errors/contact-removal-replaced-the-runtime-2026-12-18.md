@@ -25,6 +25,9 @@ Findings: ux-2 / facade-1 of the
 fixed by phase 3 of the
 [fix plan](../../plans/2026-12-18-002-fix-network-race-audit-findings-plan.md#phase-3-removing-a-contact-retires-only-that-contact).
 
+> **Updated 2026-12-26.** The peer's token also stands for its revision now. A start remembers the token
+> it was recorded under, and a contact that was removed and added back has another one.
+
 ## Problem
 
 `TelepathyHandle::stop_session`, which the app calls when a contact is deleted,
