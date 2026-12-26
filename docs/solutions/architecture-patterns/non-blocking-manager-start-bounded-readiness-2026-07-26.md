@@ -135,6 +135,9 @@ runApp(...);  // scheduled after the await — window appears late
 
 **After (non-blocking with bounded downstream wait):**
 
+Since 2026-12-22 the app has no `startSession` loop at startup. It passes its contacts to
+`setIdentity`, and the manager dials them when it starts.
+
 ```rust
 // flutter.rs — returns immediately, Active observed via callback
 pub async fn start_manager(&mut self) {

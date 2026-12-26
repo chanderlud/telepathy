@@ -48,13 +48,19 @@ several orderings where the offer was lost:
 
 ## Solution
 
+> **Updated 2026-12-22.** The user's acceptance is now part of the offer's record and ends with its
+> call ([details](acceptance-outlives-its-call-2026-12-22.md)). An accepted call whose session is
+> replaced keeps its slot until the caller re-drives the offer, so the frontend no longer sees it end
+> ([details](accepted-call-ends-during-collision-2026-12-22.md)). Every session that ends now waits up
+> to a second for its last messages to arrive, which used to apply only to a replacement goodbye.
+
 - **Offer ids.** `Hello` carries an `offer_id`. A call re-driven on a collision
   replacement keeps its call-slot generation and therefore its offer id; a new
   call gets a fresh one. The callee records the offer id when the user accepts
-  (`AcceptedAnswerRegistry`) and answers a later `Hello` with the same id
-  without prompting, within the offer window (`HELLO_TIMEOUT`). This needs no
-  knowledge of how the old session or call ended (orderings 2 and 5), and a
-  genuinely new call from the same peer still prompts.
+  in `IncomingOffers` and answers a `Hello` with the same id on another session
+  without prompting, within the offer window (`HELLO_TIMEOUT`). The acceptance
+  stands only while a lost session is the reason the call stopped (orderings 2
+  and 5). A new call from the same peer still prompts.
 - **Hold the HelloAck for a winning dial.** `InFlightDials` tracks our outbound
   dials until they fail or their session has resolved its collision. A peer
   whose own dial is still connecting and will win the tiebreaker neither sends
@@ -74,16 +80,17 @@ several orderings where the offer was lost:
 
 ## Tests
 
-All in `call/lifecycle.rs`, each built to force one ordering deterministically
-with probes and gates:
+In `call/lifecycle.rs` unless noted, each built to force one ordering
+deterministically:
 
-- `callee_replacement_keeps_caller_offer_until_slow_replacement_installs` (1)
+- `offer_protocol_caller_keeps_its_offer_until_a_slow_replacement_arrives` in
+  `call/offer_protocol.rs` (1)
 - `accept_on_session_replaced_by_own_dial_answers_redriven_call` and
   `accept_on_session_replaced_by_caller_dial_answers_redriven_call` (2)
 - `caller_holds_hello_ack_while_its_winning_dial_connects` and
   `callee_holds_hello_ack_while_its_winning_dial_connects` (3)
 - `redriven_call_waits_for_superseded_accepted_call_instead_of_busy` (4)
-- `redriven_offer_reaches_callee_before_callers_goodbye` (5)
+- `redriven_offer_reconnects_a_callee_that_already_accepted` (5)
 
 ## Bounds
 

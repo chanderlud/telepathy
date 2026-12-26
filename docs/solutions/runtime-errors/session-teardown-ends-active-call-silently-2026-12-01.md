@@ -46,9 +46,10 @@ outcome described here still applies to it
   replacement for the peer (`session_teardown_outcome`). `call_handshake` then emits
   `CallEnded("The session was stopped", false)` after the slot release, as on every other
   terminal path.
-- A session replaced by a collision winner keeps ending its call silently: the caller
-  re-drives the same offer on the replacement, which answers it without a second prompt
-  (`call_lifecycle::redriven_offer_reaches_callee_before_callers_goodbye`). The map
+- A call whose session a collision winner replaced used to report no end. Since 2026-12-22 an
+  accepted call is held until the caller re-drives the same offer on the replacement, and
+  reports one end if that never happens. A call that cannot be held reports its end at once
+  ([accepted-call-ends-during-collision](accepted-call-ends-during-collision-2026-12-22.md)). The map
   relation is the discriminator because collision installs publish the replacement before
   tearing the old session down, while `reset_sessions` and `stop_session` remove the entry
   first.

@@ -69,11 +69,11 @@ manual interruption.
 
 Ignored integration repros make race reports actionable. Two product failures
 from this validation now have deterministic real-path Rust reproductions:
-`caller_cancel_during_glare_allows_immediate_room_join_without_second_prompt`
+`offer_protocol_hang_up_between_sessions_is_withdrawn_on_the_replacement`
 and
 `prompt_cancellation_then_manager_restart_promotes_replacement_and_connects`.
-Their ignored attributes state current broken behavior, so they document known
-regressions without making default integration runs fail.
+Both were ignored, with the broken behavior in the attribute, until their fixes
+landed. They now run by default.
 
 ## When to Apply
 

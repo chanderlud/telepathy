@@ -37,7 +37,7 @@ An uncoordinated collision test was also insufficient: remote bootstrap could wi
 
 ## Solution
 
-The deferred listener now races candidate cancellation and connection closure against stream acceptance in [`core.rs`](../../../rust/telepathy-core/src/internal/core.rs):
+The deferred listener now races candidate cancellation and connection closure against stream acceptance in [`bootstrap.rs`](../../../rust/telepathy-core/src/internal/session/bootstrap.rs):
 
 ```rust
 select! {
@@ -56,7 +56,7 @@ The integration regression [`shutdown_cancels_deferred_listener_candidate_before
 
 Candidate cancellation is now polled while the listener waits for an incoming stream. Reset or shutdown can therefore resolve the candidate even when its peer never bootstraps transport. The connection is closed and the task returns, releasing deferred work before manager teardown waits on it.
 
-This fixes only the collision-deferred listener path. Normal session bootstrap remains separate because it has no deferred-candidate cancellation lease.
+This fixes only the collision-deferred listener path. Normal session bootstrap has no deferred-candidate cancellation lease. Since 2026-12-22 it watches the session's own cancellation ([details](silent-peer-holds-session-teardown-2026-12-22.md)).
 
 ## Prevention
 

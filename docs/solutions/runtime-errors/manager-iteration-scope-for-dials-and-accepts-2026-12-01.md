@@ -52,6 +52,10 @@ the UI showed a connected session on a dead endpoint.
 > workers now race a per-peer token alongside the iteration scope, and `admit`
 > refuses a cancelled one. See
 > [contact-removal-replaced-the-runtime](contact-removal-replaced-the-runtime-2026-12-18.md).
+>
+> **Update (2026-12-22).** The `get_contact` lookup is gone, so an accept no longer waits
+> for the frontend before it publishes. The check under publication stays. See
+> [core-decides-who-may-open-a-session](core-decides-who-may-open-a-session-2026-12-22.md).
 
 - `session_manager` creates `iteration_scope`, a child of the runtime's
   `CancellationToken`, and cancels it as the first teardown step. It is
@@ -74,7 +78,7 @@ completes) or takes it after the drain and sees the cancelled scope. Deferred
 collision candidates already re-check that their predecessor is still in the
 map, which the drain also invalidates. Checking the token after the last
 `await` (rather than at the call site) matters because `initialize_session`
-itself awaits `get_contact` before taking the lock.
+itself awaited `get_contact` before taking the lock.
 
 ## Prevention
 
@@ -88,6 +92,5 @@ itself awaits `get_contact` before taking the lock.
 ## Test coverage
 
 - `race_manager_dials_parked_connecting_dial_survives_manager_teardown`
-- `race_manager_dials_parked_incoming_accept_survives_manager_teardown`
-- `race_session_collision_incoming_accept_publishes_ghost_session_after_iteration_cancel`
-- `race_session_collision_stop_session_lets_parked_incoming_session_survive`
+- `a_session_whose_scope_was_cancelled_is_not_published` in `directory/tests.rs`, for an accept
+  that reaches publication after its iteration ended

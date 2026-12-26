@@ -37,6 +37,10 @@ the map holds a different (replacement) session for it, log
 `outgoing_call_left_to_replacement` and return without a callback. Other stale cases
 keep the existing `CallEnded`.
 
+Since 2026-12-23 no stale case reports anything, and the event is
+`outgoing_call_skipped_without_slot`. Whoever released the call's slot has reported its end
+([rule](accepted-call-ends-during-collision-2026-12-22.md)).
+
 ## Prevention
 
 - A session that learns it is no longer current should defer to whichever session owns

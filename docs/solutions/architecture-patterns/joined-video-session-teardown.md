@@ -46,7 +46,7 @@ A caller can abandon a stop request at any await. If that request holds the only
 
 `VideoSessions::install` takes an unstarted worker future, so a stale launch is dropped before it can open a stream or start a process. Flutter applies lifecycle events directly, keyed by session: non-terminal events add or update a session for the active direct call, and the terminal event removes it.
 
-See the session tests in [the session table tests](../../../rust/telepathy-core/src/internal/video/tests.rs) and the coordinator tests in [the call video tests](../../../rust/telepathy-core/src/internal/core/video_call/tests.rs).
+See the session tests in [the session table tests](../../../rust/telepathy-core/src/internal/video/tests.rs) and the coordinator tests in [the call video tests](../../../rust/telepathy-core/src/internal/video/call/tests.rs).
 
 ## Related
 

@@ -48,10 +48,13 @@ Candidate cancellation must interrupt every parked network wait so manager reset
 ## Call Lifecycle
 
 ### Call Slot
-The single global call ownership token. States: `Idle`, `PendingOutgoing`, `PendingIncoming`, `ActiveDirect`, `RoomCall`, `AudioTest`.
+The single global call ownership token. States: `Idle`, `PendingOutgoing`, `PendingIncoming`, `ActiveDirect`, `AwaitingRedrive`, `RoomCall`, `AudioTest`, `IdentitySwitch`. On the web it also owns the microphone from when a call opens it until the call's audio takes it.
 
 ### Call-Slot Generation
-A monotonic token bumped on every idle-to-non-idle transition and preserved across a simultaneous-dial match. Exact-generation release ensures a stale holder can never release a re-acquired slot. The hang-up and start permits a session carries name it, so one that outlives its call is discarded when the session reads it.
+A monotonic token bumped on every idle-to-non-idle transition and preserved across a simultaneous-dial match and while a call is held. Exact-generation release ensures a stale holder can never release a re-acquired slot. The start permit a session carries names it, and so does a hang-up, which the call slot records itself. One that outlives its call has no effect on the next.
+
+### Hang-Up
+The user's end of a direct call, recorded on the call slot for the generation it was meant for. It reaches whichever session carries the call and keeps the call from being held or from becoming active. An offer accepted just before is declined. The call then ends without an event, because the frontend already knows. Any other end is reported once, by whoever released the slot.
 
 ### Start Permit
 The signal a public call start leaves on the peer's session inside the same directory turn that acquired or matched the call slot. It names the call-slot generation it was issued for, and the session honours it only while that generation still holds the slot pending for the reader's use (the idle loop dialing, an open accept prompt answering). A start cancelled before its turn changes nothing; after the turn the session owns the call and the user ends it with `end_call`.
@@ -59,11 +62,21 @@ The signal a public call start leaves on the peer's session inside the same dire
 ### Call Offer
 One attempt to start a direct or room call, named by the `offer_id` in its `Hello`. Every answer (`HelloAck`, `Reject`, `Busy`) and the caller's `Withdraw` names the offer it belongs to, so either side ignores a message for an offer it has moved past. A call re-driven on a collision replacement keeps its offer id.
 
+The callee records when an offer arrived and whether the caller withdrew it. The user's acceptance is kept in the call slot with the generation of the call it was given for, so it answers only its own offer and ends with that call. Calling a peer accepts an offer from that peer which crosses the call, for as long as the call lasts. If the call loses its session, the acceptance also answers the same offer on a different session, for `HELLO_TIMEOUT` from the user's answer. After that, the same offer asks the user again.
+
+### Held Call
+A direct call the user accepted whose session was lost, connected or not yet, waiting for the caller to re-drive its offer on another session. It keeps the call slot in `AwaitingRedrive`, so other callers get `Busy`, and the frontend keeps showing it. It resolves once. The re-driven offer continues the call unnoticed, a local hang-up ends it without an event, and anything else, including the acceptance expiring, ends it with one `CallEnded`.
+
 ### Offer Deadline
-Each side keeps one deadline per offer and never restarts it. The callee's runs `HELLO_TIMEOUT` from when any session of the peer first received the `Hello` (a deferred candidate's buffered `Hello` included), and covers the prompt, its transfer and its parked reaper; on expiry the callee releases the slot and sends `Reject` with reason `Unanswered`. The caller's runs from its first `Hello` write and is strictly longer (`HELLO_TIMEOUT` plus a margin, plus ten seconds when it sent a ringtone), so expiry is normally decided and reported by the callee.
+Each side keeps one deadline per offer and never restarts it. The callee's runs `HELLO_TIMEOUT` from when any session of the peer first received the `Hello` (a deferred candidate's buffered `Hello` included), and covers the prompt, its transfer and its parked reaper, but not an offer the user accepted; on expiry the callee releases the slot and sends `Reject` with reason `Unanswered`. The caller's runs from its first `Hello` write and is strictly longer (`HELLO_TIMEOUT` plus a margin, plus ten seconds when it sent a ringtone), so expiry is normally decided and reported by the callee.
 
 ### Parked Accept Prompt
-A pending incoming-call prompt displaced when the callee's own outbound dial wins a collision mid-prompt. The platform prompt stays open in the transfer registry; the replacement session's re-driven negotiation for the same offer adopts it. Expires at its offer's deadline if never adopted, and closes at once on a `Withdraw` for that offer from any session of the peer.
+A pending incoming-call prompt displaced when the callee's own outbound dial wins a collision mid-prompt. The platform prompt stays open in the transfer registry; the replacement session's re-driven negotiation for the same offer adopts it. Expires at its offer's deadline if never adopted, and closes at once on a `Withdraw` for that offer from any session of the peer. Expiring counts as unanswered for the Prompt Pause.
+
+It holds an offer the user has not answered. An offer the user already accepted becomes a Held Call instead.
+
+### Prompt Pause
+The time during which a contact's direct offers are declined without a prompt. It starts at two seconds when the user declines the contact or does not answer, and doubles to a minute. Prompts the caller gives up on count from the third in a row. Accepting a call from the contact or calling it ends the pause.
 
 ## Room Lifecycle
 
@@ -127,7 +140,7 @@ The two flavors of a connected Session. A direct connection runs peer-to-peer; a
 The string-encoded public key that identifies a user on the network. Every Contact and every room member is referenced by peer ID; user input carrying one is validated before use.
 
 ### Contact
-A saved peer — nickname plus Peer ID — for direct one-to-one calls. Adding a contact also establishes its Session. Contacts double as the nickname source anywhere a peer ID is displayed, including room member lists.
+A saved peer — nickname plus Peer ID — for direct one-to-one calls. Adding a contact also establishes its Session. The core admits an incoming connection only from a contact of the identity it runs or a member of the current room. Contacts double as the nickname source anywhere a peer ID is displayed, including room member lists.
 
 ## Sharing
 

@@ -21,6 +21,10 @@ tags: [end-call, notify, permit, call-slot-generation, accept-prompt, concurrenc
 
 # A Hang-Up Permit Must Not Outlive the Call It Was Raised For
 
+> Since 2026-12-22 no permit is left. `CallSlot::hang_up` records the hang-up on the slot, under the
+> generation it targets, and every consumer waits on `CallSlot::hang_up_requested`. A permit on one session
+> was lost when the call moved to another. The rule below still holds, and the slot now enforces it.
+
 Findings: [call_negotiation-1](../../findings/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-1-an-end_call-during-the-remote-hangup-teardown-window-latches-a-permit-that-ends-the-next-call-silently),
 [call_negotiation-2](../../findings/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-2-end_call-while-an-offer-is-ringing-is-ignored-and-then-ends-the-call-the-user-accepts).
 
