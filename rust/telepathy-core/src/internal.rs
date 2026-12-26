@@ -12,7 +12,7 @@ pub mod session;
 pub(crate) mod video;
 
 use crate::AudioDevice;
-use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
+use crate::internal::call::slot::{CallSlot, CallSlotLease, CallSlotSnapshot, CallSlotState};
 use crate::internal::call::{CallPorts, DirectCalls, session_stopped_notice};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{CallStart, CurrentDirectory, RoomSessions};
@@ -507,12 +507,14 @@ where
                     ready?;
                 }
             }
-            let Some(owner) = call_slot.try_acquire_with_snapshot(CallSlotState::AudioTest) else {
+            let Some(lease) = CallSlotLease::acquire(&call_slot, CallSlotState::AudioTest) else {
                 return Err(ErrorKind::CallAlreadyActive.into());
             };
+            let owner = lease.owner();
+            // Dropped in this order however the test ends, also when its caller drops it: a
+            // test requested once the slot is free must not find this one registered.
+            let _running = (registration, lease);
             if end_call.notified().now_or_never().is_some() {
-                drop(registration);
-                call_slot.release();
                 return Ok(());
             }
 
@@ -520,10 +522,7 @@ where
             let result =
                 Self::run_audio_test(&devices, &callbacks, owner, peer_id, &end_call).await;
 
-            let reset = audio.reset_peer_output_volume(&peer_id);
-            drop(registration);
-            call_slot.release();
-            reset?;
+            audio.reset_peer_output_volume(&peer_id)?;
             result
         }
     }
