@@ -2272,6 +2272,44 @@ async def test_hang_up_during_a_network_cut_stops_the_ringing(
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_hang_up_right_before_a_manager_restart_stops_the_ringing(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+) -> None:
+    """Saving network settings restarts the caller's manager, also just after a hang-up."""
+    _ = topology, profile
+    alice = cli_pair["alice"]
+    bob = cli_pair["bob"]
+    await _connect_pair_sessions(alice, bob)
+    # The app pauses a caller that gives up on more calls in a row.
+    for round_index in range(3):
+        bob_index = len(bob.stdout_lines())
+        await _send_ok(alice, "alice", {"cmd": "start_call", "args": {"contact_id": "bob"}})
+        prompt = await _wait_for_message_since(
+            bob,
+            bob_index,
+            lambda message: message.get("type") == "accept_call_prompt",
+            timeout=30.0,
+            description=f"bob rings in round {round_index}",
+        )
+
+        await _send_ok(alice, "alice", {"cmd": "end_call", "args": {}})
+        await _send_ok(alice, "alice", {"cmd": "restart_manager", "args": {}}, timeout=30.0)
+
+        # An offer expires by itself after ten seconds.
+        await _wait_for_message_since(
+            bob,
+            bob_index,
+            lambda message: message.get("type") == "accept_call_canceled"
+            and message.get("request_id") == prompt["request_id"],
+            timeout=5.0,
+            description=f"bob stops ringing in round {round_index}",
+        )
+
+
 # When the peer hangs up after both users have called each other, while the winning
 # connection takes over. The outcome depends on what arrives first.
 CROSSED_HANG_UP_OFFSETS = (0.0, 0.01, 0.05, 0.2)

@@ -93,8 +93,10 @@ impl WithdrawnOffers {
         self.inner.lock().unwrap().remove(&peer);
     }
 
-    pub(crate) fn clear_all(&self) {
-        self.inner.lock().unwrap().clear();
+    /// Takes over what the sessions of `earlier` may not have delivered.
+    pub(super) fn continue_from(&self, earlier: &Self) {
+        let earlier = std::mem::take(&mut *earlier.inner.lock().unwrap());
+        self.inner.lock().unwrap().extend(earlier);
     }
 }
 
@@ -344,6 +346,14 @@ mod tests {
                 assert!(withdrawn.take_unsent(peer, told).is_empty());
             }
         }
+
+        // The manager restarts.
+        let after_restart = WithdrawnOffers::default();
+        after_restart.continue_from(&withdrawn);
+        assert!(withdrawn.take_unsent(peer, Uuid::new_v4()).is_empty());
+        assert_eq!(after_restart.take_unsent(peer, Uuid::new_v4()), [OFFER]);
+        assert!(after_restart.take_unsent(peer, carried).is_empty());
+        let withdrawn = after_restart;
 
         tokio::time::advance(REDRIVE_WINDOW).await;
         assert!(withdrawn.take_unsent(peer, Uuid::new_v4()).is_empty());

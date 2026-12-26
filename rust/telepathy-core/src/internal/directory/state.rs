@@ -517,7 +517,6 @@ impl DirectoryState {
             session.stop_session.cancel();
         }
         self.candidates.cancel_all();
-        self.withdrawn.clear_all();
         self.incoming_offers.clear_all();
         self.call_slot.abandon(None);
         self.outbound.clear();
