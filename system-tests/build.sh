@@ -9,3 +9,8 @@ cd "${RUST_DIR}"
 cargo build --locked --package telepathy-cli
 
 echo "CLI_BINARY=${RUST_DIR}/target/debug/telepathy-cli"
+
+if [[ "${1:-}" == "--browser" ]]; then
+  cargo build --locked --package telepathy_core --no-default-features --features native \
+    --example disconnecting_caller
+fi
