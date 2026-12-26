@@ -2227,6 +2227,38 @@ async fn read_until_the_stream_ends(
     .flatten()
 }
 
+/// The manager restarts twice. A hang-up between the two restarts still reaches the peer
+/// after the second one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_restart_repeats_a_hang_up_of_the_second_iteration() {
+    let mut call = ScriptedCall::connected().await;
+    let first = call.place_call().await;
+    call.callee.telepathy.end_call().await;
+    call.callee.telepathy.restart_manager().await.unwrap();
+
+    let session = open_scripted_session(&call.endpoint, call.callee_id).await;
+    (call.connection, call.send, call.recv) = session;
+    let caller = call.caller.get_peer_id();
+    let deadline = Instant::now() + PROMPTLY;
+    while call.callee.telepathy.session_id(&caller).await.is_none() {
+        assert!(Instant::now() < deadline, "the app has no session again");
+        sleep(Duration::from_millis(10)).await;
+    }
+    let second = call.place_call().await;
+    call.callee.telepathy.end_call().await;
+    call.callee.telepathy.restart_manager().await.unwrap();
+
+    let (_connection, _send, mut recv) =
+        open_scripted_session(&call.endpoint, call.callee_id).await;
+    // The peer can still ring for the first offer too, which is then withdrawn first.
+    let mut told = read_scripted_control(&mut recv).await;
+    if told == (ScriptedControl::Withdraw { offer_id: first }) {
+        told = read_scripted_control(&mut recv).await;
+    }
+    assert_eq!(told, ScriptedControl::Withdraw { offer_id: second });
+    call.shut_down().await;
+}
+
 /// The user hangs up and saves new network settings, which restarts the manager. The peer may
 /// not have read the withdrawal before its connection failed.
 #[tokio::test(flavor = "multi_thread")]
