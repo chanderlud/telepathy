@@ -30,25 +30,25 @@ The findings marked "fixed" have been repaired, see [Progress](#progress). The o
 
 | What a user sees | Evidence | Finding |
 | --- | --- | --- |
-| Two people call each other at the same moment, one directly and one through a room. One ends up in a room and the other in a direct call, each shown as connected | 96 of 300 rounds between two real clients | SESS-03 |
-| Members of two different rooms appear in each other's room | 36 of 300 rounds between two real clients | SESS-03 |
+| Two people call each other at the same moment, one directly and one through a room. One ends up in a room and the other in a direct call, each shown as connected | 96 of 300 rounds between two real clients | SESS-03, fixed |
+| Members of two different rooms appear in each other's room | 36 of 300 rounds between two real clients | SESS-03, fixed |
 | The microphone or noise suppression is changed while the call rings, and the other side hears the wrong pitch. A 440 Hz tone arrives near 1,310 Hz | 3 of 3 runs. Needs microphones with different sample rates | MEDIA-03, AUDIO-06, fixed |
 | A 22.05 kHz microphone with noise suppression on sends 30 ms of sound and then silence. The call stays connected | Two real clients with a mock device | AUDIOX-01, fixed |
 | A contact's last chat message appears in the next call, with someone else | 2 of 3 runs of the real app with a burst of attachments | API-03, fixed |
 | Accept is pressed just as the offer ends. The app stays on "Connecting" and then declines the next caller without showing a prompt | Real app, with the interface held for 1.0 to 1.8 seconds | API-02 |
 | A prompt is accepted while the caller's connection is being replaced and the answer is lost. Pressing End takes five seconds | 5 of 5 runs for each of three cases | SESS-01 |
 | After a caller gives up during a connection change, the callee's call slot stays taken with nothing on screen | 3 of 3 runs, still held 10 seconds after the offer's deadline | CALL-01 |
-| Two people call each other at the same moment and one hangs up. The other is left in a call that nobody else is in | 200 of 200 rounds between two real clients. Still up after 30 seconds where sampled | SESS-03 |
-| The user's own call ends with "Received an unexpected message" because the peer withdrew a different offer | 5 of 5 runs for each of two orders | SESS-03 |
+| Two people call each other at the same moment and one hangs up. The other is left in a call that nobody else is in | 200 of 200 rounds between two real clients. Still up after 30 seconds where sampled | SESS-03, fixed |
+| The user's own call ends with "Received an unexpected message" because the peer withdrew a different offer | 5 of 5 runs for each of two orders | SESS-03, fixed |
 | Network settings that failed to apply and were then discarded stay live and stored | Real app | API-04, fixed |
-| A contact with no connection keeps showing as online | 3 of 3 runs with a scripted peer. Should be rare | SESS-06 |
-| An unsaved room member appears up to 2.8 seconds late | 27 of 320 joins | SESS-09 |
+| A contact with no connection keeps showing as online | 3 of 3 runs with a scripted peer. Should be rare | SESS-06, fixed |
+| An unsaved room member appears up to 2.8 seconds late | 27 of 320 joins | SESS-09, fixed |
 | A room member who reconnected and then left still shows as online | Flutter controller test, with the event sequence recorded from Rust | REV-05, fixed |
 | Room member names show as "Anonymous" for saved contacts | Real app | API-06, fixed |
 
 ## Progress
 
-Recommendations 1 and 4 and the wire-format samples of recommendation 8 are built, in the pull requests stacked on the one that adds this audit.
+Recommendations 1, 2, 4 and 5 and the wire-format samples of recommendation 8 are built, in the pull requests stacked on the one that adds this audit.
 
 | Change | Notes |
 | --- | --- |
@@ -58,6 +58,8 @@ Recommendations 1 and 4 and the wire-format samples of recommendation 8 are buil
 | Room members have their names and leave the list | [room-members-by-peer-id](../../solutions/ui-bugs/room-members-by-peer-id-2026-12-25.md) |
 | Every session message is pinned as bytes | [wire-format-pinned-as-bytes](../../solutions/conventions/wire-format-pinned-as-bytes-2026-12-25.md) |
 | A call or room chooses its audio settings once, a failed audio processor ends the call, and microphones at 8, 176.4 and 192 kHz work | [call-audio-settings-read-twice](../../solutions/runtime-errors/call-audio-settings-read-twice-2026-12-25.md) |
+| Both sides agree on the call when two offers cross | [crossed-offers-for-different-calls](../../solutions/runtime-errors/crossed-offers-for-different-calls-2026-12-26.md) |
+| A keepalive no longer ends a room member's session, and an ended session no longer shows its contact online | [sessions-ended-by-keepalives-and-reported-after-their-end](../../solutions/runtime-errors/sessions-ended-by-keepalives-and-reported-after-their-end-2026-12-26.md) |
 
 The settings fix was larger than estimated. Dart could not tell a refused restart from one that was accepted and could not connect, so the bridge now reports which it was.
 
@@ -234,7 +236,7 @@ Integration tests failed in bursts, on the base as well, while other builds and 
 | --- | --- | --- |
 | 1 | Small fixes and wire-format samples. Built | Nothing |
 | 2 | Audio capture plan and exit report, after the resampler fix. Built | Step 1 |
-| 3 | Crossed offers, then the session loop | Wire samples |
+| 3 | Crossed offers, then the session loop. Built | Wire samples |
 | 4 | Call owner, steps 1 to 4 | Nothing. Rebase over step 3 |
 | 5 | Call owner, steps 5 to 8 | Steps 3 and 4 |
 | 6 | Prompt IDs, call IDs, one event handler, CLI on the handle | Step 5 |
