@@ -54,13 +54,15 @@ The call slot holds the call in one of five phases, each with only its own data.
 - `WithdrawnOffers` wakes the peer's session. The session that is there and the next one send a
   withdrawal once each, and always before a newer offer. A replacement that cannot place the call
   again withdraws it too.
+- A connection that waits behind the current session applies every `Withdraw` as soon as it reads
+  it. A replacement sends its withdrawals first, so one often arrives before the offer it names.
 
 ## Pitfalls
 
 - Something handed to a session through a channel can go unread. `PendingAnswer` and `CarriedCall`
   give the call up when they are dropped, so it is held and not left without an owner.
 - An active or held call takes no microphone that opens late. Only the browser runs that code, so
-  every change to `call/slot.rs` needs the browser suite. No test covers the held case.
+  every change to `call/slot.rs` needs the browser suite. The `too_late` tests cover both cases.
 - An offer that is over is discarded without a negotiation. Treating it as one would end the
   session of a room member who is not a contact.
 

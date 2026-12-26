@@ -66,6 +66,7 @@ Recommendations 1 to 9 are built, except an owner for the Windows overlay, in th
 | The audio crate has one version of each sample conversion and no buffer pool, and the integration tests have one client builder, gate and event log | [race-free-test-synchronization-probes](../../solutions/conventions/race-free-test-synchronization-probes-2026-07-28.md) |
 | A room admits only a member's current session | [replaced-session-admitted-to-a-room](../../solutions/runtime-errors/replaced-session-admitted-to-a-room-2026-12-26.md) |
 | Stopping a share no longer holds up the call | [stopping-a-share-held-up-the-call](../../solutions/runtime-errors/stopping-a-share-held-up-the-call-2026-12-26.md) |
+| Everyone in a muted room hears it after the unmute | [room-member-silent-after-rejoining](../../solutions/runtime-errors/room-member-silent-after-rejoining-2026-12-26.md) |
 | Network settings are applied whole or not at all | [network-settings-that-cannot-connect](../../solutions/ui-bugs/network-settings-that-cannot-connect-2026-12-25.md) |
 
 The settings fix was larger than estimated. Dart could not tell a refused restart from one that was accepted and could not connect, so the bridge now reports which it was.
