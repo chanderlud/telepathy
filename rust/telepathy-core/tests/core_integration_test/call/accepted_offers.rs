@@ -283,7 +283,7 @@ impl ScriptedCall {
     }
 
     fn slot(&self) -> CallSlotState {
-        self.callee.telepathy.call_slot().snapshot().unwrap().state
+        self.callee.telepathy.call_slot().snapshot().state
     }
 
     async fn wait_for_slot(&self, state: CallSlotState, within: Duration) {

@@ -2,12 +2,10 @@ pub use crate::internal::messages::GoodbyeReason;
 use crate::internal::room::MAX_ROOM_MEMBERS;
 #[cfg(target_family = "wasm")]
 use flutter_rust_bridge::for_generated::futures::channel::oneshot::Canceled;
-use iroh::KeyParsingError;
 #[cfg(not(target_family = "wasm"))]
 use iroh::endpoint::InvalidSocketAddr;
 use iroh::endpoint::{BindError, ConnectionError};
 use std::fmt::{Display, Formatter};
-use std::net::AddrParseError;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use telepathy_audio::devices::DeviceError;
@@ -37,11 +35,7 @@ pub struct Error {
 pub enum ErrorKind {
     Io(std::io::Error),
     MessageCodec(speedy::Error),
-    KanalSend(kanal::SendError),
-    KanalReceive(kanal::ReceiveError),
-    KanalClose(kanal::CloseError),
     Join(JoinError),
-    AddrParse(AddrParseError),
     Timeout(Elapsed),
     #[cfg(target_family = "wasm")]
     WasmTimeout(wasmtimer::tokio::error::Elapsed),
@@ -55,7 +49,6 @@ pub enum ErrorKind {
     Canceled(Canceled),
     DeviceError(DeviceError),
     BindError(BindError),
-    KeyParsing(KeyParsingError),
     Connection(ConnectionError),
     #[cfg(not(target_family = "wasm"))]
     InvalidSocketAddr(InvalidSocketAddr),
@@ -66,8 +59,6 @@ pub enum ErrorKind {
     #[cfg(not(target_family = "wasm"))]
     InvalidEncoder,
     PlatformUnavailable,
-    RoomStateMissing,
-    NoEncoderAvailable,
     NoIdentityAvailable,
     CallAlreadyActive,
     /// Chat was sent to a contact without an active direct call.
@@ -91,7 +82,6 @@ pub enum ErrorKind {
     RingtoneTooLarge,
     /// The player refuses a ringtone with this much sound.
     RingtoneTooLong,
-    MpscSend,
     InvalidModel,
     /// The frontend fell too far behind on a call's observations (unanswered
     /// chat deliveries), so the call was ended.
@@ -114,42 +104,10 @@ impl From<speedy::Error> for Error {
     }
 }
 
-impl From<kanal::SendError> for Error {
-    fn from(err: kanal::SendError) -> Self {
-        Self {
-            kind: ErrorKind::KanalSend(err),
-        }
-    }
-}
-
-impl From<kanal::ReceiveError> for Error {
-    fn from(err: kanal::ReceiveError) -> Self {
-        Self {
-            kind: ErrorKind::KanalReceive(err),
-        }
-    }
-}
-
-impl From<kanal::CloseError> for Error {
-    fn from(err: kanal::CloseError) -> Self {
-        Self {
-            kind: ErrorKind::KanalClose(err),
-        }
-    }
-}
-
 impl From<JoinError> for Error {
     fn from(err: JoinError) -> Self {
         Self {
             kind: ErrorKind::Join(err),
-        }
-    }
-}
-
-impl From<AddrParseError> for Error {
-    fn from(err: AddrParseError) -> Self {
-        Self {
-            kind: ErrorKind::AddrParse(err),
         }
     }
 }
@@ -211,14 +169,6 @@ impl From<BindError> for Error {
     }
 }
 
-impl From<KeyParsingError> for Error {
-    fn from(err: KeyParsingError) -> Self {
-        Self {
-            kind: ErrorKind::KeyParsing(err),
-        }
-    }
-}
-
 impl From<ConnectionError> for Error {
     fn from(err: ConnectionError) -> Self {
         Self {
@@ -250,14 +200,10 @@ impl Display for Error {
             match self.kind {
                 ErrorKind::Io(ref err) => format!("IO error: {}", err),
                 ErrorKind::MessageCodec(ref err) => format!("Message codec error: {}", err),
-                ErrorKind::KanalSend(ref err) => format!("Kanal send error: {}", err),
-                ErrorKind::KanalReceive(ref err) => format!("Kanal receive error: {}", err),
-                ErrorKind::KanalClose(ref err) => format!("Kanal close error: {}", err),
                 ErrorKind::Join(ref err) => format!("Join error: {}", err),
                 ErrorKind::Timeout(_) => "The connection timed out".to_string(),
                 #[cfg(target_family = "wasm")]
                 ErrorKind::WasmTimeout(_) => "The connection timed out".to_string(),
-                ErrorKind::AddrParse(ref err) => err.to_string(),
                 ErrorKind::AudioError(ref err) => format!("Audio error: {err}"),
                 #[cfg(target_family = "wasm")]
                 ErrorKind::MicrophoneRefused => MICROPHONE_REFUSED.to_string(),
@@ -267,7 +213,6 @@ impl Display for Error {
                 ErrorKind::Canceled(ref err) => format!("Canceled: {}", err),
                 ErrorKind::DeviceError(ref err) => format!("Device error: {}", err),
                 ErrorKind::BindError(ref err) => format!("Bind error: {}", err),
-                ErrorKind::KeyParsing(ref err) => format!("Key parsing error: {}", err),
                 ErrorKind::Connection(ref err) => format!("Connection error: {}", err),
                 ErrorKind::Poison(msg) => format!("Poison error: {}", msg),
                 #[cfg(not(target_family = "wasm"))]
@@ -278,8 +223,6 @@ impl Display for Error {
                 #[cfg(not(target_family = "wasm"))]
                 ErrorKind::InvalidEncoder => "Invalid encoder".to_string(),
                 ErrorKind::PlatformUnavailable => "Video platform unavailable".to_string(),
-                ErrorKind::RoomStateMissing => "Room state missing".to_string(),
-                ErrorKind::NoEncoderAvailable => "No encoder available".to_string(),
                 ErrorKind::NoIdentityAvailable => "No identity available".to_string(),
                 ErrorKind::CallAlreadyActive => "A call is already active".to_string(),
                 ErrorKind::NoActiveCall => "No active call with this contact".to_string(),
@@ -311,7 +254,6 @@ impl Display for Error {
                 ErrorKind::RingtoneTooLarge => "Encoded ringtone is too large".to_string(),
                 ErrorKind::RingtoneTooLong =>
                     "This ringtone is too long. Choose a shorter sound file.".to_string(),
-                ErrorKind::MpscSend => "Channel closed (mpsc send failed)".to_string(),
                 ErrorKind::InvalidModel => "Invalid RNN model".to_string(),
                 ErrorKind::FrontendUnresponsive =>
                     "The frontend stopped answering call observations".to_string(),
@@ -324,7 +266,7 @@ impl Error {
     pub(crate) fn is_session_critical(&self) -> bool {
         matches!(
             self.kind,
-            ErrorKind::KanalReceive(_) | ErrorKind::TransportRecv | ErrorKind::TransportSend
+            ErrorKind::TransportRecv | ErrorKind::TransportSend
         )
     }
 
@@ -565,10 +507,8 @@ mod tests {
         // must collapse to the generic copy.
         for kind in [
             ErrorKind::Poison("test poison"),
-            ErrorKind::MpscSend,
             ErrorKind::TransportSend,
             ErrorKind::TransportRecv,
-            ErrorKind::KanalSend(kanal::SendError::Closed),
         ] {
             let error: Error = kind.into();
             assert_eq!(

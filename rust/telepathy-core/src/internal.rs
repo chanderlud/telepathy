@@ -265,7 +265,7 @@ where
         // obviously refuses never opens it.
         #[cfg(target_family = "wasm")]
         {
-            let snapshot = self.call_slot.snapshot()?;
+            let snapshot = self.call_slot.snapshot();
             let compatible = snapshot.state == CallSlotState::Idle
                 || (matches!(
                     snapshot.state,
@@ -287,7 +287,7 @@ where
         loop {
             match directory
                 .start_call(contact.peer_id, operation.clone(), input.clone())
-                .await?
+                .await
             {
                 CallStart::Cancelled => return Ok(()),
                 CallStart::NoSession => {
@@ -314,13 +314,7 @@ where
 
     /// Ends the current audio test, room, or call in that order
     pub async fn end_call(&self) {
-        let owner = match self.call_slot.snapshot() {
-            Ok(owner) => owner,
-            Err(error) => {
-                error!("end_call could not snapshot call slot: {error}");
-                return;
-            }
-        };
+        let owner = self.call_slot.snapshot();
 
         // An audio test can be ended from its request on, including while it
         // waits for the runtime and has not taken the slot yet.
@@ -347,15 +341,10 @@ where
             debug!("ending call");
             // The call can lose its session at any moment. A hang-up recorded first keeps
             // it from being held, and one that comes second finds it held.
-            match self.call_slot.hang_up(owner) {
-                Ok(Some(current)) if current.state == CallSlotState::AwaitingRedrive => {
-                    self.directories.hang_up_held_call(current);
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    error!("end_call could not hang up: {error}");
-                    return;
-                }
+            if let Some(current) = self.call_slot.hang_up(owner)
+                && current.state == CallSlotState::AwaitingRedrive
+            {
+                self.directories.hang_up_held_call(current);
             }
         } else {
             warn!("end_call failed to end anything");
@@ -370,26 +359,20 @@ where
         // the slot is genuinely stuck on the same owner. Return anyway so the
         // public API stays responsive; the controller will finish teardown
         // asynchronously once its callback is abandoned.
-        match timeout(
+        if timeout(
             END_CALL_SLOT_RELEASE_TIMEOUT,
             self.call_slot.wait_for_release(owner),
         )
         .await
+        .is_err()
         {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                error!("end_call could not confirm call slot release: {error}");
-            }
-            Err(_elapsed) => {
-                let current = self.call_slot.snapshot();
-                error!(
-                    event = "end_call_slot_release_timeout",
-                    owner = ?owner,
-                    current = ?current,
-                    "end_call timed out waiting for call slot release; \
-                     returning without confirmation",
-                );
-            }
+            error!(
+                event = "end_call_slot_release_timeout",
+                owner = ?owner,
+                current = ?self.call_slot.snapshot(),
+                "end_call timed out waiting for call slot release; \
+                 returning without confirmation",
+            );
         }
     }
 
@@ -524,12 +507,12 @@ where
                     ready?;
                 }
             }
-            let Some(owner) = call_slot.try_acquire_with_snapshot(CallSlotState::AudioTest)? else {
+            let Some(owner) = call_slot.try_acquire_with_snapshot(CallSlotState::AudioTest) else {
                 return Err(ErrorKind::CallAlreadyActive.into());
             };
             if end_call.notified().now_or_never().is_some() {
                 drop(registration);
-                call_slot.release()?;
+                call_slot.release();
                 return Ok(());
             }
 
@@ -539,7 +522,7 @@ where
 
             let reset = audio.reset_peer_output_volume(&peer_id);
             drop(registration);
-            call_slot.release()?;
+            call_slot.release();
             reset?;
             result
         }

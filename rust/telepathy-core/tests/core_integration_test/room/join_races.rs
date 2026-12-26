@@ -87,11 +87,7 @@ async fn race_room_controller_end_call_during_pre_publication_join_is_dropped() 
     device_probe
         .wait_for(DeviceSelectionOperation::InputSampleRate, MOCK_DEVICE_ID, 1)
         .await;
-    let owner_while_parked = client
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot must succeed while the join is parked");
+    let owner_while_parked = client.telepathy.call_slot().snapshot();
     assert_eq!(
         owner_while_parked.state,
         CallSlotState::RoomCall,
@@ -115,11 +111,7 @@ async fn race_room_controller_end_call_during_pre_publication_join_is_dropped() 
 
     // Settle before asserting so a failure cannot leave a live controller behind.
     let room_after_hangup = client.telepathy.current_room_generation().await;
-    let slot_after_hangup = client
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot must succeed after end_call");
+    let slot_after_hangup = client.telepathy.call_slot().snapshot();
     let states_after_hangup = call_state_snapshot(&call_states);
     if slot_after_hangup.state != CallSlotState::Idle {
         let _ = timeout(Duration::from_secs(20), client.telepathy.end_call()).await;
@@ -286,11 +278,7 @@ fn call_slot<H>(client: &ClientHarness<H>) -> CallSlotSnapshot
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    client
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot must succeed")
+    client.telepathy.call_slot().snapshot()
 }
 
 /// Bounded poll for the call slot to become idle. Returns the idle snapshot, or
@@ -768,8 +756,7 @@ async fn dropped_join_after_spawn_keeps_slot_until_controller_finishes_input_set
         client.telepathy.call_slot().wait_for_release(owner),
     )
     .await
-    .expect("controller should relinquish the dropped join")
-    .unwrap();
+    .expect("controller should relinquish the dropped join");
     assert!(client.telepathy.current_room_generation().await.is_none());
     assert!(call_state_snapshot(&states).is_empty());
 

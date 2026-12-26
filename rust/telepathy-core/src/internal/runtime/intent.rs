@@ -16,7 +16,6 @@ use tokio::sync::{Mutex, Notify, RwLock, mpsc::Sender};
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
-use tracing::warn;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::timeout;
 
@@ -556,7 +555,7 @@ struct PreparedSwitchLease {
 impl PreparedSwitchLease {
     fn acquire(slot: &CallSlot) -> Result<Self> {
         let snapshot = slot
-            .try_acquire_with_snapshot(CallSlotState::IdentitySwitch)?
+            .try_acquire_with_snapshot(CallSlotState::IdentitySwitch)
             .ok_or(ErrorKind::ManagerRestartDuringCall)?;
         Ok(Self {
             slot: slot.clone(),
@@ -567,9 +566,7 @@ impl PreparedSwitchLease {
 
 impl Drop for PreparedSwitchLease {
     fn drop(&mut self) {
-        if let Err(error) = self.slot.release_if_match(self.snapshot) {
-            warn!(event = "prepared_identity_switch_lease_release_failed", error = %error);
-        }
+        self.slot.release_if_match(self.snapshot);
     }
 }
 
@@ -684,15 +681,12 @@ mod prepared_switch_tests {
             Ok(lease) => {
                 let stale_snapshot = lease.snapshot;
                 drop(lease);
-                match slot.try_acquire_with_snapshot(CallSlotState::AudioTest) {
-                    Ok(Some(_)) => {}
-                    Ok(None) => panic!("new owner could not acquire released slot"),
-                    Err(error) => panic!("new slot acquisition failed: {error}"),
-                }
-                match slot.release_if_match(stale_snapshot) {
-                    Ok(released) => assert!(!released),
-                    Err(error) => panic!("stale lease release failed: {error}"),
-                }
+                assert!(
+                    slot.try_acquire_with_snapshot(CallSlotState::AudioTest)
+                        .is_some(),
+                    "a new owner takes the released slot"
+                );
+                assert!(!slot.release_if_match(stale_snapshot));
             }
             Err(error) => panic!("lease acquisition failed: {error}"),
         }

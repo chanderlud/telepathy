@@ -295,7 +295,7 @@ async fn race_audit_call_video_parked_statistics_post_pins_call_teardown() {
             tokio::time::Instant::now() < deadline,
             "call-video-1: alice must observe CallEnded after bob hung up even while her +             frontend stops answering statistics posts; observed {:?}, slot {:?}",
             call_state_snapshot(&call_states_a),
-            client_a.telepathy.call_slot().snapshot().map(|s| s.state)
+            client_a.telepathy.call_slot().snapshot().state
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
@@ -312,12 +312,7 @@ async fn assert_call_slot_idle_after_teardown(
 ) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
-        let state = client
-            .telepathy
-            .call_slot()
-            .snapshot()
-            .expect("call slot snapshot")
-            .state;
+        let state = client.telepathy.call_slot().snapshot().state;
         if state == CallSlotState::Idle {
             return;
         }
@@ -465,12 +460,7 @@ impl ParkedChatCall {
     }
 
     fn slot_a(&self) -> CallSlotState {
-        self.client_a
-            .telepathy
-            .call_slot()
-            .snapshot()
-            .expect("call slot snapshot")
-            .state
+        self.client_a.telepathy.call_slot().snapshot().state
     }
 
     async fn wait_for_slot_idle_a(&self, who: &str) {

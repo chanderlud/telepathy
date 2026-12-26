@@ -48,7 +48,6 @@ async fn start(directory: &DirectoryHandle, peer: PublicKey) -> CallStart {
     directory
         .start_call(peer, CancellationToken::new(), StagedCallInput::default())
         .await
-        .unwrap()
 }
 
 /// Whether `session` holds a start permit the idle loop would act on. A stale
@@ -168,10 +167,8 @@ async fn closed_directory_answers_as_if_every_session_were_absent() {
     let directory = spawn_directory(&slot);
     let peer = SecretKey::generate().public();
     let accepted = publish(&directory, peer).await;
-    let IncomingReservation::Acquired { slot: incoming, .. } = directory
-        .reserve_incoming(peer, accepted.id, OFFER)
-        .await
-        .unwrap()
+    let IncomingReservation::Acquired { slot: incoming, .. } =
+        directory.reserve_incoming(peer, accepted.id, OFFER).await
     else {
         panic!("the current session must acquire the idle slot");
     };
@@ -194,8 +191,7 @@ async fn closed_directory_answers_as_if_every_session_were_absent() {
     let mut pending = Some(incoming);
     directory
         .release_pending(peer, accepted.id, &mut pending)
-        .await
-        .unwrap();
+        .await;
     assert!(pending.is_none());
     assert_eq!(
         slot.current(),
@@ -245,10 +241,8 @@ async fn drain_rejects_new_work_and_keeps_serving_cleanup() {
     let directory = spawn_directory(&slot);
     let peer = SecretKey::generate().public();
     let drained = publish(&directory, peer).await;
-    let IncomingReservation::Acquired { slot: incoming, .. } = directory
-        .reserve_incoming(peer, drained.id, OFFER)
-        .await
-        .unwrap()
+    let IncomingReservation::Acquired { slot: incoming, .. } =
+        directory.reserve_incoming(peer, drained.id, OFFER).await
     else {
         panic!("the current session must acquire the idle slot");
     };
@@ -280,8 +274,7 @@ async fn drain_rejects_new_work_and_keeps_serving_cleanup() {
     let mut pending = Some(incoming);
     directory
         .release_pending(peer, drained.id, &mut pending)
-        .await
-        .unwrap();
+        .await;
     assert!(pending.is_none());
 }
 
