@@ -1124,6 +1124,96 @@ async def test_room_peer_leave_and_rejoin(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_room_member_that_rejoined_while_muted_hears_the_unmute(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+) -> None:
+    """bob leaves and rejoins on one session while alice sends nothing."""
+    _ = topology, profile
+    alice = cli_pair["alice"]
+    bob = cli_pair["bob"]
+    bob_peer_id = bob.identity_peer_id
+    members = _room_member_peer_ids(cli_pair)
+    await _connect_pair_sessions(alice, bob)
+    await _send_ok(alice, "alice", {"cmd": "set_muted", "args": {"value": True}})
+    await _join_room_from_all(cli_pair)
+
+    async def alice_sees(state: str, since: int) -> None:
+        await _wait_for_message_since(
+            alice,
+            since,
+            lambda message: _room_peer_from_state(message, state) == bob_peer_id,
+            timeout=30.0,
+            description=f"alice {state} of bob",
+        )
+
+    await alice_sees("RoomJoin", 0)
+    left_at = len(alice.stdout_lines())
+    await _send_ok(bob, "bob", {"cmd": "end_call", "args": {}})
+    await alice_sees("RoomLeave", left_at)
+    await _join_room_from_actor("bob", bob, members)
+    await alice_sees("RoomJoin", left_at)
+
+    await _send_ok(alice, "alice", {"cmd": "set_muted", "args": {"value": False}})
+
+    stats = await _collect_statistics_window(bob, duration=4.0)
+    assert _max_stat_value(stats, "output_level") > 0.0, f"bob hears nothing: {stats}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_call_lines_name_their_call(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+) -> None:
+    """CALL-04: a reader of the CLI can tell which call a line belongs to."""
+    _ = topology, profile
+    alice = cli_pair["alice"]
+    bob = cli_pair["bob"]
+    await _connect_pair_sessions(alice, bob)
+
+    call_ids: list[int] = []
+    for text in ("Première appel", "Deuxième appel 📞"):
+        started_at, _bob_index = await _call_and_wait_connected_since(alice, bob, label=text)
+        await _send_ok(
+            bob,
+            "bob",
+            {
+                "cmd": "send_chat",
+                "args": {"contact_id": "alice", "text": text, "attachments": []},
+            },
+        )
+        received = await _wait_for_message_since(
+            alice,
+            started_at,
+            lambda message: message.get("type") == "message_received",
+            timeout=20.0,
+            description=f"alice receives {text}",
+        )
+        await _send_ok(bob, "bob", {"cmd": "end_call", "args": {}})
+        await _wait_for_message_since(
+            alice,
+            started_at,
+            lambda message: _is_call_state(message, "CallEnded"),
+            timeout=20.0,
+            description=f"alice CallEnded of {text}",
+        )
+        named = {
+            message["call_id"]
+            for message in alice.stdout_lines()[started_at:]
+            if message.get("type") in ("call_state", "message_received")
+        }
+        assert received["text"] == text
+        assert len(named) == 1, f"the lines of one call name {named}"
+        call_ids += named
+
+    assert call_ids[0] < call_ids[1], call_ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
 async def test_room_peer_hard_crash_relaunch_and_rejoin(
     room_cli_four: RoomCliGroup,
     profile: NetworkProfile,
