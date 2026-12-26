@@ -17,16 +17,16 @@ Every finding from the area audits and reviews, with its final status. Where a r
 
 | ID | Finding | Status | Rec |
 | --- | --- | --- | --- |
-| CALL-01 | A ringing slot does not know its offer or deadline and can be left behind | Reproduced. Built | 3 |
+| CALL-01 | A ringing slot does not know its offer or deadline and can be left behind | Fixed | 3 |
 | CALL-02 | Facts about one call are kept in six stores | Confirmed by reading. Built | 3 |
-| CALL-03 | Eleven places report the end of a call | Confirmed by reading. Built. The end is queued under the lock | 3 |
+| CALL-03 | Eleven places report the end of a call | Fixed. The end is queued under the lock | 3 |
 | CALL-04 | `end_call` and call events do not name their call | Confirmed by reading. Not built | 6 |
 | CALL-05 | Two waits for a frontend answer serve only tests, and the Flutter lock delays later events | The lock effect is fixed. The two waits stay until the tests that rely on them have another hold point | 1, 6 |
-| CALL-06 | Eight error variants are never built, and lock poisoning makes the slot fallible | Confirmed. Built | 3, 7 |
-| CALL-07 | Dropping an audio test leaves the slot taken | Reproduced. Built. Users cannot reach it today | 3 |
+| CALL-06 | Eight error variants are never built, and lock poisoning makes the slot fallible | Fixed | 3, 7 |
+| CALL-07 | Dropping an audio test leaves the slot taken | Fixed. Users could not reach it | 3 |
 | CALL-08 | The facade holds call policy and is mirrored for the CLI | Confirmed by reading. The mirror's removal is built | 6 |
 | CALL-09 | The chat size check repeats the wire encoding | Confirmed. Built | 7 |
-| CALL-10 | Six slot tests repeat one assertion | Confirmed. Built | 3 |
+| CALL-10 | Six slot tests repeat one assertion | Fixed | 3 |
 
 ## Sessions and negotiation
 

@@ -64,7 +64,7 @@ the caller's operation still cancels the join. The token is reachable from:
   installing, because both sides go through the registry mutex.
 - **Drop**: `UnpublishedRoomJoinGuard` cancels the token when the join future is
   dropped before publication. Before the controller is spawned the join owns the
-  slot, so the guard also releases it (`release_if_match`). After the spawn the
+  slot, so the guard also releases it (`CallSlot::end`). After the spawn the
   controller owns teardown, closes its input and releases the slot. The guard is
   disarmed once `RoomState` is published, because `end_call` and the manager
   teardown reach the room through `room_state` from then on.
