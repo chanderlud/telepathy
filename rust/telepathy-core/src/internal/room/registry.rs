@@ -56,6 +56,10 @@ fn room_hash_for_peers(peers: &[PublicKey]) -> u64 {
     })
 }
 
+fn live_room(active: &Option<RoomState>) -> Option<&RoomState> {
+    active.as_ref().filter(|room| !room.cancel.is_cancelled())
+}
+
 struct RoomState {
     peers: Vec<PublicKey>,
 
@@ -71,9 +75,9 @@ struct RoomState {
 }
 
 impl RoomState {
-    /// Whether this is still the live room `expected` names and `peer` is in it.
+    /// Whether this is the room `expected` names and `peer` is in it.
     fn serves(&self, peer: &PublicKey, expected: RoomIdentity) -> bool {
-        !self.cancel.is_cancelled() && self.identity == expected && self.peers.contains(peer)
+        self.identity == expected && self.peers.contains(peer)
     }
 }
 
@@ -200,10 +204,9 @@ impl RoomRegistry {
             // from pending to live between the two lookups.
             let scope = {
                 let active = self.active.read().await;
-                let live = active
-                    .as_ref()
-                    .filter(|state| !state.cancel.is_cancelled() && state.peers.contains(peer))
-                    .map(|state| state.cancel.clone());
+                let live = live_room(&active)
+                    .filter(|room| room.peers.contains(peer))
+                    .map(|room| room.cancel.clone());
                 match live {
                     Some(ended) => Some(ended),
                     None => self
@@ -225,12 +228,8 @@ impl RoomRegistry {
         peer: &PublicKey,
         expected: RoomIdentity,
     ) -> Option<Arc<CapturePlan>> {
-        self.active
-            .read()
+        self.live(|room| room.serves(peer, expected).then(|| room.capture.clone()))
             .await
-            .as_ref()
-            .filter(|state| state.serves(peer, expected))
-            .map(|state| state.capture.clone())
     }
 
     /// The plan the `expected` room captures with, which every leg announces.
@@ -263,6 +262,13 @@ impl RoomRegistry {
                 Ok(capture.ok().and_then(|capture| capture.clone()))
             }
         }
+    }
+
+    /// Reads the live room. A room that is ending stays installed until its
+    /// controller has cleaned up, and is not live any more.
+    async fn live<T>(&self, read: impl FnOnce(&RoomState) -> Option<T>) -> Option<T> {
+        let active = self.active.read().await;
+        live_room(&active).and_then(read)
     }
 
     pub(crate) fn request_reconcile(&self) {
@@ -308,19 +314,16 @@ impl RoomRegistry {
         &self,
         local_peer: &PublicKey,
     ) -> Option<(u64, HashSet<PublicKey>)> {
-        self.active.read().await.as_ref().and_then(|state| {
-            (!state.cancel.is_cancelled()).then(|| {
-                (
-                    state.identity.generation,
-                    state
-                        .peers
-                        .iter()
-                        .copied()
-                        .filter(|peer| peer != local_peer && local_peer < peer)
-                        .collect::<HashSet<_>>(),
-                )
-            })
+        self.live(|room| {
+            let targets = room
+                .peers
+                .iter()
+                .copied()
+                .filter(|peer| peer != local_peer && local_peer < peer)
+                .collect();
+            Some((room.identity.generation, targets))
         })
+        .await
     }
 
     /// Returns the generation of the currently installed `RoomState`, or
@@ -333,6 +336,8 @@ impl RoomRegistry {
             .map(|s| s.identity.generation)
     }
 
+    /// Whether `peer_id` is a member of the installed room, also while that room is
+    /// ending, so its sessions are still recognized as a member's.
     pub(crate) async fn contains(&self, peer_id: &PublicKey) -> bool {
         self.active
             .read()
@@ -342,12 +347,8 @@ impl RoomRegistry {
     }
 
     pub(crate) async fn active_for(&self, peer: &PublicKey) -> Option<RoomIdentity> {
-        self.active
-            .read()
+        self.live(|room| room.peers.contains(peer).then_some(room.identity))
             .await
-            .as_ref()
-            .filter(|state| !state.cancel.is_cancelled() && state.peers.contains(peer))
-            .map(|state| state.identity)
     }
 
     pub(crate) async fn incoming_for(&self, peer: &PublicKey) -> Result<Option<RoomIdentity>> {
@@ -355,8 +356,9 @@ impl RoomRegistry {
         // looking up the live generation and checking pending admission.
         let active = self.active.read().await;
         match active.as_ref() {
-            Some(state) => Ok((!state.cancel.is_cancelled() && state.peers.contains(peer))
-                .then_some(state.identity)),
+            Some(_) => Ok(live_room(&active)
+                .filter(|room| room.peers.contains(peer))
+                .map(|room| room.identity)),
             None => self.pending_identity(peer),
         }
     }
@@ -366,20 +368,17 @@ impl RoomRegistry {
         peer: &PublicKey,
         expected: RoomIdentity,
     ) -> Option<(Sender<RoomMessage>, CancellationToken)> {
-        self.active
-            .read()
-            .await
-            .as_ref()
-            .filter(|state| state.serves(peer, expected))
-            .map(|s| (s.sender.clone(), s.cancel.clone()))
+        self.live(|room| {
+            room.serves(peer, expected)
+                .then(|| (room.sender.clone(), room.cancel.clone()))
+        })
+        .await
     }
 
     pub(crate) async fn is_current_dial(&self, peer: &PublicKey, room_generation: u64) -> bool {
-        self.active.read().await.as_ref().is_some_and(|state| {
-            !state.cancel.is_cancelled()
-                && state.identity.generation == room_generation
-                && state.peers.contains(peer)
-        })
+        self.active_for(peer)
+            .await
+            .is_some_and(|room| room.generation == room_generation)
     }
 
     pub(crate) async fn await_handshake(
