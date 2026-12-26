@@ -2,243 +2,55 @@
 //! See docs/findings/2026-12-01-core-race-hunt/manager_dials.md
 
 use crate::common::{
-    DEFAULT_SAMPLE_RATE, ManagerLifecycle, Observe, PromptAnswers, RecordingEvents,
-    build_client_with_options, in_process_network_config, init_test_tracing, observe,
-    shared_relay_map, start_ready_manager,
+    CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, build_client_with,
+    init_test_tracing, observe, shared_relay_map,
 };
+use crate::signals::Gate;
 use iroh::{PublicKey, RelayMap, SecretKey};
-use std::collections::HashMap;
-use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::TelepathyHandle;
-use telepathy_core::overlay::Overlay;
 use telepathy_core::types::Contact;
-use telepathy_core::types::{
-    CallState, CodecConfig, ManagerState, ScreenshareConfig, SessionStatus,
-};
-use tokio::sync::{Notify, watch};
+use telepathy_core::types::{CodecConfig, ManagerState, SessionStatus};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
-use tracing::info;
 
 type Host = MockAudioHost<MockAudioInput, MockAudioOutput>;
 type RecordingHandle = crate::common::RecordingTelepathyHandle<Host>;
 
-/// Cloneable record of `session_status` callbacks that can park the dial task
-/// inside its `Connecting` emission. Copied from `common.rs`'s
-/// `SessionStatusProbe` because the park primitives there are private and the
-/// shared callback constructor has no hook for `ManagerState::Stopped`.
-#[derive(Clone)]
-struct ParkedStatusProbe {
-    statuses: Arc<Mutex<HashMap<Vec<u8>, SessionStatus>>>,
-    changed: Arc<Notify>,
-    park_connecting: Arc<AtomicBool>,
-    connecting_released: watch::Sender<bool>,
-}
-
-impl Default for ParkedStatusProbe {
-    fn default() -> Self {
-        let (connecting_released, _) = watch::channel(true);
-        Self {
-            statuses: Arc::default(),
-            changed: Arc::new(Notify::new()),
-            park_connecting: Arc::new(AtomicBool::new(false)),
-            connecting_released,
-        }
-    }
-}
-
-impl ParkedStatusProbe {
-    /// Records `status` for `peer` and reports whether the caller must park
-    /// before returning from the callback.
-    fn record(&self, peer: &[u8], status: SessionStatus) -> bool {
-        self.statuses
-            .lock()
-            .unwrap()
-            .insert(peer.to_vec(), status.clone());
-        self.changed.notify_waiters();
-        matches!(status, SessionStatus::Connecting) && self.park_connecting.load(Relaxed)
-    }
-
-    fn park_connecting(&self) {
-        self.park_connecting.store(true, Relaxed);
-        self.connecting_released.send_replace(true);
-    }
-
-    fn release_connecting(&self) {
-        self.park_connecting.store(false, Relaxed);
-        self.connecting_released.send_replace(false);
-    }
-
-    async fn wait_for_connecting_release(&self) {
-        let mut released = self.connecting_released.subscribe();
-        loop {
-            if !self.park_connecting.load(Relaxed) || !*released.borrow() {
-                return;
-            }
-            if released.changed().await.is_err() {
-                return;
-            }
-        }
-    }
-
-    async fn wait_for(&self, peer: &[u8], expected: SessionStatus) {
-        let wait = async {
-            loop {
-                let changed = self.changed.notified();
-                tokio::pin!(changed);
-                changed.as_mut().enable();
-                if let Some(status) = self.statuses.lock().unwrap().get(peer)
-                    && std::mem::discriminant(status) == std::mem::discriminant(&expected)
-                {
-                    return;
-                }
-                changed.await;
-            }
-        };
-        if tokio::time::timeout(Duration::from_secs(60), wait)
-            .await
-            .is_err()
-        {
-            let observed = self.statuses.lock().unwrap().get(peer).cloned();
-            panic!(
-                "timed out waiting for {expected:?} session status for {peer:?}, got {observed:?}"
-            );
-        }
-    }
-}
-
-/// Parks the `manager_state(Stopped)` callback, which `session_manager` emits
-/// immediately before `cancel_outbound_connections.notify_waiters()`.
-#[derive(Clone, Default)]
-struct ManagerStoppedGate {
-    entries: Arc<AtomicUsize>,
-    entered_notify: Arc<Notify>,
-    released: Arc<AtomicBool>,
-    released_notify: Arc<Notify>,
-}
-
-impl ManagerStoppedGate {
-    /// Waits until the manager teardown has reached the `Stopped` callback.
-    async fn wait_entered(&self) {
-        loop {
-            let notified = self.entered_notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.entries.load(Relaxed) >= 1 {
-                return;
-            }
-            notified.await;
-        }
-    }
-
-    fn release(&self) {
-        self.released.store(true, Relaxed);
-        self.released_notify.notify_waiters();
-    }
-
-    async fn wait_released(&self) {
-        let notified = self.released_notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if self.released.load(Relaxed) {
-            return;
-        }
-        self.entries.fetch_add(1, Relaxed);
-        self.entered_notify.notify_waiters();
-        notified.await;
-    }
-}
-
-struct GatedClient {
-    telepathy: RecordingHandle,
-    status_probe: ParkedStatusProbe,
-}
-
-fn callbacks_with_stopped_gate(
-    call_states: Arc<Mutex<Vec<CallState>>>,
-    status_probe: ParkedStatusProbe,
-    stopped_gate: ManagerStoppedGate,
-) -> RecordingEvents {
-    let session_status: Observe<(SessionStatus, PublicKey)> =
-        observe(move |(status, peer): (SessionStatus, PublicKey)| {
-            info!("session status got called {status:?} {peer}");
-            let park_connecting = status_probe.record(peer.as_bytes(), status.clone());
-            let status_probe = status_probe.clone();
-            Box::pin(async move {
-                if park_connecting {
-                    status_probe.wait_for_connecting_release().await;
-                }
-            })
-        });
-
-    let manager_state: Observe<ManagerState> = observe(move |state| {
-        let gate = stopped_gate.clone();
-        Box::pin(async move {
-            if matches!(state, ManagerState::Stopped) {
-                gate.wait_released().await;
-            }
-        })
-    });
-
-    let call_state: Observe<CallState> = observe(move |state| {
-        info!("got call state: {state:?}");
-        let call_states = call_states.clone();
-        Box::pin(async move {
-            call_states.lock().unwrap().push(state);
-        })
-    });
-
-    RecordingEvents {
-        session_status: Some(session_status),
-        manager_state: Some(manager_state),
-        call_state: Some(call_state),
-        prompts: PromptAnswers::default(),
-        fail_prompts: false,
-        incoming_call: None,
-        incoming_call_closed: None,
-        video_lifecycle: None,
-        message_received: None,
-        statistics: None,
-        exact_lifecycle: None,
-    }
-}
-
+/// A client whose manager is parked in its `Stopped` callback, which
+/// `session_manager` emits immediately before it cancels the outbound connections.
 async fn build_gated_client(
     relay_map: &RelayMap,
     identity: SecretKey,
     contacts: Vec<Contact>,
     codec_config: &CodecConfig,
     host: Host,
-    stopped_gate: ManagerStoppedGate,
-) -> GatedClient {
-    let network_config = in_process_network_config(0, relay_map);
-    let screenshare = ScreenshareConfig::default();
-    let overlay = Overlay::default();
-    let status_probe = ParkedStatusProbe::default();
-    let mock = callbacks_with_stopped_gate(
-        Arc::new(Mutex::new(Vec::new())),
-        status_probe.clone(),
-        stopped_gate,
-    );
-
-    let mut telepathy: RecordingHandle = TelepathyHandle::new(
-        host,
-        &network_config,
-        &screenshare,
-        &overlay,
+    stopped_gate: Gate,
+) -> ClientHarness<Host> {
+    let manager_state = observe(move |state| {
+        let gate = stopped_gate.clone();
+        Box::pin(async move {
+            if matches!(state, ManagerState::Stopped) {
+                gate.pass().await;
+            }
+        })
+    });
+    let spec = CallbackSpec {
+        lifecycle: ManagerLifecycle::Restartable,
+        manager_state: Some(manager_state),
+        ..Default::default()
+    };
+    build_client_with(
+        relay_map,
+        identity,
+        contacts,
         codec_config,
-        mock.handler(),
-    );
-    start_ready_manager(&mut telepathy, &identity, &contacts).await;
-
-    GatedClient {
-        telepathy,
-        status_probe,
-    }
+        host,
+        Arc::default(),
+        spec,
+    )
+    .await
 }
 
 /// The harness probes compare variant discriminants only, so the fields of the
@@ -265,15 +77,17 @@ async fn build_peer_client(
     contacts: Vec<Contact>,
     codec_config: &CodecConfig,
 ) -> Arc<RecordingHandle> {
-    build_client_with_options(
+    build_client_with(
         relay_map,
         identity,
         contacts,
         codec_config,
         mock_host(),
         Arc::new(Mutex::new(Vec::new())),
-        None,
-        ManagerLifecycle::Restartable,
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
     )
     .await
     .telepathy
@@ -289,7 +103,7 @@ async fn wait_until_session_installed(telepathy: &RecordingHandle, peer: &Public
     }
 }
 
-fn spawn_restart(client: &Arc<GatedClient>) -> JoinHandle<Result<(), String>> {
+fn spawn_restart(client: &Arc<ClientHarness<Host>>) -> JoinHandle<Result<(), String>> {
     let client = client.clone();
     tokio::spawn(async move {
         client
@@ -314,10 +128,10 @@ fn spawn_restart(client: &Arc<GatedClient>) -> JoinHandle<Result<(), String>> {
 /// appeared (the task observed the teardown), Err(()) when a session was
 /// installed while the restart was still pending.
 async fn restart_with_parked_task_released_after_teardown(
-    client: &Arc<GatedClient>,
+    client: &Arc<ClientHarness<Host>>,
     peer: PublicKey,
     drained_peer: PublicKey,
-    stopped_gate: ManagerStoppedGate,
+    stopped_gate: Gate,
     restart: JoinHandle<Result<(), String>>,
     release: impl FnOnce(),
 ) -> Result<Result<(), String>, ()> {
@@ -440,7 +254,7 @@ async fn race_manager_dials_parked_connecting_dial_survives_manager_teardown() {
     let peer_b = contact_b.get_peer_id();
     let peer_c = contact_c.get_peer_id();
 
-    let stopped_gate = ManagerStoppedGate::default();
+    let stopped_gate = Gate::default();
     let client_a = Arc::new(
         build_gated_client(
             relay_map,
@@ -452,15 +266,17 @@ async fn race_manager_dials_parked_connecting_dial_survives_manager_teardown() {
         )
         .await,
     );
-    let client_c = build_client_with_options(
+    let client_c = build_client_with(
         relay_map,
         key_c,
         vec![contact_a.clone()],
         &codec_config,
         mock_host(),
         Arc::new(Mutex::new(Vec::new())),
-        None,
-        ManagerLifecycle::Restartable,
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
     )
     .await;
     let client_b =
@@ -469,7 +285,7 @@ async fn race_manager_dials_parked_connecting_dial_survives_manager_teardown() {
     // 1. A holds a live session with C.
     client_a.telepathy.start_session(&contact_c).await;
     client_a
-        .status_probe
+        .session_status_probe
         .wait_for(peer_c.as_bytes(), connected_status())
         .await;
     client_c
@@ -479,10 +295,10 @@ async fn race_manager_dials_parked_connecting_dial_survives_manager_teardown() {
 
     // 2. Park A's outbound dial to B inside its Connecting emission, before
     //    the dial task has registered on cancel_outbound_connections.
-    client_a.status_probe.park_connecting();
+    client_a.session_status_probe.park_connecting();
     client_a.telepathy.start_session(&contact_b).await;
     client_a
-        .status_probe
+        .session_status_probe
         .wait_for(peer_b.as_bytes(), SessionStatus::Connecting)
         .await;
     assert!(
@@ -499,7 +315,7 @@ async fn race_manager_dials_parked_connecting_dial_survives_manager_teardown() {
         peer_c,
         stopped_gate,
         restart,
-        || client_a.status_probe.release_connecting(),
+        || client_a.session_status_probe.release_connecting(),
     )
     .await;
     assert_stale_task_rejected(outcome, "manager_dials-1", peer_b);

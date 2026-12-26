@@ -2,85 +2,23 @@
 //! See docs/findings/2026-12-01-core-race-hunt/call_negotiation.md
 
 use crate::common::{
-    CallbackCapturingAudioHost, ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, Observe,
-    OutputOpenGate, PendingAcceptProbe, PromptAnswers, RecordingEvents, StreamErrorProbe,
-    TwoClientShutdownGuard, assert_call_slot_idle, build_client, build_client_with_accept_probe,
-    build_client_with_options, call_state_snapshot, in_process_network_config, init_test_tracing,
-    log_lines_containing, observe, shared_relay_map, started_handle, wait_for_connected,
+    CallbackCapturingAudioHost, CallbackSpec, DEFAULT_SAMPLE_RATE, OutputOpenGate,
+    PendingAcceptProbe, StreamErrorProbe, TwoClientShutdownGuard, assert_call_slot_idle,
+    build_client, build_client_with, build_client_with_accept_probe, call_state_snapshot,
+    init_test_tracing, log_lines_containing, shared_relay_map, wait_for_connected,
     wait_for_initial_sessions, wait_for_log_line, wait_for_log_line_count, wait_for_sessions,
     wait_for_stable_session_pair,
 };
 use crate::scripted_peer::{ScriptedFrame, ScriptedPeer};
-use iroh::{RelayMap, SecretKey};
+use iroh::SecretKey;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use telepathy_audio::devices::{AudioHost, MockAudioHost, MockAudioInput, MockAudioOutput};
+use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::call::slot::CallSlotState;
 use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig, SessionStatus};
-
-/// Minimal callback set whose prompts either all show or all fail: every
-/// observation resolves immediately. Mirrors `recording_callbacks` in
-/// `common.rs` minus the probes this module does not need.
-fn callbacks_with_failing_prompts(
-    call_states: Arc<Mutex<Vec<CallState>>>,
-    fail_prompts: bool,
-) -> RecordingEvents {
-    let call_state: Observe<CallState> = observe(move |state| {
-        let call_states = call_states.clone();
-        Box::pin(async move {
-            call_states.lock().unwrap().push(state);
-        })
-    });
-
-    RecordingEvents {
-        call_state: Some(call_state),
-        prompts: PromptAnswers::default(),
-        fail_prompts,
-        incoming_call: None,
-        incoming_call_closed: None,
-        session_status: None,
-        manager_state: None,
-        video_lifecycle: None,
-        message_received: None,
-        statistics: None,
-        exact_lifecycle: None,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn build_client_with_failing_prompts<H>(
-    relay_map: &RelayMap,
-    identity: SecretKey,
-    contacts: Vec<Contact>,
-    codec_config: &CodecConfig,
-    host: H,
-    call_states: Arc<Mutex<Vec<CallState>>>,
-    fail_prompts: bool,
-) -> ClientHarness<H>
-where
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
-    let network_config = in_process_network_config(0, relay_map);
-    let callbacks = callbacks_with_failing_prompts(call_states, fail_prompts);
-    let telepathy = started_handle(
-        &network_config,
-        codec_config,
-        host,
-        callbacks,
-        &identity,
-        &contacts,
-    )
-    .await;
-
-    ClientHarness {
-        telepathy,
-        is_active: Arc::new(AtomicBool::new(false)),
-        session_status_probe: Default::default(),
-    }
-}
 
 fn mock_host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
     MockAudioHost::new(
@@ -179,7 +117,7 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
     let accept_probe_b = PendingAcceptProbe::default();
     let close_gate_a = OutputOpenGate::default();
 
-    let client_a = build_client_with_failing_prompts(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -187,7 +125,7 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
         CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
             .with_input_close_gate(close_gate_a.clone()),
         call_states_a.clone(),
-        false,
+        CallbackSpec::default(),
     )
     .await;
     let client_b = build_client_with_accept_probe(
@@ -333,14 +271,17 @@ async fn race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot
         call_states_a.clone(),
     )
     .await;
-    let client_b = build_client_with_failing_prompts(
+    let client_b = build_client_with(
         relay_map,
         key_b,
         vec![contact_a.clone()],
         &codec_config,
         mock_host(),
         call_states_b.clone(),
-        true,
+        CallbackSpec {
+            fail_prompts: true,
+            ..Default::default()
+        },
     )
     .await;
     let shutdown_guard = TwoClientShutdownGuard {
@@ -562,15 +503,17 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
         call_states_a.clone(),
     )
     .await;
-    let client_b = build_client_with_options(
+    let client_b = build_client_with(
         relay_map,
         key_b,
         vec![contact_a.clone()],
         &codec_config,
         mock_host(),
         call_states_b.clone(),
-        Some(accept_probe_b.clone()),
-        ManagerLifecycle::Single,
+        CallbackSpec {
+            accept_probe: Some(accept_probe_b.clone()),
+            ..Default::default()
+        },
     )
     .await;
     let shutdown_guard = TwoClientShutdownGuard {

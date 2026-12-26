@@ -1,15 +1,15 @@
 use crate::common;
 use crate::common::{
-    CallEndedPark, CallbackCapturingAudioHost, ClientHarness, ConnectedCallbackGate,
-    DEFAULT_SAMPLE_RATE, DeviceSelectionOperation, DeviceSelectionProbe, InputSampleRateGate,
-    MOCK_DEVICE_ID, ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, StreamErrorProbe,
-    TwoClientShutdownGuard, assert_call_slot_idle, assert_no_busy_end,
-    assert_no_call_ended_before_connected, build_client, build_client_with_accept_probe,
-    build_client_with_call_ended_park, build_client_with_connected_gate, build_client_with_options,
-    call_state_snapshot, init_test_tracing, log_lines_containing, shared_relay_map,
-    wait_for_active_transport, wait_for_connected, wait_for_log_line, wait_for_sessions,
-    wait_for_slot_idle, wait_for_slot_owned_by, wait_for_stable_session_pair,
+    CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE,
+    DeviceSelectionOperation, DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID,
+    ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, StreamErrorProbe, TwoClientShutdownGuard,
+    assert_call_slot_idle, assert_no_busy_end, assert_no_call_ended_before_connected, build_client,
+    build_client_with, build_client_with_accept_probe, call_state_snapshot, init_test_tracing,
+    log_lines_containing, shared_relay_map, wait_for_active_transport, wait_for_connected,
+    wait_for_log_line, wait_for_sessions, wait_for_slot_idle, wait_for_slot_owned_by,
+    wait_for_stable_session_pair,
 };
+use crate::signals::Gate;
 
 use futures_util::{SinkExt, StreamExt};
 use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
@@ -337,7 +337,7 @@ async fn public_start_session_then_start_call_waits_for_publication_and_connects
     let states_a = Arc::new(Mutex::new(Vec::new()));
     let states_b = Arc::new(Mutex::new(Vec::new()));
     let accept_probe = PendingAcceptProbe::default();
-    let client_a = build_client_with_options(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -349,11 +349,10 @@ async fn public_start_session_then_start_call_waits_for_publication_and_connects
             DEFAULT_SAMPLE_RATE,
         ),
         states_a.clone(),
-        None,
-        ManagerLifecycle::Single,
+        CallbackSpec::default(),
     )
     .await;
-    let client_b = build_client_with_options(
+    let client_b = build_client_with(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -365,8 +364,10 @@ async fn public_start_session_then_start_call_waits_for_publication_and_connects
             DEFAULT_SAMPLE_RATE,
         ),
         states_b.clone(),
-        Some(accept_probe.clone()),
-        ManagerLifecycle::Single,
+        CallbackSpec {
+            accept_probe: Some(accept_probe.clone()),
+            ..Default::default()
+        },
     )
     .await;
 
@@ -1873,7 +1874,7 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
 
     // `client_a` needs a multi-lifecycle mock; `client_b` uses the standard
     // single-lifecycle builder.
-    let client_a = build_client_with_options(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -1885,8 +1886,10 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_a.clone(),
-        None,
-        ManagerLifecycle::Restartable,
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
     )
     .await;
 
@@ -1999,9 +2002,9 @@ async fn parked_connected_callback_does_not_block_end_call() {
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let connected_gate_a = ConnectedCallbackGate::new();
+    let connected_gate_a = Gate::default();
 
-    let client_a = build_client_with_connected_gate(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -2013,7 +2016,10 @@ async fn parked_connected_callback_does_not_block_end_call() {
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_a.clone(),
-        connected_gate_a.clone(),
+        CallbackSpec {
+            connected_gate: Some(connected_gate_a.clone()),
+            ..Default::default()
+        },
     )
     .await;
 
@@ -2044,7 +2050,7 @@ async fn parked_connected_callback_does_not_block_end_call() {
 
     // Block until the frontend is invoked with Connected and stops answering.
     // The call holds the ActiveDirect slot for peer_b.
-    connected_gate_a.wait_for_connected().await;
+    connected_gate_a.wait_entered().await;
 
     let active_snapshot = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
@@ -2095,9 +2101,9 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let call_ended_park_a = CallEndedPark::new();
+    let call_ended_gate_a = Gate::default();
 
-    let client_a = build_client_with_call_ended_park(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -2109,7 +2115,10 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_a.clone(),
-        call_ended_park_a.clone(),
+        CallbackSpec {
+            call_ended_gate: Some(call_ended_gate_a.clone()),
+            ..Default::default()
+        },
     )
     .await;
 
@@ -2166,12 +2175,9 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
     // Confirm the CallEnded observation actually arrived on client_a and is
     // parked. Without this guarantee the test would not exercise the wedge
     // path.
-    tokio::time::timeout(
-        Duration::from_secs(15),
-        call_ended_park_a.wait_for_call_ended(),
-    )
-    .await
-    .expect("client_a must observe CallEnded from client_b's hangup");
+    tokio::time::timeout(Duration::from_secs(15), call_ended_gate_a.wait_entered())
+        .await
+        .expect("client_a must observe CallEnded from client_b's hangup");
 
     // The decisive assertion: the slot is Idle even though the CallEnded
     // callback is still parked. The old ordering would leave it ActiveDirect.
@@ -2194,7 +2200,7 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
 
     // Drain the fresh call so the test can shut down cleanly. Release the
     // parked callback from the FIRST call first so any bookkeeping finishes.
-    call_ended_park_a.release();
+    call_ended_gate_a.release();
     tokio::time::timeout(Duration::from_secs(15), client_a.telepathy.end_call())
         .await
         .expect("client_a fresh-call end_call must return promptly");
@@ -3286,7 +3292,7 @@ async fn setup_scripted_prompt_glare(
     common::shared_address_lookup().add_endpoint_info(endpoint_a.addr());
     let accept_probe_b = PendingAcceptProbe::default();
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let client_b = build_client_with_options(
+    let client_b = build_client_with(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -3298,8 +3304,10 @@ async fn setup_scripted_prompt_glare(
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_b.clone(),
-        Some(accept_probe_b.clone()),
-        ManagerLifecycle::Single,
+        CallbackSpec {
+            accept_probe: Some(accept_probe_b.clone()),
+            ..Default::default()
+        },
     )
     .await;
 
