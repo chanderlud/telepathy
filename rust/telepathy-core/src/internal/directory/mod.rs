@@ -25,7 +25,7 @@ pub(crate) use state::{
 };
 
 use crate::internal::Result;
-use crate::internal::call::slot::{CallId, CallSlot, EndNotice, PromptOffer};
+use crate::internal::call::slot::{Activation, CallId, CallSlot, EndNotice, PromptOffer};
 use crate::internal::frontend_events::{FrontendEvents, Observation};
 use crate::internal::media::AudioControls;
 use crate::internal::media::audio::StagedCallInput;
@@ -458,10 +458,10 @@ impl DirectoryHandle {
         session_id: Uuid,
         id: CallId,
         answered: Option<u64>,
-    ) -> bool {
+    ) -> Activation {
         self.turn(move |state| state.activate_call(peer, session_id, id, answered))
             .await
-            .unwrap_or(false)
+            .unwrap_or(Activation::CallOver)
     }
 
     /// Settles the call `id` that a negotiation gives up (see [`DirectoryState::settle`]). A

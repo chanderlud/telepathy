@@ -13,13 +13,14 @@
 use crate::common::{
     CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, PendingAcceptProbe, assert_call_slot_idle,
     build_client, build_client_with, build_client_with_accept_probe, call_state_snapshot,
-    init_test_tracing, shared_address_lookup, shared_relay_map, wait_for_connected,
-    wait_for_log_line, wait_for_sessions, wait_for_slot_idle,
+    init_test_tracing, log_lines_containing, shared_address_lookup, shared_relay_map,
+    wait_for_connected, wait_for_log_line, wait_for_sessions, wait_for_slot_idle,
 };
 use crate::scripted_peer::{
     ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, accept_scripted_stream,
-    bind_scripted_peer, bind_scripted_peer_with_alpn, open_scripted_session, read_scripted_control,
-    read_scripted_control_within, send_scripted_control,
+    bind_scripted_peer, bind_scripted_peer_with_alpn, open_scripted_session,
+    open_scripted_session_with, read_scripted_control, read_scripted_control_within,
+    send_scripted_control,
 };
 use iroh::endpoint::Connection;
 use iroh::{Endpoint, EndpointAddr, PublicKey, SecretKey};
@@ -563,7 +564,20 @@ struct ScriptedCaller {
     _predecessor_recv: ScriptedRecv,
 }
 
-impl ScriptedCaller {
+/// The session under a [`ScriptedCaller`], before the caller offers anything.
+struct ParkedWinningDial {
+    callee: Harness,
+    callee_id: PublicKey,
+    states: Arc<Mutex<Vec<CallState>>>,
+    accept_probe: PendingAcceptProbe,
+    caller: Contact,
+    endpoint: Endpoint,
+    connection: Connection,
+    send: ScriptedSend,
+    recv: ScriptedRecv,
+}
+
+impl ParkedWinningDial {
     async fn new() -> Self {
         let relay_map = shared_relay_map();
         let (key_b, key_a) = ordered_keys();
@@ -592,7 +606,34 @@ impl ScriptedCaller {
             .session_status_probe
             .wait_for(caller.get_peer_id().as_bytes(), SessionStatus::Connecting)
             .await;
-        let (predecessor, mut send, recv) = open_scripted_session(&endpoint, peer_b).await;
+        let (connection, send, recv) = open_scripted_session(&endpoint, peer_b).await;
+        Self {
+            callee,
+            callee_id: peer_b,
+            states,
+            accept_probe,
+            caller,
+            endpoint,
+            connection,
+            send,
+            recv,
+        }
+    }
+}
+
+impl ScriptedCaller {
+    async fn new() -> Self {
+        let ParkedWinningDial {
+            callee,
+            states,
+            accept_probe,
+            caller,
+            endpoint,
+            connection: predecessor,
+            mut send,
+            recv,
+            ..
+        } = ParkedWinningDial::new().await;
         let offer_id = 0x0ff3_5c0d_e000_0001_u64;
         let offer = ScriptedControl::hello(offer_id);
         let received = Instant::now();
@@ -1741,4 +1782,86 @@ async fn race_audit_session_caller_keeps_ringing_after_callee_prompt_expired() {
          CallEnded (it arrives only at the ringtone-extended HELLO_TIMEOUT of 20 s); caller states: {:?}",
         call_state_snapshot(&call_states_a)
     );
+}
+
+/// Both users call each other and the peer hangs up, on a connection that waits, while the app
+/// holds its answer for a dial of its own that is about to win. The app must not start the call
+/// of a peer that has left. The user's own call goes on, and the peer can still take it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crossing_offer_withdrawn_before_the_held_answer_leaves_the_users_call() {
+    init_test_tracing();
+    const CROSSING: u64 = 0x0ff3_5c0d_e000_0002;
+    for _ in 0..20 {
+        let ParkedWinningDial {
+            callee,
+            callee_id: app,
+            states,
+            caller,
+            endpoint,
+            connection: first,
+            send: _first_send,
+            mut recv,
+            ..
+        } = ParkedWinningDial::new().await;
+        let peer = caller.get_peer_id().to_string();
+        callee.telepathy.start_call(&caller).await.unwrap();
+        let ScriptedControl::Hello { offer_id: own, .. } = read_scripted_control(&mut recv).await
+        else {
+            panic!("the app offers the user's call");
+        };
+
+        // The peer's offer waits on a second connection, which takes over with the user's call.
+        // It finds both and takes either first.
+        let offer = ScriptedControl::hello(CROSSING);
+        let (second, mut send, mut recv) = open_scripted_session_with(&endpoint, app, offer).await;
+        wait_for_log_line(
+            &["session_candidate_message_buffered", &peer],
+            "the second connection waits with the offer",
+        )
+        .await;
+        first.close(0_u32.into(), b"the peer moved");
+        let held = holds_within(
+            || !log_lines_containing(&["hello_ack_held_for_winning_dial", &peer]).is_empty(),
+            Duration::from_secs(5),
+        );
+        let holds_its_answer = tokio::select! {
+            held = held => held,
+            // The user's own offer went first, and the app answers the peer's at once.
+            _ = read_scripted_control(&mut recv) => false,
+        };
+        if !holds_its_answer {
+            callee.telepathy.shutdown().await;
+            endpoint.close().await;
+            continue;
+        }
+
+        let withdrawal = ScriptedControl::Withdraw { offer_id: CROSSING };
+        let third = open_scripted_session_with(&endpoint, app, withdrawal).await;
+        wait_for_log_line(
+            &["session_candidate_offer_withdrawn", &peer],
+            "the third connection is read",
+        )
+        .await;
+
+        // The app holds an answer for up to five seconds.
+        let next = read_scripted_control_within(&mut recv, Duration::from_secs(10)).await;
+        assert!(
+            matches!(next, Some(ScriptedControl::Hello { offer_id, .. }) if offer_id == own),
+            "the user's call goes on with its own offer: {next:?}"
+        );
+        assert_eq!(slot_state(&callee), CallSlotState::PendingOutgoing);
+        send_scripted_control(&mut send, ScriptedControl::hello_ack(own)).await;
+        let connected = || {
+            call_state_snapshot(&states)
+                .iter()
+                .any(|state| matches!(state, CallState::Connected))
+        };
+        assert!(holds_within(connected, Duration::from_secs(10)).await);
+        assert_eq!(call_ended(&states), None);
+        callee.telepathy.shutdown().await;
+        endpoint.close().await;
+        drop((second, third));
+        return;
+    }
+    panic!("the app never took the peer's offer first");
 }

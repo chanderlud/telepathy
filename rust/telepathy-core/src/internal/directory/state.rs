@@ -11,7 +11,7 @@ use super::candidates::{
 use super::continuity::{InFlightDials, IncomingOffers, WithdrawnOffers};
 use crate::internal::Result;
 use crate::internal::call::slot::{
-    CallId, CallSlot, EndNotice, IncomingClaim, PromptOffer, StartedCall,
+    Activation, CallId, CallSlot, EndNotice, IncomingClaim, PromptOffer, StartedCall,
 };
 use crate::internal::media::AudioControls;
 use crate::internal::media::audio::StagedCallInput;
@@ -575,11 +575,12 @@ impl DirectoryState {
         session_id: Uuid,
         id: CallId,
         answered: Option<u64>,
-    ) -> bool {
-        self.relation(peer, session_id) == SessionRelation::Current
-            && self
-                .call_slot
-                .activate(id, session_id, answered, &self.incoming_offers)
+    ) -> Activation {
+        if self.relation(peer, session_id) != SessionRelation::Current {
+            return Activation::CallOver;
+        }
+        self.call_slot
+            .activate(id, session_id, answered, &self.incoming_offers)
     }
 
     /// Settles the call `id` that a negotiation on `session_id` gives up (see
@@ -954,7 +955,10 @@ mod tests {
         let second_owner = slot.snapshot();
 
         assert!(!directory.may_place(peer, session.id, first));
-        assert!(!directory.activate_call(peer, session.id, first, None));
+        assert_eq!(
+            directory.activate_call(peer, session.id, first, None),
+            Activation::CallOver
+        );
         directory.settle(peer, session.id, first, false, notice());
 
         assert_eq!(slot.snapshot(), second_owner);
@@ -1328,9 +1332,15 @@ mod tests {
         let owner = slot.snapshot();
         let replacement = publish(&mut directory, peer);
 
-        assert!(!directory.activate_call(peer, predecessor.id, call, None));
+        assert_eq!(
+            directory.activate_call(peer, predecessor.id, call, None),
+            Activation::CallOver
+        );
         assert_eq!(slot.snapshot(), owner);
-        assert!(directory.activate_call(peer, replacement.id, call, None));
+        assert_eq!(
+            directory.activate_call(peer, replacement.id, call, None),
+            Activation::Started
+        );
         let active = slot.snapshot();
         assert_eq!(active.state, CallSlotState::ActiveDirect);
         assert_eq!(active.id(), call);
@@ -1521,9 +1531,18 @@ mod tests {
         let call = slot.snapshot().id();
         let current = publish(&mut directory, peer);
 
-        assert!(!directory.activate_call(peer, replaced.id, call, Some(OFFER)));
-        assert!(directory.activate_call(peer, current.id, call, Some(OFFER)));
-        assert!(!directory.activate_call(peer, replaced.id, call, Some(OFFER)));
+        assert_eq!(
+            directory.activate_call(peer, replaced.id, call, Some(OFFER)),
+            Activation::CallOver
+        );
+        assert_eq!(
+            directory.activate_call(peer, current.id, call, Some(OFFER)),
+            Activation::Started
+        );
+        assert_eq!(
+            directory.activate_call(peer, replaced.id, call, Some(OFFER)),
+            Activation::CallOver
+        );
 
         directory.settle(peer, current.id, call, true, notice());
         assert_eq!(slot.current(), CallSlotState::AwaitingRedrive);

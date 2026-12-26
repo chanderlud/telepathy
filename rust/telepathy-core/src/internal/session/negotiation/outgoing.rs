@@ -108,6 +108,7 @@ where
                         io.keep_alive.reset();
                         Ok(HelloResponse::Completed)
                     }
+                    HandshakeDispatch::OfferWithdrawn => Ok(HelloResponse::Continue),
                     HandshakeDispatch::SessionStopped => Ok(HelloResponse::SessionStopped),
                 }
             }
@@ -249,6 +250,11 @@ where
                     HandshakeDispatch::Completed | HandshakeDispatch::SessionLost => {
                         io.keep_alive.reset();
                         Ok(HelloResponse::Completed)
+                    }
+                    HandshakeDispatch::OfferWithdrawn => {
+                        // The peer answers this side's offer then, so it is good again.
+                        io.void_offers.take(offer.offer_id);
+                        Ok(HelloResponse::Continue)
                     }
                     HandshakeDispatch::SessionStopped => Ok(HelloResponse::SessionStopped),
                 }

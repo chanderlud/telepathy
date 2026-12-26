@@ -334,11 +334,13 @@ where
             Ok(outcome) => matches!(outcome, IncomingNegotiationOutcome::SessionStopped),
             Err(error) => error.is_session_critical(),
         };
-        // A call that connected has settled its slot itself.
+        // A call that connected has settled its slot itself, and the user's own call goes on
+        // when the peer withdrew the offer that crossed it.
         if !matches!(
             outcome,
             Ok(IncomingNegotiationOutcome::HandshakeComplete
-                | IncomingNegotiationOutcome::SessionLost)
+                | IncomingNegotiationOutcome::SessionLost
+                | IncomingNegotiationOutcome::OfferOver)
         ) && let Some(call) = call
         {
             let notice = session_stopped_notice();
@@ -403,6 +405,7 @@ where
                 io.keep_alive.reset();
                 Ok(IncomingNegotiationOutcome::SessionLost)
             }
+            HandshakeDispatch::OfferWithdrawn => Ok(IncomingNegotiationOutcome::OfferOver),
             HandshakeDispatch::SessionStopped => Ok(IncomingNegotiationOutcome::SessionStopped),
         }
     }
@@ -504,7 +507,7 @@ pub(in crate::internal::session) enum IncomingNegotiationOutcome {
     SessionLost,
     /// Negotiation ended without handshake.
     ContinueSession,
-    /// The offer was discarded before any negotiation.
+    /// The offer was discarded before any negotiation, or withdrawn before its answer.
     OfferOver,
     /// Session was stopped during negotiation; exit session loop.
     SessionStopped,

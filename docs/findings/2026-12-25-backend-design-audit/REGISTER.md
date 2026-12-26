@@ -109,6 +109,8 @@ Four models reviewed the finished pull requests on 2026-12-26. These are the fin
 | FIX-08 | A crossing offer with an oversized ringtone is accepted | Before the audit | Fixed |
 | FIX-09 | The live audio queues hold three seconds at 16 kHz | #181 | Fixed, see MEDIAX-03 |
 | FIX-10 | A room controller that panics is not logged | #181 | Fixed |
+| FIX-11 | The peer hangs up on its crossing offer just before the app answers it, and the user's own call ends too | Before the audit | Fixed. The user's own call goes on |
+| FIX-12 | A hang-up is lost when two connections in a row fail before they deliver it, and the other side rings until the offer expires | Before the audit | Fixed. Every new connection repeats it while the other side may ring |
 
 ## Audio crate
 
