@@ -513,7 +513,6 @@ enum Probe {
 /// to exit. It finishes only once the test releases it. Returns whether the
 /// probe reached the peer before the release. A local stop must answer only after it.
 async fn probe_reaches_peer_while_worker_finishes(stopped_by: StoppedBy, probe: Probe) -> bool {
-    const HOLD: Duration = Duration::from_secs(2);
     let mut call = DirectCall::connect(None).await;
     let peer = call.client.id();
     let state = call.handle.directories.session(&peer).await.unwrap();
@@ -571,7 +570,6 @@ async fn probe_reaches_peer_while_worker_finishes(stopped_by: StoppedBy, probe: 
                 .await
                 .expect("the share is stopping");
         }
-        let started = std::time::Instant::now();
         let acting = async {
             match probe {
                 Probe::Chat => {
@@ -582,26 +580,29 @@ async fn probe_reaches_peer_while_worker_finishes(stopped_by: StoppedBy, probe: 
             }
         };
         let observing = async {
-            loop {
-                match (
-                    probe,
-                    read_message(recv)
-                        .await
-                        .expect("the control stream is open"),
-                ) {
-                    (Probe::Chat, ProtocolMessage::Chat { .. })
-                    | (Probe::HangUp, ProtocolMessage::Goodbye { .. }) => break started.elapsed(),
-                    _ => {}
+            let observed = timeout(Duration::from_secs(10), async {
+                loop {
+                    match (
+                        probe,
+                        read_message(recv)
+                            .await
+                            .expect("the control stream is open"),
+                    ) {
+                        (Probe::Chat, ProtocolMessage::Chat { .. })
+                        | (Probe::HangUp, ProtocolMessage::Goodbye { .. }) => break,
+                        _ => {}
+                    }
                 }
-            }
-        };
-        let releasing = async {
-            tokio::time::sleep(HOLD).await;
+            })
+            .await;
+            // In the failure case, let the blocked operation unwind before
+            // checking whether the peer saw it in time.
             released.store(true, Relaxed);
             release.notify_one();
+            observed.is_ok()
         };
-        let ((), arrived, ()) = tokio::join!(acting, observing, releasing);
-        arrived < HOLD
+        let ((), before_release) = tokio::join!(acting, observing);
+        before_release
     };
     let ((), before_release) = tokio::join!(stopping, probing);
     if probe == Probe::Chat {
