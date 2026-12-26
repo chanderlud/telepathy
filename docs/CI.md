@@ -64,6 +64,13 @@ also runs the ordinary suite. The Test Rust job combines both JUnit reports
 and fails if either group fails. The system tests keep three seeded sweeps
 in CI and ten nightly.
 
+## Before pushing bridge changes
+
+After changing a public Rust API, [regenerate the bindings](../.agents/skills/frb-bindings/SKILL.md)
+with the pinned toolchain and commit the results. Check the diff locally before
+pushing. The bindings job runs alongside the builds, so stale files can fail
+CI after other runners have already started.
+
 ## Check a selection
 
 Preview the jobs for the commits on a branch:
