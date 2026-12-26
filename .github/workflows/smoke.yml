@@ -83,11 +83,8 @@ jobs:
       - name: Select Xcode 26
         run: sudo xcode-select -s /Applications/Xcode_26.3.app
 
-      - name: Setup Flutter SDK
-        uses: flutter-actions/setup-flutter@0e3ac53a5126c46be01612423cf26b5d59018adc # v5.0
-        with:
-          channel: stable
-          version: 3.50.1
+      - name: Setup Flutter SDK and packages
+        uses: ./.github/actions/flutter
 
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
@@ -95,6 +92,7 @@ jobs:
           toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           cache: true
           cache-workspaces: rust
+          cache-targets: false
           # Flutter plugins compile their own Rust crates here, and those have
           # warnings. The Rust jobs in ci.yml deny warnings in this repository.
           build-warnings: warn
@@ -104,16 +102,6 @@ jobs:
           rustup target add aarch64-apple-darwin
           rustup target add aarch64-apple-ios
           rustup target add aarch64-apple-ios-sim
-
-      - name: Cache Flutter pub
-        uses: actions/cache@v6
-        with:
-          path: ~/.pub-cache
-          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
-          restore-keys: pub-${{ runner.os }}-
-
-      - name: Get Packages
-        run: flutter pub get --enforce-lockfile
 
       - name: Build iOS simulator app
         run: flutter build ios --simulator --debug --no-codesign
@@ -129,7 +117,7 @@ jobs:
           APP_PID=${LAUNCH##* }
           test "$APP_PID" -gt 0
           sleep "$STARTUP_SECONDS"
-          xcrun simctl spawn "$DEVICE" launchctl list | grep -E "^$APP_PID[[:space:]]"
+          xcrun simctl spawn "$DEVICE" launchctl list | grep -E "^${APP_PID}[[:space:]]"
           # Flutter sends Dart output to the simulator's system log.
           xcrun simctl spawn "$DEVICE" log show --last boot --style compact --process "$APP_PID" > app.log
           if grep -E "$STARTUP_ERRORS" app.log; then
