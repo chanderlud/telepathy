@@ -15,6 +15,7 @@ up. Every peer uses the same Compose relay and DNS server as the system tests
 | `test_declined_call_releases_the_microphone` | browser calls the CLI, which declines | the microphone track the call opened ends |
 | `test_hanging_up_while_ringing_releases_the_microphone` | browser calls the CLI and hangs up first | the track ends |
 | `test_caller_leaving_during_setup_releases_the_microphone` | the CLI stops its session while the browser opens its microphone | the track ends |
+| `test_held_incoming_call_releases_the_microphone` | a scripted caller closes its transport during browser microphone setup | the track ends while the accepted call is held |
 | `test_failed_audio_worklet_releases_the_microphone` | browser calls the CLI, but its audio worklet fails to load | the track ends, the audio context closes and the worklet's URL is revoked |
 | `test_call_moved_to_a_replacement_session_sends_audio` | the CLI's own dial replaces the session of an accepted call | the browser opens its microphone again and its audio reaches the CLI |
 | `test_microphone_opened_too_late_for_its_call_closes` | the session is replaced while the browser still opens its microphone | the late track ends and the call keeps the one the replacement opened |
@@ -76,7 +77,7 @@ and Flutter. `web/build_web.sh` installs the nightly toolchain it pins.
 python3 -m venv ~/.cache/telepathy-browser-tests-venv
 ~/.cache/telepathy-browser-tests-venv/bin/python -m pip install -r system-tests/requirements.txt
 ~/.cache/telepathy-browser-tests-venv/bin/python -m playwright install chromium
-bash system-tests/build.sh
+bash system-tests/build.sh --browser
 ./web/build_web.sh
 flutter build web --debug --no-web-resources-cdn
 system-tests/browser/run.sh ~/.cache/telepathy-browser-tests-venv/bin/python -m pytest system-tests/browser
