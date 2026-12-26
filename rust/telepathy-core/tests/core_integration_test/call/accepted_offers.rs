@@ -1569,6 +1569,7 @@ async fn sess_03_an_older_app_in_a_room_cannot_accept_a_direct_call_into_it() {
         "the older app leaves its room leg on a goodbye"
     );
     call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+    call.hears_one_end().await;
     call.assert_only_heard_busy();
     call.assert_no_audio_opened();
 
@@ -1665,6 +1666,7 @@ async fn sess_03_a_direct_call_does_not_wait_for_an_older_app_that_ignores_it() 
         called_at.elapsed() < Duration::from_secs(2),
         "the call must not ring on for its offer window"
     );
+    call.hears_one_end().await;
     call.assert_only_heard_busy();
     call.assert_silent().await;
     call.shut_down().await;
