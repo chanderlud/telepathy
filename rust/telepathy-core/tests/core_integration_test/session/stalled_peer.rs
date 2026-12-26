@@ -630,6 +630,7 @@ impl Timeline {
                 Box::pin(async {})
             })),
             call_state: None,
+            call_events: Default::default(),
             video_lifecycle: None,
             message_received: None,
             prompts: PromptAnswers::default(),

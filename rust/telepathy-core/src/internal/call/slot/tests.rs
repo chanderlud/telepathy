@@ -775,6 +775,34 @@ async fn the_users_own_call_accepts_a_crossing_offer_without_asking() {
     assert_eq!(callee.ends_heard(), 0);
 }
 
+/// The peer hung up on a crossing offer just before the call that answers it starts. Nobody
+/// will send that offer again, so the call is not held when it loses its session.
+#[tokio::test(start_paused = true)]
+async fn a_call_that_answers_a_withdrawn_offer_ends_with_its_session() {
+    for (withdrawn, after) in [
+        (true, CallSlotState::Idle),
+        (false, CallSlotState::AwaitingRedrive),
+    ] {
+        let callee = Callee::new();
+        callee.slot.start(callee.peer);
+        let (id, session) = (callee.slot.snapshot().id(), Uuid::new_v4());
+        let claim = callee.offer(OFFER, session);
+        assert!(matches!(claim, IncomingClaim::Crossed(_)));
+        if withdrawn {
+            callee.slot.withdraw(callee.peer, OFFER, &callee.offers);
+        }
+
+        assert!(
+            callee
+                .slot
+                .activate(id, session, Some(OFFER), &callee.offers)
+        );
+        callee.slot.settle(id, session, true, notice());
+
+        assert_eq!(callee.slot.current(), after, "withdrawn: {withdrawn}");
+    }
+}
+
 /// An offer that ended while its negotiation was on the way to the slot gets nothing, however
 /// it ended. The user's own call to the peer goes on.
 #[tokio::test(start_paused = true)]
