@@ -655,7 +655,13 @@ impl CallSlot {
             Some((acceptance, until)) => {
                 info!(event = "accepted_call_held", peer.id = %direct.peer);
                 direct.phase = self.held(id, acceptance, until, notice);
+                // A held call has no audio. The session that takes it on opens the microphone again.
+                #[cfg(target_family = "wasm")]
+                let input = current.web_input.take();
+                // Closing the input calls into the browser, so the lock goes first.
                 drop(current);
+                #[cfg(target_family = "wasm")]
+                drop(input);
                 self.changed.notify_waiters();
             }
             None => self.finish(current, Some(notice)),
