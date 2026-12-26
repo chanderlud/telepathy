@@ -26,7 +26,7 @@ Moving each of those decisions to one owner removes code as well as bugs. Two se
 
 ## Defects found
 
-The findings marked "fixed" have been repaired, see [Progress](#progress). The others are still open. Each was reproduced at `614213e1` by a test. Rates come from forced timing on one machine and say nothing about how often users meet them.
+All of these have been repaired, see [Progress](#progress). Each was reproduced at `614213e1` by a test. Rates come from forced timing on one machine and say nothing about how often users meet them.
 
 | What a user sees | Evidence | Finding |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ The findings marked "fixed" have been repaired, see [Progress](#progress). The o
 
 ## Progress
 
-Recommendations 1 to 9, without the settings values and the Windows overlay, are built, in the pull requests stacked on the one that adds this audit.
+Recommendations 1 to 9 are built, except an owner for the Windows overlay, in the pull requests stacked on the one that adds this audit.
 
 | Change | Notes |
 | --- | --- |
@@ -66,6 +66,7 @@ Recommendations 1 to 9, without the settings values and the Windows overlay, are
 | The audio crate has one version of each sample conversion and no buffer pool, and the integration tests have one client builder, gate and event log | [race-free-test-synchronization-probes](../../solutions/conventions/race-free-test-synchronization-probes-2026-07-28.md) |
 | A room admits only a member's current session | [replaced-session-admitted-to-a-room](../../solutions/runtime-errors/replaced-session-admitted-to-a-room-2026-12-26.md) |
 | Stopping a share no longer holds up the call | [stopping-a-share-held-up-the-call](../../solutions/runtime-errors/stopping-a-share-held-up-the-call-2026-12-26.md) |
+| Network settings are applied whole or not at all | [network-settings-that-cannot-connect](../../solutions/ui-bugs/network-settings-that-cannot-connect-2026-12-25.md) |
 
 The settings fix was larger than estimated. Dart could not tell a refused restart from one that was accepted and could not connect, so the bridge now reports which it was.
 
@@ -192,7 +193,7 @@ The version that was built has no prompt registry. The call slot owns the prompt
 
 **Order matters here.** The prototype added prompt IDs through a separate prompt registry and cost +640 −386 lines for that step. Once a ringing call owns its prompt (recommendation 3), `answer_call` can act on that phase and the registry is not needed. Do this after the call owner.
 
-**What this simplifies in Flutter.** Dart follows the core's call ID in place of its own attempt counter. The guard in `unseen_call.dart` stays as a last resort against an open microphone, and now ends only the call it was told about. Settings should follow as plain values with one `apply_network_settings` call that distinguishes refused from saved but offline. That also removes the opaque configuration types that force the tests to keep duplicate fakes. The settings part is estimated.
+**What this simplifies in Flutter.** Dart follows the core's call ID in place of its own attempt counter. The guard in `unseen_call.dart` stays as a last resort against an open microphone, and now ends only the call it was told about. Network and codec settings are plain values, and one `apply_network_settings` call distinguishes refused from saved but offline. The configuration fakes in the tests are gone.
 
 **Rejected alternatives.** A queue that Dart pulls from would drop call events during its own migration and weaken the limit on unsaved files. A `StreamSink` gives Rust no acknowledgement at all.
 
@@ -249,7 +250,7 @@ Integration tests failed in bursts, on the base as well, while other builds and 
 | 5 | Call owner, steps 5 to 8. Built | Steps 3 and 4 |
 | 6 | Prompt IDs, call IDs, one event handler, CLI on the handle. Built | Step 5 |
 | 7 | Removals in the audio crate, chat size, shared test harness. Built | Any time after step 2 |
-| 8 | Rooms, media, platform and settings values. Rooms and media are built | Steps 2 and 6 where they touch |
+| 8 | Rooms, media, platform and settings values. Built, except the Windows overlay | Steps 2 and 6 where they touch |
 
 The work can stop after any step and leave the code better than it was. Within step 5, stop only at its end.
 
