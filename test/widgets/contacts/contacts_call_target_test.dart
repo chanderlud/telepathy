@@ -32,12 +32,12 @@ import '../../support/test_page.dart';
 
 /// Fakes of the rust bridge types used by the contact/room widgets.
 ///
-/// `Contact`, `Telepathy`, `SoundPlayer`, `FlutterSoundHandle`, `PublicKey`, and
+/// `Contact`, `Telepathy`, `SoundPlayer`, `FlutterSoundHandle`, and
 /// `ArcHost` are `RustOpaqueInterface` markers — they only require
 /// `dispose()`/`isDisposed` at runtime, the rest are abstract. The widget test
 /// exercises only the contact/room call icon's `onPressed` closure, so the fakes
-/// return no-op values for surfaces the closure does not touch. `Contact` and
-/// `PublicKey` live in `test/support/fake_contact.dart` for reuse.
+/// return no-op values for surfaces the closure does not touch. `Contact`
+/// lives in `test/support/fake_contact.dart` for reuse.
 
 class _FakeArcHost implements ArcHost {
   @override

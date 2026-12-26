@@ -17,7 +17,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::RwLock as StdRwLock;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16};
 use telepathy_audio::sea::encoder::{MAX_VBR_EFFORT, RECOMMENDED_VBR_EFFORT};
 use tokio::sync::RwLock;
 use url::Url;
@@ -130,6 +130,7 @@ impl Contact {
         self.clone()
     }
 
+    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
     pub fn get_peer_id(&self) -> PublicKey {
         self.peer_id
     }
@@ -198,7 +199,7 @@ pub enum SessionStatus {
 pub struct ChatMessage {
     pub text: String,
 
-    pub receiver: PublicKey,
+    pub(crate) receiver: PublicKey,
 
     #[serde(rename = "time", serialize_with = "serialize_timestamp_rfc3339_utc")]
     pub(crate) timestamp: DateTime<Local>,
@@ -207,11 +208,6 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn is_sender(&self, identity: String) -> bool {
-        self.receiver.to_string() != identity
-    }
-
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
     pub fn time(&self) -> String {
         self.timestamp.format("%l:%M %p").to_string()
@@ -525,12 +521,6 @@ impl NetworkConfig {
                 None => None,
             };
 
-        // Listen port is an atomic; no lock involved. The frontend
-        // validator already constrains it to the `u16` range, so this
-        // branch is unreachable in practice. Kept as a defensive
-        // mapping in case a future caller bypasses validation.
-        let _ = listen_port;
-
         // Acquire every write lock up front so a single failure mode
         // (poison) is surfaced before any field is mutated.
         let mut bind_addresses_guard = self
@@ -670,10 +660,10 @@ pub struct ScreenshareConfig {
     pub(crate) recording_config: Arc<RwLock<Option<RecordingConfig>>>,
 
     /// the default width of the playback window
-    pub(crate) width: Arc<AtomicU32>,
+    pub(crate) width: u32,
 
     /// the default height of the playback window
-    pub(crate) height: Arc<AtomicU32>,
+    pub(crate) height: u32,
 }
 
 #[derive(Readable, Writable)]
@@ -687,8 +677,8 @@ impl From<&ScreenshareConfig> for ScreenshareConfigDisk {
     fn from(config: &ScreenshareConfig) -> Self {
         Self {
             recording_config: config.recording_config.blocking_read().clone(),
-            width: config.width.load(Relaxed),
-            height: config.height.load(Relaxed),
+            width: config.width,
+            height: config.height,
         }
     }
 }
@@ -698,8 +688,8 @@ impl Default for ScreenshareConfig {
         Self {
             capabilities: Default::default(),
             recording_config: Default::default(),
-            width: Arc::new(AtomicU32::new(1280)),
-            height: Arc::new(AtomicU32::new(720)),
+            width: 1280,
+            height: 720,
         }
     }
 }
@@ -823,8 +813,8 @@ impl From<ScreenshareConfigDisk> for ScreenshareConfig {
         Self {
             capabilities: Default::default(),
             recording_config: Arc::new(RwLock::new(recording_config)),
-            width: Arc::new(AtomicU32::new(d.width)),
-            height: Arc::new(AtomicU32::new(d.height)),
+            width: d.width,
+            height: d.height,
         }
     }
 }
@@ -910,8 +900,6 @@ impl CodecConfig {
 #[derive(Default, Debug, Clone)]
 #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(opaque))]
 pub struct Capabilities {
-    pub(crate) _available: bool,
-
     pub(crate) encoders: Vec<Encoder>,
 
     pub(crate) _decoders: Vec<Decoder>,
@@ -992,22 +980,12 @@ pub struct DartError {
 /// error to the corresponding input.
 #[derive(Debug, Clone, Serialize)]
 pub enum NetworkConfigField {
-    /// The supplied listen port is not representable as a `u16`. The
-    /// rust setter takes `u16` so the frontend validator should already
-    /// have caught this, but the variant is kept for completeness in
-    /// case a future caller bypasses validation.
-    ListenPort,
     /// One or more bind addresses failed to parse as an `IpAddr`.
     BindAddresses,
     /// One or more relay URLs failed to parse as a [`RelayUrl`].
     Relays,
     /// The DNS endpoint failed to parse as a [`SocketAddr`].
     DnsEndpoint,
-    /// The DNS origin domain is invalid. The current rust setter does
-    /// not validate the origin domain itself, but the variant is
-    /// reserved for future tightening and lets the frontend surface a
-    /// targeted error rather than a generic message.
-    DnsOriginDomain,
     /// The Pkarr relay URL failed to parse as a [`url::Url`].
     PkarrRelay,
     /// The failure was not tied to a specific field. In particular,
@@ -1141,8 +1119,8 @@ fn poison_field_error(
 #[cfg(test)]
 mod tests {
     use super::{
-        Device, Encoder, NetworkConfig, NetworkConfigField, RecordingConfig, Relaxed,
-        ScreenshareConfig, ScreenshareConfigDisk,
+        Device, Encoder, NetworkConfig, NetworkConfigField, RecordingConfig, ScreenshareConfig,
+        ScreenshareConfigDisk,
     };
     use speedy::{Readable, Writable};
 
@@ -1289,8 +1267,8 @@ mod tests {
         assert_eq!(recording.bitrate(), 4_000_000);
         assert_eq!(recording.framerate(), 60);
         assert_eq!(recording.height(), Some(720));
-        assert_eq!(config.width.load(Relaxed), 1_280);
-        assert_eq!(config.height.load(Relaxed), 720);
+        assert_eq!(config.width, 1_280);
+        assert_eq!(config.height, 720);
     }
 
     fn vec_of(items: &[&str]) -> Vec<String> {

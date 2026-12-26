@@ -84,7 +84,6 @@ class FakeTelepathy implements Telepathy {
   }) =>
       FakeChatMessage(
         text: text,
-        senderPeerId: 'layout-peer-id',
         time: '09:41',
         attachments: attachments,
       );
