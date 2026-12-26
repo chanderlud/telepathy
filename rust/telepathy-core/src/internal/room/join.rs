@@ -1,7 +1,6 @@
 //! Caller-owned room setup and the handoff to a tracked controller.
 use super::{RoomController, RoomRegistry};
 use crate::internal::Result;
-use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::RoomSessions;
 use crate::internal::error::ErrorKind;
 use crate::internal::frontend_events::FrontendEvents;
@@ -19,15 +18,13 @@ pub(crate) const MAX_ROOM_MEMBERS: usize = 256;
 
 /// Runs each room join on its caller's task until the controller takes over,
 /// and keeps every controller it spawned so shutdown can join them.
-pub(crate) struct RoomJoins<C, H>
+pub(crate) struct RoomJoins<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     rooms: Arc<RoomRegistry>,
     sessions: RoomSessions,
     devices: AudioDevices<H>,
-    callbacks: Arc<C>,
     events: FrontendEvents,
     /// The handle's shutdown signal. A join that starts after shutdown has
     /// cancelled unpublished joins cancels itself.
@@ -35,16 +32,14 @@ where
     controllers: Mutex<Vec<JoinHandle<()>>>,
 }
 
-impl<C, H> RoomJoins<C, H>
+impl<H> RoomJoins<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     pub(crate) fn new(
         rooms: Arc<RoomRegistry>,
         sessions: RoomSessions,
         devices: AudioDevices<H>,
-        callbacks: Arc<C>,
         events: FrontendEvents,
         stopped: CancellationToken,
     ) -> Self {
@@ -52,7 +47,6 @@ where
             rooms,
             sessions,
             devices,
-            callbacks,
             events,
             stopped,
             controllers: Mutex::default(),
@@ -82,7 +76,7 @@ where
         &self,
         member_strings: Vec<String>,
         operation: &CancellationToken,
-    ) -> Result<()> {
+    ) -> Result<Option<u32>> {
         if member_strings.len() > MAX_ROOM_MEMBERS {
             return Err(ErrorKind::RoomTooLarge.into());
         }
@@ -95,6 +89,8 @@ where
 
         let mut join = self.rooms.begin_join(&members, operation)?;
         let room_owner = join.owner();
+        // A room that fails after this reports its end under this id.
+        let joined = Some(room_owner.0);
         let join_cancel = join.cancellation();
         // `shutdown` cancels `stop_manager` before it cancels the pending join, so a join
         // installed after that sweep sees the stopped manager here.
@@ -104,7 +100,7 @@ where
         let operation = &join_cancel;
 
         if operation.is_cancelled() {
-            return Ok(());
+            return Ok(None);
         }
 
         // delivers messages from each session to the room controller
@@ -115,7 +111,7 @@ where
         let end_call = Arc::new(Notify::new());
         let capture = tokio::select! {
             capture = self.devices.plan_room_capture(room_owner) => capture?,
-            _ = operation.cancelled() => return Ok(()),
+            _ = operation.cancelled() => return Ok(None),
         };
         // `plan_room_capture` can block this worker on a device query. Yield once so a caller that
         // aborted or timed out the join meanwhile drops it here, before a controller opens
@@ -123,7 +119,7 @@ where
         // that arrived during the query.
         tokio::task::yield_now().await;
         if operation.is_cancelled() {
-            return Ok(());
+            return Ok(None);
         }
         join.announce_capture(&capture);
         let identity = join.identity();
@@ -136,7 +132,6 @@ where
             sessions: sessions.clone(),
             devices: self.devices.clone(),
             capture: capture.clone(),
-            callbacks: self.callbacks.clone(),
             events: self.events.clone(),
             end_sessions: cancel.clone(),
             end_call: end_call.clone(),
@@ -152,7 +147,7 @@ where
         )
         .in_current_span();
         if !register_controller(&self.controllers, operation, controller).await {
-            return Ok(());
+            return Ok(None);
         }
         join.controller_spawned();
 
@@ -162,14 +157,14 @@ where
                 Err(_) => {
                     // Setup failed before publication. The controller still owns teardown.
                     let _ = controller_completion_receiver.await;
-                    return Ok(());
+                    return Ok(joined);
                 }
             },
             _ = operation.cancelled() => {
                 drop(join);
                 abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver)
                     .await;
-                return Ok(());
+                return Ok(None);
             }
         };
 
@@ -179,21 +174,21 @@ where
             .await
         else {
             abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver).await;
-            return Ok(());
+            return Ok(None);
         };
         if operation.is_cancelled() {
             drop(publication_sender);
             abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver).await;
-            return Ok(());
+            return Ok(None);
         }
         if publication_sender.send(()).is_err() || setup_has_stream_error {
-            return Ok(());
+            return Ok(joined);
         }
 
         // clean up old state
         if operation.is_cancelled() {
             abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver).await;
-            return Ok(());
+            return Ok(None);
         }
         publication.stop_previous();
         if !members.is_empty() {
@@ -206,7 +201,7 @@ where
                 _ = sessions.notify_members(&members, identity.generation) => {}
             }
         }
-        Ok(())
+        Ok(joined)
     }
 }
 

@@ -12,9 +12,7 @@ use crate::internal::directory::CurrentDirectory;
 use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::runtime::intent::RecordedStart;
 use crate::internal::session::Sessions;
-use crate::internal::{
-    Result, call::slot::CallSlotState, callbacks::CoreCallbacks, error::ErrorKind,
-};
+use crate::internal::{Result, call::slot::CallSlotState, error::ErrorKind};
 use crate::types::{Contact, ManagerState};
 use iteration::Iteration;
 use std::sync::Arc;
@@ -69,19 +67,17 @@ impl ManagerRestart {
 
 impl ManagerHandle {
     #[instrument(name = "manager.spawn", skip_all)]
-    pub(crate) fn start<C, H>(
-        &mut self,
-        sessions: &Sessions<C, H>,
-        directories: &Arc<CurrentDirectory>,
-    ) where
-        C: CoreCallbacks + Send + Sync + 'static,
+    pub(crate) async fn start<H>(&self, sessions: &Sessions<H>, directories: &Arc<CurrentDirectory>)
+    where
         H: AudioHost + Send + Sync + Clone + 'static,
     {
+        // Both early returns come before the task lock, which `join` holds
+        // while it waits for the manager to exit.
         if sessions.runtime.stop_manager.is_cancelled() || !sessions.runtime.mark_manager_started()
         {
             return;
         }
-        *self.task.get_mut() = Some(spawn_task(
+        *self.task.lock().await = Some(spawn_task(
             Manager {
                 sessions: sessions.clone(),
                 directories: Arc::clone(directories),
@@ -92,16 +88,15 @@ impl ManagerHandle {
         ));
     }
 
-    pub(crate) async fn start_and_wait<C, H>(
-        &mut self,
-        sessions: &Sessions<C, H>,
+    pub(crate) async fn start_and_wait<H>(
+        &self,
+        sessions: &Sessions<H>,
         directories: &Arc<CurrentDirectory>,
     ) -> Result<()>
     where
-        C: CoreCallbacks + Send + Sync + 'static,
         H: AudioHost + Send + Sync + Clone + 'static,
     {
-        self.start(sessions, directories);
+        self.start(sessions, directories).await;
         sessions
             .runtime
             .await_runtime_applied(None, None)
@@ -183,20 +178,18 @@ impl ManagerHandle {
 }
 
 /// Supervises successive endpoint lifetimes. Only the supervisor survives a retry.
-struct Manager<C, H>
+struct Manager<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    sessions: Sessions<C, H>,
+    sessions: Sessions<H>,
     /// Where public operations find this manager's live iteration directory.
     directories: Arc<CurrentDirectory>,
     states: FrontendEvents,
 }
 
-impl<C, H> Manager<C, H>
+impl<H> Manager<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     async fn run(self) {

@@ -11,7 +11,7 @@ use super::candidates::{
 use super::continuity::{InFlightDials, IncomingOffers, WithdrawnOffers};
 use crate::internal::Result;
 use crate::internal::call::slot::{
-    CallId, CallSlot, EndNotice, IncomingClaim, OpenPrompt, PromptOffer, StartedCall,
+    CallId, CallSlot, EndNotice, IncomingClaim, PromptOffer, StartedCall,
 };
 use crate::internal::media::AudioControls;
 use crate::internal::media::audio::StagedCallInput;
@@ -77,10 +77,10 @@ pub(crate) enum CallStart {
     Wait(watch::Receiver<u64>),
     Busy,
     /// A session already owns an outgoing call to this peer.
-    InProgress,
+    InProgress(CallId),
     /// The start placed the call, which the current session was told to offer, or
     /// accepted the peer's offer. The user ends the call with `end_call`.
-    Started,
+    Started(CallId),
 }
 
 /// How a pending outgoing call that lost its session can continue.
@@ -540,13 +540,18 @@ impl DirectoryState {
         peer: PublicKey,
         session_id: Uuid,
         offer: PromptOffer,
-        open: OpenPrompt,
+        ringtone: Option<Vec<u8>>,
     ) -> IncomingReservation {
         match self.relation(peer, session_id) {
-            SessionRelation::Current => IncomingReservation::Claimed(
-                self.call_slot
-                    .claim_incoming(peer, offer, session_id, &self.incoming_offers, open),
-            ),
+            SessionRelation::Current => {
+                IncomingReservation::Claimed(self.call_slot.claim_incoming(
+                    peer,
+                    offer,
+                    session_id,
+                    &self.incoming_offers,
+                    ringtone,
+                ))
+            }
             relation => IncomingReservation::Stale {
                 absent: relation == SessionRelation::Absent,
             },
@@ -662,13 +667,13 @@ impl DirectoryState {
                 self.incoming_offers.accepted(peer);
                 input.install(&self.call_slot, call);
                 session.request_start_call(call);
-                CallStart::Started
+                CallStart::Started(call)
             }
             StartedCall::Answered(call) => {
                 input.install(&self.call_slot, call);
-                CallStart::Started
+                CallStart::Started(call)
             }
-            StartedCall::InProgress => CallStart::InProgress,
+            StartedCall::InProgress(call) => CallStart::InProgress(call),
             StartedCall::Busy => CallStart::Busy,
         }
     }
@@ -694,7 +699,6 @@ impl Drop for DirectoryState {
 mod tests {
     use super::*;
     use crate::internal::HELLO_TIMEOUT;
-    use crate::internal::call::slot::tests::TestPrompt;
     use crate::internal::call::slot::{CallSlotState, PromptOutcome};
     use crate::internal::frontend_events::FrontendEvents;
     use crate::internal::video::VideoSessions;
@@ -724,7 +728,7 @@ mod tests {
             let lost = publish(&mut directory, peer);
             // Its negotiation is gone, so accepting the offer holds the call.
             incoming(&directory, peer, lost.id);
-            assert!(matches!(start(&mut directory, peer), CallStart::Started));
+            assert!(matches!(start(&mut directory, peer), CallStart::Started(_)));
             let replacement = publish(&mut directory, peer);
             assert_eq!(slot.current(), CallSlotState::AwaitingRedrive);
             let until = slot.shorten_acceptance(Duration::from_micros(150));
@@ -809,8 +813,7 @@ mod tests {
             offer_id,
             deadline: Instant::now() + HELLO_TIMEOUT,
         };
-        let (_prompt, open) = TestPrompt::new();
-        directory.reserve_incoming(peer, session, offer, open)
+        directory.reserve_incoming(peer, session, offer, None)
     }
 
     fn incoming(directory: &DirectoryState, peer: PublicKey, session: Uuid) -> CallId {
@@ -822,7 +825,7 @@ mod tests {
 
     /// Starts a call and claims it as the session's negotiation does.
     fn outgoing(directory: &mut DirectoryState, peer: PublicKey, session: Uuid) -> CallId {
-        assert!(matches!(start(directory, peer), CallStart::Started));
+        assert!(matches!(start(directory, peer), CallStart::Started(_)));
         let call = directory.call_slot.snapshot().id();
         assert!(directory.may_place(peer, session, call));
         call
@@ -1009,7 +1012,7 @@ mod tests {
         let peer = SecretKey::generate().public();
         let predecessor = publish(&mut directory, peer);
 
-        assert!(matches!(start(&mut directory, peer), CallStart::Started));
+        assert!(matches!(start(&mut directory, peer), CallStart::Started(_)));
         let owner = slot.snapshot();
 
         let replacement = publish(&mut directory, peer);
@@ -1054,7 +1057,7 @@ mod tests {
         let bystander = publish(&mut directory, SecretKey::generate().public());
         let session = publish(&mut directory, peer);
 
-        assert!(matches!(start(&mut directory, peer), CallStart::Started));
+        assert!(matches!(start(&mut directory, peer), CallStart::Started(_)));
         let owner = slot.snapshot();
         assert_eq!(owner.state, CallSlotState::PendingOutgoing);
         assert_eq!(owner.direct_peer, Some(peer));
@@ -1068,14 +1071,17 @@ mod tests {
         );
 
         // A permit outlives its call only as a stale one.
-        assert!(matches!(start(&mut directory, peer), CallStart::InProgress));
+        assert!(matches!(
+            start(&mut directory, peer),
+            CallStart::InProgress(_)
+        ));
         assert!(slot.end(owner.id(), None));
         session.request_start_call(owner.id());
         assert!(
             !permit_ready(&session, &slot),
             "a permit whose generation no longer holds the slot must be discarded"
         );
-        assert!(matches!(start(&mut directory, peer), CallStart::Started));
+        assert!(matches!(start(&mut directory, peer), CallStart::Started(_)));
         assert!(
             permit_ready(&session, &slot),
             "discarding the stale permit must not swallow the next start"
@@ -1092,7 +1098,10 @@ mod tests {
         let negotiating = slot.snapshot();
         assert!(permit_ready(&session, &slot));
 
-        assert!(matches!(start(&mut directory, peer), CallStart::InProgress));
+        assert!(matches!(
+            start(&mut directory, peer),
+            CallStart::InProgress(_)
+        ));
         assert_eq!(slot.snapshot(), negotiating);
         assert!(
             !permit_ready(&session, &slot),
@@ -1113,7 +1122,7 @@ mod tests {
         };
         let (call, mut outcome) = ring(&directory);
 
-        assert!(matches!(start(&mut directory, peer), CallStart::Started));
+        assert!(matches!(start(&mut directory, peer), CallStart::Started(_)));
         assert_eq!(
             slot.snapshot().id(),
             call,
@@ -1127,7 +1136,10 @@ mod tests {
             !permit_ready(&session, &slot),
             "the idle loop must not dial on a start meant for the offer"
         );
-        assert!(matches!(start(&mut directory, peer), CallStart::InProgress));
+        assert!(matches!(
+            start(&mut directory, peer),
+            CallStart::InProgress(_)
+        ));
 
         assert!(slot.end(slot.snapshot().id(), None));
         let (_, mut later) = ring(&directory);
@@ -1135,7 +1147,7 @@ mod tests {
             (&mut later).now_or_never().is_none(),
             "a start for an earlier offer must not answer a later one"
         );
-        assert!(matches!(start(&mut directory, peer), CallStart::Started));
+        assert!(matches!(start(&mut directory, peer), CallStart::Started(_)));
         assert!(matches!(
             (&mut later).now_or_never(),
             Some(Ok(PromptOutcome::Accepted))
@@ -1159,7 +1171,10 @@ mod tests {
 
         let other = SecretKey::generate().public();
         publish(&mut directory, other);
-        assert!(matches!(start(&mut directory, other), CallStart::Started));
+        assert!(matches!(
+            start(&mut directory, other),
+            CallStart::Started(_)
+        ));
         let busy = slot.snapshot();
         assert!(matches!(start(&mut directory, peer), CallStart::Busy));
         assert_eq!(slot.snapshot(), busy);
@@ -1196,7 +1211,7 @@ mod tests {
         assert!(!changes.has_changed().unwrap());
         publish(&mut directory, peer);
         assert!(changes.has_changed().unwrap());
-        assert!(matches!(start(&mut directory, peer), CallStart::Started));
+        assert!(matches!(start(&mut directory, peer), CallStart::Started(_)));
     }
 
     #[test]
@@ -1212,7 +1227,7 @@ mod tests {
         assert_eq!(slot.current(), CallSlotState::Idle);
         assert!(directory.promote(peer, &candidate, finished.id, lease.id()));
         assert!(changes.has_changed().unwrap());
-        assert!(matches!(start(&mut directory, peer), CallStart::Started));
+        assert!(matches!(start(&mut directory, peer), CallStart::Started(_)));
         assert!(permit_ready(&candidate, &slot));
         slot.release();
 
@@ -1236,7 +1251,7 @@ mod tests {
             let (mut directory, slot) = directory_heard_by(events);
             let peer = SecretKey::generate().public();
             let session = publish(&mut directory, peer);
-            assert!(matches!(start(&mut directory, peer), CallStart::Started));
+            assert!(matches!(start(&mut directory, peer), CallStart::Started(_)));
             if hung_up {
                 slot.hang_up(slot.snapshot().id(), |_, _| {});
             }
@@ -1486,7 +1501,7 @@ mod tests {
         let hung_up = outgoing(&mut directory, peer, session.id);
         slot.hang_up(hung_up, |_, _| {});
 
-        assert!(matches!(start(&mut directory, peer), CallStart::Started));
+        assert!(matches!(start(&mut directory, peer), CallStart::Started(_)));
         let next = slot.snapshot();
         assert_ne!(next.id(), hung_up);
         directory.settle(peer, session.id, hung_up, false, notice());
@@ -1502,7 +1517,7 @@ mod tests {
         let (mut directory, slot) = directory();
         let peer = SecretKey::generate().public();
         let replaced = publish(&mut directory, peer);
-        assert!(matches!(start(&mut directory, peer), CallStart::Started));
+        assert!(matches!(start(&mut directory, peer), CallStart::Started(_)));
         let call = slot.snapshot().id();
         let current = publish(&mut directory, peer);
 
@@ -1521,7 +1536,7 @@ mod tests {
             let (mut directory, slot) = directory();
             let peer = SecretKey::generate().public();
             let session = publish(&mut directory, peer);
-            assert!(matches!(start(&mut directory, peer), CallStart::Started));
+            assert!(matches!(start(&mut directory, peer), CallStart::Started(_)));
             assert!(matches!(
                 offer(&directory, peer, session.id, OFFER),
                 IncomingReservation::Claimed(IncomingClaim::Crossed(_))

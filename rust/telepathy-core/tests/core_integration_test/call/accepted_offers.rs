@@ -234,11 +234,15 @@ impl ScriptedCall {
     }
 
     async fn accept_prompt(&mut self) {
+        self.accept_offer(OFFER).await;
+    }
+
+    async fn accept_offer(&mut self, offer_id: u64) {
         self.prompts.accept();
         self.accepted_at = Instant::now();
         assert_eq!(
             read_scripted_control(&mut self.recv).await,
-            ScriptedControl::hello_ack(OFFER),
+            ScriptedControl::hello_ack(offer_id),
             "precondition: the callee answers the offer the user accepted"
         );
         self.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
@@ -413,6 +417,40 @@ async fn accepting_a_replayed_offer_does_not_answer_the_next_replay() {
         call.replay_asks_again().await;
         call.accept_prompt().await;
     }
+    call.shut_down().await;
+}
+
+/// API-02: the user presses Accept just as the caller hangs up, then the caller calls
+/// again. The late press must not count for either offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_02_an_accept_after_the_caller_hung_up_is_refused() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+    let telepathy = Arc::clone(&call.callee.telepathy);
+    let prompt_id = telepathy.call_slot().snapshot().generation;
+    call.send(ScriptedControl::Withdraw { offer_id: OFFER })
+        .await;
+    call.prompts.wait_cancelled().await;
+
+    assert!(!telepathy.answer_call(prompt_id, true));
+    assert_eq!(call.slot(), CallSlotState::Idle);
+
+    call.send(ScriptedControl::hello(OFFER + 1)).await;
+    call.prompts.wait_opened_count(2).await;
+    assert!(!telepathy.answer_call(prompt_id, true));
+    assert_eq!(
+        call.slot(),
+        CallSlotState::PendingIncoming,
+        "the second offer still waits for its own answer"
+    );
+
+    call.accept_offer(OFFER + 1).await;
+    assert!(
+        !telepathy.answer_call(prompt_id, false),
+        "a late refusal must not end the call either"
+    );
+    assert_eq!(call.slot(), CallSlotState::ActiveDirect);
     call.shut_down().await;
 }
 
@@ -615,7 +653,11 @@ async fn a_declined_contact_cannot_raise_the_next_prompt_at_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn offers_withdrawn_at_wire_speed_open_only_a_few_prompts() {
     let mut call = ScriptedCall::connected().await;
-    for offer_id in OFFER..OFFER + 20 {
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+    call.send(ScriptedControl::Withdraw { offer_id: OFFER })
+        .await;
+    for offer_id in OFFER + 1..OFFER + 20 {
         call.send(ScriptedControl::hello(offer_id)).await;
         call.send(ScriptedControl::Withdraw { offer_id }).await;
     }

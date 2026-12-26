@@ -4,9 +4,8 @@
 use super::{CallKind, HandshakeDispatch, refusal_for, session_stopped_goodbye};
 use crate::internal::call::session_stopped_notice;
 use crate::internal::call::slot::{
-    CallId, CallSlotState, IncomingClaim, OpenPrompt, PendingAnswer, PromptOffer, PromptOutcome,
+    CallId, CallSlotState, IncomingClaim, PendingAnswer, PromptOffer, PromptOutcome,
 };
-use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{IncomingReservation, OfferOver};
 use crate::internal::error::{CALL_END_TIMEOUT, CallEndMessage};
 use crate::internal::media::EarlyCallState;
@@ -17,7 +16,6 @@ use crate::internal::session::{ControlReader, Sessions};
 use crate::internal::{HELLO_TIMEOUT, Result};
 use crate::types::Contact;
 use iroh::endpoint::VarInt;
-use std::sync::Arc;
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
@@ -29,9 +27,8 @@ use wasmtimer::std::Instant;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::{sleep_until, timeout};
 
-impl<C, H> Sessions<C, H>
+impl<H> Sessions<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     /// Claims what a validated `Hello` asks for, or answers it if that is not to be had.
@@ -39,7 +36,7 @@ where
         &self,
         io: &mut SessionIo<'_>,
         args: &IncomingCallArgs<'_>,
-        ringtone: Option<Vec<u8>>,
+        mut ringtone: Option<Vec<u8>>,
     ) -> Result<ClaimedOffer> {
         let peer = args.contact.peer_id;
         let offer_id = args.offer_id;
@@ -67,17 +64,13 @@ where
             offer_id,
             deadline: args.offer_deadline,
         };
-        let callbacks = Arc::clone(&self.callbacks);
-        let contact_id = args.contact.id.clone();
-        let mut open: OpenPrompt =
-            Box::new(move |cancel| callbacks.get_accept_handle(&contact_id, ringtone, cancel));
         let mut waited = false;
         loop {
             // The directory checks that this session is current and claims the slot in one
             // turn, so a replacement cannot become current between the two.
             let claim = match io
                 .directory
-                .reserve_incoming(peer, io.state.id, offer, open)
+                .reserve_incoming(peer, io.state.id, offer, ringtone)
                 .await
             {
                 IncomingReservation::Claimed(claim) => claim,
@@ -125,7 +118,7 @@ where
                 // offer with Busy.
                 IncomingClaim::Busy {
                     owner,
-                    open: unopened,
+                    ringtone: unused,
                 } if !waited
                     && owner.state == CallSlotState::ActiveDirect
                     && owner.direct_peer == Some(peer) =>
@@ -134,7 +127,7 @@ where
                     let changed = self.call_slot.wait_for_change(owner);
                     _ = timeout(SUPERSEDED_CALL_RELEASE_TIMEOUT, changed).await;
                     waited = true;
-                    open = unopened;
+                    ringtone = unused;
                 }
                 IncomingClaim::Busy { .. } => {
                     info!(event = "call_busy_sent_call_already_active");
@@ -213,10 +206,9 @@ where
                 info!(event = "accept_prompt_offer_expired", peer.id = %peer, offer.id = offer_id);
                 _ = io.send.enqueue(&reject(RejectReason::Unanswered));
             }
-            Ok(PromptOutcome::Failed(error)) => {
-                error!(event = "accept_prompt_task_failed", ?error);
+            Ok(PromptOutcome::NotShown) => {
+                warn!(event = "accept_prompt_not_shown", peer.id = %peer);
                 _ = io.send.enqueue(&reject(RejectReason::Declined));
-                return Err(error);
             }
             // The offer went on to another session, or the call is over and the caller knows
             // or will hear it from the end of this session.

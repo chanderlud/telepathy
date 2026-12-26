@@ -10,32 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'player.dart';
 import 'types.dart';
 
-// These functions are ignored because they are not marked as `pub`: `notify`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `FlutterStatisticsCallback`
-
-// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<FlutterCallbacks>>
-abstract class FlutterCallbacks implements RustOpaqueInterface {
-  factory FlutterCallbacks(
-          {required FutureOr<bool> Function(
-                  (String, Uint8List?, FrontendNotify))
-              acceptCall,
-          required FutureOr<void> Function(CallState) callState,
-          required FutureOr<void> Function((String, SessionStatus))
-              sessionStatus,
-          required FutureOr<void> Function(Statistics) statistics,
-          required FutureOr<void> Function(ChatMessage) messageReceived,
-          required FutureOr<void> Function(ManagerState) managerActive,
-          required FutureOr<void> Function(VideoLifecycleEvent)
-              videoLifecycle}) =>
-      RustLib.instance.api.crateFlutterFlutterCallbacksNew(
-          acceptCall: acceptCall,
-          callState: callState,
-          sessionStatus: sessionStatus,
-          statistics: statistics,
-          messageReceived: messageReceived,
-          managerActive: managerActive,
-          videoLifecycle: videoLifecycle);
-}
+// These functions are ignored because they are not marked as `pub`: `frontend_handler`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<PreparedIdentitySwitch>>
 abstract class PreparedIdentitySwitch implements RustOpaqueInterface {
@@ -49,6 +24,10 @@ abstract class StartOperation implements RustOpaqueInterface {
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Telepathy>>
 abstract class Telepathy implements RustOpaqueInterface {
+  /// The user's answer to an open accept prompt. False when its offer has
+  /// already ended, in which case there is no call to show.
+  bool answerCall({required int promptId, required bool accept});
+
   /// Blocks while an audio test is running
   Future<void> audioTest();
 
@@ -57,30 +36,35 @@ abstract class Telepathy implements RustOpaqueInterface {
       required String text,
       required List<(String, Uint8List)> attachments});
 
-  /// Ends the current audio test, room, or call in that order
-  Future<void> endCall();
+  /// Ends the call or room `call_id`, if that is still the current one. Without an id it
+  /// ends the current audio test, room or call.
+  Future<void> endCall({int? callId});
 
-  /// The only entry point into participating in a room.
-  Future<void> joinRoom(
+  /// The only entry point into participating in a room. Returns the id of the room call, or
+  /// nothing when `operation` was cancelled first.
+  Future<int?> joinRoom(
       {required List<String> memberStrings, required StartOperation operation});
 
   /// Lists the input and output devices
   Future<(List<AudioDevice>, List<AudioDevice>)> listDevices();
 
+  /// `on_event` receives every event for the frontend, in emission order.
+  /// A handler that throws costs the event it was called for; a prompt it
+  /// could not show is declined.
   factory Telepathy(
           {required ArcHost host,
           required NetworkConfig networkConfig,
           required ScreenshareConfig screenshareConfig,
           required Overlay overlay,
           required CodecConfig codecConfig,
-          required FlutterCallbacks callbacks}) =>
+          required FutureOr<void> Function(CoreEvent) onEvent}) =>
       RustLib.instance.api.crateFlutterTelepathyNew(
           host: host,
           networkConfig: networkConfig,
           screenshareConfig: screenshareConfig,
           overlay: overlay,
           codecConfig: codecConfig,
-          callbacks: callbacks);
+          onEvent: onEvent);
 
   /// Creates an operation token that can cancel one pending call or room start.
   StartOperation newStartOperation();
@@ -137,12 +121,13 @@ abstract class Telepathy implements RustOpaqueInterface {
   /// shuts down the entire rust backend
   Future<void> shutdown();
 
-  /// Attempts to start a call through an existing session.
-  Future<void> startCall(
+  /// Attempts to start a call through an existing session. Returns the id of the call, or
+  /// nothing when `operation` was cancelled first.
+  Future<int?> startCall(
       {required Contact contact, required StartOperation operation});
 
   /// Non-blocking: spawns the manager task and returns. The Dart side observes
-  /// the eventual `Active` transition via the `managerActive` callback. The
+  /// the eventual `Active` transition through `on_event`. The
   /// non-blocking contract is validated by the CLI system test
   /// `test_start_manager_ack_precedes_active_event`; the `()` return type
   /// prevents silent reintroduction of blocking semantics.

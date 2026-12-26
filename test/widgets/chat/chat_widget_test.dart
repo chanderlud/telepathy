@@ -14,7 +14,6 @@ import 'package:telepathy/widgets/chat/chat_widget.dart';
 
 import '../../support/fake_contact.dart';
 import '../home/support/layout_harness.dart';
-import 'support/fake_chat_message.dart';
 
 /// A 1 x 1 PNG; the preview is sized explicitly, so its pixels don't matter.
 final Uint8List _png = base64Decode(
@@ -37,12 +36,10 @@ Future<ChatStateController> _pumpChat(WidgetTester tester,
   final chat =
       tester.element(find.byType(ChatWidget)).read<ChatStateController>();
   chat.messages.add(ChatEntry(
-    FakeChatMessage(
-      text: 'Here is the view from the pier, and the notes.',
-      senderPeerId: ada.peerId(),
-      time: '18:42',
-    ),
-    [
+    text: 'Here is the view from the pier, and the notes.',
+    time: '18:42',
+    sent: false,
+    attachments: [
       ChatAttachment(_photo)
         ..preview = Image.memory(_png, width: 320, height: 180),
       ChatAttachment(_notes, file: savedNotes),

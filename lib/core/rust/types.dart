@@ -9,9 +9,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'types.freezed.dart';
 
-// These functions are ignored because they are not marked as `pub`: `clamp_contact_output_volume`, `contact_output_volume_from_parts`, `contact_output_volume_in_range`, `field_error`, `formats`, `new`, `new`, `parse_bind_addresses`, `poison_field_error`, `prepare_video_receiver`, `prepare_video_sender`, `relay_map_from_urls`, `serialize_timestamp_rfc3339_utc`
+// These functions are ignored because they are not marked as `pub`: `clamp_contact_output_volume`, `contact_output_volume_from_parts`, `contact_output_volume_in_range`, `field_error`, `formats`, `new`, `parse_bind_addresses`, `poison_field_error`, `prepare_video_receiver`, `prepare_video_sender`, `relay_map_from_urls`, `serialize_timestamp_rfc3339_utc`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ScreenshareConfigDisk`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `hash`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `speedy_convert_slice_endianness`, `speedy_convert_slice_endianness`, `speedy_flip_endianness`, `speedy_flip_endianness`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_slice_as_bytes`, `speedy_slice_as_bytes`, `speedy_slice_from_bytes`, `speedy_slice_from_bytes`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `hash`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `minimum_bytes_needed`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `read_from`, `speedy_convert_slice_endianness`, `speedy_convert_slice_endianness`, `speedy_flip_endianness`, `speedy_flip_endianness`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_is_primitive`, `speedy_slice_as_bytes`, `speedy_slice_as_bytes`, `speedy_slice_from_bytes`, `speedy_slice_from_bytes`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`, `write_to`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `set_address_lookup`, `set_relay_map`, `set_tls_config`
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Capabilities>>
@@ -108,15 +108,6 @@ abstract class Contact implements RustOpaqueInterface {
   void setNickname({required String nickname});
 
   void setOutputVolume({required double decibel});
-}
-
-// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<FrontendNotify>>
-abstract class FrontendNotify implements RustOpaqueInterface {
-  /// public notified function for dart
-  Future<void> notified();
-
-  /// notifies one waiter
-  void notify();
 }
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<NetworkConfig>>
@@ -233,6 +224,65 @@ sealed class CallState with _$CallState {
   ) = CallState_CallEnded;
 }
 
+/// A file attached to a chat message.
+class ChatFile {
+  final String name;
+  final Uint8List data;
+
+  const ChatFile({
+    required this.name,
+    required this.data,
+  });
+
+  @override
+  int get hashCode => name.hashCode ^ data.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChatFile &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          data == other.data;
+}
+
+@freezed
+sealed class CoreEvent with _$CoreEvent {
+  const CoreEvent._();
+
+  const factory CoreEvent.manager(
+    ManagerState field0,
+  ) = CoreEvent_Manager;
+  const factory CoreEvent.session({
+    required String peerId,
+    required SessionStatus status,
+  }) = CoreEvent_Session;
+
+  /// `call_id` names the call, room or audio test the state is about. A later one has a
+  /// higher id.
+  const factory CoreEvent.call({
+    required int callId,
+    required CallState state,
+  }) = CoreEvent_Call;
+  const factory CoreEvent.incomingCall(
+    IncomingCall field0,
+  ) = CoreEvent_IncomingCall;
+
+  /// The offer behind a prompt ended before the user answered it.
+  const factory CoreEvent.incomingCallClosed({
+    required int promptId,
+  }) = CoreEvent_IncomingCallClosed;
+  const factory CoreEvent.chat(
+    ReceivedChat field0,
+  ) = CoreEvent_Chat;
+  const factory CoreEvent.video(
+    VideoLifecycleEvent field0,
+  ) = CoreEvent_Video;
+  const factory CoreEvent.statistics(
+    Statistics field0,
+  ) = CoreEvent_Statistics;
+}
+
 class DartError implements FrbException {
   final String message;
 
@@ -249,6 +299,38 @@ class DartError implements FrbException {
       other is DartError &&
           runtimeType == other.runtimeType &&
           message == other.message;
+}
+
+/// An offer the user may still accept. The frontend answers it with
+/// `answer_call(prompt_id, accept)`; an offer that ends first is reported as
+/// closed, after which `answer_call` refuses the answer.
+class IncomingCall {
+  /// Identifies this prompt. The call has the same id once the user accepts it.
+  final int promptId;
+
+  /// The calling contact's peer id.
+  final String peerId;
+
+  /// The caller's custom ringtone, if it sent one.
+  final Uint8List? ringtone;
+
+  const IncomingCall({
+    required this.promptId,
+    required this.peerId,
+    this.ringtone,
+  });
+
+  @override
+  int get hashCode => promptId.hashCode ^ peerId.hashCode ^ ringtone.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is IncomingCall &&
+          runtimeType == other.runtimeType &&
+          promptId == other.promptId &&
+          peerId == other.peerId &&
+          ringtone == other.ringtone;
 }
 
 /// Why the session manager is not running after a restart.
@@ -353,6 +435,46 @@ class NetworkConfigUpdateError implements FrbException {
           runtimeType == other.runtimeType &&
           field == other.field &&
           message == other.message;
+}
+
+/// A chat message received from `peer_id`. Plain data: the frontend owns its
+/// copy, and the core's is released with the delivery.
+class ReceivedChat {
+  /// The call the message was sent in, which can be over by now.
+  final int callId;
+  final String peerId;
+  final String text;
+
+  /// The time shown beside the message.
+  final String time;
+  final List<ChatFile> attachments;
+
+  const ReceivedChat({
+    required this.callId,
+    required this.peerId,
+    required this.text,
+    required this.time,
+    required this.attachments,
+  });
+
+  @override
+  int get hashCode =>
+      callId.hashCode ^
+      peerId.hashCode ^
+      text.hashCode ^
+      time.hashCode ^
+      attachments.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReceivedChat &&
+          runtimeType == other.runtimeType &&
+          callId == other.callId &&
+          peerId == other.peerId &&
+          text == other.text &&
+          time == other.time &&
+          attachments == other.attachments;
 }
 
 @freezed

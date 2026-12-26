@@ -7,11 +7,13 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/controllers/chat_controller.dart';
 import 'package:telepathy/controllers/state_controller.dart';
+import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/utils/io_shim.dart';
 import 'package:telepathy/models/index.dart';
 
 import '../support/downloads_directory.dart';
 import '../support/fake_contact.dart';
+import '../widgets/chat/support/received_chat.dart';
 import '../widgets/chat/support/fake_chat_message.dart';
 import '../widgets/home/support/layout_harness.dart' show FakeSoundPlayer;
 
@@ -24,16 +26,11 @@ final FakeContact _grace =
 final Uint8List _png = base64Decode(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
 
-FakeChatMessage _message(
-  String text, {
-  FakeContact? from,
-  List<(String, Uint8List)> attachments = const <(String, Uint8List)>[],
-}) =>
-    FakeChatMessage(
+/// A message the local user sent, as the backend builds it for sending.
+FakeChatMessage _sent(String text, {FakeContact? to}) => FakeChatMessage(
       text: text,
-      senderPeerId: (from ?? _ada).peerId(),
+      senderPeerId: (to ?? _ada).peerId(),
       time: '09:41',
-      attachments: attachments,
     );
 
 Uint8List _bytes(String content) => utf8.encode(content);
@@ -52,32 +49,36 @@ void main() {
   late TemporaryDownloads downloads;
   late StateController calls;
   late ChatStateController chat;
+  late int callsStarted;
 
   void startCall(FakeContact contact) {
-    calls.setPendingContact(contact);
-    calls.setActiveContact(contact);
+    calls.setAcceptedCall(contact, ++callsStarted);
+    calls.handleConnectedEvent();
   }
+
+  /// A message [from] sent in the current call, or in [callId].
+  ReceivedChat message(
+    String text, {
+    FakeContact? from,
+    int? callId,
+    List<(String, Uint8List)> attachments = const <(String, Uint8List)>[],
+  }) =>
+      receivedChat(
+        text: text,
+        callId: callId ?? calls.callId!,
+        peerId: (from ?? _ada).peerId(),
+        attachments: attachments,
+      );
 
   /// Hands [messages] to the chat together, the way the backend does, and
-  /// returns once every one of them has been handled. The chat drops the bytes
-  /// of a message when it is done with it.
-  Future<void> receive(List<FakeChatMessage> messages) async {
-    final Completer<void> handled = Completer<void>();
-    void listener() {
-      final bool done = messages.every((FakeChatMessage message) => message
-          .attachments()
-          .every(((String, Uint8List) attachment) => attachment.$2.isEmpty));
-      if (done && !handled.isCompleted) handled.complete();
-    }
-
-    chat.addListener(listener);
-    messages.forEach(chat.messageReceived);
-    await handled.future;
-    chat.removeListener(listener);
-  }
+  /// returns once every one of them has been handled, which is when the
+  /// backend would count its delivery as answered.
+  Future<void> receive(List<ReceivedChat> messages) =>
+      Future.wait(messages.map(chat.messageReceived));
 
   setUp(() {
     downloads = TemporaryDownloads.install();
+    callsStarted = 0;
     calls = StateController();
     chat = ChatStateController(FakeSoundPlayer(), calls);
     addTearDown(calls.dispose);
@@ -89,14 +90,13 @@ void main() {
       () async {
     final File sent = File('/home/ada/Documents/budget.pdf');
     chat.messageSent(
-      _message('Here is the budget',
-          from: _grace, attachments: [('budget.pdf', Uint8List(0))]),
+      _sent('Here is the budget', to: _grace),
       sentText: 'Here is the budget',
       sentAttachments: [('budget.pdf', _bytes('mine'), file: sent)],
     );
 
     await receive([
-      _message('And mine', attachments: [('budget.pdf', _bytes('theirs'))]),
+      message('And mine', attachments: [('budget.pdf', _bytes('theirs'))]),
     ]);
 
     expect(_attachment(chat, 0).file?.path, sent.path);
@@ -105,8 +105,8 @@ void main() {
 
   test('two messages with one attachment name get a file each', () async {
     await receive([
-      _message('Monday', attachments: [('notes.txt', _bytes('monday'))]),
-      _message('Tuesday', attachments: [('notes.txt', _bytes('tuesday'))]),
+      message('Monday', attachments: [('notes.txt', _bytes('monday'))]),
+      message('Tuesday', attachments: [('notes.txt', _bytes('tuesday'))]),
     ]);
 
     expect(downloads.savedNames, ['notes (1).txt', 'notes.txt']);
@@ -126,14 +126,14 @@ void main() {
     final Completer<void> available = Completer<void>();
     downloads.available = available.future;
     final Future<void> late = receive([
-      _message('From Ada', attachments: [('notes.txt', _bytes('ada'))]),
+      message('From Ada', attachments: [('notes.txt', _bytes('ada'))]),
     ]);
 
     calls.endOfCall();
     startCall(_grace);
     downloads.available = Future<void>.value();
     await receive([
-      _message('From Grace',
+      message('From Grace',
           from: _grace, attachments: [('notes.txt', _bytes('grace'))]),
     ]);
     available.complete();
@@ -141,15 +141,32 @@ void main() {
 
     expect(downloads.savedNames, ['notes (1).txt', 'notes.txt'],
         reason: "Ada's file is saved all the same");
-    expect(chat.messages.single.message.text, 'From Grace');
+    expect(chat.messages.single.text, 'From Grace');
     expect(await _savedContent(chat, 0), 'grace');
+  });
+
+  test(
+      'a message from a call that ended is saved but not shown in the next one',
+      () async {
+    final int adasCall = calls.callId!;
+    calls.endOfCall();
+    startCall(_grace);
+
+    await receive([
+      message('one last thing',
+          callId: adasCall, attachments: [('notes.txt', _bytes('ada'))]),
+      message('Hello', from: _grace),
+    ]);
+
+    expect(chat.messages.single.text, 'Hello');
+    expect(downloads.savedNames, ['notes.txt']);
   });
 
   test('a contact past the file limit saves nothing more, also in a new call',
       () async {
     await receive([
       for (int i = 0; i < 4; i++)
-        _message('batch $i', attachments: [
+        message('batch $i', attachments: [
           for (int j = 0; j < ChatStateController.maxAutoSavedFiles ~/ 4; j++)
             ('scan-$i-$j.txt', _bytes('scan')),
         ]),
@@ -163,7 +180,7 @@ void main() {
         isFalse);
 
     Future<void> receiveOneMore(FakeContact from) => receive([
-          _message('one more',
+          message('one more',
               from: from, attachments: [('extra.txt', _bytes('extra'))]),
         ]);
 
@@ -189,13 +206,13 @@ void main() {
     downloads.available = available.future;
     final Uint8List chunk = Uint8List(8 * 1024 * 1024);
     final Future<void> handled = receive([
-      _message('disk image', attachments: [
+      message('disk image', attachments: [
         for (int i = 0;
             i < ChatStateController.maxAutoSavedBytes ~/ chunk.length;
             i++)
           ('part-$i.bin', chunk),
       ]),
-      _message('checksum', attachments: [('sum.txt', _bytes('1'))]),
+      message('checksum', attachments: [('sum.txt', _bytes('1'))]),
     ]);
 
     expect(
@@ -214,7 +231,7 @@ void main() {
 
     downloads.available = Future<void>.value();
     await receive([
-      _message('checksum again', attachments: [('sum.txt', _bytes('1'))]),
+      message('checksum again', attachments: [('sum.txt', _bytes('1'))]),
     ]);
     expect(_attachment(chat, 2).notSaved, isFalse,
         reason: 'the failed files no longer count');
@@ -224,7 +241,7 @@ void main() {
     final Completer<void> available = Completer<void>();
     downloads.available = available.future;
     final Future<void> failed = receive([
-      _message('scans', attachments: [
+      message('scans', attachments: [
         for (int i = 0; i < ChatStateController.maxAutoSavedFiles; i++)
           ('scan-$i.txt', _bytes('scan')),
       ]),
@@ -239,7 +256,7 @@ void main() {
     calls.endOfCall();
     startCall(_ada);
     await receive([
-      _message('the scans again', attachments: [
+      message('the scans again', attachments: [
         for (int i = 0; i <= ChatStateController.maxAutoSavedFiles; i++)
           ('scan-$i.txt', _bytes('scan')),
       ]),
@@ -258,20 +275,20 @@ void main() {
       'the oldest message goes with its attachment, and later rows keep theirs',
       () async {
     await receive([
-      _message('first', attachments: [('first.txt', _bytes('one'))]),
-      _message('second', attachments: [('second.txt', _bytes('two'))]),
+      message('first', attachments: [('first.txt', _bytes('one'))]),
+      message('second', attachments: [('second.txt', _bytes('two'))]),
     ]);
     for (int i = 2; i < 500; i++) {
-      chat.messageReceived(_message('message $i'));
+      unawaited(chat.messageReceived(message('message $i')));
     }
     expect(chat.messages, hasLength(500));
 
     await receive([
-      _message('last', attachments: [('last.txt', _bytes('three'))]),
+      message('last', attachments: [('last.txt', _bytes('three'))]),
     ]);
 
     expect(chat.messages, hasLength(500));
-    expect(chat.messages.first.message.text, 'second');
+    expect(chat.messages.first.text, 'second');
     expect(await _savedContent(chat, 0), 'two');
     expect(await _savedContent(chat, 499), 'three');
   });
@@ -280,7 +297,7 @@ void main() {
       () async {
     await receive([
       for (int i = 0; i <= 50; i++)
-        _message('photo $i', attachments: [('photo-$i.png', _png)]),
+        message('photo $i', attachments: [('photo-$i.png', _png)]),
     ]);
 
     expect(_attachment(chat, 0).preview, isNull);
@@ -294,7 +311,7 @@ void main() {
     final Uint8List photo = Uint8List(8 * 1024 * 1024)..setAll(0, _png);
     await receive([
       for (int i = 0; i < 10; i++)
-        _message('photo $i', attachments: [('photo-$i.png', photo)]),
+        message('photo $i', attachments: [('photo-$i.png', photo)]),
     ]);
 
     expect([for (int i = 0; i < 10; i++) _attachment(chat, i).preview != null],
@@ -309,7 +326,7 @@ void main() {
       await tester.runAsync(() async {
         for (int i = 0; i < count; i++) {
           await receive([
-            _message('photo $i',
+            message('photo $i',
                 attachments: [('photo-$i.png', Uint8List.fromList(_png))]),
           ]);
           final ImageProvider image =
@@ -345,7 +362,7 @@ void main() {
       expect(cached(keys), [true]);
 
       for (int i = 0; i < 500; i++) {
-        chat.messageReceived(_message('message $i'));
+        unawaited(chat.messageReceived(message('message $i')));
       }
       await tester.pump();
 

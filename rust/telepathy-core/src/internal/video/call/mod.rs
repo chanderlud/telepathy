@@ -1,7 +1,7 @@
 //! Video negotiation and media workers for a single direct call.
 use crate::internal::Result;
 use crate::internal::call::port::{CallPorts, VideoCommand};
-use crate::internal::callbacks::CoreCallbacks;
+use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::messages::ProtocolMessage;
 use crate::internal::runtime::spawn_task;
 use crate::internal::session::ControlWriter;
@@ -35,17 +35,18 @@ use tracing::{debug, instrument};
 #[cfg(target_family = "wasm")]
 use wasmtimer::{std::Instant, tokio::sleep_until};
 
-/// The video sessions of one peer session, with a task that delivers their
-/// lifecycle events to the frontend in order.
-pub(in crate::internal) fn session_video<C>(callbacks: &Arc<C>, peer: PublicKey) -> VideoSessions
-where
-    C: CoreCallbacks + Send + Sync + 'static,
-{
+/// The video sessions of one peer session, with a task that hands their
+/// lifecycle events to the dispatcher one at a time, so they reach the frontend
+/// in order with the call's other events and a stalled frontend holds one.
+pub(in crate::internal) fn session_video(
+    frontend: &FrontendEvents,
+    peer: PublicKey,
+) -> VideoSessions {
     let (events, mut video_events) = unbounded_channel();
-    let callbacks = Arc::clone(callbacks);
+    let dispatcher = frontend.clone();
     spawn_task(async move {
         while let Some(event) = video_events.recv().await {
-            callbacks.video_lifecycle(event).await;
+            dispatcher.video(event).await;
         }
     });
     VideoSessions::new(peer.to_string(), events)

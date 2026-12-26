@@ -1,7 +1,7 @@
 use serde::Serialize;
 use std::sync::Arc;
 use telepathy_core::types::{
-    CallState, ChatMessage, ManagerState, SessionStatus, Statistics, VideoLifecycleEvent,
+    CallState, ChatFile, ManagerState, SessionStatus, Statistics, VideoLifecycleEvent,
 };
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -19,6 +19,8 @@ pub enum Event {
         status: SessionStatus,
     },
     CallState {
+        /// The call or room the state belongs to.
+        call_id: u32,
         state: CallState,
     },
     Statistics {
@@ -30,8 +32,14 @@ pub enum Event {
         loss: usize,
     },
     MessageReceived {
-        #[serde(flatten)]
-        message: ChatMessage,
+        /// The call it was sent in.
+        call_id: u32,
+        text: String,
+        /// The peer who sent it.
+        peer: String,
+        /// The time shown beside the message.
+        time: String,
+        attachments: Vec<ChatFile>,
         /// Held until this line is written, so the next chat message waits for it.
         #[serde(skip)]
         output_turn: Arc<OwnedSemaphorePermit>,

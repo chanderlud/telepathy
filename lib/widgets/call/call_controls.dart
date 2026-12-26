@@ -121,10 +121,10 @@ class _CallControlsState extends State<CallControls> {
   Future<void> _toggleScreenshare(Telepathy telepathy, StateController state,
       Contact contact, VideoSessionIdentity? identity) async {
     if (_videoBusy) return;
-    final attempt = state.currentCallAttempt;
+    final callId = state.callId;
     bool currentCall() =>
         mounted &&
-        state.isCurrentCallAttempt(attempt) &&
+        state.callId == callId &&
         state.callLifecycle == CallLifecycle.active &&
         identical(state.activeContact, contact);
     // A share that started meanwhile turns this press into a no-op, not a stop.

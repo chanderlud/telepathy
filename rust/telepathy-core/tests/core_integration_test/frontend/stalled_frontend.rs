@@ -11,11 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::call::slot::{CallSlot, CallSlotState};
-use telepathy_core::overlay::Overlay;
 use telepathy_core::types::{
-    CallState, ChatMessage, CodecConfig, Contact, ScreenshareConfig, SessionStatus, Statistics,
+    CallState, CodecConfig, Contact, ReceivedChat, SessionStatus, Statistics,
 };
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
@@ -25,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 const BOUND: Duration = Duration::from_secs(8);
 
 type Peer = ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>;
-type StalledHandle = RecordingTelepathyHandle<CallbackCapturingAudioHost>;
+type StalledHandle = Arc<RecordingTelepathyHandle<CallbackCapturingAudioHost>>;
 type States = Arc<Mutex<Vec<CallState>>>;
 
 fn identity(nickname: &str) -> (SecretKey, Contact) {
@@ -158,7 +156,7 @@ impl StalledFrontend {
             .any(|state| matches!(state, CallState::CallEnded(..)))
     }
 
-    fn callbacks(self: &Arc<Self>) -> RecordingCoreCallbacks {
+    fn callbacks(self: &Arc<Self>) -> RecordingEvents {
         let frontend = Arc::clone(self);
         let session_status: Observe<(SessionStatus, PublicKey)> =
             observe(move |_| Box::pin(frontend.hold(frontend.parks(&frontend.parked_statuses))));
@@ -180,7 +178,7 @@ impl StalledFrontend {
         });
 
         let frontend = Arc::clone(self);
-        let message_received: Observe<ChatMessage> = observe(move |_| {
+        let message_received: Observe<ReceivedChat> = observe(move |_| {
             frontend.chats.fetch_add(1, Relaxed);
             let parked = frontend.park_all.load(Relaxed) || frontend.park_chat.load(Relaxed);
             let hold = frontend.hold(parked);
@@ -198,14 +196,17 @@ impl StalledFrontend {
         // Manager states, video lifecycle events and accept prompts stay
         // answered: the manager waits for Starting, and parking manager states
         // is covered by the manager-stopped regression tests.
-        RecordingCoreCallbacks {
+        RecordingEvents {
             session_status: Some(session_status),
             call_state: Some(call_state),
             message_received: Some(message_received),
             statistics: Some(statistics),
+            prompts: PromptAnswers::default(),
+            fail_prompts: false,
+            incoming_call: None,
+            incoming_call_closed: None,
             manager_state: None,
             video_lifecycle: None,
-            get_accept_handle: None,
             exact_lifecycle: None,
         }
     }
@@ -219,16 +220,16 @@ async fn stalled_client(
 ) -> StalledHandle {
     init_test_tracing();
     let network = in_process_network_config(0, shared_relay_map());
-    let mut handle = TelepathyHandle::new(
-        host,
+    let handle = started_handle(
         &network,
-        &ScreenshareConfig::default(),
-        &Overlay::default(),
         &codec(),
+        host,
         frontend.callbacks(),
-    );
+        key,
+        &frontend.contacts,
+    )
+    .await;
     let _ = frontend.slot.set(handle.call_slot().clone());
-    start_ready_manager(&mut handle, key, &frontend.contacts).await;
     handle
 }
 

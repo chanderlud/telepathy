@@ -1,4 +1,4 @@
-use crate::internal::callbacks::CoreStatisticsCallback;
+use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::media::StatisticsCollectorState;
 use crate::internal::runtime::spawn_task;
 use crate::overlay::{CONNECTED, LATENCY, LOSS};
@@ -39,17 +39,12 @@ impl StatisticsPosts {
     }
 
     /// Posts `sample` for `turn`, or returns false once a newer collector began.
-    async fn post<C: CoreStatisticsCallback>(
-        &self,
-        turn: u64,
-        callback: &C,
-        sample: Statistics,
-    ) -> bool {
+    async fn post(&self, turn: u64, events: &FrontendEvents, sample: Statistics) -> bool {
         let _posting = self.inner.posting.lock().await;
         if self.inner.latest_turn.load(SeqCst) != turn {
             return false;
         }
-        callback.post(sample).await;
+        events.statistics(sample).await;
         true
     }
 }
@@ -61,9 +56,9 @@ impl StatisticsPosts {
 /// `post` makes the forwarder skip stale samples; it never holds the collector,
 /// which the call's teardown joins. [`StatisticsPosts`] keeps an older call's
 /// forwarder from posting after this one starts.
-pub(crate) async fn statistics_collector<C: CoreStatisticsCallback + Send + Sync + 'static>(
+pub(crate) async fn statistics_collector(
     state: StatisticsCollectorState,
-    callback: C,
+    events: FrontendEvents,
     cancel: CancellationToken,
     efficient: bool,
     statistics_paused: Arc<AtomicBool>,
@@ -71,7 +66,7 @@ pub(crate) async fn statistics_collector<C: CoreStatisticsCallback + Send + Sync
 ) {
     let (samples, latest) = watch::channel(Statistics::default());
     let turn = posts.begin();
-    spawn_task(forward_statistics(latest, callback, posts, turn));
+    spawn_task(forward_statistics(latest, events, posts, turn));
     // the interval for statistics updates
     let mut update_interval = interval(Duration::from_millis(if efficient { 500 } else { 100 }));
     // the interval for the input_max and output_max to decrease
@@ -122,9 +117,9 @@ pub(crate) async fn statistics_collector<C: CoreStatisticsCallback + Send + Sync
 
 /// Posts the latest sample whenever it changes, until the collector has ended
 /// and its final sample was posted, or a newer collector took over.
-async fn forward_statistics<C: CoreStatisticsCallback>(
+async fn forward_statistics(
     mut latest: watch::Receiver<Statistics>,
-    callback: C,
+    events: FrontendEvents,
     posts: StatisticsPosts,
     turn: u64,
 ) {
@@ -132,7 +127,7 @@ async fn forward_statistics<C: CoreStatisticsCallback>(
     // its sender, so the final zeroed sample is posted.
     while latest.changed().await.is_ok() {
         let sample = latest.borrow_and_update().clone();
-        if !posts.post(turn, &callback, sample).await {
+        if !posts.post(turn, &events, sample).await {
             debug!(event = "statistics_forwarder_superseded");
             break;
         }
@@ -153,6 +148,8 @@ fn level_from_window(local_max: f32, max: &mut f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::internal::callbacks::EventAnswer;
+    use crate::types::CoreEvent;
     use std::sync::Mutex as StdMutex;
     use tokio::sync::Notify;
     use tokio::time::{sleep, timeout};
@@ -160,27 +157,25 @@ mod tests {
     /// Signals that a held post started, and releases it.
     type Hold = Option<(Arc<Notify>, Arc<Notify>)>;
 
-    /// The frontend's statistics callback, shared by successive calls. It records
-    /// each posted latency. A held callback keeps its first post in flight until
+    /// The frontend's statistics handler, shared by successive calls. It records
+    /// each posted latency. A held handler keeps its first post in flight until
     /// `release` fires, like a frontend that is slow to answer.
-    #[derive(Clone)]
-    struct Frontend {
-        posted: Arc<StdMutex<Vec<usize>>>,
-        hold: Arc<StdMutex<Hold>>,
-    }
-
-    impl CoreStatisticsCallback for Frontend {
-        fn post(&self, stats: Statistics) -> impl Future<Output = ()> + Send {
-            let frontend = self.clone();
-            async move {
-                let hold = frontend.hold.lock().unwrap().take();
+    fn frontend(posted: Arc<StdMutex<Vec<usize>>>, hold: Arc<StdMutex<Hold>>) -> FrontendEvents {
+        FrontendEvents::new(Arc::new(move |event| {
+            let CoreEvent::Statistics(stats) = event else {
+                return Box::pin(async { Ok(()) }) as EventAnswer;
+            };
+            let hold = hold.lock().unwrap().take();
+            let posted = Arc::clone(&posted);
+            Box::pin(async move {
                 if let Some((posting, release)) = hold {
                     posting.notify_one();
                     release.notified().await;
                 }
-                frontend.posted.lock().unwrap().push(stats.latency);
-            }
-        }
+                posted.lock().unwrap().push(stats.latency);
+                Ok(())
+            })
+        }))
     }
 
     fn call_state(latency: usize) -> StatisticsCollectorState {
@@ -200,13 +195,13 @@ mod tests {
         let first_stop = CancellationToken::new();
         let first = tokio::spawn(statistics_collector(
             call_state(7),
-            Frontend {
-                posted: Arc::clone(&posted),
-                hold: Arc::new(StdMutex::new(Some((
+            frontend(
+                Arc::clone(&posted),
+                Arc::new(StdMutex::new(Some((
                     Arc::clone(&posting),
                     Arc::clone(&release),
                 )))),
-            },
+            ),
             first_stop.clone(),
             false,
             Arc::default(),
@@ -219,10 +214,7 @@ mod tests {
         let second_stop = CancellationToken::new();
         let second = tokio::spawn(statistics_collector(
             call_state(42),
-            Frontend {
-                posted: Arc::clone(&posted),
-                hold: Arc::default(),
-            },
+            frontend(Arc::clone(&posted), Arc::default()),
             second_stop.clone(),
             false,
             Arc::default(),

@@ -8,7 +8,6 @@ use super::{
 use crate::internal::Result;
 use crate::internal::call::session_stopped_notice;
 use crate::internal::call::slot::{CallId, CallSlotState, OwnOffer};
-use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::error::{
     CallEndMessage, peer_busy_message, peer_goodbye_reason_message, peer_no_response_message,
     peer_not_accepted_message, peer_unexpected_message,
@@ -31,9 +30,8 @@ use wasmtimer::std::Instant;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::{sleep_until, timeout};
 
-impl<C, H> Sessions<C, H>
+impl<H> Sessions<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     /// Handles one protocol message received while awaiting `HelloAck` on an outgoing call.

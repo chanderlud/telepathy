@@ -1,16 +1,28 @@
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
-import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/utils/io_shim.dart';
 
 /// A message in the chat, with a record for each file attached to it. The
 /// records live and die with the message, so a peer that reuses a file name
-/// cannot change what another message shows.
+/// cannot change what another message shows. The row keeps its own copy of
+/// the text and time, so the backend's message object is not held on screen.
 class ChatEntry {
-  ChatEntry(this.message, this.attachments);
+  ChatEntry({
+    required this.text,
+    required this.time,
+    required this.sent,
+    required this.attachments,
+  });
 
-  final ChatMessage message;
+  final String text;
+
+  /// The time shown beside the message.
+  final String time;
+
+  /// Whether the local user sent it.
+  final bool sent;
+
   final List<ChatAttachment> attachments;
 }
 

@@ -78,7 +78,7 @@ class RoomDetailsWidget extends StatelessWidget {
                     stateController.cancelCurrentStartOperation();
 
                     if (!stateController.beginCallEnding()) return;
-                    await telepathy.endCall();
+                    await telepathy.endCall(callId: stateController.callId);
                     stateController.endOfCall();
 
                     List<int> bytes = await readSeaBytes('call_ended');

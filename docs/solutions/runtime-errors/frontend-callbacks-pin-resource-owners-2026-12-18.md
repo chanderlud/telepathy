@@ -88,12 +88,12 @@ that emitted it.
 - The dispatcher is spawned by its first emission, because the Flutter
   constructor is synchronous and runs without an async runtime.
 
-The Flutter binding holds a per-callback mutex only while it calls the closure
-(revised 2026-12-25). Events reach Dart in the order the dispatcher sent them,
-and handlers of the same callback can overlap at an `await`. Holding the mutex
-until Dart answered let events of other kinds pass a waiting one, see
-[last-chat-message-shown-in-the-next-call](last-chat-message-shown-in-the-next-call-2026-12-25.md).
-Core does not wait for the answer. A flush proves invocation, never delivery.
+The Flutter binding has one Dart function for every event. The dispatcher calls
+it for each event in turn without waiting for the one before to be answered,
+which is what keeps the kinds in order: a lock held across the Dart future
+kept the next event of its kind in Rust while later events of other kinds
+passed it. Core never waits on the handler; a flush proves invocation, never
+delivery.
 
 One outcome changes. A hang-up that used to race the `Connected` delivery and
 end the call silently now reaches the controller loop, whose `biased` select

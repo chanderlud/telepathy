@@ -181,11 +181,11 @@ class _RecordingTelepathy implements Telepathy {
 
   /// Completer for the most recent `startCall`. The test owns the
   /// completion timing so it can drive the race against a rebuild.
-  final List<Completer<void>> startCallCallers = [];
+  final List<Completer<int?>> startCallCallers = [];
   final List<Contact> startCallContacts = [];
 
   /// Completer for the most recent `joinRoom`.
-  final List<Completer<void>> joinRoomCallers = [];
+  final List<Completer<int?>> joinRoomCallers = [];
   final List<List<String>> joinRoomMemberStrings = [];
   int endCallCalls = 0;
   int startSessionCalls = 0;
@@ -201,22 +201,22 @@ class _RecordingTelepathy implements Telepathy {
   }
 
   @override
-  Future<void> startCall({
+  Future<int?> startCall({
     required Contact contact,
     required StartOperation operation,
   }) {
-    final completer = Completer<void>();
+    final completer = Completer<int?>();
     startCallCallers.add(completer);
     startCallContacts.add(contact);
     return completer.future;
   }
 
   @override
-  Future<void> joinRoom({
+  Future<int?> joinRoom({
     required List<String> memberStrings,
     required StartOperation operation,
   }) {
-    final completer = Completer<void>();
+    final completer = Completer<int?>();
     joinRoomCallers.add(completer);
     joinRoomMemberStrings.add(memberStrings);
     return completer.future;
@@ -232,7 +232,7 @@ class _RecordingTelepathy implements Telepathy {
           required List<(String, Uint8List)> attachments}) =>
       throw UnimplementedError();
   @override
-  Future<void> endCall() {
+  Future<void> endCall({int? callId}) {
     endCallCalls += 1;
     return endCallCompleter?.future ?? Future<void>.value();
   }
@@ -733,7 +733,7 @@ void main() {
               'playback fails');
       expect(telepathy.startCallContacts, hasLength(1),
           reason: 'backend request must start before optional sound playback');
-      telepathy.startCallCallers.single.complete();
+      telepathy.startCallCallers.single.complete(1);
       await _flushAsync(tester);
       expect(throwingPlayer.playCalls, 1,
           reason: 'best-effort outgoing sound must still attempt playback '
@@ -876,7 +876,7 @@ void main() {
       expect(stateController.callLifecycle, CallLifecycle.ending,
           reason: 'pending start request owns cleanup until it settles');
 
-      telepathy.startCallCallers.single.complete();
+      telepathy.startCallCallers.single.complete(1);
       await _flushAsync(tester);
 
       expect(stateController.callLifecycle, CallLifecycle.idle,
@@ -953,9 +953,8 @@ void main() {
 
       // Connected may arrive before the start future resolves. It owns
       // promotion; the continuation must not change the active target again.
-      stateController
-          .promotePendingCallAttempt(stateController.currentCallAttempt);
-      telepathy.startCallCallers.single.complete();
+      stateController.promotePendingCall();
+      telepathy.startCallCallers.single.complete(1);
       await _flushAsync(tester);
 
       expect(telepathy.startCallContacts, hasLength(1),
@@ -1020,9 +1019,8 @@ void main() {
           reason: 'the captured target stays the only registered pending '
               'target across the short-circuited second tap');
 
-      stateController
-          .promotePendingCallAttempt(stateController.currentCallAttempt);
-      telepathy.startCallCallers.single.complete();
+      stateController.promotePendingCall();
+      telepathy.startCallCallers.single.complete(1);
       await _flushAsync(tester);
 
       expect(telepathy.startCallContacts, [alice]);
@@ -1088,7 +1086,7 @@ void main() {
               'the selected room must become pending before playback fails');
       expect(telepathy.joinRoomMemberStrings, [alpha.peerIds],
           reason: 'backend request must start before optional sound playback');
-      telepathy.joinRoomCallers.single.complete();
+      telepathy.joinRoomCallers.single.complete(1);
       await _flushAsync(tester);
       expect(throwingPlayer.playCalls, 1,
           reason: 'best-effort outgoing sound must attempt playback after '
@@ -1123,7 +1121,7 @@ void main() {
       systemDialog.complete(PermissionStatus.granted);
       await _flushAsync(tester);
       expect(telepathy.joinRoomMemberStrings, [alpha.peerIds]);
-      telepathy.joinRoomCallers.single.complete();
+      telepathy.joinRoomCallers.single.complete(1);
       await _flushAsync(tester);
     }, variant: mobileApps);
 
@@ -1213,7 +1211,7 @@ void main() {
       expect(stateController.pendingRoom, same(alpha),
           reason: 'deferred join target must remain pending until it settles');
 
-      telepathy.joinRoomCallers.single.complete();
+      telepathy.joinRoomCallers.single.complete(1);
       await _flushAsync(tester);
 
       expect(stateController.callLifecycle, CallLifecycle.idle);
@@ -1305,9 +1303,8 @@ void main() {
       );
       await tester.pump();
 
-      stateController
-          .promotePendingCallAttempt(stateController.currentCallAttempt);
-      telepathy.joinRoomCallers.single.complete();
+      stateController.promotePendingCall();
+      telepathy.joinRoomCallers.single.complete(1);
       await _flushAsync(tester);
 
       expect(
@@ -1376,9 +1373,8 @@ void main() {
           reason: 'the captured target stays the only registered pending '
               'target across the short-circuited second tap');
 
-      stateController
-          .promotePendingCallAttempt(stateController.currentCallAttempt);
-      telepathy.joinRoomCallers.single.complete();
+      stateController.promotePendingCall();
+      telepathy.joinRoomCallers.single.complete(1);
       await _flushAsync(tester);
 
       expect(stateController.activeRoom, same(alpha));

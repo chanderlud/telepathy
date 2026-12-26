@@ -24,8 +24,10 @@ class StateController extends ChangeNotifier {
   Contact? _pendingContact;
   Room? _pendingRoom;
   CallLifecycle _callLifecycle = CallLifecycle.idle;
-  int? _callAttempt;
-  int _nextCallAttempt = 0;
+  int? _callId;
+
+  /// The number of the last call that left the screen.
+  int _lastCallId = 0;
   StartOperation? _startOperation;
   bool _startRequestPending = false;
 
@@ -115,54 +117,63 @@ class StateController extends ChangeNotifier {
   }
 
   /// Records the contact the user is attempting to call, before awaiting
-  /// `Telepathy.startCall()`. This lets the gate in `callState` observe early
-  /// failure events while the backend is still negotiating the call.
-  int? setPendingContact(Contact? contact, [StartOperation? operation]) {
+  /// `Telepathy.startCall()`. This lets the app observe early failure events
+  /// while the backend is still negotiating the call.
+  void setPendingContact(Contact contact, [StartOperation? operation]) {
     _pendingContact = contact;
-    if (contact != null) {
-      _callLifecycle = CallLifecycle.connecting;
-      _callAttempt = ++_nextCallAttempt;
-      _startOperation = operation;
-      _startRequestPending = operation != null;
-    } else {
-      _callAttempt = null;
-      _startOperation = null;
-      _startRequestPending = false;
-    }
-    notifyListeners();
-    return _callAttempt;
+    _beginConnecting(operation);
   }
 
   /// Records the room the user is attempting to join, before awaiting
-  /// `Telepathy.joinRoom()`. This lets the gate in `callState` observe early
-  /// failure events while the backend is still negotiating the room.
-  int? setPendingRoom(Room? room, [StartOperation? operation]) {
+  /// `Telepathy.joinRoom()`. This lets the app observe early failure events
+  /// while the backend is still negotiating the room.
+  void setPendingRoom(Room room, [StartOperation? operation]) {
     _pendingRoom = room;
-    if (room != null) {
-      _callLifecycle = CallLifecycle.connecting;
-      _callAttempt = ++_nextCallAttempt;
-      _startOperation = operation;
-      _startRequestPending = operation != null;
-    } else {
-      _callAttempt = null;
-      _startOperation = null;
-      _startRequestPending = false;
-    }
-    notifyListeners();
-    return _callAttempt;
+    _beginConnecting(operation);
   }
 
-  /// Atomically promotes current pending target only for [attempt].
+  /// Shows the call [callId] from [contact] as connecting, once the backend took
+  /// the user's answer to its prompt.
+  void setAcceptedCall(Contact contact, int callId) {
+    _pendingContact = contact;
+    status = 'Connecting';
+    _beginConnecting(null);
+    _callId = callId;
+  }
+
+  void _beginConnecting(StartOperation? operation) {
+    _forgetCall();
+    _callLifecycle = CallLifecycle.connecting;
+    _startOperation = operation;
+    _startRequestPending = operation != null;
+    notifyListeners();
+  }
+
+  /// The backend's number for the call or room on screen. A call the user
+  /// starts has none until its request returns or its first event arrives.
+  int? get callId => _callId;
+
+  /// Whether the backend's event about [callId] is for the call on screen.
   ///
-  /// The backend callback captures [currentCallAttempt] before any await, then
-  /// calls this method before loading its optional sound. A stale callback cannot
-  /// promote a later attempt or resurrect one that is ending.
-  bool promotePendingCallAttempt(int? attempt) {
-    if (attempt == null ||
-        attempt != _callAttempt ||
-        _callLifecycle != CallLifecycle.connecting) {
-      return false;
-    }
+  /// The first event of a call the user started can arrive before the request
+  /// that returns its number, so the number is taken from the event then. The
+  /// backend numbers calls upwards, which tells it apart from the last event of
+  /// an earlier call.
+  bool takesEventOf(int callId) {
+    if (!hasLiveCall) return false;
+    if (_callId == null && callId > _lastCallId) _callId = callId;
+    return _callId == callId;
+  }
+
+  void _forgetCall() {
+    _lastCallId = _callId ?? _lastCallId;
+    _callId = null;
+  }
+
+  /// Makes the pending contact or room the active one. Returns false when no
+  /// call is connecting.
+  bool promotePendingCall() {
+    if (_callLifecycle != CallLifecycle.connecting) return false;
 
     final contact = _pendingContact;
     final room = _pendingRoom;
@@ -181,37 +192,16 @@ class StateController extends ChangeNotifier {
     return true;
   }
 
-  int? get currentCallAttempt => _callAttempt;
-
-  /// Whether [attempt] still owns the current call lifecycle.
-  bool isCurrentCallAttempt(int? attempt) =>
-      attempt != null && attempt == _callAttempt;
-
-  /// Handles the lifecycle transition for an incoming `CallState_Connected`
-  /// event captured with [attempt]. Returns whether the caller should
-  /// continue the connected path (e.g. play the connected sound).
-  ///
-  /// Returns `true` when:
-  /// - [attempt] still owns the lifecycle and is being promoted from
-  ///   `connecting` to `active` for the first time, OR
-  /// - the same attempt is already `active` because a `Waiting` event
-  ///   promoted the room first, in which case the status is reset to
-  ///   `Active` so the stale `Waiting for peers` label does not linger
-  ///   and the connected-sound path runs.
-  ///
-  /// Returns `false` when the event is stale: lifecycle is `idle` or
-  /// `ending`, or [attempt] no longer owns the current call (so a delayed
-  /// callback from a previous attempt cannot resurrect or disturb it).
-  bool handleConnectedEvent(int? attempt) {
-    if (!isCurrentCallAttempt(attempt)) {
-      return false;
-    }
+  /// Handles a `CallState_Connected` event of the call on screen. Returns
+  /// whether the caller should continue the connected path (e.g. play the
+  /// connected sound), which it should not while the call is ending.
+  bool handleConnectedEvent() {
     switch (_callLifecycle) {
       case CallLifecycle.idle:
       case CallLifecycle.ending:
         return false;
       case CallLifecycle.connecting:
-        return promotePendingCallAttempt(attempt);
+        return promotePendingCall();
       case CallLifecycle.active:
         // The room may already be active because a `Waiting` event promoted
         // the pending slot earlier. Reset the status to `Active` so the
@@ -226,19 +216,21 @@ class StateController extends ChangeNotifier {
   bool get isStartRequestPending => _startRequestPending;
 
   /// Cancels the operation that owns the current pending start request.
-  /// The attempt remains installed until its request future has settled.
+  /// The call stays on screen until its request future has settled.
   void cancelCurrentStartOperation() {
     _startOperation?.cancel();
   }
 
-  /// Settles the request associated with [attempt]. A locally cancelled start
-  /// remains in `ending` until this point so a delayed backend acquisition is
-  /// still cancelled by its original operation handle.
-  void settleStartAttempt(int? attempt) {
-    if (!isCurrentCallAttempt(attempt)) return;
+  /// Settles the pending start request, which returned [callId], or null when
+  /// it started nothing. A locally cancelled start remains in `ending` until
+  /// this point so a delayed backend acquisition is still cancelled by its
+  /// original operation handle.
+  void settleStart(int? callId) {
+    if (!_startRequestPending) return;
     _startOperation = null;
     _startRequestPending = false;
-    if (_callLifecycle == CallLifecycle.ending) {
+    _callId ??= callId;
+    if (callId == null || _callLifecycle == CallLifecycle.ending) {
       endOfCall();
     }
   }
@@ -276,7 +268,7 @@ class StateController extends ChangeNotifier {
       _pendingContact = null;
       _pendingRoom = null;
       if (!_startRequestPending) {
-        _callAttempt = null;
+        _forgetCall();
         _startOperation = null;
       }
       _callLifecycle =
@@ -416,7 +408,7 @@ class StateController extends ChangeNotifier {
     _clearVideoSession();
 
     if (_startRequestPending) {
-      // Keep the target, attempt, and operation until the original start future
+      // Keep the target, call number, and operation until the original start future
       // settles. Its cancellation handle must remain associated with the exact
       // request that could still acquire backend ownership.
       status = 'Ending';
@@ -427,7 +419,7 @@ class StateController extends ChangeNotifier {
 
     _pendingContact = null;
     _pendingRoom = null;
-    _callAttempt = null;
+    _forgetCall();
     _startOperation = null;
     status = 'Inactive';
     _callLifecycle = CallLifecycle.idle;

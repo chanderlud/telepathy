@@ -316,7 +316,7 @@ class ContactWidgetState extends State<ContactWidget> {
 
                     stateController.cancelCurrentStartOperation();
                     if (!stateController.beginCallEnding()) return;
-                    await telepathy.endCall();
+                    await telepathy.endCall(callId: stateController.callId);
                     stateController.endOfCall();
 
                     List<int> bytes = await readSeaBytes('call_ended');
@@ -356,14 +356,12 @@ class ContactWidgetState extends State<ContactWidget> {
                     final Contact target = widget.contact;
                     final operation = telepathy.newStartOperation();
                     stateController.setStatus('Connecting');
-                    final attempt =
-                        stateController.setPendingContact(target, operation);
+                    stateController.setPendingContact(target, operation);
 
                     await runOutgoingCallStartLifecycle(
                       context: context,
                       stateController: stateController,
                       player: player,
-                      attempt: attempt,
                       startRequest: () => telepathy.startCall(
                         contact: target,
                         operation: operation,

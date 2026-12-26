@@ -25,7 +25,7 @@ pub(crate) use state::{
 };
 
 use crate::internal::Result;
-use crate::internal::call::slot::{CallId, CallSlot, EndNotice, OpenPrompt, PromptOffer};
+use crate::internal::call::slot::{CallId, CallSlot, EndNotice, PromptOffer};
 use crate::internal::frontend_events::{FrontendEvents, Observation};
 use crate::internal::media::AudioControls;
 use crate::internal::media::audio::StagedCallInput;
@@ -437,9 +437,9 @@ impl DirectoryHandle {
         peer: PublicKey,
         session_id: Uuid,
         offer: PromptOffer,
-        open: OpenPrompt,
+        ringtone: Option<Vec<u8>>,
     ) -> IncomingReservation {
-        self.turn(move |state| state.reserve_incoming(peer, session_id, offer, open))
+        self.turn(move |state| state.reserve_incoming(peer, session_id, offer, ringtone))
             .await
             .unwrap_or(IncomingReservation::Stale { absent: true })
     }

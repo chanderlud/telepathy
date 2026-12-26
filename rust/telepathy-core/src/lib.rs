@@ -12,8 +12,6 @@ pub mod flutter;
 mod frb_generated;
 /// flutter_rust_bridge:ignore
 pub mod internal;
-#[cfg(feature = "native")]
-pub mod native;
 pub mod overlay;
 pub mod player;
 pub mod types;

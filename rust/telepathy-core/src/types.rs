@@ -18,7 +18,7 @@ use std::sync::RwLock as StdRwLock;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32};
 use telepathy_audio::sea::encoder::{MAX_VBR_EFFORT, RECOMMENDED_VBR_EFFORT};
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::RwLock;
 use url::Url;
 use uuid::Uuid;
 
@@ -143,6 +143,45 @@ pub enum CallState {
     CallEnded(String, bool),
 }
 
+/// An offer the user may still accept. The frontend answers it with
+/// `answer_call(prompt_id, accept)`; an offer that ends first is reported as
+/// closed, after which `answer_call` refuses the answer.
+#[derive(Debug, Clone)]
+pub struct IncomingCall {
+    /// Identifies this prompt. The call has the same id once the user accepts it.
+    pub prompt_id: u32,
+    /// The calling contact's peer id.
+    pub peer_id: String,
+    /// The caller's custom ringtone, if it sent one.
+    pub ringtone: Option<Vec<u8>>,
+}
+
+/// One observation for the frontend. Every observation reaches the frontend
+/// in emission order through one handler, whose answer the core waits for
+/// only where a bounded frontend matters (chat, video, statistics).
+#[derive(Debug, Clone)]
+pub enum CoreEvent {
+    Manager(ManagerState),
+    Session {
+        peer_id: String,
+        status: SessionStatus,
+    },
+    /// `call_id` names the call, room or audio test the state is about. A later one has a
+    /// higher id.
+    Call {
+        call_id: u32,
+        state: CallState,
+    },
+    IncomingCall(IncomingCall),
+    /// The offer behind a prompt ended before the user answered it.
+    IncomingCallClosed {
+        prompt_id: u32,
+    },
+    Chat(ReceivedChat),
+    Video(VideoLifecycleEvent),
+    Statistics(Statistics),
+}
+
 #[derive(Debug, Serialize, Clone)]
 pub enum SessionStatus {
     Connecting,
@@ -194,9 +233,29 @@ impl ChatMessage {
     }
 }
 
+/// A file attached to a chat message.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatFile {
+    pub name: String,
+    pub data: Vec<u8>,
+}
+
+/// A chat message received from `peer_id`. Plain data: the frontend owns its
+/// copy, and the core's is released with the delivery.
+#[derive(Debug, Clone)]
+pub struct ReceivedChat {
+    /// The call the message was sent in, which can be over by now.
+    pub call_id: u32,
+    pub peer_id: String,
+    pub text: String,
+    /// The time shown beside the message.
+    pub time: String,
+    pub attachments: Vec<ChatFile>,
+}
+
 /// processed statistics for the frontend
 // TODO add packet loss & other connection stats
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Default, Debug, Serialize)]
 pub struct Statistics {
     /// a percentage of the max input volume in the window
     pub input_level: f32,
@@ -215,21 +274,6 @@ pub struct Statistics {
 
     /// the number of output samples that were lost in the interval
     pub loss: usize,
-}
-
-/// a shared notifier that can be passed to frontend code
-#[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(opaque))]
-pub struct FrontendNotify {
-    pub(crate) inner: Arc<Notify>,
-}
-
-impl FrontendNotify {
-    #[cfg(feature = "flutter")]
-    pub(crate) fn new(inner: &Arc<Notify>) -> Self {
-        Self {
-            inner: inner.clone(),
-        }
-    }
 }
 
 #[derive(Readable, Writable, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -357,19 +401,6 @@ impl VideoCapabilities {
             .find(|capability| capability.source == source)
             .map(|capability| capability.formats.as_slice())
             .ok_or(VideoUnavailable::SourceUnavailable(source))
-    }
-}
-
-impl FrontendNotify {
-    /// public notified function for dart
-    pub async fn notified(&self) {
-        self.inner.notified().await;
-    }
-
-    /// notifies one waiter
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn notify(&self) {
-        self.inner.notify_waiters();
     }
 }
 
@@ -1014,8 +1045,7 @@ impl From<String> for DartError {
 }
 
 /// The error message returned when a caller supplies a non-32-byte identity key.
-/// Shared by `flutter::Telepathy::set_identity` and `native::NativeTelepathy::set_identity`
-/// so the user-facing wording stays in sync.
+/// Shared by the Flutter binding and the CLI so the user-facing wording stays in sync.
 pub const IDENTITY_KEY_LENGTH_MESSAGE: &str = "Key must be 32 bytes";
 
 /// Lifecycle state of the session manager.
