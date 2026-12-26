@@ -21,6 +21,10 @@ platform, including both ARM64 Linux packages. Release validates the tag and
 commit before downloading the build artifacts from that CI run. Tag artifacts
 use repository retention. Other app builds expire after seven days.
 
+Only master saves the Gradle downloads and the six native Rust build caches.
+Pull requests can restore those archives. A changed lockfile can mean a cold
+build until the next full run on master.
+
 ## Stacked pull requests
 
 Add the `skip ci` label to every pull request below the top of a stack. The

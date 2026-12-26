@@ -382,6 +382,8 @@ jobs:
           target: ${{ matrix.info.target }}
           # Both macOS architectures and iOS have the same host, but different objects.
           cache-key: ${{ matrix.info.target }}
+          # The six archives together take over 2 GB. Share the master copies.
+          cache-save-if: ${{ github.ref == 'refs/heads/master' }}
           cache: true
           cache-workspaces: rust
 

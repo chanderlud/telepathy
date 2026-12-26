@@ -97,9 +97,10 @@ jobs:
           java-version: '17'
 
       # Keep downloaded dependencies, excluding Gradle build state and the NDK.
-      - name: Cache Gradle downloads
+      - name: Restore Gradle downloads
         if: inputs.target == 'apk'
-        uses: actions/cache@v6
+        id: gradle
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.gradle/wrapper/dists
@@ -218,6 +219,16 @@ jobs:
           for abi in arm64-v8a armeabi-v7a x86_64; do
             unzip -Z1 telepathy.apk "lib/$abi/libtelepathy_core.so"
           done
+
+      # The archive is about 1.8 GB. PR-scoped copies can evict shared caches.
+      - name: Save Gradle downloads
+        if: inputs.target == 'apk' && github.ref == 'refs/heads/master' && steps.gradle.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.gradle/wrapper/dists
+            ~/.gradle/caches/modules-2
+          key: ${{ steps.gradle.outputs.cache-primary-key }}
 
       - name: Move macOS Bundle
         if: inputs.target == 'macos'
