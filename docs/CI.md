@@ -10,14 +10,20 @@ its output before starting.
 | Pull request | The jobs for the files it changes since it left `master` |
 | Pull request labelled `skip ci` | None |
 | Push to `master` | Every job |
-| `v*` tag | Every job except the launch checks, which need debug builds, and the ARM64 build, which `Release` runs |
+| `v*` tag | Every job except the launch checks, which need debug builds |
 | Manual run of the `CI` workflow | Every job |
 
 A pull request is compared as a whole on every push, so a cancelled or failed
 run never hides an earlier commit. The full run on `master` catches anything the
 rules missed and fills the build caches that pull requests read. `Release`
 publishes the artifacts of a successful tag run, so tag runs build every
-platform.
+platform, including both ARM64 Linux packages. Release validates the tag and
+commit before downloading the build artifacts from that CI run. Tag artifacts
+use repository retention. Other app builds expire after seven days.
+
+Only master saves the Gradle downloads and the six native Rust build caches.
+Pull requests can restore those archives. A changed lockfile can mean a cold
+build until the next full run on master.
 
 ## Stacked pull requests
 
@@ -61,6 +67,13 @@ core integration suite five times, for ten iterations in total. Group one
 also runs the ordinary suite. The Test Rust job combines both JUnit reports
 and fails if either group fails. The system tests keep three seeded sweeps
 in CI and ten nightly.
+
+## Before pushing bridge changes
+
+After changing a public Rust API, [regenerate the bindings](../.agents/skills/frb-bindings/SKILL.md)
+with the pinned toolchain and commit the results. Check the diff locally before
+pushing. The bindings job runs alongside the builds, so stale files can fail
+CI after other runners have already started.
 
 ## Check a selection
 

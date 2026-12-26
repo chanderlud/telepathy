@@ -53,7 +53,7 @@ FLUTTER_BUILDS = (
     {"image": "macos-15", "target": "macos"},
     {"image": "ubuntu-24.04", "target": "linux"},
     {"image": "ubuntu-22.04", "target": "linux"},
-    {"image": "windows-2022", "target": "apk"},
+    {"image": "ubuntu-24.04", "target": "apk"},
     {"image": "macos-15", "target": "ios"},
     {"image": "ubuntu-24.04", "target": "web"},
 )

@@ -13,7 +13,7 @@ ls -R artifacts
 #
 # ANDROID
 #
-mv "artifacts/telepathy_windows-2022_apk/telepathy.apk" \
+mv "artifacts/telepathy_ubuntu-24.04_apk/telepathy.apk" \
    "dist/telepathy-${VER}-android.apk"
 
 #

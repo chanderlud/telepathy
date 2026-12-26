@@ -38,7 +38,7 @@ jobs:
       - name: Download Android artifact
         uses: actions/download-artifact@v8
         with:
-          name: telepathy_windows-2022_apk
+          name: telepathy_ubuntu-24.04_apk
           path: build/app/outputs/flutter-apk
 
       # The emulator refuses software CPU emulation, so grant the runner user
