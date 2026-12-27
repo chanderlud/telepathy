@@ -254,6 +254,22 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(set(self.outputs()["jobs"]), APP_JOBS)
 
+    def test_file_name_cannot_add_lines_to_the_summary(self) -> None:
+        # The runner reads a printed line that starts with "::" as a command.
+        self.git("switch", "-c", "topic")
+        self.commit_file("test/zoë\n::error::forged | by a file name.dart", "void main() {}\n")
+        self.merge_pull_request()
+
+        result = self.run_command("master")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual([line for line in lines if line.startswith("::")], [])
+        self.assertIn(
+            "| lint_flutter | test/zoë ::error::forged \\| by a file name.dart |", lines
+        )
+        self.assertEqual(set(self.outputs()["jobs"]), {"lint_flutter", "test_flutter"})
+
     def test_stacked_pull_request_checks_the_whole_stack(self) -> None:
         self.git("switch", "-c", "lower")
         self.commit_file("rust/telepathy-cli/tests/calls.rs", "// A test.\n")

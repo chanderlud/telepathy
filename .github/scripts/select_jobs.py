@@ -166,7 +166,11 @@ class Selection:
     def summary(self) -> str:
         lines = ["## Selected CI jobs", "", "| Job | Runs because of |", "| --- | --- |"]
         for job in sorted(ALL_JOBS):
-            lines.append(f"| {job} | {self.reasons.get(job, '_skipped_')} |")
+            # A reason is a file name from the pull request. It stays inside its cell,
+            # because the runner reads a printed line that starts with "::" as a command.
+            reason = " ".join(self.reasons.get(job, "_skipped_").splitlines())
+            reason = reason.replace("|", "\\|")
+            lines.append(f"| {job} | {reason} |")
         targets = ", ".join(sorted(self.flutter_targets)) or "none"
         lines += ["", f"Flutter targets: {targets}"]
         return "\n".join(lines) + "\n"
