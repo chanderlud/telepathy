@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -224,6 +226,46 @@ void main() {
     expect(
         find.text('Clipboard text is not valid room details'), findsOneWidget);
   });
+
+  for (final (String card, Finder Function() paste)
+      in <(String, Finder Function())>[
+    ('Contact', () => buttonOf(find.bySemanticsLabel('Paste peer ID'))),
+    ('Room', () => find.text('Paste room details')),
+  ]) {
+    testWidgets(
+        'a clipboard that answers after the ${card.toLowerCase()} form '
+        'closed is ignored', (tester) async {
+      final harness = await Harness.create();
+      final clipboard = Completer<Map<String, dynamic>?>();
+      final TestDefaultBinaryMessenger messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async =>
+              call.method == 'Clipboard.getData' ? clipboard.future : null);
+      addTearDown(() =>
+          messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+
+      await tester.pumpWidget(buildDialogApp(harness));
+      await tester.tap(find.text(card));
+      await tester.pumpAndSettle();
+      await tester.tap(paste());
+      await tester.pump();
+
+      // The dialog goes away while the system still reads the clipboard.
+      await tester.pumpWidget(buildPageInShell(
+        const Center(child: Text('Telepathy home')),
+        bundle: SvgAwareAssetBundle(),
+        providers: providersFor(harness),
+      ));
+      clipboard.complete(<String, dynamic>{'text': 'peer-late'});
+      await tester.pumpAndSettle();
+
+      expect(find.text('Telepathy home'), findsOneWidget);
+      expect(harness.profilesController.contacts, isEmpty);
+      expect(harness.profilesController.rooms, isEmpty);
+    });
+  }
 
   testWidgets('room details that are too large are refused before they show',
       (tester) async {

@@ -239,7 +239,7 @@ class _AddContactFormState extends State<_AddContactForm> {
 
   Future<void> _pastePeerId() async {
     final String? text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
-    if (text == null || text.trim().isEmpty) return;
+    if (!mounted || text == null || text.trim().isEmpty) return;
     _peerIdInput.text = text.trim();
     setState(() => _error = null);
   }
@@ -396,6 +396,7 @@ class _AddRoomFormState extends State<_AddRoomForm> {
   Future<void> _pasteRoomDetails(ProfilesController profilesController) async {
     final String? text =
         (await Clipboard.getData(Clipboard.kTextPlain))?.text?.trim();
+    if (!mounted) return;
 
     if (text == null || text.isEmpty) {
       setState(() => _error = 'Clipboard does not contain any text');
