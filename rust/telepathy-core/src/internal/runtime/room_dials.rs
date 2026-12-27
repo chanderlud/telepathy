@@ -103,7 +103,8 @@ impl RoomDialScheduler {
             return Vec::new();
         }
 
-        self.dials
+        let mut ready: Vec<_> = self
+            .dials
             .iter_mut()
             .filter(|(_, dial)| {
                 !dial.in_flight
@@ -113,6 +114,12 @@ impl RoomDialScheduler {
                     && dial.next_attempt_at <= now
             })
             .filter(|(peer, _)| !has_direct_dial(peer))
+            .collect();
+        // The one that has waited longest goes first. Otherwise a few unreachable members
+        // of a large room could take every free place again and again.
+        ready.sort_unstable_by_key(|(_, dial)| dial.next_attempt_at);
+        ready
+            .into_iter()
             .take(available)
             .map(|(peer, dial)| {
                 dial.in_flight = true;
@@ -219,6 +226,8 @@ fn room_dial_backoff(retries: u32) -> Duration {
 mod tests {
     use super::*;
     use iroh::SecretKey;
+
+    const LONGEST_BACKOFF: Duration = Duration::from_millis(ROOM_DIAL_BACKOFF_MAX_MS);
 
     #[test]
     fn room_dial_in_flight_state_is_peer_scoped() {
@@ -387,6 +396,39 @@ mod tests {
         assert!(scheduler.rearm(peer, 1, now + room_dial_backoff(1)));
         assert!(!scheduler.rearm(peer, 1, now + room_dial_backoff(1)));
         assert!(scheduler.rearm(peer, 2, now + room_dial_backoff(1)));
+    }
+
+    #[test]
+    fn every_member_is_dialed_before_an_unreachable_one_is_dialed_again() {
+        let members = peers(ROOM_DIAL_CONCURRENCY * 8);
+        let desired = members.iter().copied().collect();
+        let mut scheduler = RoomDialScheduler::default();
+        let mut now = Instant::now();
+        scheduler.reconcile(Some((1, desired)), &HashSet::new(), &HashSet::new(), now);
+
+        let mut dialed = HashSet::new();
+        while dialed.len() < members.len() {
+            let launches = scheduler.take_ready(now, |_| false);
+            assert_eq!(launches.len(), ROOM_DIAL_CONCURRENCY);
+            // Each dial fails after its peer's first backoff could have run out.
+            now += LONGEST_BACKOFF;
+            for launch in launches {
+                assert!(
+                    dialed.insert(launch.peer),
+                    "a member was dialed twice while {} others still waited",
+                    members.len() - dialed.len()
+                );
+                scheduler.complete(
+                    RoomDialEvent {
+                        peer: launch.peer,
+                        room_generation: launch.room_generation,
+                        attempt_id: launch.attempt_id,
+                    },
+                    now,
+                );
+            }
+            now += room_dial_backoff(1);
+        }
     }
 
     #[test]
