@@ -53,7 +53,7 @@ The single global call ownership token, and the owner of every fact about the ca
 The slot reports the end of a call itself, before it can be taken again, so the frontend never hears an end after something of the next call.
 
 ### Call-Slot Generation
-The `CallId`: a monotonic token given to each call that takes the slot and kept across a simultaneous-dial match and while a call is held. Whoever works on a call names it, from the start permit and the hang-up to the activation and the end, so nothing that outlives its call has an effect on the next.
+The `CallId`: a monotonic token given to each call that takes the slot and kept across a simultaneous-dial match and while a call is held. Whoever works on a call names it, from the start permit and the hang-up to the activation and the end, so nothing that outlives its call has an effect on the next. The frontend sees it as the `call_id` of call events and chat messages, and as the `prompt_id` while the call rings.
 
 ### Hang-Up
 The user's end of a direct call, applied to the call slot for the generation it was meant for. An active call ends once its controller has stopped its audio and video. Any other call is over at once, and the negotiation that worked on it finds it gone and withdraws or declines the offer. The call ends without an event, because the frontend already knows. Any other end is reported once.

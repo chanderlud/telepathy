@@ -2,7 +2,7 @@
 //! See docs/findings/2026-12-01-core-race-hunt/manager_dials.md
 
 use crate::common::{
-    DEFAULT_SAMPLE_RATE, ManagerLifecycle, Observe, RecordingCoreCallbacks, accept_call,
+    DEFAULT_SAMPLE_RATE, ManagerLifecycle, Observe, PromptAnswers, RecordingEvents,
     build_client_with_options, in_process_network_config, init_test_tracing, observe,
     shared_relay_map, start_ready_manager,
 };
@@ -162,7 +162,7 @@ fn callbacks_with_stopped_gate(
     call_states: Arc<Mutex<Vec<CallState>>>,
     status_probe: ParkedStatusProbe,
     stopped_gate: ManagerStoppedGate,
-) -> RecordingCoreCallbacks {
+) -> RecordingEvents {
     let session_status: Observe<(SessionStatus, PublicKey)> =
         observe(move |(status, peer): (SessionStatus, PublicKey)| {
             info!("session status got called {status:?} {peer}");
@@ -184,8 +184,6 @@ fn callbacks_with_stopped_gate(
         })
     });
 
-    let get_accept_handle = accept_call(|_, _, _| tokio::spawn(async { true }));
-
     let call_state: Observe<CallState> = observe(move |state| {
         info!("got call state: {state:?}");
         let call_states = call_states.clone();
@@ -194,11 +192,14 @@ fn callbacks_with_stopped_gate(
         })
     });
 
-    RecordingCoreCallbacks {
+    RecordingEvents {
         session_status: Some(session_status),
         manager_state: Some(manager_state),
         call_state: Some(call_state),
-        get_accept_handle: Some(get_accept_handle),
+        prompts: PromptAnswers::default(),
+        fail_prompts: false,
+        incoming_call: None,
+        incoming_call_closed: None,
         video_lifecycle: None,
         message_received: None,
         statistics: None,
@@ -230,7 +231,7 @@ async fn build_gated_client(
         &screenshare,
         &overlay,
         codec_config,
-        mock,
+        mock.handler(),
     );
     start_ready_manager(&mut telepathy, &identity, &contacts).await;
 
@@ -263,7 +264,7 @@ async fn build_peer_client(
     identity: SecretKey,
     contacts: Vec<Contact>,
     codec_config: &CodecConfig,
-) -> RecordingHandle {
+) -> Arc<RecordingHandle> {
     build_client_with_options(
         relay_map,
         identity,

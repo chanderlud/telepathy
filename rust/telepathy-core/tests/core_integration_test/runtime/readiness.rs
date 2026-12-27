@@ -51,7 +51,7 @@ fn mock_handle_with_status_probe(
         &ScreenshareConfig::default(),
         &Overlay::default(),
         &CodecConfig::new(true, true, 5.0),
-        callbacks,
+        callbacks.handler(),
     )
 }
 
@@ -85,7 +85,7 @@ async fn fresh_handle_rejects_all_runtime_dependent_starts() {
         &ScreenshareConfig::default(),
         &Overlay::default(),
         &CodecConfig::new(true, true, 5.0),
-        callbacks,
+        callbacks.handler(),
     );
     let contact = match Contact::new(
         "unapplied runtime".to_string(),
@@ -97,8 +97,8 @@ async fn fresh_handle_rejects_all_runtime_dependent_starts() {
 
     for result in [
         handle.try_start_session(&contact).await,
-        handle.start_call(&contact).await,
-        handle.join_room(Vec::new()).await,
+        handle.start_call(&contact).await.map(drop),
+        handle.join_room(Vec::new()).await.map(drop),
         handle.audio_test().await,
     ] {
         match result {
@@ -122,7 +122,7 @@ async fn restart_manager_returns_setup_failure_when_endpoint_cannot_bind() {
         Ok(address) => address.port(),
         Err(error) => panic!("failed to inspect reserved UDP port: {error}"),
     };
-    let mut handle = mock_handle(&runtime_config(port), ManagerLifecycle::Restartable);
+    let handle = mock_handle(&runtime_config(port), ManagerLifecycle::Restartable);
     let identity = SecretKey::generate();
 
     match handle.set_identity(&identity.to_bytes(), Vec::new()).await {
@@ -156,7 +156,7 @@ async fn restart_manager_returns_setup_failure_when_endpoint_cannot_bind() {
 async fn start_manager_and_waits_for_runtime_application() {
     init_test_tracing();
     let gate = ManagerStartingGate::new();
-    let mut handle = mock_handle(
+    let handle = mock_handle(
         &runtime_config(0),
         ManagerLifecycle::StartingGate(gate.clone()),
     );
@@ -192,7 +192,7 @@ async fn start_manager_and_waits_for_runtime_application() {
 async fn blocked_active_callback_does_not_block_shutdown_after_runtime_is_ready() {
     init_test_tracing();
     let gate = ManagerActiveGate::new();
-    let mut handle = mock_handle(
+    let handle = mock_handle(
         &runtime_config(0),
         ManagerLifecycle::ActiveGate(gate.clone()),
     );
@@ -221,7 +221,7 @@ async fn blocked_active_callback_does_not_block_shutdown_after_runtime_is_ready(
 async fn restart_manager_returns_superseded_when_identity_changes_before_setup() {
     init_test_tracing();
     let gate = ManagerStartingGate::new();
-    let mut handle = mock_handle(
+    let handle = mock_handle(
         &runtime_config(0),
         ManagerLifecycle::StartingGate(gate.clone()),
     );
@@ -277,7 +277,7 @@ async fn restart_manager_returns_superseded_when_identity_changes_before_setup()
 async fn restart_manager_returns_stopped_when_shutdown_interrupts_setup() {
     init_test_tracing();
     let gate = ManagerStartingGate::new();
-    let mut handle = mock_handle(
+    let handle = mock_handle(
         &runtime_config(0),
         ManagerLifecycle::StartingGate(gate.clone()),
     );
@@ -331,7 +331,7 @@ async fn restart_manager_returns_stopped_when_shutdown_interrupts_setup() {
 async fn prepared_token_commits_origin_runtime_after_origin_revision_applies() {
     init_test_tracing();
     let gate = ManagerStartingGate::new();
-    let mut handle = mock_handle(
+    let handle = mock_handle(
         &runtime_config(0),
         ManagerLifecycle::StartingGate(gate.clone()),
     );
@@ -379,7 +379,7 @@ async fn prepared_token_commits_origin_runtime_after_origin_revision_applies() {
 async fn try_start_session_waits_for_runtime_then_dials() {
     init_test_tracing();
     let gate = ManagerStartingGate::new();
-    let mut handle = mock_handle(
+    let handle = mock_handle(
         &runtime_config(0),
         ManagerLifecycle::StartingGate(gate.clone()),
     );
@@ -437,7 +437,7 @@ async fn assert_pending(mut future: Pin<&mut impl Future>, reason: &str) {
 
 async fn stalled_starting_manager() -> (RecordingHandle, ManagerStartingGate) {
     let gate = ManagerStartingGate::new();
-    let mut handle = mock_handle(
+    let handle = mock_handle(
         &runtime_config(0),
         ManagerLifecycle::StartingGate(gate.clone()),
     );

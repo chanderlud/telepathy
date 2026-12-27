@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -7,7 +9,7 @@ import 'package:telepathy/widgets/chat/chat_widget.dart';
 
 import '../../support/fake_contact.dart';
 import '../home/support/layout_harness.dart';
-import 'support/fake_chat_message.dart';
+import 'support/received_chat.dart';
 
 /// The narrow layout builds its chat tab only when it is first opened. A
 /// conversation that arrives during a call whose chat tab was never opened
@@ -33,10 +35,10 @@ void main() {
 
     harness.startCallWith(ada);
     await tester.pump(const Duration(milliseconds: 300));
-    chat.messageReceived(FakeChatMessage(
+    unawaited(chat.messageReceived(receivedChat(
         text: 'written to Ada alone',
-        senderPeerId: 'layout-peer-id',
-        time: '09:41'));
+        peerId: 'layout-peer-id',
+        time: '09:41')));
     await tester.pump();
     expect(find.byType(ChatWidget), findsNothing,
         reason: 'the chat tab has never been opened');

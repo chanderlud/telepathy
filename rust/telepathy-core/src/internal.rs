@@ -12,9 +12,11 @@ pub mod session;
 pub(crate) mod video;
 
 use crate::AudioDevice;
-use crate::internal::call::slot::{CallId, CallSlot, CallSlotLease, CallSlotState, Exclusive};
+use crate::internal::call::slot::{
+    CallId, CallSlot, CallSlotLease, CallSlotSnapshot, CallSlotState, Exclusive,
+};
 use crate::internal::call::{CallPorts, DirectCalls};
-use crate::internal::callbacks::CoreCallbacks;
+use crate::internal::callbacks::EventHandler;
 use crate::internal::directory::{CallStart, CurrentDirectory, RoomSessions};
 use crate::internal::error::{Error, ErrorKind};
 use crate::internal::frontend_events::FrontendEvents;
@@ -22,7 +24,7 @@ use crate::internal::media::audio::AudioDevices;
 use crate::internal::media::{AudioControls, EarlyCallState};
 use crate::internal::messages::Attachment;
 use crate::internal::room::{RoomJoins, RoomRegistry};
-pub(crate) use crate::internal::runtime::{JoinHandle, spawn_task};
+pub(crate) use crate::internal::runtime::spawn_task;
 use crate::internal::runtime::{
     ManagerHandle, ManagerRestart, PreparedIdentitySwitch, ReadyRuntime, RuntimeIntent,
     RuntimeReadiness,
@@ -84,9 +86,8 @@ pub(crate) const MAX_RINGTONE_LENGTH: usize = 4 * 1024 * 1024;
 
 /// The public facade. It composes the owners of each lifecycle and forwards
 /// operations to them; none of those owners receives the facade.
-pub struct TelepathyHandle<C, H>
+pub struct TelepathyHandle<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     /// Desired identity and contacts, revision and stop signal.
@@ -96,35 +97,35 @@ where
     audio: Arc<AudioControls>,
     devices: AudioDevices<H>,
     rooms: Arc<RoomRegistry>,
-    room_joins: RoomJoins<C, H>,
+    room_joins: RoomJoins<H>,
     /// The live iteration's directory, for public operations. Session work
     /// carries its own iteration's handle instead.
     directories: Arc<CurrentDirectory>,
     call_ports: CallPorts,
-    sessions: Sessions<C, H>,
+    sessions: Sessions<H>,
     screenshare_config: ScreenshareConfig,
-    callbacks: Arc<C>,
-    /// Delivers every frontend observation, so no resource owner awaits the frontend.
+    /// Delivers every frontend event through one handler, so no resource owner
+    /// awaits the frontend and every kind keeps one order.
     events: FrontendEvents,
     manager: ManagerHandle,
 }
 
-impl<C, H> TelepathyHandle<C, H>
+impl<H> TelepathyHandle<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
+    /// Builds the handle around `on_event`, which the core calls with every
+    /// event for the frontend, in emission order.
     pub fn new(
         host: H,
         network_config: &NetworkConfig,
         screenshare_config: &ScreenshareConfig,
         overlay: &Overlay,
         codec_config: &CodecConfig,
-        callbacks: C,
+        on_event: EventHandler,
     ) -> Self {
         let runtime = Arc::new(RuntimeIntent::new(network_config));
-        let callbacks = Arc::new(callbacks);
-        let events = FrontendEvents::new(Arc::clone(&callbacks));
+        let events = FrontendEvents::new(on_event);
         let call_slot = CallSlot::new(events.clone());
         let audio = Arc::new(AudioControls::new(codec_config));
         let devices = AudioDevices::new(host, Arc::clone(&audio), &call_slot);
@@ -133,7 +134,6 @@ where
         let direct_calls = DirectCalls::new(
             call_slot.clone(),
             Arc::clone(&runtime),
-            Arc::clone(&callbacks),
             events.clone(),
             devices.clone(),
             overlay.clone(),
@@ -144,7 +144,6 @@ where
                 Arc::clone(&rooms),
                 RoomSessions::new(Arc::clone(&directories)),
                 devices.clone(),
-                Arc::clone(&callbacks),
                 events.clone(),
                 runtime.stop_manager.clone(),
             ),
@@ -154,7 +153,6 @@ where
                 call_slot.clone(),
                 Arc::clone(&audio),
                 Arc::clone(&rooms),
-                Arc::clone(&callbacks),
                 events.clone(),
                 direct_calls,
             ),
@@ -165,14 +163,13 @@ where
             rooms,
             directories,
             screenshare_config: screenshare_config.clone(),
-            callbacks,
             events,
             manager: Default::default(),
         }
     }
 
-    pub async fn start_manager(&mut self) {
-        self.manager.start(&self.sessions, &self.directories);
+    pub async fn start_manager(&self) {
+        self.manager.start(&self.sessions, &self.directories).await;
     }
 
     /// Wait for endpoint and session teardown, independently of room controllers.
@@ -206,7 +203,7 @@ where
     /// applied. Production bindings call the non-blocking `start_manager` and
     /// observe `ManagerState::Active` via callbacks; this is retained for
     /// callers that need the synchronous readiness guarantee.
-    pub async fn start_manager_and_wait(&mut self) -> Result<()> {
+    pub async fn start_manager_and_wait(&self) -> Result<()> {
         self.manager
             .start_and_wait(&self.sessions, &self.directories)
             .await
@@ -223,25 +220,32 @@ where
         self.manager.start_session(&self.runtime, contact).await
     }
 
+    /// The user's answer to an open accept prompt. Returns false when the offer
+    /// behind it has already ended, in which case there is no call to show.
+    pub fn answer_call(&self, prompt_id: u32, accept: bool) -> bool {
+        self.call_slot.answer(CallId(prompt_id), accept)
+    }
+
     /// Attempts to start a call through an existing session.
     ///
     /// [operation] is scoped to this request: a cancellation observed before
     /// the directory turn that starts the call is a successful no-op. After
     /// that turn the session owns the call, and the user ends it with
     /// [`Self::end_call`].
-    pub async fn start_call(&self, contact: &Contact) -> Result<()> {
+    pub async fn start_call(&self, contact: &Contact) -> Result<Option<u32>> {
         self.start_call_with_operation(contact, &CancellationToken::new())
             .await
     }
 
-    /// Attempts to start a call and observes cancellation for this operation.
+    /// Attempts to start a call and observes cancellation for this operation. Returns the id
+    /// of the call, or nothing when the operation was cancelled first.
     pub async fn start_call_with_operation(
         &self,
         contact: &Contact,
         operation: &CancellationToken,
-    ) -> Result<()> {
+    ) -> Result<Option<u32>> {
         if operation.is_cancelled() {
-            return Ok(());
+            return Ok(None);
         }
         // After shutdown no session or pending attempt can still become
         // callable. A readiness wait interrupted in progress retains its
@@ -254,10 +258,10 @@ where
             .await_runtime_applied(None, Some(operation))
             .await?
         else {
-            return Ok(());
+            return Ok(None);
         };
         if operation.is_cancelled() {
-            return Ok(());
+            return Ok(None);
         }
 
         // The web build opens the microphone before the turn, which installs it,
@@ -278,7 +282,7 @@ where
         // The user can cancel while the browser still asks for the microphone.
         let input = tokio::select! {
             biased;
-            _ = operation.cancelled() => return Ok(()),
+            _ = operation.cancelled() => return Ok(None),
             input = self.devices.stage_call_input() => input?,
         };
 
@@ -289,10 +293,10 @@ where
                 .start_call(contact.peer_id, operation.clone(), input.clone())
                 .await
             {
-                CallStart::Cancelled => return Ok(()),
+                CallStart::Cancelled => return Ok(None),
                 CallStart::NoSession => {
                     if operation.is_cancelled() {
-                        return Ok(());
+                        return Ok(None);
                     }
                     return Err(ErrorKind::NoSessionForContact.into());
                 }
@@ -301,21 +305,36 @@ where
                 CallStart::Wait(mut changes) => {
                     tokio::select! {
                         biased;
-                        _ = operation.cancelled() => return Ok(()),
+                        _ = operation.cancelled() => return Ok(None),
                         _ = changes.changed() => {}
                     }
                 }
                 CallStart::Busy => return Err(ErrorKind::CallAlreadyActive.into()),
                 // A session already owns an outgoing call to this peer.
-                CallStart::InProgress | CallStart::Started => return Ok(()),
+                CallStart::InProgress(call) | CallStart::Started(call) => {
+                    return Ok(Some(call.0));
+                }
             }
+        }
+    }
+
+    /// Ends the call or room `call_id`. One that is over already is left alone, and so is a
+    /// newer one.
+    pub async fn end_call_with_id(&self, call_id: u32) {
+        let owner = self.call_slot.snapshot();
+        if owner.generation == call_id && owner.state != CallSlotState::Idle {
+            self.end_owner(owner).await;
+        } else {
+            debug!(event = "end_call_skipped_not_current", call_id, current = ?owner);
         }
     }
 
     /// Ends the current audio test, room, or call in that order
     pub async fn end_call(&self) {
-        let owner = self.call_slot.snapshot();
+        self.end_owner(self.call_slot.snapshot()).await;
+    }
 
+    async fn end_owner(&self, owner: CallSlotSnapshot) {
         // An audio test can be ended from its request on, including while it
         // waits for the runtime and has not taken the slot yet.
         let audio_test = matches!(owner.state, CallSlotState::Idle | CallSlotState::AudioTest)
@@ -366,19 +385,20 @@ where
     }
 
     /// The only entry point into participating in a room.
-    pub async fn join_room(&self, member_strings: Vec<String>) -> Result<()> {
+    pub async fn join_room(&self, member_strings: Vec<String>) -> Result<Option<u32>> {
         self.join_room_with_operation(member_strings, &CancellationToken::new())
             .await
     }
 
-    /// Joins a room and observes cancellation for this operation.
+    /// Joins a room and observes cancellation for this operation. Returns the id of the room
+    /// call, or nothing when the operation was cancelled first.
     pub async fn join_room_with_operation(
         &self,
         member_strings: Vec<String>,
         operation: &CancellationToken,
-    ) -> Result<()> {
+    ) -> Result<Option<u32>> {
         if operation.is_cancelled() {
-            return Ok(());
+            return Ok(None);
         }
         if matches!(
             self.runtime
@@ -387,7 +407,7 @@ where
             RuntimeReadiness::Cancelled
         ) || operation.is_cancelled()
         {
-            return Ok(());
+            return Ok(None);
         }
 
         self.room_joins.join(member_strings, operation).await
@@ -470,13 +490,13 @@ where
     /// The test is registered when this is called, before the returned future
     /// first runs, so an `end_call` that follows the request stops it even
     /// while the test is still waiting for the runtime or has not been polled.
-    pub fn audio_test(&self) -> impl Future<Output = Result<()>> + use<C, H> {
+    pub fn audio_test(&self) -> impl Future<Output = Result<()>> + use<H> {
         let registration = self.audio.register_audio_test();
         let runtime = Arc::clone(&self.runtime);
         let call_slot = self.call_slot.clone();
         let audio = Arc::clone(&self.audio);
         let devices = self.devices.clone();
-        let callbacks = Arc::clone(&self.callbacks);
+        let events = self.events.clone();
         async move {
             let Some(registration) = registration else {
                 return Err(ErrorKind::CallAlreadyActive.into());
@@ -502,7 +522,7 @@ where
             }
 
             let peer_id = SecretKey::generate().public();
-            let result = Self::run_audio_test(&devices, &callbacks, call, peer_id, &end_call).await;
+            let result = Self::run_audio_test(&devices, &events, call, peer_id, &end_call).await;
 
             audio.reset_peer_output_volume(&peer_id)?;
             result
@@ -511,7 +531,7 @@ where
 
     async fn run_audio_test(
         devices: &AudioDevices<H>,
-        callbacks: &C,
+        events: &FrontendEvents,
         call: CallId,
         peer_id: PublicKey,
         end_call: &Arc<Notify>,
@@ -535,13 +555,7 @@ where
                 );
                 async {
                     let mut audio = devices
-                        .start_call_audio(
-                            call,
-                            &audio_config,
-                            None,
-                            end_call,
-                            callbacks.statistics_callback(),
-                        )
+                        .start_call_audio(call, &audio_config, None, end_call, events.clone())
                         .await?;
                     let result = audio.loopback(end_call).await;
                     audio.stop().await?;

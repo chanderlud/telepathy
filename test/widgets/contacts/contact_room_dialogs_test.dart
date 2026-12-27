@@ -298,10 +298,7 @@ void main() {
 
       await acceptIncomingCallFrom(tester, grace);
       // The backend reports the call as connected.
-      expect(
-          harness.stateController
-              .handleConnectedEvent(harness.stateController.currentCallAttempt),
-          isTrue);
+      expect(harness.stateController.handleConnectedEvent(), isTrue);
       await tester.pump();
       expect(harness.stateController.isActiveContact(grace), isTrue);
 

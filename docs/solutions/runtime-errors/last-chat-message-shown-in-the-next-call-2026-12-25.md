@@ -30,12 +30,16 @@ passed that message. Dart cleared the conversation, and the late message opened 
 
 ## Solution
 
+> **Updated 2026-12-26.** The callbacks and their mutexes are gone. One handler receives every event,
+> and each message names its call
+> ([details](accept-pressed-after-the-offer-ended-2026-12-26.md)).
+
 `notify` holds the mutex only while it calls the closure, and waits for the answer after
 releasing it. Every event reaches Dart in the order the dispatcher sent it.
 
 ## Prevention
 
-- Handlers of the same kind can now overlap at an `await`. Change state before the first
+- Handlers can overlap at an `await`. Change state before the first
   `await`, and check that the call is still the current one after it.
 - Never hold a lock while waiting for the frontend.
 - `a_message_reaches_dart_before_the_end_of_its_call` in `frontend_events.rs` covers the order

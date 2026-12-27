@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
@@ -9,7 +10,7 @@ import 'package:telepathy/widgets/chat/chat_widget.dart';
 
 import '../../support/fake_contact.dart';
 import '../home/support/layout_harness.dart';
-import 'support/fake_chat_message.dart';
+import 'support/received_chat.dart';
 
 const String _draft = 'note intended only for Ada';
 const String _fromAda = 'Could you send me the notes from Tuesday’s review?';
@@ -40,8 +41,8 @@ Future<ChatStateController> _leaveDraftForAda(
   await tester.pump(const Duration(milliseconds: 300));
   await _openTab(tester, 'Chat');
 
-  chat.messageReceived(FakeChatMessage(
-      text: _fromAda, senderPeerId: ada.peerId(), time: '10:14'));
+  unawaited(chat.messageReceived(
+      receivedChat(text: _fromAda, peerId: ada.peerId(), time: '10:14')));
   await tester.enterText(_composer(), _draft);
   await chat.addAttachment('q3-budget-draft-ü.pdf', () => Stream.value(_pdf),
       generation: chat.callGeneration);
@@ -140,8 +141,8 @@ void main() {
         tester.element(find.byType(ChatWidget)).read<ChatStateController>();
     harness.startCallWith(ada);
     await tester.pump(const Duration(milliseconds: 300));
-    chat.messageReceived(FakeChatMessage(
-        text: _fromAda, senderPeerId: ada.peerId(), time: '10:14'));
+    unawaited(chat.messageReceived(
+        receivedChat(text: _fromAda, peerId: ada.peerId(), time: '10:14')));
     await tester.enterText(_composer(), _draft);
     await chat.addAttachment('q3-budget-draft-ü.pdf', () => Stream.value(_pdf),
         generation: chat.callGeneration);

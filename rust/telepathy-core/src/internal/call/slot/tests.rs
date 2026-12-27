@@ -6,7 +6,6 @@ use futures_util::poll;
 use iroh::SecretKey;
 use std::pin::pin;
 use std::sync::Barrier;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use tokio::time::{advance, sleep};
 
 const OFFER: u64 = 0x5f3a_9c1e_d2b4_8e07;
@@ -63,39 +62,6 @@ impl CallSlot {
     }
 }
 
-/// A platform prompt that a test answers. Dropping it leaves it open and unanswered.
-pub(crate) struct TestPrompt {
-    answer: Option<oneshot::Sender<bool>>,
-    closed: Arc<AtomicBool>,
-}
-
-impl TestPrompt {
-    pub(crate) fn new() -> (Self, OpenPrompt) {
-        let (answer, answered) = oneshot::channel();
-        let closed = Arc::new(AtomicBool::new(false));
-        let closing = Arc::clone(&closed);
-        let open: OpenPrompt = Box::new(move |cancel| {
-            let cancel = Arc::clone(cancel);
-            spawn_task(async move {
-                tokio::select! {
-                    biased;
-                    Ok(answer) = answered => answer,
-                    _ = cancel.notified() => {
-                        closing.store(true, SeqCst);
-                        false
-                    }
-                }
-            })
-        });
-        let answer = Some(answer);
-        (Self { answer, closed }, open)
-    }
-
-    fn answer(&mut self, accepted: bool) {
-        _ = self.answer.take().unwrap().send(accepted);
-    }
-}
-
 fn notice() -> EndNotice {
     ("Session was stopped".into(), false)
 }
@@ -123,18 +89,13 @@ impl Callee {
         }
     }
 
-    fn offer(&self, offer_id: u64, session: Uuid) -> (IncomingClaim, TestPrompt) {
-        let (prompt, open) = TestPrompt::new();
-        (self.claim(offer_id, session, open), prompt)
-    }
-
-    fn claim(&self, offer_id: u64, session: Uuid, open: OpenPrompt) -> IncomingClaim {
+    fn offer(&self, offer_id: u64, session: Uuid) -> IncomingClaim {
         let offer = PromptOffer {
             offer_id,
             deadline: self.offers.receive(self.peer, offer_id).deadline,
         };
         self.slot
-            .claim_incoming(self.peer, offer, session, &self.offers, open)
+            .claim_incoming(self.peer, offer, session, &self.offers, None)
     }
 
     /// The peer's `OFFER` rings on a new session.
@@ -146,22 +107,20 @@ impl Callee {
 
     fn ring(&self, offer_id: u64) -> Ringing {
         let session = Uuid::new_v4();
-        let (claim, prompt) = self.offer(offer_id, session);
-        let IncomingClaim::Prompting { call, outcome, .. } = claim else {
+        let IncomingClaim::Prompting { call, outcome, .. } = self.offer(offer_id, session) else {
             panic!("the offer must ask the user");
         };
         Ringing {
             session,
             call,
             outcome,
-            prompt,
         }
     }
 
     /// The user accepted `OFFER` on a session, whose negotiation goes on with it.
     async fn accepted() -> (Self, Uuid, CallId) {
-        let (callee, mut ringing) = Self::ringing();
-        ringing.prompt.answer(true);
+        let (callee, ringing) = Self::ringing();
+        assert!(callee.slot.answer(ringing.call, true));
         assert!(matches!(ringing.outcome.await, Ok(PromptOutcome::Accepted)));
         let owner = callee.slot.snapshot();
         assert_eq!(owner.state, CallSlotState::PendingIncoming);
@@ -182,7 +141,7 @@ impl Callee {
 
     /// Whether `offer_id` gets the call with the user's acceptance on `session`.
     fn continues_on(&self, offer_id: u64, session: Uuid) -> bool {
-        match self.offer(offer_id, session).0 {
+        match self.offer(offer_id, session) {
             IncomingClaim::Accepted(call) => self.slot.is_current(call.take()),
             _ => false,
         }
@@ -204,7 +163,6 @@ struct Ringing {
     session: Uuid,
     call: CallId,
     outcome: PendingAnswer,
-    prompt: TestPrompt,
 }
 
 /// Lets the prompt's task and the timers run, on the paused clock.
@@ -276,7 +234,7 @@ async fn a_start_and_an_offer_get_only_a_free_slot_or_one_pending_with_the_peer(
         let callee = Callee::new();
         holder(&callee);
         let before = callee.slot.snapshot();
-        let (claim, _prompt) = callee.offer(OFFER, Uuid::new_v4());
+        let claim = callee.offer(OFFER, Uuid::new_v4());
         let after = callee.slot.snapshot();
         match (claim, offered) {
             (IncomingClaim::Prompting { call, .. }, Some(state)) => {
@@ -492,7 +450,7 @@ async fn a_call_nobody_answered_ends_without_its_session() {
     assert_eq!(callee.slot.current(), CallSlotState::Idle);
     assert!(ringing.outcome.await.is_err());
     settle_tasks().await;
-    assert!(ringing.prompt.closed.load(SeqCst));
+    assert!(callee.heard.is_closed(ringing.call));
     assert_eq!(callee.ends_heard(), 0);
 
     for state in [
@@ -541,7 +499,7 @@ async fn another_peer_gets_nothing_of_an_accepted_call() {
         let accepted = std::mem::replace(&mut callee.peer, peer());
 
         assert!(matches!(callee.slot.start(callee.peer), StartedCall::Busy));
-        let (claim, _prompt) = callee.offer(OFFER, Uuid::new_v4());
+        let claim = callee.offer(OFFER, Uuid::new_v4());
         assert!(matches!(claim, IncomingClaim::Busy { .. }));
         callee.slot.withdraw(callee.peer, OFFER, &callee.offers);
         callee.slot.end_own_call(callee.peer, notice());
@@ -640,8 +598,8 @@ async fn a_held_call_resolves_once_around_its_expiry() {
 async fn a_late_hang_up_leaves_a_newer_held_call_alone() {
     let (callee, first) = Callee::held().await;
     callee.slot.abandon(Some(callee.peer));
-    let mut ringing = callee.ring(OFFER + 1);
-    ringing.prompt.answer(true);
+    let ringing = callee.ring(OFFER + 1);
+    assert!(callee.slot.answer(ringing.call, true));
     assert!(ringing.outcome.await.is_ok());
     let second = callee.slot.snapshot().id();
     callee.slot.settle(second, ringing.session, true, notice());
@@ -683,9 +641,9 @@ async fn a_hang_up_wins_against_a_hold_and_a_redrive_in_any_order() {
 /// over or held, and a user who accepted hears one end.
 #[tokio::test(start_paused = true)]
 async fn a_prompt_without_a_session_still_settles_its_call() {
-    type Event = fn(&Callee, &mut TestPrompt);
-    let accept: Event = |_, prompt| prompt.answer(true);
-    let decline: Event = |_, prompt| prompt.answer(false);
+    type Event = fn(&Callee, CallId);
+    let accept: Event = |callee, call| assert!(callee.slot.answer(call, true));
+    let decline: Event = |callee, call| assert!(callee.slot.answer(call, false));
     let hang_up: Event = |callee, _| callee.hang_up();
     let withdraw: Event = |callee, _| callee.slot.withdraw(callee.peer, OFFER, &callee.offers);
     let start: Event = |callee, _| {
@@ -710,15 +668,11 @@ async fn a_prompt_without_a_session_still_settles_its_call() {
         ("nothing", nothing, CallSlotState::PendingIncoming, false),
     ] {
         let (mut callee, ringing) = Callee::ringing();
-        let Ringing {
-            outcome,
-            mut prompt,
-            ..
-        } = ringing;
+        let Ringing { outcome, call, .. } = ringing;
         settle_tasks().await;
         drop(outcome);
 
-        event(&callee, &mut prompt);
+        event(&callee, call);
         settle_tasks().await;
 
         assert_eq!(callee.slot.current(), state, "{name}");
@@ -736,19 +690,15 @@ async fn a_prompt_without_a_session_still_settles_its_call() {
         sleep(REDRIVE_WINDOW + TICK).await;
         if state == CallSlotState::PendingIncoming {
             assert_eq!(callee.slot.current(), CallSlotState::Idle);
-            assert!(prompt.closed.load(SeqCst), "the prompt expired");
+            assert!(callee.heard.is_closed(call), "the prompt expired");
         }
     }
 
     let (mut callee, ringing) = Callee::ringing();
-    let Ringing {
-        outcome,
-        mut prompt,
-        ..
-    } = ringing;
+    let Ringing { outcome, call, .. } = ringing;
     settle_tasks().await;
     drop(outcome);
-    prompt.answer(true);
+    assert!(callee.slot.answer(call, true));
     sleep(REDRIVE_WINDOW + 2 * TICK).await;
     assert_eq!(callee.slot.current(), CallSlotState::Idle);
     assert_eq!(callee.ends_heard(), 1, "no offer followed the acceptance");
@@ -758,9 +708,9 @@ async fn a_prompt_without_a_session_still_settles_its_call() {
 /// the newest negotiation hears the outcome.
 #[tokio::test(start_paused = true)]
 async fn an_open_prompt_moves_with_its_offer() {
-    let (callee, first) = Callee::ringing();
+    let (mut callee, first) = Callee::ringing();
     sleep(REDRIVE_WINDOW / 2).await;
-    let (claim, unused) = callee.offer(OFFER, Uuid::new_v4());
+    let claim = callee.offer(OFFER, Uuid::new_v4());
     let IncomingClaim::Prompting {
         call,
         outcome,
@@ -776,19 +726,19 @@ async fn an_open_prompt_moves_with_its_offer() {
 
     assert!(matches!(outcome.await, Ok(PromptOutcome::Unanswered)));
     assert_eq!(callee.slot.current(), CallSlotState::Idle);
-    assert!(first.prompt.closed.load(SeqCst));
-    assert!(!unused.closed.load(SeqCst), "the user was asked once");
+    assert!(callee.heard.is_closed(first.call));
+    assert_eq!(callee.heard.prompts_shown(), 1, "the user was asked once");
 
     // Another offer is another call, which prompts again.
-    let callee = Callee::new();
+    let mut callee = Callee::new();
     let first = callee.ring(OFFER);
     settle_tasks().await;
     let second = callee.ring(OFFER + 1);
     assert_ne!(first.call, second.call);
     settle_tasks().await;
     assert!(first.outcome.await.is_err());
-    assert!(first.prompt.closed.load(SeqCst));
-    assert!(!second.prompt.closed.load(SeqCst));
+    assert!(callee.heard.is_closed(first.call));
+    assert!(!callee.heard.is_closed(second.call));
 }
 
 /// Calling the peer accepts the offers that cross the call, on every session they arrive on
@@ -798,14 +748,14 @@ async fn the_users_own_call_accepts_a_crossing_offer_without_asking() {
     let mut callee = Callee::new();
     callee.slot.start(callee.peer);
     let own_call = callee.slot.snapshot();
-    let (claim, prompt) = callee.offer(OFFER, Uuid::new_v4());
+    let claim = callee.offer(OFFER, Uuid::new_v4());
     assert!(matches!(claim, IncomingClaim::Crossed(_)));
-    let (claim, _prompt) = callee.offer(OFFER, Uuid::new_v4());
+    let claim = callee.offer(OFFER, Uuid::new_v4());
     assert!(matches!(claim, IncomingClaim::Crossed(_)));
     advance(2 * REDRIVE_WINDOW).await;
-    let (claim, _prompt) = callee.offer(OFFER, Uuid::new_v4());
+    let claim = callee.offer(OFFER, Uuid::new_v4());
     assert!(matches!(claim, IncomingClaim::Over(OfferOver::Expired)));
-    let (claim, _prompt) = callee.offer(OFFER + 1, Uuid::new_v4());
+    let claim = callee.offer(OFFER + 1, Uuid::new_v4());
     assert!(matches!(claim, IncomingClaim::Crossed(_)));
 
     callee.slot.withdraw(callee.peer, OFFER + 1, &callee.offers);
@@ -821,7 +771,7 @@ async fn the_users_own_call_accepts_a_crossing_offer_without_asking() {
         "the call that answered the offer is held like any other"
     );
     settle_tasks().await;
-    assert!(!prompt.closed.load(SeqCst));
+    assert_eq!(callee.heard.prompts_shown(), 0);
     assert_eq!(callee.ends_heard(), 0);
 }
 
@@ -848,7 +798,7 @@ async fn an_offer_that_is_over_claims_nothing() {
             end(&callee);
             advance(waited).await;
 
-            let (claim, _prompt) = callee.offer(OFFER, Uuid::new_v4());
+            let claim = callee.offer(OFFER, Uuid::new_v4());
 
             assert!(matches!(claim, IncomingClaim::Over(found) if found == over));
             assert_eq!(callee.slot.snapshot(), before);
@@ -856,10 +806,10 @@ async fn an_offer_that_is_over_claims_nothing() {
     }
 }
 
-/// The user accepts as something else closes the prompt, and the frontend takes a while to say
-/// so. It shows a call from then on, so it hears one end, except after the user's own hang-up.
+/// Something else ends the call before the user's answer arrives. The answer is refused, so the
+/// frontend shows no call and there is no end to report, and it leaves a newer call alone.
 #[tokio::test(start_paused = true)]
-async fn an_acceptance_that_comes_too_late_is_reported_over() {
+async fn an_answer_that_comes_too_late_is_refused() {
     type Close = fn(&Callee);
     let withdrawn: Close = |callee| callee.slot.withdraw(callee.peer, OFFER, &callee.offers);
     let removed: Close = |callee| callee.slot.abandon(None);
@@ -867,47 +817,48 @@ async fn an_acceptance_that_comes_too_late_is_reported_over() {
         callee.ring(OFFER + 1);
     };
     let hung_up: Close = |callee| callee.hang_up();
-    for (close, state, ends) in [
-        (withdrawn, CallSlotState::Idle, 1),
-        (removed, CallSlotState::Idle, 1),
-        (replaced, CallSlotState::PendingIncoming, 1),
-        (hung_up, CallSlotState::Idle, 0),
+    let answered: Close = |callee| {
+        assert!(callee.slot.answer(callee.slot.snapshot().id(), false));
+    };
+    for (close, told_to_close) in [
+        (withdrawn, true),
+        (removed, true),
+        (replaced, true),
+        (hung_up, true),
+        (answered, false),
     ] {
-        let mut callee = Callee::new();
-        let (answer, answered) = oneshot::channel();
-        let open = Box::new(|_: &_| spawn_task(async { answered.await.unwrap() }));
-        let claim = callee.claim(OFFER, Uuid::new_v4(), open);
-        assert!(matches!(claim, IncomingClaim::Prompting { .. }));
-        settle_tasks().await;
-
+        let (mut callee, ringing) = Callee::ringing();
         close(&callee);
-        sleep(REDRIVE_WINDOW / 2).await;
-        answer.send(true).unwrap();
-        settle_tasks().await;
+        let after = callee.slot.snapshot();
 
-        assert_eq!(callee.slot.current(), state);
-        assert_eq!(callee.ends_heard(), ends);
+        for accept in [true, false] {
+            assert!(!callee.slot.answer(ringing.call, accept));
+        }
+
+        assert_eq!(callee.slot.snapshot(), after);
+        assert_eq!(callee.ends_heard(), 0);
+        assert_eq!(callee.heard.is_closed(ringing.call), told_to_close);
     }
 }
 
-/// The user's next call connected before the frontend reported that the user accepted the
-/// offer before it. That must not take the connected call off the screen.
+/// The frontend cannot show the prompt. The caller is told at once and not after the deadline.
 #[tokio::test(start_paused = true)]
-async fn an_acceptance_that_comes_too_late_does_not_end_the_next_call() {
-    let (mut callee, mut ringing) = Callee::ringing();
-    settle_tasks().await;
-    callee.slot.withdraw(callee.peer, OFFER, &callee.offers);
-    let StartedCall::Placed(next) = callee.slot.start(peer()) else {
-        panic!("the withdrawal frees the slot");
-    };
-    assert!(callee.slot.activate_on(next, Uuid::new_v4()));
-    assert!(callee.slot.report_connected(next));
+async fn a_prompt_that_cannot_be_shown_ends_its_call_at_once() {
+    let (mut callee, ringing) = Callee::ringing();
 
-    ringing.prompt.answer(true);
+    callee.heard.fail_prompt(ringing.call);
     settle_tasks().await;
 
-    let states = callee.heard.call_states();
-    assert!(matches!(states[..], [CallState::Connected]), "{states:?}");
+    assert!(matches!(ringing.outcome.await, Ok(PromptOutcome::NotShown)));
+    assert_eq!(callee.slot.current(), CallSlotState::Idle);
+    assert_eq!(callee.ends_heard(), 0);
+    assert!(
+        matches!(
+            callee.offer(OFFER + 1, Uuid::new_v4()),
+            IncomingClaim::Prompting { .. }
+        ),
+        "the user turned nobody down"
+    );
 }
 
 /// The negotiation leaves its prompt in the moment the user accepts. Whoever comes second, the
@@ -916,17 +867,13 @@ async fn an_acceptance_that_comes_too_late_does_not_end_the_next_call() {
 async fn an_acceptance_is_never_lost_between_a_prompt_and_its_negotiation() {
     for _ in 0..2_000 {
         let (callee, ringing) = Callee::ringing();
-        let Ringing {
-            outcome,
-            mut prompt,
-            ..
-        } = ringing;
+        let Ringing { outcome, call, .. } = ringing;
         let start = Arc::new(Barrier::new(2));
         let user = {
-            let start = Arc::clone(&start);
+            let (slot, start) = (callee.slot.clone(), Arc::clone(&start));
             tokio::task::spawn_blocking(move || {
                 start.wait();
-                prompt.answer(true);
+                assert!(slot.answer(call, true));
             })
         };
         start.wait();
@@ -988,7 +935,7 @@ async fn a_calls_end_is_heard_before_anything_of_the_next_call() {
 #[tokio::test(start_paused = true)]
 async fn a_carried_call_that_nobody_reads_is_held_until_the_acceptance_ends() {
     let (mut callee, call) = Callee::held().await;
-    let (claim, _) = callee.offer(OFFER, Uuid::new_v4());
+    let claim = callee.offer(OFFER, Uuid::new_v4());
     assert!(matches!(&claim, IncomingClaim::Accepted(_)));
     assert_eq!(callee.slot.current(), CallSlotState::PendingIncoming);
 

@@ -6,9 +6,9 @@
 //! bytes, so a real session's write stalls until the test reads.
 
 use crate::common::{
-    ClientHarness, DEFAULT_SAMPLE_RATE, RecordingCoreCallbacks, RecordingTelepathyHandle,
-    accept_call, build_client, call_state_snapshot, in_process_network_config, init_test_tracing,
-    observe, shared_relay_map, start_ready_manager, wait_for_connected, wait_for_log_line,
+    ClientHarness, DEFAULT_SAMPLE_RATE, PromptAnswers, RecordingEvents, RecordingTelepathyHandle,
+    build_client, call_state_snapshot, in_process_network_config, init_test_tracing, observe,
+    shared_relay_map, start_ready_manager, wait_for_connected, wait_for_log_line,
     wait_for_room_join_count,
 };
 use crate::scripted_peer::{
@@ -618,9 +618,9 @@ impl Timeline {
         self.0.lock().unwrap().clone()
     }
 
-    fn callbacks(&self) -> RecordingCoreCallbacks {
+    fn callbacks(&self) -> RecordingEvents {
         let (statuses, managers) = (self.clone(), self.clone());
-        RecordingCoreCallbacks {
+        RecordingEvents {
             session_status: Some(observe(move |(status, _): (SessionStatus, PublicKey)| {
                 statuses.record(format!("session {status:?}"));
                 Box::pin(async {})
@@ -630,9 +630,12 @@ impl Timeline {
                 Box::pin(async {})
             })),
             call_state: None,
-            get_accept_handle: Some(accept_call(|_, _, _| tokio::spawn(async { true }))),
             video_lifecycle: None,
             message_received: None,
+            prompts: PromptAnswers::default(),
+            fail_prompts: false,
+            incoming_call: None,
+            incoming_call_closed: None,
             statistics: None,
             exact_lifecycle: None,
         }
@@ -678,7 +681,7 @@ async fn timeline_client(
         &ScreenshareConfig::default(),
         &Overlay::default(),
         &CodecConfig::new(true, true, 5.0),
-        timeline.callbacks(),
+        timeline.callbacks().handler(),
     );
     start_ready_manager(&mut client, &key, &contacts).await;
     client

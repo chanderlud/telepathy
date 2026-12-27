@@ -14,7 +14,6 @@ use super::idle::SessionIo;
 use crate::internal::Result;
 use crate::internal::call::CallClose;
 use crate::internal::call::slot::CallId;
-use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::collision::should_keep_new_session;
 use crate::internal::directory::{DirectoryHandle, Replacement};
 use crate::internal::media::EarlyCallState;
@@ -35,9 +34,8 @@ use wasmtimer::std::Instant;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::{sleep_until, timeout};
 
-impl<C, H> Sessions<C, H>
+impl<H> Sessions<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     /// The early state an offer or an answer announces. A room leg announces the

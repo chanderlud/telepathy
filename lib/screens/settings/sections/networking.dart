@@ -822,11 +822,6 @@ class NetworkSettingsState extends State<NetworkSettings> {
       _completeFailedSave(() {
         _clearErrors();
         _applyFieldErrors(
-          listenPort: _fieldErrorText(
-            error,
-            NetworkConfigField.listenPort,
-            _listenPortError,
-          ),
           bindAddresses: _fieldErrorText(
             error,
             NetworkConfigField.bindAddresses,
@@ -841,11 +836,6 @@ class NetworkSettingsState extends State<NetworkSettings> {
             error,
             NetworkConfigField.dnsEndpoint,
             _dnsEndpointError,
-          ),
-          dnsOriginDomain: _fieldErrorText(
-            error,
-            NetworkConfigField.dnsOriginDomain,
-            _dnsOriginDomainError,
           ),
           pkarrRelay: _fieldErrorText(
             error,

@@ -2,10 +2,9 @@
 //! See docs/findings/2026-12-01-core-race-hunt/protocol_transport.md
 
 use crate::common::{
-    ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, RecordingTelepathyHandle,
-    SessionStatusProbe, build_client, in_process_network_config, init_test_tracing,
-    recording_callbacks, shared_relay_map, start_ready_manager, wait_for_connected,
-    wait_for_initial_sessions, wait_for_log_line,
+    ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, SessionStatusProbe, build_client,
+    in_process_network_config, init_test_tracing, recording_callbacks, shared_relay_map,
+    started_handle, wait_for_connected, wait_for_initial_sessions, wait_for_log_line,
 };
 use crate::scripted_peer::{ScriptedAttachment, ScriptedControl, ScriptedFrame, ScriptedPeer};
 use iroh::SecretKey;
@@ -15,11 +14,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::TelepathyHandle;
 use telepathy_core::internal::call::slot::CallSlotState;
-use telepathy_core::overlay::Overlay;
-use telepathy_core::types::{CallState, CodecConfig, ScreenshareConfig};
-use telepathy_core::types::{ChatMessage, Contact};
+use telepathy_core::types::{CallState, CodecConfig};
+use telepathy_core::types::{ChatFile, Contact, ReceivedChat};
 use tokio::sync::Notify;
 
 /// Capacity of one call's chat queue (`call::port::CALL_CHAT_CAPACITY`).
@@ -131,20 +128,27 @@ async fn race_protocol_transport_send_chat_blocks_forever_without_active_call() 
 }
 
 /// The text and the named attachments of a received message.
-type ReceivedChat = (String, Vec<(String, Vec<u8>)>);
+type RecordedChat = (String, Vec<(String, Vec<u8>)>);
+
+/// The attachments of a received message, by name and bytes.
+fn named<'a>(attachments: impl Iterator<Item = &'a ChatFile>) -> Vec<(String, Vec<u8>)> {
+    attachments
+        .map(|file| (file.name.clone(), file.data.clone()))
+        .collect()
+}
 
 #[derive(Clone, Default)]
 struct ChatProbe {
-    messages: Arc<Mutex<Vec<ReceivedChat>>>,
+    messages: Arc<Mutex<Vec<RecordedChat>>>,
     changed: Arc<Notify>,
 }
 
 impl ChatProbe {
-    fn record(&self, message: &ChatMessage) {
+    fn record(&self, message: &ReceivedChat) {
         self.messages
             .lock()
             .unwrap()
-            .push((message.text.clone(), message.attachments()));
+            .push((message.text.clone(), named(message.attachments.iter())));
         self.changed.notify_waiters();
     }
 
@@ -187,13 +191,13 @@ impl ChatProbe {
 
 type ChatCallbackFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-/// Client whose `message_received` callback is `on_message`.
+/// Client whose chat event handler is `on_message`.
 async fn build_chat_client(
     identity: SecretKey,
     contacts: Vec<Contact>,
     codec_config: &CodecConfig,
     call_states: Arc<Mutex<Vec<CallState>>>,
-    on_message: impl Fn(ChatMessage) -> ChatCallbackFuture + Send + Sync + 'static,
+    on_message: impl Fn(ReceivedChat) -> ChatCallbackFuture + Send + Sync + 'static,
 ) -> ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>> {
     let session_status_probe = SessionStatusProbe::default();
     let is_active = Arc::new(AtomicBool::new(false));
@@ -212,24 +216,21 @@ async fn build_chat_client(
     .with_message_received(on_message);
 
     let network_config = in_process_network_config(0, shared_relay_map());
-    let overlay = Overlay::default();
-    let screenshare = ScreenshareConfig::default();
     let host = MockAudioHost::new(
         MockAudioInput::default(),
         DEFAULT_SAMPLE_RATE,
         MockAudioOutput,
         DEFAULT_SAMPLE_RATE,
     );
-    let mut telepathy: RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>> =
-        TelepathyHandle::new(
-            host,
-            &network_config,
-            &screenshare,
-            &overlay,
-            codec_config,
-            callbacks,
-        );
-    start_ready_manager(&mut telepathy, &identity, &contacts).await;
+    let telepathy = started_handle(
+        &network_config,
+        codec_config,
+        host,
+        callbacks,
+        &identity,
+        &contacts,
+    )
+    .await;
 
     ClientHarness {
         telepathy,
@@ -238,7 +239,7 @@ async fn build_chat_client(
     }
 }
 
-/// Client whose `message_received` callback records messages into `probe`.
+/// Client whose chat events are recorded into `probe`.
 async fn build_chat_probed_client(
     identity: SecretKey,
     contacts: Vec<Contact>,
@@ -251,7 +252,7 @@ async fn build_chat_probed_client(
         contacts,
         codec_config,
         call_states,
-        move |message: ChatMessage| -> ChatCallbackFuture {
+        move |message: ReceivedChat| -> ChatCallbackFuture {
             probe.record(&message);
             Box::pin(async {})
         },
@@ -650,7 +651,7 @@ struct ScriptedChat {
     contact: Contact,
     peer: ScriptedPeer,
     texts: ChatProbe,
-    received: Arc<Mutex<Vec<ChatMessage>>>,
+    received: Arc<Mutex<Vec<ReceivedChat>>>,
 }
 
 impl ScriptedChat {
@@ -678,7 +679,7 @@ impl ScriptedChat {
             {
                 let texts = texts.clone();
                 let received = Arc::clone(&received);
-                move |message: ChatMessage| -> ChatCallbackFuture {
+                move |message: ReceivedChat| -> ChatCallbackFuture {
                     let mut received = received.lock().unwrap();
                     received.push(message);
                     texts.record(received.last().unwrap());
@@ -885,7 +886,7 @@ async fn a_message_at_every_limit_is_sent_and_received() {
     {
         let received = chat.received.lock().unwrap();
         assert_eq!(received[0].text, text);
-        assert_eq!(received[0].attachments(), attachments);
+        assert_eq!(named(received[0].attachments.iter()), attachments);
     }
     chat.finish().await;
 }

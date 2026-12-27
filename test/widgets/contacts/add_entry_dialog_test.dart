@@ -310,8 +310,7 @@ void main() {
         .addContact(FakeContact(id: 'peer-offline', contactNickname: 'Oscar'));
 
     harness.stateController.setPendingRoom(room);
-    harness.stateController
-        .promotePendingCallAttempt(harness.stateController.currentCallAttempt);
+    harness.stateController.promotePendingCall();
     harness.stateController.roomJoin('peer-ada');
     harness.stateController.roomJoin('peer-grace');
 

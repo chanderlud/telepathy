@@ -57,9 +57,6 @@ class MockContact implements Contact {
   String peerId() => _peerId;
 
   @override
-  Future<PublicKey> getPeerId() async => MockPublicKey();
-
-  @override
   String nickname() => _nickname;
 
   @override
@@ -74,14 +71,6 @@ class MockContact implements Contact {
   @override
   Contact pubClone() => this;
 
-  @override
-  void dispose() {}
-
-  @override
-  bool get isDisposed => false;
-}
-
-class MockPublicKey implements PublicKey {
   @override
   void dispose() {}
 
@@ -153,6 +142,12 @@ class MockTelepathy implements Telepathy {
 
   final StateController _stateController;
 
+  int _lastCallId = 0;
+
+  /// The mock never opens a prompt, so every answer is refused.
+  @override
+  bool answerCall({required int promptId, required bool accept}) => false;
+
   @override
   StartOperation newStartOperation() => MockStartOperation();
 
@@ -175,17 +170,21 @@ class MockTelepathy implements Telepathy {
   }
 
   @override
-  Future<void> startCall(
+  Future<int?> startCall(
       {required Contact contact, required StartOperation operation}) async {
     await Future<void>.delayed(const Duration(milliseconds: 900));
     if ((operation as MockStartOperation).cancelled) {
       throw const DartError(message: 'Call was cancelled');
     }
-    _stateController.handleConnectedEvent(_stateController.currentCallAttempt);
+    final int callId = ++_lastCallId;
+    if (_stateController.takesEventOf(callId)) {
+      _stateController.handleConnectedEvent();
+    }
+    return callId;
   }
 
   @override
-  Future<void> joinRoom(
+  Future<int?> joinRoom(
       {required List<String> memberStrings,
       required StartOperation operation}) async {
     await Future<void>.delayed(const Duration(milliseconds: 900));
@@ -193,23 +192,25 @@ class MockTelepathy implements Telepathy {
       throw const DartError(message: 'Room join was cancelled');
     }
 
-    final int? attempt = _stateController.currentCallAttempt;
+    final int callId = ++_lastCallId;
+    if (!_stateController.takesEventOf(callId)) return callId;
     // Mirror the real Waiting -> Connected -> RoomJoin event sequence.
-    _stateController.promotePendingCallAttempt(attempt);
+    _stateController.promotePendingCall();
     _stateController.setStatus('Waiting for peers');
 
     final List<String> others =
         memberStrings.where((p) => p != MockPeers.self).toList();
     for (final String peer in others) {
       await Future<void>.delayed(const Duration(milliseconds: 1200));
-      if (_stateController.activeRoom == null) return; // hung up meanwhile
-      _stateController.handleConnectedEvent(attempt);
+      if (!_stateController.takesEventOf(callId)) break; // hung up meanwhile
+      _stateController.handleConnectedEvent();
       _stateController.roomJoin(peer);
     }
+    return callId;
   }
 
   @override
-  Future<void> endCall() async {}
+  Future<void> endCall({int? callId}) async {}
 
   @override
   Future<(List<AudioDevice>, List<AudioDevice>)> listDevices() async =>
@@ -310,17 +311,6 @@ class MockTelepathy implements Telepathy {
       VideoStopOutcome.notFound;
 
   @override
-  Future<VideoCapabilities> videoCapabilities() async =>
-      const VideoCapabilities(
-        send: VideoCapabilityAvailability.unavailable(
-            VideoUnavailable.runtimeUnavailable()),
-        receive: VideoCapabilityAvailability.unavailable(
-            VideoUnavailable.runtimeUnavailable()),
-        sendSources: [],
-        receiveFormats: [],
-      );
-
-  @override
   Future<PreparedIdentitySwitch> prepareIdentitySwitch(
           {required List<int> targetKey,
           required List<Contact> targetContacts}) =>
@@ -401,8 +391,7 @@ Future<MockAppContext> createMockAppContext({
     final Room room = profilesController.rooms.values.first;
     Timer(const Duration(milliseconds: 400), () {
       stateController.setPendingRoom(room);
-      final int? attempt = stateController.currentCallAttempt;
-      stateController.promotePendingCallAttempt(attempt);
+      stateController.promotePendingCall();
       stateController.setStatus('Active');
       stateController.roomJoin(MockPeers.ada);
       stateController.roomJoin(MockPeers.grace);

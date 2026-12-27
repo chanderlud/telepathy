@@ -7,7 +7,7 @@ use crate::internal::runtime::{
     spawn_task,
 };
 use crate::internal::session::Sessions;
-use crate::internal::{Result, callbacks::CoreCallbacks, error::ErrorKind};
+use crate::internal::{Result, error::ErrorKind};
 use crate::types::ManagerState;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use iroh::endpoint::Incoming;
@@ -58,12 +58,11 @@ async fn next_incoming(
     (handshake, endpoint.accept().await)
 }
 
-pub(super) struct Iteration<'a, C, H>
+pub(super) struct Iteration<'a, H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    sessions: &'a Sessions<C, H>,
+    sessions: &'a Sessions<H>,
     directories: &'a CurrentDirectory,
     endpoint: Endpoint,
     scope: CancellationToken,
@@ -83,13 +82,12 @@ where
     room_dials: RoomDialScheduler,
 }
 
-impl<'a, C, H> Iteration<'a, C, H>
+impl<'a, H> Iteration<'a, H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     pub(super) fn new(
-        sessions: &'a Sessions<C, H>,
+        sessions: &'a Sessions<H>,
         directories: &'a CurrentDirectory,
         endpoint: Endpoint,
         scope: CancellationToken,

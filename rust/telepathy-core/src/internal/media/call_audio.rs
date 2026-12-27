@@ -3,8 +3,8 @@
 
 use crate::internal::Result;
 use crate::internal::call::slot::CallId;
-use crate::internal::callbacks::CoreStatisticsCallback;
 use crate::internal::error::{AudioStreamError, Error};
+use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::media::audio::{AudioDevices, InputHelper, OutputHelper, loopback};
 #[cfg(target_os = "ios")]
 use crate::internal::media::audio::{configure_audio_session, deactivate_audio_session};
@@ -45,17 +45,14 @@ impl<H: AudioHost + Clone> AudioDevices<H> {
     /// `owner` is the call slot the call holds.
     /// A direct call passes its session so statistics report the connection's
     /// latency and bandwidth.
-    pub(crate) async fn start_call_audio<S>(
+    pub(crate) async fn start_call_audio(
         &self,
         owner: CallId,
         call_state: &EarlyCallState,
         session: Option<&Arc<SessionState>>,
         end_call: &Arc<Notify>,
-        statistics_callback: S,
-    ) -> Result<CallAudio<H>>
-    where
-        S: CoreStatisticsCallback + Send + Sync + 'static,
-    {
+        events: FrontendEvents,
+    ) -> Result<CallAudio<H>> {
         // on ios the audio session must be configured
         #[cfg(target_os = "ios")]
         configure_audio_session();
@@ -90,7 +87,7 @@ impl<H: AudioHost + Clone> AudioDevices<H> {
         let stop = CancellationToken::new();
         let statistics = spawn_task(statistics_collector(
             statistics_state,
-            statistics_callback,
+            events,
             stop.clone(),
             self.controls.efficiency_mode.load(Relaxed),
             Arc::clone(&self.controls.statistics_paused),

@@ -123,13 +123,13 @@ async fn contact_removal_supersedes_a_start_recorded_before_it() {
         None,
     );
     let network = in_process_network_config(0, shared_relay_map());
-    let mut alice: RecordingTelepathyHandle<_> = TelepathyHandle::new(
+    let alice: RecordingTelepathyHandle<_> = TelepathyHandle::new(
         mock_host(),
         &network,
         &ScreenshareConfig::default(),
         &Overlay::default(),
         &codec(),
-        mock,
+        mock.handler(),
     );
     alice
         .set_identity(&alice_key.to_bytes(), Vec::new())

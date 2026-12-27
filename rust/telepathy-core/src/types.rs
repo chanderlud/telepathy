@@ -12,13 +12,14 @@ pub use iroh::{PublicKey, SecretKey};
 use serde::{Serialize, Serializer};
 use speedy::{Readable, Writable};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::ops::RangeInclusive;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::RwLock as StdRwLock;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16};
 use telepathy_audio::sea::encoder::{MAX_VBR_EFFORT, RECOMMENDED_VBR_EFFORT};
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::RwLock;
 use url::Url;
 use uuid::Uuid;
 
@@ -129,6 +130,7 @@ impl Contact {
         self.clone()
     }
 
+    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
     pub fn get_peer_id(&self) -> PublicKey {
         self.peer_id
     }
@@ -141,6 +143,45 @@ pub enum CallState {
     RoomJoin(String),
     RoomLeave(String),
     CallEnded(String, bool),
+}
+
+/// An offer the user may still accept. The frontend answers it with
+/// `answer_call(prompt_id, accept)`; an offer that ends first is reported as
+/// closed, after which `answer_call` refuses the answer.
+#[derive(Debug, Clone)]
+pub struct IncomingCall {
+    /// Identifies this prompt. The call has the same id once the user accepts it.
+    pub prompt_id: u32,
+    /// The calling contact's peer id.
+    pub peer_id: String,
+    /// The caller's custom ringtone, if it sent one.
+    pub ringtone: Option<Vec<u8>>,
+}
+
+/// One observation for the frontend. Every observation reaches the frontend
+/// in emission order through one handler, whose answer the core waits for
+/// only where a bounded frontend matters (chat, video, statistics).
+#[derive(Debug, Clone)]
+pub enum CoreEvent {
+    Manager(ManagerState),
+    Session {
+        peer_id: String,
+        status: SessionStatus,
+    },
+    /// `call_id` names the call, room or audio test the state is about. A later one has a
+    /// higher id.
+    Call {
+        call_id: u32,
+        state: CallState,
+    },
+    IncomingCall(IncomingCall),
+    /// The offer behind a prompt ended before the user answered it.
+    IncomingCallClosed {
+        prompt_id: u32,
+    },
+    Chat(ReceivedChat),
+    Video(VideoLifecycleEvent),
+    Statistics(Statistics),
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -158,7 +199,7 @@ pub enum SessionStatus {
 pub struct ChatMessage {
     pub text: String,
 
-    pub receiver: PublicKey,
+    pub(crate) receiver: PublicKey,
 
     #[serde(rename = "time", serialize_with = "serialize_timestamp_rfc3339_utc")]
     pub(crate) timestamp: DateTime<Local>,
@@ -167,11 +208,6 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn is_sender(&self, identity: String) -> bool {
-        self.receiver.to_string() != identity
-    }
-
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
     pub fn time(&self) -> String {
         self.timestamp.format("%l:%M %p").to_string()
@@ -194,9 +230,29 @@ impl ChatMessage {
     }
 }
 
+/// A file attached to a chat message.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatFile {
+    pub name: String,
+    pub data: Vec<u8>,
+}
+
+/// A chat message received from `peer_id`. Plain data: the frontend owns its
+/// copy, and the core's is released with the delivery.
+#[derive(Debug, Clone)]
+pub struct ReceivedChat {
+    /// The call the message was sent in, which can be over by now.
+    pub call_id: u32,
+    pub peer_id: String,
+    pub text: String,
+    /// The time shown beside the message.
+    pub time: String,
+    pub attachments: Vec<ChatFile>,
+}
+
 /// processed statistics for the frontend
 // TODO add packet loss & other connection stats
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Default, Debug, Serialize)]
 pub struct Statistics {
     /// a percentage of the max input volume in the window
     pub input_level: f32,
@@ -215,21 +271,6 @@ pub struct Statistics {
 
     /// the number of output samples that were lost in the interval
     pub loss: usize,
-}
-
-/// a shared notifier that can be passed to frontend code
-#[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(opaque))]
-pub struct FrontendNotify {
-    pub(crate) inner: Arc<Notify>,
-}
-
-impl FrontendNotify {
-    #[cfg(feature = "flutter")]
-    pub(crate) fn new(inner: &Arc<Notify>) -> Self {
-        Self {
-            inner: inner.clone(),
-        }
-    }
 }
 
 #[derive(Readable, Writable, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -360,19 +401,6 @@ impl VideoCapabilities {
     }
 }
 
-impl FrontendNotify {
-    /// public notified function for dart
-    pub async fn notified(&self) {
-        self.inner.notified().await;
-    }
-
-    /// notifies one waiter
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn notify(&self) {
-        self.inner.notify_waiters();
-    }
-}
-
 #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(opaque))]
 #[derive(Clone, Debug)]
 pub struct NetworkConfig {
@@ -492,12 +520,6 @@ impl NetworkConfig {
                 })?),
                 None => None,
             };
-
-        // Listen port is an atomic; no lock involved. The frontend
-        // validator already constrains it to the `u16` range, so this
-        // branch is unreachable in practice. Kept as a defensive
-        // mapping in case a future caller bypasses validation.
-        let _ = listen_port;
 
         // Acquire every write lock up front so a single failure mode
         // (poison) is surfaced before any field is mutated.
@@ -638,10 +660,10 @@ pub struct ScreenshareConfig {
     pub(crate) recording_config: Arc<RwLock<Option<RecordingConfig>>>,
 
     /// the default width of the playback window
-    pub(crate) width: Arc<AtomicU32>,
+    pub(crate) width: u32,
 
     /// the default height of the playback window
-    pub(crate) height: Arc<AtomicU32>,
+    pub(crate) height: u32,
 }
 
 #[derive(Readable, Writable)]
@@ -655,8 +677,8 @@ impl From<&ScreenshareConfig> for ScreenshareConfigDisk {
     fn from(config: &ScreenshareConfig) -> Self {
         Self {
             recording_config: config.recording_config.blocking_read().clone(),
-            width: config.width.load(Relaxed),
-            height: config.height.load(Relaxed),
+            width: config.width,
+            height: config.height,
         }
     }
 }
@@ -666,8 +688,8 @@ impl Default for ScreenshareConfig {
         Self {
             capabilities: Default::default(),
             recording_config: Default::default(),
-            width: Arc::new(AtomicU32::new(1280)),
-            height: Arc::new(AtomicU32::new(720)),
+            width: 1280,
+            height: 720,
         }
     }
 }
@@ -690,7 +712,7 @@ impl ScreenshareConfig {
         self.capabilities.refresh().await.compatibility().clone()
     }
 
-    pub async fn video_capabilities(&self) -> VideoCapabilities {
+    pub(crate) async fn video_capabilities(&self) -> VideoCapabilities {
         self.capabilities.current().await.video().clone()
     }
 
@@ -731,6 +753,14 @@ impl ScreenshareConfig {
         framerate: u32,
         height: Option<u32>,
     ) -> Result<(), DartError> {
+        if !VIDEO_BITRATES.contains(&bitrate) {
+            return Err(format!(
+                "The video bitrate must be between {} and {} bits per second",
+                VIDEO_BITRATES.start(),
+                VIDEO_BITRATES.end()
+            )
+            .into());
+        }
         let encoder =
             platform::encoder_from_str(&encoder).map_err(|_| ErrorKind::InvalidEncoder)?;
 
@@ -774,11 +804,17 @@ impl ScreenshareConfig {
 
 impl From<ScreenshareConfigDisk> for ScreenshareConfig {
     fn from(d: ScreenshareConfigDisk) -> Self {
+        let recording_config = d.recording_config.map(|mut config| {
+            config.bitrate = config
+                .bitrate
+                .clamp(*VIDEO_BITRATES.start(), *VIDEO_BITRATES.end());
+            config
+        });
         Self {
             capabilities: Default::default(),
-            recording_config: Arc::new(RwLock::new(d.recording_config)),
-            width: Arc::new(AtomicU32::new(d.width)),
-            height: Arc::new(AtomicU32::new(d.height)),
+            recording_config: Arc::new(RwLock::new(recording_config)),
+            width: d.width,
+            height: d.height,
         }
     }
 }
@@ -864,8 +900,6 @@ impl CodecConfig {
 #[derive(Default, Debug, Clone)]
 #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(opaque))]
 pub struct Capabilities {
-    pub(crate) _available: bool,
-
     pub(crate) encoders: Vec<Encoder>,
 
     pub(crate) _decoders: Vec<Decoder>,
@@ -884,6 +918,9 @@ impl Capabilities {
         self.devices.iter().map(|d| d.to_string()).collect()
     }
 }
+
+/// The bits per second a screen share can use. The slider in the settings has the same ends.
+const VIDEO_BITRATES: RangeInclusive<u32> = 500_000..=10_000_000;
 
 /// recording config for screenshare
 #[derive(Debug, Clone, Readable, Writable)]
@@ -943,22 +980,12 @@ pub struct DartError {
 /// error to the corresponding input.
 #[derive(Debug, Clone, Serialize)]
 pub enum NetworkConfigField {
-    /// The supplied listen port is not representable as a `u16`. The
-    /// rust setter takes `u16` so the frontend validator should already
-    /// have caught this, but the variant is kept for completeness in
-    /// case a future caller bypasses validation.
-    ListenPort,
     /// One or more bind addresses failed to parse as an `IpAddr`.
     BindAddresses,
     /// One or more relay URLs failed to parse as a [`RelayUrl`].
     Relays,
     /// The DNS endpoint failed to parse as a [`SocketAddr`].
     DnsEndpoint,
-    /// The DNS origin domain is invalid. The current rust setter does
-    /// not validate the origin domain itself, but the variant is
-    /// reserved for future tightening and lets the frontend surface a
-    /// targeted error rather than a generic message.
-    DnsOriginDomain,
     /// The Pkarr relay URL failed to parse as a [`url::Url`].
     PkarrRelay,
     /// The failure was not tied to a specific field. In particular,
@@ -1014,8 +1041,7 @@ impl From<String> for DartError {
 }
 
 /// The error message returned when a caller supplies a non-32-byte identity key.
-/// Shared by `flutter::Telepathy::set_identity` and `native::NativeTelepathy::set_identity`
-/// so the user-facing wording stays in sync.
+/// Shared by the Flutter binding and the CLI so the user-facing wording stays in sync.
 pub const IDENTITY_KEY_LENGTH_MESSAGE: &str = "Key must be 32 bytes";
 
 /// Lifecycle state of the session manager.
@@ -1093,8 +1119,8 @@ fn poison_field_error(
 #[cfg(test)]
 mod tests {
     use super::{
-        Device, Encoder, NetworkConfig, NetworkConfigField, RecordingConfig, Relaxed,
-        ScreenshareConfig, ScreenshareConfigDisk,
+        Device, Encoder, NetworkConfig, NetworkConfigField, RecordingConfig, ScreenshareConfig,
+        ScreenshareConfigDisk,
     };
     use speedy::{Readable, Writable};
 
@@ -1136,6 +1162,59 @@ mod tests {
         ));
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         assert_eq!(reason, super::VideoUnavailable::PlatformUnsupported);
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn a_video_bitrate_outside_the_slider_is_refused_and_keeps_the_settings() {
+        let config = ScreenshareConfig::default();
+        for bitrate in [0, 499_999, 10_000_001, u32::MAX] {
+            let refused = config
+                .update_recording_config(
+                    "h264_nvenc".into(),
+                    "x11grab".into(),
+                    bitrate,
+                    60,
+                    Some(720),
+                )
+                .await
+                .unwrap_err();
+
+            assert!(
+                refused.message.contains("bitrate must be between"),
+                "{bitrate}: {}",
+                refused.message
+            );
+        }
+        assert!(config.recording_config().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_stored_video_bitrate_is_brought_into_range() {
+        for (stored, loaded) in [
+            (1, 500_000),
+            (500_000, 500_000),
+            (10_000_000, 10_000_000),
+            (u32::MAX, 10_000_000),
+        ] {
+            let config = ScreenshareConfig::from(ScreenshareConfigDisk {
+                recording_config: Some(RecordingConfig {
+                    encoder: Encoder::H264Nvenc,
+                    device: Device::X11Grab,
+                    bitrate: stored,
+                    framerate: 60,
+                    height: None,
+                }),
+                width: 1_280,
+                height: 720,
+            });
+
+            assert_eq!(
+                config.recording_config().await.unwrap().bitrate(),
+                loaded,
+                "stored as {stored}"
+            );
+        }
     }
 
     #[test]
@@ -1188,8 +1267,8 @@ mod tests {
         assert_eq!(recording.bitrate(), 4_000_000);
         assert_eq!(recording.framerate(), 60);
         assert_eq!(recording.height(), Some(720));
-        assert_eq!(config.width.load(Relaxed), 1_280);
-        assert_eq!(config.height.load(Relaxed), 720);
+        assert_eq!(config.width, 1_280);
+        assert_eq!(config.height, 720);
     }
 
     fn vec_of(items: &[&str]) -> Vec<String> {

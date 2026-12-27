@@ -29,13 +29,13 @@ whole core.
 
 ## Solution
 
-Callbacks without a return value are declared as `DartFnFuture<anyhow::Result<()>>`. The
-generated code then returns the exception as an error, and `notify` logs it and goes on. Nothing
-panics, so no unwind guard is needed and the web build is covered by the same code.
+The one event handler is declared as `DartFnFuture<anyhow::Result<()>>`. The generated code
+then returns the exception as an error, and the dispatcher logs it and goes on. Nothing panics,
+so no unwind guard is needed and the web build is covered by the same code.
 
 ## Prevention
 
-- Declare every new observation callback with the `Result` and send it through `notify`.
-- The accept prompt returns `anyhow::Result<bool>`, and a failure declines the call. The web is the
-  only build where a plain `bool` ended the core, so `test_a_call_whose_prompt_fails_to_open_is_declined`
-  in `system-tests/browser` covers it.
+- Keep the event handler's `Result`: a handler declared without it would make the bridge panic.
+- An accept prompt is an `IncomingCall` event, and a failed handler declines the call. The web
+  is the only build where a plain `bool` ended the core, so
+  `test_a_call_whose_prompt_fails_to_open_is_declined` in `system-tests/browser` covers it.

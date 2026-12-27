@@ -2,6 +2,7 @@ use super::*;
 use crate::internal::TelepathyHandle;
 use crate::internal::call::port::CALL_CHAT_CAPACITY;
 use crate::internal::call::slot::CallSlotState;
+use crate::internal::callbacks::{EventAnswer, EventHandler};
 use crate::internal::directory::DirectoryHandle;
 use crate::internal::error::ErrorKind;
 use crate::internal::messages::AudioHeader;
@@ -10,9 +11,8 @@ use crate::internal::video::VideoMediaDescriptor;
 use crate::internal::video::call::prepare_video_start;
 use crate::internal::video::call::tests::{display, from_newer_peer, iroh_pair};
 use crate::internal::video::{VideoControl, VideoMessage, VideoRejectReason, VideoSessionId};
-use crate::native::NativeCallbacks;
 use crate::overlay::Overlay;
-use crate::types::CallState;
+use crate::types::{CallState, CoreEvent};
 use crate::types::{
     CodecConfig, Contact, NetworkConfig, RecordingConfig, ScreenshareConfig, VideoStartOutcome,
     VideoUnavailable,
@@ -30,7 +30,7 @@ use tokio::time::timeout;
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
 
-type TestHandle = TelepathyHandle<NativeCallbacks, MockAudioHost<MockAudioInput, MockAudioOutput>>;
+type TestHandle = TelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>;
 
 /// The offer the scripted peer's call is accepted for.
 const ACCEPTED_OFFER: u64 = 0x9b2e_41d7_c03a_6f58;
@@ -80,34 +80,36 @@ impl DirectCall {
         let contact = Contact::new("Søren Ødegård".into(), client.id().to_string()).unwrap();
         let connected = Arc::new(Notify::new());
         let (chat_sender, chats) = unbounded_channel();
-        let callbacks = NativeCallbacks::new(
-            |_, _, response, _| response.send(true).unwrap(),
-            {
-                let connected = connected.clone();
-                move |state| {
-                    let connected = connected.clone();
-                    let release = release.clone();
-                    Box::pin(async move {
-                        if matches!(state, CallState::Connected) {
-                            connected.notify_one();
-                            if let Some(release) = release {
-                                release.notified().await;
-                            }
+        let (prompts, opened_prompts) = unbounded_channel();
+        let on_connected = Arc::clone(&connected);
+        let callbacks: EventHandler = Arc::new(move |event| match event {
+            // The user accepts every offer; the handle answers once it exists.
+            CoreEvent::IncomingCall(call) => {
+                let _ = prompts.send(call.prompt_id);
+                Box::pin(async { Ok(()) })
+            }
+            CoreEvent::Call { state, .. } => {
+                let connected = Arc::clone(&on_connected);
+                let release = release.clone();
+                Box::pin(async move {
+                    if matches!(state, CallState::Connected) {
+                        connected.notify_one();
+                        if let Some(release) = release {
+                            release.notified().await;
                         }
-                    })
-                }
-            },
-            |_| Box::pin(async {}),
-            |_| Box::pin(async {}),
-            move |message| {
+                    }
+                    Ok(())
+                })
+            }
+            CoreEvent::Chat(message) => {
                 let chat_sender = chat_sender.clone();
                 Box::pin(async move {
                     let _ = chat_sender.send(message.text);
+                    Ok(())
                 })
-            },
-            |_| Box::pin(async {}),
-            |_| Box::pin(async {}),
-        );
+            }
+            _ => Box::pin(async { Ok(()) }) as EventAnswer,
+        });
         let handle = TelepathyHandle::new(
             MockAudioHost::new(MockAudioInput::default(), 48_000, MockAudioOutput, 48_000),
             &NetworkConfig::default(),
@@ -116,6 +118,13 @@ impl DirectCall {
             &CodecConfig::new(false, false, 5.0),
             callbacks,
         );
+        let call_slot = handle.call_slot.clone();
+        tokio::spawn(async move {
+            let mut opened_prompts = opened_prompts;
+            while let Some(prompt_id) = opened_prompts.recv().await {
+                call_slot.answer(CallId(prompt_id), true);
+            }
+        });
         handle
             .set_identity(&server.secret_key().to_bytes(), vec![contact.clone()])
             .await

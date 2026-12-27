@@ -20,10 +20,8 @@ class MessageItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final message = entry.message;
-
     final children = <Widget>[
-      if (message.text.isNotEmpty)
+      if (entry.text.isNotEmpty)
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
           margin: const EdgeInsets.symmetric(vertical: 5),
@@ -51,7 +49,7 @@ class MessageItem extends StatelessWidget {
               // of overflowing the row.
               Flexible(
                 child: TpSelectableText(
-                  message.text,
+                  entry.text,
                   // The accent selection would vanish on the accent-filled
                   // sent bubble, so sent text selects in translucent white.
                   selectionColor: isSender
@@ -61,7 +59,7 @@ class MessageItem extends StatelessWidget {
               ),
               const SizedBox(width: 5),
               Text(
-                message.time(),
+                entry.time,
                 style: context.tp.type.micro
                     .copyWith(color: context.tp.colors.textMuted),
               ),
