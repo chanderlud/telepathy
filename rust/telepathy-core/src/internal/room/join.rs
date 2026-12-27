@@ -7,6 +7,7 @@ use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::media::audio::AudioDevices;
 use crate::internal::runtime::{JoinHandle, spawn_task};
 use futures_util::FutureExt;
+use iroh::PublicKey;
 use std::sync::Arc;
 use telepathy_audio::devices::AudioHost;
 use tokio::sync::{Mutex, Notify, mpsc::channel, oneshot};
@@ -79,10 +80,11 @@ where
             return Err(ErrorKind::RoomTooLarge.into());
         }
 
-        let members: Vec<_> = member_strings
-            .into_iter()
-            .filter_map(|member| member.parse().ok())
-            .collect();
+        let members = member_strings
+            .iter()
+            .map(|member| member.parse())
+            .collect::<std::result::Result<Vec<PublicKey>, _>>()
+            .map_err(|_| ErrorKind::InvalidContactFormat)?;
 
         let mut join = self.rooms.begin_join(&members, operation)?;
         let room_owner = join.owner();
