@@ -17,6 +17,7 @@ mod test_audio;
 use anyhow::{Result, anyhow};
 use runner::RunOptions;
 use serde_json::json;
+use std::io::Write;
 use tracing_subscriber::EnvFilter;
 
 /// System tests run dozens of CLIs side by side, so a worker per core would use up the
@@ -194,7 +195,9 @@ fn startup_failure(message: impl Into<String>) -> anyhow::Error {
 }
 
 fn print_startup_error(message: &str) {
-    println!(
+    // println! panics when stdout is closed, which would replace the failure's exit code.
+    let _ = writeln!(
+        std::io::stdout(),
         "{}",
         json!({
             "kind": "event",
