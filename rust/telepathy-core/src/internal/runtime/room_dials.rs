@@ -399,6 +399,38 @@ mod tests {
         assert!(scheduler.rearm(peer, 2, now + room_dial_backoff(1)));
     }
 
+    /// The manager reconciles every second, also while a member stays or stays away.
+    #[test]
+    fn reconciling_again_neither_postpones_a_redial_nor_repeats_a_rearm() {
+        let peer = peers(1)[0];
+        let member = HashSet::from([peer]);
+        let nobody = HashSet::new();
+        let desired = Some((1, member.clone()));
+        let mut scheduler = RoomDialScheduler::default();
+        let mut now = Instant::now();
+        scheduler.reconcile(desired.clone(), &nobody, &member, now);
+        assert!(scheduler.rearm(peer, 1, now));
+        scheduler.reconcile(desired.clone(), &nobody, &member, now);
+        assert!(!scheduler.rearm(peer, 1, now));
+
+        scheduler.reconcile(desired.clone(), &member, &member, now);
+        now += Duration::from_secs(60);
+        scheduler.reconcile(desired.clone(), &nobody, &nobody, now);
+        let left = now;
+        for second in 1..5 {
+            now = left + Duration::from_secs(second);
+            scheduler.reconcile(desired.clone(), &nobody, &nobody, now);
+            assert!(scheduler.take_ready(now, |_| false).is_empty());
+        }
+        now = left + ROOM_DIAL_EXISTING_SESSION_BACKOFF;
+        scheduler.reconcile(desired.clone(), &nobody, &nobody, now);
+        assert_eq!(scheduler.take_ready(now, |_| false).len(), 1);
+
+        assert!(scheduler.rearm(peer, 1, now));
+        scheduler.reconcile(Some((2, member)), &nobody, &nobody, now);
+        assert!(scheduler.rearms.is_empty(), "the next room starts afresh");
+    }
+
     /// Departed members can grow the backoff to its cap. A member that came back and was
     /// admitted has to be re-armed at once when its leg ends again.
     #[test]
@@ -428,15 +460,11 @@ mod tests {
     fn a_member_of_the_largest_room_is_dialed_within_three_minutes() {
         let members = peers(MAX_ROOM_MEMBERS - 1);
         let mut waiting: HashSet<_> = members.iter().copied().collect();
+        let desired = Some((1, waiting.clone()));
+        let nobody = HashSet::new();
         let mut scheduler = RoomDialScheduler::default();
         let joined = Instant::now();
         let mut now = joined;
-        scheduler.reconcile(
-            Some((1, waiting.clone())),
-            &HashSet::new(),
-            &HashSet::new(),
-            now,
-        );
 
         while !waiting.is_empty() {
             assert!(
@@ -444,6 +472,7 @@ mod tests {
                 "{} members still wait for their first dial",
                 waiting.len()
             );
+            scheduler.reconcile(desired.clone(), &nobody, &nobody, now);
             let launches = scheduler.take_ready(now, |_| false);
             now += ROOM_DIAL_TIMEOUT;
             for launch in launches {
@@ -463,13 +492,14 @@ mod tests {
     #[test]
     fn every_member_is_dialed_before_an_unreachable_one_is_dialed_again() {
         let members = peers(ROOM_DIAL_CONCURRENCY * 8);
-        let desired = members.iter().copied().collect();
+        let desired = Some((1, members.iter().copied().collect()));
+        let nobody = HashSet::new();
         let mut scheduler = RoomDialScheduler::default();
         let mut now = Instant::now();
-        scheduler.reconcile(Some((1, desired)), &HashSet::new(), &HashSet::new(), now);
 
         let mut dialed = HashSet::new();
         while dialed.len() < members.len() {
+            scheduler.reconcile(desired.clone(), &nobody, &nobody, now);
             let launches = scheduler.take_ready(now, |_| false);
             assert_eq!(launches.len(), ROOM_DIAL_CONCURRENCY);
             // Each dial fails after its peer's first backoff could have run out.

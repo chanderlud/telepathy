@@ -676,6 +676,110 @@ mod tests {
         assert!(stale.await.unwrap().is_none());
     }
 
+    /// Two members never dial each other, so the one with the lower key has to.
+    #[tokio::test]
+    async fn a_member_dials_the_members_with_higher_keys_while_the_room_is_live() {
+        let slot = CallSlot::default();
+        let rooms = RoomRegistry::new(&slot);
+        let mut peers = [(); 4].map(|()| SecretKey::generate().public());
+        peers.sort_unstable();
+        let [lowest, me, higher, highest] = peers;
+        let operation = CancellationToken::new();
+        let mut join = rooms.begin_join(&peers, &operation).unwrap();
+        let (owner, generation) = (join.owner(), join.identity().generation);
+        assert!(rooms.dial_targets(&me).await.is_none(), "not published yet");
+        let (sender, _receiver) = mpsc::channel(32);
+        join.controller_spawned();
+        join.publish(
+            sender,
+            CancellationToken::new(),
+            Arc::new(Notify::new()),
+            capture_plan(),
+        )
+        .await
+        .unwrap()
+        .stop_previous();
+        assert_eq!(rooms.current_generation().await, Some(generation));
+        assert!(
+            rooms.reconcile_requested().now_or_never().is_some(),
+            "the manager is told to dial"
+        );
+
+        for (local, targets) in [
+            (me, vec![higher, highest]),
+            (lowest, vec![me, higher, highest]),
+            (highest, vec![]),
+        ] {
+            let targets = targets.into_iter().collect();
+            assert_eq!(
+                rooms.dial_targets(&local).await,
+                Some((generation, targets))
+            );
+        }
+
+        // Its sessions are still a member's until the controller has cleaned up.
+        assert!(rooms.end_call(owner).await);
+        assert!(rooms.contains(&higher).await);
+        assert!(!rooms.contains(&SecretKey::generate().public()).await);
+        assert!(rooms.reconcile_requested().now_or_never().is_none());
+        rooms.finish(generation, owner, None).await;
+        assert!(!rooms.contains(&higher).await);
+        assert!(
+            rooms.reconcile_requested().now_or_never().is_some(),
+            "the manager is told to stop dialing"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_leg_that_is_not_the_pending_rooms_does_not_wait_for_its_plan() {
+        let rooms = RoomRegistry::new(&CallSlot::default());
+        let peers = members();
+        let operation = CancellationToken::new();
+        let join = rooms.begin_join(&peers, &operation).unwrap();
+        let identity = join.identity();
+        let earlier = RoomIdentity {
+            generation: identity.generation - 1,
+            ..identity
+        };
+        let outsider = SecretKey::generate().public();
+        for (peer, expected) in [(outsider, identity), (peers[0], earlier)] {
+            let plan = rooms.await_capture_plan(&operation, &peer, expected);
+            assert!(matches!(plan.now_or_never(), Some(Ok(None))));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_join_that_was_cancelled_or_lost_the_slot_is_never_published() {
+        let slot = CallSlot::default();
+        let rooms = RoomRegistry::new(&slot);
+        let peers = members();
+        let operation = CancellationToken::new();
+        // Publication picks at random between a free lock and the cancellation.
+        for round in 0..40 {
+            let mut join = rooms.begin_join(&peers, &operation).unwrap();
+            let owner = join.owner();
+            join.controller_spawned();
+            if round % 2 == 0 {
+                join.cancellation().cancel();
+            } else {
+                assert!(slot.end(owner, None));
+            }
+            let (sender, _receiver) = mpsc::channel(32);
+
+            let published = join.publish(
+                sender,
+                CancellationToken::new(),
+                Arc::new(Notify::new()),
+                capture_plan(),
+            );
+
+            assert!(published.await.is_none());
+            assert_eq!(rooms.current_generation().await, None);
+            assert!(!rooms.admits(&peers[0]).await.unwrap());
+            slot.end(owner, None);
+        }
+    }
+
     // A manager teardown can run between shutdown cancelling the manager
     // and sweeping unpublished joins. The sweep must still find the join.
     #[tokio::test]
