@@ -370,6 +370,33 @@ void main() {
       expect(grace.nickname(), 'Amazing Grace 🐞');
     });
 
+    testWidgets('a nickname field left blank keeps the name',
+        (WidgetTester tester) async {
+      await pumpRow(tester, ContactWidget(contact: grace));
+      await tester.tap(find.text('Grace Hopper (ENIAC)'));
+      await tester.pumpAndSettle();
+      final Finder field = textFieldLabelled('Nickname');
+
+      for (final String blank in <String>['', '   ', '\u3000\t']) {
+        await tester.enterText(field, blank);
+        await tester.pump();
+        expect(grace.nickname(), 'Grace Hopper (ENIAC)',
+            reason: 'a contact always has a name to show and to ring with');
+      }
+
+      await tester.tap(buttonOf(find.text('Save')));
+      await tester.pumpAndSettle();
+      expect(find.text('Grace Hopper (ENIAC)'), findsOneWidget);
+      expect(telepathy.updated.map(((String, double) saved) => saved.$1),
+          everyElement('Grace Hopper (ENIAC)'));
+
+      await tester.tap(find.text('Grace Hopper (ENIAC)'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<EditableText>(field).controller.text,
+          'Grace Hopper (ENIAC)',
+          reason: 'the next edit starts from the name in use');
+    });
+
     testWidgets('Esc and a click outside close the dialog and keep the edit',
         (WidgetTester tester) async {
       await pumpRow(tester, ContactWidget(contact: grace));
@@ -491,6 +518,40 @@ void main() {
       expect(room.nickname, 'Retro (renamed)');
       expect(find.text('Retro (renamed)'), findsOneWidget,
           reason: 'the row shows the new name');
+    });
+
+    testWidgets('a room keeps its name when the new one is blank or too long',
+        (WidgetTester tester) async {
+      await pumpRow(tester, RoomWidget(room: room));
+      await tester.tap(find.text('Friday Retro · Q4'));
+      await tester.pumpAndSettle();
+      final Finder field = textFieldLabelled('Nickname');
+
+      Future<void> refuse(String name, String reason) async {
+        await tester.enterText(field, name);
+        await tester.tap(buttonOf(find.text('Save')));
+        await tester.pumpAndSettle();
+        expect(find.text(reason), findsOneWidget);
+        expect(room.nickname, 'Friday Retro · Q4');
+        await tester.tap(buttonOf(find.text('Close')));
+        await tester.pumpAndSettle();
+        expect(find.text('Edit Room'), findsOneWidget,
+            reason: 'the editor stays open for another name');
+      }
+
+      await refuse('', 'A room needs a name');
+      await refuse(' \u3000 ', 'A room needs a name');
+      await refuse('é' * (Room.maxNameLength + 1),
+          'A room name can have at most 256 characters');
+
+      // What the add form accepts: the longest name, without the spaces
+      // around it.
+      final String longest = 'é' * Room.maxNameLength;
+      await tester.enterText(field, '  $longest ');
+      await tester.tap(buttonOf(find.text('Save')));
+      await tester.pumpAndSettle();
+      expect(find.text('Edit Room'), findsNothing);
+      expect(room.nickname, longest);
     });
 
     testWidgets('the edit dialog names members who are contacts',

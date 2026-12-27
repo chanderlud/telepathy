@@ -127,7 +127,9 @@ class ContactWidgetState extends State<ContactWidget> {
                     controller: _nicknameInput,
                     label: 'Nickname',
                     onChanged: (String value) {
-                      if (_isCallTarget(state)) return;
+                      // A blank field is a name being retyped, and the
+                      // contact keeps the one it has.
+                      if (_isCallTarget(state) || value.trim().isEmpty) return;
                       widget.contact.setNickname(nickname: value);
                     },
                   ),
@@ -167,6 +169,8 @@ class ContactWidgetState extends State<ContactWidget> {
     );
     unawaited(
         profilesController.saveContact(widget.contact, telepathy: telepathy));
+    // A field that was left blank starts from the name in use next time.
+    if (mounted) _nicknameInput.text = widget.contact.nickname();
   }
 
   Future<bool> _confirmDelete(BuildContext context) async {

@@ -290,8 +290,23 @@ class RoomWidgetState extends State<RoomWidget> {
                   return;
                 }
 
+                // The same limits as the form that adds a room. Others cannot
+                // take over the details of a room without a name.
+                final String name = _nicknameInput.text.trim();
+                if (name.isEmpty || name.length > Room.maxNameLength) {
+                  showErrorDialog(
+                    dialogContext,
+                    'Warning',
+                    name.isEmpty
+                        ? 'A room needs a name'
+                        : 'A room name can have at most '
+                            '${Room.maxNameLength} characters',
+                  );
+                  return;
+                }
+
                 setState(() {
-                  widget.room.nickname = _nicknameInput.text;
+                  widget.room.nickname = name;
                 });
                 unawaited(profilesController.saveRooms());
                 Navigator.pop(dialogContext);
