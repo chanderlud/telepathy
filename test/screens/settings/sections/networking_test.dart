@@ -1,3 +1,4 @@
+import 'dart:io' show InternetAddress;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,11 +33,7 @@ void main() {
     // change the listen port AND introduce an invalid bind address.
     // The save must fail (so we should see the error) and the Save
     // button must be re-enabled so the user can retry.
-    final recorder = _NetworkConfigRecorder(
-      listenPort: 40142,
-      bindAddresses: const ['0.0.0.0', '::'],
-    );
-    final controller = _FakeNetworkSettingsController(recorder);
+    final controller = _controller();
     final stateController = StateController();
     final telepathy = _FakeTelepathy();
 
@@ -47,13 +44,7 @@ void main() {
     );
 
     // The form must initially render the listen port and bind
-    // addresses the recorder seeded the live config with -- the
-    // fake reads the seeded values back through
-    // [NetworkConfig.getListenPort] / [NetworkConfig.getBindAddresses]
-    // on first build, and the widget mirrors them into the visible
-    // inputs. If the fake ever regresses and starts handing back
-    // zeros / empty lists, this assertion catches it before the
-    // save-path logic is exercised.
+    // addresses in use.
     expect(
       _fieldShowing('40142'),
       findsOneWidget,
@@ -87,11 +78,7 @@ void main() {
       findsNothing,
     );
 
-    // Tap Save. The client-side validation rejects the bind list
-    // (an "invalid IP literal" is not in the controller's
-    // per-field-validator set, so it falls through to the atomic
-    // update which the fake rejects with the same error message the
-    // real rust binding would produce for an invalid bind address).
+    // The form does not check the addresses themselves. The backend refuses them.
     await tester.tap(saveButton);
     // Pump the future returned by saveChanges() and let the
     // setState-driven rebuild settle.
@@ -121,30 +108,16 @@ void main() {
   });
 
   testWidgets(
-      'a typed DNS endpoint update error renders under the DNS Endpoint '
+      'a DNS endpoint the backend refuses is shown under the DNS Endpoint '
       'input', (WidgetTester tester) async {
-    // The fake's own DNS validation can only reject an endpoint that
-    // is missing a `:`. The client-side `_validateDnsEndpoint` rejects
-    // the same shape, so the in-fake check is unreachable from the
-    // form. To exercise the typed-error routing for a non-bind field
-    // we drive the form with a valid host:port and inject the typed
-    // [NetworkConfigUpdateError] through the recorder's
-    // `throwOnNextUpdate` slot. This mirrors what the rust side
-    // produces when the [NetworkConfig::update] setter rejects a
-    // DNS endpoint that the frontend client-side validator accepted
-    // (e.g. a port out of range, or a future tightening on the rust
-    // side that the frontend has not yet mirrored).
-    final recorder = _NetworkConfigRecorder(
-      listenPort: 40142,
-      bindAddresses: const ['0.0.0.0', '::'],
-    );
-    recorder.throwOnNextUpdate = const NetworkConfigUpdateError(
-      field: NetworkConfigField.dnsEndpoint,
-      message: 'invalid dns endpoint: 127.0.0.1:not-a-port',
-    );
-    final controller = _FakeNetworkSettingsController(recorder);
+    // The form accepts this endpoint, and the backend does not.
+    final controller = _controller();
     final stateController = StateController();
-    final telepathy = _FakeTelepathy();
+    final telepathy = _FakeTelepathy()
+      ..refusal = const NetworkSettingsError(
+        field: NetworkSettingsField.dnsEndpoint,
+        message: 'invalid dns endpoint: 127.0.0.1:not-a-port',
+      );
 
     await tester.pumpNetworkSettings(
       controller: controller,
@@ -153,10 +126,7 @@ void main() {
     );
 
     // Enable custom DNS and enter a syntactically valid host:port
-    // endpoint, plus the trailing-dot origin domain. The fake
-    // accepts the host:port shape (it only checks `contains(':')`),
-    // but the recorder is staged to throw a typed
-    // [NetworkConfigField.dnsEndpoint] error on the next update.
+    // endpoint, plus the trailing-dot origin domain.
     // The switch for the DNS section is the one that shares a
     // parent Row with the "Use Custom DNS" label. We locate it that
     // way because the layout's right-aligned switches can land just
@@ -176,10 +146,6 @@ void main() {
     // the tree and the subsequent `enterText` calls would target
     // nothing.
     expect(textFieldLabelled('DNS Endpoint'), findsOneWidget);
-    // The form renders the bind addresses the recorder seeded
-    // the live config with, so client-side validation passes and
-    // the save path reaches the fake -- which is where the staged
-    // DNS endpoint error fires.
     await tester.enterText(
       textFieldLabelled('DNS Endpoint'),
       '127.0.0.1:5353',
@@ -199,26 +165,16 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    // The typed error must be surfaced on the DNS Endpoint input
-    // itself (not the backend banner, not a sibling field). The
-    // widget routes the message to the per-field error slot whose
-    // [NetworkConfigField] tag matches; every other slot is left
-    // null by the surrounding `_clearErrors()` call.
     expect(
       find.text('invalid dns endpoint: 127.0.0.1:not-a-port'),
       findsOneWidget,
-      reason:
-          'typed NetworkConfigField.dnsEndpoint errors must render under the DNS Endpoint input',
+      reason: 'the message belongs under the DNS Endpoint input',
     );
 
-    // The backend-error banner must NOT be triggered for a
-    // per-field failure -- this is the discriminator that lets a
-    // poison-failure stand out from a normal validation error.
     expect(
       find.textContaining('Backend error:'),
       findsNothing,
-      reason:
-          'a per-field NetworkConfigField.dnsEndpoint error must not surface in the backend-error banner',
+      reason: 'a field is to blame, so nothing shows above the form',
     );
 
     // The Save button must be re-enabled for retry, exactly as for
@@ -232,72 +188,29 @@ void main() {
   });
 
   testWidgets(
-      'a typed backendError update error renders in the backend error banner '
-      'and is not attributed to a field', (WidgetTester tester) async {
-    // The rust atomic `update` collapses every poisoned-lock failure
-    // into [NetworkConfigField.backendError]. The frontend must
-    // surface that in the dedicated backend-error banner (not on
-    // any user-supplied input) so the user understands the rust
-    // runtime is in a bad state, rather than blaming whichever
-    // input happened to be focused. Drive a clean save path and
-    // stage a typed backendError on the recorder to exercise this
-    // branch end-to-end.
-    final recorder = _NetworkConfigRecorder(
-      listenPort: 40142,
-      bindAddresses: const ['0.0.0.0', '::'],
-    );
-    recorder.throwOnNextUpdate = const NetworkConfigUpdateError(
-      field: NetworkConfigField.backendError,
-      message: 'poisoned lock: session manager',
-    );
-    final controller = _FakeNetworkSettingsController(recorder);
-    final stateController = StateController();
-    final telepathy = _FakeTelepathy();
-
+      'a refusal that names no setting is shown above the form and under no '
+      'field', (WidgetTester tester) async {
+    const String reason = 'Cannot restart manager while a call is active';
+    final telepathy = _FakeTelepathy()
+      ..refusal = const NetworkSettingsError(message: reason);
     await tester.pumpNetworkSettings(
-      controller: controller,
-      stateController: stateController,
+      controller: _controller(),
+      stateController: StateController(),
       telepathy: telepathy,
     );
 
-    // The form renders the bind addresses the recorder seeded
-    // the live config with, so client-side validation passes and
-    // the save path reaches the fake -- which is where the staged
-    // backend error fires.
-    //
-    // Make a trivial change to the listen port so the form is
-    // dirty and the Save button surfaces. The recorder's
-    // `throwOnNextUpdate` will fire on the first call to `update`,
-    // regardless of which field changed.
-    await tester.enterText(
-      textFieldLabelled('Listen Port'),
-      '40143',
-    );
+    await tester.enterText(textFieldLabelled('Listen Port'), '40143');
     await tester.pump();
-
     final saveButton = buttonOf(find.text('Save Changes'));
-    expect(saveButton, findsOneWidget);
     await tester.ensureVisible(saveButton);
     await tester.pumpAndSettle();
-
     await tester.tap(saveButton, warnIfMissed: false);
     await tester.pumpAndSettle();
 
-    // The backend-error banner must show the rust message verbatim,
-    // prefixed with the literal "Backend error:" label that the
-    // widget renders. This is the only place a poison-failure
-    // class of error should be surfaced.
-    expect(
-      find.text(
-        'Backend error: poisoned lock: session manager',
-      ),
-      findsOneWidget,
-      reason:
-          'typed NetworkConfigField.backendError errors must render in the dedicated backend-error banner',
-    );
+    final Finder bannerText = find.text(
+        'Backend error: Failed to save or apply network settings: $reason');
+    expect(bannerText, findsOneWidget);
     // The banner reads as an error: danger-tinted error icon, danger text.
-    final Finder bannerText =
-        find.text('Backend error: poisoned lock: session manager');
     expect(tester.widget<Text>(bannerText).style?.color,
         TpThemeData.dark().colors.dangerText);
     final Finder bannerIcon = find.descendant(
@@ -307,38 +220,55 @@ void main() {
     expect(tester.widget<TpIcon>(bannerIcon).asset, TpIcons.errorCircle);
     expect(tester.widget<TpIcon>(bannerIcon).color,
         TpThemeData.dark().colors.danger);
+    expect(find.text(reason), findsNothing, reason: 'no field is to blame');
+    expect(tester.getSemantics(saveButton), isEnabledControl(true),
+        reason: 'the user can try again');
+  }, skip: kIsWeb);
 
-    // The error must NOT be attributed to any per-input slot -- in
-    // particular it must not leak onto the listen-port or
-    // bind-addresses inputs, which is what the previous behaviour
-    // did (every backend failure was painted on bind). The
-    // message must appear only inside the banner, prefixed with
-    // "Backend error:".
-    expect(
-      find.text('poisoned lock: session manager'),
-      findsNothing,
-      reason:
-          'the bare backend-error message must not appear on its own -- the widget renders it only with the "Backend error:" prefix inside the banner',
+  testWidgets('a custom section switched off and on again shows what was saved',
+      (WidgetTester tester) async {
+    const String relay = 'https://relay-us.iroh.example/';
+    final telepathy = _FakeTelepathy();
+    final controller =
+        NetworkSettingsController(options: SharedPreferencesAsync())
+          ..networkSettings = const NetworkSettings(
+            listenPort: 40142,
+            bindAddresses: <String>['0.0.0.0'],
+            relays: <String>[relay],
+          );
+    await tester.pumpNetworkSettings(
+      controller: controller,
+      stateController: StateController(),
+      telepathy: telepathy,
     );
+    final Finder relays = toggleIn(find.ancestor(
+      of: find.text('Use Custom Relays'),
+      matching: find.byType(Row),
+    ));
 
-    // The Save button must be re-enabled so the user can retry.
-    expect(
-      tester.getSemantics(saveButton),
-      isEnabledControl(true),
-      reason:
-          'Save button must be re-enabled after a backend error so the user can retry',
-    );
+    await tester.tap(relays);
+    await tester.pumpAndSettle();
+    expect(find.text('Save Changes'), findsOneWidget);
+    await tester.tap(relays);
+    await tester.pumpAndSettle();
+    expect(_fieldShowing(relay), findsOneWidget);
+    expect(find.text('Save Changes'), findsNothing,
+        reason: 'the form is back to what was saved');
+
+    await tester.tap(relays);
+    await tester.pumpAndSettle();
+    await tester.tap(buttonOf(find.text('Save Changes')));
+    await tester.pumpAndSettle();
+    expect(controller.networkSettings.relays, isNull);
+    expect(await controller.options.getBool('customRelaysEnabled'), isFalse);
+    await tester.pump(const Duration(seconds: 2));
   });
 
   testWidgets(
     'Web hides unsupported network fields and retains supported controls',
     (WidgetTester tester) async {
-      final recorder = _NetworkConfigRecorder(
-        listenPort: 40142,
-        bindAddresses: const ['0.0.0.0', '::'],
-      );
       await tester.pumpNetworkSettings(
-        controller: _FakeNetworkSettingsController(recorder),
+        controller: _controller(),
         stateController: StateController(),
         telepathy: _FakeTelepathy(),
       );
@@ -356,13 +286,9 @@ void main() {
     'a refused restart puts the previous settings back and keeps the input '
     'as unsaved',
     (WidgetTester tester) async {
-      final controller = _FakeNetworkSettingsController(_NetworkConfigRecorder(
-        listenPort: 40142,
-        bindAddresses: const ['0.0.0.0', '::'],
-      ));
+      final controller = _controller();
       final telepathy = _FakeTelepathy()
-        ..restartManagerError = const ManagerRestartError(
-          refused: true,
+        ..refusal = const NetworkSettingsError(
           message: 'Cannot restart manager while a call is active',
         );
       await tester.pumpNetworkSettings(
@@ -376,7 +302,7 @@ void main() {
       await tester.tap(buttonOf(find.text('Save Changes')));
       await tester.pumpAndSettle();
 
-      expect(controller.networkConfig.getListenPort(), 40142);
+      expect(controller.networkSettings.listenPort, 40142);
       expect(await controller.options.getInt('listenPort'), 40142);
       expect(
         find.textContaining('Cannot restart manager while a call is active'),
@@ -389,12 +315,12 @@ void main() {
       );
 
       // The call is over, and the same input can be saved.
-      telepathy.restartManagerError = null;
+      telepathy.refusal = null;
       await tester.tap(buttonOf(find.text('Save Changes')));
       await tester.pump();
       await tester.pump();
 
-      expect(controller.networkConfig.getListenPort(), 40199);
+      expect(controller.networkSettings.listenPort, 40199);
       expect(find.text('Settings saved'), findsOneWidget);
       await tester.pump(const Duration(seconds: 2));
     },
@@ -404,20 +330,14 @@ void main() {
   testWidgets(
     'settings that cannot connect are saved and shown as offline until they do',
     (WidgetTester tester) async {
-      final controller = _FakeNetworkSettingsController(_NetworkConfigRecorder(
-        listenPort: 40142,
-        bindAddresses: const ['0.0.0.0', '::'],
-      ));
+      final controller = _controller();
       final stateController = StateController()
         ..setSessionManager(ManagerState.failed);
       await tester.pumpNetworkSettings(
         controller: controller,
         stateController: stateController,
         telepathy: _FakeTelepathy()
-          ..restartManagerError = const ManagerRestartError(
-            refused: false,
-            message: 'Session manager setup failed',
-          ),
+          ..connectionError = 'Session manager setup failed',
       );
 
       await tester.enterText(textFieldLabelled('Listen Port'), '40199');
@@ -425,7 +345,7 @@ void main() {
       await tester.tap(buttonOf(find.text('Save Changes')));
       await tester.pumpAndSettle();
 
-      expect(controller.networkConfig.getListenPort(), 40199);
+      expect(controller.networkSettings.listenPort, 40199);
       expect(await controller.options.getInt('listenPort'), 40199);
       expect(find.text('Save Changes'), findsNothing,
           reason: 'nothing is left to save or to discard');
@@ -458,7 +378,7 @@ extension on WidgetTester {
     return pumpPageInShell(
       this,
       const SingleChildScrollView(
-        child: NetworkSettings(constraints: _testConstraints),
+        child: NetworkSettingsSection(constraints: _testConstraints),
       ),
       providers: [
         ChangeNotifierProvider<NetworkSettingsController>.value(
@@ -480,183 +400,20 @@ Finder _fieldShowing(String text) => find.byWidgetPredicate(
       description: 'text field showing "$text"',
     );
 
-/// Minimal fake for [NetworkSettingsController] that uses an in-test
-/// [NetworkConfig] recorder. We deliberately do not call the real
-/// `init()` because that would also try to load
-/// ScreenshareConfig/CodecConfig/OverlayConfig through the rust
-/// binding, which is not loaded in `flutter test`. The save path under
-/// test only touches `networkConfig`, `saveNetworkConfig`, and
-/// `Telepathy.restartManager`, all of which are isolated via fakes.
-class _FakeNetworkSettingsController extends NetworkSettingsController {
-  _FakeNetworkSettingsController(this._recorder) : super(options: _options);
-
-  static final SharedPreferencesAsync _options = SharedPreferencesAsync();
-  final _NetworkConfigRecorder _recorder;
-
-  @override
-  NetworkConfig get networkConfig => _recorder.buildLatest();
-}
-
-class _NetworkConfigRecorder {
-  _NetworkConfigRecorder({
-    required this.listenPort,
-    required this.bindAddresses,
-  });
-
-  final int listenPort;
-  final List<String> bindAddresses;
-  final List<String>? relays = null;
-  final String? dnsEndpoint = null;
-  final String? dnsOriginDomain = null;
-  final String? pkarrRelay = null;
-
-  /// Set to a non-null value to make the next `update` call throw.
-  /// Mirrors the rust binding's "validate then commit" semantics:
-  /// validation errors leave every field unchanged. The recorder
-  /// itself only performs the in-fake field validation; tests that
-  /// need to exercise paths which cannot be reached from the fake's
-  /// own validation (e.g. a DNS endpoint that is shaped correctly
-  /// enough to pass the client-side and in-fake checks, or a critical
-  /// backend error) inject a typed [NetworkConfigUpdateError] (or
-  /// [DartError]) through this slot. Typed as `Object?` so both
-  /// `FrbException` flavours can be staged.
-  Object? throwOnNextUpdate;
-
-  NetworkConfig? _built;
-
-  NetworkConfig buildLatest() {
-    return _built ??= _FakeNetworkConfig(this);
-  }
-
-  void reset() {
-    _built = null;
-    throwOnNextUpdate = null;
-  }
-}
-
-class _FakeNetworkConfig implements NetworkConfig {
-  _FakeNetworkConfig(this._recorder)
-      : _currentListenPort = _recorder.listenPort,
-        _currentBindAddresses = List<String>.from(_recorder.bindAddresses),
-        _currentRelays = _recorder.relays == null
-            ? null
-            : List<String>.from(_recorder.relays!),
-        _currentDnsEndpoint = _recorder.dnsEndpoint,
-        _currentDnsOriginDomain = _recorder.dnsOriginDomain,
-        _currentPkarrRelay = _recorder.pkarrRelay;
-
-  final _NetworkConfigRecorder _recorder;
-
-  // Live state -- mutated only when `update` succeeds. Initialised
-  // from the recorder so that the fake mirrors the seeded
-  // configuration back through the [NetworkConfig] getters on
-  // first build, just like a real rust-backed config would.
-  int _currentListenPort;
-  List<String> _currentBindAddresses;
-  List<String>? _currentRelays;
-  String? _currentDnsEndpoint;
-  String? _currentDnsOriginDomain;
-  String? _currentPkarrRelay;
-
-  @override
-  bool get isDisposed => false;
-
-  @override
-  void dispose() {}
-
-  @override
-  List<String> getBindAddresses() => _currentBindAddresses;
-
-  @override
-  String? getDnsEndpoint() => _currentDnsEndpoint;
-
-  @override
-  String? getDnsOriginDomain() => _currentDnsOriginDomain;
-
-  @override
-  int getListenPort() => _currentListenPort;
-
-  @override
-  String? getPkarrRelay() => _currentPkarrRelay;
-
-  @override
-  List<String>? getRelays() => _currentRelays;
-
-  @override
-  void update({
-    required int listenPort,
-    required List<String> bindAddresses,
-    List<String>? relays,
-    String? dnsEndpoint,
-    String? dnsOriginDomain,
-    String? pkarrRelay,
-  }) {
-    // Validate first, mirroring the rust binding's atomic setter. The
-    // rust side reports validation failures as a typed
-    // [NetworkConfigUpdateError] tagged with the offending
-    // [NetworkConfigField]; the fake does the same so the widget's
-    // typed-error routing (per-field slot for typed fields, dedicated
-    // backend-error banner for [NetworkConfigField.backendError]) is
-    // exercised end-to-end.
-    for (final address in bindAddresses) {
-      if (!_isValidIpLiteral(address)) {
-        throw NetworkConfigUpdateError(
-          field: NetworkConfigField.bindAddresses,
-          message: 'invalid IP literal: $address',
-        );
-      }
-    }
-    if (dnsEndpoint != null && !dnsEndpoint.contains(':')) {
-      throw NetworkConfigUpdateError(
-        field: NetworkConfigField.dnsEndpoint,
-        message: 'invalid dns endpoint: $dnsEndpoint',
+/// The real controller, with the settings a user starts from.
+NetworkSettingsController _controller() =>
+    NetworkSettingsController(options: SharedPreferencesAsync())
+      ..networkSettings = const NetworkSettings(
+        listenPort: 40142,
+        bindAddresses: <String>['0.0.0.0', '::'],
       );
-    }
-    if (relays != null) {
-      for (final url in relays) {
-        final parsed = Uri.tryParse(url);
-        if (parsed == null || !parsed.hasScheme) {
-          throw NetworkConfigUpdateError(
-            field: NetworkConfigField.relays,
-            message: 'invalid relay url: $url',
-          );
-        }
-      }
-    }
-    if (pkarrRelay != null) {
-      final parsed = Uri.tryParse(pkarrRelay);
-      if (parsed == null || !parsed.hasScheme) {
-        throw NetworkConfigUpdateError(
-          field: NetworkConfigField.pkarrRelay,
-          message: 'invalid pkarr relay url: $pkarrRelay',
-        );
-      }
-    }
-    if (_recorder.throwOnNextUpdate != null) {
-      final error = _recorder.throwOnNextUpdate!;
-      _recorder.throwOnNextUpdate = null;
-      throw error;
-    }
-    // All checks passed: commit. The widget reads these back via
-    // the getters to refresh the canonical form state.
-    _currentListenPort = listenPort;
-    _currentBindAddresses = bindAddresses;
-    _currentRelays = relays;
-    _currentDnsEndpoint = dnsEndpoint;
-    _currentDnsOriginDomain = dnsOriginDomain;
-    _currentPkarrRelay = pkarrRelay;
-  }
-}
-
-/// Minimal IP-literal validator that mirrors the rust parser: a non-empty
-/// string composed only of digits, dots, colons, and `a-f`/`A-F` (for IPv6).
-bool _isValidIpLiteral(String value) {
-  if (value.isEmpty) return false;
-  return RegExp(r'^[0-9a-fA-F:.]+$').hasMatch(value);
-}
 
 class _FakeTelepathy implements Telepathy {
-  ManagerRestartError? restartManagerError;
+  /// Why the core does not take the next settings over.
+  NetworkSettingsError? refusal;
+
+  /// Why the core cannot connect with settings it took over.
+  String? connectionError;
 
   @override
   bool get isDisposed => false;
@@ -700,10 +457,30 @@ class _FakeTelepathy implements Telepathy {
   void pauseStatistics() {}
 
   @override
-  Future<void> restartManager() async {
-    final ManagerRestartError? error = restartManagerError;
-    if (error != null) throw error;
+  NetworkSettings networkSettings() => throw UnimplementedError();
+
+  /// Checks the addresses as the core does.
+  @override
+  Future<AppliedNetworkSettings> applyNetworkSettings(
+      {required NetworkSettings settings}) async {
+    if (refusal case final NetworkSettingsError error) throw error;
+    for (final String address in settings.bindAddresses) {
+      if (InternetAddress.tryParse(address) == null) {
+        throw NetworkSettingsError(
+          field: NetworkSettingsField.bindAddresses,
+          message: 'invalid IP literal: $address',
+        );
+      }
+    }
+    return AppliedNetworkSettings(
+        settings: settings, connectionError: connectionError);
   }
+
+  @override
+  void setCodecConfig({required CodecConfig config}) {}
+
+  @override
+  Future<void> restartManager() async {}
 
   @override
   Future<PreparedIdentitySwitch> prepareIdentitySwitch({

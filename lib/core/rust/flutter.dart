@@ -28,6 +28,12 @@ abstract class Telepathy implements RustOpaqueInterface {
   /// already ended, in which case there is no call to show.
   bool answerCall({required int promptId, required bool accept});
 
+  /// Validates `settings`, takes them over and restarts the session manager with them. An
+  /// error means that nothing has changed. Settings the manager cannot connect with yet
+  /// are applied, and the result says why.
+  Future<AppliedNetworkSettings> applyNetworkSettings(
+      {required NetworkSettings settings});
+
   /// Blocks while an audio test is running
   Future<void> audioTest();
 
@@ -48,19 +54,23 @@ abstract class Telepathy implements RustOpaqueInterface {
   /// Lists the input and output devices
   Future<(List<AudioDevice>, List<AudioDevice>)> listDevices();
 
+  /// The network settings in use.
+  NetworkSettings networkSettings();
+
   /// `on_event` receives every event for the frontend, in emission order.
   /// A handler that throws costs the event it was called for; a prompt it
-  /// could not show is declined.
+  /// could not show is declined. Network settings that cannot be read are replaced by
+  /// the default ones. [`Self::network_settings`] returns those in use.
   factory Telepathy(
           {required ArcHost host,
-          required NetworkConfig networkConfig,
+          required NetworkSettings networkSettings,
           required ScreenshareConfig screenshareConfig,
           required Overlay overlay,
           required CodecConfig codecConfig,
           required FutureOr<void> Function(CoreEvent) onEvent}) =>
       RustLib.instance.api.crateFlutterTelepathyNew(
           host: host,
-          networkConfig: networkConfig,
+          networkSettings: networkSettings,
           screenshareConfig: screenshareConfig,
           overlay: overlay,
           codecConfig: codecConfig,
@@ -84,6 +94,9 @@ abstract class Telepathy implements RustOpaqueInterface {
 
   /// Sends a chat message
   Future<void> sendChat({required ChatMessage message});
+
+  /// Takes effect when the next call or audio test starts.
+  void setCodecConfig({required CodecConfig config});
 
   void setContactOutputVolume({required Contact contact});
 

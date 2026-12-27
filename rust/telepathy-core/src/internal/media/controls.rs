@@ -59,7 +59,7 @@ pub(crate) struct AudioControls {
     pub(crate) statistics_posts: StatisticsPosts,
 
     /// configuration for audio codec, or lack thereof
-    pub(crate) codec_config: CodecConfig,
+    codec_config: StdMutex<CodecConfig>,
 
     /// Controls the threshold for silence detection
     rms_threshold: Arc<AtomicF32>,
@@ -81,9 +81,24 @@ pub(crate) struct AudioControls {
 }
 
 impl AudioControls {
+    /// What the next call or audio test encodes with.
+    pub(crate) fn codec_config(&self) -> CodecConfig {
+        *self
+            .codec_config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn set_codec_config(&self, config: CodecConfig) {
+        *self
+            .codec_config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = config.within_limits();
+    }
+
     pub(crate) fn new(codec_config: &CodecConfig) -> Self {
         Self {
-            codec_config: codec_config.clone(),
+            codec_config: StdMutex::new(codec_config.within_limits()),
             input_multiplier: Arc::new(AtomicF32::new(1.0)),
             ..Self::default()
         }

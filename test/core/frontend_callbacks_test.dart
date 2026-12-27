@@ -23,15 +23,16 @@ void main() {
     // never gets past starting its endpoint.
     final Telepathy telepathy = Telepathy(
       host: SoundPlayer(outputVolume: 0).host(),
-      networkConfig: NetworkConfig(
+      networkSettings: const NetworkSettings(
         listenPort: 0,
-        bindAddresses: const <String>['127.0.0.1'],
-        relays: const <String>['https://127.0.0.1:1'],
+        bindAddresses: <String>['127.0.0.1'],
+        relays: <String>['https://127.0.0.1:1'],
         pkarrRelay: 'https://127.0.0.1:1',
       ),
       screenshareConfig: await ScreenshareConfig.default_(),
       overlay: await Overlay.default_(),
-      codecConfig: CodecConfig(enabled: false, vbr: false, residualBits: 4),
+      codecConfig: const CodecConfig(
+          enabled: false, vbr: false, residualBits: 4, vbrEffort: 0),
       onEvent: (CoreEvent event) async {
         if (event case CoreEvent_Manager(:final field0)) {
           received.add(field0);

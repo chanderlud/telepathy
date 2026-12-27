@@ -224,12 +224,8 @@ impl<H: AudioHost> AudioDevices<H> {
         &self,
         owner: Option<CallId>,
     ) -> Result<Arc<CapturePlan>> {
-        let codec = &self.controls.codec_config;
-        let codec_options = (
-            codec.enabled.load(Relaxed),
-            codec.vbr.load(Relaxed),
-            codec.residual_bits.load(Relaxed),
-        );
+        let codec = self.controls.codec_config();
+        let codec_options = (codec.enabled, codec.vbr, codec.residual_bits);
         self.plan_capture(owner, codec_options).await
     }
 
@@ -277,7 +273,7 @@ impl<H: AudioHost> AudioDevices<H> {
         Ok(Arc::new(CapturePlan::new(
             input_device.clone(),
             denoise,
-            audio.codec_config.vbr_effort(),
+            audio.codec_config().vbr_effort,
             AudioHeader {
                 sample_rate,
                 codec_enabled,

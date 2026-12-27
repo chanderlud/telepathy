@@ -3,17 +3,20 @@ import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:telepathy/core/constants/audio_constants.dart';
 import 'package:telepathy/core/constants/network_constants.dart';
 import 'package:telepathy/core/constants/overlay_constants.dart';
 import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/models/index.dart';
+import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 
 class NetworkSettingsController with ChangeNotifier {
   final SharedPreferencesAsync options;
 
-  /// the network configuration
-  late NetworkConfig networkConfig;
+  /// The network settings in use. Before the backend starts, these are the stored
+  /// ones.
+  late NetworkSettings networkSettings;
 
   /// the screenshare configuration
   late ScreenshareConfig screenshareConfig;
@@ -27,193 +30,89 @@ class NetworkSettingsController with ChangeNotifier {
   NetworkSettingsController({required this.options});
 
   Future<void> init() async {
-    networkConfig = await loadNetworkConfig();
+    networkSettings = await loadNetworkSettings();
     screenshareConfig = await loadScreenshareConfig();
     overlayConfig = await loadOverlayConfig();
     codecConfig = await loadCodecConfig();
     notifyListeners();
   }
 
-  Future<NetworkConfig> loadNetworkConfig() async {
-    final StoredNetworkValues stored = await _readStoredNetworkValues();
-    return buildNetworkConfigFromSpec(stored: stored);
-  }
+  /// Reads the stored settings. A custom section that is switched on but stored
+  /// without its values is left out, which means the defaults.
+  Future<NetworkSettings> loadNetworkSettings() async {
+    final List<String>? bindAddresses =
+        await options.getStringList('bindAddresses');
+    final List<String>? relays = await options.getStringList('relays');
+    final String? endpoint = await options.getString('dnsEndpoint');
+    final String? originDomain = await options.getString('dnsOriginDomain');
+    final bool customRelays =
+        await options.getBool('customRelaysEnabled') ?? false;
+    final bool customDns = await options.getBool('customDnsEnabled') ?? false;
+    final bool customPkarr =
+        await options.getBool('customPkarrEnabled') ?? false;
 
-  @visibleForTesting
-  static NetworkConfig buildNetworkConfigFromSpec({
-    required StoredNetworkValues stored,
-    NetworkConfigBuilder? builder,
-  }) {
-    return _buildNetworkConfigFromSpec(
-      stored: stored,
-      builder: builder ?? _constructDefaultNetworkConfig,
+    return NetworkSettings(
+      listenPort: await options.getInt('listenPort') ?? defaultListenPort,
+      bindAddresses: bindAddresses == null || bindAddresses.isEmpty
+          ? defaultBindAddresses
+          : bindAddresses,
+      relays:
+          customRelays && relays != null && relays.isNotEmpty ? relays : null,
+      dns: customDns &&
+              endpoint != null &&
+              endpoint.isNotEmpty &&
+              originDomain != null &&
+              originDomain.isNotEmpty
+          ? DnsSettings(endpoint: endpoint, originDomain: originDomain)
+          : null,
+      pkarrRelay: customPkarr ? await options.getString('pkarrRelay') : null,
     );
   }
 
-  Future<StoredNetworkValues> _readStoredNetworkValues() async {
-    return StoredNetworkValues(
-      listenPort: await options.getInt('listenPort'),
-      bindAddresses: await options.getStringList('bindAddresses'),
-      customRelaysEnabled:
-          await options.getBool('customRelaysEnabled') ?? false,
-      relays: await options.getStringList('relays'),
-      customDnsEnabled: await options.getBool('customDnsEnabled') ?? false,
-      dnsEndpoint: await options.getString('dnsEndpoint'),
-      dnsOriginDomain: await options.getString('dnsOriginDomain'),
-      customPkarrEnabled: await options.getBool('customPkarrEnabled') ?? false,
-      pkarrRelay: await options.getString('pkarrRelay'),
-    );
-  }
-
-  static NetworkConfig _buildNetworkConfigFromSpec({
-    required StoredNetworkValues stored,
-    required NetworkConfigBuilder builder,
-  }) {
+  /// Stores [settings] and has the backend take them over. Settings it cannot
+  /// connect with yet are kept, and the result says why. After an error the
+  /// previous settings are in use and stored.
+  Future<AppliedNetworkSettings> applyNetworkSettings(
+    NetworkSettings settings, {
+    required Telepathy telepathy,
+  }) async {
     try {
-      // Construct a defaults-only base first so any per-field rejection below
-      // leaves the live config in a known-safe state.
-      final NetworkConfig config = builder(
-        listenPort: defaultListenPort,
-        bindAddresses: defaultBindAddresses,
-        relays: null,
-        dnsEndpoint: null,
-        dnsOriginDomain: null,
-        pkarrRelay: null,
-      );
-
-      // Apply stored values via the atomic `update` so either every group
-      // commits or none does. Groups with empty/half-stored values are
-      // dropped here rather than passed as `None`; passing `None` would
-      // override the previously-configured value, which is not the same
-      // as "skip this group".
-      final int newListenPort = stored.listenPort ?? defaultListenPort;
-      final List<String> newBindAddresses =
-          (stored.bindAddresses != null && stored.bindAddresses!.isNotEmpty)
-              ? stored.bindAddresses!
-              : defaultBindAddresses;
-      final List<String>? newRelays = (stored.customRelaysEnabled &&
-              stored.relays != null &&
-              stored.relays!.isNotEmpty)
-          ? stored.relays
-          : null;
-      final String? newDnsEndpoint = (stored.customDnsEnabled &&
-              stored.dnsEndpoint != null &&
-              stored.dnsEndpoint!.isNotEmpty &&
-              stored.dnsOriginDomain != null &&
-              stored.dnsOriginDomain!.isNotEmpty)
-          ? stored.dnsEndpoint
-          : null;
-      final String? newDnsOriginDomain =
-          newDnsEndpoint != null ? stored.dnsOriginDomain : null;
-      final String? newPkarrRelay =
-          stored.customPkarrEnabled ? stored.pkarrRelay : null;
-
+      await _storeNetworkSettings(settings);
+      final AppliedNetworkSettings applied =
+          await telepathy.applyNetworkSettings(settings: settings);
+      networkSettings = applied.settings;
+      return applied;
+    } catch (_) {
       try {
-        config.update(
-          listenPort: newListenPort,
-          bindAddresses: newBindAddresses,
-          relays: newRelays,
-          dnsEndpoint: newDnsEndpoint,
-          dnsOriginDomain: newDnsOriginDomain,
-          pkarrRelay: newPkarrRelay,
-        );
-      } on NetworkConfigUpdateError catch (e) {
-        DebugConsole.warn(
-          'invalid stored network config field ${e.field.name}: ${e.message}, using defaults',
-        );
-      } on DartError catch (e) {
-        DebugConsole.warn('invalid stored network config, using defaults: $e');
+        await _storeNetworkSettings(networkSettings);
+      } catch (error) {
+        DebugConsole.error('failed to restore the network settings: $error');
       }
-
-      return config;
-    } on DartError catch (e) {
-      DebugConsole.warn('failed to build network config, using defaults: $e');
-      return builder(
-        listenPort: defaultListenPort,
-        bindAddresses: defaultBindAddresses,
-        relays: null,
-        dnsEndpoint: null,
-        dnsOriginDomain: null,
-        pkarrRelay: null,
-      );
+      rethrow;
     }
   }
 
-  static NetworkConfig _constructDefaultNetworkConfig({
-    required int listenPort,
-    required List<String> bindAddresses,
-    required List<String>? relays,
-    required String? dnsEndpoint,
-    required String? dnsOriginDomain,
-    required String? pkarrRelay,
-  }) {
-    return NetworkConfig(
-      listenPort: listenPort,
-      bindAddresses: bindAddresses,
-      relays: relays,
-      dnsEndpoint: dnsEndpoint,
-      dnsOriginDomain: dnsOriginDomain,
-      pkarrRelay: pkarrRelay,
-    );
-  }
+  Future<void> _storeNetworkSettings(NetworkSettings settings) async {
+    final NetworkSettings(:relays, :dns, :pkarrRelay) = settings;
+    await options.setInt('listenPort', settings.listenPort);
+    await options.setStringList('bindAddresses', settings.bindAddresses);
 
-  /// The values in [networkConfig], to put back with [restoreNetworkConfig].
-  NetworkConfigValues get networkConfigValues => (
-        listenPort: networkConfig.getListenPort(),
-        bindAddresses: networkConfig.getBindAddresses(),
-        relays: networkConfig.getRelays(),
-        dnsEndpoint: networkConfig.getDnsEndpoint(),
-        dnsOriginDomain: networkConfig.getDnsOriginDomain(),
-        pkarrRelay: networkConfig.getPkarrRelay(),
-      );
-
-  /// Puts [values] back into [networkConfig] and stores them.
-  Future<void> restoreNetworkConfig(NetworkConfigValues values) async {
-    networkConfig.update(
-      listenPort: values.listenPort,
-      bindAddresses: values.bindAddresses,
-      relays: values.relays,
-      dnsEndpoint: values.dnsEndpoint,
-      dnsOriginDomain: values.dnsOriginDomain,
-      pkarrRelay: values.pkarrRelay,
-    );
-    await saveNetworkConfig();
-  }
-
-  Future<void> saveNetworkConfig() async {
-    await options.setInt('listenPort', networkConfig.getListenPort());
-    await options.setStringList(
-        'bindAddresses', networkConfig.getBindAddresses());
-
-    final List<String>? relays = networkConfig.getRelays();
-    // An empty custom-relay list would persist `customRelaysEnabled = true`
-    // against zero URLs, which on the rust side disables the default map
-    // without a replacement. The UI rejects this at save time; this branch
-    // is the defense-in-depth fallback for any path that bypasses it.
-    final bool customRelaysEnabled = relays != null && relays.isNotEmpty;
-    await options.setBool('customRelaysEnabled', customRelaysEnabled);
-    if (customRelaysEnabled) {
+    await options.setBool('customRelaysEnabled', relays != null);
+    if (relays != null) {
       await options.setStringList('relays', relays);
     } else {
       await options.remove('relays');
     }
 
-    final String? dnsEndpoint = networkConfig.getDnsEndpoint();
-    final String? dnsOriginDomain = networkConfig.getDnsOriginDomain();
-    final bool customDnsEnabled = dnsEndpoint != null &&
-        dnsEndpoint.isNotEmpty &&
-        dnsOriginDomain != null &&
-        dnsOriginDomain.isNotEmpty;
-    await options.setBool('customDnsEnabled', customDnsEnabled);
-    if (customDnsEnabled) {
-      await options.setString('dnsEndpoint', dnsEndpoint);
-      await options.setString('dnsOriginDomain', dnsOriginDomain);
+    await options.setBool('customDnsEnabled', dns != null);
+    if (dns != null) {
+      await options.setString('dnsEndpoint', dns.endpoint);
+      await options.setString('dnsOriginDomain', dns.originDomain);
     } else {
       await options.remove('dnsEndpoint');
       await options.remove('dnsOriginDomain');
     }
 
-    final String? pkarrRelay = networkConfig.getPkarrRelay();
     await options.setBool('customPkarrEnabled', pkarrRelay != null);
     if (pkarrRelay != null) {
       await options.setString('pkarrRelay', pkarrRelay);
@@ -235,50 +134,36 @@ class NetworkSettingsController with ChangeNotifier {
   }
 
   Future<CodecConfig> loadCodecConfig() async {
-    final config = CodecConfig(
+    final int vbrEffort = await options.getInt('codecVbrEffort') ?? 0;
+    return CodecConfig(
       enabled: await options.getBool('codecEnabled') ?? true,
       vbr: await options.getBool('codecVbr') ?? true,
       residualBits: await options.getDouble('codecResidualBits') ?? 5.0,
+      vbrEffort: vbrEffort.clamp(0, maxVbrEffort),
     );
-    final int vbrEffort = await options.getInt('codecVbrEffort') ?? 0;
-    config.setVbrEffort(
-        effort: vbrEffort.clamp(0, config.maxVbrEffort()).toInt());
-    return config;
   }
 
-  Future<void> saveCodecConfig() async {
-    (bool, bool, double) values = codecConfig.toValues();
-    await options.setBool('codecEnabled', values.$1);
-    await options.setBool('codecVbr', values.$2);
-    await options.setDouble('codecResidualBits', values.$3);
-    await options.setInt('codecVbrEffort', codecConfig.vbrEffort());
-  }
-
-  Future<void> updateCodecEnabled(bool enabled) async {
-    codecConfig.setEnabled(enabled: enabled);
-    await saveCodecConfig();
+  /// Changes what is given and stores it. The backend has to be handed the new
+  /// [codecConfig] as well.
+  Future<void> updateCodec({
+    bool? enabled,
+    bool? vbr,
+    double? residualBits,
+    int? vbrEffort,
+  }) async {
+    final double bits =
+        (residualBits ?? codecConfig.residualBits).clamp(2.0, 8.0);
+    final CodecConfig updated = codecConfig = CodecConfig(
+      enabled: enabled ?? codecConfig.enabled,
+      vbr: vbr ?? codecConfig.vbr,
+      residualBits: (bits * 10).round() / 10,
+      vbrEffort: (vbrEffort ?? codecConfig.vbrEffort).clamp(0, maxVbrEffort),
+    );
     notifyListeners();
-  }
-
-  Future<void> updateCodecVbr(bool vbr) async {
-    codecConfig.setVbr(vbr: vbr);
-    await saveCodecConfig();
-    notifyListeners();
-  }
-
-  Future<void> updateCodecResidualBits(double residualBits) async {
-    final num clamped = residualBits.clamp(2.0, 8.0);
-    final double rounded = (clamped.toDouble() * 10).round() / 10;
-    codecConfig.setResidualBits(residualBits: rounded);
-    await saveCodecConfig();
-    notifyListeners();
-  }
-
-  Future<void> updateCodecVbrEffort(int effort) async {
-    codecConfig.setVbrEffort(
-        effort: effort.clamp(0, codecConfig.maxVbrEffort()).toInt());
-    await saveCodecConfig();
-    notifyListeners();
+    await options.setBool('codecEnabled', updated.enabled);
+    await options.setBool('codecVbr', updated.vbr);
+    await options.setDouble('codecResidualBits', updated.residualBits);
+    await options.setInt('codecVbrEffort', updated.vbrEffort);
   }
 
   Future<OverlayConfig> loadOverlayConfig() async {
@@ -330,58 +215,4 @@ class NetworkSettingsController with ChangeNotifier {
     await options.setInt(
         'overlayBackgroundColor', overlayConfig.backgroundColor.toARGB32());
   }
-}
-
-/// A copy of the values a [NetworkConfig] holds.
-typedef NetworkConfigValues = ({
-  int listenPort,
-  List<String> bindAddresses,
-  List<String>? relays,
-  String? dnsEndpoint,
-  String? dnsOriginDomain,
-  String? pkarrRelay,
-});
-
-/// Factory for constructing a [NetworkConfig] from already-validated values.
-///
-/// The production implementation calls the rust-backed `NetworkConfig(...)`
-/// constructor directly. Tests inject a fake that records the values it
-/// received and throws [DartError] on invalid input, mirroring the rust-side
-/// validation. This is the only seam in the production code that touches
-/// rust-bridged types during loading; mocking the rust binding is necessary
-/// because the native library is not loaded in `flutter test` and the
-/// [NetworkConfig] type is a `RustOpaque` that cannot be subclassed.
-typedef NetworkConfigBuilder = NetworkConfig Function({
-  required int listenPort,
-  required List<String> bindAddresses,
-  required List<String>? relays,
-  required String? dnsEndpoint,
-  required String? dnsOriginDomain,
-  required String? pkarrRelay,
-});
-
-/// Snapshot of the values pulled from persistent storage during loading.
-@visibleForTesting
-class StoredNetworkValues {
-  const StoredNetworkValues({
-    this.listenPort,
-    this.bindAddresses,
-    this.customRelaysEnabled = false,
-    this.relays,
-    this.customDnsEnabled = false,
-    this.dnsEndpoint,
-    this.dnsOriginDomain,
-    this.customPkarrEnabled = false,
-    this.pkarrRelay,
-  });
-
-  final int? listenPort;
-  final List<String>? bindAddresses;
-  final bool customRelaysEnabled;
-  final List<String>? relays;
-  final bool customDnsEnabled;
-  final String? dnsEndpoint;
-  final String? dnsOriginDomain;
-  final bool customPkarrEnabled;
-  final String? pkarrRelay;
 }

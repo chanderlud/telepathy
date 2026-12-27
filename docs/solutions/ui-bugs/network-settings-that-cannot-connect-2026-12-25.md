@@ -36,8 +36,13 @@ connect, and then it keeps retrying with the new settings.
 ## Solution
 
 `TelepathyHandle::begin_manager_restart` refuses or replaces the runtime at once, and
-`ManagerRestart::applied` waits for the result. The Flutter binding reports a failure as
-`ManagerRestartError` with `refused`.
+`ManagerRestart::applied` waits for the result.
+
+> **Updated 2026-12-26.** The settings cross to the core as one plain `NetworkSettings` value, through
+> `apply_network_settings`. An error means that nothing changed, and names the setting that could not
+> be read if there is one. A result with a `connection_error` means that the core keeps the settings
+> and cannot connect with them yet. Dart no longer edits a shared configuration object, so there is
+> no state between the two to undo.
 
 | Failure | Live and stored settings | Page |
 | --- | --- | --- |
@@ -53,5 +58,7 @@ relay while offline.
 
 - Report whether an operation changed anything together with its error, so the caller knows
   whether there is something to undo.
-- `restartManager` throws `ManagerRestartError` where other calls throw `DartError`.
-  `reportBackendError` shows both.
+- Hand settings over whole. Setters on a shared object leave a mix of old and new values behind
+  when a later one fails.
+- `NetworkSettingsController.applyNetworkSettings` stores the settings first, so a failed write
+  changes nothing in the core, and puts the previous ones back after a refusal.

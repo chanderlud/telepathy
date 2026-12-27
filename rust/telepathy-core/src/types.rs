@@ -2,7 +2,6 @@ use crate::internal::error::{Error, ErrorKind};
 use crate::internal::messages::Attachment;
 use crate::internal::video::VideoMediaDescriptor;
 use crate::internal::video::platform::{self, Decoder, Device, Encoder};
-use atomic_float::AtomicF32;
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use iroh::RelayMap;
 use iroh::RelayUrl;
@@ -15,10 +14,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::ops::RangeInclusive;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::sync::RwLock as StdRwLock;
-use std::sync::atomic::Ordering::Relaxed;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16};
-use telepathy_audio::sea::encoder::{MAX_VBR_EFFORT, RECOMMENDED_VBR_EFFORT};
+use std::sync::Mutex as StdMutex;
+use telepathy_audio::sea::encoder::MAX_VBR_EFFORT;
 use tokio::sync::RwLock;
 use url::Url;
 use uuid::Uuid;
@@ -401,229 +398,236 @@ impl VideoCapabilities {
     }
 }
 
-#[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(opaque))]
+/// The network settings as the user enters them. Plain data that crosses to the
+/// frontend whole. It is checked when it is applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkSettings {
+    /// Zero lets the system choose.
+    pub listen_port: u16,
+    pub bind_addresses: Vec<String>,
+    /// `None` uses the default relays.
+    pub relays: Option<Vec<String>>,
+    /// `None` uses the default DNS address lookup.
+    pub dns: Option<DnsSettings>,
+    /// `None` uses the default Pkarr relay.
+    pub pkarr_relay: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsSettings {
+    /// The address and port of the DNS server.
+    pub endpoint: String,
+    /// The domain that peers are looked up under.
+    pub origin_domain: String,
+}
+
+impl Default for NetworkSettings {
+    fn default() -> Self {
+        Self {
+            listen_port: 0,
+            bind_addresses: vec![Ipv4Addr::UNSPECIFIED.to_string()],
+            relays: None,
+            dns: None,
+            pkarr_relay: None,
+        }
+    }
+}
+
+/// Settings the session manager has taken over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedNetworkSettings {
+    /// The settings as the backend writes them, for example with a trailing slash on a URL.
+    pub settings: NetworkSettings,
+    /// Why the manager cannot connect with them yet. It keeps them and keeps trying, because
+    /// they can be right for a user who is offline.
+    pub connection_error: Option<String>,
+}
+
+/// The setting a [`NetworkSettingsError`] is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkSettingsField {
+    BindAddresses,
+    Relays,
+    DnsEndpoint,
+    PkarrRelay,
+}
+
+/// Why network settings were not applied. Nothing has changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkSettingsError {
+    /// The setting that could not be read, or `None` when the change itself was refused, as
+    /// during a call.
+    pub field: Option<NetworkSettingsField>,
+    pub message: String,
+}
+
+impl NetworkSettingsError {
+    fn invalid(field: NetworkSettingsField, error: impl ToString) -> Self {
+        Self {
+            field: Some(field),
+            message: error.to_string(),
+        }
+    }
+
+    pub(crate) fn refused(error: Error) -> Self {
+        Self {
+            field: None,
+            message: error.to_string(),
+        }
+    }
+}
+
+/// Network settings in the form an endpoint is built from.
+#[derive(Debug, Clone)]
+pub(crate) struct ParsedNetworkSettings {
+    pub(crate) listen_port: u16,
+    pub(crate) bind_addresses: Vec<IpAddr>,
+    pub(crate) relays: Option<RelayMap>,
+    /// The server and the domain peers are looked up under.
+    pub(crate) dns: Option<(SocketAddr, String)>,
+    pub(crate) pkarr_relay: Option<Url>,
+}
+
+impl TryFrom<NetworkSettings> for ParsedNetworkSettings {
+    type Error = NetworkSettingsError;
+
+    fn try_from(settings: NetworkSettings) -> Result<Self, NetworkSettingsError> {
+        let bind_addresses = settings
+            .bind_addresses
+            .iter()
+            .map(|address| IpAddr::from_str(address))
+            .collect::<Result<_, _>>()
+            .map_err(|error| {
+                NetworkSettingsError::invalid(NetworkSettingsField::BindAddresses, error)
+            })?;
+        let relays = settings
+            .relays
+            .map(|urls| {
+                urls.iter()
+                    .map(|url| RelayUrl::from_str(url))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(RelayMap::from_iter)
+            })
+            .transpose()
+            .map_err(|error| NetworkSettingsError::invalid(NetworkSettingsField::Relays, error))?;
+        let dns = settings
+            .dns
+            .map(|dns| {
+                SocketAddr::from_str(&dns.endpoint).map(|server| (server, dns.origin_domain))
+            })
+            .transpose()
+            .map_err(|error| {
+                NetworkSettingsError::invalid(NetworkSettingsField::DnsEndpoint, error)
+            })?;
+        let pkarr_relay = settings
+            .pkarr_relay
+            .map(|url| Url::parse(&url))
+            .transpose()
+            .map_err(|error| {
+                NetworkSettingsError::invalid(NetworkSettingsField::PkarrRelay, error)
+            })?;
+        Ok(Self {
+            listen_port: settings.listen_port,
+            bind_addresses,
+            relays,
+            dns,
+            pkarr_relay,
+        })
+    }
+}
+
+impl From<&ParsedNetworkSettings> for NetworkSettings {
+    fn from(parsed: &ParsedNetworkSettings) -> Self {
+        Self {
+            listen_port: parsed.listen_port,
+            bind_addresses: parsed
+                .bind_addresses
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            relays: parsed.relays.as_ref().map(|relays| {
+                let urls: Vec<RelayUrl> = relays.urls();
+                urls.iter().map(ToString::to_string).collect()
+            }),
+            dns: parsed.dns.as_ref().map(|(server, domain)| DnsSettings {
+                endpoint: server.to_string(),
+                origin_domain: domain.clone(),
+            }),
+            pkarr_relay: parsed.pkarr_relay.as_ref().map(ToString::to_string),
+        }
+    }
+}
+
+/// How the endpoints of one handle are built. Clones share it.
+#[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
 #[derive(Clone, Debug)]
 pub struct NetworkConfig {
-    pub(crate) listen_port: Arc<AtomicU16>,
+    values: Arc<StdMutex<NetworkValues>>,
+}
 
-    pub(crate) bind_addresses: Arc<StdRwLock<Vec<IpAddr>>>,
-
-    pub(crate) relays: Arc<StdRwLock<Option<RelayMap>>>,
-
-    pub(crate) dns_endpoint: Arc<StdRwLock<Option<SocketAddr>>>,
-
-    pub(crate) dns_origin_domain: Arc<StdRwLock<Option<String>>>,
-
-    pub(crate) pkarr_relay: Arc<StdRwLock<Option<Url>>>,
+#[derive(Debug, Clone)]
+pub(crate) struct NetworkValues {
+    pub(crate) settings: ParsedNetworkSettings,
 
     /// Replaces PKARR / DNS address discovery when set. `None` (the default) uses
     /// the production lookups configured above. In-process multi-peer setups install
     /// a shared [`MemoryLookup`] so peers resolve each other without touching DNS or
     /// a PKARR relay.
-    pub(crate) address_lookup: Arc<StdRwLock<Option<MemoryLookup>>>,
+    pub(crate) address_lookup: Option<MemoryLookup>,
 
     /// TLS configuration for relay connections. `None` (the default) verifies relay
     /// certificates against the platform roots. Peers that reach their relay through
     /// a private CA or a self-signed certificate pass a matching configuration here.
-    pub(crate) tls_config: Arc<StdRwLock<Option<CaTlsConfig>>>,
+    pub(crate) tls_config: Option<CaTlsConfig>,
 }
 
 impl NetworkConfig {
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        listen_port: u16,
-        bind_addresses: Vec<String>,
-        relays: Option<Vec<String>>,
-        dns_endpoint: Option<String>,
-        dns_origin_domain: Option<String>,
-        pkarr_relay: Option<String>,
-    ) -> Result<Self, DartError> {
-        let relays_value = match relays {
-            Some(urls) => Some(relay_map_from_urls(urls)?),
-            None => None,
-        };
-
-        let dns_endpoint_value = match dns_endpoint {
-            Some(value) => Some(
-                SocketAddr::from_str(&value).map_err(|error| DartError::from(error.to_string()))?,
-            ),
-            None => None,
-        };
-
-        let pkarr_relay_value = match pkarr_relay {
-            Some(value) => {
-                let url = Url::parse(&value).map_err(|error| DartError::from(error.to_string()))?;
-                Some(url)
-            }
-            None => None,
-        };
-
+    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
+    pub fn new(settings: NetworkSettings) -> Result<Self, NetworkSettingsError> {
         Ok(Self {
-            listen_port: Arc::new(AtomicU16::new(listen_port)),
-            bind_addresses: Arc::new(StdRwLock::new(parse_bind_addresses(bind_addresses)?)),
-            relays: Arc::new(StdRwLock::new(relays_value)),
-            dns_endpoint: Arc::new(StdRwLock::new(dns_endpoint_value)),
-            dns_origin_domain: Arc::new(StdRwLock::new(dns_origin_domain)),
-            pkarr_relay: Arc::new(StdRwLock::new(pkarr_relay_value)),
-            address_lookup: Arc::new(StdRwLock::new(None)),
-            tls_config: Arc::new(StdRwLock::new(None)),
+            values: Arc::new(StdMutex::new(NetworkValues {
+                settings: settings.try_into()?,
+                address_lookup: None,
+                tls_config: None,
+            })),
         })
     }
 
-    /// Atomically validate every field and apply the new configuration.
-    ///
-    /// Each field is parsed and validated up front (without mutating any
-    /// shared state) before any write is attempted. If validation fails
-    /// for any field, no writes occur and the live `NetworkConfig` is
-    /// left exactly as it was. This is the only safe way for callers to
-    /// update a multi-field configuration: the per-field setters above
-    /// can leave the live config partially mutated if a later setter
-    /// rejects its value.
-    ///
-    /// On failure the returned [`NetworkConfigUpdateError`] identifies
-    /// which field was rejected so the frontend can route the error to
-    /// the correct input. A poisoned lock is collapsed into
-    /// [`NetworkConfigField::BackendError`]: a poison indicates the rust
-    /// runtime has been corrupted by a panic, and attributing that to
-    /// any one user-supplied field would be misleading.
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    #[allow(clippy::too_many_arguments)]
-    pub fn update(
-        &self,
-        listen_port: u16,
-        bind_addresses: Vec<String>,
-        relays: Option<Vec<String>>,
-        dns_endpoint: Option<String>,
-        dns_origin_domain: Option<String>,
-        pkarr_relay: Option<String>,
-    ) -> Result<(), NetworkConfigUpdateError> {
-        let new_bind_addresses = parse_bind_addresses(bind_addresses)
-            .map_err(|error| field_error(NetworkConfigField::BindAddresses, error.message))?;
-        let new_relays = match relays {
-            Some(urls) => Some(
-                relay_map_from_urls(urls)
-                    .map_err(|error| field_error(NetworkConfigField::Relays, error.message))?,
-            ),
-            None => None,
-        };
-        let new_dns_endpoint = match dns_endpoint {
-            Some(value) => Some(SocketAddr::from_str(&value).map_err(|error| {
-                field_error(NetworkConfigField::DnsEndpoint, error.to_string())
-            })?),
-            None => None,
-        };
-        let new_pkarr_relay =
-            match pkarr_relay {
-                Some(value) => Some(Url::parse(&value).map_err(|error| {
-                    field_error(NetworkConfigField::PkarrRelay, error.to_string())
-                })?),
-                None => None,
-            };
-
-        // Acquire every write lock up front so a single failure mode
-        // (poison) is surfaced before any field is mutated.
-        let mut bind_addresses_guard = self
-            .bind_addresses
-            .write()
-            .map_err(|error| poison_field_error(NetworkConfigField::BackendError, &error))?;
-        let mut relays_guard = self
-            .relays
-            .write()
-            .map_err(|error| poison_field_error(NetworkConfigField::BackendError, &error))?;
-        let mut dns_endpoint_guard = self
-            .dns_endpoint
-            .write()
-            .map_err(|error| poison_field_error(NetworkConfigField::BackendError, &error))?;
-        let mut dns_origin_domain_guard = self
-            .dns_origin_domain
-            .write()
-            .map_err(|error| poison_field_error(NetworkConfigField::BackendError, &error))?;
-        let mut pkarr_relay_guard = self
-            .pkarr_relay
-            .write()
-            .map_err(|error| poison_field_error(NetworkConfigField::BackendError, &error))?;
-
-        *bind_addresses_guard = new_bind_addresses;
-        *relays_guard = new_relays;
-        *dns_endpoint_guard = new_dns_endpoint;
-        *dns_origin_domain_guard = dns_origin_domain;
-        *pkarr_relay_guard = new_pkarr_relay;
-        self.listen_port.store(listen_port, Relaxed);
-        Ok(())
-    }
-
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn get_listen_port(&self) -> u16 {
-        self.listen_port.load(Relaxed)
-    }
-
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn get_pkarr_relay(&self) -> Option<String> {
-        self.pkarr_relay
-            .read()
+    fn values(&self) -> std::sync::MutexGuard<'_, NetworkValues> {
+        self.values
+            .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-            .map(|url| url.to_string())
     }
 
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn get_relays(&self) -> Option<Vec<String>> {
-        self.relays
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .as_ref()
-            .map(|map| {
-                map.urls::<Vec<_>>()
-                    .into_iter()
-                    .map(|u| u.to_string())
-                    .collect()
-            })
+    /// What the next endpoint is built from.
+    pub(crate) fn snapshot(&self) -> NetworkValues {
+        self.values().clone()
     }
 
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn get_dns_endpoint(&self) -> Option<String> {
-        self.dns_endpoint
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .map(|addr| addr.to_string())
+    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
+    pub fn settings(&self) -> NetworkSettings {
+        NetworkSettings::from(&self.values().settings)
     }
 
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn get_dns_origin_domain(&self) -> Option<String> {
-        self.dns_origin_domain
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
-
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn get_bind_addresses(&self) -> Vec<String> {
-        self.bind_addresses
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .iter()
-            .map(ToString::to_string)
-            .collect()
+    /// Replaces the user's settings for every endpoint built afterwards. Returns the ones
+    /// that were in place.
+    pub(crate) fn replace(&self, settings: ParsedNetworkSettings) -> ParsedNetworkSettings {
+        std::mem::replace(&mut self.values().settings, settings)
     }
 
     /// Replaces the relay map with `relays` as given, keeping per-relay settings a URL
     /// alone cannot carry (the QUIC address-discovery port in particular); `None`
-    /// removes every relay. Applies to every endpoint built afterwards. [`Self::update`]
-    /// is the string-based, multi-field path the frontend uses.
+    /// removes every relay. Applies to every endpoint built afterwards.
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
     pub fn set_relay_map(&self, relays: Option<RelayMap>) {
-        *self.relays.write().expect("relays lock poisoned") = relays;
+        self.values().settings.relays = relays;
     }
 
     /// Replaces PKARR / DNS address discovery with `lookup`; `None` restores the
     /// production lookups. Applies to every endpoint built afterwards.
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
     pub fn set_address_lookup(&self, lookup: Option<MemoryLookup>) {
-        *self
-            .address_lookup
-            .write()
-            .expect("address_lookup lock poisoned") = lookup;
+        self.values().address_lookup = lookup;
     }
 
     /// Sets the TLS configuration used for relay connections; `None` restores
@@ -631,22 +635,13 @@ impl NetworkConfig {
     /// afterwards.
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
     pub fn set_tls_config(&self, config: Option<CaTlsConfig>) {
-        *self.tls_config.write().expect("tls_config lock poisoned") = config;
+        self.values().tls_config = config;
     }
 }
 
 impl Default for NetworkConfig {
     fn default() -> Self {
-        Self {
-            listen_port: Arc::new(Default::default()),
-            bind_addresses: Arc::new(StdRwLock::new(vec![IpAddr::V4(Ipv4Addr::UNSPECIFIED)])),
-            relays: Arc::new(StdRwLock::new(None)),
-            dns_endpoint: Arc::new(StdRwLock::new(None)),
-            dns_origin_domain: Arc::new(StdRwLock::new(None)),
-            pkarr_relay: Arc::new(StdRwLock::new(None)),
-            address_lookup: Arc::new(StdRwLock::new(None)),
-            tls_config: Arc::new(StdRwLock::new(None)),
-        }
+        Self::new(NetworkSettings::default()).expect("the default network settings are valid")
     }
 }
 
@@ -819,80 +814,41 @@ impl From<ScreenshareConfigDisk> for ScreenshareConfig {
     }
 }
 
-#[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(opaque))]
-#[derive(Clone, Default)]
+/// How this side encodes its audio in the next call or audio test. Plain data that
+/// crosses to the frontend whole. The core limits it when it takes it over.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct CodecConfig {
     /// whether to use the codec
-    pub(crate) enabled: Arc<AtomicBool>,
+    pub enabled: bool,
 
     /// whether to use variable bitrate
-    pub(crate) vbr: Arc<AtomicBool>,
+    pub vbr: bool,
 
     /// the compression level
-    pub(crate) residual_bits: Arc<AtomicF32>,
+    pub residual_bits: f32,
 
     /// local VBR encoder effort (0 = fast encoder). Encoder-only, so it is
     /// not negotiated with the peer and applies whenever this side encodes VBR.
-    pub(crate) vbr_effort: Arc<AtomicU8>,
+    pub vbr_effort: u8,
 }
 
 impl CodecConfig {
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
+    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
     pub fn new(enabled: bool, vbr: bool, residual_bits: f32) -> Self {
         Self {
-            enabled: Arc::new(AtomicBool::new(enabled)),
-            vbr: Arc::new(AtomicBool::new(vbr)),
-            residual_bits: Arc::new(AtomicF32::new(residual_bits)),
-            vbr_effort: Arc::new(AtomicU8::new(0)),
+            enabled,
+            vbr,
+            residual_bits,
+            vbr_effort: 0,
         }
     }
 
-    /// Highest accepted VBR encoder effort.
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn max_vbr_effort(&self) -> u8 {
-        MAX_VBR_EFFORT
-    }
-
-    /// VBR encoder effort suggested for live calls.
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn recommended_vbr_effort(&self) -> u8 {
-        RECOMMENDED_VBR_EFFORT
-    }
-
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn set_enabled(&self, enabled: bool) {
-        self.enabled.store(enabled, Relaxed);
-    }
-
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn set_vbr(&self, vbr: bool) {
-        self.vbr.store(vbr, Relaxed);
-    }
-
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn set_residual_bits(&self, residual_bits: f32) {
-        self.residual_bits.store(residual_bits, Relaxed);
-    }
-
-    /// Sets the local VBR encoder effort; values above the maximum effort are
-    /// clamped. Takes effect when the next call or audio test starts.
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn set_vbr_effort(&self, effort: u8) {
-        self.vbr_effort.store(effort.min(MAX_VBR_EFFORT), Relaxed);
-    }
-
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn vbr_effort(&self) -> u8 {
-        self.vbr_effort.load(Relaxed)
-    }
-
-    #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
-    pub fn to_values(&self) -> (bool, bool, f32) {
-        (
-            self.enabled.load(Relaxed),
-            self.vbr.load(Relaxed),
-            self.residual_bits.load(Relaxed),
-        )
+    /// Efforts above the maximum are clamped.
+    pub(crate) fn within_limits(self) -> Self {
+        Self {
+            vbr_effort: self.vbr_effort.min(MAX_VBR_EFFORT),
+            ..self
+        }
     }
 }
 
@@ -971,59 +927,12 @@ pub struct DartError {
     pub message: String,
 }
 
-/// Identifies which field of a [`NetworkConfig`] update failed validation,
-/// or that the failure was not tied to a specific user-supplied field.
-///
-/// `update` validates every field before mutating any shared state, and
-/// reports the first failure. Surfacing the offending field through this
-/// enum (rather than only a free-form message) lets the frontend route the
-/// error to the corresponding input.
-#[derive(Debug, Clone, Serialize)]
-pub enum NetworkConfigField {
-    /// One or more bind addresses failed to parse as an `IpAddr`.
-    BindAddresses,
-    /// One or more relay URLs failed to parse as a [`RelayUrl`].
-    Relays,
-    /// The DNS endpoint failed to parse as a [`SocketAddr`].
-    DnsEndpoint,
-    /// The Pkarr relay URL failed to parse as a [`url::Url`].
-    PkarrRelay,
-    /// The failure was not tied to a specific field. In particular,
-    /// every lock-poison error from the atomic `update` is collapsed
-    /// into this variant: a poisoned lock indicates the rust runtime
-    /// has been corrupted by a panic, and attributing the error to any
-    /// one user-supplied field would be misleading. Frontends should
-    /// surface this as a critical "backend error" rather than a
-    /// per-field validation message.
-    BackendError,
-}
-
-/// Structured error returned by [`NetworkConfig::update`].
-///
-/// Carries both the offending [`NetworkConfigField`] (so the frontend
-/// can route the error to the correct input) and the underlying
-/// message (so the user sees the rust-side diagnostic verbatim).
-#[derive(Debug, Clone, Serialize)]
-pub struct NetworkConfigUpdateError {
-    pub field: NetworkConfigField,
-    pub message: String,
-}
-
 impl From<Error> for DartError {
     fn from(err: Error) -> Self {
         Self {
             message: err.to_string(),
         }
     }
-}
-
-/// Why the session manager is not running after a restart.
-#[derive(Debug, Clone, Serialize)]
-pub struct ManagerRestartError {
-    /// Whether the restart was refused, which changes nothing. Otherwise the manager
-    /// has the new settings and keeps trying to connect with them.
-    pub refused: bool,
-    pub message: String,
 }
 
 impl From<ErrorKind> for DartError {
@@ -1069,58 +978,11 @@ where
     )
 }
 
-fn parse_bind_addresses(bind_addresses: Vec<String>) -> Result<Vec<IpAddr>, DartError> {
-    bind_addresses
-        .into_iter()
-        .map(|address| {
-            IpAddr::from_str(&address).map_err(|error| DartError::from(error.to_string()))
-        })
-        .collect()
-}
-
-/// Parse a list of relay URL strings into a [`RelayMap`].
-///
-/// Returns a [`DartError`] if any of the strings fails to parse as a [`RelayUrl`].
-fn relay_map_from_urls(urls: Vec<String>) -> Result<RelayMap, DartError> {
-    let relay_urls = urls
-        .into_iter()
-        .map(|url| RelayUrl::from_str(&url).map_err(|error| DartError::from(error.to_string())))
-        .collect::<Result<Vec<_>, _>>()?;
-
-    Ok(RelayMap::from_iter(relay_urls))
-}
-
-/// Wrap a per-field parse error in a [`NetworkConfigUpdateError`] tagged
-/// with the offending field. Used by [`NetworkConfig::update`] so each
-/// validation step reports which user-supplied field was rejected.
-fn field_error(field: NetworkConfigField, message: String) -> NetworkConfigUpdateError {
-    NetworkConfigUpdateError { field, message }
-}
-
-/// Wrap a lock-acquisition error in a [`NetworkConfigUpdateError`].
-///
-/// Every lock-poison failure is collapsed to
-/// [`NetworkConfigField::BackendError`]: a poison indicates an internal
-/// rust invariant was violated (a previous holder of the lock panicked),
-/// and attributing that to any one user-supplied field would be
-/// misleading. The original `std::sync::PoisonError` is rendered with
-/// its default `Display` so the diagnostic still carries the poison
-/// detail without exposing the held guard.
-fn poison_field_error(
-    field: NetworkConfigField,
-    error: &std::sync::PoisonError<impl std::fmt::Debug>,
-) -> NetworkConfigUpdateError {
-    NetworkConfigUpdateError {
-        field,
-        message: format!("backend lock poisoned: {}", error),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        Device, Encoder, NetworkConfig, NetworkConfigField, RecordingConfig, ScreenshareConfig,
-        ScreenshareConfigDisk,
+        Device, DnsSettings, Encoder, NetworkConfig, NetworkSettings, NetworkSettingsField,
+        RecordingConfig, ScreenshareConfig, ScreenshareConfigDisk,
     };
     use speedy::{Readable, Writable};
 
@@ -1271,569 +1133,106 @@ mod tests {
         assert_eq!(config.height, 720);
     }
 
-    fn vec_of(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn default_constructor_leaves_optionals_unset_and_listens_on_unspecified_v4() {
-        let config = NetworkConfig::default();
-
-        assert_eq!(config.get_listen_port(), 0);
-        assert_eq!(config.get_bind_addresses(), vec!["0.0.0.0".to_string()]);
-        assert!(config.get_relays().is_none());
-        assert!(config.get_dns_endpoint().is_none());
-        assert!(config.get_dns_origin_domain().is_none());
-        assert!(config.get_pkarr_relay().is_none());
-    }
-
-    #[test]
-    fn new_accepts_a_fully_populated_valid_configuration() {
-        let config = NetworkConfig::new(
-            40142,
-            vec_of(&["0.0.0.0", "::1"]),
-            Some(vec_of(&[VALID_RELAY_A, VALID_RELAY_B])),
-            Some(VALID_DNS_ENDPOINT.to_string()),
-            Some(VALID_ORIGIN_DOMAIN.to_string()),
-            Some(VALID_PKARR.to_string()),
-        )
-        .expect("fully populated valid inputs should be accepted");
-
-        assert_eq!(config.get_listen_port(), 40142);
-        assert_eq!(
-            config.get_bind_addresses(),
-            vec!["0.0.0.0".to_string(), "::1".to_string()]
-        );
-
-        let relays = config.get_relays().expect("relays should be present");
-        assert_eq!(relays.len(), 2);
-        assert!(relays.contains(&VALID_RELAY_A.to_string()));
-        assert!(relays.contains(&VALID_RELAY_B.to_string()));
-
-        assert_eq!(
-            config.get_dns_endpoint(),
-            Some(VALID_DNS_ENDPOINT.to_string())
-        );
-        assert_eq!(
-            config.get_dns_origin_domain(),
-            Some(VALID_ORIGIN_DOMAIN.to_string())
-        );
-        assert_eq!(config.get_pkarr_relay(), Some(VALID_PKARR.to_string()));
-    }
-
-    #[test]
-    fn new_accepts_all_optional_fields_as_none() {
-        let config = NetworkConfig::new(0, Vec::new(), None, None, None, None)
-            .expect("optional fields may be unset and bind list may be empty");
-
-        assert_eq!(config.get_listen_port(), 0);
-        assert!(config.get_bind_addresses().is_empty());
-        assert!(config.get_relays().is_none());
-        assert!(config.get_dns_endpoint().is_none());
-        assert!(config.get_dns_origin_domain().is_none());
-        assert!(config.get_pkarr_relay().is_none());
-    }
-
-    #[test]
-    fn new_accepts_listen_port_at_u16_boundaries() {
-        for port in [0u16, 1, 8080, 65535] {
-            let config = NetworkConfig::new(port, vec_of(&["0.0.0.0"]), None, None, None, None)
-                .unwrap_or_else(|e| {
-                    panic!("port {port} should be valid, got error: {}", e.message)
-                });
-            assert_eq!(config.get_listen_port(), port);
+    fn full_settings() -> NetworkSettings {
+        NetworkSettings {
+            listen_port: 40_142,
+            bind_addresses: vec!["0.0.0.0".into(), "::1".into()],
+            relays: Some(vec![VALID_RELAY_A.into(), VALID_RELAY_B.into()]),
+            dns: Some(DnsSettings {
+                endpoint: VALID_DNS_ENDPOINT.into(),
+                origin_domain: VALID_ORIGIN_DOMAIN.into(),
+            }),
+            pkarr_relay: Some(VALID_PKARR.into()),
         }
     }
 
-    #[test]
-    fn new_accepts_mixed_ipv4_and_ipv6_bind_addresses() {
-        let config = NetworkConfig::new(
-            11211,
-            vec_of(&["0.0.0.0", "::", "127.0.0.1", "::1", "fe80::1"]),
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("mixed IPv4 and IPv6 addresses should be accepted");
-
-        assert_eq!(
-            config.get_bind_addresses(),
-            vec_of(&["0.0.0.0", "::", "127.0.0.1", "::1", "fe80::1"])
-        );
-    }
-
-    #[test]
-    fn new_rejects_malformed_bind_addresses() {
-        for bad in ["not-an-ip", "256.256.256.256", "1.2.3", "", "1.2.3.4.5"] {
-            let result = NetworkConfig::new(0, vec_of(&[bad]), None, None, None, None);
-            assert!(
-                result.is_err(),
-                "expected error for malformed bind address: {bad:?}"
-            );
+    /// The relays come back in the order of the map, so they are compared sorted.
+    fn read_back(settings: NetworkSettings) -> NetworkSettings {
+        let mut settings = NetworkConfig::new(settings)
+            .expect("valid settings")
+            .settings();
+        if let Some(relays) = &mut settings.relays {
+            relays.sort();
         }
+        settings
     }
 
     #[test]
-    fn new_rejects_when_any_bind_address_is_invalid() {
-        // A single invalid entry in a list otherwise full of valid entries must fail.
-        let result = NetworkConfig::new(
-            0,
-            vec_of(&["0.0.0.0", "garbage", "::1"]),
-            None,
-            None,
-            None,
-            None,
-        );
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn new_rejects_malformed_relay_urls() {
-        for bad in [
-            "not a url",
-            "://no-scheme",
-            "http:// bad url",
-            "relay.example.com", // missing scheme
-        ] {
-            let result = NetworkConfig::new(0, Vec::new(), Some(vec_of(&[bad])), None, None, None);
-            assert!(
-                result.is_err(),
-                "expected error for malformed relay url: {bad:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn new_rejects_when_any_relay_url_is_invalid() {
-        let result = NetworkConfig::new(
-            0,
-            Vec::new(),
-            Some(vec_of(&[VALID_RELAY_A, "http:// bad url", VALID_RELAY_B])),
-            None,
-            None,
-            None,
-        );
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn new_rejects_malformed_dns_endpoint() {
-        for bad in [
-            "1.1.1.1",       // missing port
-            "1.1.1.1:99999", // port out of range
-            "not-an-address",
-            "1.2.3.4:not-a-port",
-            "",
-        ] {
-            let result = NetworkConfig::new(0, Vec::new(), None, Some(bad.to_string()), None, None);
-            assert!(
-                result.is_err(),
-                "expected error for malformed dns endpoint: {bad:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn new_accepts_ipv6_dns_endpoint() {
-        let endpoint = "[2606:4700:4700::1111]:53";
-        let config =
-            NetworkConfig::new(0, Vec::new(), None, Some(endpoint.to_string()), None, None)
-                .expect("IPv6 dns endpoint should be accepted");
-        assert_eq!(config.get_dns_endpoint(), Some(endpoint.to_string()));
-    }
-
-    #[test]
-    fn new_rejects_malformed_pkarr_relay_url() {
-        for bad in [
-            "not a url",
-            "://no-scheme",
-            "http:// bad url",
-            "pkarr.example.com", // missing scheme
-        ] {
-            let result = NetworkConfig::new(0, Vec::new(), None, None, None, Some(bad.to_string()));
-            assert!(
-                result.is_err(),
-                "expected error for malformed pkarr relay url: {bad:?}"
-            );
-        }
-    }
-
-    /// Snapshot of every observable field on a live `NetworkConfig`. Used by
-    /// the atomic-update tests to assert that a failed `update` left the
-    /// configuration exactly as it was.
-    type NetworkConfigSnapshot = (
-        u16,
-        Vec<String>,
-        Option<Vec<String>>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    );
-
-    fn snapshot(config: &NetworkConfig) -> NetworkConfigSnapshot {
-        (
-            config.get_listen_port(),
-            config.get_bind_addresses(),
-            config.get_relays(),
-            config.get_dns_endpoint(),
-            config.get_dns_origin_domain(),
-            config.get_pkarr_relay(),
-        )
-    }
-
-    /// A baseline configuration that every atomic-update test will mutate
-    /// (or attempt to mutate) from. Keeping the starting state identical
-    /// across tests makes failure assertions (no partial mutation) easy
-    /// to write and easy to read.
-    fn baseline_config() -> NetworkConfig {
-        NetworkConfig::new(
-            9000,
-            vec_of(&["127.0.0.1", "::1"]),
-            Some(vec_of(&[VALID_RELAY_A])),
-            Some(VALID_DNS_ENDPOINT.to_string()),
-            Some(VALID_ORIGIN_DOMAIN.to_string()),
-            Some(VALID_PKARR.to_string()),
-        )
-        .expect("baseline configuration should be valid")
-    }
-
-    #[test]
-    fn update_applies_a_fully_valid_configuration_atomically() {
-        let config = baseline_config();
-        let before = snapshot(&config);
-
-        let result = config.update(
-            40142,
-            vec_of(&["0.0.0.0", "::", "127.0.0.1", "::1"]),
-            Some(vec_of(&[VALID_RELAY_A, VALID_RELAY_B])),
-            Some("[2606:4700:4700::1111]:53".to_string()),
-            Some("dns.iroh.example".to_string()),
-            Some("https://pkarr.iroh.example/".to_string()),
-        );
-
-        assert!(
-            result.is_ok(),
-            "valid update should succeed, got: {:?}",
-            result.err()
-        );
-
-        assert_eq!(config.get_listen_port(), 40142);
-        assert_eq!(
-            config.get_bind_addresses(),
-            vec_of(&["0.0.0.0", "::", "127.0.0.1", "::1"])
-        );
-        let relays = config.get_relays().expect("relays should be present");
-        assert_eq!(relays.len(), 2);
-        assert!(relays.contains(&VALID_RELAY_A.to_string()));
-        assert!(relays.contains(&VALID_RELAY_B.to_string()));
-        assert_eq!(
-            config.get_dns_endpoint(),
-            Some("[2606:4700:4700::1111]:53".to_string())
-        );
-        assert_eq!(
-            config.get_dns_origin_domain(),
-            Some("dns.iroh.example".to_string())
-        );
-        assert_eq!(
-            config.get_pkarr_relay(),
-            Some("https://pkarr.iroh.example/".to_string())
-        );
-        // And, of course, the configuration moved: this is not equal to the
-        // pre-update snapshot. This guards against a future refactor that
-        // accidentally short-circuits `update` to a no-op.
-        assert_ne!(snapshot(&config), before);
-    }
-
-    #[test]
-    fn update_accepts_listen_port_at_u16_boundaries() {
-        for port in [0u16, 1, 8080, 65535] {
-            let config = baseline_config();
-            let before = snapshot(&config);
-
-            config
-                .update(port, vec_of(&["0.0.0.0"]), None, None, None, None)
-                .unwrap_or_else(|e| panic!("port {port} should be valid, got: {}", e.message));
-
-            assert_eq!(config.get_listen_port(), port);
-            // Every other field was passed as `None` / cleared, so the live
-            // state should no longer match the baseline snapshot.
-            assert_ne!(snapshot(&config), before);
-        }
-    }
-
-    #[test]
-    fn update_can_clear_optional_fields_by_passing_none() {
-        let config = baseline_config();
-        config
-            .update(9000, vec_of(&["0.0.0.0"]), None, None, None, None)
-            .expect("clearing optional fields should be valid");
-
-        assert!(config.get_relays().is_none());
-        assert!(config.get_dns_endpoint().is_none());
-        assert!(config.get_dns_origin_domain().is_none());
-        assert!(config.get_pkarr_relay().is_none());
-    }
-
-    #[test]
-    fn update_rejects_invalid_bind_addresses_and_leaves_live_config_unchanged() {
-        // Regression guard for the partial-mutation bug: an invalid bind
-        // address must not leak into any other field of the live config.
-        // In particular, the listen port (which is updated *last* in the
-        // atomic commit phase) must keep its previous value.
-        let config = baseline_config();
-        let before = snapshot(&config);
-
-        let result = config.update(
-            12345,                                    // <-- a different listen port
-            vec_of(&["0.0.0.0", "not-an-ip", "::1"]), // <-- invalid entry
-            Some(vec_of(&[VALID_RELAY_B])),
-            Some("9.9.9.9:53".to_string()),
-            Some("changed.example".to_string()),
-            Some("https://changed.example/".to_string()),
-        );
-
-        let err = result.expect_err("invalid bind address must cause update to fail");
-        assert!(
-            matches!(err.field, NetworkConfigField::BindAddresses),
-            "bind-address failure must be attributed to BindAddresses, got: {:?}",
-            err.field
-        );
-        // The live config is identical to the pre-call snapshot: not a
-        // single field was mutated, including the listen port.
-        assert_eq!(snapshot(&config), before);
-    }
-
-    #[test]
-    fn update_rejects_invalid_relay_url_and_leaves_live_config_unchanged() {
-        let config = baseline_config();
-        let before = snapshot(&config);
-
-        let result = config.update(
-            12345,
-            vec_of(&["0.0.0.0"]),
-            Some(vec_of(&[VALID_RELAY_A, "not a url", VALID_RELAY_B])),
-            Some("9.9.9.9:53".to_string()),
-            Some("changed.example".to_string()),
-            Some("https://changed.example/".to_string()),
-        );
-
-        let err = result.expect_err("invalid relay url must cause update to fail");
-        assert!(
-            matches!(err.field, NetworkConfigField::Relays),
-            "relay failure must be attributed to Relays, got: {:?}",
-            err.field
-        );
-        assert_eq!(snapshot(&config), before);
-    }
-
-    #[test]
-    fn update_rejects_invalid_dns_endpoint_and_leaves_live_config_unchanged() {
-        let config = baseline_config();
-        let before = snapshot(&config);
-
-        let result = config.update(
-            12345,
-            vec_of(&["0.0.0.0"]),
-            Some(vec_of(&[VALID_RELAY_B])),
-            Some("not-an-endpoint".to_string()),
-            Some("changed.example".to_string()),
-            Some("https://changed.example/".to_string()),
-        );
-
-        let err = result.expect_err("invalid dns endpoint must cause update to fail");
-        assert!(
-            matches!(err.field, NetworkConfigField::DnsEndpoint),
-            "dns-endpoint failure must be attributed to DnsEndpoint, got: {:?}",
-            err.field
-        );
-        assert_eq!(snapshot(&config), before);
-    }
-
-    #[test]
-    fn update_rejects_invalid_pkarr_relay_url_and_leaves_live_config_unchanged() {
-        let config = baseline_config();
-        let before = snapshot(&config);
-
-        let result = config.update(
-            12345,
-            vec_of(&["0.0.0.0"]),
-            Some(vec_of(&[VALID_RELAY_B])),
-            Some("9.9.9.9:53".to_string()),
-            Some("changed.example".to_string()),
-            Some("not a url".to_string()),
-        );
-
-        let err = result.expect_err("invalid pkarr relay url must cause update to fail");
-        assert!(
-            matches!(err.field, NetworkConfigField::PkarrRelay),
-            "pkarr failure must be attributed to PkarrRelay, got: {:?}",
-            err.field
-        );
-        assert_eq!(snapshot(&config), before);
-    }
-
-    #[test]
-    fn update_with_no_changes_is_a_successful_no_op() {
-        // Calling `update` with values that exactly mirror the live config
-        // is still a success and does not leave the config in a different
-        // state.
-        let config = baseline_config();
-        let before = snapshot(&config);
-
-        let result = config.update(
-            9000,
-            vec_of(&["127.0.0.1", "::1"]),
-            Some(vec_of(&[VALID_RELAY_A])),
-            Some(VALID_DNS_ENDPOINT.to_string()),
-            Some(VALID_ORIGIN_DOMAIN.to_string()),
-            Some(VALID_PKARR.to_string()),
-        );
-
-        assert!(
-            result.is_ok(),
-            "no-op update should succeed, got: {:?}",
-            result.err()
-        );
-        assert_eq!(snapshot(&config), before);
-    }
-
-    #[test]
-    fn update_does_not_mutate_any_field_when_a_lock_acquisition_fails() {
-        // Regression guard for the lock-acquisition contract: when
-        // `update` cannot acquire every write guard, it must fail
-        // before assigning to ANY field. A future refactor that
-        // writes one field, takes a later lock, and propagates the
-        // lock error would re-introduce a partial commit; this test
-        // catches that.
-        //
-        // We deterministically force a lock-acquisition failure by
-        // poisoning the `dns_origin_domain` lock: spawn a thread
-        // that takes the write guard, then panics. A panicked
-        // `StdRwLock` writer poisons the lock, so any subsequent
-        // `.write()` call returns `Poisoned`. In the new
-        // implementation that error surfaces during the
-        // all-locks-first acquisition phase, before any field has
-        // been written.
-        use std::sync::Arc;
-        use std::sync::RwLock as StdRwLock;
-
-        let config = baseline_config();
-
-        // Snapshot the live state BEFORE poisoning any lock. The
-        // public `get_*` accessors call `.read().expect("... lock
-        // poisoned")`; after we poison a lock they will panic
-        // rather than return the stored value, so we cannot use
-        // them to inspect the post-`update` state. We instead
-        // read each lock directly via
-        // `read().unwrap_err().into_inner()` to bypass the poison
-        // and assert against the pre-poison snapshot.
-        let before = snapshot(&config);
-
-        // Poison the `dns_origin_domain` lock: spawn a thread that
-        // takes the write guard and panics, which marks the lock
-        // poisoned. Any subsequent `.write()` returns `Poisoned`,
-        // so the very first write in `update` will fail and the
-        // all-locks-first phase must propagate that error before
-        // any field is mutated.
-        let dns_lock = Arc::clone(&config.dns_origin_domain);
-        let poisoner = std::thread::spawn(move || {
-            let _guard = dns_lock
-                .write()
-                .expect("first write on an unpoisoned lock should succeed");
-            panic!("intentional poison to simulate a failed write-lock acquisition");
-        });
-        // The poisoner always panics; join to observe the
-        // poisoned state.
-        let _ = poisoner.join();
-
-        // `update` is `&self`; run it on a separate thread so the
-        // poison from the previous holder is observable to it.
-        let config = Arc::new(config);
-        let writer = {
-            let config = Arc::clone(&config);
-            std::thread::spawn(move || {
-                config.update(
-                    12345, // <-- a different listen port
-                    vec_of(&["0.0.0.0", "::1"]),
-                    Some(vec_of(&[VALID_RELAY_B])),
-                    Some("9.9.9.9:53".to_string()),
-                    Some("changed.example".to_string()),
-                    Some("https://changed.example/".to_string()),
-                )
-            })
+    fn network_settings_read_back_as_they_were_given() {
+        let mut full = full_settings();
+        full.relays.as_mut().unwrap().sort();
+        let ipv6_dns = NetworkSettings {
+            dns: Some(DnsSettings {
+                endpoint: "[2606:4700:4700::1111]:53".into(),
+                origin_domain: VALID_ORIGIN_DOMAIN.into(),
+            }),
+            ..NetworkSettings::default()
         };
-        let result = writer.join().expect("writer thread must not panic");
-
-        let err = result.expect_err("update must fail when a write lock is poisoned");
-        // Every poison failure must be collapsed into a single
-        // BackendError variant: a poisoned lock is not the user's
-        // fault and is not safe to attribute to any one
-        // user-supplied field. Asserting on the field here guards
-        // against a future refactor that "helpfully" reports the
-        // failing lock's owning field.
-        assert!(
-            matches!(err.field, NetworkConfigField::BackendError),
-            "lock-poison failure must collapse to BackendError, got: {:?}",
-            err.field
-        );
-        assert!(
-            err.message.contains("poisoned"),
-            "poison diagnostic should mention the poison, got: {:?}",
-            err.message
-        );
-
-        // Listen port is an atomic; no lock involved.
-        assert_eq!(config.get_listen_port(), before.0);
-
-        // The remaining fields all live behind (possibly poisoned)
-        // `StdRwLock`s. Only `dns_origin_domain` is poisoned by
-        // this test, but read every lock through a helper that
-        // tolerates either state so the assertions are robust.
-        // The point of this test is that the stored values match
-        // the pre-poison, pre-`update` snapshot exactly -- in
-        // particular the listen port (atomic) is unchanged, and
-        // no other field was committed either. Each raw value is
-        // projected into the same `String`-shaped form that
-        // `snapshot()` records so the comparison is valid.
-        fn read_unpoisoned<T>(
-            lock: &StdRwLock<T>,
-        ) -> std::sync::LockResult<std::sync::RwLockReadGuard<'_, T>> {
-            lock.read()
+        for settings in [full, ipv6_dns, NetworkSettings::default()] {
+            assert_eq!(read_back(settings.clone()), settings);
         }
+        for listen_port in [0, 1, 65_535] {
+            let settings = NetworkSettings {
+                listen_port,
+                ..full_settings()
+            };
+            assert_eq!(read_back(settings).listen_port, listen_port);
+        }
+    }
 
-        let bind_addresses: Vec<String> = read_unpoisoned(&config.bind_addresses)
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert_eq!(bind_addresses, before.1);
+    #[test]
+    fn urls_read_back_in_the_form_the_backend_writes() {
+        let settings = NetworkSettings {
+            relays: Some(vec!["https://relay-us.iroh.example".into()]),
+            pkarr_relay: Some("https://pkarr.iroh.example".into()),
+            ..NetworkSettings::default()
+        };
 
-        let relays: Option<Vec<String>> = read_unpoisoned(&config.relays)
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|map| {
-                map.urls::<Vec<_>>()
-                    .into_iter()
-                    .map(|u| u.to_string())
-                    .collect()
-            });
-        assert_eq!(relays, before.2);
+        let written = read_back(settings);
 
-        let dns_endpoint: Option<String> = read_unpoisoned(&config.dns_endpoint)
-            .unwrap_or_else(|e| e.into_inner())
-            .map(|addr| addr.to_string());
-        assert_eq!(dns_endpoint, before.3);
+        assert_eq!(written.relays, Some(vec![VALID_RELAY_A.into()]));
+        assert_eq!(written.pkarr_relay.as_deref(), Some(VALID_PKARR));
+    }
 
-        let dns_origin: Option<String> = read_unpoisoned(&config.dns_origin_domain)
-            .unwrap_or_else(|e| e.into_inner()) // <-- poisoned: the unwrap_or_else branch runs
-            .clone();
-        assert_eq!(dns_origin, before.4);
+    #[test]
+    fn a_setting_that_cannot_be_read_is_named() {
+        let with_dns = |endpoint: &str| NetworkSettings {
+            dns: Some(DnsSettings {
+                endpoint: endpoint.into(),
+                origin_domain: VALID_ORIGIN_DOMAIN.into(),
+            }),
+            ..full_settings()
+        };
+        let with_relays = |urls: &[&str]| NetworkSettings {
+            relays: Some(urls.iter().map(ToString::to_string).collect()),
+            ..full_settings()
+        };
+        let with_addresses = |addresses: &[&str]| NetworkSettings {
+            bind_addresses: addresses.iter().map(ToString::to_string).collect(),
+            ..full_settings()
+        };
+        let with_pkarr = |url: &str| NetworkSettings {
+            pkarr_relay: Some(url.into()),
+            ..full_settings()
+        };
+        use NetworkSettingsField::*;
+        for (settings, field) in [
+            (with_addresses(&["not-an-ip"]), BindAddresses),
+            (with_addresses(&["127.0.0.1", "256.0.0.1"]), BindAddresses),
+            (with_addresses(&[""]), BindAddresses),
+            (with_relays(&["not a url"]), Relays),
+            (with_relays(&["relay.example.com"]), Relays),
+            (with_relays(&[VALID_RELAY_A, "http:// bad url"]), Relays),
+            (with_dns("1.1.1.1"), DnsEndpoint),
+            (with_dns("1.1.1.1:99999"), DnsEndpoint),
+            (with_dns(""), DnsEndpoint),
+            (with_pkarr("pkarr.example.com"), PkarrRelay),
+            (with_pkarr("://no-scheme"), PkarrRelay),
+        ] {
+            let error = NetworkConfig::new(settings.clone()).expect_err("invalid settings");
 
-        let pkarr: Option<String> = read_unpoisoned(&config.pkarr_relay)
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|url| url.to_string());
-        assert_eq!(pkarr, before.5);
+            assert_eq!(error.field, Some(field), "{settings:?}");
+            assert!(!error.message.is_empty());
+        }
     }
 }
