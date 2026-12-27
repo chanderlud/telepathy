@@ -1,8 +1,9 @@
 //! The findings are in docs/findings/2026-12-01-core-race-hunt/state_lifecycle.md.
 
 use crate::common::{
-    CallbackSpec, DEFAULT_SAMPLE_RATE, MANAGER_BOUND, ManagerLifecycle, RecordingTelepathyHandle,
-    SessionStatusProbe, build_client, build_client_with, call_state_snapshot,
+    CallbackCapturingAudioHost, CallbackSpec, DEFAULT_SAMPLE_RATE, InputSampleRateGate,
+    MANAGER_BOUND, ManagerLifecycle, RecordingTelepathyHandle, SessionStatusProbe,
+    StreamErrorProbe, build_client, build_client_with, call_state_snapshot,
     in_process_network_config, init_test_tracing, observe, shared_address_lookup, shared_relay_map,
     unstarted_handle, wait_for_connected, wait_for_sessions, wait_for_slot_idle,
 };
@@ -109,6 +110,90 @@ async fn repeated_readiness_waits_follow_identity_changes_without_duplicate_star
             "Starting", "Active", "Stopped", "Starting", "Active", "Stopped"
         ],
     );
+}
+
+/// A worker that panicked may leave a published session nobody reads. Every session of that
+/// manager lifetime ends with it, and the next lifetime connects the contacts again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_panics_restarts_the_manager_and_every_session() {
+    init_test_tracing();
+    let codec = CodecConfig::new(true, true, 5.0);
+    let mut keys = [(); 3].map(|()| SecretKey::generate());
+    // The client dials, and the lower key keeps the connection it dialed.
+    keys.sort_by_key(SecretKey::public);
+    let [key, caller_key, bystander_key] = keys;
+    let contact = |name: &str, key: &SecretKey| {
+        Contact::new(name.to_string(), key.public().to_string()).unwrap()
+    };
+    let me = contact("Ife Bankole", &key);
+    let (caller, bystander) = (
+        contact("Mei Tanaka", &caller_key),
+        contact("Björn", &bystander_key),
+    );
+    let device = InputSampleRateGate::default();
+    device.release();
+    let log = ManagerStateLog::default();
+    let states = {
+        let log = log.clone();
+        observe(move |state: ManagerState| {
+            log.record(format!("{state:?}"));
+            Box::pin(async {})
+        })
+    };
+    let client = build_client_with(
+        shared_relay_map(),
+        key,
+        vec![caller.clone(), bystander.clone()],
+        &codec,
+        CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
+            .with_input_sample_rate_gate(device.clone()),
+        Arc::default(),
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            manager_state: Some(states),
+            ..Default::default()
+        },
+    )
+    .await;
+    let peer = async |key| {
+        let host = MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        );
+        build_client(
+            shared_relay_map(),
+            key,
+            vec![me.clone()],
+            &codec,
+            host,
+            Arc::default(),
+        )
+        .await
+    };
+    let caller_client = peer(caller_key).await;
+    let bystander_client = peer(bystander_key).await;
+    // The next manager lifetime dials the contacts that were started.
+    client.telepathy.start_session(&caller).await;
+    client.telepathy.start_session(&bystander).await;
+    wait_for_sessions(&client, &caller, &caller_client, &me).await;
+    wait_for_sessions(&client, &bystander, &bystander_client, &me).await;
+    let bystander_id = bystander.get_peer_id();
+    let before = client.telepathy.session_id(&bystander_id).await.unwrap();
+
+    device.release_panicking_one();
+    caller_client.telepathy.start_call(&me).await.unwrap();
+
+    let heard = wait_for_states(&log, 6).await;
+    assert_eq!(heard[2..], ["Stopped", "Failed", "Starting", "Active"]);
+    wait_for_sessions(&client, &bystander, &bystander_client, &me).await;
+    let after = client.telepathy.session_id(&bystander_id).await;
+    assert_ne!(after, Some(before), "no session outlives its manager");
+
+    client.telepathy.shutdown().await;
+    caller_client.telepathy.shutdown().await;
+    bystander_client.telepathy.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
