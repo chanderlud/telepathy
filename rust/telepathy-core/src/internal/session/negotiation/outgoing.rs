@@ -7,7 +7,7 @@ use super::{
 };
 use crate::internal::Result;
 use crate::internal::call::session_stopped_notice;
-use crate::internal::call::slot::{CallSlotState, OutgoingSlotDecision, PendingDirectCallSlot};
+use crate::internal::call::slot::{CallId, CallSlotState, OwnOffer};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::error::{
     CallEndMessage, peer_busy_message, peer_goodbye_reason_message, peer_no_response_message,
@@ -17,7 +17,7 @@ use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::room::RoomIdentity;
 use crate::internal::session::Sessions;
-use crate::internal::session::idle::{SessionIo, SessionStep};
+use crate::internal::session::idle::{SessionIo, SessionStep, send_withdrawals};
 use crate::internal::{HELLO_TIMEOUT, OFFER_ANSWER_MARGIN};
 use crate::types::Contact;
 use std::time::Duration;
@@ -42,11 +42,12 @@ where
         io: &mut SessionIo<'_>,
         args: &OutgoingCallArgs<'_>,
         call_state: &mut EarlyCallState,
-        pending_slot: &mut Option<PendingDirectCallSlot>,
+        call: Option<CallId>,
         message: ProtocolMessage,
         offer: LiveOffer,
     ) -> Result<HelloResponse> {
-        let is_in_room = args.room.is_some();
+        let room = args.leg.room();
+        let is_in_room = room.is_some();
         let hello_deadline = offer.deadline;
         match message {
             ProtocolMessage::HelloAck { audio_header, .. } => {
@@ -65,7 +66,7 @@ where
                 // tiebreaker. Starting the call here would end it with the session, so
                 // hold the answer until the dial lands (the offer is then re-driven on
                 // the replacement, where the callee's answer carries over) or fails.
-                if !is_in_room
+                if let Some(call) = call
                     && self
                         .winning_dial_in_flight(io.directory, args.contact.peer_id)
                         .await
@@ -75,7 +76,7 @@ where
                     let hung_up = select! {
                         _ = self.wait_for_winning_dial(io.directory, peer) => false,
                         _ = io.state.stop_session.cancelled() => false,
-                        _ = self.call_slot.hang_up_requested(args.contact.peer_id) => true,
+                        _ = self.call_slot.wait_until_over(call) => true,
                     };
                     let replaced = io.state.stop_session.is_cancelled()
                         || !io.directory.is_current(peer, io.state.id).await;
@@ -85,22 +86,25 @@ where
                     }
                     if hung_up {
                         _ = io.send.enqueue(&ProtocolMessage::goodbye());
+                        io.directory
+                            .withdrawn()
+                            .mark_sent(peer, offer.offer_id, io.state.id);
                         return Ok(HelloResponse::EndedSilently);
                     }
                 }
 
                 call_state.remote_configuration = audio_header;
                 match self
-                    .perform_call_handshake_dispatch(
-                        io,
-                        pending_slot,
-                        call_state.clone(),
-                        args.room,
-                        None,
-                    )
+                    .perform_call_handshake_dispatch(io, call, call_state.clone(), room, None)
                     .await?
                 {
                     HandshakeDispatch::Completed | HandshakeDispatch::SessionLost => {
+                        // A user who hung up before the call started was reported by a goodbye.
+                        io.directory.withdrawn().mark_sent(
+                            args.contact.peer_id,
+                            offer.offer_id,
+                            io.state.id,
+                        );
                         io.keep_alive.reset();
                         Ok(HelloResponse::Completed)
                     }
@@ -122,27 +126,27 @@ where
                     }
                     _ => None,
                 };
-                let own_call = pending_slot
-                    .as_ref()
-                    .and_then(|slot| slot.release_snapshot());
-                if let (Some(deadline), Some(own_call)) = (replacement_deadline, own_call) {
+                if let (Some(deadline), Some(call)) = (replacement_deadline, call) {
                     let wait = select! {
-                                            wait = self.wait_for_pending_outgoing_replacement(
-                    io.directory, args.contact.peer_id,
-                                                io.state.id,
-                                                own_call,
-                                                deadline,
-                                                true,
-                                            ) => wait,
-                                            _ = self.call_slot.hang_up_requested(args.contact.peer_id) => {
-                                                info!(event = "end_call_notified_waiting_replacement");
-                                                return Ok(HelloResponse::EndedSilently);
-                                            }
-                                            _ = io.state.stop_session.cancelled() => {
-                                                info!(event = "session_stopped_waiting_replacement");
-                                                return Ok(HelloResponse::SessionStopped);
-                                            }
-                                        };
+                        // The wait ends with the call too, so the hang-up is checked first.
+                        biased;
+                        _ = self.call_slot.wait_until_over(call) => {
+                            info!(event = "end_call_notified_waiting_replacement");
+                            return Ok(HelloResponse::EndedSilently);
+                        }
+                        _ = io.state.stop_session.cancelled() => {
+                            info!(event = "session_stopped_waiting_replacement");
+                            return Ok(HelloResponse::SessionStopped);
+                        }
+                        wait = self.wait_for_pending_outgoing_replacement(
+                            io.directory,
+                            args.contact.peer_id,
+                            io.state.id,
+                            call,
+                            deadline,
+                            true,
+                        ) => wait,
+                    };
                     match wait {
                         PendingOutgoingWait::Replaced => {
                             info!(event = "goodbye_superseded_by_replacement", peer.id = %args.contact.peer_id);
@@ -199,6 +203,19 @@ where
                 offer_id: their_offer,
                 ..
             } => {
+                // The peer hung up on it already, on a connection that waits behind this one.
+                // It answers this side's offer then.
+                let known = io.directory.incoming_offers();
+                if known
+                    .receive(args.contact.peer_id, their_offer)
+                    .is_withdrawn()
+                {
+                    info!(
+                        event = "crossed_offer_already_withdrawn",
+                        offer.id = their_offer
+                    );
+                    return Ok(HelloResponse::Continue);
+                }
                 info!(event = "simultaneous_dial_detected_yielding");
                 if !audio_header.is_valid() {
                     warn!(event = "invalid_audio_header_rejected");
@@ -217,28 +234,13 @@ where
                 if !is_in_room {
                     io.void_offers.mark(offer.offer_id);
                 }
-                // Calling this peer is the user's consent to its offer, for as
-                // long as this call lasts.
-                if let Some(own_call) = pending_slot
-                    .as_ref()
-                    .and_then(|slot| slot.release_snapshot())
-                {
-                    io.directory
-                        .accept_incoming(
-                            args.contact.peer_id,
-                            io.state.id,
-                            their_offer,
-                            Some(own_call),
-                        )
-                        .await;
-                }
 
                 match self
                     .perform_call_handshake_dispatch(
                         io,
-                        pending_slot,
+                        call,
                         call_state.clone(),
-                        args.room,
+                        room,
                         Some(their_offer),
                     )
                     .await?
@@ -278,39 +280,30 @@ where
     ) -> Result<OutgoingNegotiationOutcome> {
         let peer = args.contact.peer_id;
         let call_slot = &self.call_slot;
-        let is_in_room = args.room.is_some();
-        let mut pending_slot = None;
 
         // Honor cancellation before acquiring any pending direct-call slot
         if io.state.stop_session.is_cancelled() {
             info!(event = "outgoing_call_cancelled_before_acquire");
             return Ok(OutgoingNegotiationOutcome::SessionStopped);
-        } else if is_in_room {
-            if call_slot.current() != CallSlotState::RoomCall {
+        }
+        let call = match args.leg {
+            OutgoingLeg::Room(_) if call_slot.current() == CallSlotState::RoomCall => None,
+            OutgoingLeg::Room(_) => {
                 warn!(event = "outgoing_room_call_without_room_slot");
                 return Ok(OutgoingNegotiationOutcome::CallEnded);
             }
-        } else {
-            match io
-                .directory
-                .reserve_outgoing(peer, io.state.id, io.state.stop_session.clone())
-                .await
-            {
-                OutgoingSlotDecision::SessionStopped => {
-                    info!(event = "outgoing_call_cancelled_before_acquire");
-                    return Ok(OutgoingNegotiationOutcome::SessionStopped);
-                }
+            OutgoingLeg::Direct(id) => {
                 // The call this start was for is over, which its end has reported, or the
                 // replacement of this session re-drives it.
-                OutgoingSlotDecision::StaleSession | OutgoingSlotDecision::Busy => {
+                if !io.directory.may_place(peer, io.state.id, id).await {
                     info!(event = "outgoing_call_skipped_without_slot", peer.id = %peer);
                     return Ok(OutgoingNegotiationOutcome::CallEnded);
                 }
-                OutgoingSlotDecision::Acquired(slot) => pending_slot = Some(slot),
+                Some(id)
             }
-        }
+        };
 
-        let response = match self.offer_call(io, &args, &mut pending_slot).await {
+        let response = match self.offer_call(io, &args, call).await {
             // The candidate places the call, or its end reports the call's.
             Ok(HelloResponse::LeftToCandidate) => {
                 return Ok(OutgoingNegotiationOutcome::SessionStopped);
@@ -318,6 +311,10 @@ where
             // The session-error path ends the call, unless a collision replacement has
             // installed and re-drives it.
             Err(error) if error.is_session_critical() => return Err(error),
+            // The call has run and ended by itself.
+            Ok(HelloResponse::Completed) => {
+                return Ok(OutgoingNegotiationOutcome::HandshakeComplete);
+            }
             response => response,
         };
         let notice = match &response {
@@ -326,37 +323,62 @@ where
             Ok(_) => session_stopped_notice(),
         };
         // A room leg holds no slot and ends without a report.
-        io.directory
-            .release_pending(peer, io.state.id, &mut pending_slot, Some(notice))
-            .await;
+        if let Some(call) = call {
+            io.directory
+                .settle(peer, io.state.id, call, false, notice)
+                .await;
+        }
         Ok(match response? {
-            HelloResponse::Completed => OutgoingNegotiationOutcome::HandshakeComplete,
             HelloResponse::SessionStopped => OutgoingNegotiationOutcome::SessionStopped,
             _ => OutgoingNegotiationOutcome::CallEnded,
         })
     }
 
-    /// Sends the offer and waits until it is answered or over. The caller releases a slot
-    /// left in `pending_slot` and reports the end.
+    /// Resolves once `call` is over, because the user hung up. A room leg has no call.
+    pub(super) async fn call_over(&self, call: Option<CallId>) {
+        match call {
+            Some(call) => self.call_slot.wait_until_over(call).await,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Sends the offer and waits until it is answered or over. The caller ends a `call` that
+    /// never became active.
     async fn offer_call(
         &self,
         io: &mut SessionIo<'_>,
         args: &OutgoingCallArgs<'_>,
-        pending_slot: &mut Option<PendingDirectCallSlot>,
+        call: Option<CallId>,
     ) -> Result<HelloResponse> {
         let peer = args.contact.peer_id;
-        let is_in_room = args.room.is_some();
+        let room = args.leg.room();
+        let is_in_room = room.is_some();
         let other_ringtone = self.audio.custom_ringtone();
-        let owner = pending_slot
-            .as_ref()
-            .and_then(|slot| slot.release_snapshot());
-        let offer_id = io
-            .directory
-            .offers()
-            .offer_for(owner.map(|owner| owner.generation));
-        let Some(mut call_state) = self.early_state(io, peer, args.room, owner).await? else {
-            info!(event = "outgoing_room_leg_without_room", peer.id = %peer);
+        // A room leg makes an offer of its own.
+        let own_offer = match call {
+            Some(call) => self.call_slot.own_offer(call),
+            None => Some(OwnOffer::new()),
+        };
+        // The user hung up before anything was sent.
+        let Some(own_offer) = own_offer else {
             return Ok(HelloResponse::EndedSilently);
+        };
+        let offer_id = own_offer.id;
+        let mut hello_deadline = own_offer.deadline;
+        let mut call_state = match self.early_state(io, peer, room, call).await {
+            Ok(Some(call_state)) => call_state,
+            Ok(None) => {
+                info!(event = "outgoing_room_leg_without_room", peer.id = %peer);
+                return Ok(HelloResponse::EndedSilently);
+            }
+            Err(error) => {
+                // The call ends here. The peer may still ring for the offer that an earlier
+                // session sent, unless yet another session takes it over.
+                if own_offer.sent && io.directory.is_current(peer, io.state.id).await {
+                    _ = io.send.enqueue(&ProtocolMessage::Withdraw { offer_id });
+                }
+                return Err(error);
+            }
         };
         // The caller waits strictly longer than the callee's window, so the callee
         // normally decides expiry and says so. A ringtone extends it further: the
@@ -368,10 +390,17 @@ where
             } else {
                 Default::default()
             };
+        // A withdrawal names an earlier offer, so the peer has to read it before this one.
+        send_withdrawals(io.send, io.directory, peer, io.state);
+        // The user may have hung up during the setup.
+        if call.is_some_and(|call| !self.call_slot.sending_own_offer(call)) {
+            info!(event = "outgoing_call_over_before_its_offer", peer.id = %peer);
+            return Ok(HelloResponse::EndedSilently);
+        }
         let hello_end = io.send.enqueue(&ProtocolMessage::Hello {
             ringtone: other_ringtone,
             audio_header: call_state.capture.header().clone(),
-            room_hash: args.room.map(|room| room.hash),
+            room_hash: room.map(|room| room.hash),
             offer_id,
         })?;
         info!(event = "outgoing_negotiation_waiting_hello_ack", peer.id = %peer, offer.id = offer_id);
@@ -379,9 +408,8 @@ where
         // ringtone or chat ahead of it can delay. A re-drive of the same offer on a
         // collision replacement keeps it from the start, and messages that keep the
         // negotiation going (KeepAlive in particular) never restart it.
-        let mut hello_deadline = io.directory.offers().recorded_deadline(offer_id);
         let offering = Offering::new(
-            CallKind::of_offer(args.room.map(|room| room.hash)),
+            CallKind::of_offer(room.map(|room| room.hash)),
             offer_id,
             self.runtime.peer_id().await < peer,
         );
@@ -416,20 +444,25 @@ where
                     info!(event = "room_goodbye_grace_elapsed", peer.id = %peer);
                     return Ok(HelloResponse::EndedSilently);
                 }
-                _ = self.call_slot.hang_up_requested(peer) => {
+                _ = self.call_over(call) => {
                     info!(event = "end_call_notified_waiting_hello_ack");
                     // When our own collision winner replaced this session, tell the callee
                     // so it keeps its prompt for the call re-driven on the replacement.
                     if io.state.was_replaced_by_outbound() {
                         _ = io.send.enqueue(&session_stopped_goodbye(io.state));
                     } else {
+                        io.directory
+                            .withdrawn()
+                            .mark_sent(peer, offer_id, io.state.id);
                         io.send.enqueue(&ProtocolMessage::Withdraw { offer_id })?;
                     }
                     return Ok(HelloResponse::EndedSilently);
                 }
                 _ = io.send.written(hello_end), if hello_deadline.is_none() => {
-                    hello_deadline =
-                        Some(io.directory.offers().deadline_for(offer_id, hello_timeout));
+                    hello_deadline = Some(match call {
+                        Some(call) => self.call_slot.own_offer_deadline(call, hello_timeout),
+                        None => Instant::now() + hello_timeout,
+                    });
                 }
                 result = async {
                     let message = io.recv.next();
@@ -511,7 +544,7 @@ where
                                     io,
                                     args,
                                     &mut call_state,
-                                    pending_slot,
+                                    call,
                                     message,
                                     live_offer,
                                 )
@@ -584,7 +617,7 @@ where
                     offer_id: offering.offer_id(),
                 })?;
                 io.void_offers.mark(offering.offer_id());
-                if args.room.is_some() {
+                if args.leg.room().is_some() {
                     HelloResponse::EndedSilently
                 } else {
                     // The peer offered a room, so it is in one.
@@ -598,7 +631,25 @@ where
 /// Per-call inputs for [`Sessions::negotiate_outgoing_call`].
 pub(in crate::internal::session) struct OutgoingCallArgs<'a> {
     pub(in crate::internal::session) contact: &'a Contact,
-    pub(in crate::internal::session) room: Option<RoomIdentity>,
+    pub(in crate::internal::session) leg: OutgoingLeg,
+}
+
+/// What an outgoing offer is for.
+#[derive(Clone, Copy)]
+pub(in crate::internal::session) enum OutgoingLeg {
+    /// The user's own call.
+    Direct(CallId),
+    /// A member's leg of the room the user is in.
+    Room(RoomIdentity),
+}
+
+impl OutgoingLeg {
+    fn room(self) -> Option<RoomIdentity> {
+        match self {
+            Self::Direct(_) => None,
+            Self::Room(room) => Some(room),
+        }
+    }
 }
 
 /// The offer an outgoing negotiation is waiting on.

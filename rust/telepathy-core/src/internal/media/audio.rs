@@ -1,5 +1,5 @@
 use crate::internal::Result;
-use crate::internal::call::slot::{CallSlot, CallSlotSnapshot};
+use crate::internal::call::slot::{CallId, CallSlot};
 use crate::internal::error::{AudioStreamDirection, AudioStreamError};
 use crate::internal::media::{AudioControls, CapturePlan, CodecOptions, StatisticsCollectorState};
 use crate::internal::messages::AudioHeader;
@@ -79,7 +79,7 @@ impl StagedCallInput {
     /// Moves the staged input into the call slot `owner` just acquired. Runs
     /// inside a directory turn, so it never waits.
     #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
-    pub(crate) fn install(&self, call_slot: &CallSlot, owner: CallSlotSnapshot) {
+    pub(crate) fn install(&self, call_slot: &CallSlot, owner: CallId) {
         #[cfg(target_family = "wasm")]
         {
             let staged = self
@@ -115,7 +115,7 @@ impl<H: AudioHost> AudioDevices<H> {
     #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
     pub(crate) async fn setup_input(
         &self,
-        owner: CallSlotSnapshot,
+        owner: CallId,
         plan: &CapturePlan,
         codec_options: CodecOptions,
         statistics_state: &StatisticsCollectorState,
@@ -223,7 +223,7 @@ impl<H: AudioHost> AudioDevices<H> {
     /// `owner` is the call slot the setup is for, if the caller knows it.
     pub(crate) async fn plan_call_capture(
         &self,
-        owner: Option<CallSlotSnapshot>,
+        owner: Option<CallId>,
     ) -> Result<Arc<CapturePlan>> {
         let codec = &self.controls.codec_config;
         let codec_options = (
@@ -236,17 +236,14 @@ impl<H: AudioHost> AudioDevices<H> {
 
     /// Reads the microphone settings for a room. Every member's leg announces
     /// this plan, because the room opens one input for all of them.
-    pub(crate) async fn plan_room_capture(
-        &self,
-        owner: CallSlotSnapshot,
-    ) -> Result<Arc<CapturePlan>> {
+    pub(crate) async fn plan_room_capture(&self, owner: CallId) -> Result<Arc<CapturePlan>> {
         self.plan_capture(Some(owner), ROOM_CODEC).await
     }
 
     #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
     async fn plan_capture(
         &self,
-        owner: Option<CallSlotSnapshot>,
+        owner: Option<CallId>,
         (codec_enabled, vbr, residual_bits): CodecOptions,
     ) -> Result<Arc<CapturePlan>> {
         // The web build opens the microphone here, except for an outgoing start,
@@ -296,7 +293,7 @@ impl<H: AudioHost> AudioDevices<H> {
     /// once its rate is known. An owner that lost the slot meanwhile gets no
     /// error: its negotiation checks that itself and ends as the loss requires.
     #[cfg(target_family = "wasm")]
-    async fn ensure_web_input(&self, owner: Option<CallSlotSnapshot>) -> Result<u32> {
+    async fn ensure_web_input(&self, owner: Option<CallId>) -> Result<u32> {
         if let Some(sample_rate) = self.call_slot.web_input_sample_rate() {
             return Ok(sample_rate);
         }

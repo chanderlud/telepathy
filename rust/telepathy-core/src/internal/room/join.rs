@@ -253,7 +253,7 @@ fn log_joining_room_controllers(count: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::internal::call::slot::{CallSlot, CallSlotState};
+    use crate::internal::call::slot::CallSlot;
     use crate::internal::room::RoomRegistry;
     use std::pin::pin;
     use std::task::{Context, Waker};
@@ -262,7 +262,8 @@ mod tests {
     async fn shutdown_while_waiting_for_registration_leaves_release_to_caller() {
         let handles = Mutex::default();
         let drain = handles.lock().await;
-        let rooms = RoomRegistry::new(&CallSlot::default());
+        let slot = CallSlot::default();
+        let rooms = RoomRegistry::new(&slot);
         let operation = CancellationToken::new();
         let join = rooms.begin_join(&[], &operation).unwrap();
         let cancel = join.cancellation();
@@ -277,6 +278,6 @@ mod tests {
         assert!(handles.lock().await.is_empty());
         drop(join);
         let retry = rooms.begin_join(&[], &operation).unwrap();
-        assert_eq!(retry.owner().state, CallSlotState::RoomCall);
+        assert!(slot.is_current(retry.owner()));
     }
 }

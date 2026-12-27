@@ -2,7 +2,7 @@
 //! network workers and the statistics collector, and stops and joins them as one.
 
 use crate::internal::Result;
-use crate::internal::call::slot::CallSlotSnapshot;
+use crate::internal::call::slot::CallId;
 use crate::internal::callbacks::CoreStatisticsCallback;
 use crate::internal::error::{AudioStreamError, Error};
 use crate::internal::media::audio::{AudioDevices, InputHelper, OutputHelper, loopback};
@@ -47,7 +47,7 @@ impl<H: AudioHost + Clone> AudioDevices<H> {
     /// latency and bandwidth.
     pub(crate) async fn start_call_audio<S>(
         &self,
-        owner: CallSlotSnapshot,
+        owner: CallId,
         call_state: &EarlyCallState,
         session: Option<&Arc<SessionState>>,
         end_call: &Arc<Notify>,

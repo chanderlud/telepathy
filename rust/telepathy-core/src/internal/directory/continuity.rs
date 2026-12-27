@@ -1,7 +1,6 @@
-//! Offer continuity across a collision replacement: the pending outgoing offer
-//! and its deadline, withdrawn offers still worth delivering, the callee's
-//! record of each peer's offers and our dials still connecting.
-use super::prompts::PARKED_ACCEPT_TRANSFER_TIMEOUT;
+//! Offer continuity across a collision replacement: withdrawn offers still worth
+//! delivering, the callee's record of each peer's offers and our dials still connecting.
+use super::prompt_limit::PromptLimits;
 use crate::internal::HELLO_TIMEOUT;
 use iroh::PublicKey;
 use std::collections::{HashMap, VecDeque};
@@ -14,110 +13,86 @@ use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
 
-/// The pending outgoing direct call's offer: its id and the caller's deadline,
-/// fixed at the first `Hello` write.
-#[derive(Clone, Copy)]
-struct OutgoingOffer {
-    generation: u64,
-    offer_id: u64,
-    deadline: Option<Instant>,
-}
+/// How long an accepted answer or a withdrawal stays worth delivering to a re-driven
+/// offer; matches the callee's offer window.
+pub(crate) const REDRIVE_WINDOW: Duration = HELLO_TIMEOUT;
 
-/// The offer of the pending outgoing direct call, keyed by its call-slot generation.
-#[derive(Clone, Default)]
-pub(crate) struct OutgoingOffers {
-    current: Arc<StdMutex<Option<OutgoingOffer>>>,
-}
-
-impl OutgoingOffers {
-    /// Returns the offer id for the pending outgoing call with slot `generation`. A call
-    /// re-driven on a collision replacement keeps its generation and so its offer id;
-    /// a new call gets a fresh one.
-    pub(crate) fn offer_for(&self, generation: Option<u64>) -> u64 {
-        let mut current = self.current.lock().unwrap();
-        if let (Some(generation), Some(held)) = (generation, *current)
-            && held.generation == generation
-        {
-            return held.offer_id;
-        }
-        let offer_id = Uuid::new_v4().as_u64_pair().0;
-        if let Some(generation) = generation {
-            *current = Some(OutgoingOffer {
-                generation,
-                offer_id,
-                deadline: None,
-            });
-        }
-        offer_id
-    }
-
-    /// The caller's deadline for `offer_id`: `window` from the first call, which the
-    /// caller makes right after its first `Hello` write, and the same instant for a
-    /// re-drive of the same offer. Offers that are not tracked (room calls) get a
-    /// deadline from now.
-    pub(crate) fn deadline_for(&self, offer_id: u64, window: Duration) -> Instant {
-        let mut current = self.current.lock().unwrap();
-        match current.as_mut() {
-            Some(held) if held.offer_id == offer_id => {
-                *held.deadline.get_or_insert_with(|| Instant::now() + window)
-            }
-            _ => Instant::now() + window,
-        }
-    }
-
-    /// The caller's deadline for `offer_id`, if an earlier `Hello` for it was written.
-    pub(crate) fn recorded_deadline(&self, offer_id: u64) -> Option<Instant> {
-        self.current
-            .lock()
-            .unwrap()
-            .filter(|held| held.offer_id == offer_id)
-            .and_then(|held| held.deadline)
-    }
-
-    /// The offer id of the pending outgoing call with slot `generation`, once its
-    /// negotiation has assigned one.
-    pub(crate) fn offer_id_for(&self, generation: u64) -> Option<u64> {
-        self.current
-            .lock()
-            .unwrap()
-            .filter(|held| held.generation == generation)
-            .map(|held| held.offer_id)
-    }
-}
-
-/// Offers the user hung up on, per peer, with when they were withdrawn. A
-/// replacement session sends a `Withdraw` for each, because the hang-up may never
-/// have reached the peer while a collision replaced the session that carried it.
+/// Offers the user hung up on, per peer. The hang-up may never have reached the peer when a
+/// collision replaces the session that carried it. So two sessions of the peer send a
+/// `Withdraw` for each, while the peer's prompt can still be open: the one that is there and
+/// the next. More would only repeat it, and an older app that is dialing ends its own call on
+/// any `Withdraw`.
 #[derive(Clone, Default)]
 pub(crate) struct WithdrawnOffers {
     inner: Arc<StdMutex<HashMap<PublicKey, Vec<Withdrawal>>>>,
+    recorded: Arc<Notify>,
 }
 
-/// An offer id and when the user withdrew it.
-type Withdrawal = (u64, Instant);
+struct Withdrawal {
+    offer_id: u64,
+    at: Instant,
+    /// The first session that told the peer.
+    sent_on: Option<Uuid>,
+}
 
 impl WithdrawnOffers {
     pub(crate) fn record(&self, peer: PublicKey, offer_id: u64) {
         let mut inner = self.inner.lock().unwrap();
         let withdrawn = inner.entry(peer).or_default();
-        withdrawn.retain(|(held, at)| {
-            *held != offer_id && at.elapsed() < PARKED_ACCEPT_TRANSFER_TIMEOUT
+        withdrawn.retain(|held| held.offer_id != offer_id && held.at.elapsed() < REDRIVE_WINDOW);
+        withdrawn.push(Withdrawal {
+            offer_id,
+            at: Instant::now(),
+            sent_on: None,
         });
-        withdrawn.push((offer_id, Instant::now()));
+        drop(inner);
+        self.recorded.notify_waiters();
     }
 
-    /// Takes the withdrawals for `peer` that are still worth sending: after the
-    /// offer window the peer's prompt has expired on its own.
-    pub(crate) fn take(&self, peer: PublicKey) -> Vec<u64> {
-        self.inner
-            .lock()
-            .unwrap()
-            .remove(&peer)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(_, at)| at.elapsed() < PARKED_ACCEPT_TRANSFER_TIMEOUT)
-            .map(|(offer_id, _)| offer_id)
-            .collect()
+    /// The withdrawals `session` has not sent to `peer` yet. It has to send them now.
+    pub(crate) fn take_unsent(&self, peer: PublicKey, session: Uuid) -> Vec<u64> {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(withdrawn) = inner.get_mut(&peer) else {
+            return Vec::new();
+        };
+        let mut unsent = Vec::new();
+        withdrawn.retain_mut(|held| {
+            if held.at.elapsed() >= REDRIVE_WINDOW {
+                return false;
+            }
+            if held.sent_on == Some(session) {
+                return true;
+            }
+            unsent.push(held.offer_id);
+            held.sent_on.replace(session).is_none()
+        });
+        unsent
+    }
+
+    /// Resolves with [`Self::take_unsent`] once there is any. Dropping the future loses none.
+    pub(crate) async fn next_unsent(&self, peer: PublicKey, session: Uuid) -> Vec<u64> {
+        loop {
+            let recorded = self.recorded.notified();
+            tokio::pin!(recorded);
+            recorded.as_mut().enable();
+            let unsent = self.take_unsent(peer, session);
+            if !unsent.is_empty() {
+                return unsent;
+            }
+            recorded.await;
+        }
+    }
+
+    /// `session` told `peer` in another way that the user left the call of `offer_id`.
+    pub(crate) fn mark_sent(&self, peer: PublicKey, offer_id: u64, session: Uuid) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(withdrawn) = inner.get_mut(&peer) {
+            withdrawn.retain_mut(|held| {
+                held.offer_id != offer_id
+                    || held.sent_on == Some(session)
+                    || held.sent_on.replace(session).is_none()
+            });
+        }
     }
 
     /// Forgets `peer`'s withdrawals, when the contact is retired.
@@ -146,12 +121,35 @@ pub(crate) struct IncomingOffer {
     /// When the offer's prompt expires: `HELLO_TIMEOUT` from first receipt.
     pub(crate) deadline: Instant,
     withdrawn: bool,
+    declined: bool,
 }
 
 impl IncomingOffer {
     pub(crate) fn is_withdrawn(&self) -> bool {
         self.withdrawn
     }
+
+    /// How the offer is over, if it is. `deadline` is when it expires, which can be earlier
+    /// than the one in this record.
+    pub(crate) fn over(&self, deadline: Instant) -> Option<OfferOver> {
+        if self.withdrawn {
+            Some(OfferOver::Withdrawn)
+        } else if self.declined {
+            Some(OfferOver::Declined)
+        } else {
+            (Instant::now() >= deadline).then_some(OfferOver::Expired)
+        }
+    }
+}
+
+/// Why a peer's offer can no longer ask the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OfferOver {
+    Withdrawn,
+    /// The user declined it. The caller may not know yet, because no session was there to
+    /// tell it.
+    Declined,
+    Expired,
 }
 
 #[derive(Clone, Copy)]
@@ -163,9 +161,11 @@ struct IncomingOfferRecord {
 
 /// The callee's record of each peer's offers: one deadline per offer, from the
 /// first time any session of the peer received its `Hello`, kept across
-/// re-drives, prompt transfers and deferred candidates.
+/// re-drives, prompt transfers and deferred candidates. It also decides when the peer's next
+/// offer may ask the user (see [`PromptLimits`]).
 #[derive(Clone, Default)]
 pub(crate) struct IncomingOffers {
+    limits: PromptLimits,
     inner: Arc<StdMutex<HashMap<PublicKey, VecDeque<IncomingOfferRecord>>>>,
 }
 
@@ -180,6 +180,28 @@ impl IncomingOffers {
     /// Records that the caller withdrew `offer_id`.
     pub(crate) fn withdraw(&self, peer: PublicKey, offer_id: u64) {
         self.upsert(peer, offer_id, |offer| offer.withdrawn = true);
+    }
+
+    /// Records that the user declined `offer_id`.
+    pub(crate) fn declined(&self, peer: PublicKey, offer_id: u64) {
+        self.upsert(peer, offer_id, |offer| offer.declined = true);
+        self.limits.declined(peer, Instant::now());
+    }
+
+    /// Records that the user let an offer of `peer` expire.
+    pub(crate) fn unanswered(&self, peer: PublicKey) {
+        self.limits.declined(peer, Instant::now());
+    }
+
+    /// Records that the user accepted an offer of `peer` or called it, so it may prompt
+    /// again at once.
+    pub(crate) fn accepted(&self, peer: PublicKey) {
+        self.limits.lift(peer);
+    }
+
+    /// Claims a prompt for `peer` unless the user turned it down a moment ago.
+    pub(crate) fn may_prompt(&self, peer: PublicKey) -> bool {
+        self.limits.open(peer, Instant::now())
     }
 
     fn upsert(
@@ -207,6 +229,7 @@ impl IncomingOffers {
                     offer: IncomingOffer {
                         deadline: now + HELLO_TIMEOUT,
                         withdrawn: false,
+                        declined: false,
                     },
                 });
                 records.len() - 1
@@ -217,9 +240,10 @@ impl IncomingOffers {
         record.offer
     }
 
-    /// Forgets `peer`'s offers, when the contact is retired.
+    /// Forgets `peer`'s offers and its pause, when the contact is retired.
     pub(crate) fn clear_peer(&self, peer: PublicKey) {
         self.inner.lock().unwrap().remove(&peer);
+        self.limits.lift(peer);
     }
 
     pub(crate) fn clear_all(&self) {
@@ -282,6 +306,7 @@ impl Drop for InFlightDial {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::FutureExt;
     use iroh::SecretKey;
 
     const OFFER: u64 = 0x5f3a_9c1e_d2b4_8e07;
@@ -302,5 +327,32 @@ mod tests {
             offers.withdraw(peer, OFFER + later);
         }
         assert!(!offers.receive(peer, OFFER).is_withdrawn());
+    }
+
+    /// The session that is there and the next one send a withdrawal once each. One that waits
+    /// hears of it.
+    #[tokio::test]
+    async fn two_sessions_send_a_withdrawal_once_each() {
+        let withdrawn = WithdrawnOffers::default();
+        let peer = SecretKey::generate().public();
+        let other_peer = SecretKey::generate().public();
+        let (carried, replacement) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut waiting = std::pin::pin!(withdrawn.next_unsent(peer, replacement));
+        assert!(waiting.as_mut().now_or_never().is_none());
+
+        withdrawn.record(peer, OFFER);
+        withdrawn.mark_sent(peer, OFFER, carried);
+
+        assert_eq!(waiting.await, [OFFER]);
+        for session in [carried, replacement, Uuid::new_v4()] {
+            assert!(withdrawn.take_unsent(peer, session).is_empty());
+        }
+
+        withdrawn.record(peer, OFFER);
+        assert!(withdrawn.take_unsent(other_peer, carried).is_empty());
+        assert_eq!(withdrawn.take_unsent(peer, carried), [OFFER]);
+        assert!(withdrawn.take_unsent(peer, carried).is_empty());
+        assert_eq!(withdrawn.take_unsent(peer, replacement), [OFFER]);
+        assert!(withdrawn.take_unsent(peer, Uuid::new_v4()).is_empty());
     }
 }

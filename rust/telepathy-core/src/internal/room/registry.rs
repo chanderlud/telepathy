@@ -1,7 +1,7 @@
 //! Per-handle room admission, publication and teardown. The manager and
 //! controller share snapshots and signals, never the storage locks.
 use crate::internal::Result;
-use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState, EndNotice};
+use crate::internal::call::slot::{CallId, CallSlot, EndNotice, Exclusive};
 use crate::internal::error::ErrorKind;
 use crate::internal::media::CapturePlan;
 use crate::internal::messages::RoomMessage;
@@ -26,7 +26,7 @@ pub(crate) struct RoomRegistry {
 }
 
 struct UnpublishedJoin {
-    owner: CallSlotSnapshot,
+    owner: CallId,
     cancel: CancellationToken,
     // A manager restart can revoke admission without ending the caller's join.
     admission: Option<Admission>,
@@ -113,7 +113,7 @@ impl RoomRegistry {
         let mut pending = self.pending();
         let owner = self
             .slot
-            .try_acquire_with_snapshot(CallSlotState::RoomCall)
+            .acquire(Exclusive::Room)
             .ok_or(ErrorKind::CallAlreadyActive)?;
         let identity = RoomIdentity {
             hash,
@@ -153,7 +153,7 @@ impl RoomRegistry {
         }
     }
 
-    fn cancel_if_match(&self, owner: CallSlotSnapshot) -> bool {
+    fn cancel_if_match(&self, owner: CallId) -> bool {
         if let Some(join) = self.pending().as_ref().filter(|join| join.owner == owner) {
             join.cancel.cancel();
             return true;
@@ -161,12 +161,12 @@ impl RoomRegistry {
         false
     }
 
-    pub(crate) async fn end_call(&self, owner: CallSlotSnapshot) -> bool {
+    pub(crate) async fn end_call(&self, owner: CallId) -> bool {
         if self.cancel_if_match(owner) {
             return true;
         }
         if let Some(room) = self.active.read().await.as_ref()
-            && self.slot.snapshot() == owner
+            && self.slot.is_current(owner)
         {
             room.end_call.notify_one();
             return true;
@@ -176,10 +176,9 @@ impl RoomRegistry {
 
     fn pending_for(&self, peer: &PublicKey) -> Result<Option<(RoomIdentity, CancellationToken)>> {
         let pending = self.pending();
-        let owner = self.slot.snapshot();
         Ok(pending
             .as_ref()
-            .filter(|join| join.owner == owner)
+            .filter(|join| self.slot.is_current(join.owner))
             .and_then(|join| join.admission.as_ref())
             .filter(|admission| admission.members.contains(peer))
             .map(|admission| (admission.identity, admission.completion.clone())))
@@ -281,12 +280,7 @@ impl RoomRegistry {
         }
     }
 
-    pub(super) async fn finish(
-        &self,
-        generation: u64,
-        owner: CallSlotSnapshot,
-        notice: Option<EndNotice>,
-    ) {
+    pub(super) async fn finish(&self, generation: u64, owner: CallId, notice: Option<EndNotice>) {
         self.clear_generation(generation).await;
         self.slot.end(owner, notice);
     }
@@ -422,7 +416,7 @@ impl RoomRegistry {
 pub(crate) struct PendingRoomJoin<'a> {
     registry: &'a RoomRegistry,
     identity: RoomIdentity,
-    owner: CallSlotSnapshot,
+    owner: CallId,
     members: &'a [PublicKey],
     cancel: CancellationToken,
     controller_spawned: bool,
@@ -434,7 +428,7 @@ impl PendingRoomJoin<'_> {
         self.identity
     }
 
-    pub(crate) fn owner(&self) -> CallSlotSnapshot {
+    pub(crate) fn owner(&self) -> CallId {
         self.owner
     }
 
@@ -473,7 +467,7 @@ impl PendingRoomJoin<'_> {
         let mut pending = self.registry.pending();
         if self.cancel.is_cancelled()
             || pending.as_ref()?.owner != self.owner
-            || self.registry.slot.snapshot() != self.owner
+            || !self.registry.slot.is_current(self.owner)
         {
             return None;
         }
@@ -528,6 +522,7 @@ impl RoomPublication {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::internal::call::slot::CallSlotState;
     use crate::internal::messages::AudioHeader;
     use iroh::SecretKey;
     use std::pin::pin;
@@ -565,7 +560,7 @@ mod tests {
         let join = rooms.begin_join(&peers, &operation).unwrap();
         let identity = join.identity();
         assert_eq!(identity.hash, room_hash_for_peers(&[peers[1], peers[0]]));
-        assert_eq!(slot.snapshot(), join.owner());
+        assert_eq!(slot.snapshot().id(), join.owner());
         assert_eq!(rooms.pending_identity(&peers[0]).unwrap(), Some(identity));
         assert!(rooms.admits(&peers[1]).await.unwrap());
         assert!(!rooms.admits(&outsider).await.unwrap());
@@ -867,7 +862,7 @@ mod tests {
             Err(mpsc::error::TryRecvError::Empty)
         ));
         rooms.finish(original.generation, first_owner, None).await;
-        assert_eq!(slot.snapshot(), owner);
+        assert_eq!(slot.snapshot().id(), owner);
         assert_eq!(rooms.active_for(&peers[0]).await, Some(current));
         assert!(!rooms.is_current_dial(&peers[0], original.generation).await);
         assert!(rooms.is_current_dial(&peers[0], current.generation).await);
@@ -892,7 +887,7 @@ mod tests {
         let (_, retry_completion) = rooms.pending_for(&peers[0]).unwrap().unwrap();
         assert!(first_completion.is_cancelled());
         drop(first);
-        assert_eq!(slot.snapshot(), retry.owner());
+        assert_eq!(slot.snapshot().id(), retry.owner());
         assert_eq!(
             rooms.pending_identity(&peers[0]).unwrap(),
             Some(retry.identity())
@@ -915,7 +910,7 @@ mod tests {
         join.controller_spawned();
         drop(join);
         assert!(cancel.is_cancelled());
-        assert_eq!(slot.snapshot(), owner);
+        assert_eq!(slot.snapshot().id(), owner);
         assert!(!rooms.admits(&peers[0]).await.unwrap());
         assert!(slot.end(owner, None));
         let retry = rooms.begin_join(&peers, &operation).unwrap();

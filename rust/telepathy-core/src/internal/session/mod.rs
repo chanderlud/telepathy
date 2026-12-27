@@ -14,7 +14,7 @@ use unexpected_messages::UnexpectedMessages;
 
 use crate::internal::call::DirectCalls;
 use crate::internal::call::port::{CallInbox, CallPort};
-use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
+use crate::internal::call::slot::{CallId, CallSlot};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::DirectoryHandle;
 use crate::internal::frontend_events::FrontendEvents;
@@ -115,31 +115,22 @@ where
     }
 }
 
-/// What a session does with a start permit it reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StartPermitUse {
-    /// The idle loop places the outgoing call the start acquired.
-    Dial,
-    /// An open accept prompt treats the user's start as answering the offer.
-    Accept,
-}
-
 /// shared values for a single session
 #[derive(Debug)]
 pub struct SessionState {
     /// identifies a unique session state
     pub(crate) id: Uuid,
 
-    /// Signals the session to start a call. The directory records the slot
-    /// generation the start was issued for before it notifies (see
+    /// Signals the session to start a call. The directory records the call the
+    /// start was issued for before it notifies (see
     /// [`Self::request_start_call`]), and consumers honor a permit only while
-    /// that generation still holds the slot pending (see
-    /// [`Self::start_call_requested`]). A bare notification carries no
-    /// generation and is discarded.
+    /// that call still holds the slot pending (see
+    /// [`Self::start_call_requested`]). A bare notification names no
+    /// call and is discarded.
     pub start_call: Notify,
 
-    /// Call-slot generation the latest start on this session was issued for.
-    start_call_generation: AtomicU64,
+    /// The call the latest start on this session was issued for.
+    started_call: AtomicU64,
 
     pub(crate) reconcile_room_call: Notify,
 
@@ -193,7 +184,7 @@ impl SessionState {
         Self {
             id: Uuid::new_v4(),
             start_call: Notify::new(),
-            start_call_generation: AtomicU64::new(0),
+            started_call: AtomicU64::new(0),
             reconcile_room_call: Notify::new(),
             stop_session: Default::default(),
             latency: Default::default(),
@@ -214,14 +205,14 @@ impl SessionState {
 
     /// Opens a fresh command port for the direct call that owns `owner`. The
     /// registration is what admits chat and video requests for that call.
-    pub(crate) fn open_call_port(&self, owner: CallSlotSnapshot) -> CallInbox {
+    pub(crate) fn open_call_port(&self, owner: CallId) -> CallInbox {
         let (port, inbox) = CallPort::open(owner);
         *self.call_port.lock().expect("call port lock poisoned") = Some(port);
         inbox
     }
 
     /// The open port of the call that owns `owner` while this session is live.
-    pub(crate) fn call_port(&self, owner: CallSlotSnapshot) -> Option<CallPort> {
+    pub(crate) fn call_port(&self, owner: CallId) -> Option<CallPort> {
         if self.stop_session.is_cancelled() {
             return None;
         }
@@ -235,7 +226,7 @@ impl SessionState {
 
     /// Withdraws the port of the call that owns `owner`. A newer call's port
     /// stays registered.
-    pub(crate) fn close_call_port(&self, owner: CallSlotSnapshot) {
+    pub(crate) fn close_call_port(&self, owner: CallId) {
         let mut port = self.call_port.lock().expect("call port lock poisoned");
         if port.as_ref().is_some_and(|port| port.owner() == owner) {
             *port = None;
@@ -330,40 +321,26 @@ impl SessionState {
         }
     }
 
-    /// Hands a public start, or a re-driven pending outgoing call, to this
-    /// session. `owner` is the pending slot the start acquired or matched.
-    pub(crate) fn request_start_call(&self, owner: CallSlotSnapshot) {
-        self.start_call_generation.store(owner.generation, Release);
+    /// Hands the user's own call, just started or re-driven, to this session.
+    pub(crate) fn request_start_call(&self, call: CallId) {
+        self.started_call.store(call.0, Release);
         self.start_call.notify_one();
     }
 
-    /// Resolves once a start permit names the pending call that holds
-    /// `call_slot` in a state `purpose` can use.
-    ///
-    /// A permit can outlive its call: a start that matched an offer the user
-    /// had already answered is stored while no prompt listens, and is read
-    /// only after that call ended. Such permits name a generation that no
-    /// longer holds the slot pending, and are consumed and dropped here so
-    /// they cannot place a call or answer a later offer.
-    pub(crate) async fn start_call_requested(&self, call_slot: &CallSlot, purpose: StartPermitUse) {
+    /// Resolves once a start permit names the user's own call that holds `call_slot`, and
+    /// returns that call. A permit can outlive its call. It is then consumed and dropped here,
+    /// so it cannot place a later one.
+    pub(crate) async fn start_call_requested(&self, call_slot: &CallSlot) -> CallId {
         loop {
             self.start_call.notified().await;
-            let target = self.start_call_generation.load(Acquire);
-            let current = call_slot.snapshot();
-            let usable = match purpose {
-                StartPermitUse::Dial => current.state == CallSlotState::PendingOutgoing,
-                StartPermitUse::Accept => matches!(
-                    current.state,
-                    CallSlotState::PendingOutgoing | CallSlotState::PendingIncoming
-                ),
-            };
-            if usable && current.generation == target {
-                return;
+            let started = CallId(self.started_call.load(Acquire));
+            if call_slot.is_dialing(started) {
+                return started;
             }
             debug!(
                 event = "stale_start_call_discarded",
-                target_generation = target,
-                current = ?current,
+                ?started,
+                current = ?call_slot.snapshot(),
             );
         }
     }
