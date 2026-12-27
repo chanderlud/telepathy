@@ -16,7 +16,9 @@ use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::room::RoomIdentity;
 use crate::internal::session::Sessions;
-use crate::internal::session::idle::{SessionIo, SessionStep, send_withdrawals};
+use crate::internal::session::idle::{
+    SessionIo, SessionStep, ringtone_is_within_limit, send_withdrawals,
+};
 use crate::internal::{HELLO_TIMEOUT, OFFER_ANSWER_MARGIN};
 use crate::types::Contact;
 use std::time::Duration;
@@ -199,6 +201,7 @@ where
             ProtocolMessage::Hello {
                 audio_header,
                 offer_id: their_offer,
+                ringtone,
                 ..
             } => {
                 // The peer hung up on it already, on a connection that waits behind this one.
@@ -215,8 +218,8 @@ where
                     return Ok(HelloResponse::Continue);
                 }
                 info!(event = "simultaneous_dial_detected_yielding");
-                if !audio_header.is_valid() {
-                    warn!(event = "invalid_audio_header_rejected");
+                if !audio_header.is_valid() || !ringtone_is_within_limit(&ringtone) {
+                    warn!(event = "invalid_crossed_offer_rejected");
                     io.send.enqueue(&ProtocolMessage::Reject {
                         offer_id: their_offer,
                         reason: RejectReason::Declined,

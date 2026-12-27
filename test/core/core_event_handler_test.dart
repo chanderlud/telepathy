@@ -1,0 +1,229 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter/widgets.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+import 'package:telepathy/app.dart';
+import 'package:telepathy/controllers/index.dart';
+import 'package:telepathy/core/core_event_handler.dart';
+import 'package:telepathy/core/rust/types.dart';
+import 'package:telepathy/models/index.dart';
+import 'package:telepathy/ui/ui.dart';
+
+import '../support/app_shell_harness.dart';
+import '../support/microphone_permission.dart';
+import '../support/scripted_backend.dart';
+import '../support/test_page.dart';
+
+const String _caller = 'incoming-peer-ines';
+
+class _AnsweringTelepathy extends ScriptedTelepathy {
+  final List<(int, bool)> answers = <(int, bool)>[];
+
+  /// Whether the offer behind a prompt still stands when the user answers.
+  bool offerStands = true;
+
+  @override
+  void updateContact({required Contact contact}) {}
+
+  @override
+  bool answerCall({required int promptId, required bool accept}) {
+    answers.add((promptId, accept));
+    return offerStands;
+  }
+}
+
+void main() {
+  late StateController state;
+  late _AnsweringTelepathy telepathy;
+  late RecordingSoundPlayer player;
+  late CoreEventHandler events;
+
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues(<String, String>{});
+    SharedPreferencesAsyncPlatform.instance =
+        InMemorySharedPreferencesAsync.empty();
+    stubRootBundle(emptyAsset);
+    FakeMicrophonePermission().install();
+  });
+  tearDown(() => SharedPreferencesAsyncPlatform.instance = null);
+
+  Future<void> open(WidgetTester tester) async {
+    telepathy = _AnsweringTelepathy();
+    final ProfilesController profiles = await seededProfilesController();
+    profiles.addContact('Inês Álvarez', _caller, telepathy: telepathy);
+    state = StateController();
+    addTearDown(state.dispose);
+    player = RecordingSoundPlayer(RecordingSoundHandle());
+    events = CoreEventHandler(
+      profilesController: profiles,
+      stateController: state,
+      statisticsController: StatisticsController(),
+      chatStateController: ChatStateController(player, state),
+      soundPlayer: player,
+    )..telepathy = telepathy;
+    await pumpInShell(tester, const TestPage(child: Text('Telepathy home')),
+        navigatorKey: navigatorKey);
+  }
+
+  /// Delivers [event] without waiting for a prompt that it opens.
+  Future<void> deliver(WidgetTester tester, CoreEvent event) async {
+    unawaited(events.handle(event));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> ring(WidgetTester tester, int promptId,
+          {String peerId = _caller}) =>
+      deliver(
+          tester,
+          CoreEvent.incomingCall(
+              IncomingCall(promptId: promptId, peerId: peerId)));
+
+  Future<void> press(WidgetTester tester, String label) async {
+    await tester.tap(find.widgetWithText(TpButton, label));
+    await tester.pumpAndSettle();
+  }
+
+  CoreEvent call(int callId, CallState callState) =>
+      CoreEvent.call(callId: callId, state: callState);
+
+  testWidgets('an accepted call shows as connecting and then as active',
+      (WidgetTester tester) async {
+    await open(tester);
+    await ring(tester, 7);
+    await press(tester, 'Accept');
+
+    expect(telepathy.answers, <(int, bool)>[(7, true)]);
+    expect(state.callLifecycle, CallLifecycle.connecting);
+    expect(state.pendingContact?.peerId(), _caller);
+
+    await deliver(tester, call(7, const CallState.connected()));
+    expect(state.callLifecycle, CallLifecycle.active);
+    expect(state.activeContact?.peerId(), _caller);
+  });
+
+  testWidgets('an offer that ends closes its prompt and shows no call',
+      (WidgetTester tester) async {
+    await open(tester);
+    await ring(tester, 7);
+    expect(find.widgetWithText(TpButton, 'Accept'), findsOneWidget);
+
+    // The end of another offer leaves the prompt open.
+    await deliver(tester, const CoreEvent.incomingCallClosed(promptId: 6));
+    expect(find.widgetWithText(TpButton, 'Accept'), findsOneWidget);
+
+    await deliver(tester, const CoreEvent.incomingCallClosed(promptId: 7));
+    expect(find.widgetWithText(TpButton, 'Accept'), findsNothing);
+    expect(telepathy.answers, <(int, bool)>[(7, false)]);
+    expect(state.callLifecycle, CallLifecycle.idle);
+  });
+
+  testWidgets('an answer that comes too late shows no call',
+      (WidgetTester tester) async {
+    await open(tester);
+    telepathy.offerStands = false;
+    await ring(tester, 7);
+    await press(tester, 'Accept');
+
+    expect(telepathy.answers, <(int, bool)>[(7, true)]);
+    expect(state.callLifecycle, CallLifecycle.idle);
+    expect(state.pendingContact, isNull);
+  });
+
+  testWidgets('a call from a stranger or during another call is declined',
+      (WidgetTester tester) async {
+    await open(tester);
+    await ring(tester, 7, peerId: 'unknown-peer');
+    expect(telepathy.answers, <(int, bool)>[(7, false)]);
+
+    await ring(tester, 8);
+    await press(tester, 'Accept');
+    await ring(tester, 9);
+    expect(telepathy.answers, <(int, bool)>[(7, false), (8, true), (9, false)]);
+    expect(find.widgetWithText(TpButton, 'Accept'), findsNothing);
+    expect(state.callId, 8, reason: 'the call on screen is left alone');
+  });
+
+  testWidgets('a prompt that fails to open is declined',
+      (WidgetTester tester) async {
+    await open(tester);
+    stubRootBundle((String key) => throw StateError('no ringtone'));
+
+    await expectLater(
+        events.handle(const CoreEvent.incomingCall(
+            IncomingCall(promptId: 7, peerId: _caller))),
+        throwsA(anything));
+
+    expect(telepathy.answers, <(int, bool)>[(7, false)]);
+    expect(state.callLifecycle, CallLifecycle.idle);
+  });
+
+  testWidgets('the end of a call says why, unless the user hung up',
+      (WidgetTester tester) async {
+    await open(tester);
+    await ring(tester, 7);
+    await press(tester, 'Accept');
+    await deliver(tester, call(7, const CallState.connected()));
+
+    await deliver(
+        tester, call(6, const CallState.callEnded('An earlier call', true)));
+    expect(state.callLifecycle, CallLifecycle.active);
+    await deliver(
+        tester, call(7, const CallState.callEnded('Microphone error', true)));
+    expect(state.callLifecycle, CallLifecycle.idle);
+    expect(find.text('Call failed (remote)'), findsOneWidget);
+    expect(find.text('Microphone error'), findsOneWidget);
+    await press(tester, 'Close');
+
+    await ring(tester, 8);
+    await press(tester, 'Accept');
+    await deliver(tester, call(8, const CallState.connected()));
+    state.beginCallEnding();
+    await deliver(tester, call(8, const CallState.callEnded('Hung up', false)));
+    expect(find.text('Hung up'), findsNothing);
+    expect(state.callLifecycle, CallLifecycle.ending,
+        reason: 'the hang-up ends the call itself once the backend is done');
+  });
+
+  testWidgets('a sound that loads too late does not play for the next call',
+      (WidgetTester tester) async {
+    await open(tester);
+    final sound = Completer<ByteData?>();
+    stubRootBundle((String key) =>
+        key.contains('connected') ? sound.future : emptyAsset(key));
+    for (final int callId in <int>[7, 8]) {
+      await ring(tester, callId);
+      await press(tester, 'Accept');
+      await deliver(tester, call(callId, const CallState.connected()));
+      if (callId == 7) {
+        await deliver(tester, call(7, const CallState.callEnded('', true)));
+      }
+    }
+    final int played = player.playCalls;
+
+    sound.complete(ByteData(0));
+    await tester.pumpAndSettle();
+
+    expect(player.playCalls, played + 1, reason: 'only call 8 connected');
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('a room shows who is there', (WidgetTester tester) async {
+    await open(tester);
+    state.setPendingRoom(
+        Room(id: 'room-1', peerIds: <String>[_caller], nickname: 'Café Olé'));
+    await deliver(tester, call(3, const CallState.waiting()));
+    expect(state.status, 'Waiting for peers');
+
+    await deliver(tester, call(3, const CallState.roomJoin(_caller)));
+    expect(state.activeRoom?.online, contains(_caller));
+    await deliver(tester, call(2, const CallState.roomLeave(_caller)));
+    expect(state.activeRoom?.online, contains(_caller),
+        reason: 'that was an earlier room');
+    await deliver(tester, call(3, const CallState.roomLeave(_caller)));
+    expect(state.activeRoom?.online, isEmpty);
+  });
+}

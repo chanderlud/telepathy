@@ -3,7 +3,7 @@ use crate::common::{
     PendingAcceptProbe, RecordingOutput, RoomEventKind, SequencedInput, StreamErrorProbe,
     TwoClientShutdownGuard, assert_call_slot_idle, assert_no_call_ended_contains,
     assert_room_event_sequence, build_client, build_client_with, build_client_with_accept_probe,
-    call_state_snapshot, init_test_tracing, shared_relay_map, simulated_realtime_denied,
+    call_state_snapshot, init_test_tracing, observe, shared_relay_map, simulated_realtime_denied,
     simulated_stream_error, simulated_xrun, sorted_room_members, stream_error_scenario,
     wait_for_call_ended_contains, wait_for_connected, wait_for_initial_sessions,
     wait_for_no_extra_room_leave, wait_for_room_join_count, wait_for_room_leave_count,
@@ -177,6 +177,45 @@ async fn call_07_a_dropped_audio_test_frees_the_call_slot() {
         .restart_manager()
         .await
         .expect("nothing holds the call slot any more");
+    client.telepathy.shutdown().await;
+}
+
+/// CALL-07: the levels of a dropped test must not reach the settings page or a later call.
+#[tokio::test(flavor = "multi_thread")]
+async fn call_07_a_dropped_audio_test_stops_reporting_levels() {
+    init_test_tracing();
+    let (reported, mut reports) = tokio::sync::mpsc::unbounded_channel();
+    let client = build_client_with(
+        shared_relay_map(),
+        SecretKey::generate(),
+        Vec::new(),
+        &CodecConfig::new(false, false, 5.0),
+        CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new()),
+        Arc::default(),
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            statistics: Some(observe(move |_| {
+                let _ = reported.send(());
+                Box::pin(async {})
+            })),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    tokio::select! {
+        result = client.telepathy.audio_test() => panic!("nothing ended the test: {result:?}"),
+        _ = reports.recv() => {}
+    }
+
+    // A running test reports every 100 ms. Its last report resets the levels.
+    let stopped = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Ok(Some(())) = tokio::time::timeout(Duration::from_secs(1), reports.recv()).await
+        {
+        }
+    })
+    .await;
+    assert!(stopped.is_ok(), "the dropped test still reports its levels");
     client.telepathy.shutdown().await;
 }
 

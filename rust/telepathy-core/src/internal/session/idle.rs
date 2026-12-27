@@ -452,7 +452,7 @@ fn send_withdrawal(send: &mut ControlWriter, peer: PublicKey, state: &SessionSta
     }
 }
 
-pub(super) fn ringtone_is_within_limit(ringtone: &Option<Vec<u8>>) -> bool {
+pub(in crate::internal::session) fn ringtone_is_within_limit(ringtone: &Option<Vec<u8>>) -> bool {
     ringtone
         .as_ref()
         .is_none_or(|ringtone| ringtone.len() <= MAX_RINGTONE_LENGTH)

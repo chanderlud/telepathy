@@ -37,51 +37,39 @@ const KEEP_ALIVE_PACKET_SIZE: usize = HEADER_SIZE + 1;
 /// among live connections. A tombstone therefore holds the removed `Connection`
 /// itself, which keeps that address from being handed to a reconnect, and the
 /// uplink consumes tombstones once it has applied them.
+#[derive(Default)]
 pub(crate) struct RoomConnectionRegistry {
-    pending: Mutex<Vec<Connection>>,
-    removed: Mutex<Vec<Connection>>,
+    /// Changes the uplink has not applied yet, oldest first. A member can leave and rejoin
+    /// on one connection before the uplink sends again, so the order decides.
+    changes: Mutex<Vec<LegChange>>,
 }
 
-impl Default for RoomConnectionRegistry {
-    fn default() -> Self {
-        Self {
-            pending: Mutex::new(Vec::new()),
-            removed: Mutex::new(Vec::new()),
-        }
-    }
+enum LegChange {
+    Added(Connection),
+    Removed(Connection),
 }
 
 impl RoomConnectionRegistry {
     pub(crate) fn push(&self, connection: Connection) {
-        self.pending.lock().unwrap().push(connection);
+        self.changes
+            .lock()
+            .unwrap()
+            .push(LegChange::Added(connection));
     }
 
     pub(crate) fn remove(&self, connection: &Connection) {
-        let connection_id = connection.stable_id();
-        {
-            let mut removed = self.removed.lock().unwrap();
-            if !removed
-                .iter()
-                .any(|tombstone| tombstone.stable_id() == connection_id)
-            {
-                removed.push(connection.clone());
-            }
-        }
-        self.pending
-            .lock()
-            .unwrap()
-            .retain(|pending| pending.stable_id() != connection_id);
+        let mut changes = self.changes.lock().unwrap();
+        // Only the removal matters now, so a muted room does not collect changes for a
+        // member that keeps leaving and rejoining.
+        changes.retain(|change| {
+            let (LegChange::Added(changed) | LegChange::Removed(changed)) = change;
+            changed.stable_id() != connection.stable_id()
+        });
+        changes.push(LegChange::Removed(connection.clone()));
     }
 
-    /// Takes the tombstones recorded since the last call. Callers must drain
-    /// `pending` first, so a connection removed after that drain is either still
-    /// tombstoned here or kept for the next call.
-    fn take_removed(&self) -> Vec<Connection> {
-        mem::take(&mut *self.removed.lock().unwrap())
-    }
-
-    fn drain_pending(&self) -> Vec<Connection> {
-        self.pending.lock().unwrap().drain(..).collect()
+    fn take_changes(&self) -> Vec<LegChange> {
+        mem::take(&mut *self.changes.lock().unwrap())
     }
 }
 
@@ -136,22 +124,14 @@ pub(crate) struct DynamicConnection {
 
 impl TelepathyConnection for DynamicConnection {
     fn send(&mut self, packet: &Bytes) -> usize {
-        let pending = self.new_connections.drain_pending();
-        let removed = self.new_connections.take_removed();
-        let is_removed = |connection: &Connection| {
-            removed
-                .iter()
-                .any(|tombstone| tombstone.stable_id() == connection.stable_id())
-        };
-        for connection in pending {
-            if !is_removed(&connection) {
-                self.connections.push(connection);
+        for change in self.new_connections.take_changes() {
+            match change {
+                LegChange::Added(connection) => self.connections.push(connection),
+                LegChange::Removed(removed) => self
+                    .connections
+                    .retain(|connection| connection.stable_id() != removed.stable_id()),
             }
         }
-
-        self.connections
-            .retain(|connection| !is_removed(connection));
-        drop(removed);
         if self.connections.is_empty() {
             return 0;
         }
@@ -495,6 +475,18 @@ fn seq_before(a: u32, b: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Older versions of the app read these bytes.
+    #[test]
+    fn datagrams_keep_their_layout() {
+        let sequence_number = 0x0102_0304;
+
+        let audio = prepare_packet(b"seq", sequence_number, false);
+        assert_eq!(&audio[..], [1, 2, 3, 4, b's', b'e', b'q']);
+
+        let keep_alive = prepare_packet(&[KEEP_ALIVE_TAG], sequence_number, true);
+        assert_eq!(&keep_alive[..], [KEEP_ALIVE_TAG, 1, 2, 3, 4]);
+    }
 
     #[test]
     fn stale_keepalive_rejects_restarted_sequence_number() {

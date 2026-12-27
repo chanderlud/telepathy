@@ -426,17 +426,22 @@ where
         settings: NetworkSettings,
     ) -> std::result::Result<AppliedNetworkSettings, NetworkSettingsError> {
         let settings = ParsedNetworkSettings::try_from(settings)?;
-        let applied = NetworkSettings::from(&settings);
-        let network = &self.runtime.network_config;
-        let previous = network.replace(settings);
-        let restart = self.begin_manager_restart().map_err(|error| {
-            network.replace(previous);
-            NetworkSettingsError::refused(error)
-        })?;
-        let connection_error = restart.applied().await.err();
+        let restart = self
+            .runtime
+            .network_config
+            .replace_if_admitted(settings, || self.begin_manager_restart())
+            .map_err(NetworkSettingsError::refused)?;
+        let connection_error = match restart.applied().await {
+            Ok(()) => None,
+            // A later change restarts the manager again, with these settings in place. It
+            // reports how that goes.
+            Err(error) if matches!(error.kind, ErrorKind::RuntimeSuperseded) => None,
+            Err(error) => Some(error.to_string()),
+        };
         Ok(AppliedNetworkSettings {
-            settings: applied,
-            connection_error: connection_error.map(|error| error.to_string()),
+            // Those of a later save, if one replaced this.
+            settings: self.network_settings(),
+            connection_error,
         })
     }
 
@@ -526,7 +531,6 @@ where
         let registration = self.audio.register_audio_test();
         let runtime = Arc::clone(&self.runtime);
         let call_slot = self.call_slot.clone();
-        let audio = Arc::clone(&self.audio);
         let devices = self.devices.clone();
         let events = self.events.clone();
         async move {
@@ -534,6 +538,7 @@ where
                 return Err(ErrorKind::CallAlreadyActive.into());
             };
             let end_call = Arc::clone(registration.end());
+            let peer_id = registration.peer();
             // A test ended before it takes the slot never opens a device.
             tokio::select! {
                 biased;
@@ -553,11 +558,7 @@ where
                 return Ok(());
             }
 
-            let peer_id = SecretKey::generate().public();
-            let result = Self::run_audio_test(&devices, &events, call, peer_id, &end_call).await;
-
-            audio.reset_peer_output_volume(&peer_id)?;
-            result
+            Self::run_audio_test(&devices, &events, call, peer_id, &end_call).await
         }
     }
 

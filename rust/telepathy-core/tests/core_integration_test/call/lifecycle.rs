@@ -1235,7 +1235,8 @@ async fn repeated_start_call_same_outgoing_does_not_queue_stale_permit() {
     )
     .await;
 
-    let client_b = build_client(
+    let prompts_b = PendingAcceptProbe::default();
+    let client_b = build_client_with_accept_probe(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -1247,6 +1248,7 @@ async fn repeated_start_call_same_outgoing_does_not_queue_stale_permit() {
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_b.clone(),
+        prompts_b.clone(),
     )
     .await;
 
@@ -1266,6 +1268,8 @@ async fn repeated_start_call_same_outgoing_does_not_queue_stale_permit() {
         .start_call(&contact_b)
         .await
         .expect("second start_call to same peer must succeed as an idempotent local start");
+    // Bob answers only now, because a start during the running call would be refused.
+    prompts_b.accept();
 
     wait_for_connected(&call_states_a, "alice").await;
     wait_for_connected(&call_states_b, "bob").await;

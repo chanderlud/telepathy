@@ -91,18 +91,21 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
 
     return Selector<StateController, bool>(
       selector: (context, controller) => controller.blockAudioChanges,
-      builder: (BuildContext context, bool isRestartSafe, _) {
+      builder: (BuildContext context, bool isAudioBusy, _) {
         // blockAudioChanges covers both an active call and an in-progress
         // audio test. Saving network settings requires restarting the
         // session manager, which is only safe when the audio path is idle
         // -- an audio test would otherwise be torn down mid-run, and an
         // active call would be dropped. The previous selector checked
         // isCallActive only, which let the form save during an audio test.
+        // A finished save fills the form with what it saved, so nothing can be
+        // typed while it runs.
+        final bool isLocked = isAudioBusy || _isSaving;
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (isRestartSafe)
+            if (isAudioBusy)
               _buildWarning(
                   'Network settings cannot be changed during an active call or audio test.'),
             if (_savedOffline)
@@ -148,7 +151,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
                           label: 'Bind Addresses',
                           hint: '0.0.0.0, ::, 127.0.0.1',
                           controller: _bindAddressesInput,
-                          enabled: !isRestartSafe,
+                          enabled: !isLocked,
                           onChanged: (_) => _updateUnsavedChanges(),
                           errorText: _errors.bindAddresses,
                         )),
@@ -157,7 +160,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
                         child: TpTextField(
                           label: 'Listen Port',
                           controller: _listenPortInput,
-                          enabled: !isRestartSafe,
+                          enabled: !isLocked,
                           onChanged: (_) => _updateUnsavedChanges(),
                           errorText: _errors.listenPort,
                         )),
@@ -166,16 +169,16 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
               ),
               const SizedBox(height: 8),
             ],
-            _buildRelaysSection(isRestartSafe),
+            _buildRelaysSection(isLocked),
             const SizedBox(height: 8),
-            if (!kIsWeb) _buildDnsSection(width, isRestartSafe),
+            if (!kIsWeb) _buildDnsSection(width, isLocked),
             if (!kIsWeb) const SizedBox(height: 8),
-            _buildPkarrSection(width, isRestartSafe),
+            _buildPkarrSection(width, isLocked),
             if (unsavedChanges || _saveSucceeded) const SizedBox(height: 20),
             if (unsavedChanges)
               TpButton(
                 label: 'Save Changes',
-                onPressed: _isSaving || isRestartSafe ? null : saveChanges,
+                onPressed: isLocked ? null : saveChanges,
                 width: 100,
               )
             else if (_saveSucceeded)
@@ -224,7 +227,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
   // The relay URLs input is a multi-line textarea, so it intentionally
   // spans the full available width rather than the half-width `width`
   // used by the single-line DNS and Pkarr inputs below.
-  Widget _buildRelaysSection(bool isRestartSafe) {
+  Widget _buildRelaysSection(bool isLocked) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -237,7 +240,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
             TpSwitch(
               value: _useCustomRelays,
               semanticLabel: 'Use Custom Relays',
-              onChanged: isRestartSafe
+              onChanged: isLocked
                   ? null
                   : (value) {
                       // A section that is switched back on shows what was saved.
@@ -260,7 +263,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
               hint: 'https://relay.example.com\nhttps://relay2.example.com',
               controller: _relaysInput,
               maxLines: 4,
-              enabled: !isRestartSafe,
+              enabled: !isLocked,
               onChanged: (_) => _updateUnsavedChanges(),
               errorText: _errors.relays,
             ),
@@ -270,7 +273,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
     );
   }
 
-  Widget _buildDnsSection(double width, bool isRestartSafe) {
+  Widget _buildDnsSection(double width, bool isLocked) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -283,7 +286,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
             TpSwitch(
               value: _useCustomDns,
               semanticLabel: 'Use Custom DNS',
-              onChanged: isRestartSafe
+              onChanged: isLocked
                   ? null
                   : (value) {
                       // A section that is switched back on shows what was saved.
@@ -309,7 +312,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
                   label: 'DNS Endpoint',
                   hint: '127.0.0.1:5353',
                   controller: _dnsEndpointInput,
-                  enabled: !isRestartSafe,
+                  enabled: !isLocked,
                   onChanged: (_) => _updateUnsavedChanges(),
                   errorText: _errors.dnsEndpoint,
                 ),
@@ -320,7 +323,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
                   label: 'DNS Origin Domain',
                   hint: '_iroh.example.com.',
                   controller: _dnsOriginDomainInput,
-                  enabled: !isRestartSafe,
+                  enabled: !isLocked,
                   onChanged: (_) => _updateUnsavedChanges(),
                   errorText: _errors.dnsOriginDomain,
                 ),
@@ -332,7 +335,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
     );
   }
 
-  Widget _buildPkarrSection(double width, bool isRestartSafe) {
+  Widget _buildPkarrSection(double width, bool isLocked) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -345,7 +348,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
             TpSwitch(
               value: _useCustomPkarr,
               semanticLabel: 'Use Custom Pkarr Relay',
-              onChanged: isRestartSafe
+              onChanged: isLocked
                   ? null
                   : (value) {
                       // A section that is switched back on shows what was saved.
@@ -367,7 +370,7 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
               label: 'Pkarr Relay',
               hint: 'https://pkarr.example.com',
               controller: _pkarrRelayInput,
-              enabled: !isRestartSafe,
+              enabled: !isLocked,
               onChanged: (_) => _updateUnsavedChanges(),
               errorText: _errors.pkarrRelay,
             ),

@@ -222,7 +222,15 @@ async fn register_controller(
     }
     // Drops the handles of rooms that are over, which would otherwise stay until
     // shutdown.
-    handles.retain_mut(|handle| handle.now_or_never().is_none());
+    handles.retain_mut(|handle| match handle.now_or_never() {
+        None => true,
+        Some(finished) => {
+            if let Err(error) = finished {
+                error!(event = "room_controller_join_failed", error = %error);
+            }
+            false
+        }
+    });
     handles.push(spawn_task(controller));
     true
 }

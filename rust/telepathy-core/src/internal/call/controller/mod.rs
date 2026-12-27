@@ -205,6 +205,11 @@ where
         owner: CallId,
         accepted_offer: Option<u64>,
     ) -> Result<CallEnding> {
+        // The caller can hang up on another connection while this one still looks alive.
+        if self.call_slot.is_withdrawn(owner) {
+            info!(event = "call_withdrawn_before_its_answer", peer.id = %call_state.peer);
+            return Ok(CallEnding::remote_hang_up());
+        }
         if let Some(offer_id) = accepted_offer
             && let Err(error) = io.send.enqueue(&call_state.hello_ack(offer_id))
         {
@@ -222,6 +227,11 @@ where
                 self.events.clone(),
             )
             .await?;
+        if self.call_slot.is_withdrawn(owner) {
+            info!(event = "call_withdrawn_while_its_audio_opened", peer.id = %call_state.peer);
+            audio.stop().await?;
+            return Ok(CallEnding::remote_hang_up());
+        }
         audio.connect(io.connection);
 
         // A fresh port admits this call's chat and video. Opening it before the
@@ -359,6 +369,11 @@ where
                     state.expect_crossing_goodbye();
                     break Ok(CallControllerOutcome::Silent);
                 },
+                // The caller hung up on another connection, and this one may stay silent.
+                _ = call_slot.withdrawal(owner) => {
+                    info!(event = "call_offer_withdrawn_elsewhere", peer.id = %peer);
+                    break Ok(CallControllerOutcome::remote_hang_up());
+                }
                 _ = state.stop_session.cancelled() => {
                     // The backend tore the session down under the call (`stop_session`,
                     // identity switch, manager restart or shutdown); the frontend did not
@@ -432,12 +447,7 @@ where
                         ProtocolMessage::Withdraw { offer_id } if Some(offer_id) == accepted_offer => {
                             info!(event = "call_offer_withdrawn", peer.id = %peer, offer.id = offer_id);
                             directory.withdraw_incoming(peer, offer_id);
-                            let message = CallEndMessage::from_goodbye_reason(GoodbyeReason::None)
-                                .into_string();
-                            break Ok(CallControllerOutcome::Notify {
-                                message,
-                                remote: true,
-                            });
+                            break Ok(CallControllerOutcome::remote_hang_up());
                         }
                         // The peer answered an offer of this side's that this call does
                         // not run on. It does that only when it gave way to that offer,
@@ -447,12 +457,7 @@ where
                         ProtocolMessage::HelloAck { offer_id, .. } if accepted_offer.is_some() => {
                             info!(event = "call_answered_offer_was_dropped", peer.id = %peer, offer.id = offer_id);
                             state.expect_crossing_goodbye();
-                            let message = CallEndMessage::from_goodbye_reason(GoodbyeReason::None)
-                                .into_string();
-                            break Ok(CallControllerOutcome::Notify {
-                                message,
-                                remote: true,
-                            });
+                            break Ok(CallControllerOutcome::remote_hang_up());
                         }
                         _ => {
                             if state.unexpected_messages.may_log() {
@@ -486,6 +491,16 @@ enum CallControllerOutcome {
     },
     /// A collision winner replaced this session.
     Replaced,
+}
+
+impl CallControllerOutcome {
+    fn remote_hang_up() -> Self {
+        let message = CallEndMessage::from_goodbye_reason(GoodbyeReason::None);
+        Self::Notify {
+            message: message.into_string(),
+            remote: true,
+        }
+    }
 }
 
 /// Why a direct call is over.
@@ -522,6 +537,11 @@ impl CallEnding {
             CallClose::Ended
         };
         Self::notify(message, false, close)
+    }
+
+    fn remote_hang_up() -> Self {
+        let message = CallEndMessage::from_goodbye_reason(GoodbyeReason::None);
+        Self::notify(message.into_string(), true, CallClose::Ended)
     }
 
     fn silent(close: CallClose) -> Self {

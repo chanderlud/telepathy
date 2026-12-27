@@ -199,6 +199,7 @@ impl StalledFrontend {
         RecordingEvents {
             session_status: Some(session_status),
             call_state: Some(call_state),
+            call_events: Default::default(),
             message_received: Some(message_received),
             statistics: Some(statistics),
             prompts: PromptAnswers::default(),

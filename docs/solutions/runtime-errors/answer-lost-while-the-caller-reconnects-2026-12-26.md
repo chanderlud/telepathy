@@ -54,13 +54,17 @@ The call slot holds the call in one of five phases, each with only its own data.
 - `WithdrawnOffers` wakes the peer's session. The session that is there and the next one send a
   withdrawal once each, and always before a newer offer. A replacement that cannot place the call
   again withdraws it too.
+- A connection that waits behind the current session applies every `Withdraw` as soon as it reads
+  it. A replacement sends its withdrawals first, so one often arrives before the offer it names.
+- A withdrawal also ends a call that already runs, whichever connection it arrives on. The old
+  connection can look alive for a while after the caller has left it.
 
 ## Pitfalls
 
 - Something handed to a session through a channel can go unread. `PendingAnswer` and `CarriedCall`
   give the call up when they are dropped, so it is held and not left without an owner.
 - An active or held call takes no microphone that opens late. Only the browser runs that code, so
-  every change to `call/slot.rs` needs the browser suite. No test covers the held case.
+  every change to `call/slot.rs` needs the browser suite. The `too_late` tests cover both cases.
 - An offer that is over is discarded without a negotiation. Treating it as one would end the
   session of a room member who is not a contact.
 
@@ -72,7 +76,8 @@ The call slot holds the call in one of five phases, each with only its own data.
 ## Remaining limits
 
 - A withdrawal can arrive on a second connection in the moment between the last check of a crossing
-  offer and the start of the call. The call then starts and ends with the peer's old connection.
+  offer and the start of the call. The user's own call then ends as if the peer had hung up. It
+  should go on with its own offer.
 - If two sessions in a row fail before their withdrawal is delivered, the other side rings until
   the offer expires.
 

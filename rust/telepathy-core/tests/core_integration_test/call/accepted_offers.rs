@@ -12,7 +12,8 @@ use crate::common::{
     CallbackCapturingAudioHost, ClientHarness, DeviceSelectionOperation, DeviceSelectionProbe,
     InputSampleRateGate, MOCK_DEVICE_ID, OutputOpenGate, PendingAcceptProbe, STALE_INPUT_DEVICE_ID,
     StreamErrorProbe, build_client_with_accept_probe, call_state_snapshot, init_test_tracing,
-    log_lines_containing, shared_relay_map, wait_for_log_line,
+    log_lines_containing, shared_relay_map, wait_for_log_line, wait_for_room_join_count,
+    wait_for_room_leave_count,
 };
 use crate::scripted_peer::{
     ScriptedControl, ScriptedRecv, ScriptedRejectReason, ScriptedSend, bind_scripted_peer,
@@ -47,6 +48,9 @@ const OFFER: u64 = 0x5eca_11d0_0000_0001;
 /// How long the callee pauses a contact's prompts after the first decline
 /// (`FIRST_PAUSE_MS` in `directory/prompt_limit.rs`), and a little more.
 const FIRST_PROMPT_PAUSE: Duration = Duration::from_millis(2_200);
+
+/// Size of an audio keepalive (`KEEP_ALIVE_PACKET_SIZE` in `media/connections.rs`).
+const KEEP_ALIVE_PACKET_SIZE: usize = 5;
 
 /// Bound on anything the callee does without waiting for a timer.
 const PROMPTLY: Duration = Duration::from_secs(5);
@@ -259,6 +263,31 @@ impl ScriptedCall {
         self.wait_for_slot(CallSlotState::AwaitingRedrive, PROMPTLY)
             .await;
         assert_eq!(self.ends_heard(), 0, "the frontend still shows a held call");
+    }
+
+    /// Hangs up on `OFFER` over a connection that waits behind the first one, and says
+    /// nothing else on it.
+    async fn withdraw_on_a_waiting_connection(&mut self) {
+        self.withdraw_waiting(OFFER).await;
+    }
+
+    async fn withdraw_waiting(&mut self, offer_id: u64) {
+        let waiting = open_scripted_session_with(
+            &self.endpoint,
+            self.callee_id,
+            ScriptedControl::Withdraw { offer_id },
+        )
+        .await;
+        self.replaced.push(waiting);
+        wait_for_log_line(
+            &[
+                "session_candidate_offer_withdrawn",
+                &self.caller.get_peer_id().to_string(),
+                &offer_id.to_string(),
+            ],
+            "the callee must read what a waiting connection says",
+        )
+        .await;
     }
 
     /// Opens a second connection, which replaces the first on the callee.
@@ -1806,6 +1835,14 @@ async fn a_failed_setup_for_a_crossed_offer_ends_the_users_own_call() {
         call.callee.telepathy.end_call().await;
         assert_eq!(call.slot(), CallSlotState::Idle);
         assert_eq!(call.ends_heard(), ends + 1);
+        // The app can still have the peer's offer to read, which must not cross the next call.
+        let offer_id = OFFER + round;
+        call.send(ScriptedControl::Withdraw { offer_id }).await;
+        wait_for_log_line(
+            &["ithdraw", &offer_id.to_string()],
+            "the app has read all of this round",
+        )
+        .await;
     }
     call.shut_down().await;
 }
@@ -1967,6 +2004,60 @@ async fn a_crossing_offer_withdrawn_on_another_connection_is_not_answered() {
     call.shut_down().await;
 }
 
+/// The peer hangs up while the app already sets up the audio for its offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crossing_offer_withdrawn_during_the_setup_is_not_answered() {
+    for round in 0..40 {
+        let (callee_key, caller_key) = ordered_keys();
+        let gate = InputSampleRateGate::default();
+        gate.release();
+        let host = audio_host().with_input_sample_rate_gate(gate.clone());
+        let mut call = ScriptedCall::connected_as(caller_key, callee_key, host).await;
+        call.use_input_device(MOCK_DEVICE_ID).await;
+        call.place_call().await;
+
+        // The peer's offer waits on a second connection, which takes over with the user's
+        // call. It finds both and takes either first.
+        let (second, second_send, second_recv) = open_scripted_session_with(
+            &call.endpoint,
+            call.callee_id,
+            ScriptedControl::hello(OFFER),
+        )
+        .await;
+        let peer = call.caller.get_peer_id().to_string();
+        wait_for_log_line(
+            &["session_candidate_message_buffered", &peer],
+            "the second connection waits with the offer",
+        )
+        .await;
+        gate.hold();
+        let first = std::mem::replace(&mut call.connection, second);
+        call.send = second_send;
+        call.recv = second_recv;
+        first.close(0_u32.into(), b"the caller moved");
+        call.wait_for_setup(MOCK_DEVICE_ID, 2).await;
+        let offer = OFFER.to_string();
+        let read = log_lines_containing(&["session_message_received", &peer, &offer]);
+        let took_the_offer = !read.is_empty();
+
+        call.withdraw_on_a_waiting_connection().await;
+        gate.release();
+
+        let next = read_scripted_control(&mut call.recv).await;
+        let ScriptedControl::Hello { offer_id: own, .. } = next else {
+            panic!("round {round}: the user's call must go on with its own offer: {next:?}");
+        };
+        call.send(ScriptedControl::hello_ack(own)).await;
+        call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+            .await;
+        call.shut_down().await;
+        if took_the_offer {
+            return;
+        }
+    }
+    panic!("no round took the peer's offer first");
+}
+
 /// The microphone disappears while the caller's session is replaced, so the replacement cannot
 /// place the call again. The peer has the offer from the first session and must hear that the
 /// call is over.
@@ -1983,5 +2074,216 @@ async fn a_call_the_replacement_cannot_place_again_is_withdrawn() {
         read_scripted_control(&mut call.recv).await,
         ScriptedControl::Withdraw { offer_id }
     );
+    call.shut_down().await;
+}
+
+/// The peer hung up on its offer before it sent anything else on its new connection. Its
+/// offer then arrives on the old one, next to the user's own call.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_withdrawn_before_it_crosses_is_not_answered() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    let own = call.place_call().await;
+    call.withdraw_on_a_waiting_connection().await;
+
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.send(ScriptedControl::hello_ack(own)).await;
+
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
+    call.assert_silent().await;
+    assert_eq!(call.slot(), CallSlotState::ActiveDirect);
+    assert_eq!(call.ends_heard(), 0, "the user's own call goes on");
+    call.shut_down().await;
+}
+
+/// The caller hangs up on a new connection while the callee still sets up the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hang_up_on_a_waiting_connection_ends_the_setup() {
+    let (callee_key, caller_key) = ordered_keys();
+    let gate = InputSampleRateGate::default();
+    let host = audio_host().with_input_sample_rate_gate(gate.clone());
+    let mut call = ScriptedCall::connected_as(caller_key, callee_key, host).await;
+    call.use_input_device(MOCK_DEVICE_ID).await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+    call.prompts.accept();
+    call.wait_for_setup(MOCK_DEVICE_ID, 1).await;
+
+    call.withdraw_on_a_waiting_connection().await;
+    gate.release();
+
+    call.hears_one_end().await;
+    call.assert_no_audio_opened();
+    call.shut_down().await;
+}
+
+/// The caller hangs up on a new connection after the callee answered on the old one, which
+/// stays open. The callee's speaker is still opening, or the call already runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hang_up_on_a_waiting_connection_ends_an_answered_call() {
+    for running in [false, true] {
+        let (callee_key, caller_key) = ordered_keys();
+        let gate = OutputOpenGate::default();
+        let host = audio_host().with_output_open_gate(gate.clone());
+        let mut call = ScriptedCall::connected_as(caller_key, callee_key, host).await;
+        call.send(ScriptedControl::hello(OFFER)).await;
+        call.prompts.wait_opened().await;
+        call.prompts.accept();
+        let opening = gate.clone();
+        tokio::task::spawn_blocking(move || opening.wait_until_entered())
+            .await
+            .unwrap();
+        let connected =
+            |call: &ScriptedCall| call.count(|state| matches!(state, CallState::Connected));
+        if running {
+            gate.release();
+            let deadline = Instant::now() + PROMPTLY;
+            while connected(&call) == 0 {
+                assert!(Instant::now() < deadline, "the call must connect");
+                sleep(Duration::from_millis(10)).await;
+            }
+        }
+
+        call.withdraw_on_a_waiting_connection().await;
+        gate.release();
+
+        call.hears_one_end().await;
+        call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+        assert_eq!(connected(&call), usize::from(running));
+        if !running {
+            let sent =
+                tokio::time::timeout(Duration::from_millis(500), call.connection.read_datagram())
+                    .await;
+            assert!(
+                sent.is_err(),
+                "no sound may reach a caller that left: {sent:?}"
+            );
+        }
+        call.shut_down().await;
+    }
+}
+
+/// A withdrawal ends a running call only if it names the offer that the call answered,
+/// whichever connection it arrives on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawal_of_another_offer_leaves_a_running_call_alone() {
+    let mut answered = ScriptedCall::connected_sorting_last().await;
+    answered.send(ScriptedControl::hello(OFFER)).await;
+    answered.prompts.wait_opened().await;
+    answered.accept_prompt().await;
+    // The peer never offered the call that the user placed.
+    let mut placed = ScriptedCall::connected_sorting_last().await;
+    let own = placed.place_call().await;
+    placed.send(ScriptedControl::hello_ack(own)).await;
+    placed
+        .wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
+
+    for (call, offer_id) in [(&mut answered, OFFER + 1), (&mut placed, own)] {
+        call.send(ScriptedControl::Withdraw { offer_id }).await;
+        call.withdraw_waiting(offer_id).await;
+
+        // Longer than a call that is told to end needs.
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(call.slot(), CallSlotState::ActiveDirect);
+        assert_eq!(call.ends_heard(), 0);
+    }
+    answered
+        .send(ScriptedControl::Withdraw { offer_id: OFFER })
+        .await;
+    answered.hears_one_end().await;
+    answered.shut_down().await;
+    placed.shut_down().await;
+}
+
+/// A crossing offer is checked like any other one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crossing_offer_with_an_oversized_ringtone_is_declined() {
+    const RINGTONE_LIMIT: usize = 4 * 1024 * 1024;
+    for (length, answer) in [
+        (RINGTONE_LIMIT, ScriptedControl::hello_ack(OFFER)),
+        (
+            RINGTONE_LIMIT + 1,
+            ScriptedControl::Reject {
+                offer_id: OFFER,
+                reason: ScriptedRejectReason::Declined,
+            },
+        ),
+    ] {
+        let mut call = ScriptedCall::connected_sorting_last().await;
+        call.place_call().await;
+        let mut offer = ScriptedControl::hello(OFFER);
+        if let ScriptedControl::Hello { ringtone, .. } = &mut offer {
+            *ringtone = Some(vec![1; length]);
+        }
+
+        call.send(offer).await;
+
+        assert_eq!(
+            read_scripted_control(&mut call.recv).await,
+            answer,
+            "a ringtone of {length} bytes"
+        );
+        call.shut_down().await;
+    }
+}
+
+/// A member leaves and joins again on one connection while the room is muted, so nothing is
+/// sent in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_rejoins_a_muted_room_hears_it_after_unmute() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    call.callee.telepathy.set_muted(true);
+    let (_, own_offer) = offer_room(&mut call).await;
+    call.send(ScriptedControl::hello_ack(own_offer)).await;
+    let peer = call.caller.get_peer_id().to_string();
+    wait_for_room_join_count(&call.states, &peer, 1).await;
+    for rejoined in 1..=2 {
+        call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
+            .await;
+        wait_for_room_leave_count(&call.states, &peer, rejoined).await;
+        let offer = call.read_offer().await;
+        call.send(ScriptedControl::hello_ack(offer)).await;
+        wait_for_room_join_count(&call.states, &peer, rejoined + 1).await;
+    }
+
+    call.callee.telepathy.set_muted(false);
+
+    let audio = async {
+        while call.connection.read_datagram().await.unwrap().len() == KEEP_ALIVE_PACKET_SIZE {}
+    };
+    tokio::time::timeout(PROMPTLY, audio)
+        .await
+        .expect("the member must hear the room");
+    call.shut_down().await;
+}
+
+/// A member that left keeps its connection, so only the room can stop sending to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_left_a_room_gets_no_more_of_its_audio() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    let (_, own_offer) = offer_room(&mut call).await;
+    call.send(ScriptedControl::hello_ack(own_offer)).await;
+    let peer = call.caller.get_peer_id().to_string();
+    wait_for_room_join_count(&call.states, &peer, 1).await;
+    tokio::time::timeout(PROMPTLY, call.connection.read_datagram())
+        .await
+        .expect("the member hears the room")
+        .unwrap();
+
+    call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
+        .await;
+    wait_for_room_leave_count(&call.states, &peer, 1).await;
+
+    // What was on its way still arrives. A room that kept sending would never pause.
+    let quiet = async {
+        let pause = Duration::from_secs(1);
+        while let Ok(packet) = tokio::time::timeout(pause, call.connection.read_datagram()).await {
+            packet.expect("the member stays connected");
+        }
+    };
+    tokio::time::timeout(PROMPTLY, quiet)
+        .await
+        .expect("the member left and still hears the room");
     call.shut_down().await;
 }
