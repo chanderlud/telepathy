@@ -1775,3 +1775,50 @@ async fn crossing_offer_withdrawn_before_the_held_answer(later_withdrawals: u64)
     }
     panic!("the app never took the peer's offer first");
 }
+
+/// The callee wrote chat and stopped a share before it read the caller's hang-up, so the
+/// caller reads both while its next offer waits for an answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_01_messages_of_the_previous_call_leave_the_next_offer_waiting() {
+    init_test_tracing();
+    let mut fixture = scripted_callee("Aoife Ní Bhriain", "Kwabena Owusu-Ansah").await;
+    let caller = &fixture.caller;
+    let callee_peer = fixture.callee.get_peer_id().to_string();
+
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    let first_offer = next_offer(&mut fixture.recv).await;
+    send_scripted_control(&mut fixture.send, ScriptedControl::hello_ack(first_offer)).await;
+    wait_for_connected(&fixture.caller_states, "the first call").await;
+    caller.telepathy.end_call().await;
+    wait_for_slot_idle(caller, &callee_peer).await;
+
+    fixture.caller_states.lock().unwrap().clear();
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    let second_offer = next_offer(&mut fixture.recv).await;
+    let late_chat = ScriptedControl::Chat {
+        text: "Vergiss den Schlüssel nicht 🔑".into(),
+        attachments: vec![],
+    };
+    // `VideoMessage::Stop(VideoTerminalReason::Teardown)` at revision one.
+    let late_share_stop = ScriptedControl::Video {
+        session_id: [0x5c; 16],
+        revision: 1,
+        opens_session: false,
+        body: vec![0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00],
+    };
+    for late in [late_chat, late_share_stop] {
+        send_scripted_control(&mut fixture.send, late).await;
+    }
+    send_scripted_control(&mut fixture.send, ScriptedControl::hello_ack(second_offer)).await;
+
+    let settled = || !call_state_snapshot(&fixture.caller_states).is_empty();
+    assert!(holds_within(settled, Duration::from_secs(10)).await);
+    let states = call_state_snapshot(&fixture.caller_states);
+    caller.telepathy.shutdown().await;
+    fixture.endpoint.close().await;
+
+    assert!(
+        matches!(states.as_slice(), [CallState::Connected]),
+        "the second call connects: {states:?}"
+    );
+}

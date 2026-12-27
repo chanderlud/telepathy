@@ -200,6 +200,14 @@ where
                 )))
             }
             ProtocolMessage::KeepAlive => Ok(HelloResponse::Continue),
+            // The peer wrote these during the previous call, before it read this side's
+            // goodbye.
+            ProtocolMessage::Chat { .. } | ProtocolMessage::Video { .. } => {
+                if io.state.unexpected_messages.may_log() {
+                    info!(event = "stale_call_message_ignored", peer.id = %args.contact.peer_id);
+                }
+                Ok(HelloResponse::Continue)
+            }
             // Both sides sent a Hello for the same call, and this side gives way
             // ([`OfferingStep::AnswerTheirs`]) by answering as the callee.
             ProtocolMessage::Hello {

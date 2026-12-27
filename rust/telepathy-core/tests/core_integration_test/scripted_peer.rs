@@ -87,6 +87,14 @@ pub(super) enum ScriptedControl {
     },
     #[speedy(tag = 6)]
     KeepAlive,
+    /// The fields of a `VideoEnvelope`.
+    #[speedy(tag = 7)]
+    Video {
+        session_id: [u8; 16],
+        revision: u8,
+        opens_session: bool,
+        body: Vec<u8>,
+    },
     #[speedy(tag = 8)]
     Withdraw { offer_id: u64 },
 }
