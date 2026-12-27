@@ -17,6 +17,7 @@ class AudioDevices extends ChangeNotifier {
   final ListEquality<AudioDevice> _listEquality =
       const ListEquality<AudioDevice>();
   bool _refreshing = false;
+  bool _disposed = false;
 
   List<AudioDevice> get inputDevices =>
       [const AudioDevice(name: 'Default', id: ''), ..._inputDevices];
@@ -33,6 +34,7 @@ class AudioDevices extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     periodicTimer?.cancel();
     periodicTimer = null;
     super.dispose();
@@ -44,6 +46,8 @@ class AudioDevices extends ChangeNotifier {
     _refreshing = true;
     try {
       var (inputDevices, outputDevices) = await telepathy.listDevices();
+      // The timer is cancelled on disposal, but a request it sent is not.
+      if (_disposed) return;
 
       bool notify = false;
 
