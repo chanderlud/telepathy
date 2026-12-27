@@ -61,9 +61,10 @@ where
             ProtocolMessage::HelloAck { audio_header, .. } => {
                 if !audio_header.is_valid() {
                     warn!(event = "invalid_audio_header_rejected");
-                    io.send.enqueue(&ProtocolMessage::Reject {
+                    // The callee has started the call. It leaves when the offer it
+                    // answered is withdrawn.
+                    io.send.enqueue(&ProtocolMessage::Withdraw {
                         offer_id: offer.offer_id,
-                        reason: RejectReason::Declined,
                     })?;
                     return Ok(HelloResponse::EndedWith(peer_unexpected_message(
                         &args.contact.nickname,
@@ -483,7 +484,14 @@ where
                 }
                 result = io.recv.next() => {
                     match result {
-                        Err(error) => return Err(error),
+                        Err(error) => {
+                            // The call ends on a message that cannot be read, and the
+                            // callee may still ring for the offer.
+                            if !error.is_session_critical() {
+                                _ = io.send.enqueue(&ProtocolMessage::Withdraw { offer_id });
+                            }
+                            return Err(error);
+                        }
                         Ok(message) => {
                             // After a double hang-up the peer's goodbye for the previous
                             // call can arrive here. A callee never answers a direct Hello
