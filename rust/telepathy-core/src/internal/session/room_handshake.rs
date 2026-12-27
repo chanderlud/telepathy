@@ -9,16 +9,11 @@ use crate::internal::session::Sessions;
 use crate::internal::session::{ControlReader, ControlWriter, SessionState};
 use iroh::endpoint::Connection;
 use std::sync::Arc;
-use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::oneshot;
-#[cfg(not(target_family = "wasm"))]
-use tokio::time::timeout;
 use tracing::{debug, info, instrument, warn};
-#[cfg(target_family = "wasm")]
-use wasmtimer::tokio::timeout;
 
 impl<H> Sessions<H>
 where
@@ -136,19 +131,11 @@ where
             }
         }
 
-        // Discard a reconcile permit latched during the handshake. Otherwise the idle
-        // loop negotiates again with a peer that has moved on, and both sessions time out
-        // in a loop. The generation is cleared only with an actual permit, so that a
-        // fresh reconcile is not dropped.
-        if timeout(Duration::ZERO, session.reconcile_room_call.notified())
-            .await
-            .is_ok()
-        {
+        if session.discard_room_reconcile(room_generation) {
             debug!(
                 event = "room_handshake_discarded_stale_reconcile",
                 peer.id = %peer_id
             );
-            session.take_room_reconcile_generation();
         }
         session.leave_room(room_generation);
         self.rooms.request_reconcile();
