@@ -1176,6 +1176,100 @@ mod tests {
         assert!(wait_until(|| device.play::<f32>(480)[959] == 0.0).await);
         assert!(wait_until(|| !device.is_open()).await);
     }
+    /// Reads frames one at a time until the first one at full level, so what follows is
+    /// steady.
+    #[cfg(not(target_family = "wasm"))]
+    async fn play_until(device: &ScriptedDevice, level: f32) {
+        let reached =
+            wait_until(|| (0..480).any(|_| (device.play::<f32>(1)[0] - level).abs() < 1e-3));
+        assert!(reached.await, "the sound never reached {level}");
+    }
+
+    /// The fade of audio-3 as the device gets it, over 60 frames whatever the callback
+    /// size is.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_canceled_sound_ramps_down_from_its_last_frame_to_silence() {
+        for callback_frames in [1, 7, 480] {
+            let device = ScriptedDevice::new(2, 48_000, SampleFormat::F32);
+            // Left and right differ, so a fade that mixes them up shows.
+            let samples = [16_384, -8_192].repeat(96_000);
+            let sound = make_i16_wav(2, 48_000, &samples);
+            let handle = scripted_player(&device).play(sound).await.unwrap();
+            play_until(&device, 0.5).await;
+
+            handle.cancel();
+            let mut faded = Vec::new();
+            let silent = wait_until(|| {
+                faded.extend(device.play::<f32>(callback_frames));
+                faded.ends_with(&[0.0, 0.0])
+            });
+            assert!(silent.await);
+
+            let frames = faded.as_chunks::<2>().0;
+            let start = frames.iter().position(|frame| frame[0] < 0.4999).unwrap();
+            for (step, frame) in frames[start..].iter().enumerate() {
+                let gain = (1.0 - (step + 1) as f32 / 60.0).max(0.0);
+                assert!(
+                    (frame[0] - 0.5 * gain).abs() < 1e-3 && (frame[1] + 0.25 * gain).abs() < 1e-3,
+                    "step {step} in callbacks of {callback_frames}: {frame:?}, gain {gain}"
+                );
+            }
+            assert!(wait_until(|| !device.is_open()).await);
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_sound_keeps_the_volume_it_started_with_and_ends_by_itself() {
+        const FRAMES: usize = 24_000;
+        let device = ScriptedDevice::new(3, 48_000, SampleFormat::F32);
+        let player = scripted_player(&device);
+        player.set_volume(-20.0);
+        let sound = make_i16_wav(2, 48_000, &[16_384, -8_192].repeat(FRAMES));
+        let _handle = player.play(sound).await.unwrap();
+
+        let mut played: Vec<[f32; 3]> = Vec::new();
+        let ended = wait_until(|| {
+            if device.is_open() {
+                played.extend(device.play::<f32>(480).as_chunks::<3>().0);
+            }
+            if played.last().is_some_and(|frame| frame[0] > 0.0) {
+                player.set_volume(0.0);
+            }
+            !device.is_open()
+        });
+        assert!(
+            ended.await,
+            "the stream stays open after the end of the sound"
+        );
+
+        // A third output channel repeats the first one.
+        let steady = [0.05, -0.025, 0.05];
+        let is_steady = |frame: &&[f32; 3]| {
+            frame
+                .iter()
+                .zip(steady)
+                .all(|(sample, level)| (sample - level).abs() < 1e-4)
+        };
+        // The first and last hundredth of a sound fade. A frame repeats while the ring is
+        // empty, so only the steps between frames are known.
+        let fade = FRAMES / 100;
+        let steady_frames = played.iter().filter(is_steady).count();
+        assert!(
+            steady_frames >= FRAMES - 2 * fade,
+            "{steady_frames} frames at full level"
+        );
+        let largest_step = played
+            .windows(2)
+            .map(|pair| (pair[1][0] - pair[0][0]).abs())
+            .fold(0.0, f32::max);
+        assert!(
+            largest_step <= 1.01 * steady[0] / fade as f32,
+            "a step of {largest_step} clicks"
+        );
+        assert_eq!(played.last().unwrap(), &[0.0; 3]);
+    }
 
     /// See audio-3 in docs/findings/2026-12-18-network-race-audit/audio.md.
     #[test]
@@ -1200,9 +1294,11 @@ mod tests {
 
     #[test]
     fn sea_decode_rejects_frame_counts_above_memory_limit() {
-        assert!(validate_sea_frame_count(MAX_DECODED_SEA_FRAMES).is_ok());
+        // One minute at 48 kHz.
+        const LIMIT: usize = 6_000;
+        assert!(validate_sea_frame_count(LIMIT).is_ok());
         assert!(matches!(
-            validate_sea_frame_count(MAX_DECODED_SEA_FRAMES + 1),
+            validate_sea_frame_count(LIMIT + 1),
             Err(Error::AudioFile(AudioFileError::TooLarge { .. }))
         ));
     }
