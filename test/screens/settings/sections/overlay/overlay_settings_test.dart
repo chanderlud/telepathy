@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -27,6 +30,37 @@ class _RecordingOverlay implements Overlay {
   @override
   Future<void> hide_() async => calls.add('hide');
 
+  /// Holds the next switch of the overlay until it is completed.
+  Completer<void>? switching;
+
+  @override
+  Future<void> enable() async {
+    await switching?.future;
+    calls.add('enable');
+  }
+
+  @override
+  Future<void> disable() async {
+    await switching?.future;
+    calls.add('disable');
+  }
+
+  @override
+  Future<void> setFontHeight({required int height}) async =>
+      calls.add('font height $height');
+
+  /// The last place and size the overlay was moved to, in screen pixels.
+  ({int x, int y, int width, int height})? moved;
+
+  @override
+  Future<void> moveOverlay({
+    required int x,
+    required int y,
+    required int width,
+    required int height,
+  }) async =>
+      moved = (x: x, y: y, width: width, height: height);
+
   @override
   void dispose() {}
 
@@ -44,14 +78,15 @@ final TargetPlatformVariant _windows =
 final FakeContact _ada =
     FakeContact(id: 'peer-ada', contactNickname: 'Ada Lovelace');
 
-Future<void> _pumpOverlaySettings(
-    WidgetTester tester, Overlay overlay, StateController calls) async {
+Future<NetworkSettingsController> _pumpOverlaySettings(
+    WidgetTester tester, Overlay overlay, StateController calls,
+    {double x = 24, double y = 24}) async {
   final NetworkSettingsController network =
       NetworkSettingsController(options: SharedPreferencesAsync())
         ..overlayConfig = OverlayConfig(
           enabled: true,
-          x: 24,
-          y: 24,
+          x: x,
+          y: y,
           width: 600,
           height: 38,
           fontFamily: 'Inconsolata',
@@ -71,6 +106,25 @@ Future<void> _pumpOverlaySettings(
       ChangeNotifierProvider<NetworkSettingsController>.value(value: network),
     ],
   );
+  return network;
+}
+
+/// The rectangle that stands for the overlay, and the corner that resizes it.
+final Finder _overlayBox = find.byWidgetPredicate((Widget widget) =>
+    widget is MouseRegion && widget.cursor == SystemMouseCursors.move);
+final Finder _resizeCorner = find.byWidgetPredicate((Widget widget) =>
+    widget is MouseRegion &&
+    widget.cursor == SystemMouseCursors.resizeDownRight);
+
+/// Drags [handle] with the mouse, after scrolling it into view. The press is
+/// near its top left, because half of the corner hangs over the edge of the
+/// preview once the box reaches it.
+Future<void> _drag(WidgetTester tester, Finder handle, Offset offset) async {
+  await tester.ensureVisible(handle);
+  await tester.pump();
+  await tester.dragFrom(tester.getTopLeft(handle) + const Offset(4, 4), offset,
+      kind: PointerDeviceKind.mouse);
+  await tester.pump();
 }
 
 /// Accepts an incoming call from Ada the way the app does: the call is
@@ -144,5 +198,125 @@ void main() {
     await tester.tap(preview);
     await tester.pump();
     expect(overlay.calls, isEmpty);
+  }, variant: _windows);
+  testWidgets('the overlay can be switched off and on again, and that is kept',
+      (WidgetTester tester) async {
+    final _RecordingOverlay overlay = _RecordingOverlay();
+    final NetworkSettingsController network =
+        await _pumpOverlaySettings(tester, overlay, StateController());
+
+    await tester.tap(buttonOf(find.text('Disable overlay')));
+    await tester.pumpAndSettle();
+    expect(overlay.calls, <String>['disable']);
+    expect(network.overlayConfig.enabled, isFalse);
+    expect(await SharedPreferencesAsync().getBool('overlayEnabled'), isFalse);
+    expect(tester.getSemantics(buttonOf(find.text('Show overlay'))),
+        isEnabledControl(false),
+        reason: 'an overlay that is off has no preview');
+
+    await tester.tap(buttonOf(find.text('Enable overlay')));
+    await tester.pumpAndSettle();
+    expect(overlay.calls, <String>['disable', 'enable']);
+    expect(network.overlayConfig.enabled, isTrue);
+    expect(await SharedPreferencesAsync().getBool('overlayEnabled'), isTrue);
+    expect(find.text('Show overlay'), findsOneWidget,
+        reason: 'no call is on, so nothing is shown yet');
+  }, variant: _windows);
+
+  testWidgets('an overlay switched on during a call shows at once',
+      (WidgetTester tester) async {
+    final _RecordingOverlay overlay = _RecordingOverlay();
+    final StateController calls = StateController();
+    _acceptCallFromAda(calls);
+    final NetworkSettingsController network =
+        await _pumpOverlaySettings(tester, overlay, calls);
+    network.overlayConfig.enabled = false;
+
+    await tester.tap(buttonOf(find.text('Disable overlay')));
+    await tester.pumpAndSettle();
+
+    expect(overlay.calls, <String>['enable', 'show']);
+    expect(find.text('Hide overlay'), findsOneWidget);
+  }, variant: _windows);
+
+  testWidgets('a switch the system finishes after the section closed is kept',
+      (WidgetTester tester) async {
+    final _RecordingOverlay overlay = _RecordingOverlay()
+      ..switching = Completer<void>();
+    final NetworkSettingsController network =
+        await _pumpOverlaySettings(tester, overlay, StateController());
+
+    await tester.tap(buttonOf(find.text('Disable overlay')));
+    await tester.pump();
+    await tester.pumpWidget(const SizedBox.shrink());
+    overlay.switching!.complete();
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(overlay.calls, contains('disable'));
+    expect(network.overlayConfig.enabled, isFalse);
+    expect(await SharedPreferencesAsync().getBool('overlayEnabled'), isFalse);
+  }, variant: _windows);
+
+  testWidgets('the font size slider sets the size of the overlay and keeps it',
+      (WidgetTester tester) async {
+    final _RecordingOverlay overlay = _RecordingOverlay();
+    final NetworkSettingsController network =
+        await _pumpOverlaySettings(tester, overlay, StateController());
+
+    final Rect slider = tester.getRect(findSlider());
+    await tester
+        .tapAt(Offset(slider.left + slider.width * 0.5, slider.center.dy));
+    await tester.pumpAndSettle();
+
+    expect(overlay.calls, <String>['font height 35']);
+    expect(network.overlayConfig.fontHeight, 35);
+    expect(await SharedPreferencesAsync().getInt('overlayFontHeight'), 35);
+  }, variant: _windows);
+
+  testWidgets('dragging the box moves the overlay, and it stays on the screen',
+      (WidgetTester tester) async {
+    final _RecordingOverlay overlay = _RecordingOverlay();
+    final NetworkSettingsController network =
+        await _pumpOverlaySettings(tester, overlay, StateController());
+    // The preview is as wide as the 1280 px page for a screen of 1920.
+    const double scale = 1920 / 1280;
+
+    await _drag(tester, _overlayBox, const Offset(50, 20));
+    expect(overlay.moved!.x, closeTo(24 + 50 * scale, 3));
+    expect(overlay.moved!.y, closeTo(24 + 20 * scale, 3));
+    expect(overlay.moved!.width, closeTo(600, 1));
+    expect(overlay.moved!.height, closeTo(38, 1));
+    expect(network.overlayConfig.x, closeTo(overlay.moved!.x, 1));
+    expect(network.overlayConfig.y, closeTo(overlay.moved!.y, 1));
+
+    await _drag(tester, _overlayBox, const Offset(3000, 3000));
+    expect(overlay.moved!.x, closeTo(1920 - 600, 1));
+    expect(overlay.moved!.y, closeTo(1080 - 38, 1));
+
+    await _drag(tester, _overlayBox, const Offset(-3000, -3000));
+    expect(overlay.moved!.x, 0);
+    expect(overlay.moved!.y, 0);
+  }, variant: _windows);
+
+  testWidgets('dragging the corner resizes the overlay between its limits',
+      (WidgetTester tester) async {
+    final _RecordingOverlay overlay = _RecordingOverlay();
+    await _pumpOverlaySettings(tester, overlay, StateController());
+    const double scale = 1920 / 1280;
+
+    await _drag(tester, _resizeCorner, const Offset(40, 30));
+    expect(overlay.moved!.width, closeTo(600 + 40 * scale, 3));
+    expect(overlay.moved!.height, closeTo(38 + 30 * scale, 3));
+    expect(overlay.moved!.x, closeTo(24, 1));
+
+    await _drag(tester, _resizeCorner, const Offset(3000, 3000));
+    expect(overlay.moved!.width, closeTo(1920 - 24, 2));
+    expect(overlay.moved!.height, closeTo(1080 - 24, 2));
+
+    await _drag(tester, _resizeCorner, const Offset(-3000, -3000));
+    expect(overlay.moved!.width, closeTo(10 * scale, 1),
+        reason: 'the box keeps 10 px of the preview to be grabbed by');
+    expect(overlay.moved!.height, closeTo(10 * scale, 1));
   }, variant: _windows);
 }
