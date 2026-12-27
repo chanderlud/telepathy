@@ -319,4 +319,23 @@ void main() {
         reason: 'the box keeps 10 px of the preview to be grabbed by');
     expect(overlay.moved!.height, closeTo(10 * scale, 1));
   }, variant: _windows);
+
+  testWidgets('an overlay stored outside the screen can be dragged back',
+      (WidgetTester tester) async {
+    final _RecordingOverlay overlay = _RecordingOverlay();
+    // Left behind by a larger monitor.
+    await _pumpOverlaySettings(tester, overlay, StateController(),
+        x: 3200, y: 1900);
+
+    final Rect preview = tester.getRect(
+        find.ancestor(of: _overlayBox, matching: find.byType(Stack)).first);
+    final Rect box = tester.getRect(_overlayBox);
+    expect(preview.contains(box.topLeft), isTrue,
+        reason: 'the box is where the pointer can reach it');
+    expect(preview.contains(box.center), isTrue);
+
+    await _drag(tester, _overlayBox, const Offset(-20, -10));
+    expect(overlay.moved!.x, lessThan(1920 - 600));
+    expect(overlay.moved!.y, lessThan(1080 - 38));
+  }, variant: _windows);
 }
