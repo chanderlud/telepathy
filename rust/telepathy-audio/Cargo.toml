@@ -65,6 +65,8 @@ wasmtimer = "0.4.6"
 tokio-test = "0.4"
 criterion = "0.8"
 kanal = "0.1"
+# The tests drive the stream callbacks of a device that needs no hardware.
+cpal = { version = "0.18", features = ["custom"] }
 
 [target.'cfg(target_family = "wasm")'.dev-dependencies]
 wasm-bindgen-test = "0.3"

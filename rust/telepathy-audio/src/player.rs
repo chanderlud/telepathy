@@ -14,7 +14,10 @@
 use crate::devices::CpalAudioHost;
 use crate::devices::DeviceDirection;
 use crate::devices::DeviceError;
-use crate::error::{AudioFileError, ChannelError, Error, StreamDirection, StreamError, TaskError};
+use crate::error::{
+    AudioFileError, ChannelError, Error, StreamDirection, StreamError, TaskError,
+    is_stream_diagnostic,
+};
 use crate::format::AudioFormat;
 use crate::internal::processing::multiply;
 #[cfg(target_family = "wasm")]
@@ -44,7 +47,7 @@ use std::time::Instant;
 use tokio::select;
 use tokio::sync::oneshot;
 use tokio::sync::{Mutex, Notify};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 #[cfg(target_family = "wasm")]
 use wasm_bindgen_futures::spawn_local;
 #[cfg(target_family = "wasm")]
@@ -623,6 +626,10 @@ async fn play_sound_with_device(
         let processor_finished_for_stream = processor_finished.clone();
         let space_available_for_stream = space_available.clone();
 
+        let processor_canceled_on_error = processor_canceled.clone();
+        let output_finished_on_error = output_finished.clone();
+        let space_available_on_error = space_available.clone();
+
         let mut stream_consumer = stream_consumer;
         let output_stream = output_device
             .build_output_stream(
@@ -672,7 +679,16 @@ async fn play_sound_with_device(
                     }
                 },
                 move |err| {
+                    if is_stream_diagnostic(&err) {
+                        warn!(error = %err, "player_stream_diagnostic");
+                        return;
+                    }
                     error!("Error in player stream: {}", err);
+                    // The device may never run the callback above again, so the fade
+                    // cannot be what ends the sound.
+                    processor_canceled_on_error.store(true, Relaxed);
+                    space_available_on_error.notify_one();
+                    output_finished_on_error.notify_one();
                 },
                 None,
             )
@@ -1010,6 +1026,8 @@ fn validate_sea_frame_count(frame_count: usize) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_family = "wasm"))]
+    use crate::devices::scripted_device::ScriptedDevice;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
@@ -1049,6 +1067,78 @@ mod tests {
                 "sample {idx} mismatch: expected {expected}, got {actual}"
             );
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn scripted_player(device: &ScriptedDevice) -> AudioPlayer {
+        AudioPlayer {
+            output_volume: Arc::new(AtomicF32::new(1.0)),
+            output_device: Default::default(),
+            host: CpalAudioHost::from(device.host()),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    async fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !condition() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    /// A device that is gone never runs the callback again, so nothing else can end
+    /// the fade or make room in the ring.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_lost_device_ends_the_sound_and_closes_its_stream() {
+        for cancel_first in [false, true] {
+            let device = ScriptedDevice::new(2, 48_000, SampleFormat::F32);
+            let sound = make_i16_wav(1, 48_000, &[16_000; 96_000]);
+            let handle = scripted_player(&device).play(sound).await.unwrap();
+            assert!(wait_until(|| device.play::<f32>(480)[959] > 0.4).await);
+
+            if cancel_first {
+                handle.cancel();
+            }
+            device.report(cpal::ErrorKind::DeviceNotAvailable);
+            let closed = wait_until(|| !device.is_open()).await;
+            // Otherwise a writer that still waits for room keeps the runtime alive.
+            handle.cancel();
+
+            assert!(
+                closed,
+                "the stream of a lost device stays open, canceled first: {cancel_first}"
+            );
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_report_from_a_running_device_keeps_the_sound_playing() {
+        let device = ScriptedDevice::new(2, 48_000, SampleFormat::F32);
+        let sound = make_i16_wav(1, 48_000, &[16_000; 96_000]);
+        let handle = scripted_player(&device).play(sound).await.unwrap();
+        assert!(wait_until(|| device.play::<f32>(480)[959] > 0.4).await);
+
+        for kind in [
+            cpal::ErrorKind::Xrun,
+            cpal::ErrorKind::RealtimeDenied,
+            cpal::ErrorKind::DeviceChanged,
+        ] {
+            device.report(kind);
+            // Longer than the cancel fade.
+            assert!(
+                device.play::<f32>(480)[959] > 0.4,
+                "{kind:?} ended the sound"
+            );
+        }
+
+        handle.cancel();
+        assert!(wait_until(|| device.play::<f32>(480)[959] == 0.0).await);
+        assert!(wait_until(|| !device.is_open()).await);
     }
 
     /// See audio-3 in docs/findings/2026-12-18-network-race-audit/audio.md.
