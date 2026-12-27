@@ -607,7 +607,6 @@ where
         } = workers;
         debug!(event = "room_processing_teardown_start");
         self.end_sessions.cancel();
-        drop(audio_session);
         stop_io.cancel();
         let mut terminal_error = terminal_error;
         if let Some(error) =
@@ -626,6 +625,8 @@ where
         {
             record_room_terminal_error(&mut terminal_error, error);
         }
+        // iOS refuses to deactivate a session that still has a running stream.
+        drop(audio_session);
         debug!(event = "room_processing_teardown_done");
         if let Some(mut statistics_handle) = statistics_handle {
             match timeout(ROOM_TASK_JOIN_TIMEOUT, &mut statistics_handle).await {

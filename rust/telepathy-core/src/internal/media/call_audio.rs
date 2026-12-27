@@ -149,8 +149,8 @@ impl<H: AudioHost> CallAudio<H> {
     /// then closes the device streams.
     pub(crate) async fn stop(self) -> Result<()> {
         let CallAudio {
-            input: _input,
-            output: _output,
+            input,
+            output,
             statistics,
             stop,
             network,
@@ -158,13 +158,13 @@ impl<H: AudioHost> CallAudio<H> {
             ..
         } = self;
         stop.cancel();
-        if let Some((input, output)) = network {
-            match input.await {
+        if let Some((input_worker, output_worker)) = network {
+            match input_worker.await {
                 Ok(Ok(())) => info!(event = "audio_input_joined"),
                 Ok(Err(error)) => error!(event = "audio_input_failed", error = %error),
                 Err(error) => error!(event = "audio_input_join_failed", error = %error),
             }
-            match output.await {
+            match output_worker.await {
                 Ok(Ok(())) => info!(event = "audio_output_joined"),
                 Ok(Err(error)) => error!(event = "audio_output_failed", error = %error),
                 Err(error) => error!(event = "audio_output_join_failed", error = %error),
@@ -172,9 +172,12 @@ impl<H: AudioHost> CallAudio<H> {
         }
 
         debug!(event = "call_teardown_start");
+        // Dropping the helpers closes the device streams. iOS refuses to deactivate a
+        // session that still has a running stream.
+        drop(input);
+        drop(output);
         drop(session);
         statistics.await?;
-        // dropping the input and output helpers closes the device streams
         debug!(event = "call_teardown_done");
         Ok(())
     }
