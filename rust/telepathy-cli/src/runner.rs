@@ -270,7 +270,7 @@ fn spawn_command_dispatcher(
             let mut request_id = None;
             let envelope = serde_json::from_str::<Value>(&line).and_then(|value| {
                 request_id = value.get("id").and_then(Value::as_str).map(str::to_owned);
-                serde_json::from_value::<Envelope>(value)
+                Envelope::from_json(value)
             });
             match envelope {
                 Ok(envelope) if envelope.cmd.is_control() => {

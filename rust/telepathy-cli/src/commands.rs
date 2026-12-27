@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use serde_json::{Map, Value};
 
 use crate::stalls::StallKind;
 
@@ -124,6 +125,28 @@ pub struct Envelope {
     pub id: String,
     #[serde(flatten)]
     pub cmd: Command,
+}
+
+impl Envelope {
+    pub fn from_json(mut line: Value) -> serde_json::Result<Self> {
+        let has_empty_args = line
+            .get("args")
+            .and_then(Value::as_object)
+            .is_some_and(Map::is_empty);
+        if !has_empty_args {
+            return serde_json::from_value(line);
+        }
+        // docs/CLI.md lets a command without arguments carry `"args": {}`. Serde
+        // reads such a command as a unit variant, which accepts no arguments object.
+        let as_written = serde_json::from_value(line.clone());
+        if as_written.is_ok() {
+            return as_written;
+        }
+        if let Some(fields) = line.as_object_mut() {
+            fields.remove("args");
+        }
+        serde_json::from_value(line).or(as_written)
+    }
 }
 
 fn wait_for_completion() -> bool {

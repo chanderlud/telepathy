@@ -159,3 +159,52 @@ fn a_second_contact_for_the_same_peer_is_refused() {
     cli.command_ok(contact("add-2", "zoë-phone", "Zoë (phone)"));
     cli.shutdown();
 }
+
+#[test]
+fn a_command_without_arguments_takes_an_empty_args_object() {
+    let mut cli = Cli::spawn();
+    cli.wait_for_ready();
+
+    for (id, command) in [
+        (
+            "devices-empty-args",
+            json!({"id": "devices-empty-args", "cmd": "list_devices", "args": {}}),
+        ),
+        (
+            "devices-no-args",
+            json!({"id": "devices-no-args", "cmd": "list_devices"}),
+        ),
+    ] {
+        cli.send(command);
+        let reply = cli.wait_for("the list_devices reply", REPLY_BOUND, |value| {
+            value["id"] == id
+        });
+        assert_eq!(reply["kind"], "result", "{id} was refused: {reply}");
+    }
+
+    // Arguments a command does not take, and missing ones, are still refused.
+    cli.send(json!({"id": "devices-extra", "cmd": "list_devices", "args": {"verbose": true}}));
+    assert_eq!(cli.wait_for_ack("devices-extra", REPLY_BOUND)["ok"], false);
+    cli.send(json!({"id": "muted-empty", "cmd": "set_muted", "args": {}}));
+    let refused = cli.wait_for_ack("muted-empty", REPLY_BOUND);
+    assert_eq!(refused["ok"], false);
+    assert!(
+        refused["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("missing field `value`")),
+        "the error names the missing argument: {refused}"
+    );
+    // Every argument of cancel_join is optional, so its empty object is its own.
+    cli.send(json!({"id": "cancel-none", "cmd": "cancel_join", "args": {}}));
+    let nothing_to_cancel = cli.wait_for_ack("cancel-none", REPLY_BOUND);
+    assert_eq!(
+        nothing_to_cancel["error"],
+        "no join_room in flight to cancel"
+    );
+
+    cli.send(json!({"id": "shutdown-empty-args", "cmd": "shutdown", "args": {}}));
+    let ack = cli.wait_for_ack("shutdown-empty-args", COMMAND_BOUND);
+    assert_eq!(ack["ok"], true, "shutdown was refused: {ack}");
+    let (status, _) = cli.collect_until_exit(COMMAND_BOUND);
+    assert!(status.as_ref().is_some_and(ExitStatus::success));
+}
