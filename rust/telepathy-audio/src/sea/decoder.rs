@@ -6,14 +6,12 @@ use nnnoiseless::FRAME_SIZE;
 
 pub struct SeaDecoder {
     file: SeaFile,
-    frames_read: usize,
 }
 
 impl SeaDecoder {
     pub fn new(header: SeaFileHeader) -> Result<Self, SeaError> {
         Ok(Self {
             file: SeaFile::new_for_decoding(header)?,
-            frames_read: 0,
         })
     }
 
@@ -22,9 +20,7 @@ impl SeaDecoder {
         frame: &[u8],
         output: &mut [i16; FRAME_SIZE],
     ) -> Result<(), SeaError> {
-        self.file.samples_from_frame(frame, output)?;
-        self.frames_read += self.file.header.frames_per_chunk as usize;
-        Ok(())
+        self.file.samples_from_frame(frame, output)
     }
 
     pub fn get_header(&self) -> SeaFileHeader {
