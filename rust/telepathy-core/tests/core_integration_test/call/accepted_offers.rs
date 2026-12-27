@@ -1075,6 +1075,51 @@ async fn ms_calls_03_an_offer_that_follows_an_open_prompt_asks_the_user() {
     call.shut_down().await;
 }
 
+/// The first session's setup keeps the device, so the session that takes the accepted
+/// offer over waits for it until its own setup runs out of time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setup_that_waits_too_long_ends_the_accepted_call_as_unanswered() {
+    let (mut call, setup) = ScriptedCall::setting_up().await;
+    call.replace_session().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    wait_for_log_line(
+        &[
+            "accepted_answer_transferred",
+            &call.caller.get_peer_id().to_string(),
+        ],
+        "the new session takes the accepted offer over",
+    )
+    .await;
+    let taken_over = Instant::now();
+
+    let answer = read_scripted_control_within(&mut call.recv, ACCEPTANCE_WINDOW + PROMPTLY).await;
+    let answered_after = taken_over.elapsed();
+    setup.release();
+    assert_eq!(
+        answer,
+        Some(ScriptedControl::Reject {
+            offer_id: OFFER,
+            reason: ScriptedRejectReason::Unanswered,
+        })
+    );
+    assert!(
+        answered_after >= ACCEPTANCE_WINDOW - Duration::from_millis(500),
+        "a setup without a prompt gets a whole offer window: {answered_after:?}"
+    );
+    call.hears_one_end().await;
+    let states = call_state_snapshot(&call.states);
+    assert!(
+        matches!(
+            states.as_slice(),
+            [CallState::CallEnded(message, false)] if message == "The connection timed out"
+        ),
+        "the user hears that the call timed out: {states:?}"
+    );
+    assert_eq!(call.slot(), CallSlotState::Idle);
+    call.assert_no_audio_opened();
+    call.shut_down().await;
+}
+
 /// The new session has taken the accepted offer over when the user hangs up.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hang_up_during_setup_declines_the_offer_a_new_session_took_over() {
