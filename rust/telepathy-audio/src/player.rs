@@ -35,6 +35,7 @@ use cpal::{DeviceId, Host, SampleFormat};
 use nnnoiseless::FRAME_SIZE;
 use rtrb::RingBuffer;
 use rubato::{FixedSync, Resampler};
+use std::ops::Range;
 use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
 use std::sync::Condvar;
@@ -161,8 +162,8 @@ impl WavFrameSource {
 
 impl AudioFrameSource for WavFrameSource {
     fn next_frame(&mut self, output: &mut [f32]) -> Result<Option<usize>, Error> {
-        let data_start = 44usize.saturating_add(self.position);
-        if data_start >= self.bytes.len() {
+        let data = &self.bytes[self.header.data.clone()];
+        if self.position >= data.len() {
             return Ok(None);
         }
 
@@ -170,10 +171,10 @@ impl AudioFrameSource for WavFrameSource {
         let channels = self.format().channels();
         let samples_per_chunk = FRAME_SIZE / channels * channels;
         let chunk_size = samples_per_chunk * self.header.sample_format.sample_size();
-        let data_end = (data_start + chunk_size).min(self.bytes.len());
-        let chunk = &self.bytes[data_start..data_end];
+        let chunk_end = (self.position + chunk_size).min(data.len());
+        let chunk = &data[self.position..chunk_end];
 
-        self.position = self.position.saturating_add(chunk_size);
+        self.position = chunk_end;
 
         let frame_count =
             unpack_wav_frame::<f32>(chunk, self.header.sample_format, channels, output)?;
@@ -185,8 +186,7 @@ impl AudioFrameSource for WavFrameSource {
     }
 
     fn total_frame_count(&self) -> usize {
-        let data_len = self.bytes.len().saturating_sub(44);
-        data_len / self.header.sample_format.sample_size() / self.format().channels()
+        self.header.data.len() / self.header.sample_format.sample_size() / self.format().channels()
     }
 
     fn format(&self) -> AudioFormat {
@@ -240,12 +240,14 @@ impl AudioFrameSource for DecodedFrameSource {
 struct AudioHeader {
     format: AudioFormat,
     sample_format: SampleFormat,
+    /// Where the samples are in the file.
+    data: Range<usize>,
 }
 
 impl TryFrom<&[u8]> for AudioHeader {
     type Error = Error;
 
-    /// Reads a 44-byte header, which the samples must follow directly.
+    /// Reads the format and finds the samples in a whole WAV file.
     fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
         if value.len() < 44 {
             return Err(Error::AudioFile(AudioFileError::TooShort {
@@ -258,31 +260,41 @@ impl TryFrom<&[u8]> for AudioHeader {
             return Err(Error::AudioFile(AudioFileError::InvalidSignature));
         }
 
-        let bits_per_sample = u16::from_le_bytes([value[34], value[35]]);
-        let audio_format = u16::from_le_bytes([value[20], value[21]]);
-
-        let sample_format = match (audio_format, bits_per_sample) {
-            (1, 8) => SampleFormat::U8,
-            (1, 16) => SampleFormat::I16,
-            (1, 32) => SampleFormat::I32,
-            (3, 32) => SampleFormat::F32,
-            (3, 64) => SampleFormat::F64,
-            _ => {
-                return Err(Error::AudioFile(AudioFileError::UnsupportedSampleFormat {
-                    audio_format,
-                    bits_per_sample,
-                }));
+        let mut format = None;
+        let mut chunk_start: usize = 12;
+        while let Some(chunk_header) = value.get(chunk_start..chunk_start.saturating_add(8)) {
+            let (id, size) = chunk_header.split_at(4);
+            let size = u32::from_le_bytes([size[0], size[1], size[2], size[3]]) as usize;
+            let body_start = chunk_start + 8;
+            let body_end = body_start.saturating_add(size);
+            match id {
+                b"fmt " => format = Some(read_wav_format(&value[body_start..], size)?),
+                b"data" => {
+                    let (format, sample_format) =
+                        format.ok_or(Error::AudioFile(AudioFileError::MissingChunk {
+                            id: "fmt ",
+                        }))?;
+                    // A writer that cannot seek leaves the length at zero or at its
+                    // maximum.
+                    let data_end = if size == 0 {
+                        value.len()
+                    } else {
+                        body_end.min(value.len())
+                    };
+                    return Ok(Self {
+                        format,
+                        sample_format,
+                        data: body_start..data_end,
+                    });
+                }
+                _ => {}
             }
-        };
-
-        let channels = u16::from_le_bytes([value[22], value[23]]);
-        let sample_rate = u32::from_le_bytes([value[24], value[25], value[26], value[27]]);
-        let format = AudioFormat::new(channels, sample_rate).map_err(Error::AudioFile)?;
-
-        Ok(Self {
-            format,
-            sample_format,
-        })
+            // Chunks start at even offsets.
+            chunk_start = body_end.saturating_add(size % 2);
+        }
+        Err(Error::AudioFile(AudioFileError::MissingChunk {
+            id: "data",
+        }))
     }
 }
 
@@ -460,16 +472,39 @@ fn fade_gain(frame: usize) -> f32 {
     (1_f32 - (frame + 1) as f32 / FADE_FRAMES as f32).max(0_f32)
 }
 
-/// Encodes a WAV file as SEA, with all channels averaged into one.
-pub async fn wav_to_sea(bytes: Vec<u8>, residual_bits: f32) -> Result<Vec<u8>, Error> {
-    if bytes.len() < 44 {
-        return Err(Error::AudioFile(AudioFileError::TooShort {
-            actual: bytes.len(),
-            required: 44,
+/// Reads the body of a `fmt ` chunk that declares `size` bytes.
+fn read_wav_format(body: &[u8], size: usize) -> Result<(AudioFormat, SampleFormat), Error> {
+    if size < 16 || body.len() < 16 {
+        return Err(Error::AudioFile(AudioFileError::MissingChunk {
+            id: "fmt ",
         }));
     }
 
-    let spec = AudioHeader::try_from(&bytes[0..44])?;
+    let audio_format = u16::from_le_bytes([body[0], body[1]]);
+    let channels = u16::from_le_bytes([body[2], body[3]]);
+    let sample_rate = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
+    let bits_per_sample = u16::from_le_bytes([body[14], body[15]]);
+
+    let sample_format = match (audio_format, bits_per_sample) {
+        (1, 8) => SampleFormat::U8,
+        (1, 16) => SampleFormat::I16,
+        (1, 32) => SampleFormat::I32,
+        (3, 32) => SampleFormat::F32,
+        (3, 64) => SampleFormat::F64,
+        _ => {
+            return Err(Error::AudioFile(AudioFileError::UnsupportedSampleFormat {
+                audio_format,
+                bits_per_sample,
+            }));
+        }
+    };
+    let format = AudioFormat::new(channels, sample_rate).map_err(Error::AudioFile)?;
+    Ok((format, sample_format))
+}
+
+/// Encodes a WAV file as SEA, with all channels averaged into one.
+pub async fn wav_to_sea(bytes: Vec<u8>, residual_bits: f32) -> Result<Vec<u8>, Error> {
+    let spec = AudioHeader::try_from(&bytes[..])?;
     let channels = spec.format.channels();
     let sample_rate = spec.format.sample_rate();
 
@@ -507,7 +542,7 @@ pub async fn wav_to_sea(bytes: Vec<u8>, residual_bits: f32) -> Result<Vec<u8>, E
 
         let mut buf: Vec<i16> = vec![0; FRAME_SIZE * channels];
 
-        for chunk in bytes[44..].chunks(FRAME_SIZE * sample_size * channels) {
+        for chunk in bytes[spec.data].chunks(FRAME_SIZE * sample_size * channels) {
             let frames = unpack_wav_frame(chunk, sample_format, channels, &mut buf)?;
 
             downmix_interleaved_to_mono(&buf, channels, FRAME_SIZE.min(frames), &mut samples);
@@ -1665,6 +1700,140 @@ mod tests {
 
         let next = src.next_frame(&mut out).unwrap();
         assert!(next.is_none());
+    }
+
+    fn riff_chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut chunk = id.to_vec();
+        chunk.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        chunk.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            chunk.push(0);
+        }
+        chunk
+    }
+
+    fn riff_file(chunks: &[Vec<u8>]) -> Vec<u8> {
+        let mut bytes = b"RIFF\0\0\0\0WAVE".to_vec();
+        bytes.extend(chunks.iter().flatten());
+        let riff_len = bytes.len() as u32 - 8;
+        bytes[4..8].copy_from_slice(&riff_len.to_le_bytes());
+        bytes
+    }
+
+    /// Common encoders write other chunks around the samples, and a longer `fmt `
+    /// chunk with a `fact` chunk for float samples.
+    #[tokio::test]
+    async fn wav_samples_are_read_from_the_data_chunk_only() {
+        fn played(bytes: Vec<u8>) -> Vec<f32> {
+            let mut source = open_frame_source(bytes).unwrap();
+            let mut samples = Vec::new();
+            let mut frame = [0_f32; FRAME_SIZE];
+            while let Some(frames) = source.next_frame(&mut frame).unwrap() {
+                samples.extend_from_slice(&frame[..frames]);
+            }
+            assert_eq!(source.total_frame_count(), samples.len());
+            samples
+        }
+
+        let tone = |index: usize| (index as f32 * 0.06).sin() * 0.5;
+        let int_data: Vec<u8> = (0..1_000)
+            .flat_map(|index| ((tone(index) * 32_767.0) as i16).to_le_bytes())
+            .collect();
+        let float_data: Vec<u8> = (0..1_000)
+            .flat_map(|index| tone(index).to_le_bytes())
+            .collect();
+        let list = riff_chunk(b"LIST", b"INFOISFT\x0e\0\0\0Lavf61.7.100\0\0");
+
+        for (audio_format, bits, data) in [(1, 16, int_data), (3, 32, float_data)] {
+            let header = make_wav_header(1, 48_000, audio_format, bits);
+            let format = riff_chunk(b"fmt ", &header[20..36]);
+            let long_format = riff_chunk(b"fmt ", &[&header[20..36], &[0, 0]].concat());
+            let samples = riff_chunk(b"data", &data);
+            let mut streamed = samples.clone();
+            streamed[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+
+            let plain = riff_file(&[format.clone(), samples.clone()]);
+            let expected = played(plain.clone());
+            assert_eq!(expected.len(), 1_000);
+            assert!((expected[26] - tone(26)).abs() < 1e-4);
+            let expected_sea = wav_to_sea(plain, 5.0).await.unwrap();
+
+            for (name, chunks) in [
+                (
+                    "a list before",
+                    vec![format.clone(), list.clone(), samples.clone()],
+                ),
+                (
+                    "a list after",
+                    vec![format.clone(), samples.clone(), list.clone()],
+                ),
+                (
+                    "an odd chunk before",
+                    vec![
+                        format.clone(),
+                        riff_chunk(b"JUNK", &[7; 33]),
+                        samples.clone(),
+                    ],
+                ),
+                (
+                    "a chunk before the format",
+                    vec![
+                        riff_chunk(b"JUNK", &[7; 28]),
+                        format.clone(),
+                        samples.clone(),
+                    ],
+                ),
+                (
+                    "a long format and a fact",
+                    vec![
+                        long_format,
+                        riff_chunk(b"fact", &1_000_u32.to_le_bytes()),
+                        samples.clone(),
+                    ],
+                ),
+                ("an unknown length", vec![format.clone(), streamed]),
+            ] {
+                let file = riff_file(&chunks);
+                assert!(
+                    played(file.clone()) == expected,
+                    "{bits} bits, {name}: played"
+                );
+                assert!(
+                    wav_to_sea(file, 5.0).await.unwrap() == expected_sea,
+                    "{bits} bits, {name}: converted"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn wav_files_without_a_usable_chunk_are_rejected() {
+        let header = make_wav_header(1, 48_000, 1, 16);
+        let format = riff_chunk(b"fmt ", &header[20..36]);
+        let samples = riff_chunk(b"data", &[1; 960]);
+        let mut endless = riff_chunk(b"JUNK", &[7; 32]);
+        endless[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+
+        for (name, chunks) in [
+            (
+                "no samples",
+                vec![format.clone(), riff_chunk(b"JUNK", &[7; 32])],
+            ),
+            ("no format", vec![samples.clone()]),
+            (
+                "the format after the samples",
+                vec![samples.clone(), format.clone()],
+            ),
+            (
+                "a short format",
+                vec![riff_chunk(b"fmt ", &header[20..34]), samples.clone()],
+            ),
+            ("a chunk past the end", vec![format, endless, samples]),
+        ] {
+            let file = riff_file(&chunks);
+            assert!(open_frame_source(file.clone()).is_err(), "{name}: played");
+            assert!(wav_to_sea(file, 5.0).await.is_err(), "{name}: converted");
+        }
     }
 
     #[test]

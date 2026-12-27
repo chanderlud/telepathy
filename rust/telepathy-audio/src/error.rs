@@ -362,6 +362,8 @@ pub enum AudioFileError {
     },
     /// The WAV signature (RIFF/WAVE) is missing or invalid.
     InvalidSignature,
+    /// The WAV has no usable `fmt ` chunk before its samples, or no `data` chunk.
+    MissingChunk { id: &'static str },
     /// The WAV `(audio_format, bits_per_sample)` pair is not supported.
     UnsupportedSampleFormat {
         /// WAV `audio_format` value (1 = PCM, 3 = IEEE float).
@@ -407,6 +409,9 @@ impl std::fmt::Display for AudioFileError {
             ),
             AudioFileError::InvalidSignature => {
                 write!(f, "missing or invalid RIFF/WAVE signature")
+            }
+            AudioFileError::MissingChunk { id } => {
+                write!(f, "WAV file has no usable {:?} chunk", id.trim_end())
             }
             AudioFileError::UnsupportedSampleFormat {
                 audio_format,
