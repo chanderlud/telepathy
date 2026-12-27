@@ -101,6 +101,44 @@ void main() {
     expect(await _savedContent(chat, 1), 'theirs');
   });
 
+  test('files with one name attached in the same millisecond stay apart',
+      () async {
+    for (int i = 0; i < 30; i++) {
+      expect(
+        await chat.addAttachment(
+          'scan.png',
+          () => Stream<List<int>>.value(<int>[i]),
+          generation: chat.callGeneration,
+        ),
+        isTrue,
+      );
+    }
+    final List<String> names = <String>[
+      for (final DraftAttachment attachment in chat.attachments) attachment.$1,
+    ];
+    expect(names.toSet(), hasLength(30),
+        reason: 'every draft has its own name');
+    expect(
+        names.every(
+            (String name) => name.startsWith('scan-') && name.endsWith('.png')),
+        isTrue,
+        reason: 'the name and its extension survive');
+
+    chat.removeAttachment(names[7]);
+    expect(chat.attachments, hasLength(29));
+    expect(chat.attachments.map((DraftAttachment a) => a.$2.single),
+        isNot(contains(7)),
+        reason: 'only the chosen file left the draft');
+
+    chat.messageSent(
+      _sent(''),
+      sentText: '',
+      sentAttachments: <DraftAttachment>[chat.attachments.first],
+    );
+    expect(chat.attachments, hasLength(28),
+        reason: 'a send takes only the files it carried');
+  });
+
   test('two messages with one attachment name get a file each', () async {
     await receive([
       message('Monday', attachments: [('notes.txt', _bytes('monday'))]),
