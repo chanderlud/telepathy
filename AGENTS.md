@@ -13,6 +13,7 @@ Nothing loads these files automatically. Read the ones that match the task befor
 | When | Read |
 | --- | --- |
 | Writing, changing or reviewing a test | `.agents/rules/testing.md` |
+| Writing a comment longer than two lines, or reviewing or trimming comments | `.agents/rules/comments.md` |
 | Adding or changing a Rust type, its fields or a public API | `.agents/rules/rust-api-design.md` |
 | Editing this file, a rule, a skill or any other instructions for agents | `.agents/rules/agent-guidance.md` |
 | Adding or renaming a CI job, a build target or a top-level directory, or making a test read a file outside its own area | `docs/CI.md` |
@@ -24,7 +25,7 @@ Skills are in `.agents/skills/<name>/SKILL.md`:
 | Adding or restyling a Flutter screen or component, or adding a UI dependency | `flutter-ui` |
 | Driving the real app on headless Linux | `linux-gui-debugging` |
 | Running Rust tests | `rust-testing` |
-| Changing public `telepathy-core` members or the `flutter_rust_bridge` version | `frb-bindings` |
+| Changing public `telepathy-core` members, including their doc comments, or the `flutter_rust_bridge` version | `frb-bindings` |
 | Changing video sessions, screenshare or Flutter video state | `video-sessions` |
 | Running the end-to-end system tests | `system-tests` |
 | Diagnosing a failed system test | `system-test-artifact-analysis` |
@@ -33,6 +34,7 @@ Skills are in `.agents/skills/<name>/SKILL.md`:
 
 - Build Flutter UI from `package:flutter/widgets.dart` and `package:telepathy/ui/ui.dart`, never Material or Cupertino, and read design values from `context.tp`.
 - Tests run code. They never assert on the text of docs, source, scripts, workflows or config.
+- Comment only what a competent reader would get wrong from the code, usually in one or two lines. Leave out narration of the code, bug history and how other modules work.
 - Order the items of a Rust file, and of each inline module, as `mod`, `use` (including `pub use`), `const` and `static`, `type`, then `struct`, `enum` and `trait`, each directly followed by its `impl` blocks, then free functions, then one test module. Tests, benches and examples follow it too. Add a new item to its group, not next to the code that uses it.
 - The system tests clean up after themselves. Run them, including the privileged runner, without asking.
 
@@ -64,3 +66,4 @@ Some Flutter tests load the debug `telepathy_core` library, so build it before `
   - items in tests, benches, examples and code for other platforms
   - an `impl` block that is not directly after its type or trait
   - a second test module in a file, or code after the test module, including after a `mod tests;` line
+- Flag added or changed comments that narrate the code, tell a bug's history, describe another module or run past four lines without need, and comments that the change makes false. `.agents/rules/comments.md` says what is worth keeping and where the rest goes.

@@ -1,11 +1,11 @@
 ---
 name: frb-bindings
-description: Regenerate and commit the Flutter Rust Bridge bindings. Use after changing a public telepathy-core member or bumping flutter_rust_bridge.
+description: Regenerate and commit the Flutter Rust Bridge bindings. Use after changing a public telepathy-core member or its doc comment, or bumping flutter_rust_bridge.
 ---
 
 # FRB Bindings
 
-CI regenerates the bindings and fails on any difference. The output depends on the codegen version and the Rust toolchain, so match both to CI. Never edit the generated files by hand.
+CI regenerates the bindings and fails on any difference. They include the doc comments of public members. The output depends on the codegen version and the Rust toolchain, so match both to CI. Never edit the generated files by hand.
 
 ## Regenerate
 

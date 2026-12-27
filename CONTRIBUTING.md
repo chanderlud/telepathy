@@ -210,6 +210,8 @@ Both paths preserve nested client namespaces and per-run artifacts. See
 
 ## Coding Guidelines
 
+Comment only what a competent reader would get wrong from the code. [The comment rules](.agents/rules/comments.md) say what is worth keeping and where longer explanations go.
+
 ### Rust
 
 - Keep `cargo clippy -- -D warnings` clean.
@@ -276,6 +278,7 @@ Before submitting, verify the relevant items:
 - [ ] Rust code is formatted.
 - [ ] Clippy passes with warnings denied.
 - [ ] Rust items follow the order in `AGENTS.md`, including in tests and platform-specific code.
+- [ ] New comments follow the [comment rules](.agents/rules/comments.md), and the change leaves no comment out of date.
 - [ ] Relevant Flutter, Rust, integration, or system tests pass.
 - [ ] Generated bridge files are updated when exported Rust APIs changed.
 - [ ] No secrets, private data, build artifacts, or unrelated files are included.
