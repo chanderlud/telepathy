@@ -26,6 +26,11 @@ the [website](https://github.com/chanderlud/telepathy-nexus), which Cloudflare
 then deploys. The website job uses the `WEBSITE_DEPLOY_KEY` secret, a deploy key
 with write access to that repository only.
 
+`Sync legal documents` uses the same key. When [PRIVACY.md](../PRIVACY.md) or
+[TERMS.md](TERMS.md) changes on `master`, it copies both to the website, so a
+merged change is published within minutes, before the next release. Edit them
+here, because the next sync overwrites changes made in the website's repository.
+
 Only master saves the Gradle downloads and the six native Rust build caches.
 Pull requests can restore those archives. A changed lockfile can mean a cold
 build until the next full run on master.
