@@ -40,6 +40,11 @@ audio stack needs as written; removing `'unsafe-eval'` again requires
 replacing `wasm_thread`'s eval (a fork or another thread crate), and removing
 `blob:` requires serving the worklet processor as a static file.
 
+`script-src` also allows `https://static.cloudflareinsights.com`, the host of
+the script Cloudflare Web Analytics adds to the official web app. The script
+loads under `Cross-Origin-Embedder-Policy: require-corp` because Cloudflare's
+tag requests it with `crossorigin="anonymous"`.
+
 `_headers` is parsed by `.github/scripts/smoke_web.py` and
 `system-tests/browser/conftest.py`, which both expect one `/*` rule with
 indented header lines, so it cannot hold comments; this note is the record of
