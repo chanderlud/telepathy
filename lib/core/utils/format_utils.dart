@@ -30,5 +30,5 @@ String roundToTotalDigits(double number) {
     fractionalDigits = 0;
   }
 
-  return number.toStringAsFixed(fractionalDigits).padRight(4, '0');
+  return number.toStringAsFixed(fractionalDigits);
 }
