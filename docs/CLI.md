@@ -62,9 +62,9 @@ For unit variants, `args` may be `{}` or may be omitted.
 | `audio_test` | _(none; acks on dispatch and reports the outcome as an `audio_test_result` event)_ |
 | `set_muted` | `value: bool` |
 | `set_deafened` | `value: bool` |
-| `set_input_volume_db` | `value: f32` |
-| `set_output_volume_db` | `value: f32` |
-| `set_rms_threshold_db` | `value: f32` |
+| `set_input_volume_db` | `value: f32` (a number beyond the range of a 32-bit float is refused) |
+| `set_output_volume_db` | `value: f32` (a number beyond the range of a 32-bit float is refused) |
+| `set_rms_threshold_db` | `value: f32` (a number beyond the range of a 32-bit float is refused) |
 | `set_denoise` | `value: bool` |
 | `set_efficiency_mode` | `value: bool` |
 | `set_play_custom_ringtones` | `value: bool` |
