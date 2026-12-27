@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:telepathy/core/rust/lib.dart';
+import 'package:telepathy/core/utils/console.dart';
 
 class AudioSettingsController with ChangeNotifier {
   final SharedPreferencesAsync options;
@@ -53,64 +54,61 @@ class AudioSettingsController with ChangeNotifier {
 
   Future<void> updateOutputVolume(double volume) async {
     outputVolume = volume;
-    await options.setDouble('outputVolume', volume);
     notifyListeners();
+    await _save(() => options.setDouble('outputVolume', volume));
   }
 
   Future<void> updateInputVolume(double volume) async {
     inputVolume = volume;
-    await options.setDouble('inputVolume', volume);
     notifyListeners();
+    await _save(() => options.setDouble('inputVolume', volume));
   }
 
   Future<void> updateSoundVolume(double volume) async {
     soundVolume = volume;
-    await options.setDouble('soundVolume', volume);
     notifyListeners();
+    await _save(() => options.setDouble('soundVolume', volume));
   }
 
   Future<void> updateInputSensitivity(double sensitivity) async {
     inputSensitivity = sensitivity;
-    await options.setDouble('inputSensitivity', sensitivity);
     notifyListeners();
+    await _save(() => options.setDouble('inputSensitivity', sensitivity));
   }
 
   Future<void> updateUseDenoise(bool use) async {
     useDenoise = use;
-    await options.setBool('useDenoise', use);
     notifyListeners();
+    await _save(() => options.setBool('useDenoise', use));
   }
 
   Future<void> setDenoiseModel(String? model) async {
     denoiseModel = model;
-
-    if (model != null) {
-      await options.setString('denoiseModel', model);
-    } else {
-      await options.remove('denoiseModel');
-    }
-
     notifyListeners();
+    await _save(() => _setOptionalString('denoiseModel', model));
   }
 
   /// Selects the output device; null [deviceId] means the system default.
   Future<void> updateOutputDevice(String? deviceId, {String? name}) async {
     outputDeviceId = deviceId;
-    _outputDeviceName = deviceId == null ? null : name;
-    await _setOptionalString('outputDeviceId', deviceId);
-    await _setOptionalString('outputDeviceName', _outputDeviceName);
-
+    final String? savedName =
+        _outputDeviceName = deviceId == null ? null : name;
     notifyListeners();
+    await _save(() async {
+      await _setOptionalString('outputDeviceId', deviceId);
+      await _setOptionalString('outputDeviceName', savedName);
+    });
   }
 
   /// Selects the input device; null [deviceId] means the system default.
   Future<void> updateInputDevice(String? deviceId, {String? name}) async {
     inputDeviceId = deviceId;
-    _inputDeviceName = deviceId == null ? null : name;
-    await _setOptionalString('inputDeviceId', deviceId);
-    await _setOptionalString('inputDeviceName', _inputDeviceName);
-
+    final String? savedName = _inputDeviceName = deviceId == null ? null : name;
     notifyListeners();
+    await _save(() async {
+      await _setOptionalString('inputDeviceId', deviceId);
+      await _setOptionalString('inputDeviceName', savedName);
+    });
   }
 
   /// Stores the current names of the selected devices. A device can be renamed,
@@ -130,8 +128,12 @@ class AudioSettingsController with ChangeNotifier {
     if (inputChanged) _inputDeviceName = inputName;
     if (outputChanged) _outputDeviceName = outputName;
     notifyListeners();
-    if (inputChanged) await options.setString('inputDeviceName', inputName);
-    if (outputChanged) await options.setString('outputDeviceName', outputName);
+    await _save(() async {
+      if (inputChanged) await options.setString('inputDeviceName', inputName);
+      if (outputChanged) {
+        await options.setString('outputDeviceName', outputName);
+      }
+    });
   }
 
   static String? _nameOf(String? deviceId, List<AudioDevice> devices) {
@@ -140,6 +142,16 @@ class AudioSettingsController with ChangeNotifier {
       if (device.id == deviceId) return device.name;
     }
     return null;
+  }
+
+  /// A setting applies from the moment it is chosen. One that cannot be saved
+  /// is in use until the app quits, and the failure is only logged.
+  Future<void> _save(Future<void> Function() write) async {
+    try {
+      await write();
+    } catch (error) {
+      DebugConsole.error('Failed to save an audio setting: $error');
+    }
   }
 
   Future<void> _setOptionalString(String key, String? value) {

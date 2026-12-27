@@ -232,10 +232,10 @@ class _CallControlsState extends State<CallControls> {
                               style: TextStyle(fontSize: 15)),
                           TpSlider(
                               value: outputVolume,
-                              onChanged: (value) async {
-                                await audioSettingsController
-                                    .updateOutputVolume(value);
+                              onChanged: (value) {
                                 telepathy.setOutputVolume(decibel: value);
+                                unawaited(audioSettingsController
+                                    .updateOutputVolume(value));
                               },
                               min: -15,
                               max: 15,
@@ -259,10 +259,10 @@ class _CallControlsState extends State<CallControls> {
                               style: TextStyle(fontSize: 15)),
                           TpSlider(
                               value: inputVolume,
-                              onChanged: (value) async {
-                                await audioSettingsController
-                                    .updateInputVolume(value);
+                              onChanged: (value) {
                                 telepathy.setInputVolume(decibel: value);
+                                unawaited(audioSettingsController
+                                    .updateInputVolume(value));
                               },
                               min: -15,
                               max: 15,
@@ -286,10 +286,10 @@ class _CallControlsState extends State<CallControls> {
                               style: TextStyle(fontSize: 15)),
                           TpSlider(
                               value: inputSensitivity,
-                              onChanged: (value) async {
-                                await audioSettingsController
-                                    .updateInputSensitivity(value);
+                              onChanged: (value) {
                                 telepathy.setRmsThreshold(decimal: value);
+                                unawaited(audioSettingsController
+                                    .updateInputSensitivity(value));
                               },
                               min: -16,
                               max: 50,
