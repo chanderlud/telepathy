@@ -213,6 +213,7 @@ Both paths preserve nested client namespaces and per-run artifacts. See
 ### Rust
 
 - Keep `cargo clippy -- -D warnings` clean.
+- Follow the item order in [AGENTS.md](AGENTS.md#conventions). Clippy checks most of it, and the [review rules](AGENTS.md#code-review-rules) list what a reviewer has to check.
 - Prefer explicit error propagation and useful context over panics in recoverable runtime paths.
 - Do not perform blocking work directly on asynchronous executors. Use an appropriate blocking task or dedicated thread.
 - Be especially careful in real-time audio paths. Avoid allocations, blocking locks, logging, filesystem access, and unpredictable work in callbacks whenever possible.
@@ -274,6 +275,7 @@ Before submitting, verify the relevant items:
 - [ ] Flutter analysis passes without warnings or infos.
 - [ ] Rust code is formatted.
 - [ ] Clippy passes with warnings denied.
+- [ ] Rust items follow the order in `AGENTS.md`, including in tests and platform-specific code.
 - [ ] Relevant Flutter, Rust, integration, or system tests pass.
 - [ ] Generated bridge files are updated when exported Rust APIs changed.
 - [ ] No secrets, private data, build artifacts, or unrelated files are included.

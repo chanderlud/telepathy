@@ -33,7 +33,7 @@ Skills are in `.agents/skills/<name>/SKILL.md`:
 
 - Build Flutter UI from `package:flutter/widgets.dart` and `package:telepathy/ui/ui.dart`, never Material or Cupertino, and read design values from `context.tp`.
 - Tests run code. They never assert on the text of docs, source, scripts, workflows or config.
-- Order the top-level items of a Rust file as `mod` and `use` (including `pub use`), `const` and `static`, `type`, then `struct`, `enum` and `trait` with their `impl` blocks, then free functions, then the test module. Add a new item to its group. If the file follows another order, put the item next to others of its kind and leave the rest in place.
+- Order the items of a Rust file, and of each inline module, as `mod`, `use` (including `pub use`), `const` and `static`, `type`, then `struct`, `enum` and `trait`, each directly followed by its `impl` blocks, then free functions, then one test module. Tests, benches and examples follow it too. Add a new item to its group, not next to the code that uses it.
 - The system tests clean up after themselves. Run them, including the privileged runner, without asking.
 
 ## Checks
@@ -42,8 +42,10 @@ After Rust edits, where the package is `telepathy_core`, `telepathy-audio` or `t
 
 ```sh
 cargo fmt --manifest-path rust/Cargo.toml --all
-cargo clippy --manifest-path rust/Cargo.toml -p <package>
+cargo clippy --manifest-path rust/Cargo.toml -p <package> --all-targets --all-features
 ```
+
+Clippy reports most items that are out of order. Move the item instead of allowing the lint.
 
 After Dart edits:
 
@@ -55,3 +57,10 @@ flutter test test
 ```
 
 Some Flutter tests load the debug `telepathy_core` library, so build it before `flutter test`.
+
+## Code Review Rules
+
+- Flag Rust items that break the order under Conventions, and ask for a fix before approving. CI runs Clippy only on library and binary code for Linux, so check these in the diff:
+  - items in tests, benches, examples and code for other platforms
+  - an `impl` block that is not directly after its type or trait
+  - a second test module in a file, or code after the test module, including after a `mod tests;` line
