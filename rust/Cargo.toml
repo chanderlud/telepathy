@@ -6,6 +6,9 @@ members = [
 ]
 resolver = "2"
 
+[workspace.lints.clippy]
+arbitrary_source_item_ordering = "warn"
+
 [profile.release]
 opt-level = 3
 lto = true

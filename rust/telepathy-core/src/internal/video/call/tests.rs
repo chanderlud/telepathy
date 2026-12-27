@@ -1,3 +1,80 @@
+#[cfg(feature = "native")]
+mod direct_call {
+    use super::*;
+    use crate::internal::call::slot::CallSlotState;
+    use crate::internal::callbacks::{EventAnswer, EventHandler};
+    use crate::internal::directory::Admission;
+    use crate::overlay::Overlay;
+    use crate::types::{CodecConfig, NetworkConfig};
+
+    #[tokio::test]
+    async fn video_start_requires_a_live_controller_for_the_active_generation() {
+        use iroh::SecretKey;
+        use telepathy_audio::devices::CpalAudioHost;
+
+        let handle = crate::internal::TelepathyHandle::new(
+            CpalAudioHost::new(),
+            &NetworkConfig::default(),
+            &ScreenshareConfig::default(),
+            &Overlay::default(),
+            &CodecConfig::default(),
+            Arc::new(|_| Box::pin(async { Ok(()) }) as EventAnswer) as EventHandler,
+        );
+        let peer = SecretKey::generate().public();
+        let state = Arc::new(SessionState::new(super::session_video(
+            &handle.events,
+            peer,
+        )));
+        let (directory, task) = crate::internal::directory::DirectoryHandle::new(
+            handle.call_slot.clone(),
+            Arc::clone(&handle.audio),
+        );
+        tokio::spawn(task.run());
+        handle
+            .directories
+            .install(&directory, iroh::SecretKey::generate().public());
+        assert!(matches!(
+            directory
+                .admit(peer, Arc::clone(&state), true, Default::default())
+                .await,
+            Admission::Published { predecessor: None }
+        ));
+        assert!(
+            handle
+                .call_slot
+                .try_acquire(CallSlotState::ActiveDirect, Some(peer))
+        );
+
+        // The audio controller has exited, but call teardown still owns the call slot.
+        assert_eq!(
+            handle
+                .call_ports
+                .request_video_source(&handle.screenshare_config, peer, VideoSource::Display)
+                .await,
+            VideoStartOutcome::NoSession
+        );
+
+        // Poll an actual start until preparation yields, then hang up and redial the same peer.
+        let slot = &handle.call_slot;
+        let first = slot.snapshot().id();
+        let first_call = state.open_call_port(first);
+        let commands = handle.call_ports.direct_video_commands(peer).await.unwrap();
+        let (_prepared, preparing) = oneshot::channel();
+        let starting = prepare_video_start(commands, async { preparing.await.unwrap() });
+        tokio::pin!(starting);
+        assert!(futures_util::poll!(&mut starting).is_pending());
+        drop(first_call);
+        assert!(slot.end(first, None));
+        assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer)));
+        let mut replacement = state.open_call_port(slot.snapshot().id());
+        assert_eq!(starting.await, VideoStartOutcome::NoSession);
+        assert!(matches!(
+            replacement.video.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+    }
+}
+
 use super::*;
 use crate::internal::call::port::CALL_VIDEO_CAPACITY;
 use crate::internal::session::SessionState;
@@ -11,59 +88,6 @@ use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, channel};
 use tokio::time::timeout;
 use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
-
-pub(in crate::internal) fn display(width: u32, height: u32) -> VideoMediaDescriptor {
-    VideoMediaDescriptor::display(VideoCodec::H264, width, height)
-}
-
-fn recording() -> RecordingConfig {
-    RecordingConfig {
-        encoder: Encoder::Libx264,
-        device: Device::GdiGrab,
-        bitrate: 2_500_000,
-        framerate: 30,
-        height: Some(720),
-    }
-}
-
-/// Encodes a call message the way a newer peer would: its video body revision is unknown here.
-pub(in crate::internal) fn from_newer_peer(control: VideoControl) -> Vec<u8> {
-    let mut bytes = ProtocolMessage::video(control).write_to_vec().unwrap();
-    // The message tag and session id precede the envelope's revision byte.
-    bytes[20] = VIDEO_PROTOCOL_REVISION + 1;
-    bytes
-}
-
-fn newer_envelope(control: VideoControl) -> VideoEnvelope {
-    let ProtocolMessage::Video { envelope } =
-        ProtocolMessage::read_from_buffer(&from_newer_peer(control)).unwrap()
-    else {
-        unreachable!()
-    };
-    envelope
-}
-
-pub(in crate::internal) async fn iroh_pair()
--> (iroh::Endpoint, iroh::Endpoint, Connection, Connection) {
-    let loopback_endpoint = || {
-        iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
-            .relay_mode(iroh::RelayMode::Disabled)
-            .clear_ip_transports()
-            .bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-            .unwrap()
-    };
-    let server = loopback_endpoint()
-        .alpns(vec![crate::internal::ALPN.to_vec()])
-        .bind()
-        .await
-        .unwrap();
-    let client = loopback_endpoint().bind().await.unwrap();
-    let (connection, inbound) = tokio::join!(
-        client.connect(server.addr(), crate::internal::ALPN),
-        async { server.accept().await.unwrap().await }
-    );
-    (client, server, connection.unwrap(), inbound.unwrap())
-}
 
 /// The local side of a direct call: session state, coordinator inputs, and the control wire.
 struct Coordinator {
@@ -130,6 +154,59 @@ impl Coordinator {
         self.client.close().await;
         self.server.close().await;
     }
+}
+
+pub(in crate::internal) fn display(width: u32, height: u32) -> VideoMediaDescriptor {
+    VideoMediaDescriptor::display(VideoCodec::H264, width, height)
+}
+
+fn recording() -> RecordingConfig {
+    RecordingConfig {
+        encoder: Encoder::Libx264,
+        device: Device::GdiGrab,
+        bitrate: 2_500_000,
+        framerate: 30,
+        height: Some(720),
+    }
+}
+
+/// Encodes a call message the way a newer peer would: its video body revision is unknown here.
+pub(in crate::internal) fn from_newer_peer(control: VideoControl) -> Vec<u8> {
+    let mut bytes = ProtocolMessage::video(control).write_to_vec().unwrap();
+    // The message tag and session id precede the envelope's revision byte.
+    bytes[20] = VIDEO_PROTOCOL_REVISION + 1;
+    bytes
+}
+
+fn newer_envelope(control: VideoControl) -> VideoEnvelope {
+    let ProtocolMessage::Video { envelope } =
+        ProtocolMessage::read_from_buffer(&from_newer_peer(control)).unwrap()
+    else {
+        unreachable!()
+    };
+    envelope
+}
+
+pub(in crate::internal) async fn iroh_pair()
+-> (iroh::Endpoint, iroh::Endpoint, Connection, Connection) {
+    let loopback_endpoint = || {
+        iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .unwrap()
+    };
+    let server = loopback_endpoint()
+        .alpns(vec![crate::internal::ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    let client = loopback_endpoint().bind().await.unwrap();
+    let (connection, inbound) = tokio::join!(
+        client.connect(server.addr(), crate::internal::ALPN),
+        async { server.accept().await.unwrap().await }
+    );
+    (client, server, connection.unwrap(), inbound.unwrap())
 }
 
 /// A port with no senders. Tests drive a coordinator's commands directly.
@@ -596,83 +673,6 @@ async fn concurrent_stop_during_call_end_reports_one_terminal_event() {
         Some(VideoTerminalReason::Teardown | VideoTerminalReason::Stopped)
     ));
     call.close().await;
-}
-
-#[cfg(feature = "native")]
-mod direct_call {
-    use super::*;
-    use crate::internal::call::slot::CallSlotState;
-    use crate::internal::callbacks::{EventAnswer, EventHandler};
-    use crate::internal::directory::Admission;
-    use crate::overlay::Overlay;
-    use crate::types::{CodecConfig, NetworkConfig};
-
-    #[tokio::test]
-    async fn video_start_requires_a_live_controller_for_the_active_generation() {
-        use iroh::SecretKey;
-        use telepathy_audio::devices::CpalAudioHost;
-
-        let handle = crate::internal::TelepathyHandle::new(
-            CpalAudioHost::new(),
-            &NetworkConfig::default(),
-            &ScreenshareConfig::default(),
-            &Overlay::default(),
-            &CodecConfig::default(),
-            Arc::new(|_| Box::pin(async { Ok(()) }) as EventAnswer) as EventHandler,
-        );
-        let peer = SecretKey::generate().public();
-        let state = Arc::new(SessionState::new(super::session_video(
-            &handle.events,
-            peer,
-        )));
-        let (directory, task) = crate::internal::directory::DirectoryHandle::new(
-            handle.call_slot.clone(),
-            Arc::clone(&handle.audio),
-        );
-        tokio::spawn(task.run());
-        handle
-            .directories
-            .install(&directory, iroh::SecretKey::generate().public());
-        assert!(matches!(
-            directory
-                .admit(peer, Arc::clone(&state), true, Default::default())
-                .await,
-            Admission::Published { predecessor: None }
-        ));
-        assert!(
-            handle
-                .call_slot
-                .try_acquire(CallSlotState::ActiveDirect, Some(peer))
-        );
-
-        // The audio controller has exited, but call teardown still owns the call slot.
-        assert_eq!(
-            handle
-                .call_ports
-                .request_video_source(&handle.screenshare_config, peer, VideoSource::Display)
-                .await,
-            VideoStartOutcome::NoSession
-        );
-
-        // Poll an actual start until preparation yields, then hang up and redial the same peer.
-        let slot = &handle.call_slot;
-        let first = slot.snapshot().id();
-        let first_call = state.open_call_port(first);
-        let commands = handle.call_ports.direct_video_commands(peer).await.unwrap();
-        let (_prepared, preparing) = oneshot::channel();
-        let starting = prepare_video_start(commands, async { preparing.await.unwrap() });
-        tokio::pin!(starting);
-        assert!(futures_util::poll!(&mut starting).is_pending());
-        drop(first_call);
-        assert!(slot.end(first, None));
-        assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer)));
-        let mut replacement = state.open_call_port(slot.snapshot().id());
-        assert_eq!(starting.await, VideoStartOutcome::NoSession);
-        assert!(matches!(
-            replacement.video.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-        ));
-    }
 }
 
 #[tokio::test]

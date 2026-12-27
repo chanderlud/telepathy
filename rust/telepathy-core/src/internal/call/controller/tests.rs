@@ -31,34 +31,10 @@ use tokio::time::timeout;
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
 
-type TestHandle = TelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>;
-
 /// The offer the scripted peer's call is accepted for.
 const ACCEPTED_OFFER: u64 = 0x9b2e_41d7_c03a_6f58;
 
-/// A direct call offer from the scripted peer.
-fn hello(offer_id: u64) -> ProtocolMessage {
-    ProtocolMessage::Hello {
-        ringtone: None,
-        audio_header: AudioHeader {
-            sample_rate: 48_000,
-            codec_enabled: false,
-            vbr: false,
-            residual_bits: 5.0,
-        },
-        room_hash: None,
-        offer_id,
-    }
-}
-
-/// Sends a message as the scripted peer.
-async fn write_message(
-    send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
-    message: &ProtocolMessage,
-) -> std::io::Result<()> {
-    send.send(Bytes::from(message.write_to_vec().unwrap()))
-        .await
-}
+type TestHandle = TelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>;
 
 /// A real direct call between a local core and a scripted remote peer.
 struct DirectCall {
@@ -224,6 +200,59 @@ impl DirectCall {
     }
 }
 
+/// Captures what the controller logs, which it does on the session's task.
+#[derive(Clone, Default)]
+struct CapturedLog(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedLog {
+    fn write(&mut self, record: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(record);
+        Ok(record.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Who stops the running share before the call is probed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum StoppedBy {
+    Nobody,
+    LocalUser,
+    Peer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Probe {
+    Chat,
+    HangUp,
+}
+
+/// A direct call offer from the scripted peer.
+fn hello(offer_id: u64) -> ProtocolMessage {
+    ProtocolMessage::Hello {
+        ringtone: None,
+        audio_header: AudioHeader {
+            sample_rate: 48_000,
+            codec_enabled: false,
+            vbr: false,
+            residual_bits: 5.0,
+        },
+        room_hash: None,
+        offer_id,
+    }
+}
+
+/// Sends a message as the scripted peer.
+async fn write_message(
+    send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
+    message: &ProtocolMessage,
+) -> std::io::Result<()> {
+    send.send(Bytes::from(message.write_to_vec().unwrap()))
+        .await
+}
+
 fn video_control(message: ProtocolMessage) -> Option<VideoControl> {
     match message {
         ProtocolMessage::Video { envelope } => Some(envelope.open().unwrap()),
@@ -309,21 +338,6 @@ async fn withdrawing_the_answered_offer_ends_the_call() {
         .await;
     assert_eq!(answered, next_offer);
     call.finish().await;
-}
-
-/// Captures what the controller logs, which it does on the session's task.
-#[derive(Clone, Default)]
-struct CapturedLog(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for CapturedLog {
-    fn write(&mut self, record: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(record);
-        Ok(record.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }
 
 /// A contact can send messages the call does not expect for as long as the
@@ -493,20 +507,6 @@ async fn hang_up_answers_a_blocked_video_start_and_closes_chat() {
         "a refused message keeps its attachment bytes"
     );
     call.finish().await;
-}
-
-/// Who stops the running share before the call is probed.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum StoppedBy {
-    Nobody,
-    LocalUser,
-    Peer,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Probe {
-    Chat,
-    HangUp,
 }
 
 /// A gated worker stands in for an FFmpeg process that is slow

@@ -22,6 +22,8 @@ use wasmtimer::tokio::timeout;
 /// Maximum facade wait for the manager to apply a requested runtime revision.
 const START_SESSION_RUNTIME_TIMEOUT: Duration = Duration::from_secs(30);
 
+pub(crate) type DialQueue = Sender<(PublicKey, u64)>;
+
 /// Desired runtime and the manager's revision-specific readiness, shared by one handle.
 #[derive(Default)]
 pub(crate) struct RuntimeIntent {
@@ -48,161 +50,6 @@ impl RuntimeIntent {
         Self {
             network_config: network_config.clone(),
             ..Self::default()
-        }
-    }
-}
-
-/// Immutable runtime target captured by one manager generation.
-#[derive(Clone)]
-pub(crate) struct RuntimeSnapshot {
-    pub(crate) identity: Option<SecretKey>,
-    contacts: HashMap<PublicKey, KnownContact>,
-    pub(crate) revision: u64,
-    pub(crate) cancellation: CancellationToken,
-}
-
-/// A contact of the desired identity. The core admits it when it connects, without
-/// asking the frontend.
-#[derive(Clone)]
-struct KnownContact {
-    contact: Contact,
-    /// Whether the manager dials the contact whenever it starts. A contact that
-    /// was only added or changed is not dialed until a session start asks for it.
-    dial: bool,
-}
-
-impl RuntimeSnapshot {
-    /// The contacts the manager dials when it starts.
-    pub(super) fn dial_targets(&self) -> impl Iterator<Item = PublicKey> {
-        self.contacts
-            .iter()
-            .filter(|(_, known)| known.dial)
-            .map(|(peer, _)| *peer)
-    }
-}
-
-pub(crate) type DialQueue = Sender<(PublicKey, u64)>;
-
-/// A ready iteration's dial queue and session directory. The queue itself
-/// identifies the iteration: retrying the same revision publishes a different
-/// queue, so a blocked submission cannot follow it.
-#[derive(Clone)]
-pub(crate) struct ReadyRuntime {
-    pub(crate) queue: DialQueue,
-    pub(crate) directory: DirectoryHandle,
-}
-
-pub(crate) enum RuntimeReadiness {
-    Ready(ReadyRuntime),
-    Cancelled,
-}
-
-enum Readiness {
-    Pending,
-    Ready(ReadyRuntime),
-    Failed,
-}
-
-/// Latest requested runtime. Replacing it cancels obsolete manager setup.
-struct DesiredRuntime {
-    snapshot: RuntimeSnapshot,
-    readiness: Readiness,
-    /// The scope of each peer's work within the current runtime revision. Removing
-    /// a contact retires only that peer: its token is cancelled and its entry
-    /// dropped, while the rest of the runtime keeps running. An entry lives only
-    /// while the peer is a desired contact or a worker holds its [`PeerScope`],
-    /// so a refused stranger leaves nothing behind.
-    peers: HashMap<PublicKey, PeerIntent>,
-}
-
-struct PeerIntent {
-    /// Also identifies the entry: one created after a removal or eviction has
-    /// another token than a start recorded earlier.
-    token: CancellationToken,
-    /// Live [`PeerScope`]s taken from this entry.
-    holders: usize,
-}
-
-/// A worker's hold on one peer's scope in the current runtime revision. It
-/// dereferences to the peer token and keeps the peer's entry, so removing the
-/// contact still cancels it, until the worker drops it.
-pub(crate) struct PeerScope {
-    runtime: Arc<RuntimeIntent>,
-    peer: PublicKey,
-    token: CancellationToken,
-}
-
-impl Deref for PeerScope {
-    type Target = CancellationToken;
-
-    fn deref(&self) -> &CancellationToken {
-        &self.token
-    }
-}
-
-impl Drop for PeerScope {
-    fn drop(&mut self) {
-        self.runtime.release_peer_scope(self.peer, &self.token);
-    }
-}
-
-/// What a public start captured when it recorded its contact.
-pub(crate) struct RecordedStart {
-    pub(crate) revision: u64,
-    pub(crate) peer_token: CancellationToken,
-    pub(crate) superseded: CancellationToken,
-    pub(crate) ready: Option<ReadyRuntime>,
-}
-
-impl DesiredRuntime {
-    fn peer(&mut self, peer: PublicKey) -> &mut PeerIntent {
-        let cancellation = &self.snapshot.cancellation;
-        self.peers.entry(peer).or_insert_with(|| PeerIntent {
-            token: cancellation.child_token(),
-            holders: 0,
-        })
-    }
-
-    fn has_peer_token(&self, peer: PublicKey, token: &CancellationToken) -> bool {
-        self.peers
-            .get(&peer)
-            .is_some_and(|intent| intent.token == *token)
-    }
-
-    fn is_desired(&self, peer: PublicKey) -> bool {
-        self.snapshot.contacts.contains_key(&peer)
-    }
-
-    fn ready(&self) -> Option<&ReadyRuntime> {
-        match &self.readiness {
-            Readiness::Ready(ready) => Some(ready),
-            _ => None,
-        }
-    }
-
-    fn queue(&self) -> Option<&DialQueue> {
-        self.ready().map(|ready| &ready.queue)
-    }
-
-    fn check_queue(&self, queue: &DialQueue) -> Result<()> {
-        if queue.is_closed() || !self.queue().is_some_and(|live| live.same_channel(queue)) {
-            return Err(ErrorKind::RuntimeNotReady.into());
-        }
-        Ok(())
-    }
-}
-
-impl Default for DesiredRuntime {
-    fn default() -> Self {
-        Self {
-            readiness: Readiness::Pending,
-            snapshot: RuntimeSnapshot {
-                identity: None,
-                contacts: HashMap::new(),
-                revision: 0,
-                cancellation: CancellationToken::new(),
-            },
-            peers: HashMap::new(),
         }
     }
 }
@@ -537,15 +384,6 @@ impl RuntimeIntent {
     }
 }
 
-/// Validated target plus its exact prepared-switch lease.
-pub struct PreparedIdentitySwitch {
-    identity: SecretKey,
-    contacts: Vec<Contact>,
-    runtime: Arc<RuntimeIntent>,
-    _session_gate: tokio::sync::OwnedMutexGuard<()>,
-    _lease: CallSlotLease,
-}
-
 impl RuntimeIntent {
     pub(crate) async fn peer_id(&self) -> PublicKey {
         if let Some(keypair) = self.identity.read().await.as_ref() {
@@ -581,6 +419,168 @@ impl RuntimeIntent {
             _lease: lease,
         })
     }
+}
+
+/// Immutable runtime target captured by one manager generation.
+#[derive(Clone)]
+pub(crate) struct RuntimeSnapshot {
+    pub(crate) identity: Option<SecretKey>,
+    contacts: HashMap<PublicKey, KnownContact>,
+    pub(crate) revision: u64,
+    pub(crate) cancellation: CancellationToken,
+}
+
+impl RuntimeSnapshot {
+    /// The contacts the manager dials when it starts.
+    pub(super) fn dial_targets(&self) -> impl Iterator<Item = PublicKey> {
+        self.contacts
+            .iter()
+            .filter(|(_, known)| known.dial)
+            .map(|(peer, _)| *peer)
+    }
+}
+
+/// A contact of the desired identity. The core admits it when it connects, without
+/// asking the frontend.
+#[derive(Clone)]
+struct KnownContact {
+    contact: Contact,
+    /// Whether the manager dials the contact whenever it starts. A contact that
+    /// was only added or changed is not dialed until a session start asks for it.
+    dial: bool,
+}
+
+/// A ready iteration's dial queue and session directory. The queue itself
+/// identifies the iteration: retrying the same revision publishes a different
+/// queue, so a blocked submission cannot follow it.
+#[derive(Clone)]
+pub(crate) struct ReadyRuntime {
+    pub(crate) queue: DialQueue,
+    pub(crate) directory: DirectoryHandle,
+}
+
+pub(crate) enum RuntimeReadiness {
+    Ready(ReadyRuntime),
+    Cancelled,
+}
+
+enum Readiness {
+    Pending,
+    Ready(ReadyRuntime),
+    Failed,
+}
+
+/// Latest requested runtime. Replacing it cancels obsolete manager setup.
+struct DesiredRuntime {
+    snapshot: RuntimeSnapshot,
+    readiness: Readiness,
+    /// The scope of each peer's work within the current runtime revision. Removing
+    /// a contact retires only that peer: its token is cancelled and its entry
+    /// dropped, while the rest of the runtime keeps running. An entry lives only
+    /// while the peer is a desired contact or a worker holds its [`PeerScope`],
+    /// so a refused stranger leaves nothing behind.
+    peers: HashMap<PublicKey, PeerIntent>,
+}
+
+impl DesiredRuntime {
+    fn peer(&mut self, peer: PublicKey) -> &mut PeerIntent {
+        let cancellation = &self.snapshot.cancellation;
+        self.peers.entry(peer).or_insert_with(|| PeerIntent {
+            token: cancellation.child_token(),
+            holders: 0,
+        })
+    }
+
+    fn has_peer_token(&self, peer: PublicKey, token: &CancellationToken) -> bool {
+        self.peers
+            .get(&peer)
+            .is_some_and(|intent| intent.token == *token)
+    }
+
+    fn is_desired(&self, peer: PublicKey) -> bool {
+        self.snapshot.contacts.contains_key(&peer)
+    }
+
+    fn ready(&self) -> Option<&ReadyRuntime> {
+        match &self.readiness {
+            Readiness::Ready(ready) => Some(ready),
+            _ => None,
+        }
+    }
+
+    fn queue(&self) -> Option<&DialQueue> {
+        self.ready().map(|ready| &ready.queue)
+    }
+
+    fn check_queue(&self, queue: &DialQueue) -> Result<()> {
+        if queue.is_closed() || !self.queue().is_some_and(|live| live.same_channel(queue)) {
+            return Err(ErrorKind::RuntimeNotReady.into());
+        }
+        Ok(())
+    }
+}
+
+impl Default for DesiredRuntime {
+    fn default() -> Self {
+        Self {
+            readiness: Readiness::Pending,
+            snapshot: RuntimeSnapshot {
+                identity: None,
+                contacts: HashMap::new(),
+                revision: 0,
+                cancellation: CancellationToken::new(),
+            },
+            peers: HashMap::new(),
+        }
+    }
+}
+
+struct PeerIntent {
+    /// Also identifies the entry: one created after a removal or eviction has
+    /// another token than a start recorded earlier.
+    token: CancellationToken,
+    /// Live [`PeerScope`]s taken from this entry.
+    holders: usize,
+}
+
+/// A worker's hold on one peer's scope in the current runtime revision. It
+/// dereferences to the peer token and keeps the peer's entry, so removing the
+/// contact still cancels it, until the worker drops it.
+pub(crate) struct PeerScope {
+    runtime: Arc<RuntimeIntent>,
+    peer: PublicKey,
+    token: CancellationToken,
+}
+
+impl Deref for PeerScope {
+    type Target = CancellationToken;
+
+    fn deref(&self) -> &CancellationToken {
+        &self.token
+    }
+}
+
+impl Drop for PeerScope {
+    fn drop(&mut self) {
+        self.runtime.release_peer_scope(self.peer, &self.token);
+    }
+}
+
+/// What a public start captured when it recorded its contact.
+pub(crate) struct RecordedStart {
+    pub(crate) revision: u64,
+    pub(crate) peer_token: CancellationToken,
+    pub(crate) superseded: CancellationToken,
+    pub(crate) ready: Option<ReadyRuntime>,
+}
+
+/// Validated target plus its exact prepared-switch lease.
+pub struct PreparedIdentitySwitch {
+    identity: SecretKey,
+    contacts: Vec<Contact>,
+    runtime: Arc<RuntimeIntent>,
+    _session_gate: tokio::sync::OwnedMutexGuard<()>,
+    _lease: CallSlotLease,
 }
 
 impl PreparedIdentitySwitch {

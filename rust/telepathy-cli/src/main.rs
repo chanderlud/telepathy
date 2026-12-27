@@ -232,11 +232,6 @@ mod tests {
         previous: Vec<EnvVarSnapshot>,
     }
 
-    struct EnvVarSnapshot {
-        key: &'static str,
-        value: Option<String>,
-    }
-
     impl EnvVarGuard {
         fn set(key: &'static str, value: &str) -> Self {
             Self::with_vars(&[(key, Some(value))])
@@ -284,6 +279,11 @@ mod tests {
                 }
             }
         }
+    }
+
+    struct EnvVarSnapshot {
+        key: &'static str,
+        value: Option<String>,
     }
 
     fn base_args() -> Vec<String> {

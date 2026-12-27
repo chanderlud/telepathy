@@ -44,22 +44,6 @@ impl Refusal {
     }
 }
 
-/// Compares the peer's offer with this side's own call with that peer, if it has one.
-/// `None` means both sides mean the same call and the offer can be answered.
-pub(in crate::internal::session) fn refusal_for(
-    own: Option<CallKind>,
-    theirs: CallKind,
-) -> Option<Refusal> {
-    match (own, theirs) {
-        (None | Some(CallKind::Direct), CallKind::Direct) => None,
-        (Some(CallKind::Room { hash: own }), CallKind::Room { hash: theirs }) if own == theirs => {
-            None
-        }
-        (Some(CallKind::Room { .. }), CallKind::Direct) => Some(Refusal::Busy),
-        (_, CallKind::Room { .. }) => Some(Refusal::NotInRoom),
-    }
-}
-
 /// A session that sent an offer and waits for the peer to answer it.
 #[derive(Debug)]
 pub(super) struct Offering {
@@ -67,27 +51,6 @@ pub(super) struct Offering {
     offer_id: u64,
     /// The lower public key gives way when two offers for the same call cross.
     yields: bool,
-}
-
-/// What a message from the peer means to an [`Offering`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OfferingStep {
-    /// The message answers the live offer or names no offer. The negotiation handles it.
-    Handle,
-    /// An answer to an earlier offer of this side, which says nothing about the live one.
-    StaleAnswer { offer_id: u64 },
-    /// The peer gave up an offer of its own. Only that offer is affected.
-    PeerWithdrew { offer_id: u64 },
-    /// The peer's offer for the same call crossed this one, and this side gives way: it
-    /// answers the peer's offer and the peer ignores this side's.
-    AnswerTheirs,
-    /// The peer's offer for the same call crossed this one, and the peer gives way.
-    KeepWaiting,
-    /// The peer's offer is for another call, so neither offer can start one. The peer's
-    /// gets the refusal, and this side's own ends now: a newer peer refuses it in the
-    /// same way, and an older one either never answers it or accepts it and runs the
-    /// call it meant itself ([`VoidOffers`]).
-    DifferentCall { offer_id: u64, refusal: Refusal },
 }
 
 impl Offering {
@@ -130,6 +93,27 @@ impl Offering {
     }
 }
 
+/// What a message from the peer means to an [`Offering`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OfferingStep {
+    /// The message answers the live offer or names no offer. The negotiation handles it.
+    Handle,
+    /// An answer to an earlier offer of this side, which says nothing about the live one.
+    StaleAnswer { offer_id: u64 },
+    /// The peer gave up an offer of its own. Only that offer is affected.
+    PeerWithdrew { offer_id: u64 },
+    /// The peer's offer for the same call crossed this one, and this side gives way: it
+    /// answers the peer's offer and the peer ignores this side's.
+    AnswerTheirs,
+    /// The peer's offer for the same call crossed this one, and the peer gives way.
+    KeepWaiting,
+    /// The peer's offer is for another call, so neither offer can start one. The peer's
+    /// gets the refusal, and this side's own ends now: a newer peer refuses it in the
+    /// same way, and an older one either never answers it or accepts it and runs the
+    /// call it meant itself ([`VoidOffers`]).
+    DifferentCall { offer_id: u64, refusal: Refusal },
+}
+
 /// Offers of this side that can no longer start a call, although the peer may still
 /// accept them: one this side dropped when it gave way to the peer's crossing offer, and
 /// one it ended because the peer's crossing offer was for another call. The peer runs a
@@ -154,6 +138,22 @@ impl VoidOffers {
     pub(in crate::internal::session) fn take(&mut self, offer_id: u64) -> bool {
         let position = self.0.iter().position(|void| *void == offer_id);
         position.is_some_and(|index| self.0.remove(index).is_some())
+    }
+}
+
+/// Compares the peer's offer with this side's own call with that peer, if it has one.
+/// `None` means both sides mean the same call and the offer can be answered.
+pub(in crate::internal::session) fn refusal_for(
+    own: Option<CallKind>,
+    theirs: CallKind,
+) -> Option<Refusal> {
+    match (own, theirs) {
+        (None | Some(CallKind::Direct), CallKind::Direct) => None,
+        (Some(CallKind::Room { hash: own }), CallKind::Room { hash: theirs }) if own == theirs => {
+            None
+        }
+        (Some(CallKind::Room { .. }), CallKind::Direct) => Some(Refusal::Busy),
+        (_, CallKind::Room { .. }) => Some(Refusal::NotInRoom),
     }
 }
 

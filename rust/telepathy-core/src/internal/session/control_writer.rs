@@ -37,14 +37,6 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a session that ends waits for the peer to receive its last messages.
 const FINISH_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// The framing of both directions of the control stream.
-pub(crate) fn control_codec() -> LengthDelimitedCodec {
-    LengthDelimitedCodec::builder()
-        .max_frame_length(SESSION_MAX_FRAME_LENGTH)
-        .length_field_type::<u64>()
-        .new_codec()
-}
-
 /// Queues messages for the task that writes them. A write that fails or stalls closes
 /// the connection, so whoever reads from the session finds out. Dropping the writer
 /// stops the task and discards what it has not written.
@@ -145,6 +137,14 @@ impl ControlWriter {
         })
         .await;
     }
+}
+
+/// The framing of both directions of the control stream.
+pub(crate) fn control_codec() -> LengthDelimitedCodec {
+    LengthDelimitedCodec::builder()
+        .max_frame_length(SESSION_MAX_FRAME_LENGTH)
+        .length_field_type::<u64>()
+        .new_codec()
 }
 
 /// Writes queued frames until the queue closes, reporting every byte the stream takes.

@@ -23,36 +23,6 @@ pub(crate) struct RoomDialScheduler {
     next_attempt_id: u64,
 }
 
-struct RoomDialState {
-    room_generation: u64,
-    attempt_id: u64,
-    retries: u32,
-    next_attempt_at: Instant,
-    in_flight: bool,
-    has_session: bool,
-    has_live_session: bool,
-    cancel: CancellationToken,
-}
-
-pub(crate) struct RoomDialLaunch {
-    pub(crate) peer: PublicKey,
-    pub(crate) room_generation: u64,
-    pub(crate) attempt_id: u64,
-    pub(crate) cancel: CancellationToken,
-}
-
-struct RoomRearmState {
-    room_generation: u64,
-    attempts: u32,
-    last_attempt_at: Instant,
-}
-
-pub(crate) struct RoomDialEvent {
-    pub(crate) peer: PublicKey,
-    pub(crate) room_generation: u64,
-    pub(crate) attempt_id: u64,
-}
-
 impl RoomDialScheduler {
     pub(crate) fn reconcile(
         &mut self,
@@ -205,6 +175,36 @@ impl RoomDialScheduler {
         self.dials.clear();
         self.rearms.clear();
     }
+}
+
+struct RoomDialState {
+    room_generation: u64,
+    attempt_id: u64,
+    retries: u32,
+    next_attempt_at: Instant,
+    in_flight: bool,
+    has_session: bool,
+    has_live_session: bool,
+    cancel: CancellationToken,
+}
+
+pub(crate) struct RoomDialLaunch {
+    pub(crate) peer: PublicKey,
+    pub(crate) room_generation: u64,
+    pub(crate) attempt_id: u64,
+    pub(crate) cancel: CancellationToken,
+}
+
+struct RoomRearmState {
+    room_generation: u64,
+    attempts: u32,
+    last_attempt_at: Instant,
+}
+
+pub(crate) struct RoomDialEvent {
+    pub(crate) peer: PublicKey,
+    pub(crate) room_generation: u64,
+    pub(crate) attempt_id: u64,
 }
 
 fn room_dial_backoff(retries: u32) -> Duration {

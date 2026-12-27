@@ -12,8 +12,6 @@ pub(crate) mod collision;
 mod continuity;
 mod prompt_limit;
 mod state;
-#[cfg(test)]
-mod tests;
 
 pub(crate) use availability::IncomingCandidateLease;
 pub(crate) use continuity::{
@@ -62,14 +60,6 @@ pub(crate) struct DirectoryHandle {
     withdrawn: WithdrawnOffers,
     incoming_offers: IncomingOffers,
     dials: InFlightDials,
-}
-
-/// The directory task. The iteration spawns it before preload and joins it
-/// after its workers.
-pub(crate) struct DirectoryTask {
-    state: DirectoryState,
-    turns: mpsc::Receiver<Turn>,
-    exited: CancellationToken,
 }
 
 impl DirectoryHandle {
@@ -531,6 +521,14 @@ impl DirectoryHandle {
     }
 }
 
+/// The directory task. The iteration spawns it before preload and joins it
+/// after its workers.
+pub(crate) struct DirectoryTask {
+    state: DirectoryState,
+    turns: mpsc::Receiver<Turn>,
+    exited: CancellationToken,
+}
+
 impl DirectoryTask {
     /// Applies turns and worker completions until closed. Completions are
     /// polled alongside turns, so a lease dropped while the mailbox is full is
@@ -574,13 +572,6 @@ impl DirectoryTask {
 /// the directory closes, so cleanup requests reach it throughout the drain.
 #[derive(Default)]
 pub(crate) struct CurrentDirectory(StdMutex<Directories>);
-
-#[derive(Default)]
-struct Directories {
-    live: Option<DirectoryHandle>,
-    /// The hang-ups of the latest iteration, and the identity they belong to.
-    withdrawn: Option<(PublicKey, WithdrawnOffers)>,
-}
 
 impl CurrentDirectory {
     fn lock(&self) -> std::sync::MutexGuard<'_, Directories> {
@@ -635,6 +626,13 @@ impl CurrentDirectory {
     }
 }
 
+#[derive(Default)]
+struct Directories {
+    live: Option<DirectoryHandle>,
+    /// The hang-ups of the latest iteration, and the identity they belong to.
+    withdrawn: Option<(PublicKey, WithdrawnOffers)>,
+}
+
 /// The room can signal the current sessions and validate a joining transport.
 /// Neither operation exposes a session handle. A room can outlive one
 /// iteration, so it always asks the live directory.
@@ -669,3 +667,6 @@ impl RoomSessions {
         false
     }
 }
+
+#[cfg(test)]
+mod tests;

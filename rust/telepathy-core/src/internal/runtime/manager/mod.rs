@@ -1,7 +1,5 @@
 //! Handle-scoped manager startup, revision waits and endpoint supervision.
 mod iteration;
-#[cfg(test)]
-mod tests;
 
 use super::{
     JoinHandle, ReadyRuntime, RuntimeIntent, RuntimeReadiness, RuntimeSnapshot,
@@ -34,35 +32,6 @@ const START_QUEUE_CAPACITY: usize = 8;
 #[derive(Default)]
 pub(crate) struct ManagerHandle {
     task: Mutex<Option<JoinHandle<()>>>,
-}
-
-/// A restart the manager was asked for. It goes on whether or not anyone waits for it.
-pub struct ManagerRestart {
-    runtime: Arc<RuntimeIntent>,
-    revision: u64,
-}
-
-impl ManagerRestart {
-    /// Replaces the runtime, or refuses without changing anything.
-    pub(crate) fn begin(runtime: &Arc<RuntimeIntent>, call_slot: &CallSlot) -> Result<Self> {
-        runtime.require_manager_started()?;
-        if call_slot.current() != CallSlotState::Idle {
-            return Err(ErrorKind::ManagerRestartDuringCall.into());
-        }
-        Ok(Self {
-            runtime: Arc::clone(runtime),
-            revision: runtime.restart_desired_runtime_infallible(),
-        })
-    }
-
-    /// Waits until the new runtime runs. After an error the manager keeps trying, unless
-    /// another change replaced this one or the manager stopped.
-    pub async fn applied(self) -> Result<()> {
-        self.runtime
-            .await_runtime_applied(Some(self.revision), None)
-            .await
-            .map(drop)
-    }
 }
 
 impl ManagerHandle {
@@ -177,6 +146,35 @@ impl ManagerHandle {
     }
 }
 
+/// A restart the manager was asked for. It goes on whether or not anyone waits for it.
+pub struct ManagerRestart {
+    runtime: Arc<RuntimeIntent>,
+    revision: u64,
+}
+
+impl ManagerRestart {
+    /// Replaces the runtime, or refuses without changing anything.
+    pub(crate) fn begin(runtime: &Arc<RuntimeIntent>, call_slot: &CallSlot) -> Result<Self> {
+        runtime.require_manager_started()?;
+        if call_slot.current() != CallSlotState::Idle {
+            return Err(ErrorKind::ManagerRestartDuringCall.into());
+        }
+        Ok(Self {
+            runtime: Arc::clone(runtime),
+            revision: runtime.restart_desired_runtime_infallible(),
+        })
+    }
+
+    /// Waits until the new runtime runs. After an error the manager keeps trying, unless
+    /// another change replaced this one or the manager stopped.
+    pub async fn applied(self) -> Result<()> {
+        self.runtime
+            .await_runtime_applied(Some(self.revision), None)
+            .await
+            .map(drop)
+    }
+}
+
 /// Supervises successive endpoint lifetimes. Only the supervisor survives a retry.
 struct Manager<H>
 where
@@ -279,3 +277,6 @@ where
             .await
     }
 }
+
+#[cfg(test)]
+mod tests;

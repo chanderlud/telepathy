@@ -121,6 +121,8 @@ mod tests {
         encoder::EncoderSettings,
     };
 
+    type ParsedChunk = (super::ChunkInfo, Vec<SeaLMS>, Vec<u8>, Vec<u8>, Vec<u8>);
+
     fn synthetic_frame() -> [i16; 480] {
         let mut frame = [0i16; 480];
         for (i, sample) in frame.iter_mut().enumerate() {
@@ -254,8 +256,6 @@ mod tests {
             Err(SeaError::InvalidFrame)
         ));
     }
-
-    type ParsedChunk = (super::ChunkInfo, Vec<SeaLMS>, Vec<u8>, Vec<u8>, Vec<u8>);
 
     fn parse_chunk(encoded: &[u8], header: &SeaFileHeader) -> Result<ParsedChunk, SeaError> {
         let mut lms = Vec::<SeaLMS>::new();

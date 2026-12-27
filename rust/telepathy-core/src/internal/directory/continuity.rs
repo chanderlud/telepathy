@@ -17,6 +17,16 @@ use wasmtimer::std::Instant;
 /// offer; matches the callee's offer window.
 pub(crate) const REDRIVE_WINDOW: Duration = HELLO_TIMEOUT;
 
+/// How long a callee remembers an offer after first receiving it. A caller's
+/// window is at most `HELLO_TIMEOUT` plus the answer margin plus the ringtone
+/// extension from its first write, so no re-drive of the offer arrives later.
+const INCOMING_OFFER_RETENTION: Duration = Duration::from_secs(30);
+
+/// Offers remembered per peer. A peer has one live offer; the others are
+/// earlier offers kept so a late re-drive or withdrawal still finds its record. More than a
+/// user can place and withdraw in the time an offer is kept for.
+const INCOMING_OFFERS_PER_PEER: usize = 16;
+
 /// Offers the user hung up on, per peer. No session learns whether the peer read what it sent
 /// before its connection failed. So every session of the peer sends a `Withdraw` for each, once,
 /// for as long as the peer's prompt can still be open.
@@ -24,13 +34,6 @@ pub(crate) const REDRIVE_WINDOW: Duration = HELLO_TIMEOUT;
 pub(crate) struct WithdrawnOffers {
     inner: Arc<StdMutex<HashMap<PublicKey, Vec<Withdrawal>>>>,
     recorded: Arc<Notify>,
-}
-
-struct Withdrawal {
-    offer_id: u64,
-    at: Instant,
-    /// The sessions that told the peer.
-    sent_on: Vec<Uuid>,
 }
 
 impl WithdrawnOffers {
@@ -100,15 +103,12 @@ impl WithdrawnOffers {
     }
 }
 
-/// How long a callee remembers an offer after first receiving it. A caller's
-/// window is at most `HELLO_TIMEOUT` plus the answer margin plus the ringtone
-/// extension from its first write, so no re-drive of the offer arrives later.
-const INCOMING_OFFER_RETENTION: Duration = Duration::from_secs(30);
-
-/// Offers remembered per peer. A peer has one live offer; the others are
-/// earlier offers kept so a late re-drive or withdrawal still finds its record. More than a
-/// user can place and withdraw in the time an offer is kept for.
-const INCOMING_OFFERS_PER_PEER: usize = 16;
+struct Withdrawal {
+    offer_id: u64,
+    at: Instant,
+    /// The sessions that told the peer.
+    sent_on: Vec<Uuid>,
+}
 
 /// What the callee knows about one of a peer's offers. The user's acceptance of it lives
 /// in the call slot, with the call that answers it.
@@ -265,12 +265,6 @@ pub(crate) struct InFlightDials {
     inner: Arc<(StdMutex<HashMap<PublicKey, usize>>, Notify)>,
 }
 
-/// Marks one outbound dial as connecting until dropped.
-pub(crate) struct InFlightDial {
-    dials: InFlightDials,
-    peer: PublicKey,
-}
-
 impl InFlightDials {
     pub(crate) fn begin(&self, peer: PublicKey) -> InFlightDial {
         *self.inner.0.lock().unwrap().entry(peer).or_default() += 1;
@@ -295,6 +289,12 @@ impl InFlightDials {
             changed.await;
         }
     }
+}
+
+/// Marks one outbound dial as connecting until dropped.
+pub(crate) struct InFlightDial {
+    dials: InFlightDials,
+    peer: PublicKey,
 }
 
 impl Drop for InFlightDial {

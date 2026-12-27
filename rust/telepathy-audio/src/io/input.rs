@@ -155,11 +155,6 @@ where
     web_audio_wrapper: Option<WebAudioWrapper>,
 }
 
-/// Internal context for building audio input, shared between native and WASM
-struct InputBuildContext {
-    processor_handle: JoinHandle<()>,
-}
-
 impl AudioInputBuilder<Box<dyn Fn(Bytes) + Send + 'static>> {
     /// Creates a new audio input builder with default configuration.
     pub fn new() -> Self {
@@ -607,6 +602,11 @@ where
             _processor_handle: Some(context.processor_handle),
         })
     }
+}
+
+/// Internal context for building audio input, shared between native and WASM
+struct InputBuildContext {
+    processor_handle: JoinHandle<()>,
 }
 
 /// Handle to a running audio input stream.

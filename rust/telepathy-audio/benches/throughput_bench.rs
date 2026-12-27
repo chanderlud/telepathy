@@ -31,6 +31,9 @@ use telepathy_audio::sea::codec::file::SeaFileHeader;
 use telepathy_audio::sea::decoder::SeaDecoder;
 use telepathy_audio::sea::encoder::{EncoderSettings, SeaEncoder};
 
+/// Number of frames to process in each benchmark iteration.
+const BENCHMARK_FRAMES: usize = 1000;
+
 #[derive(Clone)]
 struct KanalSink(Sender<Bytes>);
 
@@ -47,9 +50,6 @@ impl AudioDataSource for KanalSource {
         self.0.recv().map_err(|_| ClosedOrFailed::Closed)
     }
 }
-
-/// Number of frames to process in each benchmark iteration.
-const BENCHMARK_FRAMES: usize = 1000;
 
 #[derive(Clone)]
 struct InputBenchConfig {

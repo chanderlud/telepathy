@@ -28,6 +28,9 @@ use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::{std::Instant, tokio::sleep_until};
 
+/// What the user hears when a call ends: the message, and whether the remote side caused it.
+pub(crate) type EndNotice = (String, bool);
+
 /// What holds the slot, as others see it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CallSlotState {
@@ -74,9 +77,6 @@ pub(crate) enum Activation {
     /// call still waits for the answer to its own offer.
     OfferWithdrawn,
 }
-
-/// What the user hears when a call ends: the message, and whether the remote side caused it.
-pub(crate) type EndNotice = (String, bool);
 
 /// The user's own offer to a peer.
 #[derive(Clone, Copy, Debug)]

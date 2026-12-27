@@ -11,6 +11,8 @@ use crate::format::AudioFormat;
 use crate::sea::encoder::EncoderSettings;
 use nnnoiseless::FRAME_SIZE;
 
+const DEFAULT_SCALE_FACTOR_FRAMES: usize = 20;
+
 #[derive(Debug, Clone)]
 pub struct SeaFileHeader {
     pub version: u8,
@@ -105,28 +107,6 @@ impl ChunkSerializer {
             unpacker: BitUnpacker::new_const_bits(1),
         }
     }
-}
-
-const DEFAULT_SCALE_FACTOR_FRAMES: usize = 20;
-
-pub(crate) fn is_valid_geometry(channels: u8, frames_per_chunk: u16) -> bool {
-    (channels as usize).checked_mul(frames_per_chunk as usize) == Some(FRAME_SIZE)
-}
-
-fn scratch_capacities(
-    frames_per_chunk: usize,
-    channels: usize,
-    scale_factor_frames: usize,
-) -> (usize, usize, usize, usize) {
-    let safe_scale_factor_frames = scale_factor_frames.max(1);
-    let scale_factor_items = frames_per_chunk.div_ceil(safe_scale_factor_frames) * channels;
-    let residual_items = frames_per_chunk * channels;
-    (
-        scale_factor_items,
-        scale_factor_items,
-        residual_items,
-        residual_items,
-    )
 }
 
 pub struct SeaFile {
@@ -321,4 +301,24 @@ impl SeaFile {
 
         Ok(())
     }
+}
+
+pub(crate) fn is_valid_geometry(channels: u8, frames_per_chunk: u16) -> bool {
+    (channels as usize).checked_mul(frames_per_chunk as usize) == Some(FRAME_SIZE)
+}
+
+fn scratch_capacities(
+    frames_per_chunk: usize,
+    channels: usize,
+    scale_factor_frames: usize,
+) -> (usize, usize, usize, usize) {
+    let safe_scale_factor_frames = scale_factor_frames.max(1);
+    let scale_factor_items = frames_per_chunk.div_ceil(safe_scale_factor_frames) * channels;
+    let residual_items = frames_per_chunk * channels;
+    (
+        scale_factor_items,
+        scale_factor_items,
+        residual_items,
+        residual_items,
+    )
 }

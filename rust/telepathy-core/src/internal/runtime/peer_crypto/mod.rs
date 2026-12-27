@@ -5,6 +5,34 @@ use rustls::crypto::CryptoProvider;
 #[cfg(target_family = "wasm")]
 pub(super) use browser_peer_crypto_provider as peer_crypto_provider;
 
+/// Iroh shares a TLS provider with relay and discovery HTTPS. Enforce the
+/// peer-only policy after TLS, before iroh hands either role to the session manager.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Debug)]
+pub(super) struct RequireHybridPeerKx;
+
+#[cfg(not(target_family = "wasm"))]
+impl EndpointHooks for RequireHybridPeerKx {
+    async fn after_handshake(&self, connection: &Connection) -> AfterHandshakeOutcome {
+        let group = connection
+            .handshake_data()
+            .and_then(|data| {
+                data.downcast::<noq_proto::crypto::rustls::HandshakeData>()
+                    .ok()
+            })
+            .and_then(|data| data.negotiated_key_exchange_group);
+        if group == Some(rustls::NamedGroup::X25519MLKEM768) {
+            AfterHandshakeOutcome::Accept
+        } else {
+            tracing::warn!(event = "peer_key_exchange_rejected", peer.id = %connection.remote_id(), ?group);
+            AfterHandshakeOutcome::Reject {
+                error_code: VarInt::from_u32(1),
+                reason: b"X25519MLKEM768 required".to_vec(),
+            }
+        }
+    }
+}
+
 #[cfg(any(target_family = "wasm", test))]
 pub(super) fn browser_peer_crypto_provider() -> CryptoProvider {
     // rustls-pure runs on browser WASM and has the hybrid key exchange, but its
@@ -36,33 +64,6 @@ pub(super) fn peer_crypto_provider() -> CryptoProvider {
     }
 }
 
-/// Iroh shares a TLS provider with relay and discovery HTTPS. Enforce the
-/// peer-only policy after TLS, before iroh hands either role to the session manager.
+#[cfg(test)]
 #[cfg(not(target_family = "wasm"))]
-#[derive(Debug)]
-pub(super) struct RequireHybridPeerKx;
-
-#[cfg(not(target_family = "wasm"))]
-impl EndpointHooks for RequireHybridPeerKx {
-    async fn after_handshake(&self, connection: &Connection) -> AfterHandshakeOutcome {
-        let group = connection
-            .handshake_data()
-            .and_then(|data| {
-                data.downcast::<noq_proto::crypto::rustls::HandshakeData>()
-                    .ok()
-            })
-            .and_then(|data| data.negotiated_key_exchange_group);
-        if group == Some(rustls::NamedGroup::X25519MLKEM768) {
-            AfterHandshakeOutcome::Accept
-        } else {
-            tracing::warn!(event = "peer_key_exchange_rejected", peer.id = %connection.remote_id(), ?group);
-            AfterHandshakeOutcome::Reject {
-                error_code: VarInt::from_u32(1),
-                reason: b"X25519MLKEM768 required".to_vec(),
-            }
-        }
-    }
-}
-
-#[cfg(all(test, not(target_family = "wasm")))]
 mod tests;

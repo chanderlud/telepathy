@@ -30,6 +30,33 @@ use tokio::time::sleep;
 use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
 
+// A protocol peer lets the test decide exactly when the original offer is
+// replayed and whether the replacement sends any more control messages.
+struct ScriptedPromptGlare {
+    key_a: SecretKey,
+    contact_a: Contact,
+    contact_b: Contact,
+    endpoint_a: Endpoint,
+    client_b: ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>,
+    accept_probe_b: PendingAcceptProbe,
+    call_states_b: Arc<Mutex<Vec<CallState>>>,
+    offer: ScriptedControl,
+    _predecessor: Connection,
+    _old_send: FramedWrite<SendStream, LengthDelimitedCodec>,
+    old_recv: FramedRead<RecvStream, LengthDelimitedCodec>,
+}
+
+impl ScriptedPromptGlare {
+    async fn land_winning_dial(&self) -> Connection {
+        self.client_b.session_status_probe.release_connecting();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            self.endpoint_a.accept().await.unwrap().await.unwrap()
+        })
+        .await
+        .expect("accept the callee's winning dial")
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn cancelled_start_call_before_acquisition_leaves_slot_idle() {
     init_test_tracing();
@@ -3176,33 +3203,6 @@ async fn reset_sessions_cancels_parked_accept_prompt() {
     assert_eq!(accept_probe_b.cancelled.load(Relaxed), 1);
     assert_eq!(accept_probe_b.accepted.load(Relaxed), 0);
     fixture.endpoint_a.close().await;
-}
-
-// A protocol peer lets the test decide exactly when the original offer is
-// replayed and whether the replacement sends any more control messages.
-struct ScriptedPromptGlare {
-    key_a: SecretKey,
-    contact_a: Contact,
-    contact_b: Contact,
-    endpoint_a: Endpoint,
-    client_b: ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>,
-    accept_probe_b: PendingAcceptProbe,
-    call_states_b: Arc<Mutex<Vec<CallState>>>,
-    offer: ScriptedControl,
-    _predecessor: Connection,
-    _old_send: FramedWrite<SendStream, LengthDelimitedCodec>,
-    old_recv: FramedRead<RecvStream, LengthDelimitedCodec>,
-}
-
-impl ScriptedPromptGlare {
-    async fn land_winning_dial(&self) -> Connection {
-        self.client_b.session_status_probe.release_connecting();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            self.endpoint_a.accept().await.unwrap().await.unwrap()
-        })
-        .await
-        .expect("accept the callee's winning dial")
-    }
 }
 
 async fn setup_scripted_prompt_glare(

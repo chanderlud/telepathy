@@ -36,6 +36,82 @@ const MAX_PENDING_PREAMBLES: usize = 4;
 /// A media stream whose preamble has been read and matched to a session.
 pub(crate) type InboundStream = (VideoPreamble, RecvStream);
 
+/// Routes incoming media streams to receiving sessions by the session id in their preamble.
+///
+/// One router serves the whole call, so a late stream from an earlier session can never be
+/// mistaken for the stream a newer session is waiting for.
+pub(crate) struct InboundStreams {
+    waiting: HashMap<VideoSessionId, oneshot::Sender<InboundStream>>,
+    reading: FuturesUnordered<BoxFuture<'static, Option<InboundStream>>>,
+}
+
+impl InboundStreams {
+    pub(crate) fn new() -> Self {
+        Self {
+            waiting: HashMap::new(),
+            reading: FuturesUnordered::new(),
+        }
+    }
+
+    /// Registers a receiving session before Ready is sent, so its stream always has a home.
+    pub(crate) fn expect(
+        &mut self,
+        session_id: VideoSessionId,
+    ) -> oneshot::Receiver<InboundStream> {
+        self.waiting.retain(|_, waiting| !waiting.is_closed());
+        let (sender, receiver) = oneshot::channel();
+        self.waiting.insert(session_id, sender);
+        receiver
+    }
+
+    pub(crate) fn can_read_more(&self) -> bool {
+        self.reading.len() < MAX_PENDING_PREAMBLES
+    }
+
+    pub(crate) fn is_reading(&self) -> bool {
+        !self.reading.is_empty()
+    }
+
+    /// Starts reading the preamble of a newly accepted stream.
+    pub(crate) fn read(&mut self, mut stream: RecvStream) {
+        self.reading.push(Box::pin(async move {
+            let preamble = tokio::select! {
+                result = read_preamble(&mut stream) => result.ok(),
+                _ = sleep(VIDEO_NEGOTIATION_TIMEOUT) => None,
+            };
+            match preamble {
+                Some(preamble) => Some((preamble, stream)),
+                None => {
+                    let _ = stream.stop(VIDEO_STREAM_REFUSED);
+                    None
+                }
+            }
+        }));
+    }
+
+    /// Resolves the next stream whose preamble was read. Unreadable streams are refused.
+    pub(crate) async fn next_identified(&mut self) -> Option<InboundStream> {
+        loop {
+            match self.reading.next().await {
+                Some(Some(identified)) => return Some(identified),
+                Some(None) => {}
+                None => return None,
+            }
+        }
+    }
+
+    /// Hands a stream to the session it names, or refuses it if no session is waiting.
+    pub(crate) fn route(&mut self, (preamble, mut stream): InboundStream) {
+        let Some(waiting) = self.waiting.remove(&preamble.session_id()) else {
+            let _ = stream.stop(VIDEO_STREAM_REFUSED);
+            return;
+        };
+        if let Err((_, mut stream)) = waiting.send((preamble, stream)) {
+            let _ = stream.stop(VIDEO_STREAM_REFUSED);
+        }
+    }
+}
+
 fn protocol_error(error: VideoProtocolError) -> Error {
     Error::new(
         ErrorKind::InvalidData,
@@ -179,82 +255,6 @@ pub(crate) async fn run_receiver(
     };
     let _ = stream.stop(code);
     result
-}
-
-/// Routes incoming media streams to receiving sessions by the session id in their preamble.
-///
-/// One router serves the whole call, so a late stream from an earlier session can never be
-/// mistaken for the stream a newer session is waiting for.
-pub(crate) struct InboundStreams {
-    waiting: HashMap<VideoSessionId, oneshot::Sender<InboundStream>>,
-    reading: FuturesUnordered<BoxFuture<'static, Option<InboundStream>>>,
-}
-
-impl InboundStreams {
-    pub(crate) fn new() -> Self {
-        Self {
-            waiting: HashMap::new(),
-            reading: FuturesUnordered::new(),
-        }
-    }
-
-    /// Registers a receiving session before Ready is sent, so its stream always has a home.
-    pub(crate) fn expect(
-        &mut self,
-        session_id: VideoSessionId,
-    ) -> oneshot::Receiver<InboundStream> {
-        self.waiting.retain(|_, waiting| !waiting.is_closed());
-        let (sender, receiver) = oneshot::channel();
-        self.waiting.insert(session_id, sender);
-        receiver
-    }
-
-    pub(crate) fn can_read_more(&self) -> bool {
-        self.reading.len() < MAX_PENDING_PREAMBLES
-    }
-
-    pub(crate) fn is_reading(&self) -> bool {
-        !self.reading.is_empty()
-    }
-
-    /// Starts reading the preamble of a newly accepted stream.
-    pub(crate) fn read(&mut self, mut stream: RecvStream) {
-        self.reading.push(Box::pin(async move {
-            let preamble = tokio::select! {
-                result = read_preamble(&mut stream) => result.ok(),
-                _ = sleep(VIDEO_NEGOTIATION_TIMEOUT) => None,
-            };
-            match preamble {
-                Some(preamble) => Some((preamble, stream)),
-                None => {
-                    let _ = stream.stop(VIDEO_STREAM_REFUSED);
-                    None
-                }
-            }
-        }));
-    }
-
-    /// Resolves the next stream whose preamble was read. Unreadable streams are refused.
-    pub(crate) async fn next_identified(&mut self) -> Option<InboundStream> {
-        loop {
-            match self.reading.next().await {
-                Some(Some(identified)) => return Some(identified),
-                Some(None) => {}
-                None => return None,
-            }
-        }
-    }
-
-    /// Hands a stream to the session it names, or refuses it if no session is waiting.
-    pub(crate) fn route(&mut self, (preamble, mut stream): InboundStream) {
-        let Some(waiting) = self.waiting.remove(&preamble.session_id()) else {
-            let _ = stream.stop(VIDEO_STREAM_REFUSED);
-            return;
-        };
-        if let Err((_, mut stream)) = waiting.send((preamble, stream)) {
-            let _ = stream.stop(VIDEO_STREAM_REFUSED);
-        }
-    }
 }
 
 #[cfg(test)]

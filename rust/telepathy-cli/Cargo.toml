@@ -7,6 +7,9 @@ edition = "2024"
 name = "telepathy-cli"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 anyhow = "1"
 base64 = "0.23"

@@ -1,12 +1,11 @@
 pub const LMS_LEN: usize = 4;
+const FLOATING_BITS: usize = 3;
 
 #[derive(Debug, Clone)]
 pub struct SeaLMS {
     pub history: [i32; LMS_LEN],
     pub weights: [i32; LMS_LEN],
 }
-
-const FLOATING_BITS: usize = 3;
 
 impl SeaLMS {
     pub fn new() -> Self {

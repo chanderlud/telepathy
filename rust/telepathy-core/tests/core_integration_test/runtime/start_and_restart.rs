@@ -17,12 +17,12 @@ use telepathy_core::types::NetworkConfig;
 use tokio::time::{Duration, Instant, timeout};
 use tokio_util::sync::CancellationToken;
 
-type MockHost = MockAudioHost<MockAudioInput, MockAudioOutput>;
-type RecordingHandle = RecordingTelepathyHandle<MockHost>;
-
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Bounded negative poll: a hang surfaces as this timeout instead of nextest's.
 const HANG_BOUND: Duration = Duration::from_secs(2);
+
+type MockHost = MockAudioHost<MockAudioInput, MockAudioOutput>;
+type RecordingHandle = RecordingTelepathyHandle<MockHost>;
 
 fn runtime_config() -> NetworkConfig {
     in_process_network_config(0, shared_relay_map())

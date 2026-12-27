@@ -2,19 +2,20 @@
 // the deeply nested call and session futures.
 #![recursion_limit = "256"]
 
-use telepathy_audio::devices::AudioDeviceInfo;
-
 #[cfg(feature = "flutter")]
 pub mod flutter;
 #[cfg(feature = "flutter")]
-// The generated decoder of the accept callback spells out its whole type.
-#[allow(clippy::type_complexity)]
+// The generated decoder of the accept callback spells out its whole type, and the
+// generator chooses the order of its items.
+#[allow(clippy::type_complexity, clippy::arbitrary_source_item_ordering)]
 mod frb_generated;
 /// flutter_rust_bridge:ignore
 pub mod internal;
 pub mod overlay;
 pub mod player;
 pub mod types;
+
+use telepathy_audio::devices::AudioDeviceInfo;
 
 pub struct AudioDevice {
     pub name: String,

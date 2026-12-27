@@ -31,63 +31,6 @@ pub struct Error {
     pub(crate) kind: ErrorKind,
 }
 
-#[derive(Debug)]
-pub enum ErrorKind {
-    Io(std::io::Error),
-    MessageCodec(speedy::Error),
-    Join(JoinError),
-    Timeout(Elapsed),
-    #[cfg(target_family = "wasm")]
-    WasmTimeout(wasmtimer::tokio::error::Elapsed),
-    AudioError(telepathy_audio::Error),
-    /// The browser asked for the microphone and was refused.
-    #[cfg(target_family = "wasm")]
-    MicrophoneRefused,
-    AudioInputStream(String),
-    AudioOutputStream(String),
-    #[cfg(target_family = "wasm")]
-    Canceled(Canceled),
-    DeviceError(DeviceError),
-    BindError(BindError),
-    Connection(ConnectionError),
-    #[cfg(not(target_family = "wasm"))]
-    InvalidSocketAddr(InvalidSocketAddr),
-    Poison(&'static str),
-    InvalidContactFormat,
-    TransportSend,
-    TransportRecv,
-    #[cfg(not(target_family = "wasm"))]
-    InvalidEncoder,
-    PlatformUnavailable,
-    NoIdentityAvailable,
-    CallAlreadyActive,
-    /// Chat was sent to a contact without an active direct call.
-    NoActiveCall,
-    SessionStopped,
-    NoSessionForContact,
-    ManagerRestartDuringCall,
-    RuntimeNotReady,
-    RuntimeSuperseded,
-    RuntimeSetupFailed,
-    /// Why the last attempt to connect to a relay failed.
-    RelayUnreachable(String),
-    RuntimeManagerStopped,
-    SessionDirectoryStopped,
-    AttachmentsTooLarge,
-    /// A chat message has too much text, too many attachments or too long an
-    /// attachment name.
-    ChatOverLimits,
-    /// A room was joined with more members than a room can have.
-    RoomTooLarge,
-    RingtoneTooLarge,
-    /// The player refuses a ringtone with this much sound.
-    RingtoneTooLong,
-    InvalidModel,
-    /// The frontend fell too far behind on a call's observations (unanswered
-    /// chat deliveries), so the call was ended.
-    FrontendUnresponsive,
-}
-
 impl From<std::io::Error> for Error {
     fn from(err: std::io::Error) -> Self {
         Self {
@@ -285,6 +228,63 @@ impl Error {
             _ => false,
         }
     }
+}
+
+#[derive(Debug)]
+pub enum ErrorKind {
+    Io(std::io::Error),
+    MessageCodec(speedy::Error),
+    Join(JoinError),
+    Timeout(Elapsed),
+    #[cfg(target_family = "wasm")]
+    WasmTimeout(wasmtimer::tokio::error::Elapsed),
+    AudioError(telepathy_audio::Error),
+    /// The browser asked for the microphone and was refused.
+    #[cfg(target_family = "wasm")]
+    MicrophoneRefused,
+    AudioInputStream(String),
+    AudioOutputStream(String),
+    #[cfg(target_family = "wasm")]
+    Canceled(Canceled),
+    DeviceError(DeviceError),
+    BindError(BindError),
+    Connection(ConnectionError),
+    #[cfg(not(target_family = "wasm"))]
+    InvalidSocketAddr(InvalidSocketAddr),
+    Poison(&'static str),
+    InvalidContactFormat,
+    TransportSend,
+    TransportRecv,
+    #[cfg(not(target_family = "wasm"))]
+    InvalidEncoder,
+    PlatformUnavailable,
+    NoIdentityAvailable,
+    CallAlreadyActive,
+    /// Chat was sent to a contact without an active direct call.
+    NoActiveCall,
+    SessionStopped,
+    NoSessionForContact,
+    ManagerRestartDuringCall,
+    RuntimeNotReady,
+    RuntimeSuperseded,
+    RuntimeSetupFailed,
+    /// Why the last attempt to connect to a relay failed.
+    RelayUnreachable(String),
+    RuntimeManagerStopped,
+    SessionDirectoryStopped,
+    AttachmentsTooLarge,
+    /// A chat message has too much text, too many attachments or too long an
+    /// attachment name.
+    ChatOverLimits,
+    /// A room was joined with more members than a room can have.
+    RoomTooLarge,
+    RingtoneTooLarge,
+    /// The player refuses a ringtone with this much sound.
+    RingtoneTooLong,
+    InvalidModel,
+    /// The frontend fell too far behind on a call's observations (unanswered
+    /// chat deliveries), so the call was ended.
+    FrontendUnresponsive,
 }
 
 #[derive(Debug, Clone, Copy)]

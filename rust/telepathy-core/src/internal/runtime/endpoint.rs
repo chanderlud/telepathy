@@ -19,9 +19,6 @@ use tracing::{instrument, trace};
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::sleep;
 
-#[cfg(test)]
-mod tests;
-
 /// How long a new endpoint may take to connect once a relay has failed. The manager
 /// retries after that. Session starts wait longer for it, so they report the failure.
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -173,3 +170,6 @@ async fn wait_online(endpoint: &Endpoint) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

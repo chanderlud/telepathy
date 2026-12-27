@@ -14,6 +14,8 @@ use telepathy_core::internal::runtime::PreparedIdentitySwitch;
 use telepathy_core::types::{Contact, NetworkConfig};
 use tokio::time::{Duration, timeout};
 
+const TEST_TIMEOUT: Duration = Duration::from_secs(10);
+
 type RecordingHandle = RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>;
 
 fn mock_handle(network_config: &NetworkConfig, lifecycle: ManagerLifecycle) -> RecordingHandle {
@@ -376,8 +378,6 @@ async fn try_start_session_waits_for_runtime_then_dials() {
     }
     handle.shutdown().await;
 }
-
-const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn new_contact(nickname: impl Into<String>) -> Contact {
     Contact::new(nickname.into(), SecretKey::generate().public().to_string())

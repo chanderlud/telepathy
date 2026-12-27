@@ -81,6 +81,77 @@ impl std::error::Error for Error {
     }
 }
 
+// ---- Conversions from external errors ----
+
+impl From<DeviceError> for Error {
+    fn from(e: DeviceError) -> Self {
+        Error::Device(e)
+    }
+}
+
+impl From<rubato::ResamplerConstructionError> for Error {
+    fn from(err: rubato::ResamplerConstructionError) -> Self {
+        Error::Processing(ProcessingError::ResamplerConstruction(err))
+    }
+}
+
+impl From<rubato::ResampleError> for Error {
+    fn from(err: rubato::ResampleError) -> Self {
+        Error::Processing(ProcessingError::Resample(err))
+    }
+}
+
+impl From<audioadapter_buffers::SizeError> for Error {
+    fn from(err: audioadapter_buffers::SizeError) -> Self {
+        Error::Processing(ProcessingError::Buffer(err))
+    }
+}
+
+impl From<std::array::TryFromSliceError> for Error {
+    fn from(err: std::array::TryFromSliceError) -> Self {
+        Error::Processing(ProcessingError::Slice(err))
+    }
+}
+
+impl From<SeaError> for Error {
+    fn from(err: SeaError) -> Self {
+        Error::Processing(ProcessingError::Codec(err))
+    }
+}
+
+impl From<rtrb::chunks::ChunkError> for Error {
+    fn from(err: rtrb::chunks::ChunkError) -> Self {
+        Error::Channel(ChannelError::Chunk(err))
+    }
+}
+
+impl From<tokio::task::JoinError> for Error {
+    fn from(err: tokio::task::JoinError) -> Self {
+        Error::Task(TaskError::Join(err))
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl From<tokio::sync::oneshot::error::RecvError> for Error {
+    fn from(err: tokio::sync::oneshot::error::RecvError) -> Self {
+        Error::Task(TaskError::OneshotReceive(err))
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl From<WasmError> for Error {
+    fn from(err: WasmError) -> Self {
+        Error::Wasm(err)
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl From<wasm_bindgen::JsValue> for Error {
+    fn from(err: wasm_bindgen::JsValue) -> Self {
+        Error::Wasm(WasmError::JavaScript(format!("{:?}", err)))
+    }
+}
+
 // ---- Stream ----
 
 /// Failures raised by audio stream lifecycle operations outside of
@@ -496,77 +567,6 @@ impl std::fmt::Display for SpawnFailureReason {
             ),
             SpawnFailureReason::Other => write!(f, "spawn panicked for an unknown reason"),
         }
-    }
-}
-
-// ---- Conversions from external errors ----
-
-impl From<DeviceError> for Error {
-    fn from(e: DeviceError) -> Self {
-        Error::Device(e)
-    }
-}
-
-impl From<rubato::ResamplerConstructionError> for Error {
-    fn from(err: rubato::ResamplerConstructionError) -> Self {
-        Error::Processing(ProcessingError::ResamplerConstruction(err))
-    }
-}
-
-impl From<rubato::ResampleError> for Error {
-    fn from(err: rubato::ResampleError) -> Self {
-        Error::Processing(ProcessingError::Resample(err))
-    }
-}
-
-impl From<audioadapter_buffers::SizeError> for Error {
-    fn from(err: audioadapter_buffers::SizeError) -> Self {
-        Error::Processing(ProcessingError::Buffer(err))
-    }
-}
-
-impl From<std::array::TryFromSliceError> for Error {
-    fn from(err: std::array::TryFromSliceError) -> Self {
-        Error::Processing(ProcessingError::Slice(err))
-    }
-}
-
-impl From<SeaError> for Error {
-    fn from(err: SeaError) -> Self {
-        Error::Processing(ProcessingError::Codec(err))
-    }
-}
-
-impl From<rtrb::chunks::ChunkError> for Error {
-    fn from(err: rtrb::chunks::ChunkError) -> Self {
-        Error::Channel(ChannelError::Chunk(err))
-    }
-}
-
-impl From<tokio::task::JoinError> for Error {
-    fn from(err: tokio::task::JoinError) -> Self {
-        Error::Task(TaskError::Join(err))
-    }
-}
-
-#[cfg(target_family = "wasm")]
-impl From<tokio::sync::oneshot::error::RecvError> for Error {
-    fn from(err: tokio::sync::oneshot::error::RecvError) -> Self {
-        Error::Task(TaskError::OneshotReceive(err))
-    }
-}
-
-#[cfg(target_family = "wasm")]
-impl From<WasmError> for Error {
-    fn from(err: WasmError) -> Self {
-        Error::Wasm(err)
-    }
-}
-
-#[cfg(target_family = "wasm")]
-impl From<wasm_bindgen::JsValue> for Error {
-    fn from(err: wasm_bindgen::JsValue) -> Self {
-        Error::Wasm(WasmError::JavaScript(format!("{:?}", err)))
     }
 }
 

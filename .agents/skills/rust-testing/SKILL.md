@@ -31,6 +31,8 @@ Add `--stress-count 10` to that command after changing sessions, calls, rooms, n
 
 ## Where tests go
 
+Unit tests go in the file's single `#[cfg(test)] mod tests`, which is its last item. Add to that module instead of starting a second one. If a test needs another condition, put a `#[cfg]` on the test. If the whole module needs one, write it as a separate attribute below `#[cfg(test)]`, because Clippy's item order lint does not recognize `#[cfg(all(test, ...))]`.
+
 Each crate has one integration binary with modules under `tests/<binary>/`: `core_integration_test`, `audio_integration_test` and `cli_integration_test`.
 
 - Core modules are grouped by area, so filters look like `call::` or `room::join_races::`. Add a test to the module for the behavior it asserts. Keep a finding ID such as `race_audit_session_` in the test name, not the file name.

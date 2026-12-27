@@ -28,6 +28,104 @@ use telepathy_core::types::{CallState, CodecConfig, Contact, SessionStatus};
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
+/// Each round shifts the second offer by another 500 microseconds.
+const CROSSING_ROUNDS: u64 = 12;
+
+/// The largest room, counting the local user (`room::MAX_ROOM_MEMBERS`).
+const MAX_ROOM_MEMBERS: usize = 256;
+
+/// Two real apps with a live session. A sorts first, so it yields when offers cross.
+struct TwoApps {
+    a: ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>,
+    b: ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>,
+    contact_a: Contact,
+    contact_b: Contact,
+    states_a: Arc<Mutex<Vec<CallState>>>,
+    states_b: Arc<Mutex<Vec<CallState>>>,
+}
+
+impl TwoApps {
+    async fn connected() -> Self {
+        init_test_tracing();
+        let (key_a, key_b) = loop {
+            let keys = (SecretKey::generate(), SecretKey::generate());
+            if keys.0.public() < keys.1.public() {
+                break keys;
+            }
+        };
+        let contact_a = Contact::new("Amara Okafor".into(), key_a.public().to_string()).unwrap();
+        let contact_b = Contact::new("Björn Åkesson".into(), key_b.public().to_string()).unwrap();
+        let states_a = Arc::new(Mutex::new(Vec::new()));
+        let states_b = Arc::new(Mutex::new(Vec::new()));
+        let host = || {
+            MockAudioHost::new(
+                MockAudioInput::default(),
+                DEFAULT_SAMPLE_RATE,
+                MockAudioOutput,
+                DEFAULT_SAMPLE_RATE,
+            )
+        };
+        let codec_config = CodecConfig::new(true, true, 5.0);
+        let a = build_client(
+            shared_relay_map(),
+            key_a,
+            vec![contact_b.clone()],
+            &codec_config,
+            host(),
+            states_a.clone(),
+        )
+        .await;
+        let b = build_client(
+            shared_relay_map(),
+            key_b,
+            vec![contact_a.clone()],
+            &codec_config,
+            host(),
+            states_b.clone(),
+        )
+        .await;
+        a.telepathy.start_session(&contact_b).await;
+        wait_for_sessions(&a, &contact_b, &b, &contact_a).await;
+        Self {
+            a,
+            b,
+            contact_a,
+            contact_b,
+            states_a,
+            states_b,
+        }
+    }
+
+    fn slots(&self) -> (CallSlotState, CallSlotState) {
+        (
+            self.a.telepathy.call_slot().snapshot().state,
+            self.b.telepathy.call_slot().snapshot().state,
+        )
+    }
+
+    /// Ends whatever the round started on both sides.
+    async fn end_round(&self) {
+        tokio::join!(self.a.telepathy.end_call(), self.b.telepathy.end_call());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while self.slots() != (CallSlotState::Idle, CallSlotState::Idle) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the round never ended: {:?}",
+                self.slots()
+            );
+            sleep(Duration::from_millis(20)).await;
+        }
+        sleep(Duration::from_millis(50)).await;
+        self.states_a.lock().unwrap().clear();
+        self.states_b.lock().unwrap().clear();
+    }
+
+    async fn shut_down(self) {
+        self.a.telepathy.shutdown().await;
+        self.b.telepathy.shutdown().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn stale_incoming_prompt_transport_stop_releases_slot_before_room_join() {
     init_test_tracing();
@@ -3784,101 +3882,6 @@ async fn retried_shutdown_still_joins_a_room_controller_a_cancelled_shutdown_was
     client_a.telepathy.shutdown().await;
 }
 
-/// Two real apps with a live session. A sorts first, so it yields when offers cross.
-struct TwoApps {
-    a: ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>,
-    b: ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>,
-    contact_a: Contact,
-    contact_b: Contact,
-    states_a: Arc<Mutex<Vec<CallState>>>,
-    states_b: Arc<Mutex<Vec<CallState>>>,
-}
-
-impl TwoApps {
-    async fn connected() -> Self {
-        init_test_tracing();
-        let (key_a, key_b) = loop {
-            let keys = (SecretKey::generate(), SecretKey::generate());
-            if keys.0.public() < keys.1.public() {
-                break keys;
-            }
-        };
-        let contact_a = Contact::new("Amara Okafor".into(), key_a.public().to_string()).unwrap();
-        let contact_b = Contact::new("Björn Åkesson".into(), key_b.public().to_string()).unwrap();
-        let states_a = Arc::new(Mutex::new(Vec::new()));
-        let states_b = Arc::new(Mutex::new(Vec::new()));
-        let host = || {
-            MockAudioHost::new(
-                MockAudioInput::default(),
-                DEFAULT_SAMPLE_RATE,
-                MockAudioOutput,
-                DEFAULT_SAMPLE_RATE,
-            )
-        };
-        let codec_config = CodecConfig::new(true, true, 5.0);
-        let a = build_client(
-            shared_relay_map(),
-            key_a,
-            vec![contact_b.clone()],
-            &codec_config,
-            host(),
-            states_a.clone(),
-        )
-        .await;
-        let b = build_client(
-            shared_relay_map(),
-            key_b,
-            vec![contact_a.clone()],
-            &codec_config,
-            host(),
-            states_b.clone(),
-        )
-        .await;
-        a.telepathy.start_session(&contact_b).await;
-        wait_for_sessions(&a, &contact_b, &b, &contact_a).await;
-        Self {
-            a,
-            b,
-            contact_a,
-            contact_b,
-            states_a,
-            states_b,
-        }
-    }
-
-    fn slots(&self) -> (CallSlotState, CallSlotState) {
-        (
-            self.a.telepathy.call_slot().snapshot().state,
-            self.b.telepathy.call_slot().snapshot().state,
-        )
-    }
-
-    /// Ends whatever the round started on both sides.
-    async fn end_round(&self) {
-        tokio::join!(self.a.telepathy.end_call(), self.b.telepathy.end_call());
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        while self.slots() != (CallSlotState::Idle, CallSlotState::Idle) {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the round never ended: {:?}",
-                self.slots()
-            );
-            sleep(Duration::from_millis(20)).await;
-        }
-        sleep(Duration::from_millis(50)).await;
-        self.states_a.lock().unwrap().clear();
-        self.states_b.lock().unwrap().clear();
-    }
-
-    async fn shut_down(self) {
-        self.a.telepathy.shutdown().await;
-        self.b.telepathy.shutdown().await;
-    }
-}
-
-/// Each round shifts the second offer by another 500 microseconds.
-const CROSSING_ROUNDS: u64 = 12;
-
 /// SESS-03 with two real apps: A joins a room with B while B calls A.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_03_real_apps_agree_on_the_kind_of_a_crossed_call() {
@@ -4070,9 +4073,6 @@ async fn sess_06_a_restored_room_session_reports_its_connection_again() {
     client_a.telepathy.shutdown().await;
     client_b.telepathy.shutdown().await;
 }
-
-/// The largest room, counting the local user (`room::MAX_ROOM_MEMBERS`).
-const MAX_ROOM_MEMBERS: usize = 256;
 
 /// A client and the member list of a room with `size` members including it.
 async fn client_and_room_of(

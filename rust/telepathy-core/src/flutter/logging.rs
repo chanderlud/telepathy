@@ -46,21 +46,6 @@ pub enum FrontendLogLevel {
     Error,
 }
 
-/// Records a frontend warning or error, such as a Flutter framework error, in
-/// the trace so release builds keep it beside the backend's events.
-#[frb(sync)]
-pub fn log_frontend(level: FrontendLogLevel, mut message: String) {
-    message.truncate(message.floor_char_boundary(MAX_FRONTEND_MESSAGE_LENGTH));
-    match level {
-        FrontendLogLevel::Warning => {
-            warn!(target: FRONTEND_TARGET, event = "frontend_warning", "{message}");
-        }
-        FrontendLogLevel::Error => {
-            error!(target: FRONTEND_TARGET, event = "frontend_error", "{message}");
-        }
-    }
-}
-
 /// Appends to the current day's trace file until it reaches
 /// [MAX_TRACE_FILE_LENGTH], then drops records until the next day. The appender
 /// limits only how many files it keeps, and a peer decides how many records its
@@ -87,6 +72,74 @@ impl Write for DailyTraceFile {
 
     fn flush(&mut self) -> io::Result<()> {
         self.appender.flush()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DartWriter;
+
+impl<'a> MakeWriter<'a> for DartWriter {
+    type Writer = DartLogWrite;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        DartLogWrite { buffer: Vec::new() }
+    }
+}
+
+struct DartLogWrite {
+    buffer: Vec<u8>,
+}
+
+impl DartLogWrite {
+    fn flush_lines(&mut self, force_tail: bool) {
+        while let Some(idx) = self.buffer.iter().position(|b| *b == b'\n') {
+            let line = self.buffer.drain(..=idx).collect::<Vec<u8>>();
+            let text = String::from_utf8_lossy(&line);
+            self.send_line(text.trim_end_matches('\n'));
+        }
+
+        if force_tail && !self.buffer.is_empty() {
+            let tail = std::mem::take(&mut self.buffer);
+            let text = String::from_utf8_lossy(&tail);
+            self.send_line(text.trim_end_matches('\n'));
+        }
+    }
+
+    fn send_line(&self, line: &str) {
+        if line.is_empty() {
+            return;
+        }
+        if let Some(stream) = SEND_TO_DART_LOG_STREAM.get() {
+            _ = stream.add(line.to_string());
+        }
+    }
+}
+
+impl Write for DartLogWrite {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.buffer.extend_from_slice(buf);
+        self.flush_lines(false);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.flush_lines(true);
+        Ok(())
+    }
+}
+
+/// Records a frontend warning or error, such as a Flutter framework error, in
+/// the trace so release builds keep it beside the backend's events.
+#[frb(sync)]
+pub fn log_frontend(level: FrontendLogLevel, mut message: String) {
+    message.truncate(message.floor_char_boundary(MAX_FRONTEND_MESSAGE_LENGTH));
+    match level {
+        FrontendLogLevel::Warning => {
+            warn!(target: FRONTEND_TARGET, event = "frontend_warning", "{message}");
+        }
+        FrontendLogLevel::Error => {
+            error!(target: FRONTEND_TARGET, event = "frontend_error", "{message}");
+        }
     }
 }
 
@@ -129,59 +182,6 @@ where
         .with_current_span(true)
         .with_span_list(true)
         .with_writer(writer)
-}
-
-#[derive(Clone, Copy)]
-struct DartWriter;
-
-struct DartLogWrite {
-    buffer: Vec<u8>,
-}
-
-impl DartLogWrite {
-    fn flush_lines(&mut self, force_tail: bool) {
-        while let Some(idx) = self.buffer.iter().position(|b| *b == b'\n') {
-            let line = self.buffer.drain(..=idx).collect::<Vec<u8>>();
-            let text = String::from_utf8_lossy(&line);
-            self.send_line(text.trim_end_matches('\n'));
-        }
-
-        if force_tail && !self.buffer.is_empty() {
-            let tail = std::mem::take(&mut self.buffer);
-            let text = String::from_utf8_lossy(&tail);
-            self.send_line(text.trim_end_matches('\n'));
-        }
-    }
-
-    fn send_line(&self, line: &str) {
-        if line.is_empty() {
-            return;
-        }
-        if let Some(stream) = SEND_TO_DART_LOG_STREAM.get() {
-            _ = stream.add(line.to_string());
-        }
-    }
-}
-
-impl<'a> MakeWriter<'a> for DartWriter {
-    type Writer = DartLogWrite;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        DartLogWrite { buffer: Vec::new() }
-    }
-}
-
-impl Write for DartLogWrite {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.buffer.extend_from_slice(buf);
-        self.flush_lines(false);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.flush_lines(true);
-        Ok(())
-    }
 }
 
 #[frb(sync)]
@@ -267,7 +267,8 @@ pub fn rust_set_up() {
     });
 }
 
-#[cfg(all(test, not(target_family = "wasm")))]
+#[cfg(test)]
+#[cfg(not(target_family = "wasm"))]
 mod tests {
     use super::{
         FrontendLogLevel, MAX_FRONTEND_MESSAGE_LENGTH, MAX_TRACE_FILE_LENGTH, MAX_TRACE_FILES,
@@ -311,6 +312,48 @@ mod tests {
 
         fn make_writer(&'a self) -> Self::Writer {
             self.clone()
+        }
+    }
+
+    /// A fresh directory, removed with whatever it holds when dropped.
+    struct ScratchDir(PathBuf);
+
+    impl ScratchDir {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("telepathy-trace-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).expect("scratch directory");
+            ScratchDir(dir)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+
+        /// The names of the trace files, oldest first.
+        fn trace_files(&self) -> Vec<String> {
+            let mut names: Vec<_> = std::fs::read_dir(self.0.join(TRACE_DIRECTORY))
+                .expect("trace directory")
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.starts_with(TRACE_FILE_PREFIX))
+                .collect();
+            names.sort();
+            names
+        }
+
+        fn set_read_only(&self, read_only: bool) {
+            let mut permissions = std::fs::metadata(&self.0)
+                .expect("scratch directory")
+                .permissions();
+            permissions.set_readonly(read_only);
+            std::fs::set_permissions(&self.0, permissions).expect("scratch permissions");
+        }
+    }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            self.set_read_only(false);
+            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -381,48 +424,6 @@ mod tests {
         let message = records[0]["message"].as_str().unwrap();
         assert_eq!(message.len(), kept.len());
         assert!(message == kept);
-    }
-
-    /// A fresh directory, removed with whatever it holds when dropped.
-    struct ScratchDir(PathBuf);
-
-    impl ScratchDir {
-        fn new(name: &str) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("telepathy-trace-{name}-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).expect("scratch directory");
-            ScratchDir(dir)
-        }
-
-        fn path(&self) -> &std::path::Path {
-            &self.0
-        }
-
-        /// The names of the trace files, oldest first.
-        fn trace_files(&self) -> Vec<String> {
-            let mut names: Vec<_> = std::fs::read_dir(self.0.join(TRACE_DIRECTORY))
-                .expect("trace directory")
-                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                .filter(|name| name.starts_with(TRACE_FILE_PREFIX))
-                .collect();
-            names.sort();
-            names
-        }
-
-        fn set_read_only(&self, read_only: bool) {
-            let mut permissions = std::fs::metadata(&self.0)
-                .expect("scratch directory")
-                .permissions();
-            permissions.set_readonly(read_only);
-            std::fs::set_permissions(&self.0, permissions).expect("scratch permissions");
-        }
-    }
-
-    impl Drop for ScratchDir {
-        fn drop(&mut self) {
-            self.set_read_only(false);
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
     }
 
     #[test]

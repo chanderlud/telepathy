@@ -18,6 +18,9 @@ native = []
 integration-testing = ["iroh/test-utils"]
 default = ["flutter"]
 
+[lints]
+workspace = true
+
 [dependencies]
 atomic_float = "1"
 bytes = "1"

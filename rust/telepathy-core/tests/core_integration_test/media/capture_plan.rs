@@ -16,14 +16,14 @@ const HEADSET: &str = "bluetooth-headset";
 const HEADSET_RATE: u32 = 16_000;
 const TONE_HZ: f64 = 440.0;
 
+/// The device each request named and the rate it got.
+type DeviceLog = Arc<Mutex<Vec<(Option<String>, u32)>>>;
+
 #[derive(Default)]
 struct QueryGate {
     entered: bool,
     released: bool,
 }
-
-/// The device each request named and the rate it got.
-type DeviceLog = Arc<Mutex<Vec<(Option<String>, u32)>>>;
 
 /// Two microphones with different rates. Both capture the same 440 Hz tone.
 #[derive(Clone)]
@@ -57,6 +57,63 @@ impl TwoMicrophones {
         } else {
             DEFAULT_SAMPLE_RATE
         }
+    }
+}
+
+impl AudioHost for TwoMicrophones {
+    type InputStream = ();
+    type OutputStream = ();
+
+    fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
+        Ok(AudioDeviceList {
+            input_devices: vec![AudioDeviceInfo {
+                name: "Headset".into(),
+                id: HEADSET.into(),
+            }],
+            output_devices: vec![AudioDeviceInfo {
+                name: "Speakers".into(),
+                id: "speakers".into(),
+            }],
+        })
+    }
+
+    fn input_sample_rate(&self, device: Option<&str>) -> Result<u32, DeviceError> {
+        if let Some(gate) = &self.gate {
+            let (state, wake) = &**gate;
+            let mut state = state.lock().unwrap();
+            state.entered = true;
+            wake.notify_all();
+            while !state.released {
+                state = wake.wait(state).unwrap();
+            }
+        }
+        let rate = self.rate_of(device);
+        self.queries
+            .lock()
+            .unwrap()
+            .push((device.map(str::to_owned), rate));
+        Ok(rate)
+    }
+
+    fn open_input(
+        &self,
+        device: Option<&str>,
+        _: Option<StreamErrorCallback>,
+    ) -> Result<(impl AudioInput + Send + 'static, u32, ()), DeviceError> {
+        let rate = self.rate_of(device);
+        self.opened
+            .lock()
+            .unwrap()
+            .push((device.map(str::to_owned), rate));
+        Ok((Tone { rate, index: 0 }, rate, ()))
+    }
+
+    fn open_output(
+        &self,
+        _: Option<&str>,
+        _: Option<StreamErrorCallback>,
+    ) -> Result<(impl AudioOutput + Send + 'static, u32, ()), DeviceError> {
+        Ok((self.playback.clone(), DEFAULT_SAMPLE_RATE, ()))
     }
 }
 
@@ -115,63 +172,6 @@ impl Playback {
             samples += chunk.len();
         }
         crossings as f64 / 2.0 / (samples as f64 / DEFAULT_SAMPLE_RATE as f64)
-    }
-}
-
-impl AudioHost for TwoMicrophones {
-    type InputStream = ();
-    type OutputStream = ();
-
-    fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
-        Ok(AudioDeviceList {
-            input_devices: vec![AudioDeviceInfo {
-                name: "Headset".into(),
-                id: HEADSET.into(),
-            }],
-            output_devices: vec![AudioDeviceInfo {
-                name: "Speakers".into(),
-                id: "speakers".into(),
-            }],
-        })
-    }
-
-    fn input_sample_rate(&self, device: Option<&str>) -> Result<u32, DeviceError> {
-        if let Some(gate) = &self.gate {
-            let (state, wake) = &**gate;
-            let mut state = state.lock().unwrap();
-            state.entered = true;
-            wake.notify_all();
-            while !state.released {
-                state = wake.wait(state).unwrap();
-            }
-        }
-        let rate = self.rate_of(device);
-        self.queries
-            .lock()
-            .unwrap()
-            .push((device.map(str::to_owned), rate));
-        Ok(rate)
-    }
-
-    fn open_input(
-        &self,
-        device: Option<&str>,
-        _: Option<StreamErrorCallback>,
-    ) -> Result<(impl AudioInput + Send + 'static, u32, ()), DeviceError> {
-        let rate = self.rate_of(device);
-        self.opened
-            .lock()
-            .unwrap()
-            .push((device.map(str::to_owned), rate));
-        Ok((Tone { rate, index: 0 }, rate, ()))
-    }
-
-    fn open_output(
-        &self,
-        _: Option<&str>,
-        _: Option<StreamErrorCallback>,
-    ) -> Result<(impl AudioOutput + Send + 'static, u32, ()), DeviceError> {
-        Ok((self.playback.clone(), DEFAULT_SAMPLE_RATE, ()))
     }
 }
 

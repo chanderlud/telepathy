@@ -32,6 +32,66 @@ use telepathy_audio::sea::encoder::{EncoderSettings, SeaEncoder};
 const MINIMUM_SILENCE_LENGTH: usize = PRODUCTION_MINIMUM_SILENCE_LENGTH as usize;
 const TEST_FRAMES: usize = 100;
 
+/// How long a processor may take to finish input that is already available.
+const PROCESSOR_DEADLINE: Duration = Duration::from_secs(20);
+
+/// A microphone that is loud until the user unmutes and silent afterwards, so
+/// any loud sample sent after the unmute was captured before it.
+struct MutedMicrophone {
+    muted: Arc<AtomicBool>,
+    /// Reads served while muted before the user unmutes.
+    muted_reads_left: usize,
+    /// Reads served after the unmute. With none, the stream ends while muted.
+    reads_after_unmute: usize,
+    unmuted_again: bool,
+}
+
+impl AudioInput for MutedMicrophone {
+    fn read_into(&mut self, dst: &mut [f32]) -> Result<usize, Error> {
+        if self.muted.load(Ordering::Relaxed) {
+            if self.muted_reads_left > 0 {
+                self.muted_reads_left -= 1;
+            } else if self.reads_after_unmute > 0 {
+                self.muted.store(false, Ordering::Relaxed);
+                self.unmuted_again = true;
+            } else {
+                return Ok(0);
+            }
+        }
+        if self.unmuted_again {
+            if self.reads_after_unmute == 0 {
+                return Ok(0);
+            }
+            self.reads_after_unmute -= 1;
+        }
+        dst.fill(if self.unmuted_again { 0.0 } else { 0.8 });
+        Ok(dst.len())
+    }
+}
+
+/// Mutes the stream while it delivers one chosen frame, so the mute lands
+/// directly before the resampler's next request.
+struct MutingSink {
+    muted: Arc<AtomicBool>,
+    mute_at_frame: usize,
+    frames: Arc<std::sync::Mutex<Vec<Vec<i16>>>>,
+}
+
+impl AudioDataSink for MutingSink {
+    fn send(&self, data: Bytes) -> Result<(), ClosedOrFailed> {
+        assert!(
+            !self.muted.load(Ordering::Relaxed),
+            "no frame is sent while the stream is muted"
+        );
+        let mut frames = self.frames.lock().unwrap();
+        frames.push(bytes_to_i16_samples(data.as_ref()));
+        if frames.len() == self.mute_at_frame {
+            self.muted.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+}
+
 fn flatten_recorded(recorded: &Arc<std::sync::Mutex<Vec<Vec<f32>>>>) -> Vec<f32> {
     recorded.lock().unwrap().iter().flatten().copied().collect()
 }
@@ -996,9 +1056,6 @@ fn output_processor_deafened_writes_no_samples() {
     );
 }
 
-/// How long a processor may take to finish input that is already available.
-const PROCESSOR_DEADLINE: Duration = Duration::from_secs(20);
-
 /// Runs an input processor on its own thread and fails the test when it has not
 /// returned by the deadline, which is what a processor that spins looks like.
 fn run_input_processor(
@@ -1053,63 +1110,6 @@ fn input_processor_continues_when_the_resampler_needs_no_input() {
             (whole_second - 6..=whole_second).contains(&frames),
             "{input_rate} Hz to {output_rate} Hz sent {frames} of {whole_second} frames"
         );
-    }
-}
-
-/// A microphone that is loud until the user unmutes and silent afterwards, so
-/// any loud sample sent after the unmute was captured before it.
-struct MutedMicrophone {
-    muted: Arc<AtomicBool>,
-    /// Reads served while muted before the user unmutes.
-    muted_reads_left: usize,
-    /// Reads served after the unmute. With none, the stream ends while muted.
-    reads_after_unmute: usize,
-    unmuted_again: bool,
-}
-
-impl AudioInput for MutedMicrophone {
-    fn read_into(&mut self, dst: &mut [f32]) -> Result<usize, Error> {
-        if self.muted.load(Ordering::Relaxed) {
-            if self.muted_reads_left > 0 {
-                self.muted_reads_left -= 1;
-            } else if self.reads_after_unmute > 0 {
-                self.muted.store(false, Ordering::Relaxed);
-                self.unmuted_again = true;
-            } else {
-                return Ok(0);
-            }
-        }
-        if self.unmuted_again {
-            if self.reads_after_unmute == 0 {
-                return Ok(0);
-            }
-            self.reads_after_unmute -= 1;
-        }
-        dst.fill(if self.unmuted_again { 0.0 } else { 0.8 });
-        Ok(dst.len())
-    }
-}
-
-/// Mutes the stream while it delivers one chosen frame, so the mute lands
-/// directly before the resampler's next request.
-struct MutingSink {
-    muted: Arc<AtomicBool>,
-    mute_at_frame: usize,
-    frames: Arc<std::sync::Mutex<Vec<Vec<i16>>>>,
-}
-
-impl AudioDataSink for MutingSink {
-    fn send(&self, data: Bytes) -> Result<(), ClosedOrFailed> {
-        assert!(
-            !self.muted.load(Ordering::Relaxed),
-            "no frame is sent while the stream is muted"
-        );
-        let mut frames = self.frames.lock().unwrap();
-        frames.push(bytes_to_i16_samples(data.as_ref()));
-        if frames.len() == self.mute_at_frame {
-            self.muted.store(true, Ordering::Relaxed);
-        }
-        Ok(())
     }
 }
 

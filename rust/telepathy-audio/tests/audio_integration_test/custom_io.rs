@@ -17,6 +17,50 @@ use telepathy_audio::io::traits::ClosedOrFailed;
 use telepathy_audio::io::{AudioDataSink, AudioInputBuilder, AudioOutputBuilder};
 use telepathy_audio::{ChannelError, Error, FRAME_SIZE};
 
+type Ending = fn() -> Result<usize, Error>;
+
+#[derive(Clone)]
+struct FailingSink;
+
+impl AudioDataSink for FailingSink {
+    fn send(&self, _data: Bytes) -> Result<(), ClosedOrFailed> {
+        Err(ClosedOrFailed::Failed(std::io::Error::other(
+            "intentional error",
+        )))
+    }
+}
+
+/// A microphone that delivers a few frames and then ends in its own way.
+#[derive(Clone)]
+struct EndingMicrophone {
+    frames_left: usize,
+    ending: Ending,
+}
+
+impl AudioInput for EndingMicrophone {
+    fn read_into(&mut self, dst: &mut [f32]) -> Result<usize, Error> {
+        if self.frames_left == 0 {
+            return (self.ending)();
+        }
+        self.frames_left -= 1;
+        dst.fill(0.25);
+        Ok(dst.len())
+    }
+}
+
+#[derive(Clone)]
+struct DisconnectedSpeaker;
+
+impl AudioOutput for DisconnectedSpeaker {
+    fn is_full(&self) -> bool {
+        false
+    }
+
+    fn write_samples(&mut self, _: &[f32]) -> Result<usize, Error> {
+        Err(Error::Channel(ChannelError::ConsumerAbandoned))
+    }
+}
+
 #[test]
 fn callback_sink_receives_frames() {
     let frames = Arc::new(Mutex::new(Vec::new()));
@@ -47,17 +91,6 @@ fn callback_sink_receives_frames() {
     assert!(frames.iter().all(|frame| frame.len() == FRAME_SIZE));
     assert_eq!(&frames[0][..4], &[-16_000, -15_827, -15_654, -15_481]);
     assert_eq!(frames[9][FRAME_SIZE - 1], 14_227);
-}
-
-#[derive(Clone)]
-struct FailingSink;
-
-impl AudioDataSink for FailingSink {
-    fn send(&self, _data: Bytes) -> Result<(), ClosedOrFailed> {
-        Err(ClosedOrFailed::Failed(std::io::Error::other(
-            "intentional error",
-        )))
-    }
 }
 
 #[test]
@@ -110,26 +143,6 @@ fn custom_source_drives_output_processor() {
     assert!((recorded[9][0] - 900.0 * scale).abs() < 1e-7);
 }
 
-type Ending = fn() -> Result<usize, Error>;
-
-/// A microphone that delivers a few frames and then ends in its own way.
-#[derive(Clone)]
-struct EndingMicrophone {
-    frames_left: usize,
-    ending: Ending,
-}
-
-impl AudioInput for EndingMicrophone {
-    fn read_into(&mut self, dst: &mut [f32]) -> Result<usize, Error> {
-        if self.frames_left == 0 {
-            return (self.ending)();
-        }
-        self.frames_left -= 1;
-        dst.fill(0.25);
-        Ok(dst.len())
-    }
-}
-
 /// Whoever reads the sink must be able to tell a failure from a normal close, so
 /// the exit is reported while the sink is still open.
 #[test]
@@ -175,19 +188,6 @@ fn input_exit_is_reported_before_the_sink_closes() {
             .unwrap()
             .recv_timeout(Duration::from_secs(20));
         assert!(matches!(closed, Err(mpsc::RecvTimeoutError::Disconnected)));
-    }
-}
-
-#[derive(Clone)]
-struct DisconnectedSpeaker;
-
-impl AudioOutput for DisconnectedSpeaker {
-    fn is_full(&self) -> bool {
-        false
-    }
-
-    fn write_samples(&mut self, _: &[f32]) -> Result<usize, Error> {
-        Err(Error::Channel(ChannelError::ConsumerAbandoned))
     }
 }
 

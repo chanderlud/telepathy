@@ -77,13 +77,6 @@ pub(crate) struct CallPort {
     video: Sender<VideoCommand>,
 }
 
-/// The receiving half of a call's port, held by the call's controller.
-#[derive(Debug)]
-pub(crate) struct CallInbox {
-    pub(crate) chat: Receiver<OutgoingChat>,
-    pub(crate) video: Receiver<VideoCommand>,
-}
-
 impl CallPort {
     /// Opens a port for the call that owns `owner`.
     pub(crate) fn open(owner: CallId) -> (Self, CallInbox) {
@@ -121,6 +114,13 @@ impl CallPort {
             sent = self.chat.send(chat) => sent.map_err(|_| ErrorKind::NoActiveCall.into()),
         }
     }
+}
+
+/// The receiving half of a call's port, held by the call's controller.
+#[derive(Debug)]
+pub(crate) struct CallInbox {
+    pub(crate) chat: Receiver<OutgoingChat>,
+    pub(crate) video: Receiver<VideoCommand>,
 }
 
 /// How public chat and video requests reach the active direct call. It holds

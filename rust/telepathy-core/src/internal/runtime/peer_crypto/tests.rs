@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::timeout;
 
+type Handshake = Result<Connection, ConnectingError>;
+
 async fn endpoint(provider: CryptoProvider) -> Endpoint {
     Endpoint::builder(presets::Empty)
         .crypto_provider(Arc::new(provider))
@@ -28,8 +30,6 @@ async fn endpoint(provider: CryptoProvider) -> Endpoint {
         .await
         .unwrap()
 }
-
-type Handshake = Result<Connection, ConnectingError>;
 
 async fn handshake(
     client: &Endpoint,

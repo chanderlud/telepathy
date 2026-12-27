@@ -1,3 +1,12 @@
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+#[path = "desktop_ffmpeg.rs"]
+mod selected;
+#[cfg(any(
+    test,
+    not(any(target_os = "windows", target_os = "macos", target_os = "linux"))
+))]
+mod unsupported;
+
 use crate::internal::error::Error;
 use crate::internal::video::{VideoCodec, VideoMediaDescriptor, VideoMediaFormat};
 use crate::types::{
@@ -8,27 +17,19 @@ use crate::types::{
 use bytes::Bytes;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 use futures_util::{SinkExt, StreamExt};
+pub(crate) use selected::{prepare_sender, run_receiver, run_sender};
 use speedy::{Readable, Writable};
 use std::fmt::Display;
 use std::str::FromStr;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-#[path = "desktop_ffmpeg.rs"]
-mod selected;
-#[cfg(any(
-    test,
-    not(any(target_os = "windows", target_os = "macos", target_os = "linux"))
-))]
-mod unsupported;
-pub(crate) use selected::{prepare_sender, run_receiver, run_sender};
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 use unsupported as selected;
 
-type Result<T> = std::result::Result<T, Error>;
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 const BUFFER_SIZE: usize = 512;
+
+type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Readable, Writable)]
 pub(crate) enum Device {
@@ -186,32 +187,6 @@ impl Decoder {
             Self::H264 | Self::Hevc | Self::Libdav1d => 2,
         }
     }
-}
-
-/// Orders usable decoders by preference, keeping hardware decoders only when `verify` proves
-/// they decode on this machine.
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-pub(crate) async fn usable_decoders<F, Fut>(listed: Vec<Decoder>, verify: F) -> Vec<Decoder>
-where
-    F: Fn(Decoder) -> Fut,
-    Fut: std::future::Future<Output = bool>,
-{
-    let checks = listed.into_iter().map(|decoder| {
-        let verified = decoder.is_hardware().then(|| verify(decoder));
-        async move {
-            match verified {
-                Some(verified) => verified.await.then_some(decoder),
-                None => Some(decoder),
-            }
-        }
-    });
-    let mut usable: Vec<Decoder> = futures_util::future::join_all(checks)
-        .await
-        .into_iter()
-        .flatten()
-        .collect();
-    usable.sort_by_key(|decoder| decoder.preference());
-    usable
 }
 
 impl From<Decoder> for &'static str {
@@ -379,6 +354,32 @@ impl CapabilityCache {
     }
 }
 
+/// Orders usable decoders by preference, keeping hardware decoders only when `verify` proves
+/// they decode on this machine.
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+pub(crate) async fn usable_decoders<F, Fut>(listed: Vec<Decoder>, verify: F) -> Vec<Decoder>
+where
+    F: Fn(Decoder) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let checks = listed.into_iter().map(|decoder| {
+        let verified = decoder.is_hardware().then(|| verify(decoder));
+        async move {
+            match verified {
+                Some(verified) => verified.await.then_some(decoder),
+                None => Some(decoder),
+            }
+        }
+    });
+    let mut usable: Vec<Decoder> = futures_util::future::join_all(checks)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+    usable.sort_by_key(|decoder| decoder.preference());
+    usable
+}
+
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub(crate) fn encoder_from_str(value: &str) -> std::result::Result<Encoder, ()> {
     selected::encoder_from_str(value)
@@ -465,6 +466,34 @@ mod tests {
     use tokio::io::{AsyncWrite, AsyncWriteExt};
     use tokio::time::timeout;
     use tokio_util::codec::{FramedWrite, LengthDelimitedCodec};
+
+    struct PartialWriter(Vec<u8>);
+
+    impl AsyncWrite for PartialWriter {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+            source: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            let written = source.len().min(2);
+            self.0.extend_from_slice(&source[..written]);
+            Poll::Ready(Ok(written))
+        }
+
+        fn poll_flush(
+            self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: Pin<&mut Self>,
+            _context: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
 
     fn probe(send: VideoCapabilityAvailability, decoders: Vec<Decoder>) -> CapabilityProbe {
         let receive = if decoders.is_empty() {
@@ -616,34 +645,6 @@ mod tests {
             ),
             Ok(PlaybackConfig::new(Decoder::HevcCuvid, 1280, 720))
         );
-    }
-
-    struct PartialWriter(Vec<u8>);
-
-    impl AsyncWrite for PartialWriter {
-        fn poll_write(
-            mut self: Pin<&mut Self>,
-            _context: &mut Context<'_>,
-            source: &[u8],
-        ) -> Poll<std::io::Result<usize>> {
-            let written = source.len().min(2);
-            self.0.extend_from_slice(&source[..written]);
-            Poll::Ready(Ok(written))
-        }
-
-        fn poll_flush(
-            self: Pin<&mut Self>,
-            _context: &mut Context<'_>,
-        ) -> Poll<std::io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-
-        fn poll_shutdown(
-            self: Pin<&mut Self>,
-            _context: &mut Context<'_>,
-        ) -> Poll<std::io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
     }
 
     #[tokio::test]

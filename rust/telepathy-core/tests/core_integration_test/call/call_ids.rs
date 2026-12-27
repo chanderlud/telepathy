@@ -20,35 +20,6 @@ struct Client {
     prompts: PendingAcceptProbe,
 }
 
-async fn client(key: SecretKey, contact: &Contact) -> Client {
-    let (events, prompts) = (Events::default(), PendingAcceptProbe::default());
-    let host = MockAudioHost::new(
-        MockAudioInput::default(),
-        DEFAULT_SAMPLE_RATE,
-        MockAudioOutput,
-        DEFAULT_SAMPLE_RATE,
-    );
-    let harness = build_client_with(
-        shared_relay_map(),
-        key,
-        vec![contact.clone()],
-        &CodecConfig::new(true, true, 5.0),
-        host,
-        Arc::default(),
-        CallbackSpec {
-            accept_probe: Some(prompts.clone()),
-            call_events: events.clone(),
-            ..Default::default()
-        },
-    )
-    .await;
-    Client {
-        harness,
-        events,
-        prompts,
-    }
-}
-
 impl Client {
     fn slot(&self) -> CallSlotState {
         self.harness.telepathy.call_slot().snapshot().state
@@ -76,6 +47,35 @@ impl Client {
             matches!(event, (call, CallState::CallEnded(..)) if call == id),
             "call {id} ends: {event:?}"
         );
+    }
+}
+
+async fn client(key: SecretKey, contact: &Contact) -> Client {
+    let (events, prompts) = (Events::default(), PendingAcceptProbe::default());
+    let host = MockAudioHost::new(
+        MockAudioInput::default(),
+        DEFAULT_SAMPLE_RATE,
+        MockAudioOutput,
+        DEFAULT_SAMPLE_RATE,
+    );
+    let harness = build_client_with(
+        shared_relay_map(),
+        key,
+        vec![contact.clone()],
+        &CodecConfig::new(true, true, 5.0),
+        host,
+        Arc::default(),
+        CallbackSpec {
+            accept_probe: Some(prompts.clone()),
+            call_events: events.clone(),
+            ..Default::default()
+        },
+    )
+    .await;
+    Client {
+        harness,
+        events,
+        prompts,
     }
 }
 

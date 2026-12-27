@@ -1,0 +1,14 @@
+# The order of items that clippy::arbitrary_source_item_ordering checks. The lint is
+# turned on in Cargo.toml. AGENTS.md describes the order and what the lint misses.
+source-item-ordering = ["module"]
+module-items-ordered-within-groupings = "none"
+module-item-order-groupings = [
+    ["modules", ["extern_crate", "mod", "foreign_mod"]],
+    ["imports", ["use"]],
+    ["macros", ["macro"]],
+    ["global_asm", ["global_asm"]],
+    ["constants and statics", ["const", "static"]],
+    ["type aliases", ["ty_alias"]],
+    ["types", ["struct", "enum", "union", "trait", "trait_alias", "impl"]],
+    ["functions", ["fn"]],
+]

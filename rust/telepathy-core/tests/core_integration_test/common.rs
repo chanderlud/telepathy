@@ -45,8 +45,22 @@ pub(super) const DEFAULT_SAMPLE_RATE: u32 = 48_000;
 pub(super) const MOCK_DEVICE_ID: &str = "mock";
 pub(super) const STALE_INPUT_DEVICE_ID: &str = "stale-input";
 pub(super) const STALE_OUTPUT_DEVICE_ID: &str = "stale-output";
+static LOG_CAPTURE: std::sync::OnceLock<Arc<Mutex<Vec<String>>>> = std::sync::OnceLock::new();
+
+/// How long a test waits for the manager to set up or tear down an endpoint before
+/// it reports a hang. Setting one up lists the host's network interfaces, which took
+/// 11 s on a host where other tests were creating and removing network namespaces.
+/// The manager itself waits 30 s for readiness.
+pub(super) const MANAGER_BOUND: Duration = Duration::from_secs(30);
 
 pub(super) type RecordingTelepathyHandle<H> = TelepathyHandle<H>;
+type DeviceSelectionAttempt = (DeviceSelectionOperation, Option<String>);
+type Answerer = Box<dyn Fn(u32, bool) -> bool + Send + Sync>;
+
+/// Future returned by a [`RecordingEvents`] observation hook.
+pub(super) type Observed = Pin<Box<dyn Future<Output = ()> + Send>>;
+/// Hook invoked when the core reports `A`.
+pub(super) type Observe<A> = Arc<dyn Fn(A) -> Observed + Send + Sync>;
 
 pub(super) struct ClientHarness<H>
 where
@@ -84,56 +98,6 @@ where
             lifecycle.verify();
         }
     }
-}
-
-pub(super) async fn start_ready_manager<H>(
-    handle: &mut RecordingTelepathyHandle<H>,
-    identity: &SecretKey,
-    contacts: &[Contact],
-) where
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
-    handle
-        .set_identity(&identity.to_bytes(), Vec::new())
-        .await
-        .expect("configure client identity");
-    // Contacts passed with the identity would be dialed at once. The tests
-    // decide who dials whom.
-    for contact in contacts {
-        handle.update_contact(contact);
-    }
-    handle
-        .start_manager_and_wait()
-        .await
-        .expect("apply initial runtime");
-}
-
-/// Builds a harness handle on `callbacks`: starts its manager, then lets the
-/// recorder answer the core's prompts through the handle's public `answer_call`.
-pub(super) async fn started_handle<H>(
-    network_config: &NetworkConfig,
-    codec_config: &CodecConfig,
-    host: H,
-    callbacks: RecordingEvents,
-    identity: &SecretKey,
-    contacts: &[Contact],
-) -> Arc<RecordingTelepathyHandle<H>>
-where
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
-    let prompts = callbacks.prompts.clone();
-    let mut telepathy: RecordingTelepathyHandle<H> = TelepathyHandle::new(
-        host,
-        network_config,
-        &ScreenshareConfig::default(),
-        &Overlay::default(),
-        codec_config,
-        callbacks.handler(),
-    );
-    start_ready_manager(&mut telepathy, identity, contacts).await;
-    let telepathy = Arc::new(telepathy);
-    prompts.bind(&telepathy);
-    telepathy
 }
 
 #[derive(Clone)]
@@ -357,101 +321,6 @@ pub(super) struct StreamErrorProbe {
     ready: Arc<Notify>,
 }
 
-/// Blocks `input_sample_rate` after recording its device selection. Tests use
-/// this to close the control stream before a setup failure resumes.
-#[derive(Clone, Default)]
-pub(super) struct InputSampleRateGate {
-    state: Arc<(Mutex<InputSampleRateGateState>, Condvar)>,
-}
-
-#[derive(Default)]
-struct InputSampleRateGateState {
-    released: bool,
-    fail_next: bool,
-}
-
-impl InputSampleRateGate {
-    /// Holds the queries from now on, after an earlier release.
-    pub(super) fn hold(&self) {
-        self.state.0.lock().unwrap().released = false;
-    }
-
-    pub(super) fn release(&self) {
-        let (state, wake) = &*self.state;
-        state.lock().unwrap().released = true;
-        wake.notify_all();
-    }
-
-    /// Releases the gate and fails the query that waits on it, as a device that
-    /// disappears for a moment does. Later queries succeed.
-    pub(super) fn release_failing_one(&self) {
-        self.state.0.lock().unwrap().fail_next = true;
-        self.release();
-    }
-
-    /// Waits for the release and returns whether this query fails.
-    fn wait(&self) -> bool {
-        let (state, wake) = &*self.state;
-        let mut state = state.lock().unwrap();
-        while !state.released {
-            state = wake.wait(state).unwrap();
-        }
-        std::mem::take(&mut state.fail_next)
-    }
-}
-
-/// Blocks `open_output` after recording its device selection. Tests use this
-/// to gate the production `setup_output` path through the host instead of
-/// locking `AudioControls::output_device`, which is `pub(crate)`.
-#[derive(Clone, Default)]
-pub(super) struct OutputOpenGate {
-    state: Arc<(Mutex<OutputOpenGateState>, Condvar)>,
-}
-
-#[derive(Default)]
-struct OutputOpenGateState {
-    entered: bool,
-    released: bool,
-}
-
-impl OutputOpenGate {
-    pub(super) fn release(&self) {
-        let (state, wake) = &*self.state;
-        state.lock().unwrap().released = true;
-        wake.notify_all();
-    }
-
-    /// Blocks the calling thread until `open_output` is parked on the gate.
-    ///
-    /// Call this off the async workers (`spawn_blocking`). The parked
-    /// `open_output` holds a runtime worker, and a task woken from inside that
-    /// poll lands in the worker's LIFO slot, which other workers cannot steal,
-    /// so an async waiter there would never run to release the gate.
-    pub(super) fn wait_until_entered(&self) {
-        let (state, wake) = &*self.state;
-        let (state, timeout) = wake
-            .wait_timeout_while(state.lock().unwrap(), Duration::from_secs(30), |state| {
-                !state.entered
-            })
-            .unwrap();
-        assert!(
-            state.entered && !timeout.timed_out(),
-            "open_output never reached the output gate"
-        );
-    }
-
-    /// Parks the calling thread on the gate until it is released.
-    pub(super) fn wait(&self) {
-        let (state, wake) = &*self.state;
-        let mut state = state.lock().unwrap();
-        state.entered = true;
-        wake.notify_all();
-        while !state.released {
-            state = wake.wait(state).unwrap();
-        }
-    }
-}
-
 impl StreamErrorProbe {
     pub(super) fn new() -> Self {
         Self {
@@ -501,6 +370,101 @@ impl StreamErrorProbe {
             .expect("stream error callback should be captured before triggering");
         callback(error);
     }
+}
+
+/// Blocks `input_sample_rate` after recording its device selection. Tests use
+/// this to close the control stream before a setup failure resumes.
+#[derive(Clone, Default)]
+pub(super) struct InputSampleRateGate {
+    state: Arc<(Mutex<InputSampleRateGateState>, Condvar)>,
+}
+
+impl InputSampleRateGate {
+    /// Holds the queries from now on, after an earlier release.
+    pub(super) fn hold(&self) {
+        self.state.0.lock().unwrap().released = false;
+    }
+
+    pub(super) fn release(&self) {
+        let (state, wake) = &*self.state;
+        state.lock().unwrap().released = true;
+        wake.notify_all();
+    }
+
+    /// Releases the gate and fails the query that waits on it, as a device that
+    /// disappears for a moment does. Later queries succeed.
+    pub(super) fn release_failing_one(&self) {
+        self.state.0.lock().unwrap().fail_next = true;
+        self.release();
+    }
+
+    /// Waits for the release and returns whether this query fails.
+    fn wait(&self) -> bool {
+        let (state, wake) = &*self.state;
+        let mut state = state.lock().unwrap();
+        while !state.released {
+            state = wake.wait(state).unwrap();
+        }
+        std::mem::take(&mut state.fail_next)
+    }
+}
+
+#[derive(Default)]
+struct InputSampleRateGateState {
+    released: bool,
+    fail_next: bool,
+}
+
+/// Blocks `open_output` after recording its device selection. Tests use this
+/// to gate the production `setup_output` path through the host instead of
+/// locking `AudioControls::output_device`, which is `pub(crate)`.
+#[derive(Clone, Default)]
+pub(super) struct OutputOpenGate {
+    state: Arc<(Mutex<OutputOpenGateState>, Condvar)>,
+}
+
+impl OutputOpenGate {
+    pub(super) fn release(&self) {
+        let (state, wake) = &*self.state;
+        state.lock().unwrap().released = true;
+        wake.notify_all();
+    }
+
+    /// Blocks the calling thread until `open_output` is parked on the gate.
+    ///
+    /// Call this off the async workers (`spawn_blocking`). The parked
+    /// `open_output` holds a runtime worker, and a task woken from inside that
+    /// poll lands in the worker's LIFO slot, which other workers cannot steal,
+    /// so an async waiter there would never run to release the gate.
+    pub(super) fn wait_until_entered(&self) {
+        let (state, wake) = &*self.state;
+        let (state, timeout) = wake
+            .wait_timeout_while(state.lock().unwrap(), Duration::from_secs(30), |state| {
+                !state.entered
+            })
+            .unwrap();
+        assert!(
+            state.entered && !timeout.timed_out(),
+            "open_output never reached the output gate"
+        );
+    }
+
+    /// Parks the calling thread on the gate until it is released.
+    pub(super) fn wait(&self) {
+        let (state, wake) = &*self.state;
+        let mut state = state.lock().unwrap();
+        state.entered = true;
+        wake.notify_all();
+        while !state.released {
+            state = wake.wait(state).unwrap();
+        }
+    }
+}
+
+#[derive(Default)]
+struct OutputOpenGateState {
+    entered: bool,
+    released: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -577,89 +541,6 @@ impl CallbackCapturingAudioHost {
     pub(super) fn with_input_close_gate(mut self, gate: OutputOpenGate) -> Self {
         self.input_close_gate = Some(gate);
         self
-    }
-}
-
-/// The input stream of a `CallbackCapturingAudioHost`. Dropping it closes the
-/// device, which waits on the close gate when one is set.
-pub(super) struct GatedInputStream {
-    close_gate: Option<OutputOpenGate>,
-}
-
-impl Drop for GatedInputStream {
-    fn drop(&mut self) {
-        if let Some(gate) = &self.close_gate {
-            gate.wait();
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DeviceSelectionOperation {
-    InputSampleRate,
-    OpenInput,
-    OpenOutput,
-}
-
-type DeviceSelectionAttempt = (DeviceSelectionOperation, Option<String>);
-
-#[derive(Debug, Clone, Default)]
-pub(super) struct DeviceSelectionProbe {
-    attempts: Arc<Mutex<Vec<DeviceSelectionAttempt>>>,
-    changed: Arc<Notify>,
-}
-
-impl DeviceSelectionProbe {
-    fn record(&self, operation: DeviceSelectionOperation, device_id: Option<&str>) {
-        self.attempts
-            .lock()
-            .unwrap()
-            .push((operation, device_id.map(str::to_owned)));
-        self.changed.notify_one();
-    }
-
-    pub(super) async fn wait_for(
-        &self,
-        operation: DeviceSelectionOperation,
-        device_id: &str,
-        expected: usize,
-    ) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-        loop {
-            if self
-                .attempts
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(attempted, id)| {
-                    *attempted == operation && id.as_deref() == Some(device_id)
-                })
-                .count()
-                >= expected
-            {
-                return;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "timed out waiting for {operation:?} with device {device_id:?}; attempts={:?}",
-                self.snapshot()
-            );
-            tokio::select! { _ = self.changed.notified() => {}, _ = sleep(Duration::from_millis(100)) => {} }
-        }
-    }
-
-    pub(super) fn snapshot(&self) -> Vec<DeviceSelectionAttempt> {
-        self.attempts.lock().unwrap().clone()
-    }
-
-    pub(super) fn assert_no_default_attempt(&self, operation: DeviceSelectionOperation) {
-        let attempts = self.snapshot();
-        assert!(
-            !attempts
-                .iter()
-                .any(|(attempted, id)| *attempted == operation && id.is_none()),
-            "{operation:?} must not fall back to the default device; attempts={attempts:?}"
-        );
     }
 }
 
@@ -764,6 +645,87 @@ impl AudioHost for CallbackCapturingAudioHost {
     }
 }
 
+/// The input stream of a `CallbackCapturingAudioHost`. Dropping it closes the
+/// device, which waits on the close gate when one is set.
+pub(super) struct GatedInputStream {
+    close_gate: Option<OutputOpenGate>,
+}
+
+impl Drop for GatedInputStream {
+    fn drop(&mut self) {
+        if let Some(gate) = &self.close_gate {
+            gate.wait();
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DeviceSelectionOperation {
+    InputSampleRate,
+    OpenInput,
+    OpenOutput,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct DeviceSelectionProbe {
+    attempts: Arc<Mutex<Vec<DeviceSelectionAttempt>>>,
+    changed: Arc<Notify>,
+}
+
+impl DeviceSelectionProbe {
+    fn record(&self, operation: DeviceSelectionOperation, device_id: Option<&str>) {
+        self.attempts
+            .lock()
+            .unwrap()
+            .push((operation, device_id.map(str::to_owned)));
+        self.changed.notify_one();
+    }
+
+    pub(super) async fn wait_for(
+        &self,
+        operation: DeviceSelectionOperation,
+        device_id: &str,
+        expected: usize,
+    ) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            if self
+                .attempts
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(attempted, id)| {
+                    *attempted == operation && id.as_deref() == Some(device_id)
+                })
+                .count()
+                >= expected
+            {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {operation:?} with device {device_id:?}; attempts={:?}",
+                self.snapshot()
+            );
+            tokio::select! { _ = self.changed.notified() => {}, _ = sleep(Duration::from_millis(100)) => {} }
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> Vec<DeviceSelectionAttempt> {
+        self.attempts.lock().unwrap().clone()
+    }
+
+    pub(super) fn assert_no_default_attempt(&self, operation: DeviceSelectionOperation) {
+        let attempts = self.snapshot();
+        assert!(
+            !attempts
+                .iter()
+                .any(|(attempted, id)| *attempted == operation && id.is_none()),
+            "{operation:?} must not fall back to the default device; attempts={attempts:?}"
+        );
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RoomEventKind {
     Join,
@@ -783,51 +745,6 @@ pub(super) struct PendingAcceptProbe {
     /// Answers requested before any prompt was open; the next prompt takes one.
     deferred: Arc<AtomicUsize>,
     answers: PromptAnswers,
-}
-
-/// Answers the core's accept prompts for a test, through the handle's public
-/// `answer_call` once the handle exists.
-#[derive(Clone, Default)]
-pub(super) struct PromptAnswers(Arc<Mutex<Option<Answerer>>>);
-
-type Answerer = Box<dyn Fn(u32, bool) -> bool + Send + Sync>;
-
-impl PromptAnswers {
-    /// Lets the answers reach `handle`. Call once the handle exists; until then
-    /// every answer is refused.
-    pub(super) fn bind<H>(&self, handle: &Arc<RecordingTelepathyHandle<H>>)
-    where
-        H: AudioHost + Send + Sync + Clone + 'static,
-    {
-        let handle = Arc::downgrade(handle);
-        *self.0.lock().unwrap() = Some(Box::new(move |prompt_id, accept| {
-            handle
-                .upgrade()
-                .is_some_and(|handle| handle.answer_call(prompt_id, accept))
-        }));
-    }
-
-    fn answer(&self, prompt_id: u32, accept: bool) -> bool {
-        self.0
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|answer| answer(prompt_id, accept))
-    }
-}
-
-/// How many manager lifecycle cycles the recorder holds `manager_state` to.
-/// `Single` pins to one activation; `RevisionCycles` pins manager retries caused
-/// by desired-runtime revision changes; `Restartable` accepts any number so
-/// `restart_manager()` tests are not held to an exact count.
-#[derive(Debug, Clone, Default)]
-pub(super) enum ManagerLifecycle {
-    #[default]
-    Single,
-    RevisionCycles(usize),
-    Restartable,
-    StartingGate(Gate),
-    ActiveGate(Gate),
 }
 
 impl PendingAcceptProbe {
@@ -916,10 +833,47 @@ impl PendingAcceptProbe {
     }
 }
 
-static LOG_CAPTURE: std::sync::OnceLock<Arc<Mutex<Vec<String>>>> = std::sync::OnceLock::new();
+/// Answers the core's accept prompts for a test, through the handle's public
+/// `answer_call` once the handle exists.
+#[derive(Clone, Default)]
+pub(super) struct PromptAnswers(Arc<Mutex<Option<Answerer>>>);
 
-fn log_capture() -> &'static Arc<Mutex<Vec<String>>> {
-    LOG_CAPTURE.get_or_init(|| Arc::new(Mutex::new(Vec::new())))
+impl PromptAnswers {
+    /// Lets the answers reach `handle`. Call once the handle exists; until then
+    /// every answer is refused.
+    pub(super) fn bind<H>(&self, handle: &Arc<RecordingTelepathyHandle<H>>)
+    where
+        H: AudioHost + Send + Sync + Clone + 'static,
+    {
+        let handle = Arc::downgrade(handle);
+        *self.0.lock().unwrap() = Some(Box::new(move |prompt_id, accept| {
+            handle
+                .upgrade()
+                .is_some_and(|handle| handle.answer_call(prompt_id, accept))
+        }));
+    }
+
+    fn answer(&self, prompt_id: u32, accept: bool) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|answer| answer(prompt_id, accept))
+    }
+}
+
+/// How many manager lifecycle cycles the recorder holds `manager_state` to.
+/// `Single` pins to one activation; `RevisionCycles` pins manager retries caused
+/// by desired-runtime revision changes; `Restartable` accepts any number so
+/// `restart_manager()` tests are not held to an exact count.
+#[derive(Debug, Clone, Default)]
+pub(super) enum ManagerLifecycle {
+    #[default]
+    Single,
+    RevisionCycles(usize),
+    Restartable,
+    StartingGate(Gate),
+    ActiveGate(Gate),
 }
 
 /// Tee writer: forwards formatted log lines to stdout and captures them for
@@ -954,150 +908,6 @@ impl tracing_subscriber::fmt::MakeWriter<'_> for LogTeeMakeWriter {
     }
 }
 
-pub(super) fn log_lines_containing(markers: &[&str]) -> Vec<String> {
-    log_capture()
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|line| markers.iter().all(|marker| line.contains(marker)))
-        .cloned()
-        .collect()
-}
-
-pub(super) async fn wait_for_log_line(markers: &[&str], label: &str) {
-    wait_for_log_line_count(markers, 1, label).await;
-}
-
-pub(super) async fn wait_for_log_line_count(markers: &[&str], minimum: usize, label: &str) {
-    let mut poll = interval(Duration::from_millis(25));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        poll.tick().await;
-        if log_lines_containing(markers).len() >= minimum {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for {minimum} log lines containing {markers:?} ({label})"
-        );
-    }
-}
-
-pub(super) fn init_test_tracing() {
-    TEST_TRACING_INIT.call_once(|| {
-        let _ = tracing_subscriber::fmt()
-            .with_writer(LogTeeMakeWriter)
-            .with_ansi(false)
-            .with_env_filter(
-                EnvFilter::try_from_default_env()
-                    .unwrap_or_else(|_| EnvFilter::new("telepathy_core=info")),
-            )
-            .try_init();
-    });
-}
-
-/// How long a test waits for the manager to set up or tear down an endpoint before
-/// it reports a hang. Setting one up lists the host's network interfaces, which took
-/// 11 s on a host where other tests were creating and removing network namespaces.
-/// The manager itself waits 30 s for readiness.
-pub(super) const MANAGER_BOUND: Duration = Duration::from_secs(30);
-
-pub(super) fn shared_relay_map() -> &'static RelayMap {
-    RELAY_INIT.call_once(|| {
-        // Initialise the shared address lookup eagerly so subsequent
-        // `shared_address_lookup` calls see a populated `MemoryLookup`.
-        SHARED_ADDRESS_LOOKUP.get_or_init(MemoryLookup::new);
-        tokio::spawn(async move {
-            let server = iroh::test_utils::run_relay_server().await.unwrap();
-            RELAY_DETAILS.get_or_init(|| server.0);
-            sleep(Duration::from_secs(u64::MAX)).await;
-        });
-    });
-
-    RELAY_DETAILS.wait()
-}
-
-/// Returns the test-binary-wide `MemoryLookup`. Initialised via `shared_relay_map`
-/// (called below to guarantee ordering) and reused by every subsequent call.
-pub(super) fn shared_address_lookup() -> &'static MemoryLookup {
-    let _ = shared_relay_map();
-    SHARED_ADDRESS_LOOKUP
-        .get()
-        .expect("shared_address_lookup called before shared_relay_map initialisation")
-}
-
-/// Network configuration shared by every in-process peer: the given relay map, the
-/// shared address lookup, and no DNS / PKARR discovery. Built through
-/// [`NetworkConfig::new`] like any production configuration, with the relay map passed
-/// as-is because it carries the relay's OS-assigned QUIC port. The test relay presents
-/// a self-signed certificate, so verification is turned off for it.
-///
-/// Peers bind loopback alone. On the wildcard addresses they would also advertise and
-/// use the host's other interfaces, which another program, such as the system tests,
-/// can remove in the middle of a call.
-pub(super) fn in_process_network_config(listen_port: u16, relay_map: &RelayMap) -> NetworkConfig {
-    let config = NetworkConfig::new(NetworkSettings {
-        listen_port,
-        bind_addresses: vec![Ipv4Addr::LOCALHOST.to_string()],
-        ..NetworkSettings::default()
-    })
-    .expect("in-process network configuration is valid");
-    config.set_relay_map(Some(relay_map.clone()));
-    config.set_address_lookup(Some(shared_address_lookup().clone()));
-    config.set_tls_config(Some(CaTlsConfig::insecure_skip_verify()));
-    config
-}
-
-pub(super) async fn build_client<H>(
-    relay_map: &RelayMap,
-    identity: SecretKey,
-    contacts: Vec<Contact>,
-    codec_config: &CodecConfig,
-    host: H,
-    call_states: Arc<Mutex<Vec<CallState>>>,
-) -> ClientHarness<H>
-where
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
-    build_client_with(
-        relay_map,
-        identity,
-        contacts,
-        codec_config,
-        host,
-        call_states,
-        CallbackSpec::default(),
-    )
-    .await
-}
-
-pub(super) async fn build_client_with_accept_probe<H>(
-    relay_map: &RelayMap,
-    identity: SecretKey,
-    contacts: Vec<Contact>,
-    codec_config: &CodecConfig,
-    host: H,
-    call_states: Arc<Mutex<Vec<CallState>>>,
-    accept_probe: PendingAcceptProbe,
-) -> ClientHarness<H>
-where
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
-    build_client_with(
-        relay_map,
-        identity,
-        contacts,
-        codec_config,
-        host,
-        call_states,
-        CallbackSpec {
-            accept_probe: Some(accept_probe),
-            ..Default::default()
-        },
-    )
-    .await
-}
-
 /// What a client's frontend does differently from one that answers every event at
 /// once, accepts every call and sees one manager lifetime.
 #[derive(Default)]
@@ -1114,77 +924,6 @@ pub(super) struct CallbackSpec {
     pub(super) manager_state: Option<Observe<ManagerState>>,
     pub(super) message_received: Option<Observe<ReceivedChat>>,
     pub(super) statistics: Option<Observe<Statistics>>,
-}
-
-/// Builds a client whose frontend follows `spec` and starts its manager.
-pub(super) async fn build_client_with<H>(
-    relay_map: &RelayMap,
-    identity: SecretKey,
-    contacts: Vec<Contact>,
-    codec_config: &CodecConfig,
-    host: H,
-    call_states: Arc<Mutex<Vec<CallState>>>,
-    spec: CallbackSpec,
-) -> ClientHarness<H>
-where
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
-    let is_active = Arc::new(AtomicBool::new(false));
-    let session_status_probe = SessionStatusProbe::default();
-    let callbacks = recording_callbacks(
-        spec,
-        is_active.clone(),
-        call_states,
-        session_status_probe.clone(),
-    );
-    let lifecycle = callbacks.exact_lifecycle.clone();
-    let telepathy = started_handle(
-        &in_process_network_config(0, relay_map),
-        codec_config,
-        host,
-        callbacks,
-        &identity,
-        &contacts,
-    )
-    .await;
-
-    ClientHarness {
-        telepathy,
-        is_active,
-        session_status_probe,
-        lifecycle,
-    }
-}
-
-/// A handle whose manager the test starts itself.
-pub(super) fn unstarted_handle(
-    network_config: &NetworkConfig,
-    spec: CallbackSpec,
-    session_status_probe: SessionStatusProbe,
-) -> RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>> {
-    let callbacks = recording_callbacks(spec, Arc::default(), Arc::default(), session_status_probe);
-    TelepathyHandle::new(
-        MockAudioHost::new(
-            MockAudioInput::default(),
-            DEFAULT_SAMPLE_RATE,
-            MockAudioOutput,
-            DEFAULT_SAMPLE_RATE,
-        ),
-        network_config,
-        &ScreenshareConfig::default(),
-        &Overlay::default(),
-        &CodecConfig::new(true, true, 5.0),
-        callbacks.handler(),
-    )
-}
-
-/// Future returned by a [`RecordingEvents`] observation hook.
-pub(super) type Observed = Pin<Box<dyn Future<Output = ()> + Send>>;
-/// Hook invoked when the core reports `A`.
-pub(super) type Observe<A> = Arc<dyn Fn(A) -> Observed + Send + Sync>;
-
-pub(super) fn observe<A>(hook: impl Fn(A) -> Observed + Send + Sync + 'static) -> Observe<A> {
-    Arc::new(hook)
 }
 
 /// Hand-written event handler for the integration tests.
@@ -1334,6 +1073,322 @@ impl ExactManagerLifecycle {
             );
         }
     }
+}
+
+/// Cleanup guard for two-client tests. On drop it schedules shutdowns for both
+/// clients so an aborted test reaches the same shutdown path as a successful one,
+/// preventing `client_b`'s recorder from being left with an unmet `Stopped` count
+/// that would surface as a misleading secondary panic after the real assertion
+/// failure. `Drop` runs on a multi-thread test worker that owns a tokio runtime
+/// handle; `block_in_place` + `block_on` drive the async shutdowns synchronously
+/// without cloning the `ClientHarness`.
+pub(super) struct TwoClientShutdownGuard<
+    'a,
+    HA: AudioHost + Send + Sync + Clone + 'static,
+    HB: AudioHost + Send + Sync + Clone + 'static,
+> {
+    pub(super) a: &'a ClientHarness<HA>,
+    pub(super) b: &'a ClientHarness<HB>,
+    pub(super) dropped: AtomicBool,
+}
+
+impl<HA, HB> TwoClientShutdownGuard<'_, HA, HB>
+where
+    HA: AudioHost + Send + Sync + Clone + 'static,
+    HB: AudioHost + Send + Sync + Clone + 'static,
+{
+    /// Marks the guard as already-handled so its `Drop` becomes a no-op. The
+    /// success path calls this immediately before `drop(shutdown_guard)` so the
+    /// explicit `shutdown` calls that follow are the only shutdowns that run;
+    /// without it `Drop` would fire a redundant `shutdown` after each explicit call.
+    pub(super) fn disarm(&self) {
+        self.dropped.store(true, Relaxed);
+    }
+}
+
+impl<HA, HB> Drop for TwoClientShutdownGuard<'_, HA, HB>
+where
+    HA: AudioHost + Send + Sync + Clone + 'static,
+    HB: AudioHost + Send + Sync + Clone + 'static,
+{
+    fn drop(&mut self) {
+        // Success path sets `dropped` so this is a no-op. On panic the
+        // guard's `Drop` best-effort shuts down both clients to avoid an
+        // unmet `Stopped` expectation surfacing as a misleading secondary panic.
+        if self.dropped.swap(true, Relaxed) {
+            return;
+        }
+        let a = self.a;
+        let b = self.b;
+        let shutdown_both = || async move {
+            a.telepathy.shutdown().await;
+            b.telepathy.shutdown().await;
+        };
+        // `Handle::current()` panicking with no runtime is the desired
+        // failure mode: a silently-no-op `drop` would leave `client_b`'s recorder
+        // with an unmet `Stopped` count.
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(shutdown_both());
+        });
+    }
+}
+
+pub(super) async fn start_ready_manager<H>(
+    handle: &mut RecordingTelepathyHandle<H>,
+    identity: &SecretKey,
+    contacts: &[Contact],
+) where
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    handle
+        .set_identity(&identity.to_bytes(), Vec::new())
+        .await
+        .expect("configure client identity");
+    // Contacts passed with the identity would be dialed at once. The tests
+    // decide who dials whom.
+    for contact in contacts {
+        handle.update_contact(contact);
+    }
+    handle
+        .start_manager_and_wait()
+        .await
+        .expect("apply initial runtime");
+}
+
+/// Builds a harness handle on `callbacks`: starts its manager, then lets the
+/// recorder answer the core's prompts through the handle's public `answer_call`.
+pub(super) async fn started_handle<H>(
+    network_config: &NetworkConfig,
+    codec_config: &CodecConfig,
+    host: H,
+    callbacks: RecordingEvents,
+    identity: &SecretKey,
+    contacts: &[Contact],
+) -> Arc<RecordingTelepathyHandle<H>>
+where
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    let prompts = callbacks.prompts.clone();
+    let mut telepathy: RecordingTelepathyHandle<H> = TelepathyHandle::new(
+        host,
+        network_config,
+        &ScreenshareConfig::default(),
+        &Overlay::default(),
+        codec_config,
+        callbacks.handler(),
+    );
+    start_ready_manager(&mut telepathy, identity, contacts).await;
+    let telepathy = Arc::new(telepathy);
+    prompts.bind(&telepathy);
+    telepathy
+}
+
+fn log_capture() -> &'static Arc<Mutex<Vec<String>>> {
+    LOG_CAPTURE.get_or_init(|| Arc::new(Mutex::new(Vec::new())))
+}
+
+pub(super) fn log_lines_containing(markers: &[&str]) -> Vec<String> {
+    log_capture()
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|line| markers.iter().all(|marker| line.contains(marker)))
+        .cloned()
+        .collect()
+}
+
+pub(super) async fn wait_for_log_line(markers: &[&str], label: &str) {
+    wait_for_log_line_count(markers, 1, label).await;
+}
+
+pub(super) async fn wait_for_log_line_count(markers: &[&str], minimum: usize, label: &str) {
+    let mut poll = interval(Duration::from_millis(25));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        poll.tick().await;
+        if log_lines_containing(markers).len() >= minimum {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {minimum} log lines containing {markers:?} ({label})"
+        );
+    }
+}
+
+pub(super) fn init_test_tracing() {
+    TEST_TRACING_INIT.call_once(|| {
+        let _ = tracing_subscriber::fmt()
+            .with_writer(LogTeeMakeWriter)
+            .with_ansi(false)
+            .with_env_filter(
+                EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| EnvFilter::new("telepathy_core=info")),
+            )
+            .try_init();
+    });
+}
+
+pub(super) fn shared_relay_map() -> &'static RelayMap {
+    RELAY_INIT.call_once(|| {
+        // Initialise the shared address lookup eagerly so subsequent
+        // `shared_address_lookup` calls see a populated `MemoryLookup`.
+        SHARED_ADDRESS_LOOKUP.get_or_init(MemoryLookup::new);
+        tokio::spawn(async move {
+            let server = iroh::test_utils::run_relay_server().await.unwrap();
+            RELAY_DETAILS.get_or_init(|| server.0);
+            sleep(Duration::from_secs(u64::MAX)).await;
+        });
+    });
+
+    RELAY_DETAILS.wait()
+}
+
+/// Returns the test-binary-wide `MemoryLookup`. Initialised via `shared_relay_map`
+/// (called below to guarantee ordering) and reused by every subsequent call.
+pub(super) fn shared_address_lookup() -> &'static MemoryLookup {
+    let _ = shared_relay_map();
+    SHARED_ADDRESS_LOOKUP
+        .get()
+        .expect("shared_address_lookup called before shared_relay_map initialisation")
+}
+
+/// Network configuration shared by every in-process peer: the given relay map, the
+/// shared address lookup, and no DNS / PKARR discovery. Built through
+/// [`NetworkConfig::new`] like any production configuration, with the relay map passed
+/// as-is because it carries the relay's OS-assigned QUIC port. The test relay presents
+/// a self-signed certificate, so verification is turned off for it.
+///
+/// Peers bind loopback alone. On the wildcard addresses they would also advertise and
+/// use the host's other interfaces, which another program, such as the system tests,
+/// can remove in the middle of a call.
+pub(super) fn in_process_network_config(listen_port: u16, relay_map: &RelayMap) -> NetworkConfig {
+    let config = NetworkConfig::new(NetworkSettings {
+        listen_port,
+        bind_addresses: vec![Ipv4Addr::LOCALHOST.to_string()],
+        ..NetworkSettings::default()
+    })
+    .expect("in-process network configuration is valid");
+    config.set_relay_map(Some(relay_map.clone()));
+    config.set_address_lookup(Some(shared_address_lookup().clone()));
+    config.set_tls_config(Some(CaTlsConfig::insecure_skip_verify()));
+    config
+}
+
+pub(super) async fn build_client<H>(
+    relay_map: &RelayMap,
+    identity: SecretKey,
+    contacts: Vec<Contact>,
+    codec_config: &CodecConfig,
+    host: H,
+    call_states: Arc<Mutex<Vec<CallState>>>,
+) -> ClientHarness<H>
+where
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    build_client_with(
+        relay_map,
+        identity,
+        contacts,
+        codec_config,
+        host,
+        call_states,
+        CallbackSpec::default(),
+    )
+    .await
+}
+
+pub(super) async fn build_client_with_accept_probe<H>(
+    relay_map: &RelayMap,
+    identity: SecretKey,
+    contacts: Vec<Contact>,
+    codec_config: &CodecConfig,
+    host: H,
+    call_states: Arc<Mutex<Vec<CallState>>>,
+    accept_probe: PendingAcceptProbe,
+) -> ClientHarness<H>
+where
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    build_client_with(
+        relay_map,
+        identity,
+        contacts,
+        codec_config,
+        host,
+        call_states,
+        CallbackSpec {
+            accept_probe: Some(accept_probe),
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// Builds a client whose frontend follows `spec` and starts its manager.
+pub(super) async fn build_client_with<H>(
+    relay_map: &RelayMap,
+    identity: SecretKey,
+    contacts: Vec<Contact>,
+    codec_config: &CodecConfig,
+    host: H,
+    call_states: Arc<Mutex<Vec<CallState>>>,
+    spec: CallbackSpec,
+) -> ClientHarness<H>
+where
+    H: AudioHost + Send + Sync + Clone + 'static,
+{
+    let is_active = Arc::new(AtomicBool::new(false));
+    let session_status_probe = SessionStatusProbe::default();
+    let callbacks = recording_callbacks(
+        spec,
+        is_active.clone(),
+        call_states,
+        session_status_probe.clone(),
+    );
+    let lifecycle = callbacks.exact_lifecycle.clone();
+    let telepathy = started_handle(
+        &in_process_network_config(0, relay_map),
+        codec_config,
+        host,
+        callbacks,
+        &identity,
+        &contacts,
+    )
+    .await;
+
+    ClientHarness {
+        telepathy,
+        is_active,
+        session_status_probe,
+        lifecycle,
+    }
+}
+
+/// A handle whose manager the test starts itself.
+pub(super) fn unstarted_handle(
+    network_config: &NetworkConfig,
+    spec: CallbackSpec,
+    session_status_probe: SessionStatusProbe,
+) -> RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>> {
+    let callbacks = recording_callbacks(spec, Arc::default(), Arc::default(), session_status_probe);
+    TelepathyHandle::new(
+        MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        ),
+        network_config,
+        &ScreenshareConfig::default(),
+        &Overlay::default(),
+        &CodecConfig::new(true, true, 5.0),
+        callbacks.handler(),
+    )
+}
+
+pub(super) fn observe<A>(hook: impl Fn(A) -> Observed + Send + Sync + 'static) -> Observe<A> {
+    Arc::new(hook)
 }
 
 /// The recorder for `spec`. It adds each call state to `call_states` once the
@@ -1996,63 +2051,5 @@ where
             tokio::time::Instant::now() < deadline,
             "timed out waiting for call slot to reach RoomCall for {label}; last snapshot={snapshot:?}"
         );
-    }
-}
-
-/// Cleanup guard for two-client tests. On drop it schedules shutdowns for both
-/// clients so an aborted test reaches the same shutdown path as a successful one,
-/// preventing `client_b`'s recorder from being left with an unmet `Stopped` count
-/// that would surface as a misleading secondary panic after the real assertion
-/// failure. `Drop` runs on a multi-thread test worker that owns a tokio runtime
-/// handle; `block_in_place` + `block_on` drive the async shutdowns synchronously
-/// without cloning the `ClientHarness`.
-pub(super) struct TwoClientShutdownGuard<
-    'a,
-    HA: AudioHost + Send + Sync + Clone + 'static,
-    HB: AudioHost + Send + Sync + Clone + 'static,
-> {
-    pub(super) a: &'a ClientHarness<HA>,
-    pub(super) b: &'a ClientHarness<HB>,
-    pub(super) dropped: AtomicBool,
-}
-
-impl<HA, HB> TwoClientShutdownGuard<'_, HA, HB>
-where
-    HA: AudioHost + Send + Sync + Clone + 'static,
-    HB: AudioHost + Send + Sync + Clone + 'static,
-{
-    /// Marks the guard as already-handled so its `Drop` becomes a no-op. The
-    /// success path calls this immediately before `drop(shutdown_guard)` so the
-    /// explicit `shutdown` calls that follow are the only shutdowns that run;
-    /// without it `Drop` would fire a redundant `shutdown` after each explicit call.
-    pub(super) fn disarm(&self) {
-        self.dropped.store(true, Relaxed);
-    }
-}
-
-impl<HA, HB> Drop for TwoClientShutdownGuard<'_, HA, HB>
-where
-    HA: AudioHost + Send + Sync + Clone + 'static,
-    HB: AudioHost + Send + Sync + Clone + 'static,
-{
-    fn drop(&mut self) {
-        // Success path sets `dropped` so this is a no-op. On panic the
-        // guard's `Drop` best-effort shuts down both clients to avoid an
-        // unmet `Stopped` expectation surfacing as a misleading secondary panic.
-        if self.dropped.swap(true, Relaxed) {
-            return;
-        }
-        let a = self.a;
-        let b = self.b;
-        let shutdown_both = || async move {
-            a.telepathy.shutdown().await;
-            b.telepathy.shutdown().await;
-        };
-        // `Handle::current()` panicking with no runtime is the desired
-        // failure mode: a silently-no-op `drop` would leave `client_b`'s recorder
-        // with an unmet `Stopped` count.
-        tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(shutdown_both());
-        });
     }
 }

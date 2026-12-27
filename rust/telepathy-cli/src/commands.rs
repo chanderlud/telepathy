@@ -8,10 +8,6 @@ pub struct ChatAttachment {
     pub data_b64: String,
 }
 
-fn wait_for_completion() -> bool {
-    true
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "cmd", content = "args", rename_all = "snake_case")]
 pub enum Command {
@@ -131,6 +127,10 @@ pub struct Envelope {
     pub id: String,
     #[serde(flatten)]
     pub cmd: Command,
+}
+
+fn wait_for_completion() -> bool {
+    true
 }
 
 #[cfg(test)]

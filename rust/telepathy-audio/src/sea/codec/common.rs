@@ -2,11 +2,6 @@ use std::fmt;
 
 pub const SEAC_MAGIC: u32 = u32::from_be_bytes(*b"seac"); // 0x73 0x65 0x61 0x63
 
-#[inline(always)]
-pub fn clamp_i16(v: i32) -> i16 {
-    v.clamp(i16::MIN as i32, i16::MAX as i32) as i16
-}
-
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum SeaResidualSize {
     One = 1,
@@ -85,4 +80,9 @@ pub trait SeaEncoderTrait {
         residuals: &mut Vec<u8>,
         residual_bits: &mut Vec<u8>,
     );
+}
+
+#[inline(always)]
+pub fn clamp_i16(v: i32) -> i16 {
+    v.clamp(i16::MIN as i32, i16::MAX as i32) as i16
 }

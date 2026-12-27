@@ -1,5 +1,13 @@
 #[cfg(windows)]
 extern crate windows as other_windows;
+/// flutter_rust_bridge:ignore
+#[cfg(windows)]
+mod color;
+/// flutter_rust_bridge:ignore
+mod error;
+/// flutter_rust_bridge:ignore
+#[cfg(windows)]
+mod windows;
 
 #[cfg(windows)]
 use std::mem;
@@ -32,15 +40,6 @@ use tokio::sync::Notify;
 use tokio::time::interval;
 #[cfg(windows)]
 use tracing::error;
-
-/// flutter_rust_bridge:ignore
-#[cfg(windows)]
-mod color;
-/// flutter_rust_bridge:ignore
-mod error;
-/// flutter_rust_bridge:ignore
-#[cfg(windows)]
-mod windows;
 
 lazy_static! {
     pub(crate) static ref LATENCY: Arc<AtomicUsize> = Default::default();

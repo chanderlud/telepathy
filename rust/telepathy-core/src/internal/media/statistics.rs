@@ -24,14 +24,6 @@ pub(crate) struct StatisticsPosts {
     inner: Arc<StatisticsPostsInner>,
 }
 
-#[derive(Default)]
-struct StatisticsPostsInner {
-    /// Held while the overlay is written, so an ended call cannot pass its check
-    /// and then write over the next call's values.
-    latest_turn: StdMutex<u64>,
-    posting: Mutex<()>,
-}
-
 impl StatisticsPosts {
     /// Takes the newest turn, which retires every earlier reporter, and clears
     /// the overlay. Called before the collector is spawned, because its task may
@@ -47,18 +39,20 @@ impl StatisticsPosts {
     }
 }
 
+#[derive(Default)]
+struct StatisticsPostsInner {
+    /// Held while the overlay is written, so an ended call cannot pass its check
+    /// and then write over the next call's values.
+    latest_turn: StdMutex<u64>,
+    posting: Mutex<()>,
+}
+
 impl StatisticsPostsInner {
     fn latest_turn(&self) -> std::sync::MutexGuard<'_, u64> {
         self.latest_turn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
-}
-
-fn clear_overlay() {
-    LATENCY.store(0, Relaxed);
-    LOSS.store(0, Relaxed);
-    CONNECTED.store(false, Relaxed);
 }
 
 /// One call's access to the overlay and the frontend's statistics. It has no
@@ -94,6 +88,12 @@ impl StatisticsReporter {
         events.statistics(sample).await;
         true
     }
+}
+
+fn clear_overlay() {
+    LATENCY.store(0, Relaxed);
+    LOSS.store(0, Relaxed);
+    CONNECTED.store(false, Relaxed);
 }
 
 /// Collects statistics from throughout the application, processes them, and provides them to the frontend
@@ -200,6 +200,17 @@ mod tests {
     /// Signals that a held post started, and releases it.
     type Hold = Option<(Arc<Notify>, Arc<Notify>)>;
 
+    /// How far a finished room's collector has come when the next call starts.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Handover {
+        Joined,
+        /// It has not noticed that its room ended. The room controller releases
+        /// the slot before it joins the collector.
+        Running,
+        /// Its task was spawned but has not run yet.
+        NeverPolled,
+    }
+
     /// The frontend's statistics handler, shared by successive calls. It records
     /// each posted latency. A held handler keeps its first post in flight until
     /// `release` fires, like a frontend that is slow to answer.
@@ -300,17 +311,6 @@ mod tests {
             "the first call must not post between the second call's samples: {posted:?}"
         );
         assert_eq!(*final_sample, 0, "{posted:?}");
-    }
-
-    /// How far a finished room's collector has come when the next call starts.
-    #[derive(Clone, Copy, PartialEq)]
-    enum Handover {
-        Joined,
-        /// It has not noticed that its room ended. The room controller releases
-        /// the slot before it joins the collector.
-        Running,
-        /// Its task was spawned but has not run yet.
-        NeverPolled,
     }
 
     #[tokio::test(start_paused = true)]

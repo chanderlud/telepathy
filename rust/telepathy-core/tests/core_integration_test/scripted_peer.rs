@@ -40,6 +40,9 @@ const GOODBYE_NONE: u32 = 3;
 const MAX_FRAME_LENGTH: usize = 16 * 1024 * 1024;
 const READ_BOUND: Duration = Duration::from_secs(15);
 
+pub(super) type ScriptedSend = FramedWrite<SendStream, LengthDelimitedCodec>;
+pub(super) type ScriptedRecv = FramedRead<RecvStream, LengthDelimitedCodec>;
+
 /// Why a callee rejected an offer (`RejectReason`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Readable, Writable)]
 pub(super) enum ScriptedRejectReason {
@@ -122,8 +125,139 @@ impl ScriptedControl {
     }
 }
 
-pub(super) type ScriptedSend = FramedWrite<SendStream, LengthDelimitedCodec>;
-pub(super) type ScriptedRecv = FramedRead<RecvStream, LengthDelimitedCodec>;
+/// One control frame a [ScriptedPeer] read, keep-alives skipped.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum ScriptedFrame {
+    Hello,
+    HelloAck,
+    Goodbye,
+    Chat(String),
+    Other(u32),
+}
+
+/// A dialing scripted peer that reads only when a test asks it to.
+pub(super) struct ScriptedPeer {
+    _endpoint: Endpoint,
+    connection: Connection,
+    send: ScriptedSend,
+    recv: ScriptedRecv,
+    /// The `offer_id` of the last `Hello` read, which an acceptance names.
+    last_offer: Option<u64>,
+}
+
+impl ScriptedPeer {
+    /// Dials `peer` as `key` and opens the session's control stream, which a
+    /// real dialer starts with a keep-alive.
+    pub(super) async fn dial(relays: &RelayMap, key: SecretKey, peer: PublicKey) -> Self {
+        let endpoint = bind_scripted_peer(relays, key).await;
+        let (connection, send, recv) = open_scripted_session(&endpoint, peer).await;
+        Self {
+            _endpoint: endpoint,
+            connection,
+            send,
+            recv,
+            last_offer: None,
+        }
+    }
+
+    /// Reads the next control frame, skipping keep-alives.
+    pub(super) async fn next_frame(&mut self) -> ScriptedFrame {
+        timeout(READ_BOUND, async {
+            loop {
+                let frame = self
+                    .recv
+                    .next()
+                    .await
+                    .expect("the control stream stays open")
+                    .expect("read a control frame");
+                let tag = u32::from_le_bytes(frame[..4].try_into().unwrap());
+                return match tag {
+                    CONTROL_KEEP_ALIVE => continue,
+                    CONTROL_HELLO => {
+                        let ScriptedControl::Hello { offer_id, .. } =
+                            ScriptedControl::read_from_buffer(&frame[..])
+                                .expect("decode a call offer")
+                        else {
+                            unreachable!("tag 0 is Hello");
+                        };
+                        self.last_offer = Some(offer_id);
+                        ScriptedFrame::Hello
+                    }
+                    CONTROL_HELLO_ACK => ScriptedFrame::HelloAck,
+                    CONTROL_GOODBYE => ScriptedFrame::Goodbye,
+                    CONTROL_CHAT => {
+                        let length = u32::from_le_bytes(frame[4..8].try_into().unwrap()) as usize;
+                        ScriptedFrame::Chat(
+                            String::from_utf8(frame[8..8 + length].to_vec()).unwrap(),
+                        )
+                    }
+                    other => ScriptedFrame::Other(other),
+                };
+            }
+        })
+        .await
+        .expect("the real peer writes a control frame")
+    }
+
+    /// Answers the next frame, which must be a call offer, by accepting it.
+    pub(super) async fn accept_call(&mut self) {
+        assert_eq!(
+            self.next_frame().await,
+            ScriptedFrame::Hello,
+            "expected a call offer"
+        );
+        let offer_id = self.last_offer.expect("the offer named its id");
+        send_scripted_control(&mut self.send, ScriptedControl::hello_ack(offer_id)).await;
+    }
+
+    /// Withdraws an offer it never made, which a real peer only logs.
+    pub(super) async fn withdraw_unknown_offer(&mut self, offer_id: u64) {
+        self.send(ScriptedControl::Withdraw { offer_id }).await;
+    }
+
+    pub(super) async fn send(&mut self, message: ScriptedControl) {
+        send_scripted_control(&mut self.send, message).await;
+    }
+
+    /// Sends a control frame that no message decodes from.
+    pub(super) async fn send_malformed_frame(&mut self) {
+        self.send
+            .send(tokio_util::bytes::Bytes::from_static(&[0xff; 4]))
+            .await
+            .expect("send a malformed control frame");
+    }
+
+    /// Sends an audio datagram that is too short to hold a sequence number.
+    pub(super) async fn send_short_datagram(&self) {
+        self.connection
+            .send_datagram_wait(tokio_util::bytes::Bytes::from_static(&[0; 2]))
+            .await
+            .expect("send a short datagram");
+    }
+
+    /// Sends the audio keep-alive tag and a sequence floor of zero.
+    pub(super) async fn send_audio_keep_alive(&self) {
+        self.connection
+            .send_datagram_wait(tokio_util::bytes::Bytes::from_static(&[1, 0, 0, 0, 0]))
+            .await
+            .expect("send an audio keep-alive");
+    }
+
+    /// Hangs up the current call.
+    pub(super) async fn hang_up(&mut self) {
+        send_scripted_control(
+            &mut self.send,
+            ScriptedControl::Goodbye {
+                reason: GOODBYE_NONE,
+            },
+        )
+        .await;
+    }
+
+    pub(super) fn close(&self) {
+        self.connection.close(0u32.into(), b"scripted peer done");
+    }
+}
 
 fn codec() -> LengthDelimitedCodec {
     LengthDelimitedCodec::builder()
@@ -279,138 +413,4 @@ pub(super) async fn read_scripted_control(recv: &mut ScriptedRecv) -> ScriptedCo
     read_scripted_control_within(recv, Duration::from_secs(5))
         .await
         .expect("receive a control message other than KeepAlive")
-}
-
-/// One control frame a [ScriptedPeer] read, keep-alives skipped.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum ScriptedFrame {
-    Hello,
-    HelloAck,
-    Goodbye,
-    Chat(String),
-    Other(u32),
-}
-
-/// A dialing scripted peer that reads only when a test asks it to.
-pub(super) struct ScriptedPeer {
-    _endpoint: Endpoint,
-    connection: Connection,
-    send: ScriptedSend,
-    recv: ScriptedRecv,
-    /// The `offer_id` of the last `Hello` read, which an acceptance names.
-    last_offer: Option<u64>,
-}
-
-impl ScriptedPeer {
-    /// Dials `peer` as `key` and opens the session's control stream, which a
-    /// real dialer starts with a keep-alive.
-    pub(super) async fn dial(relays: &RelayMap, key: SecretKey, peer: PublicKey) -> Self {
-        let endpoint = bind_scripted_peer(relays, key).await;
-        let (connection, send, recv) = open_scripted_session(&endpoint, peer).await;
-        Self {
-            _endpoint: endpoint,
-            connection,
-            send,
-            recv,
-            last_offer: None,
-        }
-    }
-
-    /// Reads the next control frame, skipping keep-alives.
-    pub(super) async fn next_frame(&mut self) -> ScriptedFrame {
-        timeout(READ_BOUND, async {
-            loop {
-                let frame = self
-                    .recv
-                    .next()
-                    .await
-                    .expect("the control stream stays open")
-                    .expect("read a control frame");
-                let tag = u32::from_le_bytes(frame[..4].try_into().unwrap());
-                return match tag {
-                    CONTROL_KEEP_ALIVE => continue,
-                    CONTROL_HELLO => {
-                        let ScriptedControl::Hello { offer_id, .. } =
-                            ScriptedControl::read_from_buffer(&frame[..])
-                                .expect("decode a call offer")
-                        else {
-                            unreachable!("tag 0 is Hello");
-                        };
-                        self.last_offer = Some(offer_id);
-                        ScriptedFrame::Hello
-                    }
-                    CONTROL_HELLO_ACK => ScriptedFrame::HelloAck,
-                    CONTROL_GOODBYE => ScriptedFrame::Goodbye,
-                    CONTROL_CHAT => {
-                        let length = u32::from_le_bytes(frame[4..8].try_into().unwrap()) as usize;
-                        ScriptedFrame::Chat(
-                            String::from_utf8(frame[8..8 + length].to_vec()).unwrap(),
-                        )
-                    }
-                    other => ScriptedFrame::Other(other),
-                };
-            }
-        })
-        .await
-        .expect("the real peer writes a control frame")
-    }
-
-    /// Answers the next frame, which must be a call offer, by accepting it.
-    pub(super) async fn accept_call(&mut self) {
-        assert_eq!(
-            self.next_frame().await,
-            ScriptedFrame::Hello,
-            "expected a call offer"
-        );
-        let offer_id = self.last_offer.expect("the offer named its id");
-        send_scripted_control(&mut self.send, ScriptedControl::hello_ack(offer_id)).await;
-    }
-
-    /// Withdraws an offer it never made, which a real peer only logs.
-    pub(super) async fn withdraw_unknown_offer(&mut self, offer_id: u64) {
-        self.send(ScriptedControl::Withdraw { offer_id }).await;
-    }
-
-    pub(super) async fn send(&mut self, message: ScriptedControl) {
-        send_scripted_control(&mut self.send, message).await;
-    }
-
-    /// Sends a control frame that no message decodes from.
-    pub(super) async fn send_malformed_frame(&mut self) {
-        self.send
-            .send(tokio_util::bytes::Bytes::from_static(&[0xff; 4]))
-            .await
-            .expect("send a malformed control frame");
-    }
-
-    /// Sends an audio datagram that is too short to hold a sequence number.
-    pub(super) async fn send_short_datagram(&self) {
-        self.connection
-            .send_datagram_wait(tokio_util::bytes::Bytes::from_static(&[0; 2]))
-            .await
-            .expect("send a short datagram");
-    }
-
-    /// Sends the audio keep-alive tag and a sequence floor of zero.
-    pub(super) async fn send_audio_keep_alive(&self) {
-        self.connection
-            .send_datagram_wait(tokio_util::bytes::Bytes::from_static(&[1, 0, 0, 0, 0]))
-            .await
-            .expect("send an audio keep-alive");
-    }
-
-    /// Hangs up the current call.
-    pub(super) async fn hang_up(&mut self) {
-        send_scripted_control(
-            &mut self.send,
-            ScriptedControl::Goodbye {
-                reason: GOODBYE_NONE,
-            },
-        )
-        .await;
-    }
-
-    pub(super) fn close(&self) {
-        self.connection.close(0u32.into(), b"scripted peer done");
-    }
 }

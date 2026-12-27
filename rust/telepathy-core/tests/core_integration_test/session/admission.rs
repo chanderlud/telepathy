@@ -28,12 +28,6 @@ const MAX_INCOMING_HANDSHAKES: usize = 64;
 
 type Host = MockAudioHost<MockAudioInput, MockAudioOutput>;
 
-fn identity(nickname: &str) -> (SecretKey, Contact) {
-    let key = SecretKey::generate();
-    let contact = Contact::new(nickname.to_owned(), key.public().to_string()).unwrap();
-    (key, contact)
-}
-
 struct Client {
     handle: RecordingTelepathyHandle<Host>,
     call_states: Arc<Mutex<Vec<CallState>>>,
@@ -76,6 +70,96 @@ impl Client {
             sleep(Duration::from_millis(20)).await;
         }
     }
+}
+
+/// A route to a client that delivers what dialers send and keeps every reply
+/// until [Self::open], so handshakes through it reach the client and stall there.
+struct StalledRoute {
+    address: SocketAddr,
+    /// Where the client sees this route's connections come from.
+    exit: SocketAddr,
+    open: watch::Sender<bool>,
+}
+
+impl StalledRoute {
+    async fn to(target: SocketAddr) -> Self {
+        let entrance = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let exit = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        exit.connect(target).await.unwrap();
+        let address = entrance.local_addr().unwrap();
+        let exit_address = exit.local_addr().unwrap();
+        let (open, mut opened) = watch::channel(false);
+        tokio::spawn(async move {
+            let (mut sent, mut replied) = ([0; 2048], [0; 2048]);
+            let mut dialer = None;
+            let mut held = Vec::new();
+            loop {
+                tokio::select! {
+                    Ok((length, from)) = entrance.recv_from(&mut sent) => {
+                        dialer = Some(from);
+                        let _ = exit.send(&sent[..length]).await;
+                    }
+                    Ok(length) = exit.recv(&mut replied) => held.push(replied[..length].to_vec()),
+                    changed = opened.changed() => if changed.is_err() {
+                        return;
+                    },
+                }
+                if let Some(dialer) = dialer
+                    && *opened.borrow()
+                {
+                    for reply in held.drain(..) {
+                        let _ = entrance.send_to(&reply, dialer).await;
+                    }
+                }
+            }
+        });
+        Self {
+            address,
+            exit: exit_address,
+            open,
+        }
+    }
+
+    /// The client that runs as `key`, reached through this route.
+    fn target(&self, key: &SecretKey) -> EndpointAddr {
+        EndpointAddr::new(key.public()).with_ip_addr(self.address)
+    }
+
+    fn open(&self) {
+        self.open.send_replace(true);
+    }
+
+    /// How many connections the client has taken from the transport on this route.
+    fn taken(&self) -> usize {
+        log_lines_containing(&["incoming_connection", &self.exit.to_string()]).len()
+    }
+
+    /// How many handshakes through this route the client holds now. The route never
+    /// lets one finish, so each ends by timing out or failing, which frees its place.
+    /// Only this route's handshakes stall in these tests.
+    fn in_handshake(&self) -> usize {
+        let ended = log_lines_containing(&["incoming_handshake_timed_out"]).len()
+            + log_lines_containing(&["incoming_connection_failed"]).len();
+        self.taken() - ended
+    }
+
+    async fn wait_taken(&self, count: usize) {
+        let deadline = Instant::now() + BOUND;
+        while self.taken() < count {
+            assert!(
+                Instant::now() < deadline,
+                "the client took {} of {count} connections",
+                self.taken()
+            );
+            sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+fn identity(nickname: &str) -> (SecretKey, Contact) {
+    let key = SecretKey::generate();
+    let contact = Contact::new(nickname.to_owned(), key.public().to_string()).unwrap();
+    (key, contact)
 }
 
 /// The loopback address of the client that runs as `key`. The operating system
@@ -169,90 +253,6 @@ async fn a_relay_caller_gets_direct_addresses_only_after_becoming_a_contact() {
     assert!(connection.stats().frame_rx.add_address > 0);
     client.handle.shutdown().await;
     dialer.close().await;
-}
-
-/// A route to a client that delivers what dialers send and keeps every reply
-/// until [Self::open], so handshakes through it reach the client and stall there.
-struct StalledRoute {
-    address: SocketAddr,
-    /// Where the client sees this route's connections come from.
-    exit: SocketAddr,
-    open: watch::Sender<bool>,
-}
-
-impl StalledRoute {
-    async fn to(target: SocketAddr) -> Self {
-        let entrance = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let exit = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        exit.connect(target).await.unwrap();
-        let address = entrance.local_addr().unwrap();
-        let exit_address = exit.local_addr().unwrap();
-        let (open, mut opened) = watch::channel(false);
-        tokio::spawn(async move {
-            let (mut sent, mut replied) = ([0; 2048], [0; 2048]);
-            let mut dialer = None;
-            let mut held = Vec::new();
-            loop {
-                tokio::select! {
-                    Ok((length, from)) = entrance.recv_from(&mut sent) => {
-                        dialer = Some(from);
-                        let _ = exit.send(&sent[..length]).await;
-                    }
-                    Ok(length) = exit.recv(&mut replied) => held.push(replied[..length].to_vec()),
-                    changed = opened.changed() => if changed.is_err() {
-                        return;
-                    },
-                }
-                if let Some(dialer) = dialer
-                    && *opened.borrow()
-                {
-                    for reply in held.drain(..) {
-                        let _ = entrance.send_to(&reply, dialer).await;
-                    }
-                }
-            }
-        });
-        Self {
-            address,
-            exit: exit_address,
-            open,
-        }
-    }
-
-    /// The client that runs as `key`, reached through this route.
-    fn target(&self, key: &SecretKey) -> EndpointAddr {
-        EndpointAddr::new(key.public()).with_ip_addr(self.address)
-    }
-
-    fn open(&self) {
-        self.open.send_replace(true);
-    }
-
-    /// How many connections the client has taken from the transport on this route.
-    fn taken(&self) -> usize {
-        log_lines_containing(&["incoming_connection", &self.exit.to_string()]).len()
-    }
-
-    /// How many handshakes through this route the client holds now. The route never
-    /// lets one finish, so each ends by timing out or failing, which frees its place.
-    /// Only this route's handshakes stall in these tests.
-    fn in_handshake(&self) -> usize {
-        let ended = log_lines_containing(&["incoming_handshake_timed_out"]).len()
-            + log_lines_containing(&["incoming_connection_failed"]).len();
-        self.taken() - ended
-    }
-
-    async fn wait_taken(&self, count: usize) {
-        let deadline = Instant::now() + BOUND;
-        while self.taken() < count {
-            assert!(
-                Instant::now() < deadline,
-                "the client took {} of {count} connections",
-                self.taken()
-            );
-            sleep(Duration::from_millis(20)).await;
-        }
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -46,17 +46,6 @@ pub struct VbrEncoder {
     beam_scratch: BeamScratch,
 }
 
-/// Reusable buffers for the beam encode pass. Kept separate from the other
-/// scratch so the pass can borrow it while `beam` is borrowed as well.
-#[derive(Default)]
-struct BeamScratch {
-    /// Running LMS state across periods; refined paths replace greedy ones here.
-    period_lms: Vec<SeaLMS>,
-    greedy_lms: Vec<SeaLMS>,
-    greedy_factors: Vec<u8>,
-    greedy_residuals: Vec<u8>,
-}
-
 impl VbrEncoder {
     fn clamp_residual_bits(bits: u8) -> u8 {
         bits.clamp(1, 8)
@@ -528,6 +517,17 @@ impl SeaEncoderTrait for VbrEncoder {
                 .clone_from(&self.beam_scratch.period_lms);
         }
     }
+}
+
+/// Reusable buffers for the beam encode pass. Kept separate from the other
+/// scratch so the pass can borrow it while `beam` is borrowed as well.
+#[derive(Default)]
+struct BeamScratch {
+    /// Running LMS state across periods; refined paths replace greedy ones here.
+    period_lms: Vec<SeaLMS>,
+    greedy_lms: Vec<SeaLMS>,
+    greedy_factors: Vec<u8>,
+    greedy_residuals: Vec<u8>,
 }
 
 #[cfg(test)]

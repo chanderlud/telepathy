@@ -32,6 +32,10 @@ const SYMPTOM_WINDOW: Duration = Duration::from_secs(4);
 /// an offer nobody answered resolves on its own.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Runtime workers these tests create. Every one of them is blocked while a
+/// start is polled by hand (see park_workers), so the count is kept small.
+const WORKERS: usize = 2;
+
 fn mock_host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
     MockAudioHost::new(
         MockAudioInput::default(),
@@ -40,10 +44,6 @@ fn mock_host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
         DEFAULT_SAMPLE_RATE,
     )
 }
-
-/// Runtime workers these tests create. Every one of them is blocked while a
-/// start is polled by hand (see park_workers), so the count is kept small.
-const WORKERS: usize = 2;
 
 /// Parks every runtime worker until the returned senders are dropped. The
 /// hand-poll must be the only work that can make progress in that interval.

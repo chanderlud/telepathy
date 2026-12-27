@@ -91,19 +91,6 @@ impl CallbackPark {
     }
 }
 
-fn mock_host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
-    MockAudioHost::new(
-        MockAudioInput::default(),
-        DEFAULT_SAMPLE_RATE,
-        MockAudioOutput,
-        DEFAULT_SAMPLE_RATE,
-    )
-}
-
-fn is_call_ended(state: &CallState) -> bool {
-    matches!(state, CallState::CallEnded(..))
-}
-
 /// Releases the park when the test unwinds, so a failing assertion never leaves
 /// the session task pinned on the statistics join while the shutdown guard runs.
 struct ReleaseOnDrop(CallbackPark);
@@ -111,143 +98,6 @@ struct ReleaseOnDrop(CallbackPark);
 impl Drop for ReleaseOnDrop {
     fn drop(&mut self) {
         self.0.gate.release();
-    }
-}
-
-/// Finding `call-video-1`
-/// (docs/findings/2026-12-18-network-race-audit/call-video.md#call-video-1).
-///
-/// Mechanism: `run_direct_call` awaits `audio.stop()` before `call_handshake`
-/// releases the call slot, and `CallAudio::stop` joins the statistics collector,
-/// whose loop awaits `callback.post(...)` inline. A frontend that stops answering
-/// `post` therefore pins the whole call teardown after the controller has exited:
-/// the slot stays `ActiveDirect`, no `CallEnded` is delivered, and every later
-/// call on the client fails with `CallAlreadyActive`.
-///
-/// Interleaving forced by the test:
-/// 1. Alice and Bob reach `Connected`.
-/// 2. Alice's statistics collector is parked inside `post` (observable via
-///    `entered`), so it can no longer observe its cancellation.
-/// 3. Bob hangs up. Alice's controller reads the `Goodbye` and returns
-///    (`call_controller_result`); her teardown then parks on the statistics join.
-/// 4. Within a bounded window Alice must observe `CallEnded` and her slot must
-///    be idle. On the current code neither happens and a redial fails with
-///    `CallAlreadyActive`.
-#[tokio::test(flavor = "multi_thread")]
-async fn race_audit_call_video_parked_statistics_post_pins_call_teardown() {
-    init_test_tracing();
-    let relay_map = shared_relay_map();
-    let codec_config = CodecConfig::new(true, true, 5.0);
-    let key_a = SecretKey::generate();
-    let key_b = SecretKey::generate();
-    let contact_a = Contact::new("audit-video-a".to_string(), key_a.public().to_string())
-        .expect("contact a invalid");
-    let contact_b = Contact::new("audit-video-b".to_string(), key_b.public().to_string())
-        .expect("contact b invalid");
-
-    let call_states_a = Arc::new(Mutex::new(Vec::new()));
-    let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let accept_probe_b = PendingAcceptProbe::default();
-    let park_a = CallbackPark::new(ParkedCallback::Statistics);
-
-    let client_a = build_client_with(
-        relay_map,
-        key_a,
-        vec![contact_b.clone()],
-        &codec_config,
-        mock_host(),
-        call_states_a.clone(),
-        park_a.spec(),
-    )
-    .await;
-    let client_b = build_client_with_accept_probe(
-        relay_map,
-        key_b,
-        vec![contact_a.clone()],
-        &codec_config,
-        mock_host(),
-        call_states_b.clone(),
-        accept_probe_b.clone(),
-    )
-    .await;
-    let shutdown_guard = TwoClientShutdownGuard {
-        a: &client_a,
-        b: &client_b,
-        dropped: AtomicBool::new(false),
-    };
-    // Declared after the shutdown guard so it drops first on unwind.
-    let _release_park_on_unwind = ReleaseOnDrop(park_a.clone());
-
-    client_a.telepathy.start_session(&contact_b).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
-
-    client_a
-        .telepathy
-        .start_call(&contact_b)
-        .await
-        .expect("alice starts the call");
-    accept_probe_b.wait_opened().await;
-    accept_probe_b.accept();
-    wait_for_connected(&call_states_a, "alice connects").await;
-    wait_for_connected(&call_states_b, "bob connects").await;
-
-    // Park Alice's statistics collector inside `post` so it cannot observe its
-    // cancellation once the call ends.
-    park_a.arm();
-    tokio::time::timeout(Duration::from_secs(10), park_a.gate.wait_entered())
-        .await
-        .expect("alice's statistics collector parks inside `post` once armed");
-
-    // Bob hangs up; Alice's controller exits on the Goodbye and her teardown
-    // blocks on the statistics join with the slot still held.
-    client_b.telepathy.end_call().await;
-    wait_for_log_line(
-        &["call_controller_result"],
-        "alice's call controller exits on bob's goodbye",
-    )
-    .await;
-
-    // Bounded window for the terminal state the frontend needs.
-    let window = Duration::from_secs(3);
-    let deadline = tokio::time::Instant::now() + window;
-    loop {
-        if call_state_snapshot(&call_states_a)
-            .iter()
-            .any(is_call_ended)
-        {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "call-video-1: alice must observe CallEnded after bob hung up even while her +             frontend stops answering statistics posts; observed {:?}, slot {:?}",
-            call_state_snapshot(&call_states_a),
-            client_a.telepathy.call_slot().snapshot().state
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert_call_slot_idle_after_teardown(&client_a).await;
-
-    shutdown_guard.disarm();
-    drop(shutdown_guard);
-    client_a.telepathy.shutdown().await;
-    client_b.telepathy.shutdown().await;
-}
-
-async fn assert_call_slot_idle_after_teardown(
-    client: &ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>,
-) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    loop {
-        let state = client.telepathy.call_slot().snapshot().state;
-        if state == CallSlotState::Idle {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "call-video-1: the call slot must be released after the remote hang-up even while \
-             the frontend stops answering statistics posts; slot {state:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
@@ -403,6 +253,156 @@ impl ParkedChatCall {
             );
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+    }
+}
+
+fn mock_host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
+    MockAudioHost::new(
+        MockAudioInput::default(),
+        DEFAULT_SAMPLE_RATE,
+        MockAudioOutput,
+        DEFAULT_SAMPLE_RATE,
+    )
+}
+
+fn is_call_ended(state: &CallState) -> bool {
+    matches!(state, CallState::CallEnded(..))
+}
+
+/// Finding `call-video-1`
+/// (docs/findings/2026-12-18-network-race-audit/call-video.md#call-video-1).
+///
+/// Mechanism: `run_direct_call` awaits `audio.stop()` before `call_handshake`
+/// releases the call slot, and `CallAudio::stop` joins the statistics collector,
+/// whose loop awaits `callback.post(...)` inline. A frontend that stops answering
+/// `post` therefore pins the whole call teardown after the controller has exited:
+/// the slot stays `ActiveDirect`, no `CallEnded` is delivered, and every later
+/// call on the client fails with `CallAlreadyActive`.
+///
+/// Interleaving forced by the test:
+/// 1. Alice and Bob reach `Connected`.
+/// 2. Alice's statistics collector is parked inside `post` (observable via
+///    `entered`), so it can no longer observe its cancellation.
+/// 3. Bob hangs up. Alice's controller reads the `Goodbye` and returns
+///    (`call_controller_result`); her teardown then parks on the statistics join.
+/// 4. Within a bounded window Alice must observe `CallEnded` and her slot must
+///    be idle. On the current code neither happens and a redial fails with
+///    `CallAlreadyActive`.
+#[tokio::test(flavor = "multi_thread")]
+async fn race_audit_call_video_parked_statistics_post_pins_call_teardown() {
+    init_test_tracing();
+    let relay_map = shared_relay_map();
+    let codec_config = CodecConfig::new(true, true, 5.0);
+    let key_a = SecretKey::generate();
+    let key_b = SecretKey::generate();
+    let contact_a = Contact::new("audit-video-a".to_string(), key_a.public().to_string())
+        .expect("contact a invalid");
+    let contact_b = Contact::new("audit-video-b".to_string(), key_b.public().to_string())
+        .expect("contact b invalid");
+
+    let call_states_a = Arc::new(Mutex::new(Vec::new()));
+    let call_states_b = Arc::new(Mutex::new(Vec::new()));
+    let accept_probe_b = PendingAcceptProbe::default();
+    let park_a = CallbackPark::new(ParkedCallback::Statistics);
+
+    let client_a = build_client_with(
+        relay_map,
+        key_a,
+        vec![contact_b.clone()],
+        &codec_config,
+        mock_host(),
+        call_states_a.clone(),
+        park_a.spec(),
+    )
+    .await;
+    let client_b = build_client_with_accept_probe(
+        relay_map,
+        key_b,
+        vec![contact_a.clone()],
+        &codec_config,
+        mock_host(),
+        call_states_b.clone(),
+        accept_probe_b.clone(),
+    )
+    .await;
+    let shutdown_guard = TwoClientShutdownGuard {
+        a: &client_a,
+        b: &client_b,
+        dropped: AtomicBool::new(false),
+    };
+    // Declared after the shutdown guard so it drops first on unwind.
+    let _release_park_on_unwind = ReleaseOnDrop(park_a.clone());
+
+    client_a.telepathy.start_session(&contact_b).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+
+    client_a
+        .telepathy
+        .start_call(&contact_b)
+        .await
+        .expect("alice starts the call");
+    accept_probe_b.wait_opened().await;
+    accept_probe_b.accept();
+    wait_for_connected(&call_states_a, "alice connects").await;
+    wait_for_connected(&call_states_b, "bob connects").await;
+
+    // Park Alice's statistics collector inside `post` so it cannot observe its
+    // cancellation once the call ends.
+    park_a.arm();
+    tokio::time::timeout(Duration::from_secs(10), park_a.gate.wait_entered())
+        .await
+        .expect("alice's statistics collector parks inside `post` once armed");
+
+    // Bob hangs up; Alice's controller exits on the Goodbye and her teardown
+    // blocks on the statistics join with the slot still held.
+    client_b.telepathy.end_call().await;
+    wait_for_log_line(
+        &["call_controller_result"],
+        "alice's call controller exits on bob's goodbye",
+    )
+    .await;
+
+    // Bounded window for the terminal state the frontend needs.
+    let window = Duration::from_secs(3);
+    let deadline = tokio::time::Instant::now() + window;
+    loop {
+        if call_state_snapshot(&call_states_a)
+            .iter()
+            .any(is_call_ended)
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "call-video-1: alice must observe CallEnded after bob hung up even while her +             frontend stops answering statistics posts; observed {:?}, slot {:?}",
+            call_state_snapshot(&call_states_a),
+            client_a.telepathy.call_slot().snapshot().state
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_call_slot_idle_after_teardown(&client_a).await;
+
+    shutdown_guard.disarm();
+    drop(shutdown_guard);
+    client_a.telepathy.shutdown().await;
+    client_b.telepathy.shutdown().await;
+}
+
+async fn assert_call_slot_idle_after_teardown(
+    client: &ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let state = client.telepathy.call_slot().snapshot().state;
+        if state == CallSlotState::Idle {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "call-video-1: the call slot must be released after the remote hang-up even while \
+             the frontend stops answering statistics posts; slot {state:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 

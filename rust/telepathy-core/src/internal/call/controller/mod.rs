@@ -593,5 +593,6 @@ pub(crate) fn session_stopped_notice() -> (String, bool) {
     (message.into_string(), false)
 }
 
-#[cfg(all(test, feature = "native"))]
+#[cfg(test)]
+#[cfg(feature = "native")]
 mod tests;

@@ -51,6 +51,8 @@ const OFFER: u64 = 0x7d1c_90ab_4e26_b358;
 /// `GoodbyeReason::None`, the reason of a plain hang-up.
 const HUNG_UP: u32 = 3;
 
+type TimelineClient = RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>;
+
 /// A video offer from a newer version, which the client answers with a rejection.
 #[derive(Writable)]
 struct NewerVideoEnvelope {
@@ -151,6 +153,123 @@ impl ScriptedContact {
         timeout(PROMPTLY, self.client.telepathy.shutdown())
             .await
             .expect("shutdown must not wait for the peer to read");
+    }
+}
+
+/// Every manager state and session status in the order the frontend is told.
+#[derive(Clone, Default)]
+struct Timeline(Arc<Mutex<Vec<(Instant, String)>>>);
+
+impl Timeline {
+    fn record(&self, event: String) {
+        self.0.lock().unwrap().push((Instant::now(), event));
+    }
+
+    fn snapshot(&self) -> Vec<(Instant, String)> {
+        self.0.lock().unwrap().clone()
+    }
+
+    fn callbacks(&self) -> RecordingEvents {
+        let (statuses, managers) = (self.clone(), self.clone());
+        RecordingEvents {
+            session_status: Some(observe(move |(status, _): (SessionStatus, PublicKey)| {
+                statuses.record(format!("session {status:?}"));
+                Box::pin(async {})
+            })),
+            manager_state: Some(observe(move |state: ManagerState| {
+                managers.record(format!("manager {state:?}"));
+                Box::pin(async {})
+            })),
+            call_state: None,
+            call_events: Default::default(),
+            video_lifecycle: None,
+            message_received: None,
+            prompts: PromptAnswers::default(),
+            fail_prompts: false,
+            incoming_call: None,
+            incoming_call_closed: None,
+            statistics: None,
+            exact_lifecycle: None,
+        }
+    }
+
+    /// The Connected statuses told after `marker` and before the next manager state,
+    /// with how long after the marker each came.
+    fn connected_after(&self, marker: &str) -> Vec<Duration> {
+        let events = self.snapshot();
+        let mut found = Vec::new();
+        for (index, (marked_at, _)) in events
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, event))| event == marker)
+        {
+            found.extend(
+                events[index + 1..]
+                    .iter()
+                    .take_while(|(_, event)| !event.starts_with("manager"))
+                    .filter(|(_, event)| event.starts_with("session Connected"))
+                    .map(|(at, _)| *at - *marked_at),
+            );
+        }
+        found
+    }
+}
+
+/// A contact whose first connection never opened its stream, so that session ended by
+/// itself and the contact's second connection took over.
+struct TakenOver {
+    timeline: Timeline,
+    client: TimelineClient,
+    contact: Contact,
+    endpoint: Endpoint,
+    /// Held open, because dropping it would close it.
+    _abandoned: Connection,
+    current: (Connection, ScriptedSend, ScriptedRecv),
+}
+
+impl TakenOver {
+    async fn new(window: u32) -> Self {
+        init_test_tracing();
+        let (client_key, contact_key) = loop {
+            let keys = (SecretKey::generate(), SecretKey::generate());
+            if keys.0.public() < keys.1.public() {
+                break keys;
+            }
+        };
+        let client_id = client_key.public();
+        let contact =
+            Contact::new("Nadia Okonkwo".into(), contact_key.public().to_string()).unwrap();
+        let peer = contact.get_peer_id();
+        let timeline = Timeline::default();
+        let client = timeline_client(&timeline, client_key, vec![contact.clone()]).await;
+        let endpoint = bind_scripted_peer(shared_relay_map(), contact_key).await;
+        let abandoned = endpoint.connect(client_id, SESSION_ALPN).await.unwrap();
+        timeout(PROMPTLY, async {
+            while client.session_id(&peer).await.is_none() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the silent connection becomes the session");
+        let current = open_scripted_session_with_window(&endpoint, client_id, window).await;
+        for event in [
+            "session_stream_never_opened",
+            "session_collision_candidate_promoted",
+        ] {
+            wait_for_log_line(
+                &[event, &peer.to_string()],
+                "the second connection takes over",
+            )
+            .await;
+        }
+        Self {
+            timeline,
+            client,
+            contact,
+            endpoint,
+            _abandoned: abandoned,
+            current,
+        }
     }
 }
 
@@ -605,67 +724,6 @@ async fn a_hang_up_ends_a_call_left_to_a_silent_connection() {
     peer.shut_down_promptly().await;
 }
 
-/// Every manager state and session status in the order the frontend is told.
-#[derive(Clone, Default)]
-struct Timeline(Arc<Mutex<Vec<(Instant, String)>>>);
-
-impl Timeline {
-    fn record(&self, event: String) {
-        self.0.lock().unwrap().push((Instant::now(), event));
-    }
-
-    fn snapshot(&self) -> Vec<(Instant, String)> {
-        self.0.lock().unwrap().clone()
-    }
-
-    fn callbacks(&self) -> RecordingEvents {
-        let (statuses, managers) = (self.clone(), self.clone());
-        RecordingEvents {
-            session_status: Some(observe(move |(status, _): (SessionStatus, PublicKey)| {
-                statuses.record(format!("session {status:?}"));
-                Box::pin(async {})
-            })),
-            manager_state: Some(observe(move |state: ManagerState| {
-                managers.record(format!("manager {state:?}"));
-                Box::pin(async {})
-            })),
-            call_state: None,
-            call_events: Default::default(),
-            video_lifecycle: None,
-            message_received: None,
-            prompts: PromptAnswers::default(),
-            fail_prompts: false,
-            incoming_call: None,
-            incoming_call_closed: None,
-            statistics: None,
-            exact_lifecycle: None,
-        }
-    }
-
-    /// The Connected statuses told after `marker` and before the next manager state,
-    /// with how long after the marker each came.
-    fn connected_after(&self, marker: &str) -> Vec<Duration> {
-        let events = self.snapshot();
-        let mut found = Vec::new();
-        for (index, (marked_at, _)) in events
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, event))| event == marker)
-        {
-            found.extend(
-                events[index + 1..]
-                    .iter()
-                    .take_while(|(_, event)| !event.starts_with("manager"))
-                    .filter(|(_, event)| event.starts_with("session Connected"))
-                    .map(|(at, _)| *at - *marked_at),
-            );
-        }
-        found
-    }
-}
-
-type TimelineClient = RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>;
-
 async fn timeline_client(
     timeline: &Timeline,
     key: SecretKey,
@@ -686,64 +744,6 @@ async fn timeline_client(
     );
     start_ready_manager(&mut client, &key, &contacts).await;
     client
-}
-
-/// A contact whose first connection never opened its stream, so that session ended by
-/// itself and the contact's second connection took over.
-struct TakenOver {
-    timeline: Timeline,
-    client: TimelineClient,
-    contact: Contact,
-    endpoint: Endpoint,
-    /// Held open, because dropping it would close it.
-    _abandoned: Connection,
-    current: (Connection, ScriptedSend, ScriptedRecv),
-}
-
-impl TakenOver {
-    async fn new(window: u32) -> Self {
-        init_test_tracing();
-        let (client_key, contact_key) = loop {
-            let keys = (SecretKey::generate(), SecretKey::generate());
-            if keys.0.public() < keys.1.public() {
-                break keys;
-            }
-        };
-        let client_id = client_key.public();
-        let contact =
-            Contact::new("Nadia Okonkwo".into(), contact_key.public().to_string()).unwrap();
-        let peer = contact.get_peer_id();
-        let timeline = Timeline::default();
-        let client = timeline_client(&timeline, client_key, vec![contact.clone()]).await;
-        let endpoint = bind_scripted_peer(shared_relay_map(), contact_key).await;
-        let abandoned = endpoint.connect(client_id, SESSION_ALPN).await.unwrap();
-        timeout(PROMPTLY, async {
-            while client.session_id(&peer).await.is_none() {
-                sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the silent connection becomes the session");
-        let current = open_scripted_session_with_window(&endpoint, client_id, window).await;
-        for event in [
-            "session_stream_never_opened",
-            "session_collision_candidate_promoted",
-        ] {
-            wait_for_log_line(
-                &[event, &peer.to_string()],
-                "the second connection takes over",
-            )
-            .await;
-        }
-        Self {
-            timeline,
-            client,
-            contact,
-            endpoint,
-            _abandoned: abandoned,
-            current,
-        }
-    }
 }
 
 /// SESS-06: once a contact's last session has ended, the contact stays offline.

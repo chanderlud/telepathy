@@ -59,20 +59,6 @@ const PROMPTLY: Duration = Duration::from_secs(5);
 
 type Harness = ClientHarness<CallbackCapturingAudioHost>;
 
-/// Two identities, the lower one first.
-fn ordered_keys() -> (SecretKey, SecretKey) {
-    let (first, second) = (SecretKey::generate(), SecretKey::generate());
-    if first.public() < second.public() {
-        (first, second)
-    } else {
-        (second, first)
-    }
-}
-
-fn audio_host() -> CallbackCapturingAudioHost {
-    CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
-}
-
 /// A real callee and a scripted caller, its only contact, with one session open.
 struct ScriptedCall {
     callee: Harness,
@@ -418,6 +404,69 @@ impl ScriptedCall {
         self.callee.telepathy.shutdown().await;
         self.endpoint.close().await;
     }
+}
+
+impl ScriptedCall {
+    fn room_joins(&self) -> usize {
+        self.count(|state| matches!(state, CallState::RoomJoin(_)))
+    }
+
+    /// Checks that the frontend heard one thing: the peer is busy.
+    fn assert_only_heard_busy(&self) {
+        let states = call_state_snapshot(&self.states);
+        assert!(
+            matches!(
+                states.as_slice(),
+                [CallState::CallEnded(message, true)] if message == "Søren Kierkegård is busy"
+            ),
+            "the user must only hear that the peer is busy: {states:?}"
+        );
+    }
+
+    /// Checks that for a moment the app says nothing but its room offer again, which
+    /// the member that dials a room repeats for a member that has not joined.
+    async fn assert_only_offers_its_room_again(&mut self) {
+        let until = Instant::now() + Duration::from_millis(500);
+        while let Some(message) = read_scripted_control_within(
+            &mut self.recv,
+            until.saturating_duration_since(Instant::now()),
+        )
+        .await
+        {
+            assert!(
+                matches!(
+                    message,
+                    ScriptedControl::Hello {
+                        room_hash: Some(_),
+                        ..
+                    }
+                ),
+                "the app must only offer its room again: {message:?}"
+            );
+        }
+    }
+
+    /// Checks that the app says nothing more for a moment.
+    async fn assert_silent(&mut self) {
+        assert_eq!(
+            read_scripted_control_within(&mut self.recv, Duration::from_millis(500)).await,
+            None
+        );
+    }
+}
+
+/// Two identities, the lower one first.
+fn ordered_keys() -> (SecretKey, SecretKey) {
+    let (first, second) = (SecretKey::generate(), SecretKey::generate());
+    if first.public() < second.public() {
+        (first, second)
+    } else {
+        (second, first)
+    }
+}
+
+fn audio_host() -> CallbackCapturingAudioHost {
+    CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1383,55 +1432,6 @@ async fn offer_room(call: &mut ScriptedCall) -> (u64, u64) {
         {
             return (room_hash, offer_id);
         }
-    }
-}
-
-impl ScriptedCall {
-    fn room_joins(&self) -> usize {
-        self.count(|state| matches!(state, CallState::RoomJoin(_)))
-    }
-
-    /// Checks that the frontend heard one thing: the peer is busy.
-    fn assert_only_heard_busy(&self) {
-        let states = call_state_snapshot(&self.states);
-        assert!(
-            matches!(
-                states.as_slice(),
-                [CallState::CallEnded(message, true)] if message == "Søren Kierkegård is busy"
-            ),
-            "the user must only hear that the peer is busy: {states:?}"
-        );
-    }
-
-    /// Checks that for a moment the app says nothing but its room offer again, which
-    /// the member that dials a room repeats for a member that has not joined.
-    async fn assert_only_offers_its_room_again(&mut self) {
-        let until = Instant::now() + Duration::from_millis(500);
-        while let Some(message) = read_scripted_control_within(
-            &mut self.recv,
-            until.saturating_duration_since(Instant::now()),
-        )
-        .await
-        {
-            assert!(
-                matches!(
-                    message,
-                    ScriptedControl::Hello {
-                        room_hash: Some(_),
-                        ..
-                    }
-                ),
-                "the app must only offer its room again: {message:?}"
-            );
-        }
-    }
-
-    /// Checks that the app says nothing more for a moment.
-    async fn assert_silent(&mut self) {
-        assert_eq!(
-            read_scripted_control_within(&mut self.recv, Duration::from_millis(500)).await,
-            None
-        );
     }
 }
 

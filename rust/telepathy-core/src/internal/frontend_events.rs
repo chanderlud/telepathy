@@ -90,26 +90,6 @@ pub(crate) struct FrontendEvents {
     inner: Arc<Inner>,
 }
 
-struct Inner {
-    sender: UnboundedSender<Dispatch>,
-    /// The dispatcher until its first use. The handle can be built on a thread
-    /// without an async runtime (the Flutter constructor is synchronous), so the
-    /// task is spawned by the first emission, which always runs on the runtime.
-    unstarted: Mutex<Option<Dispatcher>>,
-}
-
-enum Dispatch {
-    Deliver {
-        observation: Observation,
-        answered: Option<oneshot::Sender<()>>,
-        /// Hears of a handler that failed.
-        failed: Option<oneshot::Sender<()>>,
-        cancellation: Option<CancellationToken>,
-        charge: Option<ChatCharge>,
-    },
-    Flush(oneshot::Sender<()>),
-}
-
 impl FrontendEvents {
     /// Creates the dispatcher that delivers to `on_event`. It exits once every
     /// `FrontendEvents` handle is dropped and every delivery it started has
@@ -274,17 +254,56 @@ impl FrontendEvents {
     }
 }
 
+#[cfg(test)]
+impl FrontendEvents {
+    pub(crate) fn recorded() -> (Self, Heard) {
+        let (sender, receiver) = unbounded_channel();
+        let inner = Arc::new(Inner {
+            sender,
+            unstarted: Mutex::new(None),
+        });
+        let heard = Heard {
+            receiver,
+            states: Vec::new(),
+            shown: HashMap::new(),
+            closed: Vec::new(),
+        };
+        (Self { inner }, heard)
+    }
+}
+
+#[cfg(test)]
+impl Default for FrontendEvents {
+    /// Observations nobody hears.
+    fn default() -> Self {
+        Self::recorded().0
+    }
+}
+
+struct Inner {
+    sender: UnboundedSender<Dispatch>,
+    /// The dispatcher until its first use. The handle can be built on a thread
+    /// without an async runtime (the Flutter constructor is synchronous), so the
+    /// task is spawned by the first emission, which always runs on the runtime.
+    unstarted: Mutex<Option<Dispatcher>>,
+}
+
+enum Dispatch {
+    Deliver {
+        observation: Observation,
+        answered: Option<oneshot::Sender<()>>,
+        /// Hears of a handler that failed.
+        failed: Option<oneshot::Sender<()>>,
+        cancellation: Option<CancellationToken>,
+        charge: Option<ChatCharge>,
+    },
+    Flush(oneshot::Sender<()>),
+}
+
 /// The chat deliveries of one direct call that the frontend has not answered.
 #[derive(Clone, Default)]
 pub(crate) struct ChatBacklog {
     inner: Arc<BacklogState>,
-}
-
-#[derive(Default)]
-struct BacklogState {
-    messages: AtomicUsize,
-    bytes: AtomicUsize,
-    overflowed: CancellationToken,
 }
 
 impl ChatBacklog {
@@ -321,6 +340,13 @@ impl ChatBacklog {
     }
 }
 
+#[derive(Default)]
+struct BacklogState {
+    messages: AtomicUsize,
+    bytes: AtomicUsize,
+    overflowed: CancellationToken,
+}
+
 /// One unanswered chat delivery. Dropping it, when the frontend answers or the
 /// delivery is abandoned, returns its share of the backlog.
 struct ChatCharge {
@@ -332,6 +358,64 @@ impl Drop for ChatCharge {
     fn drop(&mut self) {
         self.backlog.messages.fetch_sub(1, AcqRel);
         self.backlog.bytes.fetch_sub(self.bytes, AcqRel);
+    }
+}
+
+/// Everything the frontend would hear, in order, for tests that need no dispatcher.
+#[cfg(test)]
+pub(crate) struct Heard {
+    receiver: UnboundedReceiver<Dispatch>,
+    states: Vec<CallState>,
+    shown: HashMap<CallId, Option<oneshot::Sender<()>>>,
+    closed: Vec<CallId>,
+}
+
+#[cfg(test)]
+impl Heard {
+    fn collect(&mut self) {
+        while let Ok(dispatch) = self.receiver.try_recv() {
+            let Dispatch::Deliver {
+                observation,
+                failed,
+                ..
+            } = dispatch
+            else {
+                continue;
+            };
+            match observation {
+                Observation::Call(_, state) => self.states.push(state),
+                Observation::IncomingCall(call) => {
+                    self.shown.insert(CallId(call.prompt_id), failed);
+                }
+                Observation::IncomingCallClosed(call) => self.closed.push(call),
+                _ => {}
+            }
+        }
+    }
+
+    /// The call states emitted since the last look.
+    pub(crate) fn call_states(&mut self) -> Vec<CallState> {
+        self.collect();
+        std::mem::take(&mut self.states)
+    }
+
+    /// How many prompts the frontend was asked to show.
+    pub(crate) fn prompts_shown(&mut self) -> usize {
+        self.collect();
+        self.shown.len()
+    }
+
+    /// Whether the frontend was told to close the prompt of `call`.
+    pub(crate) fn is_closed(&mut self, call: CallId) -> bool {
+        self.collect();
+        self.closed.contains(&call)
+    }
+
+    /// The frontend fails to show the prompt of `call`.
+    pub(crate) fn fail_prompt(&mut self, call: CallId) {
+        self.collect();
+        let failed = self.shown.get_mut(&call).and_then(Option::take);
+        let _ = failed.expect("the prompt is shown").send(());
     }
 }
 
@@ -469,99 +553,21 @@ async fn deliver(
     }
 }
 
-/// Everything the frontend would hear, in order, for tests that need no dispatcher.
-#[cfg(test)]
-pub(crate) struct Heard {
-    receiver: UnboundedReceiver<Dispatch>,
-    states: Vec<CallState>,
-    shown: HashMap<CallId, Option<oneshot::Sender<()>>>,
-    closed: Vec<CallId>,
-}
-
-#[cfg(test)]
-impl Heard {
-    fn collect(&mut self) {
-        while let Ok(dispatch) = self.receiver.try_recv() {
-            let Dispatch::Deliver {
-                observation,
-                failed,
-                ..
-            } = dispatch
-            else {
-                continue;
-            };
-            match observation {
-                Observation::Call(_, state) => self.states.push(state),
-                Observation::IncomingCall(call) => {
-                    self.shown.insert(CallId(call.prompt_id), failed);
-                }
-                Observation::IncomingCallClosed(call) => self.closed.push(call),
-                _ => {}
-            }
-        }
-    }
-
-    /// The call states emitted since the last look.
-    pub(crate) fn call_states(&mut self) -> Vec<CallState> {
-        self.collect();
-        std::mem::take(&mut self.states)
-    }
-
-    /// How many prompts the frontend was asked to show.
-    pub(crate) fn prompts_shown(&mut self) -> usize {
-        self.collect();
-        self.shown.len()
-    }
-
-    /// Whether the frontend was told to close the prompt of `call`.
-    pub(crate) fn is_closed(&mut self, call: CallId) -> bool {
-        self.collect();
-        self.closed.contains(&call)
-    }
-
-    /// The frontend fails to show the prompt of `call`.
-    pub(crate) fn fail_prompt(&mut self, call: CallId) {
-        self.collect();
-        let failed = self.shown.get_mut(&call).and_then(Option::take);
-        let _ = failed.expect("the prompt is shown").send(());
-    }
-}
-
-#[cfg(test)]
-impl FrontendEvents {
-    pub(crate) fn recorded() -> (Self, Heard) {
-        let (sender, receiver) = unbounded_channel();
-        let inner = Arc::new(Inner {
-            sender,
-            unstarted: Mutex::new(None),
-        });
-        let heard = Heard {
-            receiver,
-            states: Vec::new(),
-            shown: HashMap::new(),
-            closed: Vec::new(),
-        };
-        (Self { inner }, heard)
-    }
-}
-
-#[cfg(test)]
-impl Default for FrontendEvents {
-    /// Observations nobody hears.
-    fn default() -> Self {
-        Self::recorded().0
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    #[cfg(feature = "flutter")]
+    use crate::flutter::frontend_handler;
     use crate::internal::callbacks::EventAnswer;
     use crate::types::{
         VideoLifecycleEvent, VideoPhase, VideoRole, VideoSessionId, VideoSessionIdentity,
         VideoSource,
     };
+    #[cfg(feature = "flutter")]
+    use chrono::Local;
     use iroh::SecretKey;
+    #[cfg(feature = "flutter")]
+    use std::sync::Mutex as StdMutex;
     use std::sync::atomic::Ordering::SeqCst;
     use std::time::Duration;
     use tokio::sync::Semaphore;
@@ -704,19 +710,10 @@ pub(crate) mod tests {
         assert_eq!(*heard.lock().unwrap(), ["Active", "Terminal"]);
         assert_eq!(states.lock().unwrap().len(), 1);
     }
-}
-
-#[cfg(all(test, feature = "flutter"))]
-mod flutter_tests {
-    use super::*;
-    use crate::flutter::frontend_handler;
-    use chrono::Local;
-    use iroh::SecretKey;
-    use std::sync::Mutex as StdMutex;
-    use tokio::sync::Semaphore;
 
     /// A contact sends a file and a message, then hangs up. Dart is still saving the
     /// file when the message and the end of the call arrive.
+    #[cfg(feature = "flutter")]
     #[tokio::test]
     async fn a_message_reaches_dart_before_the_end_of_its_call() {
         let heard = Arc::new(StdMutex::new(Vec::new()));

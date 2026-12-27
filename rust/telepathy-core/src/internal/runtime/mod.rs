@@ -5,42 +5,6 @@ mod peer_crypto;
 pub(crate) mod retry;
 pub(crate) mod room_dials;
 
-pub use intent::PreparedIdentitySwitch;
-pub(crate) use intent::{
-    DialQueue, PeerScope, ReadyRuntime, RuntimeIntent, RuntimeReadiness, RuntimeSnapshot,
-};
-pub(crate) use manager::ManagerHandle;
-pub use manager::ManagerRestart;
-
-#[cfg(all(feature = "flutter", not(target_family = "wasm")))]
-pub(crate) use flutter_rust_bridge::JoinHandle;
-use std::future::Future;
-#[cfg(all(feature = "native", not(feature = "flutter")))]
-pub(crate) use tokio::task::JoinHandle;
-#[cfg(all(feature = "flutter", target_family = "wasm"))]
-pub(crate) use web_task::{JoinHandle, spawn_local_task};
-
-pub(crate) fn spawn_task<F, T>(future: F) -> JoinHandle<T>
-where
-    F: Future<Output = T> + Send + 'static,
-    T: Send + 'static,
-{
-    #[cfg(all(feature = "flutter", not(target_family = "wasm")))]
-    {
-        flutter_rust_bridge::spawn(future)
-    }
-
-    #[cfg(all(feature = "flutter", target_family = "wasm"))]
-    {
-        spawn_local_task(future)
-    }
-
-    #[cfg(all(feature = "native", not(feature = "flutter")))]
-    {
-        tokio::spawn(future)
-    }
-}
-
 /// Tasks for the browser build.
 ///
 /// flutter_rust_bridge's web `spawn` panics when a task finishes after its
@@ -88,5 +52,41 @@ mod web_task {
             let _ = sender.send(future.await);
         });
         JoinHandle(receiver)
+    }
+}
+
+pub use intent::PreparedIdentitySwitch;
+pub(crate) use intent::{
+    DialQueue, PeerScope, ReadyRuntime, RuntimeIntent, RuntimeReadiness, RuntimeSnapshot,
+};
+pub(crate) use manager::ManagerHandle;
+pub use manager::ManagerRestart;
+
+#[cfg(all(feature = "flutter", not(target_family = "wasm")))]
+pub(crate) use flutter_rust_bridge::JoinHandle;
+use std::future::Future;
+#[cfg(all(feature = "native", not(feature = "flutter")))]
+pub(crate) use tokio::task::JoinHandle;
+#[cfg(all(feature = "flutter", target_family = "wasm"))]
+pub(crate) use web_task::{JoinHandle, spawn_local_task};
+
+pub(crate) fn spawn_task<F, T>(future: F) -> JoinHandle<T>
+where
+    F: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    #[cfg(all(feature = "flutter", not(target_family = "wasm")))]
+    {
+        flutter_rust_bridge::spawn(future)
+    }
+
+    #[cfg(all(feature = "flutter", target_family = "wasm"))]
+    {
+        spawn_local_task(future)
+    }
+
+    #[cfg(all(feature = "native", not(feature = "flutter")))]
+    {
+        tokio::spawn(future)
     }
 }

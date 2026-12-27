@@ -41,16 +41,6 @@ impl std::fmt::Display for GoodbyeReason {
     }
 }
 
-/// Why a callee answered an offer with [`ProtocolMessage::Reject`].
-#[derive(Readable, Writable, Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RejectReason {
-    /// The callee declined the offer, or could not take it (an invalid offer, or a
-    /// room offer for a room it is not in).
-    Declined,
-    /// The callee's prompt expired before the user answered.
-    Unanswered,
-}
-
 impl From<&Error> for GoodbyeReason {
     fn from(error: &Error) -> Self {
         if error.is_session_stopped() {
@@ -63,6 +53,16 @@ impl From<&Error> for GoodbyeReason {
             Self::Error
         }
     }
+}
+
+/// Why a callee answered an offer with [`ProtocolMessage::Reject`].
+#[derive(Readable, Writable, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RejectReason {
+    /// The callee declined the offer, or could not take it (an invalid offer, or a
+    /// room offer for a room it is not in).
+    Declined,
+    /// The callee's prompt expired before the user answered.
+    Unanswered,
 }
 
 #[derive(Readable, Writable, Clone)]
