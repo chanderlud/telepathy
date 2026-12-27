@@ -1,4 +1,4 @@
-use crate::events::Event;
+use crate::events::{Event, OutputTurn};
 use crate::stalls::{StallKind, StallTarget, Stalls};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -15,9 +15,11 @@ pub struct Hub {
     pub contacts: Arc<RwLock<HashMap<String, Contact>>>,
     /// join_room commands dispatched with wait: false, keyed by command id.
     pub detached_joins: Arc<StdMutex<HashMap<String, AbortHandle>>>,
-    /// Admits one chat message at a time to the output. The others wait in
-    /// their handler, where the core still counts them against the call.
+    /// Each of these admits one line of its kind at a time to the output. The others
+    /// wait in their handler, where the core still holds them back.
     chat_output: Arc<Semaphore>,
+    statistics_output: Arc<Semaphore>,
+    video_output: Arc<Semaphore>,
     stalls: Stalls,
 }
 
@@ -29,6 +31,8 @@ impl Hub {
             contacts: Arc::new(RwLock::new(HashMap::new())),
             detached_joins: Arc::default(),
             chat_output: Arc::new(Semaphore::new(1)),
+            statistics_output: Arc::new(Semaphore::new(1)),
+            video_output: Arc::new(Semaphore::new(1)),
         }
     }
 
@@ -40,12 +44,16 @@ impl Hub {
         let contacts = Arc::clone(&self.contacts);
         let tx = self.event_tx.clone();
         let chat_output = Arc::clone(&self.chat_output);
+        let statistics_output = Arc::clone(&self.statistics_output);
+        let video_output = Arc::clone(&self.video_output);
         let stalls = self.stalls.clone();
         Arc::new(move |event| {
-            let (contacts, tx, chat_output, stalls) = (
+            let (contacts, tx, chat_output, statistics_output, video_output, stalls) = (
                 contacts.clone(),
                 tx.clone(),
                 chat_output.clone(),
+                statistics_output.clone(),
+                video_output.clone(),
                 stalls.clone(),
             );
             Box::pin(async move {
@@ -95,14 +103,15 @@ impl Hub {
                     }
                     CoreEvent::Statistics(stats) => {
                         stalls.hold(StallKind::Statistics, StallTarget::Any).await;
-                        let _ = tx.send(Event::from(stats));
+                        if let Some(output_turn) = output_turn(statistics_output).await {
+                            let _ = tx.send(Event::statistics(stats, output_turn));
+                        }
                     }
                     CoreEvent::Chat(message) => {
                         stalls
                             .hold(StallKind::MessageReceived, StallTarget::Any)
                             .await;
-                        // Nothing closes the semaphore.
-                        if let Ok(permit) = chat_output.acquire_owned().await {
+                        if let Some(output_turn) = output_turn(chat_output).await {
                             let ReceivedChat {
                                 call_id,
                                 peer_id,
@@ -116,7 +125,7 @@ impl Hub {
                                 peer: peer_id,
                                 time,
                                 attachments,
-                                output_turn: Arc::new(permit),
+                                output_turn,
                             });
                         }
                     }
@@ -129,11 +138,19 @@ impl Hub {
                         let _ = tx.send(Event::ManagerActive(state));
                     }
                     CoreEvent::Video(event) => {
-                        let _ = tx.send(Event::VideoLifecycle { event });
+                        if let Some(output_turn) = output_turn(video_output).await {
+                            let _ = tx.send(Event::VideoLifecycle { event, output_turn });
+                        }
                     }
                 }
                 Ok(())
             }) as EventAnswer
         })
     }
+}
+
+/// Waits until the previous line of this kind is written.
+async fn output_turn(lines: Arc<Semaphore>) -> Option<OutputTurn> {
+    // Nothing closes the semaphore.
+    lines.acquire_owned().await.ok().map(Arc::new)
 }

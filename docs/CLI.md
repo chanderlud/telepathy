@@ -235,7 +235,9 @@ number its `accept_call_prompt` carried as `request_id`.
 
 #### `statistics`
 
-Emitted periodically during a call.
+Emitted periodically during a call. The next sample is taken from the core only
+once this line is written, so a reader that falls behind gets fewer samples
+instead of a growing queue.
 Fields are flat (not nested):
 
 ```json
@@ -260,6 +262,7 @@ another type first, and messages still waiting at shutdown are not printed.
 Each event identifies a video attempt by its peer ID and 16-byte session ID.
 `role` describes the local peer (`Sender` or `Receiver`). A share enters
 `Active` when media startup succeeds. Its `Terminal` event includes the reason it ended.
+The next video event is taken from the core only once this line is written.
 
 ```json
 {"kind":"event","type":"video_lifecycle","event":{"identity":{"peer_id":"d8f8e38461a0f93fa52ea93ad61734b64b8c7b94348d3044162f63c48a8c1d11","session_id":[15,12,98,46,92,187,72,6,157,99,114,113,212,7,129,50]},"role":"Sender","source":"Display","phase":"Active","terminal_reason":null}}
