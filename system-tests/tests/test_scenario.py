@@ -587,6 +587,53 @@ async def test_unknown_actor_fails(step: dict) -> None:
     assert alice.sent == []
 
 
+# A scenario that checks nothing passes, so a misspelled key must not be skipped.
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        {"name": "no steps"},
+        {"name": "empty", "steps": []},
+        {"name": "misspelled", "stpes": [{"actor": "alice", "send": {"cmd": "end_call"}}]},
+        _steps({"actor": "alice", "expect_evnt": {"type": "call_state", "timeout": 1.0}}),
+        _steps({"actor": "alice", "send": {"cmd": "end_call"}, "expect_akc": {"ok": False}}),
+        _steps({"actor": "alice"}),
+        _steps({"actor": "alice", "expect_ack": {"ok": True}}),
+        _steps({"actor": "alice", "expect_event": {"type": "ready", "timeuot": 1.0}}),
+        _steps({"actor": "alice", "expect_absent": {"tpye": "ready", "timeout": 0}}),
+        _steps({"concurrent": [{"actor": "alice", "expect_ack": {"ok": True}}]}),
+        _steps(
+            {"concurrent": [{"actor": "alice", "send": {"cmd": "end_call"}, "expect_event": {}}]}
+        ),
+        _steps({"sleep": 0, "actor": "alice", "send": {"cmd": "end_call"}}),
+        _steps({"actor": "alice", "send": {"cmd": "end_call"}}),
+        _steps({"concurrent": [{"actor": "alice", "send": {"cmd": "end_call"}}]}),
+    ],
+    ids=[
+        "no steps",
+        "empty steps",
+        "misspelled steps",
+        "misspelled expect_event",
+        "misspelled expect_ack",
+        "step without an action",
+        "expect_ack without send",
+        "misspelled event field",
+        "misspelled absent field",
+        "concurrent without send",
+        "concurrent with an event",
+        "sleep with a send",
+        "send without expect_ack",
+        "concurrent send without expect_ack",
+    ],
+)
+async def test_scenario_with_a_part_the_runner_would_skip_fails(scenario: dict) -> None:
+    alice = _ScriptedActor()
+    alice.emit({"type": "ready", "version": "0.1.0"})
+
+    with pytest.raises(AssertionError, match="scenario"):
+        await _run(scenario, alice=alice)
+    assert alice.sent == [], "nothing runs before the whole scenario is checked"
+
+
 
 async def test_expect_absent_step_covers_everything_since_the_last_awaited_event() -> None:
     # The call ends in the same read as it connects, before the absence step starts.

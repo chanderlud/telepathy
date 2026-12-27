@@ -14,6 +14,9 @@ from .process import CliProcess
 class ScenarioRunner:
     _VAR_PATTERN = re.compile(r"\$\{([^}]+)\}")
     _DEFAULT_SEND_TIMEOUT_SECONDS = 20.0
+    _STEP_KEYS = {"actor", "send", "send_timeout", "expect_ack", "expect_event", "expect_absent"}
+    _CONCURRENT_STEP_KEYS = {"actor", "send", "send_timeout", "expect_ack"}
+    _EVENT_KEYS = {"type", "timeout", "match"}
 
     def __init__(self) -> None:
         self._variables: dict[str, Any] = {}
@@ -25,17 +28,85 @@ class ScenarioRunner:
         with scenario_path.open("r", encoding="utf-8") as handle:
             return yaml.safe_load(handle)
 
+    def check(self, scenario: Any) -> None:
+        """Fails for a scenario with a part that `run` would skip, such as a misspelled
+        key. A scenario that checks nothing would pass."""
+        if not isinstance(scenario, dict):
+            raise AssertionError("scenario is malformed: it is not a mapping")
+        problems = [
+            f"unknown key {key!r}"
+            for key in scenario
+            if key not in ("name", "steps") and not str(key).startswith("x-")
+        ]
+        steps = scenario.get("steps")
+        if not isinstance(steps, list) or not steps:
+            problems.append("it has no steps")
+            steps = []
+        for number, step in enumerate(steps, start=1):
+            problem = self._step_problem(step)
+            if problem is not None:
+                problems.append(f"step {number} {problem}")
+        if problems:
+            raise AssertionError("scenario is malformed: " + "; ".join(problems))
+
+    def _step_problem(self, step: Any) -> str | None:
+        if not isinstance(step, dict):
+            return "is not a mapping"
+        for action in ("concurrent", "restart_actor", "sleep"):
+            if action in step:
+                if len(step) > 1:
+                    return f"has keys beside {action!r}"
+                if action == "concurrent":
+                    return self._concurrent_step_problem(step[action])
+                return None
+
+        unknown = sorted(set(step) - self._STEP_KEYS)
+        if unknown:
+            return f"has unknown keys {unknown}"
+        if "actor" not in step:
+            return "names no actor"
+        if "send" not in step:
+            if "expect_ack" in step or "send_timeout" in step:
+                return "expects an ack without a send"
+            if "expect_event" not in step and "expect_absent" not in step:
+                return "does nothing"
+        elif "expect_ack" not in step:
+            return "sends without an expect_ack"
+        for key in ("expect_event", "expect_absent"):
+            if key in step:
+                spec = step[key]
+                if not isinstance(spec, dict):
+                    return f"has an {key} that is not a mapping"
+                unknown = sorted(set(spec) - self._EVENT_KEYS)
+                if unknown:
+                    return f"has unknown {key} keys {unknown}"
+        return None
+
+    def _concurrent_step_problem(self, substeps: Any) -> str | None:
+        if not isinstance(substeps, list) or not substeps:
+            return "lists no concurrent steps"
+        for substep in substeps:
+            if not isinstance(substep, dict):
+                return "has a concurrent step that is not a mapping"
+            unknown = sorted(set(substep) - self._CONCURRENT_STEP_KEYS)
+            if unknown:
+                return f"has unknown concurrent keys {unknown}"
+            missing = sorted({"actor", "send", "expect_ack"} - set(substep))
+            if missing:
+                return f"has a concurrent step without {missing}"
+        return None
+
     async def run(
         self,
         scenario: dict[str, Any],
         actors: dict[str, CliProcess],
         initial_variables: dict[str, Any] | None = None,
     ) -> None:
+        self.check(scenario)
         if initial_variables:
             self._variables.update(initial_variables)
 
-        steps = scenario.get("steps", [])
-        for step in steps:
+        for step in scenario["steps"]:
             if "concurrent" in step:
                 await self._run_concurrent_step(step["concurrent"], actors)
                 continue
@@ -128,7 +199,7 @@ class ScenarioRunner:
                 f"{send_timeout:.1f}s.\n{diagnostics}"
             ) from exc
         self._capture(actor_name, response)
-        expected = self._resolve(step.get("expect_ack", {}))
+        expected = self._resolve(step["expect_ack"])
         try:
             self._assert_subset(expected, response, f"{actor_name} send response")
         except Exception as exc:
@@ -148,7 +219,7 @@ class ScenarioRunner:
                 raise AssertionError(f"unknown actor '{actor_name}' in scenario")
             actor = actors[actor_name]
             self._seen_lines[actor_name] = len(actor.stdout_lines())
-            command = self._resolve(substep.get("send"))
+            command = self._resolve(substep["send"])
             send_timeout = float(
                 substep.get("send_timeout", self._DEFAULT_SEND_TIMEOUT_SECONDS)
             )
@@ -176,7 +247,7 @@ class ScenarioRunner:
             prepared_steps, responses, concurrent_steps
         ):
             self._capture(actor_name, response)
-            expected = self._resolve(substep.get("expect_ack", {}))
+            expected = self._resolve(substep["expect_ack"])
             try:
                 self._assert_subset(
                     expected, response, f"{actor_name} concurrent send response"
