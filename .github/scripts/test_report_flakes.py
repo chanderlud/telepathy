@@ -259,6 +259,14 @@ class ReportFlakesTest(unittest.TestCase):
             "nextest cut off": ("nextest", "ci.xml", '<testsuites><testsuite name="core"><testcase'),
             "outcomes cut off": ("system-tests", "run/test-outcomes.json", '{"tests": [{"nodeid": "tests/a'),
             "outcomes without a test name": ("system-tests", "run/test-outcomes.json", '{"tests": [{}]}'),
+            "outcomes of another shape": ("system-tests", "run/test-outcomes.json", '["tests/a.py::test_a"]'),
+            "tests of another shape": ("system-tests", "run/test-outcomes.json", '{"tests": ["tests/a.py::test_a"]}'),
+            "attempts that are not a number": (
+                "system-tests",
+                "run/test-outcomes.json",
+                '{"tests": [{"nodeid": "tests/a.py::test_a", "failed_attempts": "two"}]}',
+            ),
+            "outcomes that are not text": ("system-tests", "run/test-outcomes.json", b'{"tests": "\xff\xfe"}'),
         }
         for label, (kind, name, content) in reports.items():
             with self.subTest(label):
