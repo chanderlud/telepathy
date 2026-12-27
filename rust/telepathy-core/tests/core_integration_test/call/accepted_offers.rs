@@ -1884,8 +1884,6 @@ async fn a_failed_setup_for_a_crossed_offer_ends_the_users_own_call() {
         }
         // The peer's offer rings when the user's call failed first.
         call.callee.telepathy.end_call().await;
-        assert_eq!(call.slot(), CallSlotState::Idle);
-        assert_eq!(call.ends_heard(), ends + 1);
         // The app can still have the peer's offer to read, which must not cross the next call.
         let offer_id = OFFER + round;
         call.send(ScriptedControl::Withdraw { offer_id }).await;
@@ -1894,6 +1892,9 @@ async fn a_failed_setup_for_a_crossed_offer_ends_the_users_own_call() {
             "the app has read all of this round",
         )
         .await;
+        // An offer that rang only after the hang-up holds the slot until it is withdrawn.
+        call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+        assert_eq!(call.ends_heard(), ends + 1);
     }
     call.shut_down().await;
 }
