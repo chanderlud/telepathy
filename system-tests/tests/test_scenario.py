@@ -380,6 +380,31 @@ async def test_expect_absent_passes_when_only_other_events_arrive() -> None:
     )
 
 
+async def test_expect_absent_after_an_event_ignores_what_came_before_it() -> None:
+    alice = _ScriptedActor(
+        events={
+            "end_call": [
+                {"type": "statistics", "loss": 4800},
+                {"type": "call_state", "call_id": 3, "state": {"CallEnded": ["", False]}},
+            ]
+        }
+    )
+    step = {
+        "actor": "alice",
+        "send": {"cmd": "end_call"},
+        "expect_ack": {"ok": True},
+        "expect_event": {"type": "call_state", "timeout": 1.0, "match": {"call_id": 3}},
+        "expect_absent": {"type": "statistics", "timeout": 0},
+    }
+
+    await _run(_steps(step), alice=alice)
+
+    # A sample after the awaited event is inside the window.
+    alice.events["end_call"].append({"type": "statistics", "loss": 0})
+    with pytest.raises(AssertionError, match="unexpected event for actor 'alice'"):
+        await _run(_steps(step), alice=alice)
+
+
 async def test_concurrent_step_sends_to_every_actor_before_any_answers() -> None:
     both_dialed = asyncio.Event()
 
@@ -545,3 +570,65 @@ async def test_unknown_actor_fails(step: dict) -> None:
     with pytest.raises(AssertionError, match="unknown actor 'mallory'"):
         await _run(_steps(step), alice=alice)
     assert alice.sent == []
+
+
+
+async def test_expect_absent_step_covers_everything_since_the_last_awaited_event() -> None:
+    # The call ends in the same read as it connects, before the absence step starts.
+    alice = _ScriptedActor(
+        events={
+            "start_call": [
+                {"type": "call_state", "call_id": 3, "state": "Connected"},
+                {"type": "call_state", "call_id": 3, "state": {"CallEnded": ["reset", True]}},
+            ]
+        }
+    )
+    bob = _ScriptedActor()
+
+    with pytest.raises(AssertionError, match="unexpected event for actor 'alice'"):
+        await _run(
+            _steps(
+                {
+                    "actor": "alice",
+                    "send": {"cmd": "start_call"},
+                    "expect_ack": {"ok": True},
+                    "expect_event": {
+                        "type": "call_state",
+                        "timeout": 1.0,
+                        "match": {"state": "Connected"},
+                    },
+                },
+                {"actor": "bob", "send": {"cmd": "set_muted"}, "expect_ack": {"ok": True}},
+                {
+                    "actor": "alice",
+                    "expect_absent": {
+                        "type": "call_state",
+                        "timeout": 0,
+                        "match": {"state": "CallEnded"},
+                    },
+                },
+            ),
+            alice=alice,
+            bob=bob,
+        )
+
+
+async def test_expect_absent_step_ignores_what_came_before_the_actors_last_command() -> None:
+    alice = _ScriptedActor()
+    alice.emit({"type": "call_state", "call_id": 2, "state": {"CallEnded": ["", False]}})
+
+    await _run(
+        _steps(
+            {"actor": "alice", "send": {"cmd": "start_call"}, "expect_ack": {"ok": True}},
+            {
+                "actor": "alice",
+                "expect_absent": {
+                    "type": "call_state",
+                    "timeout": 0,
+                    "match": {"state": "CallEnded"},
+                },
+            },
+        ),
+        alice=alice,
+    )
+

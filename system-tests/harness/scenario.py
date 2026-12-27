@@ -17,6 +17,9 @@ class ScenarioRunner:
 
     def __init__(self) -> None:
         self._variables: dict[str, Any] = {}
+        # Per actor, the number of output lines the scenario has dealt with: those
+        # before its last command and up to the last event it waited for.
+        self._seen_lines: dict[str, int] = {}
 
     def load(self, scenario_path: Path) -> dict[str, Any]:
         with scenario_path.open("r", encoding="utf-8") as handle:
@@ -50,11 +53,9 @@ class ScenarioRunner:
             if actor_name not in actors:
                 raise AssertionError(f"unknown actor '{actor_name}' in scenario")
             actor = actors[actor_name]
-            absence_baseline: int | None = None
-            if "expect_absent" in step and "send" in step:
-                absence_baseline = len(actor.stdout_lines())
 
             if "send" in step:
+                self._seen_lines[actor_name] = len(actor.stdout_lines())
                 await self._run_send_step(
                     actor_name=actor_name,
                     actor=actor,
@@ -83,19 +84,19 @@ class ScenarioRunner:
 
                 self._capture(actor_name, event)
                 self._assert_subset(subset, event, f"{actor_name} event")
-                if "expect_absent" in step:
-                    absence_baseline = len(actor.stdout_lines())
+                # Lines read together with the event are behind it, and not yet seen.
+                lines = actor.stdout_lines()
+                self._seen_lines[actor_name] = next(
+                    (index + 1 for index, line in enumerate(lines) if line is event),
+                    len(lines),
+                )
 
             if "expect_absent" in step:
                 absent_spec = self._resolve(step["expect_absent"])
                 window = float(absent_spec.get("timeout", 5.0))
                 absent_type = absent_spec.get("type")
                 absent_subset = absent_spec.get("match", {})
-                baseline = (
-                    absence_baseline
-                    if absence_baseline is not None
-                    else len(actor.stdout_lines())
-                )
+                baseline = self._seen_lines.get(actor_name, len(actor.stdout_lines()))
                 await asyncio.sleep(window)
                 for msg in actor.stdout_lines()[baseline:]:
                     if msg.get("kind") != "event":
@@ -146,6 +147,7 @@ class ScenarioRunner:
             if actor_name not in actors:
                 raise AssertionError(f"unknown actor '{actor_name}' in scenario")
             actor = actors[actor_name]
+            self._seen_lines[actor_name] = len(actor.stdout_lines())
             command = self._resolve(substep.get("send"))
             send_timeout = float(
                 substep.get("send_timeout", self._DEFAULT_SEND_TIMEOUT_SECONDS)
@@ -195,6 +197,7 @@ class ScenarioRunner:
         actor = actors[actor_name]
         prior_peer_id = actor.identity_peer_id
         await actor.restart()
+        self._seen_lines.pop(actor_name, None)
 
         identity_key = self._variables.get(f"{actor_name}.identity_key_b64")
         if not isinstance(identity_key, str):
