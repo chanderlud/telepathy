@@ -3,6 +3,7 @@ from __future__ import annotations
 import fcntl
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -569,4 +570,69 @@ def test_launcher_that_finds_the_lock_held_creates_nothing(tmp_path: Path, launc
     assert "another discovery Compose run holds" in result.stderr
     assert list(scratch.iterdir()) == []
     assert list((tmp_path / "artifacts").glob("run-*")) == []
+
+
+@pytest.mark.parametrize("launcher", ["run-privileged.sh", "browser/run.sh"])
+def test_terminated_launcher_stops_its_tests_and_cleans_up(tmp_path: Path, launcher: str) -> None:
+    """Bash runs a trap only once the foreground command has ended, so a launcher that
+    waited for pytest in the foreground ignored the signal until the tests were done."""
+    if launcher == "run-privileged.sh" and os.geteuid() == 0:
+        pytest.skip("the privileged launcher refuses to start as root")
+
+    commands = tmp_path / "commands"
+    commands.mkdir()
+    log = tmp_path / "log"
+    _write_fake_command(commands / "cargo", "exit 0")
+    _write_fake_command(commands / "docker", f'printf "docker %s\\n" "$*" >> "{log}"')
+    _write_fake_command(
+        commands / "sysctl",
+        f'if [[ "$1" == -n ]]; then echo 0; else printf "sysctl %s\\n" "$*" >> "{log}"; fi',
+    )
+    # Runs the command as sudo does, and passes a signal on by being that command.
+    _write_fake_command(
+        commands / "sudo",
+        'if [[ "$1" == -n ]]; then exit 0; fi\n'
+        'if [[ "$1" == -E ]]; then shift; while [[ "$1" == *=* ]]; do shift; done; fi\n'
+        'exec "$@"',
+    )
+    for command in ("ip", "chown"):
+        _write_fake_command(commands / command, "exit 0")
+    _write_fake_command(
+        commands / "python3",
+        'if [[ "$1" == *wait-for-discovery.py ]]; then exit 0; fi\n'
+        f'trap \'printf "tests stopped\\n" >> "{log}"; exit 143\' TERM\n'
+        f'printf "tests started\\n" >> "{log}"\n'
+        "while true; do sleep 0.1; done",
+    )
+    process = subprocess.Popen(
+        [str(Path(__file__).parents[1] / launcher), "python3", "-m", "pytest"],
+        env=os.environ
+        | {
+            "PATH": f"{commands}:{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "TMPDIR": str(tmp_path),
+            "SYSTEM_TEST_ARTIFACTS_DIR": str(tmp_path / "artifacts"),
+            "BROWSER_TEST_ARTIFACTS_DIR": str(tmp_path / "artifacts"),
+        },
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while not (log.exists() and "tests started" in log.read_text(encoding="utf-8")):
+            assert time.monotonic() < deadline, "the launcher never started the tests"
+            assert process.poll() is None, "the launcher exited before the tests started"
+            time.sleep(0.05)
+
+        process.terminate()
+        status = process.wait(timeout=30)
+    finally:
+        process.kill()
+        process.wait()
+
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert status == 143
+    assert "tests stopped" in lines
+    assert lines.index("tests stopped") < lines.index("docker compose -f "
+        f"{Path(__file__).parents[1] / 'docker-compose.yml'} down")
 

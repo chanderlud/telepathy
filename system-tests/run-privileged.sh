@@ -41,11 +41,17 @@ RUN_ROOT="$(mktemp -d "${ARTIFACTS_PARENT}/run-XXXXXX")"
 chmod 700 "${RUN_ROOT}"
 STATE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/telepathy-system-tests-XXXXXX")"
 OLD_IP_FORWARD="$(sysctl -n net.ipv4.ip_forward)"
+PYTEST_PID=""
 
 cleanup() {
   local final_status="$1"
   trap - EXIT INT TERM
   set +e
+  if [[ -n "${PYTEST_PID}" ]]; then
+    # sudo passes the signal on to pytest.
+    sudo kill -TERM "${PYTEST_PID}" 2>/dev/null
+    wait "${PYTEST_PID}" 2>/dev/null
+  fi
   bash "${SCRIPT_DIR}/capture-discovery-logs.sh" "${RUN_ROOT}"
   bash "${SCRIPT_DIR}/down.sh"
   sudo ip addr del 100.64.0.1/32 dev lo 2>/dev/null
@@ -75,13 +81,22 @@ for name in RUST_LOG SYSTEM_TEST_ORDER_SEED SYSTEM_TEST_WORKERS TELEPATHY_CLI_WO
   fi
 done
 
+# Bash runs a trap only once the foreground command has ended, so pytest runs in the
+# background. Bash makes a background command ignore SIGINT and SIGQUIT and read
+# /dev/null, which the subshell undoes.
 set +e
-sudo -E \
-  SYSTEM_TEST_ARTIFACTS_DIR="${RUN_ROOT}" \
-  TELEPATHY_DISCOVERY_LOG_DIR="${RUN_ROOT}" \
-  "${FORWARDED_ENV[@]}" \
-  "$@"
+(
+  trap - INT QUIT
+  exec sudo -E \
+    SYSTEM_TEST_ARTIFACTS_DIR="${RUN_ROOT}" \
+    TELEPATHY_DISCOVERY_LOG_DIR="${RUN_ROOT}" \
+    "${FORWARDED_ENV[@]}" \
+    "$@"
+) <&0 &
+PYTEST_PID=$!
+wait "${PYTEST_PID}"
 STATUS=$?
+PYTEST_PID=""
 set -e
 printf 'pytest exit status: %s\n' "${STATUS}" >"${RUN_ROOT}/runner.log"
 printf 'system-test artifacts: %s\n' "${RUN_ROOT}" >&2

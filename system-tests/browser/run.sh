@@ -25,11 +25,16 @@ ARTIFACTS_PARENT="${BROWSER_TEST_ARTIFACTS_DIR:-${SCRIPT_DIR}/artifacts}"
 mkdir -p "${ARTIFACTS_PARENT}"
 RUN_ROOT="$(mktemp -d "${ARTIFACTS_PARENT}/run-XXXXXX")"
 STATE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/telepathy-browser-tests-XXXXXX")"
+COMMAND_PID=""
 
 cleanup() {
   local final_status="$1"
   trap - EXIT INT TERM
   set +e
+  if [[ -n "${COMMAND_PID}" ]]; then
+    kill -TERM "${COMMAND_PID}" 2>/dev/null
+    wait "${COMMAND_PID}" 2>/dev/null
+  fi
   bash "${SYSTEM_TEST_DIR}/capture-discovery-logs.sh" "${RUN_ROOT}"
   bash "${SYSTEM_TEST_DIR}/down.sh"
   rm -r "${STATE_ROOT}"
@@ -43,4 +48,16 @@ trap 'exit 143' TERM
 bash "${SYSTEM_TEST_DIR}/up.sh" "${STATE_ROOT}"
 python3 "${SYSTEM_TEST_DIR}/wait-for-discovery.py" 127.0.0.1
 
-BROWSER_TEST_ARTIFACTS_DIR="${RUN_ROOT}" TELEPATHY_DISCOVERY_HOST=127.0.0.1 "$@"
+# Bash runs a trap only once the foreground command has ended, so the command runs in
+# the background. Bash makes a background command ignore SIGINT and SIGQUIT and read
+# /dev/null, which the subshell undoes.
+set +e
+(
+  trap - INT QUIT
+  BROWSER_TEST_ARTIFACTS_DIR="${RUN_ROOT}" TELEPATHY_DISCOVERY_HOST=127.0.0.1 exec "$@"
+) <&0 &
+COMMAND_PID=$!
+wait "${COMMAND_PID}"
+STATUS=$?
+COMMAND_PID=""
+exit "${STATUS}"
