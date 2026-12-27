@@ -5,7 +5,7 @@ pub mod error;
 mod frontend_events;
 pub(crate) mod media;
 pub(crate) mod messages;
-mod room;
+pub(crate) mod room;
 pub mod runtime;
 pub mod session;
 pub(crate) mod video;

@@ -46,7 +46,7 @@ impl RoomRegistry {
         operation: &CancellationToken,
     ) -> Result<PendingRoomJoin<'a>> {
         let authorized: HashSet<_> = members.iter().copied().collect();
-        let hash = room_hash_for_peers(&authorized);
+        let hash = room_hash(&authorized);
         let cancel = operation.child_token();
         // Lock before taking the slot. Observers that see RoomCall must also
         // find the exact admission and cancellation handle in this same turn.
@@ -410,7 +410,7 @@ pub(crate) struct PendingRoomJoin<'a> {
 }
 
 impl PendingRoomJoin<'_> {
-    pub(super) fn identity(&self) -> RoomIdentity {
+    pub(crate) fn identity(&self) -> RoomIdentity {
         self.identity
     }
 
@@ -505,9 +505,11 @@ impl RoomPublication {
     }
 }
 
-/// Takes a set, because a member listed twice would cancel itself out.
-fn room_hash_for_peers(peers: &HashSet<PublicKey>) -> u64 {
-    peers.iter().fold(0u64, |acc, peer| {
+/// Identifies the room of `members`. Every member computes it, and offers carry it, so its
+/// value must not change. It takes a set, because a member listed twice would cancel itself
+/// out.
+pub(crate) fn room_hash(members: &HashSet<PublicKey>) -> u64 {
+    members.iter().fold(0u64, |acc, peer| {
         let mut hasher = DefaultHasher::new();
         peer.hash(&mut hasher);
         acc ^ hasher.finish()
@@ -559,7 +561,7 @@ mod tests {
         let operation = CancellationToken::new();
         let join = rooms.begin_join(&peers, &operation).unwrap();
         let identity = join.identity();
-        assert_eq!(identity.hash, room_hash_for_peers(&HashSet::from(peers)));
+        assert_eq!(identity.hash, room_hash(&HashSet::from(peers)));
         assert_eq!(slot.snapshot().id(), join.owner());
         assert_eq!(rooms.pending_identity(&peers[0]).unwrap(), Some(identity));
         assert!(rooms.admits(&peers[1]).await.unwrap());
@@ -599,6 +601,17 @@ mod tests {
         assert!(!rooms.cancel_if_match(owner));
         assert!(!rooms.admits(&peers[1]).await.unwrap());
         assert_eq!(slot.current(), CallSlotState::Idle);
+    }
+
+    /// Released apps compute these.
+    #[test]
+    fn the_hash_of_a_room_stays_what_other_versions_compute() {
+        let member = |seed| SecretKey::from_bytes(&[seed; 32]).public();
+        let hash_of = |seeds: &[u8]| room_hash(&seeds.iter().copied().map(member).collect());
+        assert_eq!(hash_of(&[]), 0);
+        assert_eq!(hash_of(&[1]), 0xfa2a_3642_cc9d_f5df);
+        assert_eq!(hash_of(&[1, 2]), 0xf6f6_3a73_ae55_70c1);
+        assert_eq!(hash_of(&[1, 2, 3]), 0xeec9_f0c6_c337_4e2e);
     }
 
     /// The other members compute the hash from their own copy of the list.

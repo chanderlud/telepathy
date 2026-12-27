@@ -3,7 +3,7 @@ mod join;
 mod registry;
 
 pub(crate) use join::{MAX_ROOM_MEMBERS, RoomJoins};
-pub(crate) use registry::{RoomIdentity, RoomRegistry};
+pub(crate) use registry::{RoomIdentity, RoomRegistry, room_hash};
 
 use crate::internal::Result;
 use crate::internal::call::slot::CallId;

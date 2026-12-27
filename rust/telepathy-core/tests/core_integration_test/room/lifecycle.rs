@@ -4115,7 +4115,7 @@ async fn a_room_at_the_member_limit_joins() {
     client.telepathy.shutdown().await;
 }
 
-/// The room hash the app sends for `members` (`room_hash_for_peers` in
+/// The room hash the app sends for `members` (`room_hash` in
 /// `room/registry.rs`).
 fn room_hash(members: &[PublicKey]) -> u64 {
     members.iter().fold(0, |hash, member| {
