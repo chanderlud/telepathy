@@ -37,9 +37,24 @@ class PreferencesController with ChangeNotifier {
     notifyListeners();
   }
 
+  /// The last change to the custom ringtone, once it has finished either way.
+  Future<void> _ringtoneTurn = Future<void>.value();
+
+  /// Runs [change] after the ringtone changes that were asked for before it.
+  /// Each of them reads and replaces the same stored file, the setting and the
+  /// backend's ringtone, so two at once leave those three disagreeing.
+  Future<void> _inTurn(Future<void> Function() change) {
+    final Future<void> result = _ringtoneTurn.then((_) => change());
+    _ringtoneTurn = result.then((_) {}, onError: (Object _) {});
+    return result;
+  }
+
   /// Converts the WAV file at [path] into the custom ringtone. An error leaves
   /// the previous one in use.
-  Future<void> selectCustomRingtone(String path, Telepathy telepathy) async {
+  Future<void> selectCustomRingtone(String path, Telepathy telepathy) =>
+      _inTurn(() => _selectCustomRingtone(path, telepathy));
+
+  Future<void> _selectCustomRingtone(String path, Telepathy telepathy) async {
     final Uint8List ringtone = await loadRingtone(path: path);
     // Without the setting, a stored ringtone is one that could not be deleted.
     final String? previousPath = customRingtoneFile;
@@ -63,7 +78,10 @@ class PreferencesController with ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> clearCustomRingtone(Telepathy telepathy) async {
+  Future<void> clearCustomRingtone(Telepathy telepathy) =>
+      _inTurn(() => _clearCustomRingtone(telepathy));
+
+  Future<void> _clearCustomRingtone(Telepathy telepathy) async {
     await options.remove('customRingtoneFile');
     customRingtoneFile = null;
     telepathy.setCustomRingtone();
@@ -74,7 +92,10 @@ class PreferencesController with ChangeNotifier {
   /// Hands the stored ringtone to [telepathy]. Older versions stored only the
   /// path of the WAV file, which is then converted again. A failure clears the
   /// setting and sets [customRingtoneLost].
-  Future<void> restoreCustomRingtone(Telepathy telepathy) async {
+  Future<void> restoreCustomRingtone(Telepathy telepathy) =>
+      _inTurn(() => _restoreCustomRingtone(telepathy));
+
+  Future<void> _restoreCustomRingtone(Telepathy telepathy) async {
     final String? path = customRingtoneFile;
     if (path == null) {
       return;
@@ -84,11 +105,11 @@ class PreferencesController with ChangeNotifier {
       if (stored != null) {
         telepathy.setCustomRingtone(ringtone: stored);
       } else {
-        await selectCustomRingtone(path, telepathy);
+        await _selectCustomRingtone(path, telepathy);
       }
     } catch (error) {
       DebugConsole.warn('Could not restore the custom ringtone: $error');
-      await clearCustomRingtone(telepathy);
+      await _clearCustomRingtone(telepathy);
       customRingtoneLost = true;
     }
   }

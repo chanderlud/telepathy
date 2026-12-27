@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -50,6 +51,32 @@ final class _FailingPreferences extends InMemorySharedPreferencesAsync {
 
 bool _isSea(Uint8List bytes) =>
     bytes.length >= 14 && String.fromCharCodes(bytes.take(4)) == 'seac';
+
+/// Preferences on a slow disk: writes wait while [hold] is in effect.
+final class _SlowPreferences extends InMemorySharedPreferencesAsync {
+  _SlowPreferences() : super.empty();
+
+  Completer<void>? _held;
+  int waiting = 0;
+
+  void hold() => _held = Completer<void>();
+
+  void release() {
+    _held?.complete();
+    _held = null;
+  }
+
+  @override
+  Future<bool> setString(
+      String key, String value, SharedPreferencesOptions options) async {
+    final Completer<void>? held = _held;
+    if (held != null) {
+      waiting += 1;
+      await held.future;
+    }
+    return super.setString(key, value, options);
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -133,6 +160,92 @@ void main() {
     expect(second.customRingtoneFile, isNull);
     expect(second.customRingtoneLost, isFalse);
     expect(telepathy.customRingtones, isEmpty);
+  });
+
+  group('a change made while another is still being saved', () {
+    late _SlowPreferences platform;
+    late PreferencesController preferences;
+    late File longer;
+
+    setUp(() async {
+      platform = _SlowPreferences();
+      SharedPreferencesAsyncPlatform.instance = platform;
+      preferences = await start();
+      longer = File('${support.path}/Clair de lune.wav')
+        ..writeAsBytesSync(silentWav(samples: 4800));
+    });
+
+    /// Lets the pending operations get as far as the slow disk allows.
+    Future<void> settle() async {
+      for (int i = 0; i < 20; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+
+    /// Every place that knows the ringtone agrees on [path], or on none.
+    Future<void> expectRingtone(String? path) async {
+      expect(preferences.customRingtoneFile, path);
+      expect(
+          await SharedPreferencesAsync().getString('customRingtoneFile'), path);
+      expect(telepathy.customRingtones.last,
+          path == null ? isNull : stored.readAsBytesSync());
+      expect(stored.existsSync(), path != null);
+      expect(File('${stored.path}.tmp').existsSync(), isFalse);
+
+      telepathy.customRingtones.clear();
+      final PreferencesController restarted = await start();
+      expect(restarted.customRingtoneFile, path);
+      expect(restarted.customRingtoneLost, isFalse);
+      expect(telepathy.customRingtones,
+          path == null ? isEmpty : <Uint8List>[stored.readAsBytesSync()]);
+    }
+
+    test('a second selection takes its turn and is the one in use', () async {
+      platform.hold();
+      final Future<void> first =
+          preferences.selectCustomRingtone(wav.path, telepathy);
+      await settle();
+      expect(platform.waiting, 1);
+      final Future<void> second =
+          preferences.selectCustomRingtone(longer.path, telepathy);
+      await settle();
+
+      platform.release();
+      await Future.wait(<Future<void>>[first, second]);
+
+      expect(stored.lengthSync(),
+          greaterThan(telepathy.customRingtones.first!.length),
+          reason: 'the longer ringtone is the stored one');
+      await expectRingtone(longer.path);
+    });
+
+    test('a removal takes its turn after a selection', () async {
+      platform.hold();
+      final Future<void> selection =
+          preferences.selectCustomRingtone(wav.path, telepathy);
+      await settle();
+      final Future<void> removal = preferences.clearCustomRingtone(telepathy);
+      await settle();
+
+      platform.release();
+      await Future.wait(<Future<void>>[selection, removal]);
+
+      await expectRingtone(null);
+    });
+
+    test('a selection that fails does not hold up the next one', () async {
+      final File damaged = File('${support.path}/damaged.wav')
+        ..writeAsStringSync('not a sound');
+
+      final Future<void> first =
+          preferences.selectCustomRingtone(damaged.path, telepathy);
+      final Future<void> second =
+          preferences.selectCustomRingtone(wav.path, telepathy);
+
+      await expectLater(first, throwsA(isA<DartError>()));
+      await second;
+      await expectRingtone(wav.path);
+    });
   });
 
   test('a ringtone that cannot be stored changes nothing', () async {
