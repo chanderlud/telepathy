@@ -2,28 +2,30 @@
 
 **Effective [DATE]**
 
-Telepathy is an app for calling, messaging and sharing files directly with people you choose. It is made by Chander Luderman Miller ("we" in this policy).
+Telepathy is an app for calling, messaging and sharing files directly with people you choose. It is made by Chander Luderman Miller, an independent developer in the United States ("we" in this policy).
 
-This policy covers the Telepathy apps we publish, the web app at [app.telepathy.nexus](https://app.telepathy.nexus/) and the website at [telepathy.nexus](https://telepathy.nexus/). Someone else's copy of Telepathy may work differently.
+This policy covers the Telepathy apps we publish from version [VERSION], the web app at [app.telepathy.nexus](https://app.telepathy.nexus/) and the website at [telepathy.nexus](https://telepathy.nexus/). Someone else's copy of Telepathy may work differently.
 
 ## The short version
 
-- There is no account. We don't ask for your name, email address or phone number.
+- You don't need an account, real name, email address or phone number.
 - Calls, messages, files and screen sharing are end-to-end encrypted. We can't see or hear them.
-- Your profile, contacts and Rooms stay on your device. We have no copy.
-- While Telepathy is open, it publishes your Peer ID and the relay you use, so your contacts can find you.
-- The people you connect with can usually see your IP address.
+- Your profile, contacts and Rooms are stored on your device. We don't back them up.
+- While Telepathy is running, it publishes your Peer ID and the relay you use, so your contacts can find you. Your Peer ID is the code that identifies your profile.
+- In the installed apps, your contacts and people in your Rooms may learn your IP address, even before a call.
 - We don't sell data or show ads. The installed apps have no analytics.
 
 ## What other people can see
 
-People you call or share a Room with receive what you say, send and share. They can record it, save it or pass it on, and we can't undo that.
+People in a call can hear you. In a one-to-one call they also receive the messages and files you send, and your screen if you share it. They can record it, save it or pass it on, and we can't undo that.
 
-They can usually see your IP address too, because Telepathy connects devices directly when it can. An IP address can reveal your internet provider and rough location. A connection can start before anyone answers a call.
+**Your IP address.** When you open Telepathy, it tries to reach your contacts to show who is online. When you join a Room, it tries to reach the other members. The installed apps try to connect directly, so these people may learn your IP address even if nobody calls or the call ends up using a relay. An IP address can suggest your internet provider and rough location. The web app always reaches people through a relay.
 
-If you choose a custom ringtone, Telepathy sends it to the people you call, before they answer.
+**Your Peer ID.** Anyone who has it can check whether you have been online recently and which relay you use. The relay is usually near you, so it hints at which part of the world you are in. Share your Peer ID only with people you trust.
 
-Your Peer ID is not secret. Anyone who has it can check whether you have been online recently and which relay you use.
+**Room details.** Copying a Room's details copies its name and every member's Peer ID. Anyone you send them to can save or forward the list.
+
+**Your ringtone.** If you choose a custom ringtone, Telepathy sends it to the people you call, before they answer, and to the members of a Room when you join.
 
 ## Services Telepathy uses
 
@@ -31,75 +33,87 @@ Telepathy needs some outside services to connect people. They can't read your ca
 
 | Service | Why | What it can see |
 | --- | --- | --- |
-| Discovery, run by n0 | Lets your contacts find your device | Your Peer ID, your relay, your IP address, and the Peer IDs you look up |
-| Relays, run by n0 | Help devices connect, and carry encrypted data when a direct connection isn't possible | IP addresses, which Peer IDs are connected, when, and how much data they send |
+| Discovery, run by n0 unless you choose another | Lets your contacts find your device | Your Peer ID, your relay, your IP address, and the Peer IDs you look up |
+| Relays, run by n0 unless you or someone you connect to chose another | Help devices connect, and carry encrypted data when a direct connection isn't possible | IP addresses, which Peer IDs are connected, when, and how much data they send |
 | DNS providers | Find the address of a contact or service | The Peer IDs you look up, and your IP address or your provider's |
-| GitHub | Tells the installed apps whether a new version is out | Your IP address and the time |
-| Cloudflare | Hosts our website and web app, and counts visits | Your IP address, the pages you open, your browser, device type and approximate country |
+| GitHub | Tells the installed apps whether a new version is out | Your IP address, the time, and that the request comes from Telepathy |
+| Cloudflare | Hosts our website and web app, and counts visits | Your IP address, the pages you open, the page that sent you, how fast pages load, your browser, operating system, device type and approximate country |
+| Google Fonts | Shows emoji and some alphabets in the web app | Your IP address, the web app's address, and which font files are needed |
 
-**Discovery** starts when you open Telepathy, before you make a call. It repeats every few minutes while the app is open. Your contacts are looked up at the same time.
+**Discovery.** Telepathy refreshes your published record about every five minutes while it is running. It looks up the Peer IDs of your contacts and Room members when it needs to reach them. The IDs and their timing can suggest who you know.
 
-**DNS** lookups usually go to the provider your device or network uses. Telepathy may also use Cloudflare, Google or Quad9. These lookups are not always encrypted.
+**DNS.** Your computer, iPhone or iPad normally uses your network's DNS provider. Telepathy can also use Cloudflare, Google or Quad9, especially on Android. Some of these lookups are not encrypted, so your network may see the Peer IDs. By default, the web app looks up Peer IDs over an encrypted connection to n0 instead.
 
-**n0** is the company behind [iroh](https://docs.iroh.computer/concepts/security-privacy), the networking software in Telepathy. We don't control how long it keeps connection records. You can [use your own discovery and relay servers](https://telepathy.nexus/docs/self-hosting) instead.
+**n0** makes iroh, the networking software in Telepathy, and runs free public servers for it. n0 explains [what its relays can see](https://docs.iroh.computer/concepts/security-privacy). It says it watches its public relays for abuse and gives no guarantees about privacy or uptime. We don't know how long n0 keeps connection records. You can [choose other discovery and relay servers](https://telepathy.nexus/docs/self-hosting). The installed apps may still ask public DNS providers if your server doesn't answer.
 
-**GitHub** is contacted each time an installed app starts. The request doesn't include your Peer ID. You can turn it off in **Settings → General → Check for updates on launch**. The web app doesn't make this request.
+**GitHub** is contacted each time an installed app starts, unless you turn this off, and when you select **Check for updates**. The request doesn't include your Peer ID. You can turn off the automatic check in **Settings → General → Check for updates on launch**. The web app doesn't make this request.
 
-**Cloudflare Web Analytics** runs only on our website and web app. Cloudflare says it doesn't use cookies or follow individual visitors.
+**Cloudflare Web Analytics** runs only on our website and web app. Cloudflare says it doesn't use cookies or fingerprint visitors to count visits.
 
-These companies have their own policies: [n0](https://www.iroh.computer/legal), [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement), [Cloudflare](https://www.cloudflare.com/privacypolicy/). They may handle data in the United States and other countries.
+[GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement), [Cloudflare](https://www.cloudflare.com/privacypolicy/) and [Google](https://policies.google.com/privacy) have their own privacy policies. These services may handle data in the United States and other countries.
 
 ## What stays on your device
 
 | Data | Where it is | How long it stays |
 | --- | --- | --- |
-| Your private key, nickname, contacts and Rooms | Your device's secure storage, or your browser's storage for the web app | Until you delete the profile |
+| Your private key, nickname, contacts and Rooms | Your device's secure storage, or your browser's storage for the web app | Until you delete the profile. Uninstalling the app may leave it behind. Clearing a browser's site data removes it |
 | Messages | Memory only | Until the call ends |
-| Files you receive | A Telepathy folder in Downloads on a computer, the app's private storage on a phone, or your browser's downloads | Until you delete them. Android also deletes them when you uninstall the app |
+| Files you receive | A Telepathy folder in Downloads on a computer, the app's own storage on a phone or tablet, or your browser's downloads | On a computer or in a browser, until you delete them. On a phone or tablet, until you delete the app. On Android, clearing the app's data also deletes them |
 | Settings and your custom ringtone | App storage | Until you change them or clear the app's data |
-| Logs | Memory. Computers may also save log files | Log files are replaced after seven days of use |
+| Logs | Memory. Computers may also save log files | Up to seven daily files are kept as new ones are written. Older files can stay until you delete them |
 
-Files people send you during a call are saved automatically, up to a limit.
+**Received files.** During a one-to-one call, Telepathy saves incoming files automatically, up to a limit, and may show previews of images. We don't check files for harmful content, so open them only if you trust the sender. On Android 9 and earlier, other apps with permission to read storage may be able to read these files.
 
-Logs can include Peer IDs, IP addresses and error details. We never receive them unless you send them to us, so check them first.
+**Logs** can include Peer IDs, IP addresses and error details. If your saved private key is damaged, an error can include it. We never receive logs unless you send them to us, so check them first.
 
-Your device's own backup may copy some of this data.
+If your device can't use its secure storage, Telepathy starts with a temporary profile and tells you. Changes to it are lost when you quit.
+
+Your device's own backup may copy some of this data, including received files.
 
 ## Permissions
 
 - **Microphone:** for calls, Rooms and the Sound Test.
 - **Local network:** to connect to people on the same network, and to ask your router for a direct connection.
-- **Files and screen:** only what you choose to send or share.
+- **Files:** only the ones you choose or paste. Telepathy also saves files you receive.
+- **Screen:** only when you share it, which works on Windows. Sharing can show everything on that screen, including notifications.
+
+You can change permissions in your device's or browser's settings.
 
 ## When you contact us
 
-If you email us, we receive your email address and whatever you include. We use it to reply, to look into reports of abuse and to fix problems.
+If you email us, Cloudflare passes the message to our email provider. We use your address and what you wrote to reply, to look into abuse and to fix problems. Don't send us private keys or sexual images. Bug reports you post on GitHub are public.
 
-We keep abuse reports for up to two years, and other email for as long as we need it to help you. We keep something longer only if the law requires it. We may share an abuse report with the police, a child-protection organization or a network operator when that is needed to protect someone or follow the law.
+**If someone reports you,** we may receive your Peer ID and what they say happened. We use it to look into the report and protect people. You can ask us about it, but we may need to protect the person who wrote to us.
+
+**How long we keep it.** We delete abuse reports within two years of the last message about them, and other email within one year of the last message. We keep something longer only if the law requires it or a legal case is still open.
+
+**Who we share it with.** We promptly report apparent online child sexual abuse or exploitation to the NCMEC CyberTipline when the law requires it. NCMEC is the US center for missing and exploited children, and it can share reports with the police. We may also report other concerns about a child's safety. For other abuse, we may share the details needed with the police, a child-protection organization or a network operator, to protect someone or follow the law.
 
 ## Deleting your data
 
-You can delete a profile in **Settings → Profiles**. This deletes its private key, nickname, contacts and Rooms from your device. It doesn't delete received files, settings, your ringtone, logs or backups. The [data guide](https://telepathy.nexus/guides/your-data) explains how to remove those.
+To delete a profile, end your call and go to **Settings → Profiles → Delete Profile**. This removes the profile and erases its private key, nickname, contacts and Rooms from your device. If erasing fails, open Telepathy again so it can retry. If you delete the profile you are using, Telepathy switches to another one first, or creates a new, empty one with a new Peer ID.
 
-We can't delete what other people saved, or records kept by the services above. Your published Peer ID and relay stop being updated when you close the app or delete the profile.
+Deleting a profile leaves received files, settings, your ringtone, logs and backups in place. The [data guide](https://telepathy.nexus/guides/your-data) explains how to remove what is on your device. Manage backups in your device's settings.
+
+Your old published record stops being refreshed when you switch profiles or quit Telepathy. It may stay visible for a while, and we can't remove it. We also can't remove copies other people saved or records that independent services keep.
 
 ## Your rights
 
-Depending on where you live, you may have the right to see, correct, delete or receive a copy of personal data about you, or to object to its use. Email [chander@telepathy.nexus](mailto:chander@telepathy.nexus) to ask. For most people, the only data we hold is email they sent us.
+Depending on where you live, you may have the right to see, correct or delete personal data about you, to limit how it is used, or to get a copy you can take to another service. Email [chander@telepathy.nexus](mailto:chander@telepathy.nexus) to ask. We'll normally answer within one month. If the law allows more time and we need it, we'll tell you why within that month.
 
-We don't sell personal data or share it for advertising.
+**You can object** to any use based on our legitimate interests, listed below, by emailing the same address.
 
 If you are in the European Economic Area, the United Kingdom or Switzerland, we rely on these legal grounds:
 
 - **Providing the service you asked for:** discovery, relays and DNS.
-- **Our legitimate interests:** checking for updates, counting website visits, answering email and handling abuse reports.
+- **Our legitimate interests:** checking for updates so people run a safe version, counting website visits so we know the site works, answering email, and handling abuse reports to protect people.
 - **Legal duties:** keeping or sharing something the law requires.
 
-You can also complain to your local data protection authority.
+If you think we handled your data wrongly, email us. We'll look into it and tell you the outcome. You can also complain to your local data protection authority. In the United Kingdom, that is the Information Commissioner's Office.
 
 ## Children
 
-Telepathy is not for children under 13, or under the minimum age for online services where you live. We don't knowingly collect their data. If you think a child has sent us personal data, email us and we'll delete it.
+Telepathy is for people aged 13 or older. If the law where you live sets a higher age, that age applies. If you think we have personal data from a younger child, email us. We'll delete it unless we need to keep it to protect someone or follow the law. Children can always ask us for help.
 
 ## Security
 
@@ -109,7 +123,7 @@ To report a security problem, follow the [security policy](https://github.com/ch
 
 ## Changes
 
-We'll post changes here and update the date at the top. If a change affects how your data is used, we'll tell you in the app before it applies.
+We'll post changes here and update the date at the top. Before we change how we use your data, we'll explain it on [telepathy.nexus](https://telepathy.nexus/) and in the next version of the app, and ask for your permission if the law requires it.
 
 ## Contact
 
