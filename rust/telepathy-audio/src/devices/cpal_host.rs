@@ -521,9 +521,9 @@ where
                                 was_missing = false;
                             }
 
-                            while let (Some(frame), Some(sample_f32)) =
-                                (frames.next(), samples.next())
-                            {
+                            // The samples come first, or `zip` would take a frame that
+                            // no sample is left for.
+                            for (sample_f32, frame) in samples.zip(frames.by_ref()) {
                                 last_sample = sample_f32;
                                 frame.fill(T::from_sample(sample_f32));
                                 pulled += 1;
@@ -582,7 +582,7 @@ mod tests {
     use crate::adapters::{MpscSink, MpscSource};
     use crate::devices::DeviceDirection;
     use crate::devices::scripted_device::ScriptedDevice;
-    use crate::io::{AudioInputBuilder, AudioOutputBuilder};
+    use crate::io::{AudioInputBuilder, AudioOutputBuilder, AudioOutputHandle};
     use bytes::Bytes;
     use nnnoiseless::FRAME_SIZE;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -752,5 +752,84 @@ mod tests {
             assert_eq!(loss.load(Relaxed), 0, "samples lost at {device_rate} Hz");
             drop(output);
         }
+    }
+    /// Plays `samples` through a stereo device until the source closes, so all of them
+    /// are in the ring when this returns.
+    fn open_playback(device: &ScriptedDevice, samples: &[i16]) -> AudioOutputHandle<SendStream> {
+        let (sender, receiver) = mpsc::channel();
+        let (ended, processor_end) = mpsc::channel();
+        let output = AudioOutputBuilder::new()
+            .source(MpscSource::new(receiver))
+            .on_exit(move |end| ended.send(end.is_ok()).unwrap())
+            .build(&CpalAudioHost::from(device.host()))
+            .unwrap();
+        for frame in samples.as_chunks::<FRAME_SIZE>().0 {
+            let bytes: Vec<u8> = frame
+                .iter()
+                .flat_map(|sample| sample.to_ne_bytes())
+                .collect();
+            sender.send(Bytes::from(bytes)).unwrap();
+        }
+        drop(sender);
+        assert!(processor_end.recv_timeout(Duration::from_secs(5)).unwrap());
+        output
+    }
+
+    #[test]
+    fn playback_fades_in_and_out_around_an_underrun() {
+        const LEVEL: f32 = 0.5;
+        let device = ScriptedDevice::new(2, 48_000, SampleFormat::F32);
+        let samples = [(LEVEL * i16::MAX as f32).round() as i16; FRAME_SIZE];
+        let _output = open_playback(&device, &samples);
+
+        // Half a cosine period, from 0 to 1 over the fade.
+        let rise = |step: usize, steps: usize| {
+            let phase = step as f32 / steps as f32 * std::f32::consts::PI;
+            0.5 - 0.5 * phase.cos()
+        };
+        let fade = TRANSITION_LENGTH;
+        let expected: Vec<f32> = (1..=fade)
+            .map(|step| LEVEL * rise(step, fade))
+            .chain(std::iter::repeat_n(LEVEL, FRAME_SIZE - fade))
+            .chain((1..=fade).map(|step| LEVEL * (1.0 - rise(step, fade))))
+            .chain(std::iter::repeat_n(0.0, 100))
+            .collect();
+
+        // The first callback ends inside the steady part, and the second one runs dry.
+        let mut played = device.play::<f32>(300);
+        played.extend(device.play::<f32>(expected.len() - 300));
+        for (index, (frame, expected)) in played.as_chunks::<2>().0.iter().zip(expected).enumerate()
+        {
+            assert!(
+                (frame[0] - expected).abs() < 1e-3,
+                "frame {index}: {frame:?}, not {expected}"
+            );
+            assert_eq!(
+                frame[0], frame[1],
+                "frame {index} differs between the channels"
+            );
+        }
+        assert!(device.play::<f32>(100).iter().all(|&sample| sample == 0.0));
+    }
+
+    /// A callback shorter than the fade must still reach the full level or silence.
+    #[test]
+    fn playback_shortens_a_fade_to_what_the_callback_has_room_for() {
+        let device = ScriptedDevice::new(1, 48_000, SampleFormat::F32);
+        let _output = open_playback(&device, &[16_384; FRAME_SIZE]);
+
+        let start = device.play::<f32>(10);
+        assert!(
+            start[0] < 0.05 && (start[9] - 0.5).abs() < 1e-3,
+            "{start:?}"
+        );
+        assert!(
+            device
+                .play::<f32>(FRAME_SIZE - 10)
+                .iter()
+                .all(|sample| (sample - 0.5).abs() < 1e-3)
+        );
+        let end = device.play::<f32>(10);
+        assert!(end[0] > 0.45 && end[9].abs() < 1e-3, "{end:?}");
     }
 }
