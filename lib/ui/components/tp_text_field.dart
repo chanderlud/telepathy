@@ -7,8 +7,6 @@ import 'package:telepathy/ui/components/tp_text_selection.dart';
 import 'package:telepathy/ui/foundation/tp_platform.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
-/// Smallest height of a field, matching the 48 px Material reserved for
-/// every text field on all platforms.
 const double _kMinFieldHeight = 48;
 
 /// Horizontal inset of the text inside an outlined field.
@@ -19,20 +17,8 @@ const double _kErrorGap = 4;
 
 enum _Variant { outlined, bare }
 
-/// Telepathy's text input, built on [EditableText].
-///
-/// The default constructor draws the outlined field used in forms and
-/// settings: a filled surface, a 1 px outline that turns into a 2 px accent
-/// outline on focus, a [label] that rests inside the field and floats into a
-/// notch in the outline when the field is focused or has text, an optional
-/// [hint] shown while focused and empty, and an [errorText] line below.
-///
-/// [TpTextField.bare] draws only the text and its [hint], for inputs that
-/// sit inside their own container such as the chat composer.
-///
-/// Selection, the right-click menu, touch handles, and the touch toolbar
-/// come from [tpTextSelectionControls] and [tpEditableTextContextMenu];
-/// editing shortcuts come from the app's DefaultTextEditingShortcuts.
+/// Telepathy's text input, outlined by default. Use [TpTextField.bare] for an
+/// input inside its own container, such as the chat composer.
 class TpTextField extends StatefulWidget {
   const TpTextField({
     super.key,
@@ -54,10 +40,8 @@ class TpTextField extends StatefulWidget {
   })  : _variant = _Variant.outlined,
         padding = null;
 
-  /// A field without outline, fill, label, or error line. [padding]
-  /// surrounds the text; the field is at least 48 px tall with the text
-  /// centered, like the borderless Material field it replaces, and a
-  /// multi-line field keeps the vertical padding around its lines.
+  /// A field without outline, fill, label, or error line. [padding] surrounds
+  /// the text, and the field is at least 48 px tall.
   const TpTextField.bare({
     super.key,
     this.controller,
@@ -254,7 +238,6 @@ class _TpTextFieldState extends State<TpTextField>
     }
   }
 
-  /// The error color darkened 16% on hover, as the old field did.
   static Color _darken(Color color) => Color.from(
         alpha: color.a,
         red: color.r * 0.84,
@@ -494,7 +477,6 @@ class _TpTextFieldState extends State<TpTextField>
         : _hasError
             ? errorColor
             : focused
-                // The lightened accent stays readable on the dark field fill.
                 ? theme.colors.accentText
                 : theme.colors.textMuted;
     final TextStyle labelStyle = theme.type.base

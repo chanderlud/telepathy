@@ -13,17 +13,13 @@ import 'package:uuid/uuid.dart';
 
 typedef RoomHasher = String Function({required List<String> peers});
 
-/// Builds a [Contact] from user input. Injectable so the mock backend can
-/// construct contacts without the Rust bridge.
+/// Injectable, like the other function types here, so the mock backend works
+/// without the Rust bridge.
 typedef ContactFactory = Contact Function(
     {required String nickname, required String peerId});
 
-/// Validates a string-encoded peer id. Injectable so the mock backend can
-/// accept its synthetic peer ids without the Rust bridge.
 typedef PeerIdValidator = bool Function(String peerId);
 
-/// Derives the peer id of a secret key. Injectable so the mock backend can use
-/// its synthetic peer ids without the Rust bridge.
 typedef PeerIdDeriver = String Function({required List<int> key});
 
 class ProfilesController with ChangeNotifier {
@@ -35,11 +31,8 @@ class ProfilesController with ChangeNotifier {
   static const double _maxContactOutputVolumeDb = 15.0;
   static const String _deletionTombstonesKey = 'profileDeletionTombstones';
 
-  /// Iroh SecretKey length. Profiles whose persisted keypair does not decode
-  /// to exactly this many bytes are rejected at load time so they cannot
-  /// become switch targets — a malformed target previously caused the
-  /// backend's commit_identity_switch to fail AFTER the slot was reserved,
-  /// wedging the call slot.
+  /// Iroh SecretKey length. A profile whose stored keypair has another length
+  /// is not loaded, because the backend could not switch to it.
   static const int identityKeyLength = 32;
 
   final FlutterSecureStorage storage;
@@ -63,28 +56,18 @@ class ProfilesController with ChangeNotifier {
   static bool _defaultPeerIdValidator(String peerId) =>
       validatePeerId(peerId: peerId);
 
-  /// Validates a string-encoded peer id (e.g. from the add-contact form).
   bool isValidPeerId(String peerId) => _peerIdValidator(peerId);
 
-  /// Hashes a room's peer ids into its stable id.
   String hashRoomPeers(List<String> peers) => roomHasher(peers: peers);
 
-  /// The ids of all available profiles.
   Map<String, Profile> profiles = <String, Profile>{};
 
-  /// The id of the active profile. Empty until [init] completes.
-  ///
-  /// Read-only outside this controller: runtime profile changes must go
-  /// through [switchActiveProfile] (or active-profile deletion) so the
-  /// Rust backend's identity invariant stays in lockstep with the
-  /// frontend's persisted active profile. The previous public setter
-  /// bypassed the backend entirely, leaving the frontend pointing at a
-  /// profile whose signing key the backend had never installed.
+  /// Empty until [init] completes. After that it changes only together with the
+  /// backend's identity.
   String _activeProfile = '';
 
   String get activeProfile => _activeProfile;
 
-  /// True while a prepared identity switch is in flight.
   bool _isIdentitySwitchPending = false;
 
   bool get isIdentitySwitchPending => _isIdentitySwitchPending;
@@ -93,9 +76,8 @@ class ProfilesController with ChangeNotifier {
   bool _disposed = false;
   Future<void> _operationQueue = Future<void>.value();
 
-  /// True when secure storage failed while profiles loaded at startup. The
-  /// profiles then live in memory, and the profile index in preferences is
-  /// left alone so the saved profiles are still there on the next start.
+  /// While [isSessionOnly], the profile index in preferences is left alone, so
+  /// the saved profiles are still there on the next start.
   bool _sessionOnly = false;
   final Map<String, String> _sessionSecrets = <String, String>{};
   final Map<String, Object> _sessionOptions = <String, Object>{};
@@ -142,10 +124,8 @@ class ProfilesController with ChangeNotifier {
       if (_sessionOnly || !_storageFailures.contains(error)) {
         rethrow;
       }
-      // The macOS keychain refuses an app without a keychain entitlement,
-      // such as an unsigned build, and a Linux session may have no keyring.
-      // Start with a temporary profile instead of stopping before the first
-      // window, and let the UI say that nothing will be saved.
+      // The macOS keychain refuses an app without a keychain entitlement, such
+      // as an unsigned build, and a Linux session may have no keyring.
       const String message = 'Secure storage is unavailable, so profiles '
           'will not be saved this session';
       debugPrint('$message: $error');
@@ -162,9 +142,8 @@ class ProfilesController with ChangeNotifier {
     _activeProfile = '';
     profiles = <String, Profile>{};
 
-    // Honor deletion tombstones before loading profiles so orphaned records
-    // cannot become switch targets. The profile index is authoritative: an
-    // indexed id is live, while an unindexed tombstoned id needs cleanup.
+    // Runs first, so that the records of a deleted profile cannot become switch
+    // targets. An id in the profile index is live even when it has a tombstone.
     await _retryTombstonedDeletions();
 
     final List<String> profileIds = _dedupe(
@@ -283,9 +262,8 @@ class ProfilesController with ChangeNotifier {
     final Profile profile = _currentProfile();
     _safeNotifyListeners();
     return _enqueue(() {
-      // Profile switches run in this queue too, so the backend holds the active
-      // profile's identity here. By now that can be another profile, and the
-      // contact can have been deleted.
+      // Profile switches run in this queue too, so by now another profile can
+      // be active, or the contact deleted.
       if (profile.id == _activeProfile &&
           profile.contacts.containsValue(contact)) {
         telepathy.updateContact(contact: contact);
@@ -447,14 +425,8 @@ class ProfilesController with ChangeNotifier {
     }
   }
 
-  /// Switches active profile through a prepared identity token.
-  /// Persists target active id, updates memory, then commits target identity.
-  ///
-  /// This is the ONLY public runtime path that mutates the active profile:
-  /// the previous `setActiveProfile` setter bypassed the backend entirely,
-  /// so the frontend could end up pointing at a profile whose signing key
-  /// the backend had never installed. Startup selection uses the private
-  /// [_setActiveProfile] helper instead.
+  /// Stores the new active profile and gives the backend its identity. Startup
+  /// uses [_setActiveProfile], which leaves the backend alone.
   Future<void> switchActiveProfile(
     String id, {
     required Telepathy telepathy,
@@ -786,10 +758,9 @@ class ProfilesController with ChangeNotifier {
     );
   }
 
-  /// Records a durable deletion intent for `id`. MUST be called before
-  /// removing `id` from the profile index or deleting its secure-storage
-  /// records. Startup's [_retryTombstonedDeletions] honors this journal
-  /// before loading profiles and redrives cleanup until it succeeds.
+  /// Must run before [id] leaves the profile index or its records are deleted,
+  /// so that [_retryTombstonedDeletions] can finish an interrupted deletion at
+  /// the next startup.
   Future<void> _recordDeletionIntent(String id) async {
     final List<String> tombstones = _dedupe(
       await _getStringListOption(_deletionTombstonesKey) ?? const <String>[],
@@ -800,8 +771,7 @@ class ProfilesController with ChangeNotifier {
     }
   }
 
-  /// Clears the deletion intent for `id`. Called only after the id's
-  /// secure-storage records are confirmed removed.
+  /// Call only after the records of [id] are gone from secure storage.
   Future<void> _clearDeletionIntent(String id) async {
     final List<String> tombstones = _dedupe(
       await _getStringListOption(_deletionTombstonesKey) ?? const <String>[],

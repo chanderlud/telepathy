@@ -93,10 +93,8 @@ Finder _slider(String label) => find.byWidgetPredicate(
     (widget) => widget is TpSlider && widget.semanticLabel == label,
     description: 'TpSlider "$label"');
 
-/// Every screenshare error is shown through one dialog titled
-/// 'Screenshare Unavailable'. Checks both its visible title and the route
-/// stack, so the assertion keeps failing if any dialog route is pushed,
-/// whatever widget renders it.
+/// Checks the route stack as well as the title, so that any dialog route fails
+/// the test.
 void _expectNoDialog(WidgetTester tester) {
   expect(find.text('Screenshare Unavailable'), findsNothing,
       reason: 'no screenshare error may be shown');

@@ -4,17 +4,14 @@ version = "2.10.0"
 edition = "2024"
 build = "build.rs"
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [features]
 flutter = ["dep:flutter_rust_bridge"]
 native = []
-# Pulls in iroh's in-process relay server for `tests/core_integration_test/`, the
-# only place gated on this feature. Nothing under `src/` may branch on it; tests
-# configure peers through the same `NetworkConfig` API production uses.
+# Enables iroh's in-process relay server for `tests/core_integration_test/`.
+# Nothing under `src/` may branch on it.
 integration-testing = ["iroh/test-utils"]
 default = ["flutter"]
 

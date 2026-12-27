@@ -18,32 +18,13 @@ use std::sync::Arc;
 use std::sync::Condvar;
 use tracing::error;
 
-/// CPAL-backed audio host for device management.
-///
-/// The `CpalAudioHost` wraps the platform-specific audio backend and provides
-/// thread-safe access to device enumeration and selection functionality.
-///
-/// A single `CpalAudioHost` instance should be shared across all components
-/// that need audio device access.
-///
-/// ## Platform Behavior
-///
-/// - On **WASM**: Uses cpal's default host, which plays through Web Audio
-/// - On **Windows**: Uses WASAPI (Windows Audio Session API)
-/// - On **macOS**: Uses CoreAudio
-/// - On **Linux**: Uses ALSA
-///
-/// ## Thread Safety
-///
-/// `CpalAudioHost` uses `Arc` internally and is safe to clone and share across threads.
-/// The underlying cpal host is wrapped in `Arc<cpal::Host>` for efficient sharing.
+/// The platform's default audio backend.
 #[derive(Clone)]
 pub struct CpalAudioHost {
     host: Arc<cpal::Host>,
 }
 
 impl CpalAudioHost {
-    /// Creates a new audio host with platform-appropriate initialization.
     pub fn new() -> Self {
         let host = cpal::default_host();
         Self {
@@ -51,16 +32,10 @@ impl CpalAudioHost {
         }
     }
 
-    /// Returns a reference to the underlying cpal host.
-    ///
-    /// This method is intended for internal use.
     pub(crate) fn inner(&self) -> &cpal::Host {
         &self.host
     }
 
-    /// Returns an atomic reference to the underlying cpal host.
-    ///
-    /// This method is intended for internal use.
     pub(crate) fn clone_inner(&self) -> Arc<cpal::Host> {
         Arc::clone(&self.host)
     }
@@ -134,15 +109,11 @@ impl AudioHost for CpalAudioHost {
         let device_sample_rate = config.sample_rate();
         let sample_format = config.sample_format();
 
-        // Create ring buffer for cpal stream to processor
         let (input_producer, input_consumer) = RingBuffer::<f32>::new(CHANNEL_SIZE);
-        // Create condvar to wake input processor when the ring buffer changes
         let input_notify = Arc::new(Condvar::new());
-        // Create sender for input stream to input processor
         let input_sender = RingBufferSender::new(input_producer, input_notify.clone());
         let processor_input = RingBufferInput::new(input_consumer, input_notify);
 
-        // Build the audio stream with the appropriate sample format
         let stream = match sample_format {
             SampleFormat::I8 => build_input_stream_with_format::<i8>(
                 &input_device,
@@ -222,7 +193,6 @@ impl AudioHost for CpalAudioHost {
             }
         };
 
-        // Start playback
         stream.play().map_err(|source| DeviceError::StreamPlay {
             direction: DeviceDirection::Input,
             source,
@@ -244,14 +214,12 @@ impl AudioHost for CpalAudioHost {
                     source,
                 })?;
 
-        // Create ring buffer for lock-free producer/consumer communication
         let (output_producer, output_consumer) = RingBuffer::<f32>::new(CHANNEL_SIZE * 4);
 
         let output_channels = output_config.channels() as usize;
         let device_sample_rate = output_config.sample_rate();
         let sample_format = output_config.sample_format();
 
-        // Build the audio stream with the appropriate sample format
         let stream = match sample_format {
             SampleFormat::I8 => build_output_stream_with_format::<i8>(
                 &output_device,
@@ -331,7 +299,6 @@ impl AudioHost for CpalAudioHost {
             }
         };
 
-        // Start playback
         stream.0.play().map_err(|source| DeviceError::StreamPlay {
             direction: DeviceDirection::Output,
             source,
@@ -357,17 +324,8 @@ impl CpalAudioHost {
         })
     }
 
-    /// Resolves a device for the given `direction`.
-    ///
-    /// When `device_id` is `Some`, the lookup is strict: a failure to parse
-    /// the ID returns `DeviceError::InvalidDeviceId` and a parsed ID that does
-    /// not match any current device returns `DeviceError::DeviceNotFound`.
-    /// Callers that need to survive stale or unrecognized IDs (e.g. a saved
-    /// selection from a different platform) must prune the selection upstream
-    /// before reaching this layer.
-    ///
-    /// When `device_id` is `None`, the platform default device is used and
-    /// `DeviceError::NoDefaultDevice` is returned if none is available.
+    /// An ID that does not resolve is an error. A caller with a saved ID that may
+    /// be stale must replace it first.
     fn get_device<F>(
         &self,
         device_id: Option<&str>,
@@ -399,23 +357,7 @@ impl CpalAudioHost {
     }
 }
 
-/// Builds an input stream with automatic sample format conversion.
-///
-/// This helper function creates a cpal input stream that converts the device's
-/// native sample format T to f32 for the processing pipeline using cpal's
-/// `to_float_sample()` method.
-///
-/// # Type Parameters
-///
-/// * `T` - The device's native sample format (e.g., i16, f32, u16)
-///
-/// # Arguments
-///
-/// * `device` - The cpal device to build the stream on
-/// * `config` - Stream configuration (sample rate, channels, etc.)
-/// * `input_producer` - Ring buffer producer for f32 samples to the processor
-/// * `input_channels` - Number of input channels
-/// * `error_callback` - Optional callback for stream errors
+/// Captures the first channel of each frame.
 #[cfg(not(target_family = "wasm"))]
 fn build_input_stream_with_format<T>(
     device: &Device,
@@ -456,10 +398,7 @@ where
     Ok(stream)
 }
 
-/// Builds an input stream for the 64-bit sample formats whose `Float` is `f64`.
-///
-/// A separate helper is required because cpal's `Sample` trait maps those types
-/// through an f64 intermediate; the standard helper funnels through f32.
+/// Captures the 64-bit formats, whose `Sample::Float` is `f64`.
 #[cfg(not(target_family = "wasm"))]
 fn build_input_stream_with_format_64<T>(
     device: &Device,
@@ -512,25 +451,8 @@ fn input_stream_helper(
     input_sender.write(data_len / input_channels, sample_iter);
 }
 
-/// Builds an output stream with automatic sample format conversion.
-///
-/// This helper function creates a cpal output stream that converts f32 samples
-/// from the processing pipeline to the device's native sample format T.
-///
-/// Uses `rtrb::Consumer` with the chunks API for efficient bulk reads from the
-/// lock-free ring buffer, matching the producer-side `RingBufferOutput` pattern.
-///
-/// # Type Parameters
-///
-/// * `T` - The device's native sample format (e.g., i16, f32, u16)
-///
-/// # Arguments
-///
-/// * `device` - The cpal device to build the stream on
-/// * `config` - Stream configuration (sample rate, channels, etc.)
-/// * `output_consumer` - Ring buffer consumer for f32 samples from the processor
-/// * `output_channels` - Number of output channels
-/// * `error_callback` - Optional callback for stream errors
+/// Plays the mono samples on every channel, and fades out and back in around an
+/// underrun.
 fn build_output_stream_with_format<T>(
     device: &Device,
     config: StreamConfig,
@@ -619,7 +541,6 @@ where
 
                     let fade_len = TRANSITION_LENGTH.min(missing);
 
-                    // Smooth fade from last real sample -> 0
                     for i in 0..fade_len {
                         let Some(frame) = frames.next() else {
                             break;

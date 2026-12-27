@@ -5,10 +5,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// Finders that locate controls by what a user or screen reader perceives
-/// (icon asset, visible label, semantics role) instead of by widget class,
-/// so tests keep working when a Material widget is swapped for a Telepathy
-/// component that renders the same thing.
+/// Finders that locate controls by icon, label or semantics role, so that tests
+/// keep working when the widget class behind a control changes.
 
 /// Whether [element]'s render object owns a semantics node matching [test].
 bool _ownsSemantics(Element element, bool Function(SemanticsData data) test) {
@@ -80,9 +78,8 @@ Finder svgIcon(String name, {bool skipOffstage = true}) {
   );
 }
 
-/// The text-entry field whose label or hint reads [label]: the
-/// [EditableText] that, walking up the tree, first shares an ancestor with a
-/// `Text(label)` and is the only editable field under that ancestor.
+/// The [EditableText] that, walking up the tree, first shares an ancestor with
+/// a `Text(label)` and is the only editable field under it.
 Finder textFieldLabelled(String label, {bool skipOffstage = true}) {
   return find.byElementPredicate(
     (Element element) {

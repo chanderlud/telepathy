@@ -23,7 +23,6 @@ use tokio::task::{JoinHandle, JoinSet};
 
 const MAX_PARSE_LINE_LEN: usize = 240;
 
-/// Shared by the command loop, background joins and audio tests.
 type SharedTelepathy<H> = Arc<TelepathyHandle<StallingAudioHost<H>>>;
 
 #[derive(Debug, Clone)]
@@ -115,8 +114,7 @@ where
         hub.event_handler(),
     ));
 
-    // Events are forwarded independently of command handling, so callbacks
-    // that fire while a command is still running (a teardown in progress) are
+    // Forwarded apart from the command loop, so that events of a running command are
     // visible immediately.
     let (forwarder_stop, forwarder) = spawn_event_forwarder(event_rx, output_tx.clone());
 
@@ -154,9 +152,8 @@ where
                     }
                     Command::AudioTest => {
                         let telepathy = Arc::clone(&telepathy);
-                        // Requesting the test registers it before the next command
-                        // is handled, so an end_call right behind it stops the test
-                        // even before the task below first runs.
+                        // Must run before the next command is handled, so that an end_call
+                        // right behind it stops the test.
                         let test = telepathy.audio_test();
                         let events = hub.event_tx.clone();
                         let request_id = envelope.id;
@@ -184,10 +181,9 @@ where
         } => false,
     };
     if interrupted {
-        // SIGINT dropped whatever command was running, a shutdown pinned by a
-        // stalled frontend included. Unpark the frontend and shut down (again:
-        // shutdown is cancel-safe and joins whatever the dropped call left), so
-        // peers get a goodbye. A second SIGINT exits without waiting for it.
+        // SIGINT dropped the running command, which can be a shutdown that a stall pinned.
+        // Shutdown is cancel-safe, so run it again to send peers a goodbye. A second
+        // SIGINT exits without waiting for it.
         hub.stalls().release_all();
         audio_tests.abort_all();
         tokio::select! {
@@ -196,9 +192,8 @@ where
         }
     }
 
-    // The dispatcher owns an output sender and only ends at stdin EOF; a
-    // frontend that keeps stdin open after shutdown must not keep the writer,
-    // and so the process, alive. Stopping it first also means no
+    // The dispatcher holds an output sender until stdin closes, which would keep the
+    // writer alive after a shutdown. Stopping it first also means that no
     // stall_callback can re-arm a stall after the release below.
     dispatcher.abort();
     let _ = dispatcher.await;
@@ -239,10 +234,9 @@ fn spawn_event_forwarder(
     (stop_tx, handle)
 }
 
-/// Reads stdin on a plain thread (a pending tokio stdin read would hold the
-/// runtime open after shutdown), answers control commands at once and queues
-/// every other command for the sequential command loop. The returned task
-/// holds an output sender until stdin closes, so the caller aborts it on exit.
+/// Reads stdin on a plain thread, because a pending tokio stdin read would hold the
+/// runtime open after shutdown. The returned task holds an output sender until stdin
+/// closes, so the caller aborts it on exit.
 fn spawn_command_dispatcher(
     hub: Hub,
     output_tx: UnboundedSender<OutputLine>,
@@ -310,8 +304,7 @@ fn spawn_command_dispatcher(
                 }
             }
         }
-        // stdin closed or failed: the frontend is gone. Release stalls here as
-        // well, because the command loop only notices once its current command
+        // The command loop only notices that stdin closed once its current command
         // returns, and that command may itself be parked on a stall.
         hub.stalls().release_all();
     });
@@ -397,9 +390,8 @@ where
         return CommandOutcome::AckOk;
     }
     if let Command::CancelJoin { request_id } = envelope.cmd {
-        // Drops the join_room future the way a cancelled or timed-out caller
-        // would. A join parked in a synchronous audio call is dropped at its
-        // next yield, after that call returns.
+        // A join parked in a synchronous audio call is dropped at its next yield, after
+        // that call returns.
         let cancelled: Vec<_> = {
             let mut joins = hub
                 .detached_joins

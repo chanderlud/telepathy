@@ -131,9 +131,7 @@ void main() {
       controller.setPendingRoom(_roomFixture('room-4'));
       controller.endOfCall();
 
-      // Lifecycle is idle after hangup, so a trailing backend CallEnded must
-      // NOT be considered a live call. The main.dart gate relies on this so it
-      // does not surface a failure dialog after a local hangup.
+      // A trailing `CallEnded` from the backend must not count as a live call.
       expect(controller.callLifecycle, CallLifecycle.idle);
       expect(controller.hasLiveCall, isFalse);
     });
@@ -155,16 +153,11 @@ void main() {
       final controller = StateController();
       final room = _roomFixture('fast-fail');
 
-      // Mirror exactly what `room_widget.dart` does before awaiting `joinRoom`.
       controller.setStatus('Connecting');
       controller.setPendingRoom(room);
       expect(controller.hasLiveCall, isTrue,
           reason: 'gate must be open while we are negotiating');
 
-      // Production handler invoked by `main.dart`'s `callState()` switch once
-      // the gate observes the `CallEnded` event. Dialog surfacing is owned by
-      // `main.dart`, so the controller-level contract is only that the
-      // lifecycle clears to idle while the gate was open.
       controller.endOfCall();
 
       expect(controller.callLifecycle, CallLifecycle.idle);
@@ -197,7 +190,6 @@ void main() {
       final room = _roomFixture('connects-fast');
       controller.setPendingRoom(room);
 
-      // Production handler invoked by `main.dart`'s `callState()` switch.
       final accepted = controller.handleConnectedEvent();
 
       expect(accepted, isTrue,
@@ -212,18 +204,12 @@ void main() {
     test(
         'room Connected after Waiting resets stale status and runs the '
         'connected path', () {
-      // Regression: previously a `Connected` event arriving after `Waiting`
-      // was discarded because `promotePendingCall` returned false on
-      // the already-active lifecycle. The stale `Waiting for peers` status
-      // lingered and the connected sound was suppressed.
       final controller = StateController();
       controller.setStatus('Connecting');
       final room = _roomFixture('waiting-then-connected');
       controller.setPendingRoom(room);
 
-      // `main.dart`'s `callState()` promotes the room on `Waiting` so the
-      // call controls render, then surfaces the waiting status. Both calls
-      // are production handlers exercised verbatim here.
+      // A `Waiting` event has promoted the room already.
       controller.promotePendingCall();
       controller.setStatus('Waiting for peers');
 
@@ -231,9 +217,6 @@ void main() {
       expect(controller.status, 'Waiting for peers');
       expect(controller.activeRoom, same(room));
 
-      // Production handler invoked when the `Connected` event arrives. Must
-      // NOT be rejected just because the room is already active after the
-      // earlier `Waiting` promotion.
       final accepted = controller.handleConnectedEvent();
 
       expect(accepted, isTrue,
@@ -270,12 +253,8 @@ void main() {
       controller.setStatus('Connecting');
       controller.setPendingRoom(_roomFixture('local-hangup'));
 
-      // Widget sets lifecycle to idle before the backend echo of `CallEnded`.
       controller.endOfCall();
 
-      // The `main.dart` gate observes `hasLiveCall == false` and drops the
-      // trailing `CallEnded`. The controller's job is to expose that gate
-      // state correctly so the late event is silently ignored.
       expect(controller.hasLiveCall, isFalse,
           reason: 'late backend echo after a local hangup must be dropped');
       expect(controller.callLifecycle, CallLifecycle.idle);
@@ -285,11 +264,6 @@ void main() {
         'pending-contact path: lifecycle moves to connecting, the fake '
         'contact occupies the pending slot, fast CallEnded clears everything, '
         'and a late promotion after endOfCall is skipped', () {
-      // Mirrors exactly what `contact_widget.dart` does when the user taps the
-      // call icon: setStatus('Connecting') then setPendingContact(...) before
-      // awaiting `Telepathy.startCall()`. The native bridge is not initialized
-      // in this unit-test harness, so a real `Contact` cannot be constructed;
-      // `FakeContact` stands in for it.
       final controller = StateController();
       final alice = FakeContact(
         id: 'alice-12D3KooWAlicePeerIdExampleString',
@@ -306,8 +280,6 @@ void main() {
       expect(controller.pendingContact, same(alice),
           reason: 'pending-contact slot must own the captured target');
 
-      // Production handler invoked by `main.dart` once the gate observes the
-      // `CallEnded` event. Dialog surfacing is owned by `main.dart`.
       controller.endOfCall();
 
       expect(controller.callLifecycle, CallLifecycle.idle,
@@ -317,8 +289,6 @@ void main() {
       expect(controller.pendingContact, isNull,
           reason: 'pending slot must be cleared once CallEnded lands');
 
-      // A late promotion after endOfCall() must be skipped so the
-      // call does not resurrect and the timer does not restart.
       controller.promotePendingCall();
       expect(controller.callLifecycle, CallLifecycle.idle,
           reason: 'post-endOfCall promotion must be skipped');
@@ -331,11 +301,6 @@ void main() {
     test(
         'fast CallEnded before the start future resumes: promotion '
         'returns false and does not resurrect the call', () {
-      // Race scenario: the widget has called setPendingContact, the backend
-      // fires a CallEnded callback that endOfCall()s the controller to idle,
-      // and then the `await startCall` future resumes. The connected
-      // callback's promotion must find nothing to promote so the call
-      // does not come back.
       final controller = StateController();
       final contact = FakeContact(
         id: 'fast-end-race',
@@ -347,8 +312,6 @@ void main() {
       expect(controller.hasLiveCall, isTrue,
           reason: 'gate must be open while we are negotiating');
 
-      // Production handler: `endOfCall()` is what `main.dart` invokes once
-      // the gate observes the `CallEnded` event.
       controller.endOfCall();
 
       final promoted = controller.promotePendingCall();
@@ -408,9 +371,6 @@ void main() {
     test(
         'second call tap during connecting: hasLiveCall guard rejects the tap '
         'and the first call is not disturbed', () {
-      // Widget check `if (stateController.hasLiveCall) return error`. Simulate a
-      // first call still in the connecting phase, then a second tap that
-      // observes hasLiveCall == true.
       final controller = StateController();
       final firstRoom = _roomFixture('first');
       controller.setStatus('Connecting');

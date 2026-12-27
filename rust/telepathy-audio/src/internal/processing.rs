@@ -1,26 +1,10 @@
 //! Sample conversions for one frame.
 //!
-//! Every target runs the same scalar code, so a sample converts to the same
-//! value everywhere. A 480-sample frame costs well under a microsecond, against
-//! tens of microseconds for noise suppression and encoding.
-//!
-//! No conversion produces NaN. A NaN sample or factor becomes silence, and
-//! infinities and values out of range become the nearest value in range. Only
-//! [`calculate_rms`] passes a NaN on.
-//!
+//! A NaN sample or factor becomes silence, and infinities and values out of range
+//! become the nearest value in range. Only [`calculate_rms`] passes a NaN on.
 //! Conversions between two slices stop at the end of the shorter one.
 
 /// Multiplies samples by a volume and limits them to [-1.0, 1.0].
-///
-/// # Example
-///
-/// ```rust
-/// use telepathy_audio::internal::processing::multiply;
-///
-/// let mut samples = [0.5f32; 480];
-/// multiply(&mut samples, 0.8); // Apply 80% volume
-/// assert!(samples.iter().all(|&s| s == 0.4));
-/// ```
 pub fn multiply(frame: &mut [f32], factor: f32) {
     for sample in frame {
         *sample = unit_range(*sample * factor);

@@ -8,11 +8,6 @@ import '../../support/mock_app.dart';
 import '../../support/control_finders.dart';
 import 'support/layout_harness.dart';
 
-/// Leaving the Settings page with the system back button (the Android back
-/// button or gesture).
-///
-/// The page is reached the way a user reaches it: the real home page, the
-/// gear button in the call controls, then the section menu.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 

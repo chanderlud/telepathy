@@ -18,9 +18,8 @@ pub enum GoodbyeReason {
     AudioDeviceError,
     Error,
     None,
-    /// The sender's session lost a simultaneous-dial collision to its own outbound
-    /// dial. The replacement connection is already established on the sender's side,
-    /// so a pending call offer is re-driven on it rather than ended.
+    /// The sender's own dial replaced its session in a collision. The replacement is
+    /// already established on the sender's side, so a pending offer is re-driven on it.
     SessionReplaced,
     /// The sender's frontend stopped answering the call's observations, so the
     /// sender ended the call. Added last so earlier reasons keep their encoding.
@@ -103,9 +102,8 @@ pub(crate) enum ProtocolMessage {
     Video {
         envelope: VideoEnvelope,
     },
-    /// The caller gave up on the offer `offer_id` before it was answered (it hung up
-    /// or its deadline passed). The callee closes the prompt for that offer, on
-    /// whichever session of the peer holds it.
+    /// The caller gave up on the offer before it was answered. The callee closes its
+    /// prompt, on whichever session holds it.
     Withdraw {
         offer_id: u64,
     },
@@ -141,9 +139,8 @@ impl ProtocolMessage {
     }
 }
 
-/// Prints the size of everything a peer fills with content. A message the core
-/// does not expect is logged, and the log must neither keep that content nor
-/// grow with it.
+/// Prints sizes instead of what a peer fills with content, so that a logged message
+/// neither keeps that content nor grows with it.
 impl fmt::Debug for ProtocolMessage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Naming every variant and field makes a new one a decision here.
@@ -234,13 +231,10 @@ impl fmt::Debug for Attachment {
 
 pub(crate) enum RoomMessage {
     Join {
-        /// established audio transport
         connection: Connection,
 
-        /// established early call state
         state: EarlyCallState,
 
-        /// ID for the corresponding session
         session_id: Uuid,
 
         terminal_sender: UnboundedSender<RoomControl>,
@@ -593,9 +587,8 @@ mod tests {
             residual_bits: f64::MIN_POSITIVE,
         };
         let offer_id = u64::MAX;
-        // A video body has no constructor for content this build cannot read, so
-        // decode the envelope as it arrives: the message tag, the session, its
-        // revision and opens-session flag, and the body.
+        // A video body has no constructor for content this build cannot read, so write
+        // the envelope's bytes.
         let mut video = 7_u32.to_le_bytes().to_vec();
         video.extend([0xc4; 16]);
         video.extend([u8::MAX, 1]);

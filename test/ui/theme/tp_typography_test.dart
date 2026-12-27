@@ -2,23 +2,15 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/ui/ui.dart';
 
-/// The type scale the app rendered with before the design system. The
-/// Material theme test that pinned it was removed with the theme, so these
-/// values are pinned here.
 void main() {
   const TpTypography type = TpTypography();
 
   final Map<String, (TextStyle, double, FontWeight)> roles =
       <String, (TextStyle, double, FontWeight)>{
-    // titleLarge
     'heading': (type.heading, 20, FontWeight.w700),
-    // titleMedium
     'subheading': (type.subheading, 16, FontWeight.w600),
-    // labelLarge
     'strong': (type.strong, 14, FontWeight.w600),
-    // bodyMedium
     'base': (type.base, 14, FontWeight.w400),
-    // bodySmall
     'small': (type.small, 12, FontWeight.w400),
   };
 

@@ -12,7 +12,6 @@ fn main() -> Result<(), telepathy_audio::Error> {
         })
         .build(&host)?;
 
-    // Keep the program alive while audio runs.
     std::thread::park();
     Ok(())
 }

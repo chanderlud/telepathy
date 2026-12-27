@@ -85,8 +85,6 @@ pub enum Command {
     },
     DrainAudioFrameIndices,
     ListDevices,
-    /// Parks matching frontend callbacks until release_callback (handled as
-    /// soon as it is read, even while another command is running).
     StallCallback {
         kind: StallKind,
         #[serde(default)]
@@ -95,8 +93,7 @@ pub enum Command {
     ReleaseCallback {
         kind: StallKind,
     },
-    /// Makes the next accept prompt for contact_id (any contact if omitted)
-    /// crash: the prompt callback panics inside the core's prompt task.
+    /// Makes the next accept prompt for contact_id (any contact if omitted) fail.
     CrashAcceptPrompt {
         #[serde(default)]
         contact_id: Option<String>,

@@ -143,10 +143,9 @@ impl RoomDialScheduler {
         self.dials.get(&peer).is_some_and(|dial| dial.in_flight)
     }
 
-    /// gates session re-arm notifications for a retained, non-admitted member:
-    /// allowed immediately the first time per room generation, then throttled by
-    /// the room dial backoff curve so a departed member is not re-negotiated
-    /// on every reconcile tick
+    /// Whether to notify a retained member that is not admitted to re-arm its session.
+    /// The first time in a room generation is immediate. Later ones follow the room dial
+    /// backoff, so that a departed member is not re-negotiated on every reconcile tick.
     pub(crate) fn rearm(&mut self, peer: PublicKey, room_generation: u64, now: Instant) -> bool {
         let attempts = match self.rearms.get(&peer) {
             Some(rearm) if rearm.room_generation == room_generation => {
@@ -419,14 +418,9 @@ mod tests {
         assert!(scheduler.take_ready(now, |_| false).is_empty());
     }
 
-    /// Finding `runtime-3`
-    /// (docs/findings/2026-12-18-network-race-audit/runtime.md): the retry
-    /// bound is fed by every room-dial worker exit, including dials that
-    /// published a session and ran until that session ended. On the audited
-    /// code nine drops in one room generation exhausted the dial budget.
-    ///
-    /// Every transition below is driven with injected timestamps, so the hour
-    /// long sessions cost no wall-clock time.
+    /// A dial that published a session must not count against the retry budget, however
+    /// often that session drops. See `runtime-3` in
+    /// docs/findings/2026-12-18-network-race-audit/runtime.md.
     #[test]
     fn keeps_redialing_a_member_whose_every_dial_published_a_session() {
         let peer = peers(1)[0];

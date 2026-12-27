@@ -1,10 +1,6 @@
-//! The call slot: the one call the user can be in, and every fact about it.
-//!
-//! Rooms, audio tests and identity switches take the slot as well as direct calls. A direct
-//! call is in one of the phases of [`Phase`], and each phase holds what is only true during
-//! it: the offer the user placed, the prompt that asks the user, the user's consent to the
-//! peer's offer, and the wait for a caller whose session was lost. All of that changes under
-//! one lock and goes away with the call.
+//! The call slot: the one call the user can be in. Rooms, audio tests and identity
+//! switches take it too. Every fact about a call changes under one lock and goes away
+//! with the call.
 use crate::internal::call::session_stopped_notice;
 use crate::internal::directory::{IncomingOffers, OfferOver, REDRIVE_WINDOW};
 use crate::internal::error::CallEndMessage;
@@ -155,9 +151,9 @@ pub(crate) enum PromptOutcome {
     NotShown,
 }
 
-/// The wait of a negotiation for the answer to an open prompt. The user may accept at the very
-/// moment the negotiation stops waiting, and then its session has the call. Dropping this
-/// without having read that gives the call up as one that lost its session.
+/// Waits for the answer to an open prompt. The user may accept at the very moment the
+/// negotiation stops waiting, so dropping this unread gives the call up as one that lost
+/// its session.
 pub(crate) struct PendingAnswer {
     slot: CallSlot,
     call: CallId,
@@ -374,8 +370,6 @@ impl Current {
         }
     }
 
-    /// Whether `session` may answer `peer`'s `offer_id` with the acceptance the user gave
-    /// on another session.
     fn can_carry_acceptance(&mut self, peer: PublicKey, offer_id: u64, session: Uuid) -> bool {
         self.direct_with(peer).is_some_and(|(_, direct)| {
             !matches!(direct.phase, Phase::Active { hung_up: true, .. })
@@ -440,10 +434,9 @@ impl CallSlot {
         }
     }
 
-    /// Under the lock the slot sends on channels, wakes and spawns tasks, and takes the locks
-    /// of the offer registries, which never take this one. None of that waits. A panic in it
-    /// leaves the old call, the new one or none in the slot, and later callers can go on from
-    /// each of these.
+    /// Nothing done under this lock waits, and the offer registries, whose locks are
+    /// taken under it, never take this one. A panic leaves the old call, the new one or
+    /// none, and later callers can go on from each of these.
     fn lock(&self) -> MutexGuard<'_, Current> {
         self.current.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -533,10 +526,9 @@ impl CallSlot {
 
     // The web build's microphone.
 
-    /// Gives the call `id` the microphone it opened. The input is closed instead when the
-    /// call ended, became active or lost its session while it was opening, or already has one.
-    /// An active call took its input when its audio started and never looks for another. A
-    /// held call has no audio, and the browser would show that it records.
+    /// Gives the call `id` the microphone it opened, or closes the input when the call no
+    /// longer needs one. An active call has taken its input already. A held call has no
+    /// audio, and the browser would show that it records.
     #[cfg(target_family = "wasm")]
     pub(crate) fn install_web_input(&self, id: CallId, input: WebAudioWrapper) {
         let mut current = self.lock();
@@ -571,10 +563,9 @@ impl CallSlot {
 
     // The end of a call.
 
-    /// Ends the call that holds the slot: frees it, tells the frontend, closes a microphone no
-    /// audio took and wakes the waiters. The frontend hears nothing without a `notice`, after a
-    /// hang-up, or of a call that only rang, which closes with its prompt. A held call ends
-    /// with the notice it was held with.
+    /// Ends the call that holds the slot. The frontend hears nothing without a `notice`,
+    /// after a hang-up, or of a call that only rang, which closes with its prompt. A held
+    /// call ends with the notice it was held with.
     fn finish(&self, mut current: MutexGuard<'_, Current>, notice: Option<EndNotice>) {
         let Some(call) = current.call.take() else {
             return;
@@ -608,12 +599,10 @@ impl CallSlot {
         self.changed.notify_waiters();
     }
 
-    /// Ends the call `id`, only while it holds the slot, so a late owner cannot end a newer
-    /// one. The frontend hears the `notice` once and never after a hang-up. `None` is for an
-    /// end the frontend already knows or never has to. Returns whether this ended the call.
-    ///
-    /// Call this last, once the call's audio and video have stopped: a frontend reacting to
-    /// the notice can place the next call at once.
+    /// Ends the call `id` if it still holds the slot, and returns whether it did. `None`
+    /// is for an end the frontend already knows or never has to. Call this only after the
+    /// call's audio and video have stopped, because a frontend reacting to the notice can
+    /// place the next call at once.
     pub(crate) fn end(&self, id: CallId, notice: Option<EndNotice>) -> bool {
         let current = self.lock();
         let owned = current.is_current(id);
@@ -625,13 +614,10 @@ impl CallSlot {
         owned
     }
 
-    /// Settles the call `id` after `session` stopped carrying it. An accepted call that lost
-    /// its session is held for as long as the acceptance lasts, because the caller may send the
-    /// offer again on another one. Over a relay the caller's side can take seconds to finish
-    /// the replacement, so nothing shorter is safe. Any other call ends with `notice`.
-    ///
-    /// One that another session has taken over is left alone, and so is the user's own call
-    /// that lost its session, which a replacement places again or the session's end ends.
+    /// Settles the call `id` after `session` stopped carrying it. An accepted call that
+    /// lost its session is held until the acceptance expires, because over a relay the
+    /// caller can take seconds to send the offer again. The user's own call that lost its
+    /// session stays for a replacement to place. Any other call ends with `notice`.
     pub(crate) fn settle(&self, id: CallId, session: Uuid, session_lost: bool, notice: EndNotice) {
         let mut current = self.lock();
         let Some(direct) = current.direct_call(id) else {
@@ -697,12 +683,10 @@ impl CallSlot {
         }
     }
 
-    /// The caller withdrew `offer_id`, on any of its connections. A call that rings for it, is
-    /// held for it or has not connected yet ends. The controller of one that runs ends it, see
-    /// [`Self::withdrawal`]. The user's own call goes on.
-    ///
-    /// `offers` learns of it while the slot is locked, so a session that claims the offer finds
-    /// either both or neither.
+    /// The caller withdrew `offer_id`. A call that rings or waits for it ends here, and
+    /// the controller of an active one ends it, see [`Self::withdrawal`]. `offers` learns
+    /// of it while the slot is locked, so a session that claims the offer finds either
+    /// both or neither.
     pub(crate) fn withdraw(&self, peer: PublicKey, offer_id: u64, offers: &IncomingOffers) {
         let mut current = self.lock();
         offers.withdraw(peer, offer_id);
@@ -716,9 +700,9 @@ impl CallSlot {
         self.changed.notify_waiters();
     }
 
-    /// The caller hung up on `offer_id` with a goodbye, which names no offer and can belong to
-    /// an earlier call. This ends the call as [`Self::withdraw`] does, but the caller may still
-    /// send the offer again.
+    /// The caller hung up on `offer_id` with a goodbye, which names no offer and can
+    /// belong to an earlier call. So unlike after [`Self::withdraw`], the caller may
+    /// still send the offer again.
     pub(crate) fn caller_left(&self, peer: PublicKey, offer_id: u64) {
         self.end_offered(self.lock(), peer, offer_id);
     }
@@ -783,10 +767,10 @@ impl CallSlot {
         }
     }
 
-    /// The user hangs up on the call `id`. An active call ends once its controller has stopped
-    /// it. Any other is over at once, and the negotiation that worked on it finds it gone and
-    /// tells the peer. The user's own offer, if a session sent it, goes to `withdraw` in the same
-    /// moment, because a session that replaces the current one may have to deliver that.
+    /// The user hangs up on the call `id`. An active call ends once its controller has
+    /// stopped it. An offer that a session sent goes to `withdraw` under the lock,
+    /// because a session that replaces the current one may have to deliver the
+    /// withdrawal.
     pub(crate) fn hang_up(&self, id: CallId, withdraw: impl FnOnce(PublicKey, u64)) {
         let mut current = self.lock();
         let Some(direct) = current.direct_call(id) else {
@@ -880,16 +864,11 @@ impl CallSlot {
         self.lock().can_carry_acceptance(peer, offer_id, session)
     }
 
-    /// Claims the slot for `peer`'s `offer` on `session`, which has to be current.
-    ///
-    /// An offer the user already accepted continues its call, held or still connecting. One
-    /// that crosses the user's own call to the peer is accepted by it. An open prompt for the
-    /// same offer moves to `session`, and any other offer opens one if the slot is free or
-    /// only an earlier offer of the peer rings. The frontend already shows an accepted call,
-    /// so nothing that needs a prompt can take that over.
-    ///
-    /// Whether the offer is over is decided here, while the slot is locked. A withdrawal, an
-    /// answer or the deadline comes either before that or finds the call this claims.
+    /// Claims the slot for `peer`'s `offer` on `session`, which has to be current. An
+    /// offer the user already accepted continues its call, and nothing that needs a
+    /// prompt can take that call over. Whether the offer is over is decided under the
+    /// lock, so a withdrawal, an answer or the deadline comes either before that or finds
+    /// the call this claims.
     pub(crate) fn claim_incoming(
         &self,
         peer: PublicKey,
@@ -1021,9 +1000,9 @@ impl CallSlot {
         rings
     }
 
-    /// The user accepts the offer the call `id` rings for. The negotiation that waits for the
-    /// answer goes on with the call. Without one the caller is moving its offer to another
-    /// session, and the call is held for it.
+    /// Accepts the offer the call `id` rings for. When no negotiation waits for the
+    /// answer, the caller is moving its offer to another session and the call is held for
+    /// it.
     fn accept_prompt(&self, id: CallId, mut current: MutexGuard<'_, Current>) {
         let Some((peer, prompt)) = current.take_ringing(id) else {
             return;
@@ -1085,13 +1064,10 @@ impl CallSlot {
 
     // The controller's side.
 
-    /// Hands the call `id` to the controller on `session`: the user's own call, or an accepted
-    /// one that `session` answers. A call that is over stays over, so none can start one the
-    /// user hung up on.
-    ///
-    /// `answered` is the peer's offer the controller answers, if it does. One that crossed the
-    /// user's own call is accepted here, because calling the peer is the consent to it. A peer
-    /// that has withdrawn it by now is not in that call, and the user's own call goes on.
+    /// Hands the call `id` to the controller on `session`. `answered` is the peer's offer
+    /// the controller answers, if any. One that crossed the user's own call is accepted
+    /// here, because calling the peer is the consent to it. If the peer has withdrawn it,
+    /// the user's own call goes on.
     pub(crate) fn activate(
         &self,
         id: CallId,
@@ -1127,10 +1103,9 @@ impl CallSlot {
         Activation::Started
     }
 
-    /// Tells the frontend that the active call `id` connected, unless it already shows it as
-    /// connected because the call resumed on another session. Returns `false` when no
-    /// controller runs the call or the user hung up first. The frontend then hears nothing of
-    /// the call.
+    /// Tells the frontend once that the active call `id` connected, however often it
+    /// resumes on another session. Returns `false` when no controller runs the call or
+    /// the user hung up first.
     pub(crate) fn report_connected(&self, id: CallId) -> bool {
         let mut current = self.lock();
         let Some(direct) = current.direct_call(id) else {

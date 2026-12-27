@@ -1,8 +1,3 @@
-/// In-process [`AudioHost`] backed by caller-supplied [`AudioInput`] / [`AudioOutput`] impls.
-///
-/// `I` and `O` must be `Clone` because `open_input` / `open_output` clone the
-/// stored value on each call. Used by tests that need to run without a physical
-/// audio device.
 use crate::Error;
 use crate::devices::{AudioDeviceInfo, AudioDeviceList, AudioHost, DeviceError};
 use crate::internal::traits::{AudioInput, AudioOutput};
@@ -96,7 +91,6 @@ pub struct MockAudioInput {
 }
 
 impl MockAudioInput {
-    /// Creates a new mock input that emits changing non-silent samples at the given sample rate.
     pub fn new(sample_rate: u32) -> Self {
         Self {
             sample_rate,

@@ -20,22 +20,9 @@ import '../../support/fake_contact.dart';
 import '../../support/scripted_backend.dart';
 import '../../support/test_page.dart';
 
-// The contact list and contact rows tell the user when the backend refuses a
-// session start or manager restart, and follow the session manager's state.
-// The tests recreate ux-1 and ux-3 from
-// docs/findings/2026-12-18-network-race-audit/flutter-ux.md, and each failure
-// message names its finding ID.
-//
-// The Rust bridge is faked at the `Telepathy` boundary only: the widgets and
-// controllers under test are the production ones.
-//
-// ux-2 has no test here. It was fixed in core (phase 3 of
-// docs/plans/2026-12-18-002-fix-network-race-audit-findings-plan.md): removing
-// a contact retires only that contact, so deleting one during a call with
-// someone else is safe. The core test
-// `race_audit_facade_removing_bystander_contact_ends_active_call` and the
-// system test `test_race_audit_removing_bystander_contact_keeps_active_call`
-// guard it.
+// Covers ux-1 and ux-3 in
+// docs/findings/2026-12-18-network-race-audit/flutter-ux.md. Core tests guard
+// ux-2.
 
 /// The backend's `ErrorKind::RuntimeNotReady` text, as `DartError.message`.
 const String runtimeNotReady =
@@ -55,9 +42,8 @@ void _markConnected(StateController controller, Contact contact) {
   ));
 }
 
-/// Runs [body] in a zone that collects the errors of futures nobody
-/// listened to. The test binding fails a test outright on such an error, so
-/// a test about whether the *user* was told must catch it here first.
+/// Collects the errors of futures nobody listened to. The test binding would
+/// fail the test on them before it can check what the user was told.
 Future<List<Object>> _collectUnhandled(Future<void> Function() body) async {
   final List<Object> escaped = <Object>[];
   await runZonedGuarded(body, (Object error, StackTrace stack) {

@@ -1,10 +1,6 @@
 #!/usr/bin/env bash
-# Runs the browser end-to-end tests against the Compose relay and DNS server.
-#
-# Usage: system-tests/browser/run.sh <python> -m pytest system-tests/browser [args...]
-#
-# The web build reaches peers only through the relay, so these tests run on the
-# host network: no namespaces and no sudo. They share the system tests' fixed
+# Runs the browser tests on the host network, without namespaces or sudo, because the
+# web build reaches peers only through the relay. They share the system tests' fixed
 # ports and therefore their lock.
 set -euo pipefail
 

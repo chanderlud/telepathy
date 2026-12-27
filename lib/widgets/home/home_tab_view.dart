@@ -22,8 +22,6 @@ class HomeTabView extends StatelessWidget {
       fit: FlexFit.loose,
       child: TpSurface(
         child: TpTabs(
-          // The Material tab bar this replaced was 50 px tall (a 26 px icon
-          // with 12 px padding), with its indicator on the bottom edge.
           headerHeight: 50,
           tabs: <TpTab>[for (final HomeTab tab in tabs) tab.tab],
           children: <Widget>[for (final HomeTab tab in tabs) tab.child],

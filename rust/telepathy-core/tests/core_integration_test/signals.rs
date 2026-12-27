@@ -18,8 +18,6 @@ pub(super) struct Gate {
 }
 
 impl Gate {
-    /// Enters the gate and waits for its release. Returns at once when it is
-    /// open already.
     pub(super) async fn pass(&self) {
         self.state.send_modify(|state| state.entries += 1);
         self.reach(|state| state.released).await;
@@ -50,7 +48,6 @@ impl Gate {
     }
 }
 
-/// Everything recorded so far, in order.
 #[derive(Debug, Clone)]
 pub(super) struct EventLog<T> {
     events: watch::Sender<Vec<T>>,

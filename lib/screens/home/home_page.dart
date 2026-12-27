@@ -9,7 +9,6 @@ import 'package:telepathy/widgets/contacts/contacts.dart';
 import 'package:telepathy/widgets/home/home_tab_view.dart';
 import 'package:telepathy/ui/ui.dart';
 
-/// The main body of the app.
 class HomePage extends StatelessWidget {
   const HomePage({super.key});
 
@@ -23,7 +22,7 @@ class HomePage extends StatelessWidget {
   }
 
   Widget _buildPage(BuildContext context) {
-    // Keeps the page above the on-screen keyboard, as Scaffold did.
+    // Keeps the page above the on-screen keyboard.
     final double keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     return ColoredBox(
       color: context.tp.colors.bgApp,
@@ -59,7 +58,6 @@ class HomePage extends StatelessWidget {
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                // Animated call-details / form area
                                 AnimatedSize(
                                   duration: const Duration(milliseconds: 250),
                                   curve: Curves.easeInOut,
@@ -78,16 +76,12 @@ class HomePage extends StatelessWidget {
                                         )
                                       : const SizedBox.shrink(),
                                 ),
-
-                                // Contacts list always present, just expands when the left bit collapses
                                 Flexible(
                                   fit: FlexFit.loose,
                                   child: stateController.activeRoom != null
                                       ? SizedBox(
-                                          // Fill the top section like the
-                                          // contacts list does, so the room
-                                          // panel doesn't float over dead
-                                          // space below it.
+                                          // As tall as the contacts list it
+                                          // replaces.
                                           height: isCompactWide
                                               ? AppConstants
                                                   .topSectionMaxHeightWideCompact
@@ -118,11 +112,9 @@ class HomePage extends StatelessWidget {
                   ],
                 );
               } else {
-                // Use only the height for the compact decision: this branch
-                // is chosen from the padded LayoutBuilder width while
-                // `isCompactContacts` reads the unpadded MediaQuery width,
-                // so at canvas widths of 620–640px they disagree and the
-                // non-compact cap ends up crushing the tab view below.
+                // Decided by height alone. `isCompactContacts` reads the
+                // unpadded window width, which still counts as wide between 600
+                // and 640 px.
                 final bool isCompact = context.isCompactControls;
                 return Column(children: [
                   Container(
@@ -131,9 +123,6 @@ class HomePage extends StatelessWidget {
                           ? AppConstants.topSectionMaxHeightNarrowCompact
                           : AppConstants.topSectionMaxHeightNarrow,
                     ),
-                    // Mirror the wide layout: while a room call is active
-                    // the room panel replaces the contacts list so narrow
-                    // windows still expose room state and the hangup control.
                     child: context.watch<StateController>().activeRoom != null
                         ? SizedBox(
                             height: isCompact

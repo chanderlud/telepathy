@@ -1,9 +1,6 @@
-//! A contact that stops reading its control stream keeps nothing of ours waiting.
-//! Hang-ups, session teardown and shutdown finish without it, and the last message
-//! of a session still reaches a peer that does read.
-//!
-//! The contact is scripted. It gives the control stream a receive window of a few
-//! bytes, so a real session's write stalls until the test reads.
+//! A contact that stops reading its control stream keeps nothing of ours waiting. The
+//! scripted contact gives the stream a receive window of a few bytes, so a real session's
+//! write stalls until the test reads.
 
 use crate::common::{
     ClientHarness, DEFAULT_SAMPLE_RATE, PromptAnswers, RecordingEvents, RecordingTelepathyHandle,
@@ -746,7 +743,6 @@ async fn timeline_client(
     client
 }
 
-/// SESS-06: once a contact's last session has ended, the contact stays offline.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_06_a_contact_without_a_session_stays_offline() {
     let peer = TakenOver::new(OPEN_WINDOW).await;

@@ -138,13 +138,7 @@ async def test_pending_request_id_is_rejected(binaries: dict[str, str]) -> None:
 
 
 async def test_failed_group_setup_leaves_no_cli_running(binaries: dict[str, str]) -> None:
-    """A setup step failing after the group started must stop every CLI.
-
-    This is the room fixtures' shape: start the group, bring each actor online,
-    and on any failure stop what was started. Before, a failure after the spawn
-    (EAGAIN in a helper thread) left the fixture without its actors and the
-    CLIs ran on after the test, for hours.
-    """
+    """A setup step failing after the group started must stop every CLI."""
     actors = [CliProcess(binaries["cli"], None, 0, ["127.0.0.1"]) for _ in range(3)]
     with pytest.raises(AssertionError, match="Invalid contact format"):
         try:
@@ -169,12 +163,7 @@ async def test_failed_group_setup_leaves_no_cli_running(binaries: dict[str, str]
 
 
 async def test_failed_start_stops_the_clis_that_did_start(binaries: dict[str, str]) -> None:
-    """One CLI failing to spawn must not leave its siblings running.
-
-    start_all lets every start finish before raising, so the cleanup sees each
-    CLI that did start; with a bare gather, siblings still spawning when the
-    error propagated started after the cleanup and were never stopped.
-    """
+    """One CLI failing to spawn must not leave its siblings running."""
     actors = [
         CliProcess(binaries["cli"], None, 0, ["127.0.0.1"]),
         UnspawnableCli(binaries["cli"], None, 0, ["127.0.0.1"]),
@@ -210,9 +199,7 @@ async def test_leftover_cli_is_killed(binaries: dict[str, str]) -> None:
 async def test_cli_dies_with_the_process_that_started_it(binaries: dict[str, str]) -> None:
     """A pytest worker that is killed outright cannot orphan its CLIs.
 
-    An idle CLI also exits at stdin EOF, so the worker hands a copy of the
-    CLI's stdin to a helper that outlives it: only the parent-death signal
-    can stop the CLI then, as with a CLI stuck in shutdown.
+    A helper keeps the CLI's stdin open, because an idle CLI also exits at EOF.
     """
     script = textwrap.dedent(
         """
@@ -272,13 +259,7 @@ def _running_children(name: str) -> list[int]:
 def test_loop_close_during_cli_start_finishes_and_kills_the_cli(
     binaries: dict[str, str],
 ) -> None:
-    """A CLI start still spawning when its event loop closes must not hang it.
-
-    pytest-asyncio closes each loop by cancelling every pending task and
-    waiting for all of them, outside pytest-timeout. A start cancelled there
-    while asyncio was still connecting the child's pipes never finished, which
-    hung a pytest worker after its last test until the run was interrupted.
-    """
+    """Closing the event loop must not hang on a CLI start that is still spawning."""
     cli = CliProcess(binaries["cli"], None, 0, ["127.0.0.1"])
     runner = asyncio.Runner()
     starts: list[asyncio.Task[None]] = []
@@ -331,10 +312,8 @@ async def test_race_audit_command_unanswered_when_cli_exits_settles(
     """sys-1: a command the CLI exits without answering must settle its sender."""
     cli = await _start_host_cli(binaries)
     try:
-        # The command loop breaks on shutdown and the dispatcher is aborted
-        # with whatever is still queued, so `list_devices` is never answered.
-        # This stands in for any CLI that exits with a command outstanding,
-        # such as a crash during fixture setup.
+        # Shutdown aborts the dispatcher with whatever is still queued, so the CLI never
+        # answers list_devices, as when it crashes.
         shutdown = asyncio.create_task(cli.send({"cmd": "shutdown"}))
         queued = asyncio.create_task(cli.send({"cmd": "list_devices"}))
         done, pending = await asyncio.wait(

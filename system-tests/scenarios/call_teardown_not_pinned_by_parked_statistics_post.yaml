@@ -1,9 +1,6 @@
 name: call_teardown_not_pinned_by_parked_statistics_post
-# Covers call-video-1 (docs/findings/2026-12-18-network-race-audit/call-video.md).
-# A frontend that stops answering statistics posts must not hold the call's
-# teardown. The statistics collector awaits the post without racing its
-# cancellation and CallAudio::stop joins that task, so today alice never learns
-# that the call ended, the call slot stays hers and shutdown never completes.
+# call-video-1 (docs/findings/2026-12-18-network-race-audit/call-video.md): a frontend
+# that stops answering statistics posts must not hold the call's teardown.
 steps:
   - actor: alice
     expect_event:

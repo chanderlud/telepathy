@@ -113,8 +113,7 @@ void main() {
       }));
 
       // Release builds keep rendering with the default palette. Debug builds
-      // also report the missing theme: a silent fallback once hid a switch
-      // thumb drawn in the wrong color.
+      // also report the missing theme.
       expect(seen, TpThemeData.dark());
       expect(tester.takeException().toString(),
           contains('found no TelepathyTheme'));

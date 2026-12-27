@@ -214,7 +214,7 @@ void main() {
     );
     expect(find.text('Retry Cleanup'), findsNothing);
 
-    // The notice keeps the 4 s the snackbar it replaced stayed up for.
+    // The notice stays up for 4 s.
     await tester.pump(const Duration(milliseconds: 3500));
     expect(
       find.text('Profile deleted. Cleanup will retry at next startup.'),
@@ -298,17 +298,15 @@ void main() {
     expect(clipboard, <Object?>['peer-profile-1']);
   });
 
-  // Deleting a profile waits for storage, and the user can dismiss the
-  // confirmation or open something else before storage answers. These run
-  // the real controller over storage doubles that the test holds back.
+  // The user can dismiss the confirmation or open something else before storage
+  // answers.
   group('deleting a profile while storage is slow', () {
     late _SlowSecureStorage keyring;
     late _SlowPreferences options;
     late _CountingProfilesController profilesController;
 
-    // Called from the test body rather than setUp: the controller queues its
-    // storage work on futures, and futures made outside the test body do not
-    // run on the fake clock the test pumps.
+    // Not in setUp, because futures made outside the test body do not run on
+    // the fake clock the test pumps.
     Future<Route<void>> openSettings(WidgetTester tester) async {
       keyring = _SlowSecureStorage();
       options = _SlowPreferences();
@@ -601,9 +599,8 @@ extension on WidgetTester {
     );
   }
 
-  /// Shows the profiles section on its own page above a home page, the way
-  /// the Settings page sits above the home page in the app, and returns that
-  /// page's route.
+  /// Shows the profiles section on its own page above a home page, and returns
+  /// that page's route.
   Future<Route<void>> pushProfileSettingsPage(
     ProfilesController profilesController,
   ) async {
@@ -736,9 +733,8 @@ class _SlowPreferences extends SharedPreferencesAsync {
   }
 }
 
-/// The real [ProfilesController], counting the deletes it is asked for. A
-/// repeated request for a profile that is already gone changes nothing a
-/// user can see, so the count is the only way to tell it happened.
+/// Counts deletes, because repeating one for a profile that is already gone
+/// changes nothing a user can see.
 class _CountingProfilesController extends ProfilesController {
   _CountingProfilesController({
     required super.storage,

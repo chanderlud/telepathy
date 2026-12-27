@@ -550,9 +550,8 @@ async fn an_acceptance_expires_from_the_first_answer_however_often_it_is_carried
     assert!(!callee.continues_on(OFFER, Uuid::new_v4()));
 }
 
-/// The caller's offer, its withdrawal, the user's hang-up and the removal of the contact, on
-/// either side of the moment the acceptance expires. Each way the call ends once or
-/// continues, and the frontend hears one end unless the user asked for it.
+/// Everything that can resolve a held call, on either side of the moment the acceptance
+/// expires.
 #[tokio::test(start_paused = true)]
 async fn a_held_call_resolves_once_around_its_expiry() {
     type Step = fn(&Callee, CallId);
@@ -778,9 +777,9 @@ async fn the_users_own_call_accepts_a_crossing_offer_without_asking() {
     assert_eq!(callee.ends_heard(), 0);
 }
 
-/// The peer hangs up on the offer that crosses the user's own call. Before the app answers it,
-/// the user's own call goes on. After that, the peer has left the call that runs, which is not
-/// held when it loses its session because nobody will send the offer again.
+/// Until the app answers the crossing offer, the user's own call goes on. After that the
+/// peer has left the running call, which is not held because nobody will send the offer
+/// again.
 #[tokio::test(start_paused = true)]
 async fn a_withdrawal_decides_a_crossed_call_by_whether_it_was_answered() {
     for answered_first in [false, true] {

@@ -24,11 +24,9 @@ import '../../../support/app_shell_harness.dart';
 import '../../../support/fake_contact.dart';
 import '../../chat/support/fake_chat_message.dart';
 
-/// Shared harness for the home-layout regression suites
-/// (https://github.com/chanderlud/telepathy/issues/58).
-///
-/// Pumps the real [HomePage] with fake rust-bridge types at an exact canvas
-/// size. `RenderFlex` overflows surface as test failures automatically.
+/// Pumps the real [HomePage] with fake Rust types. A `RenderFlex` overflow
+/// fails the test on its own. See
+/// https://github.com/chanderlud/telepathy/issues/58.
 
 class FakeArcHost implements ArcHost {
   @override
@@ -97,10 +95,8 @@ class FakeTelepathy implements Telepathy {
   Object? noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-/// AssetBundle that resolves `.svg` requests to a minimal SVG whose viewport
-/// matches the real icons in `assets/icons/` (viewBox 0 0 24 24 with 128px
-/// width/height attributes — the parser derives the intrinsic 24px size from
-/// the viewBox, so un-sized `SvgPicture`s measure exactly like production).
+/// Resolves `.svg` requests to an SVG with the viewport of the real icons, so
+/// that icons without a size measure as in production.
 class SvgAwareAssetBundle extends CachingAssetBundle {
   @override
   Future<ByteData> load(String key) async {
@@ -116,11 +112,9 @@ class SvgAwareAssetBundle extends CachingAssetBundle {
 class Harness {
   static bool _fontLoaded = false;
 
-  /// Loads the app's bundled font so text metrics match production; the
-  /// flutter_test default font has significantly different glyph
-  /// widths/line heights, which hid the overflows these suites guard
-  /// against. Must be called from `setUpAll` — it performs real file I/O,
-  /// which never completes inside a test body's fake async zone.
+  /// Loads the app's font, because the default test font has other metrics and
+  /// hides overflows. Call this from `setUpAll`. Its file I/O never completes
+  /// inside a test body's fake async zone.
   static Future<void> loadAppFont() async {
     if (_fontLoaded) return;
     final loader = FontLoader('Nunito');
@@ -213,9 +207,7 @@ class Harness {
     stateController.setStatus('Active');
   }
 
-  /// The real [HomePage] inside the production shell (dark theme, Nunito
-  /// text metrics) with this harness's controllers and fakes. Pass the
-  /// app's navigator key (from 'package:telepathy/app.dart') when the test
+  /// Pass the navigator key from 'package:telepathy/app.dart' when the test
   /// needs the dialogs that code opens through it.
   Widget buildApp({GlobalKey<NavigatorState>? navigatorKey}) {
     return buildInShell(

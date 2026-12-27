@@ -20,17 +20,13 @@ import '../../support/fake_contact.dart';
 import '../../support/test_page.dart';
 import '../home/support/layout_harness.dart';
 
-/// The harness fake plus a working `startSession` (the add-contact submit
-/// path calls it). The full [MockTelepathy] is not usable here: its simulated
-/// connection delays outlive the widget tree and fail the pending-timer
-/// invariant.
+/// The harness fake plus `startSession`. The delays of the full [MockTelepathy]
+/// outlive the widget tree and fail the pending-timer check.
 class _TestTelepathy extends FakeTelepathy {
   @override
   Future<void> startSession({required Contact contact}) async {}
 }
 
-/// Tests for the redesigned add contact / add room flow and the active-room
-/// details panel (issue #16).
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 

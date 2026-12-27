@@ -44,10 +44,9 @@ use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::interval;
 
-/// What a connection worker needs to run a session from bootstrap through
-/// negotiation, a direct call or a room handshake. A worker never reaches the
-/// live directory through this: it carries the handle of the iteration that
-/// spawned it, so a late completion can only reach that iteration.
+/// What a connection worker needs to run a session. A worker reaches the directory only
+/// through the handle of its own iteration, so a late completion cannot reach a later
+/// one.
 pub(crate) struct Sessions<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
@@ -110,15 +109,10 @@ where
 /// shared values for a single session
 #[derive(Debug)]
 pub struct SessionState {
-    /// identifies a unique session state
     pub(crate) id: Uuid,
 
-    /// Signals the session to start a call. The directory records the call the
-    /// start was issued for before it notifies (see
-    /// [`Self::request_start_call`]), and consumers honor a permit only while
-    /// that call still holds the slot pending (see
-    /// [`Self::start_call_requested`]). A bare notification names no
-    /// call and is discarded.
+    /// Signals the session to place the call in `started_call`. A permit counts only
+    /// while that call still holds the slot, see [`Self::start_call_requested`].
     pub start_call: Notify,
 
     /// The call the latest start on this session was issued for.
@@ -126,16 +120,12 @@ pub struct SessionState {
 
     pub(crate) reconcile_room_call: Notify,
 
-    /// notifies during shutdown & manager restarts
     pub(crate) stop_session: CancellationToken,
 
-    /// a shared latency value for the session from iroh rtt
     pub(crate) latency: Arc<AtomicUsize>,
 
-    /// a shared upload bandwidth value for the session
     pub(crate) upload_bandwidth: Arc<AtomicUsize>,
 
-    /// a shared download bandwidth value for the session
     pub(crate) download_bandwidth: Arc<AtomicUsize>,
 
     pub(crate) video: Arc<VideoSessions>,
@@ -145,21 +135,16 @@ pub struct SessionState {
 
     finished: CancellationToken,
 
-    /// Set when this session was replaced by an outbound collision winner (our own
-    /// dial completing against a live session); a pending accept prompt then parks
-    /// for adoption by the replacement instead of being cancelled.
+    /// Set when our own dial replaced this session in a collision. A pending accept
+    /// prompt then waits for the replacement instead of being cancelled.
     replaced_by_outbound: AtomicBool,
 
-    /// Set while the frontend has not been told where this session's connection runs
-    /// since the session last became the peer's current one, or since it was last told
-    /// another status for the peer. The directory sets and clears it in its turns, and
-    /// the connection monitor reads it.
+    /// Set while the frontend has not been told where this session's connection runs. The
+    /// directory sets and clears it in its turns.
     status_unreported: AtomicBool,
 
-    /// Set when the last direct call on this session ended with our own `Goodbye` (local
-    /// hang-up or stream error) before we read the peer's. If the peer hung up at the same
-    /// time, its goodbye for that finished call is still in flight. See
-    /// [`Self::observe_peer_message`].
+    /// Set when the last direct call ended with our own `Goodbye` before we read the
+    /// peer's, which may still be in flight. See [`Self::observe_peer_message`].
     crossing_goodbye_possible: AtomicBool,
 
     pub(crate) unexpected_messages: UnexpectedMessages,
@@ -264,14 +249,10 @@ impl SessionState {
         self.crossing_goodbye_possible.store(true, Relaxed);
     }
 
-    /// Tracks a message read from the peer outside a call and returns whether it is the
-    /// goodbye for the previous call that crossed ours (see [`Self::expect_crossing_goodbye`]).
-    ///
-    /// The peer writes that goodbye from inside the previous call, so it reaches us ahead of
-    /// everything the peer sends after that call: keep-alives, a `Hello`, or an answer to
-    /// our next `Hello`. Any such message therefore proves no crossing goodbye is still
-    /// pending. Chat and video were written during the previous call and may sit ahead of
-    /// the goodbye, so they leave the record untouched.
+    /// Tracks a message read outside a call and returns whether it is the goodbye for the
+    /// previous call that crossed ours. The peer writes that goodbye before anything it
+    /// sends after the call, so any later message proves that none is pending. Chat and
+    /// video may sit ahead of it, so they change nothing.
     pub(crate) fn observe_peer_message(&self, message: &ProtocolMessage) -> bool {
         match message {
             ProtocolMessage::Chat { .. } | ProtocolMessage::Video { .. } => false,
@@ -319,9 +300,8 @@ impl SessionState {
         self.start_call.notify_one();
     }
 
-    /// Resolves once a start permit names the user's own call that holds `call_slot`, and
-    /// returns that call. A permit can outlive its call. It is then consumed and dropped here,
-    /// so it cannot place a later one.
+    /// Resolves with the user's own call once a start permit names it. A permit that
+    /// outlived its call is dropped here, so it cannot place a later one.
     pub(crate) async fn start_call_requested(&self, call_slot: &CallSlot) -> CallId {
         loop {
             self.start_call.notified().await;
@@ -351,7 +331,6 @@ impl SessionState {
         }
     }
 
-    /// Returns the unique identifier for this session state.
     pub fn id(&self) -> Uuid {
         self.id
     }
@@ -363,9 +342,8 @@ impl SessionState {
         self.video.stop_all(VideoTerminalReason::Teardown).await;
     }
 
-    /// Monitors the session connection to update bandwidth and latency every second, and
-    /// tells the frontend where the connection runs when that changed or the frontend has
-    /// not heard it. The directory decides whether this session still speaks for the peer.
+    /// Samples the connection every second, and tells the frontend where it runs when
+    /// that changed or the frontend has not heard it.
     pub(crate) async fn connection_monitor(
         &self,
         connection: &Connection,
@@ -375,9 +353,9 @@ impl SessionState {
     ) {
         let mut interval = interval(Duration::from_secs(1));
         interval.tick().await;
-        // The path this monitor last asked the directory to report. The directory may
-        // have refused, for a session that is not the peer's current one. It then marks
-        // the session unreported once it becomes current again.
+        // The path this monitor last asked the directory to report. The directory refuses
+        // while the session is not the peer's current one, and marks it unreported when
+        // it becomes current again.
         let mut offered: Option<PrimaryPath> = None;
 
         loop {
@@ -388,7 +366,6 @@ impl SessionState {
                         break;
                     }
 
-                    // track overall bandwidth across all connections
                     self.upload_bandwidth.store(connection.stats().udp_tx.bytes as usize, Relaxed);
                     self.download_bandwidth.store(connection.stats().udp_rx.bytes as usize, Relaxed);
 
@@ -416,9 +393,8 @@ impl SessionState {
 
         for path in paths.iter() {
             let stats = path.stats();
-            // Log scalar fields only: `Path`'s Debug output includes the whole
-            // QUIC connection state, which is costly to format every second for
-            // every path of every session.
+            // `Path`'s Debug output includes the whole QUIC connection state, so log
+            // scalar fields only.
             debug!(
                 event = "connection_path",
                 path.id = ?path.id(),
@@ -499,7 +475,6 @@ fn relay_identifier(relay_url: &iroh::RelayUrl) -> String {
     }
 }
 
-/// Reads a message from the stream
 pub(crate) async fn read_message(
     transport: &mut FramedRead<RecvStream, LengthDelimitedCodec>,
 ) -> Result<ProtocolMessage> {

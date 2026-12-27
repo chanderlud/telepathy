@@ -8,7 +8,7 @@ import 'package:telepathy/ui/foundation/tp_platform.dart';
 import 'package:telepathy/ui/foundation/tp_pressable.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
-/// Horizontal inset of the selected value, as in the old DropdownMenu.
+/// Horizontal inset of the selected value.
 const double _kSelectInset = 16;
 
 /// Space after the chevron slot.
@@ -20,15 +20,13 @@ const double _kValueToChevronGap = 8;
 /// Narrowest trigger when no width is given.
 const double _kMinIntrinsicWidth = 112;
 
-/// Horizontal space a menu row adds around its label when sizing a trigger
-/// without a width, matching DropdownMenu's measurement.
+/// Horizontal space a menu row adds around its label when the trigger sizes
+/// itself.
 const double _kEntryHorizontalExtent = 36;
 
 /// Horizontal space added around the field label for the same measurement.
 const double _kLabelHorizontalExtent = 16;
 
-/// Width of the chevron slot: the size of the icon button DropdownMenu used,
-/// 40 px at compact desktop density and 48 px on touch platforms.
 double _chevronSlot(bool desktop) => desktop ? 40 : 48;
 
 /// One choice in a [TpSelect].
@@ -43,25 +41,16 @@ class TpSelectItem<T> {
   final T value;
   final String label;
 
-  /// Whether the item can be picked. A disabled item can still be the
-  /// current [TpSelect.value]: the trigger shows its label, and the menu
-  /// shows it greyed out without the selected highlight.
+  /// A disabled item can still be the current [TpSelect.value]. The menu greys
+  /// it out.
   final bool enabled;
 }
 
-/// A dropdown: a field-styled trigger showing the current choice, and a
-/// [TpContextMenu] of [items] below it.
+/// A field-styled trigger showing the current choice, with a menu of [items].
 ///
-/// Enter, Space, Down, or a click opens the menu with the current choice
-/// focused; Up/Down move, typing jumps to a matching label, Enter or Space
-/// picks, and Esc or a tap outside closes. Choosing an item shows it
-/// immediately and calls [onSelected]; a new [value] from the parent
-/// replaces the shown choice.
-///
-/// The trigger is 48 px tall on desktop and 56 px on touch platforms, the
-/// sizes the Material DropdownMenu had. Without a [width] it is as wide as
-/// its longest item (or its label, if longer) plus the chevron, again as
-/// DropdownMenu measured itself.
+/// Choosing an item shows it at once, and a new [value] from the parent
+/// replaces it. Without a [width] the trigger is as wide as its longest item or
+/// label.
 class TpSelect<T> extends StatefulWidget {
   const TpSelect({
     super.key,
@@ -242,7 +231,6 @@ class _TpSelectState<T> extends State<TpSelect<T>> {
     final Color labelColor = !enabled
         ? theme.colors.textDisabled
         : open
-            // The lightened accent stays readable on the dark field fill.
             ? theme.colors.accentText
             : theme.colors.textMuted;
     final TextStyle labelStyle = theme.type.base

@@ -60,10 +60,8 @@ jobs:
           path: ~/.cargo/bin/wasm-pack
           key: wasm-pack-${{ runner.os }}-${{ runner.arch }}-${{ env.WASM_PACK_VERSION }}
 
-      # setup-flutter unpacks the Windows SDK with `unzip`, which the
-      # windows-2022 image dropped from Git Bash in release 20261207. The
-      # bsdtar that ships with Windows reads zip archives, so it stands in
-      # for the one form the action uses: `unzip ARCHIVE -d DIR`.
+      # setup-flutter calls "unzip ARCHIVE -d DIR" on Windows, and the windows-2022
+      # image no longer has unzip. The bsdtar in Windows reads zip archives too.
       - name: Provide unzip for setup-flutter
         if: runner.os == 'Windows'
         shell: bash

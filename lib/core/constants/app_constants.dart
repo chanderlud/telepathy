@@ -1,6 +1,5 @@
 import 'package:flutter/widgets.dart';
 
-/// Global UI/layout defaults shared across the app.
 class AppConstants {
   static const double pagePadding = 20.0;
   static const double cardRadius = 10.0;
@@ -8,9 +7,8 @@ class AppConstants {
   static const double compactHeightBreakpoint = 680.0;
   static const double topSectionMaxHeightWide = 275.0;
 
-  /// Compact wide cap. Must fit the compact call-details layout (title +
-  /// input/output levels + stats row, without the loss chart) — see
-  /// `CallDetailsWidget`.
+  /// Must fit the compact call details, which are the title, both levels and
+  /// the stats row, without the loss chart.
   static const double topSectionMaxHeightWideCompact = 225.0;
   static const double topSectionMaxHeightNarrowCompact = 170.0;
   static const double topSectionMaxHeightNarrow = 250.0;

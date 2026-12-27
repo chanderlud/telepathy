@@ -12,11 +12,8 @@ Future<File> _ringtoneFile() async {
   return File(p.join(directory.path, 'ringtone.sea'));
 }
 
-/// Replaces the stored custom ringtone with [ringtone].
-///
 /// The bytes go to a temporary file first, and [beforeReplacing] runs once they
-/// are written. An error in either leaves the previous ringtone whole, without
-/// having to write it again to a disk that may be full.
+/// are written. An error in either leaves the previous ringtone whole.
 Future<void> storeRingtone(Uint8List ringtone,
     {required Future<void> Function() beforeReplacing}) async {
   final File file = await _ringtoneFile();
@@ -31,16 +28,13 @@ Future<void> storeRingtone(Uint8List ringtone,
   }
 }
 
-/// Reads the stored custom ringtone, or returns `null` when there is none.
 Future<Uint8List?> readStoredRingtone() async {
   final File file = await _ringtoneFile();
   return await file.exists() ? await file.readAsBytes() : null;
 }
 
-/// Deletes the stored custom ringtone if there is one.
-///
-/// A failure is only logged. The preference decides whether a stored ringtone
-/// is used, so a file left behind has no effect.
+/// A failure is only logged, because the preference decides whether a stored
+/// ringtone is used.
 Future<void> deleteStoredRingtone() async {
   try {
     await _deleteRingtone(await _ringtoneFile());
@@ -59,19 +53,9 @@ Future<void> _deleteRingtone(File file) async {
   }
 }
 
-/// Saves [fileBytes] to a Downloads location for the current platform.
-///
-/// Native behavior:
-/// - Android: Attempts to save under the platform Downloads directory, in a
-///   `Telepathy/` subfolder.
-/// - iOS: Saves under the app-sandboxed downloads directory returned by
-///   `path_provider`.
-///
-/// Never replaces a file: when the name is taken, the new file gets a number,
-/// as in "notes (1).txt".
-///
-/// Returns the created [File], or null if the Downloads directory is
-/// unavailable or an error occurs.
+/// Saves [fileBytes] in a `Telepathy` folder under Downloads. Never replaces a
+/// file, so a taken name gets a number, as in "notes (1).txt". Returns null on
+/// any error.
 Future<File?> saveToDownloads(Uint8List fileBytes, String fileName) async {
   try {
     final Directory? downloadsDirectory = await getDownloadsDirectory();
@@ -103,9 +87,8 @@ Future<File?> saveToDownloads(Uint8List fileBytes, String fileName) async {
   }
 }
 
-/// Creates an empty file called [name] in [directory], with a number added
-/// when that name is taken. Creating it claims the name, so two saves at the
-/// same time cannot pick the same file.
+/// Creating the file claims its name, so two saves at the same time cannot pick
+/// the same one.
 Future<File> _createUnused(Directory directory, String name) async {
   final String stem = p.basenameWithoutExtension(name);
   final String extension = p.extension(name);

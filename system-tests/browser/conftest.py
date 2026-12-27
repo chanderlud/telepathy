@@ -1,10 +1,4 @@
-"""Fixtures for browser end-to-end tests.
-
-The tests run the Flutter web build in Chromium and the native CLI on the host,
-against the same Compose relay and DNS server the system tests use. The web
-build reaches peers only through the relay, so no network namespaces are
-needed.
-"""
+"""Fixtures for browser end-to-end tests."""
 
 from __future__ import annotations
 
@@ -117,9 +111,7 @@ async def disconnecting_caller(
 def web_url(pytestconfig: pytest.Config, discovery: Discovery) -> Iterator[str]:
     """Serves the web build with its production (Cloudflare Pages) headers.
 
-    The one change is the CSP's connect-src, which also allows the local relay
-    and PKARR server; production reaches its relays over https: and wss:,
-    which the policy already allows.
+    The CSP also allows the local relay and PKARR server, which use http: and ws:.
     """
     directory = Path(pytestconfig.getoption("web_build")).resolve()
     if not (directory / "pkg" / "telepathy_core_bg.wasm").is_file():

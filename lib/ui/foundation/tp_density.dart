@@ -1,7 +1,6 @@
 import 'package:flutter/foundation.dart';
 
-/// Size adjustment for interactive components, mirroring the visual density
-/// levels the app used under Material so layouts keep their dimensions.
+/// Size adjustment for interactive components.
 enum TpDensity {
   standard(0),
   comfortable(-4),

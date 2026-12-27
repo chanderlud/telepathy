@@ -9,10 +9,9 @@ use nnnoiseless::FRAME_SIZE;
 /// Highest VBR encoder effort; larger requests are clamped to this value.
 pub const MAX_VBR_EFFORT: u8 = 6;
 
-/// VBR encoder effort suggested for real-time calls. Measured on Linux
-/// x86_64 it adds roughly 110 µs per 10 ms frame and about 1 dB of SNR over
-/// the fast encoder; effort 6 costs about twice as much again for a further
-/// ~0.3 dB.
+/// VBR encoder effort suggested for real-time calls. It gains about 1 dB of SNR
+/// over the fast encoder, and higher efforts cost far more encode time for little
+/// more.
 pub const RECOMMENDED_VBR_EFFORT: u8 = 2;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -22,12 +21,9 @@ pub struct EncoderSettings {
     pub residual_bits: f32, // 2-8
     pub frames_per_chunk: u16,
     pub vbr: bool,
-    /// VBR encoder effort, 0..=6. Zero keeps the fast two-candidate analysis
-    /// and the scalar encode pass (output identical to earlier releases). One
-    /// through six enable the residual-path beam search from upstream
-    /// sea-codec v0.8.0, trading encode time for quality; larger values are
-    /// clamped to [`MAX_VBR_EFFORT`]. Periods longer than 20 frames use the
-    /// scalar pass. Ignored in CBR mode.
+    /// VBR encoder effort, from 0 to [`MAX_VBR_EFFORT`]. Zero keeps the fast
+    /// encoder, and higher values add a beam search for periods of up to 20
+    /// frames. Ignored in CBR mode.
     pub vbr_residual_beam_width: u8,
 }
 
@@ -122,14 +118,11 @@ impl SeaEncoder {
     ) -> Result<(), SeaError> {
         let frames = self.file.header.frames_per_chunk as usize;
 
-        // Reuse scratch buffer to avoid per-frame allocation
         self.chunk_data.clear();
         self.file.make_chunk(&frame, &mut self.chunk_data)?;
         assert_eq!(self.chunk_data.len(), self.file.header.chunk_size as usize);
 
-        // encoded chunk is smaller than the original buffer, truncate it
         buffer.resize(self.chunk_data.len(), 0);
-        // copy encoded data into truncated buffer
         buffer.copy_from_slice(&self.chunk_data);
         self.written_frames += frames as u32;
 

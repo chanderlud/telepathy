@@ -54,13 +54,10 @@ where
         }
     }
 
-    /// Joins every room controller spawned so far. Shutdown calls this after
-    /// sealing registration, so no controller can be added behind it. A
-    /// controller never waits for the frontend, so this waits only for teardown.
-    ///
-    /// Cancel-safe: each controller stays registered until it has finished,
-    /// so a shutdown that is dropped while it waits here leaves the rest for
-    /// the next `shutdown()` to join instead of detaching them.
+    /// Joins every room controller spawned so far. Shutdown calls this after sealing
+    /// registration, so none can be added behind it. A controller stays registered until
+    /// it has finished, so a shutdown that is dropped here leaves the rest for the next
+    /// one to join.
     pub(crate) async fn join_controllers(&self) {
         let mut controllers = self.controllers.lock().await;
         log_joining_room_controllers(controllers.len());
@@ -82,7 +79,6 @@ where
             return Err(ErrorKind::RoomTooLarge.into());
         }
 
-        // Parse the exact authorized member set before claiming RoomCall ownership.
         let members: Vec<_> = member_strings
             .into_iter()
             .filter_map(|member| member.parse().ok())
@@ -104,20 +100,15 @@ where
             return Ok(None);
         }
 
-        // delivers messages from each session to the room controller
         let (sender, receiver) = channel(32);
-        // cancels all processing threads
         let cancel = CancellationToken::new();
-        // gracefully ends the room call
         let end_call = Arc::new(Notify::new());
         let capture = tokio::select! {
             capture = self.devices.plan_room_capture(room_owner) => capture?,
             _ = operation.cancelled() => return Ok(None),
         };
-        // `plan_room_capture` can block this worker on a device query. Yield once so a caller that
-        // aborted or timed out the join meanwhile drops it here, before a controller opens
-        // the input device, then re-check cancellation for an `end_call` or `shutdown`
-        // that arrived during the query.
+        // The device query can block this worker. Yield once, so that a caller that gave
+        // up meanwhile drops the join here, before a controller opens the input device.
         tokio::task::yield_now().await;
         if operation.is_cancelled() {
             return Ok(None);
@@ -186,7 +177,6 @@ where
             return Ok(joined);
         }
 
-        // clean up old state
         if operation.is_cancelled() {
             abort_room_generation(&cancel, &end_call, &mut controller_completion_receiver).await;
             return Ok(None);
@@ -235,11 +225,8 @@ async fn register_controller(
     true
 }
 
-/// Tears down one room generation's controller and awaits its completion.
-///
-/// `cancel` is that generation's `end_sessions` token, so every post-spawn
-/// cancellation branch in `join_room_with_operation` can route through this single
-/// helper to signal the exact generation and wait for its slot/room_state release.
+/// Ends the room generation whose `end_sessions` token is `cancel`, and waits until its
+/// controller has released the slot.
 async fn abort_room_generation(
     cancel: &CancellationToken,
     end_call: &Notify,
@@ -250,9 +237,8 @@ async fn abort_room_generation(
     let _ = completion.await;
 }
 
-/// Logged from a plain function: a `tracing` call inside `join_controllers`
-/// becomes part of the `shutdown()` future, which is deep enough already that
-/// crates instantiating it overflow rustc's query depth limit.
+/// A plain function, because a `tracing` call inside `join_controllers` would become part
+/// of the `shutdown()` future and take it past rustc's query depth limit.
 fn log_joining_room_controllers(count: usize) {
     info!(event = "shutdown_joining_room_controllers", count);
 }

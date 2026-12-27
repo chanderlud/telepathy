@@ -23,7 +23,6 @@ class SnapScrollPhysics extends ScrollPhysics {
   ) {
     double page = position.pixels / itemExtent;
 
-    // Decide direction based on velocity
     if (velocity < -tolerance.velocity) {
       page -= 0.5;
     } else if (velocity > tolerance.velocity) {

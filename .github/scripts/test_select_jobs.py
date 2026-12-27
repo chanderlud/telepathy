@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Checks select_jobs.py against the repository's file names and real diffs.
-
-Run with: python3 .github/scripts/test_select_jobs.py
-"""
+"""Checks select_jobs.py against the repository's file names and real diffs."""
 
 from __future__ import annotations
 
@@ -181,10 +178,7 @@ class CommandTest(unittest.TestCase):
         self.git("commit", "-m", f"Add {name}")
 
     def merge_pull_request(self, base: str = "master") -> None:
-        """Checks out the merge of the topic branch into its base.
-
-        Master moved on since the topic branch started.
-        """
+        """Checks out the merge of the topic branch, after master moved on."""
         self.git("switch", "master")
         self.commit_file("rust/telepathy-core/src/lib.rs", "// Unrelated change.\n")
         self.git("switch", "--detach", base)

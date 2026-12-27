@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Rejects third-party actions that are not pinned to a commit.
 
-A tag or branch can be moved to other code. GitHub's own actions are exempt,
-because GitHub also runs the job.
-
-Run with: python3 .github/scripts/test_action_pins.py
+GitHub's own actions are exempt, because GitHub also runs the job.
 """
 
 from __future__ import annotations

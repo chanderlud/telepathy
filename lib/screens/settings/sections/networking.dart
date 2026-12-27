@@ -36,7 +36,6 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
   bool _useCustomPkarr = false;
   final TextEditingController _pkarrRelayInput = TextEditingController();
 
-  /// What is wrong with the input, shown under each field.
   _NetworkInputErrors _errors = const _NetworkInputErrors();
 
   // The last save stored its settings, but the session manager could not
@@ -50,7 +49,6 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
     _showSaved();
   }
 
-  /// Fills the form with the settings in use.
   void _showSaved() {
     _listenPortInput.text = _saved.listenPort.toString();
     _bindAddressesInput.text = _saved.bindAddresses.join(', ');
@@ -92,13 +90,8 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
     return Selector<StateController, bool>(
       selector: (context, controller) => controller.blockAudioChanges,
       builder: (BuildContext context, bool isAudioBusy, _) {
-        // blockAudioChanges covers both an active call and an in-progress
-        // audio test. Saving network settings requires restarting the
-        // session manager, which is only safe when the audio path is idle
-        // -- an audio test would otherwise be torn down mid-run, and an
-        // active call would be dropped. The previous selector checked
-        // isCallActive only, which let the form save during an audio test.
-        // A finished save fills the form with what it saved, so nothing can be
+        // Saving restarts the session manager, which would end a call or an
+        // audio test. A finished save fills the form again, so nothing can be
         // typed while it runs.
         final bool isLocked = isAudioBusy || _isSaving;
         return Column(
@@ -224,9 +217,6 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
     );
   }
 
-  // The relay URLs input is a multi-line textarea, so it intentionally
-  // spans the full available width rather than the half-width `width`
-  // used by the single-line DNS and Pkarr inputs below.
   Widget _buildRelaysSection(bool isLocked) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -289,7 +279,6 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
               onChanged: isLocked
                   ? null
                   : (value) {
-                      // A section that is switched back on shows what was saved.
                       setState(() {
                         _useCustomDns = value;
                         _showSavedDns();
@@ -351,7 +340,6 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
               onChanged: isLocked
                   ? null
                   : (value) {
-                      // A section that is switched back on shows what was saved.
                       setState(() {
                         _useCustomPkarr = value;
                         _showSavedPkarr();
@@ -519,8 +507,6 @@ class NetworkSettingsSectionState extends State<NetworkSettingsSection> {
 
   Future<void> saveChanges() async {
     if (_isSaving) return;
-    // The backend restarts its session manager for new settings, which a call
-    // and an audio test do not allow.
     if (context.read<StateController>().blockAudioChanges) return;
 
     final _NetworkInputErrors errors = _validate();

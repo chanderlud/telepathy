@@ -1,9 +1,3 @@
-//! Flutter wrapper for the telepathy-audio player.
-//!
-//! This module provides Flutter-specific bindings for the audio player,
-//! wrapping the framework-agnostic `telepathy-audio::AudioPlayer` with
-//! Flutter Rust Bridge attributes for Dart interop.
-
 #[cfg(not(target_family = "wasm"))]
 use crate::internal::media::check_ringtone;
 use crate::types::DartError;
@@ -21,54 +15,22 @@ use tokio::io::AsyncReadExt;
 #[cfg(not(target_family = "wasm"))]
 const MAX_RINGTONE_WAV_LENGTH: u64 = 32 * 1024 * 1024;
 
-/// Flutter-compatible sound player wrapping the library's AudioPlayer.
-///
-/// This struct provides Flutter Rust Bridge attributes for seamless
-/// Dart integration while delegating all audio functionality to
-/// the `telepathy-audio` library.
 #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(opaque))]
 pub struct SoundPlayer(AudioPlayer);
 
 impl SoundPlayer {
-    /// Creates a new sound player with the specified output volume.
-    ///
-    /// # Arguments
-    ///
-    /// * `output_volume` - Output volume in decibels. 0 dB is unity gain,
-    ///   negative values attenuate, positive values amplify.
+    /// `output_volume` is in decibels. 0 dB is unity gain.
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
     pub fn new(output_volume: f32) -> SoundPlayer {
         SoundPlayer(AudioPlayer::new(output_volume))
     }
 
-    /// Returns a reference to the audio host.
-    ///
-    /// This can be used to enumerate devices or access other host functionality.
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
     pub fn host(&self) -> Arc<Host> {
         self.0.host()
     }
 
-    /// Plays audio from the provided bytes.
-    ///
-    /// Supports both WAV files (with standard 44-byte header) and SEA codec files.
-    /// The format is auto-detected based on header validation.
-    ///
-    /// # Arguments
-    ///
-    /// * `bytes` - The audio file bytes (WAV or SEA format).
-    ///
-    /// # Returns
-    ///
-    /// A `FlutterSoundHandle` that can be used to cancel playback.
-    ///
-    /// # Errors
-    ///
-    /// Returns `DartError` if:
-    /// - The file is too short (< 14 bytes)
-    /// - No output device is available
-    /// - Stream configuration cannot be obtained
-    /// - Stream creation fails
+    /// Plays a WAV or SEA file, whichever its header shows.
     pub async fn play(&self, bytes: Vec<u8>) -> Result<FlutterSoundHandle, DartError> {
         let handle = self
             .0
@@ -78,56 +40,32 @@ impl SoundPlayer {
         Ok(FlutterSoundHandle(handle))
     }
 
-    /// Updates the output volume.
-    ///
-    /// # Arguments
-    ///
-    /// * `volume` - New volume in decibels.
+    /// `volume` is in decibels.
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
     pub fn update_output_volume(&self, volume: f32) {
         self.0.set_volume(volume);
     }
 
-    /// Sets the output device.
-    ///
-    /// # Arguments
-    ///
-    /// * `device_id` - The device ID string to use, or `None` for the default device.
+    /// `None` or an ID that cannot be parsed selects the default device.
     pub async fn update_output_device(&self, device_id: Option<String>) {
         let parsed_id = device_id.and_then(|id| id.parse().ok());
         self.0.set_output_device(parsed_id).await;
     }
 }
 
-/// Flutter-compatible handle for controlling active sound playback.
-///
-/// This handle wraps the library's `SoundHandle` and provides Flutter
-/// Rust Bridge attributes for Dart interop.
 #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(opaque))]
 pub struct FlutterSoundHandle(SoundHandle);
 
 impl FlutterSoundHandle {
-    /// Cancels the sound playback.
-    ///
-    /// This triggers a graceful fade-out to prevent audio pops/clicks.
+    /// Fades the sound out, which prevents clicks.
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(sync))]
     pub fn cancel(&self) {
         self.0.cancel();
     }
 }
 
-/// Converts a WAV file to the SEA file that is sent to contacts as a ringtone.
-///
-/// The caller stores the returned bytes. Nothing is written here.
-///
-/// # Arguments
-///
-/// * `path` - Path to the WAV file to convert.
-///
-/// # Platform Support
-///
-/// - **Native**: Performs the file I/O and encoding.
-/// - **WASM**: Not supported, always returns an error.
+/// Converts a WAV file to the SEA file that is sent to contacts as a ringtone. The caller
+/// stores the returned bytes.
 #[cfg(not(target_family = "wasm"))]
 pub async fn load_ringtone(path: String) -> Result<Vec<u8>, DartError> {
     let path = Path::new(&path);

@@ -1,9 +1,6 @@
-//! The write half of a session's control stream, owned by its own task.
-//!
-//! How fast a stream takes data is up to the peer, so the session and its calls only
-//! queue frames here. Otherwise a peer that stops reading could keep a call from
-//! ending, and two peers sending each other large attachments would each wait for the
-//! other to read.
+//! The write half of a session's control stream, owned by its own task. The peer decides
+//! how fast a stream takes data, so the session and its calls only queue frames.
+//! Otherwise a peer that stops reading could keep a call from ending.
 
 use crate::internal::error::ErrorKind;
 use crate::internal::messages::ProtocolMessage;

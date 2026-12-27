@@ -1,9 +1,8 @@
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
-/// Draws the keyboard focus ring around [child] when [visible].
-///
-/// The ring sits outside the child's bounds, so it never shifts layout.
+/// Draws the keyboard focus ring outside the bounds of [child], so it never
+/// shifts layout.
 class TpFocusRing extends StatelessWidget {
   const TpFocusRing({
     super.key,
@@ -67,13 +66,9 @@ class _FocusRingPainter extends CustomPainter {
       oldDelegate.gap != gap;
 }
 
-/// Tracks focus for a control that draws a [TpFocusRing].
-///
-/// The ring shows only while the control has focus and the keyboard is the
-/// active input (the framework's traditional highlight mode), and is
-/// re-evaluated when the input mode changes. The focus state is tracked here
-/// rather than through [FocusableActionDetector]'s highlight callbacks,
-/// which do not report focus while a mouse is connected.
+/// Tracks focus for a control that draws a [TpFocusRing]. The highlight
+/// callbacks of [FocusableActionDetector] do not report focus while a mouse is
+/// connected.
 mixin TpFocusHighlightMixin<T extends StatefulWidget> on State<T> {
   bool _hasFocus = false;
 

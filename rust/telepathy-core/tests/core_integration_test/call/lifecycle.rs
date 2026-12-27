@@ -120,10 +120,8 @@ async fn start_call_waits_for_trusted_session_attempt_and_cancellation_leaves_no
     )
     .await;
 
-    // The peer is unreachable, so an unparked dial emits `Connecting`, fails
-    // every retry within milliseconds, and overwrites it with `Inactive`.
-    // Parking the `Connecting` callback holds the dial task (and therefore the
-    // trusted session attempt) in flight until the test releases it.
+    // The peer is unreachable, so an unparked dial would fail within milliseconds. The
+    // parked `Connecting` callback keeps the session attempt in flight.
     client.session_status_probe.park_connecting();
     client.telepathy.start_session(&contact_b).await;
     let operation = CancellationToken::new();
@@ -201,8 +199,6 @@ async fn shutdown_wakes_waiting_start_call_without_claiming_call_slot() {
         "waiting for an unreachable session must not claim the call slot",
     );
 
-    // Drive shutdown alongside the waiting call. The dial is still parked, so
-    // the call can only resolve because shutdown terminalized the attempt.
     let shutdown = client.telepathy.shutdown();
     tokio::pin!(shutdown);
     let mut shutdown_finished = false;
@@ -1282,13 +1278,11 @@ async fn repeated_start_call_same_outgoing_does_not_queue_stale_permit() {
     client_b.telepathy.start_session(&contact_a).await;
     wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    // First outgoing dial moves the slot to PendingOutgoing.
     client_a
         .telepathy
         .start_call(&contact_b)
         .await
         .expect("first start_call should succeed");
-    // Second outgoing dial: must be an idempotent match — Ok(()), no extra notify.
     client_a
         .telepathy
         .start_call(&contact_b)
@@ -1307,14 +1301,11 @@ async fn repeated_start_call_same_outgoing_does_not_queue_stale_permit() {
     assert_no_call_ended_before_connected(&states_a, "alice");
     assert_no_call_ended_before_connected(&states_b, "bob");
 
-    // End the call cleanly. With the bug, the second start_call's queued permit would
-    // re-enter negotiate_outgoing_call after the slot becomes Idle.
     client_a.telepathy.end_call().await;
 
     wait_for_slot_idle(&client_a, &contact_b.peer_id.to_string()).await;
 
-    // Stability window: a phantom second dial would re-acquire the slot within a few
-    // hundred ms. Without the bug, the slot must remain Idle because no permit was queued.
+    // A phantom second dial would re-acquire the slot within a few hundred milliseconds.
     sleep(Duration::from_secs(2)).await;
 
     let final_snapshot = client_a.telepathy.call_slot().snapshot();
@@ -1392,7 +1383,6 @@ async fn reset_sessions_clears_pending_outgoing_slot() {
     client_a.telepathy.start_session(&contact_b).await;
     common::wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    // Drive an outgoing dial through the public `start_call` API.
     client_a
         .telepathy
         .start_call(&contact_b)
@@ -1479,9 +1469,6 @@ async fn reset_sessions_clears_pending_incoming_slot() {
     client_b.telepathy.start_session(&contact_a).await;
     wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    // Drive the call through the public `start_call` API on Alice. Bob's session
-    // task receives the `Hello`, runs `is_session_still_current`, acquires
-    // `PendingIncoming`, and shows the accept prompt (blocked by the probe).
     client_a
         .telepathy
         .start_call(&contact_b)
@@ -1497,9 +1484,6 @@ async fn reset_sessions_clears_pending_incoming_slot() {
     );
     assert_eq!(before.direct_peer, Some(peer_id_a));
 
-    // `reset_sessions` cancels the session's `stop_session` token and drains
-    // the session directory. Cancellation reaches the prompt, the session returns
-    // `SessionStopped`, and `clear_pending_direct` must leave the slot `Idle`.
     let shutdown_b = client_b.telepathy.shutdown();
     tokio::pin!(shutdown_b);
     tokio::join!(
@@ -1813,8 +1797,6 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
     let accept_probe_b = PendingAcceptProbe::default();
 
-    // `client_a` needs a multi-lifecycle mock; `client_b` uses the standard
-    // single-lifecycle builder.
     let client_a = build_client_with(
         relay_map,
         key_a,
@@ -1850,9 +1832,6 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
     )
     .await;
 
-    // `client_b`'s mock pins `manager_state` to a single lifecycle, so a
-    // panic elsewhere would leave an unmet `Stopped` expectation. The
-    // guard keeps the diagnostic chain clean.
     let shutdown_guard = TwoClientShutdownGuard {
         a: &client_a,
         b: &client_b,
@@ -1879,7 +1858,6 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
     wait_for_slot_idle(&client_a, "Alice before restart").await;
     wait_for_slot_idle(&client_b, "Bob before restart").await;
 
-    // Bound the wait for the restarted manager to apply the requested revision.
     tokio::time::timeout(
         Duration::from_secs(15),
         client_a.telepathy.restart_manager(),
@@ -2007,8 +1985,6 @@ async fn parked_connected_callback_does_not_block_end_call() {
         .await
         .expect("alice should start the outgoing call");
 
-    // Block until the frontend is invoked with Connected and stops answering.
-    // The call holds the ActiveDirect slot for peer_b.
     connected_gate_a.wait_entered().await;
 
     let active_snapshot = client_a.telepathy.call_slot().snapshot();
@@ -2019,25 +1995,18 @@ async fn parked_connected_callback_does_not_block_end_call() {
     );
     assert_eq!(active_snapshot.direct_peer, Some(peer_id_b));
 
-    // The deadlock regression: a controller that awaited the parked callback
-    // would never observe its `end_call` notification and `wait_for_release`
-    // would hang forever. Bound the wait to catch the regression deterministically.
+    // A controller that awaited the parked callback would never see the hang-up.
     tokio::time::timeout(Duration::from_secs(15), client_a.telepathy.end_call())
         .await
         .expect("end_call must return promptly even when the direct Connected callback is parked");
 
-    // `end_call` returning is not sufficient: it must have returned BECAUSE the
-    // slot was released, not because the bounded fallback fired. The slot must
-    // be Idle here — a regression that returned early without releasing would
-    // leave it ActiveDirect.
+    // `end_call` also returns when its own timeout runs out, so check the slot itself.
     wait_for_slot_idle(&client_a, &peer_id_b.to_string()).await;
     assert_call_slot_idle(
         &client_a,
         "slot must be Idle once end_call returns; a stuck controller would leave it ActiveDirect",
     );
 
-    // Release the parked callback so any remaining controller bookkeeping can
-    // drain before shutdown.
     connected_gate_a.release();
 
     client_a.telepathy.shutdown().await;
@@ -2121,25 +2090,16 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
     );
     assert_eq!(active_snapshot.direct_peer, Some(peer_id_b));
 
-    // client_b hangs up. Its controller sends a Goodbye, which causes
-    // client_a's controller to break with a terminal Notify outcome. With the
-    // old ordering, client_a would deliver `CallEnded` BEFORE releasing the
-    // slot, so the parked callback would wedge the slot at ActiveDirect.
-    // The fix delivers `CallEnded` AFTER slot release, so the slot must
-    // transition to Idle even while the callback remains parked.
+    // The slot must be released before `CallEnded` is delivered, so that a parked
+    // callback cannot hold it.
     tokio::time::timeout(Duration::from_secs(15), client_b.telepathy.end_call())
         .await
         .expect("client_b end_call must return promptly");
 
-    // Confirm the CallEnded observation actually arrived on client_a and is
-    // parked. Without this guarantee the test would not exercise the wedge
-    // path.
     tokio::time::timeout(Duration::from_secs(15), call_ended_gate_a.wait_entered())
         .await
         .expect("client_a must observe CallEnded from client_b's hangup");
 
-    // The decisive assertion: the slot is Idle even though the CallEnded
-    // callback is still parked. The old ordering would leave it ActiveDirect.
     wait_for_slot_idle(&client_a, &peer_id_b.to_string()).await;
     assert_call_slot_idle(
         &client_a,
@@ -2147,8 +2107,6 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
          a regression would leave it ActiveDirect and wedge a fresh call",
     );
 
-    // A fresh call must be able to start on the now-Idle slot, proving the
-    // previous parked callback does not hold backend ownership.
     tokio::time::timeout(
         Duration::from_secs(15),
         client_a.telepathy.start_call(&contact_b),
@@ -2157,8 +2115,6 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
     .expect("client_a should start a fresh call after the previous slot was released")
     .expect("client_a fresh start_call should succeed");
 
-    // Drain the fresh call so the test can shut down cleanly. Release the
-    // parked callback from the FIRST call first so any bookkeeping finishes.
     call_ended_gate_a.release();
     tokio::time::timeout(Duration::from_secs(15), client_a.telepathy.end_call())
         .await
@@ -2166,20 +2122,15 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
     wait_for_slot_idle(&client_a, &peer_id_b.to_string()).await;
 }
 
-/// End-to-end coverage for the accept-prompt transfer: a simultaneous-dial glare
-/// resolved with `session_collision_kept_new` must not cancel the callee's pending
-/// prompt; the caller re-drives its Hello on the winning session, whose incoming
-/// negotiation adopts the parked prompt. Accepting the original prompt then
-/// connects the call, and no second prompt is ever raised.
+/// A collision won by the callee's own dial must not cancel the open prompt. The caller
+/// re-drives its offer on the winning session, which adopts the prompt.
 #[tokio::test(flavor = "multi_thread")]
 async fn outbound_collision_transfers_accept_prompt_and_completes_call() {
     init_test_tracing();
     let relay_map = shared_relay_map();
     let codec_config = CodecConfig::new(true, true, 5.0);
 
-    // Bob sorts before Alice so Bob's outbound (client) connection wins the
-    // collision on Bob via `should_keep_new_session` — the glare geometry from
-    // the system-test failure.
+    // Bob sorts first, so his outbound dial wins the collision.
     let (key_a, key_b) = loop {
         let key_a = SecretKey::generate();
         let key_b = SecretKey::generate();
@@ -2293,34 +2244,19 @@ async fn outbound_collision_transfers_accept_prompt_and_completes_call() {
     client_b.telepathy.shutdown().await;
 }
 
-/// Recreates `test_session_simultaneous_dial_then_call[iter-3-clean]` (CI run
-/// 46290125181, sweep 0). Bob accepted Alice's call on the listener session in
-/// the same instant his own dial replaced it. The accepted negotiation died with
-/// the replaced session, Alice re-drove her still-pending call on the winning
-/// session, and Bob was prompted a second time for a call he had already
-/// accepted.
-///
-/// Deterministic ordering: Bob's accepted negotiation is parked in `plan_call_capture`
-/// (gated `input_sample_rate`) while his dial completes, so the replacement lands
-/// between Bob's answer and his HelloAck, and Alice's re-driven Hello reaches the
-/// winning session before the replaced negotiation can resume.
 #[tokio::test(flavor = "multi_thread")]
 async fn accept_on_session_replaced_by_own_dial_answers_redriven_call() {
     accept_on_replaced_session_answers_redriven_call(true).await;
 }
 
-/// Mirror of `accept_on_session_replaced_by_own_dial_answers_redriven_call` from CI
-/// run 46298150942 (sweep 0): Alice's own dial won the glare, so Bob's answering
-/// session was replaced by the caller's dial rather than his own, and Alice
-/// re-drove her still-pending call on it.
 #[tokio::test(flavor = "multi_thread")]
 async fn accept_on_session_replaced_by_caller_dial_answers_redriven_call() {
     accept_on_replaced_session_answers_redriven_call(false).await;
 }
 
-/// Bob accepts Alice's call on the session that carried her Hello, and a dial still
-/// in flight from the collision winner (Bob when `callee_dial_wins`, otherwise
-/// Alice) replaces that session before Bob's HelloAck goes out.
+/// The gated `input_sample_rate` holds Bob's accepted negotiation, so a dial from the
+/// collision winner (Bob when `callee_dial_wins`, otherwise Alice) replaces its session
+/// before his HelloAck goes out.
 async fn accept_on_replaced_session_answers_redriven_call(callee_dial_wins: bool) {
     init_test_tracing();
     let relay_map = shared_relay_map();
@@ -2432,8 +2368,6 @@ async fn accept_on_replaced_session_answers_redriven_call(callee_dial_wins: bool
         )
         .await;
 
-    // The winner's dial now completes and replaces the answering session, and
-    // Alice re-drives her pending call on the winning session.
     if callee_dial_wins {
         client_b.session_status_probe.release_connecting();
     } else {
@@ -2472,11 +2406,8 @@ async fn accept_on_replaced_session_answers_redriven_call(callee_dial_wins: bool
     client_b.telepathy.shutdown().await;
 }
 
-/// A peer that has a dial in flight that will win the glare must not commit a call
-/// to the session that dial is about to replace. Otherwise the callee's HelloAck
-/// can start the call on the losing session, which then ends with it, and nothing
-/// re-drives the offer. Covers both sides: Alice acting on a HelloAck while her own
-/// winning dial connects, and Bob sending one while his does.
+/// A session that a peer's own dial is about to replace must not carry the call. The call
+/// would end with that session, and nothing would re-drive the offer.
 #[tokio::test(flavor = "multi_thread")]
 async fn caller_holds_hello_ack_while_its_winning_dial_connects() {
     call_waits_for_winning_dial(true).await;
@@ -2648,14 +2579,9 @@ async fn wait_for_last_state_connected(call_states: &Arc<Mutex<Vec<CallState>>>,
     }
 }
 
-/// Alice's own dial wins the glare after Bob accepted on the losing session, so
-/// Bob's accepted call on that session still holds his call slot when Alice's
-/// re-driven offer reaches his winning session. Bob must wait for that call to end
-/// with its session instead of answering Busy, then apply his earlier answer.
-///
-/// Deterministic ordering: Bob's accepted call is parked opening its output device
-/// (gated `open_output`), so it holds the slot until the re-driven offer is
-/// waiting on it.
+/// Bob must wait for the superseded call to end with its session instead of answering
+/// Busy. His gated `open_output` keeps that call, and so his slot, until the re-driven
+/// offer waits for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn redriven_call_waits_for_superseded_accepted_call_instead_of_busy() {
     init_test_tracing();
@@ -2796,10 +2722,8 @@ async fn redriven_call_waits_for_superseded_accepted_call_instead_of_busy() {
     client_b.telepathy.shutdown().await;
 }
 
-/// Alice's own dial wins the glare after Bob accepted and connected on the losing
-/// session. She re-drives her offer on the winner, where Bob must recognize it and
-/// answer without prompting again. `accepted_offers` covers what Bob does while his
-/// call waits for that offer.
+/// Bob had already connected on the losing session. He must recognize the re-driven offer
+/// and answer it without prompting again.
 #[tokio::test(flavor = "multi_thread")]
 async fn redriven_offer_reconnects_a_callee_that_already_accepted() {
     init_test_tracing();
@@ -3011,9 +2935,8 @@ async fn deferred_client_candidate_bootstraps_remote_stream_accept() {
     client_b.telepathy.shutdown().await;
 }
 
-/// Shared glare geometry for parked-prompt tests: Bob's outbound dial is parked
-/// at Connecting while Alice's dial installs the listener session on Bob and her
-/// Hello opens Bob's accept prompt on it. Returns once the prompt is open.
+/// Returns once Alice's offer rings at Bob while his own winning dial is still parked at
+/// `Connecting`.
 async fn setup_parked_prompt_glare(
     relay_map: &iroh::RelayMap,
     codec_config: &CodecConfig,
@@ -3025,8 +2948,7 @@ async fn setup_parked_prompt_glare(
     PendingAcceptProbe,
     Arc<Mutex<Vec<CallState>>>,
 ) {
-    // Bob sorts before Alice so Bob's outbound (client) connection wins the
-    // collision on Bob via `should_keep_new_session`.
+    // Bob sorts first, so his outbound dial wins the collision.
     let (key_a, key_b) = loop {
         let key_a = SecretKey::generate();
         let key_b = SecretKey::generate();
@@ -3174,8 +3096,6 @@ async fn caller_hang_up_racing_callee_glare_win_releases_callee_slot() {
     assert_no_busy_end(&states_a, "caller after hang-up and room join");
 }
 
-/// Manager reset must cancel a parked accept prompt and release its retained
-/// pending generation: `reset_sessions` drains the transfer registry.
 #[tokio::test(flavor = "multi_thread")]
 async fn reset_sessions_cancels_parked_accept_prompt() {
     init_test_tracing();
@@ -3453,9 +3373,6 @@ async fn accepted_prompt_on_stale_session_aborts_before_hello_ack() {
     client_b.telepathy.shutdown().await;
 }
 
-/// An unanswered incoming offer expires with the caller's own negotiation
-/// timeout: the prompt is cancelled and the pending slot released instead of
-/// waiting on user input forever.
 #[tokio::test(flavor = "multi_thread")]
 async fn unanswered_accept_prompt_expires_with_caller_offer_window() {
     init_test_tracing();

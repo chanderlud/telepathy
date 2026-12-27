@@ -2,9 +2,7 @@ import 'dart:typed_data';
 
 import 'package:telepathy/core/rust/types.dart';
 
-/// A chat message as the backend delivers it, from [peerId] in the call
-/// [callId], by default the first one. The real
-/// `ReceivedChat` is plain data, so no fake is needed.
+/// A chat message as the backend delivers it, in the first call by default.
 ReceivedChat receivedChat({
   required String text,
   int callId = 1,

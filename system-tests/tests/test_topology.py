@@ -15,9 +15,8 @@ from harness.topology import CLIENT_NETWORK, NetworkProfile, TopologyManager
 
 SYSTEM_TEST_ROOT = Path(__file__).resolve().parents[1]
 
-# Uplink state from GitHub-hosted runner topology snapshots (issue #108). DHCP on
-# AWS-backed runners adds a host route to the VPC resolver 10.0.0.2; Azure-backed
-# runners add host routes to the wire server and instance metadata service.
+# DHCP host routes on GitHub-hosted runners: the AWS VPC resolver, then the Azure wire
+# server and instance metadata service.
 _RUNNER_UPLINK_ADDRESS = "10.0.137.67/20"
 _RUNNER_GATEWAY = "10.0.128.1"
 _RUNNER_DHCP_HOST_ROUTES = ("10.0.0.2", "168.63.129.16", "169.254.169.254")
@@ -154,7 +153,7 @@ def test_parallel_topologies_do_not_collide_or_leave_client_network() -> None:
     networks: set[ipaddress.IPv4Network | ipaddress.IPv6Network] = set()
     relay_ip = ipaddress.ip_address(TopologyManager._CANONICAL_RELAY_IP)
 
-    # Matches pytest.ini's `-n 16` with the pair fixture and every room fixture size.
+    # The default worker count, with the pair fixture and every room fixture size.
     for room_size in (2, 3, 4, 20):
         for worker in range(16):
             worker_id = str(worker) if room_size == 2 else f"{worker}-room-{room_size}"
@@ -363,11 +362,7 @@ def test_given_forwarding_probe_failure_when_setup_raises_then_live_state_remain
 
 
 def _setup_worker_zero_behind_runner_uplink(host_routes: tuple[str, ...]) -> dict[str, str]:
-    """Runs real worker-0 topology setup in a private network and mount namespace.
-
-    The outer namespace reproduces a CI runner uplink: Docker's FORWARD DROP policy,
-    a DHCP default route, and DHCP host routes. Nothing touches the host network.
-    """
+    """Runs worker 0's topology setup behind a CI runner's uplink, in private namespaces."""
     if os.geteuid() != 0 or shutil.which("unshare") is None:
         pytest.skip("real-kernel topology check needs root (CI or the user-namespace runner)")
 
@@ -408,8 +403,6 @@ def _setup_worker_zero_behind_runner_uplink(host_routes: tuple[str, ...]) -> dic
 
 
 def test_given_cloud_runner_dhcp_host_routes_when_worker_zero_topology_starts_then_clients_reach_each_other() -> None:
-    # Worker 0's first client used to be 10.0.0.2, so the resolver host route sent
-    # its replies out the uplink and every forwarding ping on that worker failed.
     assert _setup_worker_zero_behind_runner_uplink(_RUNNER_DHCP_HOST_ROUTES) == {"setup": "ok"}
 
 

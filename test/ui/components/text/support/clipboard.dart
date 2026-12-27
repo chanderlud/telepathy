@@ -1,9 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// Stands in for the platform clipboard: the engine is absent in widget
-/// tests, so Clipboard calls go to this handler on the platform channel.
-/// The text it holds is observable through [text].
+/// Stands in for the platform clipboard, which is absent in widget tests.
 class MockClipboard {
   MockClipboard(this._tester, {String? text}) : _text = text {
     _tester.binding.defaultBinaryMessenger

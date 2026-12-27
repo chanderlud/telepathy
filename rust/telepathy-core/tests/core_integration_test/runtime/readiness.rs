@@ -266,8 +266,6 @@ async fn restart_manager_returns_stopped_when_shutdown_interrupts_setup() {
         panic!("restarted manager setup did not reach the starting gate");
     }
 
-    // Shutdown interrupts the gated setup instead of waiting for the
-    // `Starting` callback, so it must finish while the gate stays closed.
     if timeout(Duration::from_secs(5), handle.shutdown())
         .await
         .is_err()
@@ -420,10 +418,6 @@ async fn prepare_replacement(handle: &RecordingHandle) -> PreparedIdentitySwitch
 }
 
 async fn assert_old_contacts_absent(handle: &mut RecordingHandle, contacts: &[Contact]) {
-    // Removing a contact retained by the desired runtime replaces its revision
-    // and resets readiness to pending in the same step. The replacement runtime
-    // stays ready only if none of the stale starts left a contact behind.
-    // Crate-local manager tests cover the same rule against a full start queue.
     for contact in contacts {
         handle.stop_session(contact).await;
         let mut readiness = Box::pin(handle.start_manager_and_wait());

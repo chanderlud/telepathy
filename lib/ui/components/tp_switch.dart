@@ -5,9 +5,8 @@ import 'package:telepathy/ui/foundation/tp_density.dart';
 import 'package:telepathy/ui/foundation/tp_pressable.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
-/// An on/off switch: a 44 x 26 pill track with a 20 px knob that slides
-/// over 150 ms. It occupies the same 60 px wide layout box as the switch
-/// it replaces (40 px tall on desktop, 48 px on touch platforms).
+/// An on/off switch in a 60 px wide layout box, 40 px tall on desktop and 48 px
+/// on touch platforms.
 class TpSwitch extends StatefulWidget {
   const TpSwitch({
     super.key,
@@ -83,10 +82,8 @@ class _TpSwitchState extends State<TpSwitch> {
     final double? position = _dragPosition;
     if (position == null) return;
     setState(() => _dragPosition = null);
-    // A press that barely moved, and stayed over the switch, is a click.
-    // The mouse drag recognizer starts after about a pixel, while a touch
-    // drag starts only after the touch slop, so a click with a little drift
-    // still toggles. A press that slid off the switch changes nothing.
+    // The mouse drag recognizer starts after about a pixel, so a press that
+    // barely moved and stayed over the switch counts as a click.
     final bool leftPress = _leftPress || _hasLeftPress(details.globalPosition);
     final bool value = (!leftPress && _dragTravel * _thumbTravel < kTouchSlop)
         ? !widget.value

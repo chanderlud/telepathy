@@ -1,8 +1,6 @@
 import 'package:telepathy/core/rust/overlay.dart';
 
-/// The overlay bridge of the mock app: every call succeeds and changes
-/// nothing, and the screen is 1920x1080. It lets the Windows-only Overlay
-/// settings section open on any platform in mock mode.
+/// Lets the Windows-only Overlay settings open on any platform in mock mode.
 class MockOverlay implements Overlay {
   const MockOverlay();
 

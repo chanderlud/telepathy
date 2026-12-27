@@ -3,9 +3,8 @@
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use tracing::warn;
 
-/// How many unexpected messages of one session are logged. The day's trace file has a
-/// limit, and a peer that sends such messages quickly would otherwise fill it and hide
-/// everything that happens afterwards.
+/// How many unexpected messages of one session are logged. A peer that sends them quickly
+/// would otherwise use up the day's trace file, which has a size limit.
 const MAX_RECORDS: u64 = 10;
 
 /// Counts the messages a peer sent that this side did not expect or could not read.

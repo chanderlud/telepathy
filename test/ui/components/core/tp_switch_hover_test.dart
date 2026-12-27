@@ -27,8 +27,6 @@ Future<TestGesture> _hover(WidgetTester tester, Offset over) async {
   return mouse;
 }
 
-/// Hover feedback: the Material switch this replaces darkened its thumb;
-/// the design system tints the track, which must still be visible.
 void main() {
   for (final bool selected in <bool>[false, true]) {
     testWidgets('a hovered switch tints its track (selected: $selected)',

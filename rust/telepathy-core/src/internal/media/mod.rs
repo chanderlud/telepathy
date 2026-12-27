@@ -45,9 +45,8 @@ impl StatisticsCollectorState {
     }
 }
 
-/// The microphone settings of one call or room, read once. The peer is told the
-/// header, and the stream opens from the same values, so a setting changed in
-/// between waits for the next call.
+/// The microphone settings of one call or room, read once, so that the stream opens with
+/// the values the peer was told.
 pub(crate) struct CapturePlan {
     input_device: Option<String>,
     /// The noise suppression model, or none when it is off.

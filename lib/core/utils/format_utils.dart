@@ -23,16 +23,12 @@ String formatBandwidth(int? bytes) {
 }
 
 String roundToTotalDigits(double number) {
-  // get the number of digits before the decimal point
   int integerDigits = number.abs().toInt().toString().length;
 
-  // calculate the number of fractional digits needed
   int fractionalDigits = 3 - integerDigits;
   if (fractionalDigits < 0) {
-    // if the total digits is less than the integer part, we round to the integer part
     fractionalDigits = 0;
   }
 
-  // round to the required number of fractional digits
   return number.toStringAsFixed(fractionalDigits).padRight(4, '0');
 }

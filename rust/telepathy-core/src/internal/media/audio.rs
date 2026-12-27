@@ -56,9 +56,6 @@ impl<H: AudioHost> AudioDevices<H> {
         Ok(self.host.list_all_devices()?)
     }
 
-    /// Opens the input stream that `plan` describes.
-    ///
-    /// `owner` is the call slot this input belongs to.
     #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
     pub(crate) async fn setup_input(
         &self,
@@ -71,7 +68,6 @@ impl<H: AudioHost> AudioDevices<H> {
     ) -> Result<InputHelper<H::InputStream>> {
         let audio = &self.controls;
         let (codec_enabled, vbr, residual_bits) = codec_options;
-        // Channel for receiving processed audio data
         let (sender, receiver) = kanal::bounded_async(live_queue_frames(plan.header.sample_rate));
         let reporter = StreamReporter::new(
             AudioStreamDirection::Input,
@@ -115,9 +111,8 @@ impl<H: AudioHost> AudioDevices<H> {
 
         #[cfg(target_family = "wasm")]
         {
-            // `plan_capture` opens the input for every call kind, so it is
-            // present here; a call that reaches this without it ends with an
-            // input error instead of a panic that would take down the app.
+            // `plan_capture` has opened the input. If it is missing, end the call with an
+            // error, because a panic would take down the app.
             let wrapper = self
                 .call_slot
                 .take_web_input(owner)
@@ -130,7 +125,6 @@ impl<H: AudioHost> AudioDevices<H> {
         Ok(InputHelper::new(retirement, handle, receiver))
     }
 
-    /// helper method to set up audio output stack using the telepathy-audio library
     pub(crate) async fn setup_output(
         &self,
         peer: PublicKey,
@@ -142,14 +136,11 @@ impl<H: AudioHost> AudioDevices<H> {
     ) -> Result<OutputHelper<H::OutputStream>> {
         let audio = &self.controls;
         let device_id = audio.output_device.lock().await.clone();
-        // Create the input channel
         let (sender, receiver) = kanal::bounded(live_queue_frames(remote_sample_rate as u32));
-        // Get the shared volume multiplier
         let output_volume = audio.output_volume_for_peer(peer)?;
         let reporter = StreamReporter::new(AudioStreamDirection::Output, stream_error, end_call);
         let exit_reporter = reporter.clone();
         let retirement = reporter.retirement();
-        // Create the audio output using the builder
         let handle = AudioOutputBuilder::new()
             .source(KanalSource::new(receiver))
             .device(device_id)
@@ -192,9 +183,8 @@ impl<H: AudioHost> AudioDevices<H> {
         (codec_enabled, vbr, residual_bits): CodecOptions,
         vbr_effort: u8,
     ) -> Result<Arc<CapturePlan>> {
-        // The web build opens the microphone here, except for an outgoing start,
-        // which installed it already. A failure (no device, permission refused)
-        // is a setup error the caller already reports.
+        // The web build opens the microphone here, except for an outgoing start, which
+        // has installed it already.
         #[cfg(target_family = "wasm")]
         let input_sample_rate = self.ensure_web_input(owner).await?;
 
@@ -234,10 +224,9 @@ impl<H: AudioHost> AudioDevices<H> {
         )))
     }
 
-    /// Opens the microphone for `owner` unless the call slot already holds one,
-    /// and returns its sample rate. Without an owner the microphone closes again
-    /// once its rate is known. An owner that lost the slot meanwhile gets no
-    /// error: its negotiation checks that itself and ends as the loss requires.
+    /// Opens the microphone for `owner` unless the call slot already holds one, and
+    /// returns its sample rate. An owner that lost the slot meanwhile gets no error,
+    /// because its negotiation checks that itself.
     #[cfg(target_family = "wasm")]
     async fn ensure_web_input(&self, owner: Option<CallId>) -> Result<u32> {
         if let Some(sample_rate) = self.call_slot.web_input_sample_rate() {
@@ -267,11 +256,9 @@ impl<H: AudioHost> AudioDevices<H> {
     }
 }
 
-/// Audio input a public start opened before its directory turn. The turn
-/// that acquires the call slot also installs it there, before it notifies the
-/// session, so the session never sets up a call without it. An input that was
-/// never installed closes when the start drops it. Native builds open their
-/// input during call setup and stage nothing.
+/// Audio input a public start opened before its directory turn. The turn installs it
+/// before it notifies the session, so the session never sets up a call without it. Native
+/// builds stage nothing.
 #[derive(Clone, Default)]
 pub(crate) struct StagedCallInput {
     #[cfg(target_family = "wasm")]
@@ -373,7 +360,6 @@ pub(crate) struct OutputHelper<O> {
 }
 
 impl<O> OutputHelper<O> {
-    /// Creates a new OutputHelper and stores the handle in the shared storage
     fn new(
         retirement: StreamRetirement,
         handle: AudioOutputHandle<O>,
@@ -399,7 +385,6 @@ pub(crate) struct InputHelper<I> {
 }
 
 impl<I> InputHelper<I> {
-    /// Creates a new InputHelper and stores the handle in the shared storage
     fn new(
         retirement: StreamRetirement,
         handle: AudioInputHandle<I>,
@@ -417,7 +402,6 @@ impl<I> InputHelper<I> {
     }
 }
 
-/// An `AudioDataSink` backed by a `kanal` channel.
 struct KanalSink {
     sender: kanal::Sender<Bytes>,
 }
@@ -440,7 +424,6 @@ impl AudioDataSink for KanalSink {
     }
 }
 
-/// An `AudioDataSource` backed by a `kanal` channel.
 struct KanalSource {
     receiver: kanal::Receiver<Bytes>,
 }
@@ -483,12 +466,9 @@ fn web_input_missing() -> crate::internal::error::Error {
         .into()
 }
 
-/// Opens the microphone, which waits for as long as the browser's prompt stays open.
-/// If the caller stops waiting, a microphone that opens later closes at once.
-///
-/// The browser calls behind `WebAudioWrapper::new` are not `Send`, and the session
-/// that sets up an incoming call runs on a `Send` task, so the wrapper is opened on
-/// a local task and handed back over a channel.
+/// Opens the microphone, which waits for as long as the browser's prompt stays open. If
+/// the caller stops waiting, a microphone that opens later closes at once. The browser
+/// calls are not `Send` but the session's task is, so they run on a local task.
 #[cfg(target_family = "wasm")]
 async fn open_web_input() -> Result<WebAudioWrapper> {
     let (opened, receiver) = tokio::sync::oneshot::channel();
@@ -498,12 +478,9 @@ async fn open_web_input() -> Result<WebAudioWrapper> {
     Ok(receiver.await.map_err(|_| web_input_missing())??)
 }
 
-/// cpal delivers some conditions through the stream error callback while the
-/// stream keeps running, so they are logged instead of ending the call or audio
-/// test. `RealtimeDenied` means the audio thread could not get real-time
-/// scheduling and continues at normal priority. `Xrun` means the stream missed
-/// a buffer deadline (for example a WASAPI capture packet flagged as a data
-/// discontinuity) and dropped or repeated some samples before carrying on.
+/// Conditions that cpal reports through the error callback while the stream keeps
+/// running. `RealtimeDenied` means that the audio thread continues at normal priority,
+/// and `Xrun` that it missed a buffer deadline.
 fn is_stream_diagnostic(error: &CpalError) -> bool {
     matches!(
         error.kind(),
@@ -570,7 +547,6 @@ fn configure_audio_session() {
     unsafe {
         let av_audio_session: *mut AnyObject = msg_send![class!(AVAudioSession), sharedInstance];
 
-        // set category to `AVAudioSessionCategoryPlayAndRecord`
         let category = ns_string!("AVAudioSessionCategoryPlayAndRecord");
         let mode = ns_string!("AVAudioSessionModeDefault");
         let error: *mut AnyObject = std::ptr::null_mut();
@@ -587,7 +563,6 @@ fn configure_audio_session() {
         let override_output: *mut AnyObject = msg_send![class!(AVAudioSession), sharedInstance];
         let _: Bool = msg_send![override_output, overrideOutputAudioPort: 1_u64, error: &error];
 
-        // Activate the audio session
         let success: Bool = msg_send![av_audio_session, setActive: Bool::YES, error: &error];
 
         if success == Bool::NO {

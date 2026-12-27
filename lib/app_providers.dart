@@ -5,10 +5,8 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/overlay.dart';
 import 'package:telepathy/core/rust/player.dart';
 
-/// Everything the screens read from the widget tree.
-///
-/// The real app, mock mode and the widget-test app all build their provider
-/// tree here, so an entry point that lacks one of these does not compile.
+/// The providers of the real app, mock mode and the widget tests, so an entry
+/// point that lacks one of them does not compile.
 List<SingleChildWidget> appProviders({
   required ProfilesController profilesController,
   required AudioSettingsController audioSettingsController,

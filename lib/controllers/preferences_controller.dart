@@ -8,7 +8,6 @@ import 'package:telepathy/core/utils/file_utils.dart';
 class PreferencesController with ChangeNotifier {
   final SharedPreferencesAsync options;
 
-  /// whether to play custom ringtones
   late bool playCustomRingtones;
 
   /// the WAV file the custom ringtone was converted from
@@ -38,9 +37,8 @@ class PreferencesController with ChangeNotifier {
     notifyListeners();
   }
 
-  /// Converts the WAV file at [path] and sends it to contacts from now on.
-  ///
-  /// An error leaves the previous ringtone in use, or none if there was none.
+  /// Converts the WAV file at [path] into the custom ringtone. An error leaves
+  /// the previous one in use.
   Future<void> selectCustomRingtone(String path, Telepathy telepathy) async {
     final Uint8List ringtone = await loadRingtone(path: path);
     // Without the setting, a stored ringtone is one that could not be deleted.
@@ -73,11 +71,9 @@ class PreferencesController with ChangeNotifier {
     notifyListeners();
   }
 
-  /// Hands the ringtone chosen in an earlier run to [telepathy].
-  ///
-  /// Older versions stored only the path of the WAV file, so without a stored
-  /// ringtone that file is converted again. If the ringtone cannot be restored
-  /// or converted, the setting is cleared and [customRingtoneLost] is set.
+  /// Hands the stored ringtone to [telepathy]. Older versions stored only the
+  /// path of the WAV file, which is then converted again. A failure clears the
+  /// setting and sets [customRingtoneLost].
   Future<void> restoreCustomRingtone(Telepathy telepathy) async {
     final String? path = customRingtoneFile;
     if (path == null) {

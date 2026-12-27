@@ -4,15 +4,8 @@ import 'package:flutter/scheduler.dart';
 import 'package:telepathy/ui/foundation/tp_focus_ring.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
-/// A horizontal slider: a 4 px track that fills with the accent color up to
-/// a solid 18 px accent thumb, inside a [height] tall layout box (48 px by
-/// default).
-///
-/// The track spans the full width (the thumb center reaches both edges).
-/// Drag or tap to set the value; while dragging, [label] is shown in a
-/// bubble above the thumb. Keyboard: Left/Down and Right/Up move one
-/// division (5% without divisions), Page Up/Down move 20%, Home/End jump to
-/// the ends.
+/// A horizontal slider whose thumb center reaches both edges of its box. Arrow
+/// keys move by one division, or by 5% without [divisions].
 class TpSlider extends StatefulWidget {
   const TpSlider({
     super.key,
@@ -48,9 +41,8 @@ class TpSlider extends StatefulWidget {
   final ValueChanged<double>? onChangeEnd;
   final FocusNode? focusNode;
 
-  /// Height of the layout box, which is also the vertical hit area. Dense
-  /// layouts such as the call controls pass a smaller value; the track and
-  /// thumb stay centered and the same size.
+  /// Height of the layout box and the vertical hit area. The track and thumb
+  /// keep their size.
   final double height;
 
   static const double defaultHeight = 48;

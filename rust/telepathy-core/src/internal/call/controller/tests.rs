@@ -288,9 +288,7 @@ async fn newer_video_offer_is_rejected_without_ending_the_call() {
     call.finish().await;
 }
 
-/// A caller that hangs up while the callee's `HelloAck` is in flight withdraws
-/// the offer the callee already answered. The callee's call ends quietly, and a
-/// withdrawal of any other offer leaves it running.
+/// The caller can hang up while the callee's `HelloAck` is still in flight.
 #[tokio::test(flavor = "multi_thread")]
 async fn withdrawing_the_answered_offer_ends_the_call() {
     let mut call = DirectCall::connect(None).await;
@@ -428,9 +426,8 @@ async fn incoming_share_and_queued_chat_both_progress_in_a_direct_call() {
     call.finish().await;
 }
 
-/// A peer that hangs up right after its last message sends both at once. On one
-/// thread the controller reads both, and ends the call, before the frontend is
-/// given the message.
+/// Both messages arrive at once, so on one thread the controller can end the call before
+/// the frontend is given the chat message.
 #[tokio::test]
 async fn a_chat_followed_at_once_by_a_goodbye_is_delivered() {
     let mut call = DirectCall::connect(None).await;
@@ -509,9 +506,8 @@ async fn hang_up_answers_a_blocked_video_start_and_closes_chat() {
     call.finish().await;
 }
 
-/// A gated worker stands in for an FFmpeg process that is slow
-/// to exit. It finishes only once the test releases it. Returns whether the
-/// probe reached the peer before the release. A local stop must answer only after it.
+/// A gated worker stands in for an FFmpeg process that is slow to exit. Returns whether
+/// the probe reached the peer before the worker was released.
 async fn probe_reaches_peer_while_worker_finishes(stopped_by: StoppedBy, probe: Probe) -> bool {
     let mut call = DirectCall::connect(None).await;
     let peer = call.client.id();

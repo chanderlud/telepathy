@@ -9,8 +9,6 @@ import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 
-/// The panel shown while a room call is active: the room's name, a hangup
-/// control, and its members split into online and offline groups.
 class RoomDetailsWidget extends StatelessWidget {
   const RoomDetailsWidget({super.key});
 
@@ -160,9 +158,7 @@ class _MemberSection extends StatelessWidget {
   }
 }
 
-/// A pill showing one room member: their nickname, with an optional status
-/// dot. The dot is only shown where online state is authoritative (the
-/// active room panel); callers working from session guesses omit it.
+/// Pass [dotColor] only where the online state is authoritative.
 class MemberStatusChip extends StatelessWidget {
   final String name;
   final Color? dotColor;

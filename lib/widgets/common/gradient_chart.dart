@@ -78,7 +78,6 @@ class _GradientMiniLineChartPainter extends CustomPainter {
 
     final count = clamped.length;
 
-    // Build the full path once
     final path = Path();
     final dx = size.width / (count - 1);
 

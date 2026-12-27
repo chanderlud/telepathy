@@ -6,7 +6,7 @@ services:
       - ./relay/config.toml:/config/config.toml:ro
       - ${TELEPATHY_RELAY_CERTS:-./relay/certs}:/certs:ro
     command: ["--config-path=/config/config.toml", "--dev"]
-    # Without RUST_LOG both servers log errors alone, which left relay.log and dns.log empty.
+    # Without RUST_LOG both servers log errors alone.
     environment:
       RUST_LOG: info
       NO_COLOR: "1"

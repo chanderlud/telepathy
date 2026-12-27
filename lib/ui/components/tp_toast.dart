@@ -11,19 +11,13 @@ import 'package:telepathy/ui/theme/tp_theme.dart';
 /// add a small status dot.
 enum TpToastTone { neutral, success, danger }
 
-/// Brief, non-blocking messages shown at the bottom center of the app.
-///
-/// Toasts are queued and shown one at a time by the nearest [TpToastHost].
-/// Each toast is announced to screen readers and can be dismissed early by
-/// tapping it.
+/// Brief messages at the bottom of the app, shown one at a time and announced
+/// to screen readers.
 abstract final class TpToast {
   static const Duration defaultDuration = Duration(milliseconds: 2500);
 
-  /// Queues [message] on the nearest [TpToastHost].
-  ///
-  /// When there is no host above [context], the toast is shown immediately
-  /// in the root [Overlay] instead, without queueing. When there is no
-  /// overlay either, the message is only announced.
+  /// Queues [message] on the nearest [TpToastHost]. Without a host it shows at
+  /// once in the root [Overlay], and without an overlay it is only announced.
   static void show(
     BuildContext context,
     String message, {
@@ -71,9 +65,7 @@ abstract final class TpToast {
   }
 }
 
-/// Hosts the toast queue for everything below it. The app shell installs
-/// one above the navigator, so toasts stay visible over dialogs and page
-/// transitions.
+/// Hosts the toast queue for everything below it.
 class TpToastHost extends StatefulWidget {
   const TpToastHost({super.key, required this.child});
 
@@ -140,8 +132,6 @@ class _TpToastRequest {
   final TpToastTone tone;
 }
 
-/// Animates one toast in, holds it for its duration, animates it out, and
-/// then calls [onDone].
 class _TpToastPresenter extends StatefulWidget {
   const _TpToastPresenter({
     super.key,

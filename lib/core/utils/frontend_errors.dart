@@ -6,9 +6,8 @@ import 'console.dart';
 /// Receives a frontend warning or error to keep in the trace file.
 typedef FrontendLogSink = void Function(FrontendLogLevel level, String message);
 
-/// Sends Flutter framework errors, uncaught asynchronous errors, and
-/// [DebugConsole] warnings and errors to [sink]. The handlers installed
-/// before keep running. Returns a function that restores them.
+/// The error handlers installed before keep running. Returns a function that
+/// restores them.
 void Function() reportFrontendErrorsTo(FrontendLogSink sink) {
   void send(FrontendLogLevel level, String message) {
     try {

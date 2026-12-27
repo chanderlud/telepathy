@@ -28,9 +28,8 @@ class TpSpacing {
   double get xxl => 24;
 }
 
-/// Durations and curves. Components should read durations through
-/// [TpMotion.scaled] so they collapse to zero when the platform asks for
-/// reduced motion.
+/// Read durations through [scaled], so that they collapse to zero when the
+/// platform asks for reduced motion.
 class TpMotion {
   const TpMotion();
 

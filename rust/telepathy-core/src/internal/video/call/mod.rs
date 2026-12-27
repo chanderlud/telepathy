@@ -152,10 +152,8 @@ impl<'a> CallVideo<'a> {
         }
     }
 
-    /// Ends video for a call whose controller has exited. Abandons playback
-    /// preparation still in progress and ends local offers the peer has not
-    /// answered, then stops every session and waits for its worker. Each session
-    /// reports one terminal event, including one a concurrent stop also claimed.
+    /// Ends video for a call whose controller has exited, and waits until every worker
+    /// has joined.
     pub(in crate::internal) async fn shut_down(mut self) {
         // Dropping the admission drops its preparation future.
         if let Some(admission) = self.admission.take() {
@@ -551,9 +549,8 @@ impl<'a> CallVideo<'a> {
     }
 }
 
-/// The video sessions of one peer session, with a task that hands their
-/// lifecycle events to the dispatcher one at a time, so they reach the frontend
-/// in their own order and a stalled frontend holds one. The last ones of a call can
+/// The video sessions of one peer session. A task hands their lifecycle events to the
+/// dispatcher one at a time, so a stalled frontend holds one. The last ones of a call can
 /// reach it after the call's end.
 pub(in crate::internal) fn session_video(
     frontend: &FrontendEvents,

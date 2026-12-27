@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Runs package_release.sh on a set of builds.
-
-Run with: python3 .github/scripts/test_package_release.py
-"""
+"""Runs package_release.sh on a set of builds."""
 
 from __future__ import annotations
 

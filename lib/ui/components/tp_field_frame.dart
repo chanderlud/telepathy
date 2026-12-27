@@ -9,13 +9,8 @@ const double _kNotchGap = 4;
 /// The floating label is drawn at this fraction of its resting size.
 const double kTpFloatingLabelScale = 0.75;
 
-/// The filled, outlined frame shared by TpTextField and TpSelect: fill,
-/// 1–2 px outline with a notch for the floating label, and the label
-/// itself, which moves from [restTop] to the outline as [floatProgress]
-/// goes from 0 to 1.
-///
-/// Fill and outline colors animate over the theme's fast duration. The
-/// frame does not change the layout of [child]; the floating label paints
+/// The filled, outlined frame of TpTextField and TpSelect. The label moves from
+/// [restTop] into the outline as [floatProgress] goes from 0 to 1, and paints
 /// above the top edge without taking space.
 class TpFieldFrame extends StatelessWidget {
   const TpFieldFrame({
@@ -50,9 +45,8 @@ class TpFieldFrame extends StatelessWidget {
   /// Horizontal start of the label (and of the text it labels).
   final double inset;
 
-  /// Space the resting label leaves at the end of the frame (for example
-  /// for a chevron). Defaults to [inset]. A label longer than the room it
-  /// has is cut off with an ellipsis.
+  /// Space the resting label leaves at the end, such as for a chevron. Defaults
+  /// to [inset].
   final double? labelEndInset;
 
   @override
@@ -83,9 +77,8 @@ class TpFieldFrame extends StatelessWidget {
 
     final double endInset = ui.lerpDouble(labelEndInset ?? inset, inset, t)!;
 
-    // The label's room is measured inside its own positioned box. Positioned
-    // children don't take part in the Stack's intrinsic sizing, so the frame
-    // can sit inside IntrinsicWidth (for example an auto-sized dialog).
+    // Positioned children don't take part in the Stack's intrinsic sizing, so
+    // the frame can sit inside IntrinsicWidth, as in an auto-sized dialog.
     final Widget content = Stack(
       clipBehavior: Clip.none,
       children: <Widget>[
@@ -160,8 +153,6 @@ class TpFieldFrame extends StatelessWidget {
   }
 }
 
-/// Paints the field fill and its outline, leaving a gap in the top edge for
-/// the floating label.
 class _OutlinePainter extends CustomPainter {
   _OutlinePainter({
     required this.fill,

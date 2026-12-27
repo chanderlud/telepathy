@@ -27,7 +27,6 @@ pub(crate) type DialQueue = Sender<(PublicKey, u64)>;
 /// Desired runtime and the manager's revision-specific readiness, shared by one handle.
 #[derive(Default)]
 pub(crate) struct RuntimeIntent {
-    /// The current iroh secret key
     identity: RwLock<Option<SecretKey>>,
 
     pub(crate) stop_manager: CancellationToken,
@@ -41,7 +40,6 @@ pub(crate) struct RuntimeIntent {
     /// Serializes public session starts with identity-switch installation.
     pub(crate) identity_session_gate: Arc<Mutex<()>>,
 
-    /// Network configuration for p2p connections
     pub(crate) network_config: NetworkConfig,
 }
 
@@ -130,10 +128,9 @@ impl RuntimeIntent {
         runtime.snapshot.revision
     }
 
-    /// Retires one contact without replacing the runtime: drops it from the
-    /// desired contacts and drops its peer entry, so a start recorded before the
-    /// removal cannot submit, and cancels its peer token, which ends that peer's
-    /// dial, accept and lookup work. Every other session keeps running.
+    /// Retires one contact without replacing the runtime. A start recorded before the
+    /// removal can no longer submit, and the peer's dial, accept and lookup work is
+    /// cancelled.
     pub(crate) fn retire_contact(&self, peer: PublicKey) {
         let mut runtime = self.desired_infallible();
         runtime.snapshot.contacts.remove(&peer);
@@ -164,9 +161,8 @@ impl RuntimeIntent {
         Some(known.contact.clone())
     }
 
-    /// The scope of work for `peer` in the current revision, whether or not it
-    /// is a desired contact (rooms admit peers that are not contacts). It is
-    /// cancelled when the peer is removed or the runtime is replaced.
+    /// The scope of work for `peer` in the current revision. Rooms admit peers that are
+    /// not contacts, so `peer` need not be a desired contact.
     pub(crate) fn peer_scope(self: &Arc<Self>, peer: PublicKey) -> PeerScope {
         let mut runtime = self.desired_infallible();
         self.hold_peer_scope(&mut runtime, peer)
@@ -195,9 +191,8 @@ impl RuntimeIntent {
         }
     }
 
-    /// Releases one hold on the entry `token` identifies. The last hold on a
-    /// peer that is not a desired contact drops the entry. A removal or runtime
-    /// replacement since the hold was taken already dropped it.
+    /// Releases one hold on the entry `token` identifies, unless a removal or runtime
+    /// replacement has already dropped that entry.
     fn release_peer_scope(&self, peer: PublicKey, token: &CancellationToken) {
         let mut runtime = self.desired_infallible();
         let Some(intent) = runtime
@@ -214,11 +209,10 @@ impl RuntimeIntent {
     }
 
     pub(super) async fn record_start(self: &Arc<Self>, contact: &Contact) -> Result<RecordedStart> {
-        // A request already waiting behind a prepared switch must not add
-        // the old identity's contact to the replacement when the gate opens.
-        // The peer's scope is held from before the wait, so a removal of the
-        // contact while the start waits supersedes it instead of the start
-        // adding the contact back.
+        // A request that waits behind a prepared switch must not add the old identity's
+        // contact to the replacement. The peer's scope is held from before the wait, so
+        // that a removal of the contact supersedes the start instead of the start adding
+        // it back.
         let (expected, superseded, original_queue, peer_scope) = {
             let mut runtime = self.desired()?;
             let peer_scope = self.hold_peer_scope(&mut runtime, contact.peer_id);
@@ -450,9 +444,8 @@ struct KnownContact {
     dial: bool,
 }
 
-/// A ready iteration's dial queue and session directory. The queue itself
-/// identifies the iteration: retrying the same revision publishes a different
-/// queue, so a blocked submission cannot follow it.
+/// A ready iteration's dial queue and session directory. The queue identifies the
+/// iteration, because a retry of the same revision publishes a different one.
 #[derive(Clone)]
 pub(crate) struct ReadyRuntime {
     pub(crate) queue: DialQueue,
@@ -474,11 +467,9 @@ enum Readiness {
 struct DesiredRuntime {
     snapshot: RuntimeSnapshot,
     readiness: Readiness,
-    /// The scope of each peer's work within the current runtime revision. Removing
-    /// a contact retires only that peer: its token is cancelled and its entry
-    /// dropped, while the rest of the runtime keeps running. An entry lives only
-    /// while the peer is a desired contact or a worker holds its [`PeerScope`],
-    /// so a refused stranger leaves nothing behind.
+    /// The scope of each peer's work in the current revision. An entry lives only while
+    /// the peer is a desired contact or a worker holds its [`PeerScope`], so a refused
+    /// stranger leaves nothing behind.
     peers: HashMap<PublicKey, PeerIntent>,
 }
 
@@ -543,9 +534,8 @@ struct PeerIntent {
     holders: usize,
 }
 
-/// A worker's hold on one peer's scope in the current runtime revision. It
-/// dereferences to the peer token and keeps the peer's entry, so removing the
-/// contact still cancels it, until the worker drops it.
+/// A worker's hold on one peer's scope. It keeps the peer's entry, so that removing the
+/// contact still cancels the worker.
 pub(crate) struct PeerScope {
     runtime: Arc<RuntimeIntent>,
     peer: PublicKey,

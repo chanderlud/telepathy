@@ -22,12 +22,8 @@ const double _kToolbarScreenPadding = 8;
 /// Height of the touch toolbar: one 48 px row.
 const double _kTouchToolbarHeight = 48;
 
-/// Selection handles for Telepathy text on touch platforms: accent
-/// teardrops whose point marks the selection edge, and the same teardrop
-/// pointing up under a collapsed caret. Desktop platforms select with the
-/// mouse and draw no handles. Toolbars come from
-/// [tpEditableTextContextMenu] and [tpSelectableRegionContextMenu] through
-/// the widgets' contextMenuBuilder.
+/// Accent teardrop handles for touch platforms. Desktop platforms draw none.
+/// Toolbars come from the widgets' contextMenuBuilder.
 class TpTextSelectionControls extends TextSelectionControls
     with TextSelectionHandleControls {
   TpTextSelectionControls();
@@ -56,9 +52,8 @@ class TpTextSelectionControls extends TextSelectionControls
         ),
       ),
     );
-    // The painter draws a right handle (point at the top left). Rotating it
-    // a quarter turn gives the left handle; an eighth turn points the
-    // collapsed handle straight up at the caret.
+    // The painter draws a right handle, with its point at the top left. An
+    // eighth turn points the collapsed handle straight up at the caret.
     return switch (type) {
       TextSelectionHandleType.left =>
         Transform.rotate(angle: math.pi / 2, child: handle),
@@ -102,11 +97,9 @@ class _HandlePainter extends CustomPainter {
   bool shouldRepaint(_HandlePainter oldDelegate) => oldDelegate.color != color;
 }
 
-/// The context menu for an [EditableText]: the native menu on iOS where the
-/// platform supports it, otherwise a [TpTextSelectionToolbar]. On desktop
-/// the menu always lists Cut, Copy, Paste, and Select all, dimming the
-/// ones that do not apply, as desktop menus do; touch toolbars list only
-/// the actions available.
+/// The native menu on iOS where it is supported, otherwise a
+/// [TpTextSelectionToolbar]. Desktop menus dim the actions that do not apply,
+/// and touch toolbars leave them out.
 Widget tpEditableTextContextMenu(
     BuildContext context, EditableTextState editableTextState) {
   if (SystemContextMenu.isSupportedByField(editableTextState)) {
@@ -152,10 +145,8 @@ List<ContextMenuButtonItem> _withStandardItems(
   ];
 }
 
-/// The context menu for a [SelectableRegion]. iOS's system menu needs an
-/// active text input connection, which read-only selections do not have, so
-/// every platform draws a [TpTextSelectionToolbar]. On desktop it always
-/// lists Copy and Select all, dimming Copy until something is selected.
+/// iOS's system menu needs an active text input connection, which read-only
+/// selections do not have, so every platform draws a [TpTextSelectionToolbar].
 Widget tpSelectableRegionContextMenu(
     BuildContext context, SelectableRegionState selectableRegionState) {
   final List<ContextMenuButtonItem> available =
@@ -168,11 +159,8 @@ Widget tpSelectableRegionContextMenu(
   );
 }
 
-/// Cut/Copy/Paste/Select all rendered with [TpMenuItem] rows.
-///
-/// On desktop the rows stack vertically at the pointer like any
-/// [TpContextMenu]. On touch platforms they form one horizontal 48 px row
-/// above the selection, or below it when there is no room above.
+/// The rows stack at the pointer on desktop. On touch platforms they form one
+/// row above the selection, or below it when there is no room.
 class TpTextSelectionToolbar extends StatelessWidget {
   const TpTextSelectionToolbar({
     super.key,

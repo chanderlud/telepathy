@@ -2,11 +2,8 @@ import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/components/tp_surface.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
-/// A Telepathy dialog surface: a panel with the accent edge and a deep
-/// shadow, 10 px corners, 24 px padding, an optional [title], scrollable
-/// [content], and a right-aligned [actions] row.
-///
-/// Show it with [showTpDialog] or push a [TpDialogRoute].
+/// A dialog surface with an optional [title], scrollable [content], and
+/// right-aligned [actions]. Show it with [showTpDialog].
 class TpDialog extends StatelessWidget {
   const TpDialog({
     super.key,
@@ -38,9 +35,7 @@ class TpDialog extends StatelessWidget {
   /// Padding around the whole surface. Defaults to 24 px.
   final EdgeInsetsGeometry? contentPadding;
 
-  /// Whether [content] scrolls when it exceeds the space available, including
-  /// when the keyboard is open.
-  /// Set to false when the content manages its own scrolling.
+  /// Set to false when [content] manages its own scrolling.
   final bool scrollable;
 
   static const double minWidth = 280;
@@ -107,9 +102,8 @@ class TpDialog extends StatelessWidget {
         : ConstrainedBox(
             constraints:
                 const BoxConstraints(minWidth: minWidth, maxWidth: maxWidth),
-            // Like Material dialogs, size to content in 56 px steps, so
-            // content measured by intrinsic width (a Wrap, for example) gets
-            // a little slack instead of wrapping early.
+            // Sizes in 56 px steps, because content measured by intrinsic
+            // width, such as a Wrap, would otherwise wrap early.
             child: IntrinsicWidth(stepWidth: 56, child: surface),
           );
 
@@ -140,9 +134,7 @@ class TpDialog extends StatelessWidget {
   }
 }
 
-/// A modal route for Telepathy dialogs: a 54% black scrim, a 150 ms fade
-/// and scale-in, Esc to close when [barrierDismissible], and the theme and
-/// default text style of the context that opened it.
+/// Carries the theme and default text style of the context that opened it.
 class TpDialogRoute<T> extends RawDialogRoute<T> {
   TpDialogRoute({
     required BuildContext context,
@@ -195,12 +187,8 @@ class TpDialogRoute<T> extends RawDialogRoute<T> {
   }
 }
 
-/// Shows a dialog above the current contents of the app and returns the
-/// value it is popped with.
-///
-/// Themes from [context] are captured into the route, so a dialog opened
-/// from a context below a nested theme or through a navigator key still
-/// renders with the right tokens.
+/// Returns the value the dialog is popped with. The route captures the themes
+/// of [context], so a dialog opened below a nested theme keeps its tokens.
 Future<T?> showTpDialog<T>({
   required BuildContext context,
   required WidgetBuilder builder,

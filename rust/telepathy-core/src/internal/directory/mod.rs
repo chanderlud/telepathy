@@ -1,11 +1,7 @@
-//! Ownership of the current session for each peer.
-//!
-//! Each manager iteration runs one directory task. The task owns
-//! [`DirectoryState`] and applies one synchronous turn at a time from a bounded
-//! mailbox: publication, deferral, promotion, retirement and pending
-//! direct-call ownership. Callers run the returned effects afterwards. Workers
-//! and requests are bound to the iteration whose handle they hold, so a late
-//! completion can only reach that iteration's closed directory.
+//! Ownership of the current session for each peer. Each manager iteration runs one
+//! directory task, which applies one synchronous turn at a time. Workers hold the handle
+//! of their own iteration, so a late completion can only reach that iteration's closed
+//! directory.
 mod availability;
 mod candidates;
 pub(crate) mod collision;
@@ -199,10 +195,9 @@ impl DirectoryHandle {
             .unwrap_or(0)
     }
 
-    /// Decides whether the frontend hears `status` for an outbound connection and emits
-    /// it in the same turn, so it is ordered against the drain's `Stopped` and against a
-    /// session's own status. With `wait`, also returns the receiver that resolves once
-    /// the frontend has answered. A closed directory reports every status stale.
+    /// Decides whether the frontend hears `status` and emits it in the same turn, which
+    /// orders it against the drain's `Stopped` and a session's own status. With `wait`,
+    /// the returned receiver resolves once the frontend has answered.
     pub(crate) async fn emit_outbound_status(
         &self,
         peer: PublicKey,
@@ -257,9 +252,9 @@ impl DirectoryHandle {
             .unwrap_or(0)
     }
 
-    /// Records a public start's attempt and enqueues its dial in one turn,
-    /// provided `revision` and `queue` still identify the live iteration and
-    /// `peer_token` shows the contact was not removed since the start recorded it.
+    /// Records a public start's attempt and enqueues its dial in one turn, if the
+    /// iteration is still live and the contact was not removed since the start recorded
+    /// it.
     pub(crate) async fn submit_start(
         &self,
         runtime: Arc<RuntimeIntent>,
@@ -368,9 +363,8 @@ impl DirectoryHandle {
             .unwrap_or_default()
     }
 
-    /// Runs `announce_stopped` and drains the directory, in one turn. A session's
-    /// connection status is decided and emitted in a turn too
-    /// ([`Self::report_connected`]), so none can follow the announcement.
+    /// Runs `announce_stopped` and drains the directory in one turn. Connection statuses
+    /// are emitted in turns too, so none can follow the announcement.
     pub(crate) async fn drain(
         &self,
         announce_stopped: impl Fn() + Clone + Send + 'static,
@@ -389,11 +383,9 @@ impl DirectoryHandle {
         })
     }
 
-    /// Tells the frontend where `session_id`'s connection runs, while it is the peer's
-    /// current session, has not finished and the directory has not drained. Deciding and
-    /// emitting in one turn orders the status before the drain's `Stopped` and before
-    /// whatever follows the session's retirement. The session's monitor calls this only
-    /// for a path the frontend has not heard.
+    /// Tells the frontend where `session_id`'s connection runs, if that is the peer's
+    /// current session. Deciding and emitting in one turn orders the status before the
+    /// drain's `Stopped` and before whatever follows the session's retirement.
     pub(crate) async fn report_connected(
         &self,
         peer: PublicKey,
@@ -492,11 +484,9 @@ impl DirectoryHandle {
 
     // Public starts.
 
-    /// Starts a public call in one turn (see [`DirectoryState::start_call`]).
-    /// A cancellation or a requester that went away before the turn ran
-    /// changes nothing. Once the turn ran, the session owns the call, so a
-    /// requester dropped after it leaves nothing to undo. A closed directory
-    /// has no session.
+    /// Starts a public call in one turn (see [`DirectoryState::start_call`]). A
+    /// cancellation before the turn changes nothing. After it the session owns the call,
+    /// so a requester that is dropped leaves nothing to undo.
     pub(crate) async fn start_call(
         &self,
         peer: PublicKey,
@@ -530,11 +520,9 @@ pub(crate) struct DirectoryTask {
 }
 
 impl DirectoryTask {
-    /// Applies turns and worker completions until closed. Completions are
-    /// polled alongside turns, so a lease dropped while the mailbox is full is
-    /// still observed. Exiting for any reason, including a panic in a turn,
-    /// cancels `exited` and signals every session and candidate the state
-    /// still holds; the iteration treats an unexpected exit as fatal.
+    /// Applies turns and worker completions until closed. Exiting for any reason,
+    /// including a panic in a turn, cancels `exited` and signals every session and
+    /// candidate the state still holds.
     pub(crate) async fn run(self) {
         // Declared first so it drops last: whoever observes `exited` also
         // observes the state's cleanup.
@@ -567,9 +555,8 @@ impl DirectoryTask {
     }
 }
 
-/// The live iteration's directory, for public operations that are not bound
-/// to an iteration. It is installed before preload and withdrawn only after
-/// the directory closes, so cleanup requests reach it throughout the drain.
+/// The live iteration's directory. It is installed before preload and withdrawn only
+/// after the directory closes, so cleanup requests reach it throughout the drain.
 #[derive(Default)]
 pub(crate) struct CurrentDirectory(StdMutex<Directories>);
 
@@ -584,9 +571,9 @@ impl CurrentDirectory {
         self.lock().live.clone()
     }
 
-    /// Makes `directory` the live one, for an iteration that runs as `identity`. It goes on
-    /// telling the peers of an earlier iteration that the user hung up. Another identity must
-    /// not, because that would tell them who else the user is.
+    /// Makes `directory` the live one. It goes on telling the peers of an earlier
+    /// iteration that the user hung up, but only under the same `identity`. Under another
+    /// one that would tell them who else the user is.
     pub(crate) fn install(&self, directory: &DirectoryHandle, identity: PublicKey) {
         let mut directories = self.lock();
         directories.live = Some(directory.clone());
@@ -611,8 +598,6 @@ impl CurrentDirectory {
         self.lock().live.take_if(|live| live.is_same(directory));
     }
 
-    /// The current session with `peer` in the live iteration. The handle
-    /// observes that session; it never authorizes a change to the directory.
     pub(crate) async fn session(&self, peer: &PublicKey) -> Option<Arc<SessionState>> {
         self.get()?.session(peer).await
     }
@@ -633,9 +618,8 @@ struct Directories {
     withdrawn: Option<(PublicKey, WithdrawnOffers)>,
 }
 
-/// The room can signal the current sessions and validate a joining transport.
-/// Neither operation exposes a session handle. A room can outlive one
-/// iteration, so it always asks the live directory.
+/// Lets a room signal the current sessions and check a joining transport. A room can
+/// outlive one iteration, so it always asks the live directory.
 #[derive(Clone)]
 pub(crate) struct RoomSessions(Arc<CurrentDirectory>);
 

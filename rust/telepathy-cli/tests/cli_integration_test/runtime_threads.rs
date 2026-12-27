@@ -1,12 +1,6 @@
-//! The CLI runtime's thread budget: system tests run dozens of CLIs in one
-//! container, so each one keeps a small fixed set of threads, and the smaller
-//! pool must still make progress while a stall parks a call on a worker.
-
 use crate::harness::{COMMAND_BOUND, Cli, STARTUP_BOUND};
 use serde_json::json;
 
-/// A CLI on the loopback address with the default worker count unless
-/// `extra_args` set one.
 fn spawn(extra_args: &[&str]) -> Cli {
     let mut command = Cli::command();
     command
@@ -15,9 +9,7 @@ fn spawn(extra_args: &[&str]) -> Cli {
     Cli::from_command(command)
 }
 
-/// A parked audio stall blocks the worker that called the audio host. With a
-/// single worker, the stall must still hand the runtime on: the command loop
-/// keeps answering, and releasing the stall lets the parked call finish.
+/// The stall blocks the worker that called the audio host, here the only one.
 #[test]
 fn parked_audio_input_does_not_starve_a_one_worker_runtime() {
     let mut cli = spawn(&["--worker-threads", "1"]);

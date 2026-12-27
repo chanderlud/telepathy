@@ -8,8 +8,6 @@ import 'package:telepathy/app.dart';
 import 'package:telepathy/controllers/chat_controller.dart';
 import 'package:telepathy/core/utils/index.dart';
 
-/// Handles chat input side-effects (paste + file pick) so the UI can stay focused
-/// on composition.
 /// Reads the clipboard for a paste, or null where no clipboard is available.
 typedef ClipboardReaderSource = Future<ClipboardReader>? Function();
 
@@ -19,10 +17,7 @@ class ChatInputController {
   final ChatStateController chatStateController;
   final FocusNode focusNode;
 
-  /// Reads the clipboard when the user pastes. The default is the system
-  /// clipboard. A test supplies a source it can hold open, because a paste
-  /// must stay with the call it started in and the system reader cannot be
-  /// delayed.
+  /// Defaults to the system clipboard. Tests pass a source they can hold open.
   final ClipboardReaderSource readClipboard;
 
   bool _keyboardHandlerAttached = false;
@@ -145,7 +140,6 @@ class ChatInputController {
         return false;
       }
 
-      // Reading the clipboard can outlast the call the paste started in.
       final int generation = chatStateController.callGeneration;
       unawaited(reading.then(
         (ClipboardReader reader) => handlePaste(reader, generation: generation),
@@ -159,7 +153,6 @@ class ChatInputController {
     return false;
   }
 
-  /// The image formats a paste accepts, with the extension each one gets.
   static const Map<DataFormat, String> _imageExtensions = {
     Formats.png: 'png',
     Formats.jpeg: 'jpg',
@@ -169,8 +162,6 @@ class ChatInputController {
     Formats.tiff: 'tiff',
   };
 
-  /// Adds the images on [reader] to the composer of call [generation], the
-  /// call in which the paste was made.
   Future<void> handlePaste(
     ClipboardReader reader, {
     required int generation,
@@ -181,15 +172,13 @@ class ChatInputController {
         allFit = await _pasteImage(item, generation) && allFit;
       } catch (e) {
         DebugConsole.error('Failed to process clipboard item: $e');
-        // Continue to next item instead of failing completely
       }
     }
     if (!allFit) _showDraftFull(generation);
   }
 
-  /// Attaches [item] when it is an image. Applications offer one image in
-  /// several formats, so the first that can be read is the only one taken.
-  /// Returns false when it does not fit in the message.
+  /// Applications offer one image in several formats, so only the first that
+  /// can be read is taken. Returns false when it does not fit in the message.
   Future<bool> _pasteImage(ClipboardDataReader item, int generation) async {
     final suggestedName = await item.getSuggestedName();
     for (final format in item.getFormats(_imageExtensions.keys.toList())) {
@@ -209,7 +198,6 @@ class ChatInputController {
         if (fits != null) return fits;
       } catch (e) {
         DebugConsole.error('Failed to read clipboard file format $format: $e');
-        // Continue to next format instead of failing completely
       }
     }
     return true;

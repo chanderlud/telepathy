@@ -120,7 +120,6 @@ impl StalledRoute {
         }
     }
 
-    /// The client that runs as `key`, reached through this route.
     fn target(&self, key: &SecretKey) -> EndpointAddr {
         EndpointAddr::new(key.public()).with_ip_addr(self.address)
     }
@@ -443,7 +442,6 @@ async fn a_contact_gets_in_while_strangers_stall_their_handshakes() {
     stranger.close().await;
 }
 
-/// The contact is deleted while its handshake is in flight.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_contact_removed_during_its_handshake_is_refused() {
     let (key, _) = identity("Alice Nakamura");

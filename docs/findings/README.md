@@ -8,6 +8,8 @@ This is the counterpart of [`docs/solutions/`](../solutions/), which documents
 problems that are already solved. When a finding is fixed:
 
 - keep its reproduction as the regression test and make sure it is green;
+- cut the comment on that test to what the test now guards, because the
+  mechanism and interleaving are recorded here;
 - document the fix under `docs/solutions/` with a link back to the finding;
 - update the finding's status row, or replace the finding with a link to its
   solution once that doc exists.

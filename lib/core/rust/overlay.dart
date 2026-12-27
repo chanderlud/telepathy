@@ -15,16 +15,12 @@ abstract class Overlay implements RustOpaqueInterface {
   static Future<Overlay> default_() =>
       RustLib.instance.api.crateOverlayOverlayDefault();
 
-  /// disable the overlay
   Future<void> disable();
 
-  /// enable the overlay
   Future<void> enable();
 
-  /// hide the overlay window irrespective of platform
   Future<void> hide_();
 
-  /// move and resize the overlay window
   Future<void> moveOverlay(
       {required int x,
       required int y,
@@ -55,15 +51,11 @@ abstract class Overlay implements RustOpaqueInterface {
   /// non-windows platforms don't have an overlay
   (int, int) screenResolution();
 
-  /// change the background color of the overlay
   Future<void> setBackgroundColor({required int backgroundColor});
 
-  /// change the font color of the overlay
   Future<void> setFontColor({required int fontColor});
 
-  /// change the font height (size) of the overlay
   Future<void> setFontHeight({required int height});
 
-  /// show the overlay window irrespective of platform
   Future<void> show_();
 }

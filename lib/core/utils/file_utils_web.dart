@@ -16,13 +16,7 @@ Future<Uint8List?> readStoredRingtone() async => null;
 
 Future<void> deleteStoredRingtone() async {}
 
-/// Saves [fileBytes] to the user's Downloads folder (web).
-///
-/// Web behavior:
-/// - Triggers a browser download using a Blob + HTMLAnchorElement.
-/// - Returns a [File] with the name of the download. Its content is out of reach.
-///
-/// Returns `null` on any error.
+/// The returned [File] only names the download. Its content is out of reach.
 Future<File?> saveToDownloads(Uint8List fileBytes, String fileName) async {
   try {
     final name = sanitizeFileName(fileName);

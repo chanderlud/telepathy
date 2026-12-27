@@ -63,18 +63,12 @@ where
         Ok(capture.map(|capture| EarlyCallState::new(peer, capture)))
     }
 
-    /// Routes a negotiated call into [`room_handshake`] or [`call_handshake`] depending on call kind.
+    /// Runs a negotiated call as a direct call or a room leg. `accepted_offer` is the
+    /// peer's offer this side accepted. A direct call answers it only once the call is
+    /// active, so that a call the user hung up on is never answered.
     ///
-    /// `accepted_offer` is the peer's offer this side accepted, when this side is the
-    /// callee. It is answered here: a direct call only once it is active, so that a call
-    /// the user hung up on is never answered.
-    ///
-    /// On [`HandshakeDispatch::Completed`] the caller must call [`finalize_handshake_success`].
-    ///
-    /// Both handshakes are boxed. A session's future otherwise embeds the whole
-    /// call (controller, media, video), which takes the type past rustc's
-    /// default query depth in every crate that instantiates the session with
-    /// its own callbacks and audio host.
+    /// Both handshakes are boxed. Otherwise a session's future exceeds rustc's query
+    /// depth in the crates that instantiate it.
     pub(super) async fn perform_call_handshake_dispatch(
         &self,
         io: &mut SessionIo<'_>,
@@ -136,10 +130,8 @@ where
         _ = timeout(WINNING_DIAL_WAIT, directory.dials().wait_landed(peer)).await;
     }
 
-    /// Applies the peer's withdrawal of its own offer `offer_id`. It names an offer whose
-    /// prompt is parked for a replacement session, one this side holds a call for, or one
-    /// not yet seen here (its Hello may still be in flight on another connection). A call
-    /// this side offered is not that offer and is left alone.
+    /// Applies the peer's withdrawal of its own offer. The offer may not have been seen
+    /// here yet, because its Hello can still be in flight on another connection.
     pub(in crate::internal::session) fn peer_withdrew_offer(
         &self,
         directory: &DirectoryHandle,
@@ -150,14 +142,11 @@ where
         directory.withdraw_incoming(peer, offer_id);
     }
 
-    /// Waits until `deadline` for a collision replacement for `peer` to materialize
-    /// while the pending outgoing `call` could still be re-driven. An installed
-    /// replacement (`Replaced`) and a deferred candidate (`CandidateRegistered`) both
-    /// stop the wait at once, as does the end of that call.
-    ///
-    /// Each look is one directory turn that also subscribes to the next change, so
-    /// nothing that arrives between two looks is missed. With `claim_terminal` the
-    /// candidate reported here has taken on the call's end in that same turn.
+    /// Waits until `deadline` for a session that can re-drive the pending outgoing
+    /// `call`, or for the end of that call. Each look is one directory turn that also
+    /// subscribes to the next change, so nothing between two looks is missed. With
+    /// `claim_terminal` a reported candidate has taken on the call's end in that same
+    /// turn.
     pub(in crate::internal::session) async fn wait_for_pending_outgoing_replacement(
         &self,
         directory: &DirectoryHandle,
@@ -213,9 +202,9 @@ pub(in crate::internal::session) enum PendingOutgoingWait {
     Elapsed,
 }
 
-/// The goodbye a session sends its peer when stopped mid-negotiation. A session replaced
-/// by our own collision-winning dial says so: the peer's offer continues on the
-/// replacement, which is already established on this side.
+/// The goodbye a session sends when stopped mid-negotiation. One replaced by our own dial
+/// says so, because the peer's offer continues on the replacement, which is already
+/// established here.
 fn session_stopped_goodbye(state: &SessionState) -> ProtocolMessage {
     let reason = if state.was_replaced_by_outbound() {
         GoodbyeReason::SessionReplaced

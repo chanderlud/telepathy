@@ -5,9 +5,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
-/// A full-screen page that fades in while rising 12 px over 200 ms, on the
-/// app background color. On iOS a leading-edge drag drives the transition
-/// back to the previous page.
+/// A page that fades in while rising. On iOS a leading-edge drag goes back to
+/// the previous page.
 class TpPageRoute<T> extends PageRouteBuilder<T> {
   TpPageRoute({required WidgetBuilder builder, super.settings})
       : super(

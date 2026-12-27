@@ -7,8 +7,6 @@ import re
 
 from playwright.async_api import BrowserContext, Page, expect
 
-# Generous bounds for steps that cross the network: a relay dial, a PKARR
-# lookup, or a call negotiation. Every wait polls for an observable change.
 APP_START_TIMEOUT_MS = 90_000
 NETWORK_TIMEOUT_MS = 60_000
 UI_TIMEOUT_MS = 15_000
@@ -17,9 +15,7 @@ UI_TIMEOUT_MS = 15_000
 OTHER_PERMISSIONS = ["clipboard-read", "clipboard-write"]
 ALL_PERMISSIONS = ["microphone", *OTHER_PERMISSIONS]
 
-# Counts the page's microphone requests and records what each one opened, so a test
-# can check when the page asks and that it releases what it got. It runs before any
-# of the page's own code.
+# Runs before any of the page's own code, so it sees every microphone request.
 WATCH_MICROPHONE = """(() => {
   const watch = { requests: 0, tracks: [], contexts: [], ready: Promise.resolve() };
   const devices = navigator.mediaDevices;
@@ -45,9 +41,7 @@ WATCH_MICROPHONE = """(() => {
 def network_settings(relay_url: str, pkarr_relay: str) -> dict[str, object]:
     """SharedPreferences values that point the app at the test relay and PKARR server.
 
-    The web build of shared_preferences keeps each value JSON encoded in
-    localStorage under its unprefixed key. Marking the legacy migration done
-    stops it from copying prefixed keys over these.
+    Marking the legacy migration done stops it from copying prefixed keys over these.
     """
     return {
         "prefs_migrated_to_async_v1": True,
@@ -165,13 +159,10 @@ class WebApp:
         await self.page.get_by_role("button", name="End Test").click()
 
     async def _type_into(self, field, text: str) -> None:
-        """Focuses a Flutter text field and types, so the text reaches Flutter's
-        editing state the way keystrokes do; setting the DOM value does not.
+        """Types the text, because setting the DOM value does not reach Flutter.
 
-        The DOM input takes focus before Flutter attaches its editing state,
-        and the attach overwrites keystrokes that land in between. Nothing in
-        the DOM marks the attach, so a dropped keystroke is corrected by
-        selecting the field's text and typing it again once attached.
+        Flutter overwrites keystrokes that land before it attaches its editing state.
+        Nothing in the DOM marks that moment, so retype until the text is there.
         """
         await field.click()
         await expect(field).to_be_focused(timeout=UI_TIMEOUT_MS)

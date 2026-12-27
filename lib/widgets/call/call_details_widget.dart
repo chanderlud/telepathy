@@ -5,7 +5,6 @@ import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/widgets/common/index.dart';
 import 'package:telepathy/ui/ui.dart';
 
-/// A widget which displays details about the call.
 class CallDetailsWidget extends StatelessWidget {
   const CallDetailsWidget({super.key});
 
@@ -13,10 +12,7 @@ class CallDetailsWidget extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
-      // The loss chart is the only dispensable element; drop it when the
-      // vertical space cannot fit it plus the levels and stats row. Without
-      // this the fixed-size children overflow below the card on short
-      // layouts (issue #58, case 4).
+      // The loss chart is the only part that can go when the card is too short.
       final bool showChart = constraints.maxHeight >= 240;
       final double verticalPadding = showChart ? 15.0 : 11.0;
 

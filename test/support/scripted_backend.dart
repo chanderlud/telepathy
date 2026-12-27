@@ -1,6 +1,4 @@
-// A scripted Rust bridge for widget tests: the widgets and controllers under
-// test are the production ones, and only the `Telepathy` and `SoundPlayer`
-// boundaries are faked. Each call that reaches the backend is recorded.
+// Fakes only the `Telepathy` and `SoundPlayer` boundaries of the Rust bridge.
 
 import 'dart:async';
 import 'dart:convert';
@@ -79,9 +77,8 @@ class FakeStartOperation implements StartOperation {
   bool get isDisposed => false;
 }
 
-/// The backend surface the audited widgets use. Each call is recorded so a
-/// test can assert what reached the backend; the start/restart entry points
-/// can be scripted to fail with the backend's own error text.
+/// Records each call. The start and restart entry points can be scripted to
+/// fail.
 class ScriptedTelepathy implements Telepathy {
   Completer<void>? startSessionResponse;
   DartError? startSessionError;

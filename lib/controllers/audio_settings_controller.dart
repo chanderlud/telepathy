@@ -14,19 +14,14 @@ class AudioSettingsController with ChangeNotifier {
   /// the output volume for sound effects
   late double soundVolume;
 
-  /// the input sensitivity for calls
   late double inputSensitivity;
 
-  /// whether to use rnnoise
   late bool useDenoise;
 
-  /// the name of a denoise model
   late String? denoiseModel;
 
-  /// the output device for calls
   late String? outputDeviceId;
 
-  /// the input device for calls
   late String? inputDeviceId;
 
   String? _outputDeviceName;
@@ -118,9 +113,8 @@ class AudioSettingsController with ChangeNotifier {
     notifyListeners();
   }
 
-  /// Records the current names of the selected devices from a device list,
-  /// so a selection saved before names were stored, or a renamed device,
-  /// still shows the right name after the device disconnects.
+  /// Stores the current names of the selected devices. A device can be renamed,
+  /// and a selection saved by an older version has no name.
   Future<void> rememberDeviceNames({
     required List<AudioDevice> inputDevices,
     required List<AudioDevice> outputDevices,

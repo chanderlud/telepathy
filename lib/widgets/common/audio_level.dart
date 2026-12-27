@@ -65,13 +65,10 @@ class _AudioLevelPainter extends CustomPainter {
 /// The level meter color at [fraction] of full scale: [TpColors.meterLow]
 /// at 0, [TpColors.meterMid] at 0.5, and [TpColors.meterHigh] at 1.
 Color getColor(TpColors colors, double fraction) {
-  // determine the color based on the fraction
   if (fraction <= 0.5) {
-    // scale fraction to [0, 1] for the first half
     double scaledFraction = fraction * 2;
     return Color.lerp(colors.meterLow, colors.meterMid, scaledFraction)!;
   } else {
-    // scale fraction to [0, 1] for the second half
     double scaledFraction = (fraction - 0.5) * 2;
     return Color.lerp(colors.meterMid, colors.meterHigh, scaledFraction)!;
   }

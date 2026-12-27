@@ -12,22 +12,6 @@ import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/core/testing/mock_overlay.dart';
 
-/// Mock backend for live UI development and QA: no network, and mocked
-/// calls and sessions. The bundled Rust library is still loaded (see
-/// `lib/mock_main.dart`).
-///
-/// `lib/mock_main.dart` boots the real app UI against these fakes, so every
-/// widget, controller, and lifecycle path is exercised exactly as in
-/// production — only the bridge boundary is substituted. Run it with:
-///
-/// ```sh
-/// flutter run -d linux --target=lib/mock_main.dart \
-///   --dart-define=MOCK_SCENARIO=demo
-/// ```
-///
-/// Scenarios: `demo` (contacts, rooms, mixed session states), `room-active`
-/// (already inside a room call), `empty` (fresh profile, no contacts).
-
 /// Synthetic peer ids used by the mock scenarios. They are deliberately not
 /// valid iroh public keys; the mock validator accepts them.
 class MockPeers {
@@ -132,10 +116,8 @@ class MockSoundPlayer implements SoundPlayer {
   bool get isDisposed => false;
 }
 
-/// Simulates the backend's call lifecycle: session connects, outgoing calls
-/// and room joins succeed after a short delay, and room members trickle in —
-/// driving the [StateController] through the same public transitions the
-/// real `callState`/`sessionStatus` callbacks use in `main.dart`.
+/// Drives the [StateController] through the transitions that the real backend's
+/// events cause, after short delays.
 class MockTelepathy implements Telepathy {
   MockTelepathy({required StateController stateController})
       : _stateController = stateController;
@@ -335,7 +317,6 @@ class MockTelepathy implements Telepathy {
   bool get isDisposed => false;
 }
 
-/// Everything [mock_main] needs to build the provider tree.
 class MockAppContext {
   MockAppContext({
     required this.profilesController,
@@ -355,10 +336,8 @@ class MockAppContext {
   final Overlay overlay;
 }
 
-/// Boots the mock backend: creates a demo profile in secure storage, seeds
-/// contacts/rooms/session states for [scenario], and returns the wired
-/// controllers. [options] must be an in-memory preferences instance so the
-/// mock profile never touches real user data.
+/// [options] must be an in-memory preferences instance, so the mock profile
+/// never touches real user data.
 Future<MockAppContext> createMockAppContext({
   required String scenario,
   required SharedPreferencesAsync options,

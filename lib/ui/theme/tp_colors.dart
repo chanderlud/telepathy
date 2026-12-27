@@ -1,12 +1,9 @@
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/theme/tp_color_utils.dart';
 
-/// Color tokens for Telepathy's dark theme.
+/// Color tokens for the dark theme. Only the accent pair varies at runtime.
 ///
-/// Token types are intentionally transparent immutable values: they carry no
-/// invariants beyond the values themselves, so getters over constants are
-/// the clearest API. Only the accent pair varies at runtime (the user picks
-/// the accent in settings).
+/// The fields are public because the values carry no invariants.
 @immutable
 class TpColors {
   const TpColors._({required this.accent, required this.accentHover});
@@ -48,9 +45,7 @@ class TpColors {
   /// Outline of selected or live items, such as the contact in a call.
   Color get accentBorder => accent.withValues(alpha: 0.6);
 
-  // Surfaces, from darkest to lightest. The window background is the
-  // deepest layer; panels, rows, and floating surfaces rise above it in
-  // cool neutral steps.
+  // Surfaces, from darkest to lightest.
   Color get bgSunken => const Color(0xFF111216);
   Color get bgApp => const Color(0xFF131418);
   Color get bgPanel => const Color(0xFF1A1B20);

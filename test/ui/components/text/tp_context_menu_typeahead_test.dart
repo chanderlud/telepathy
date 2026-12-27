@@ -20,9 +20,6 @@ Future<void> _key(WidgetTester tester, LogicalKeyboardKey key) async {
   await tester.pumpAndSettle();
 }
 
-/// Menu type-ahead takes a label prefix over a word prefix, whatever the
-/// row order, so adding word matching did not move the rows a prefix
-/// used to reach.
 void main() {
   setUpAll(Harness.loadAppFont);
 
@@ -47,9 +44,8 @@ void main() {
     await tester.pumpAndSettle();
     await _key(tester, LogicalKeyboardKey.home);
 
-    // The search starts after the focused first row, so the cycle meets
-    // "Preview Zoom", which has a word starting with "z", before "Zoom
-    // settings", which starts with it.
+    // The search starts after the focused first row, so it meets "Preview Zoom"
+    // before "Zoom settings".
     await _key(tester, LogicalKeyboardKey.keyZ);
     expect(_focused(tester, 'Zoom settings'), isTrue,
         reason: 'a label prefix outranks a word prefix in a later row');

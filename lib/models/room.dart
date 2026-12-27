@@ -23,7 +23,6 @@ class Room {
     required this.nickname,
   });
 
-  // Deserialize (from JSON)
   factory Room.fromJson(Map<String, dynamic> json) {
     List<String> peers = List<String>.from(json['peerIds']);
 
@@ -34,7 +33,6 @@ class Room {
     );
   }
 
-  // Serialize (to JSON)
   Map<String, dynamic> toJson() {
     return {
       'peerIds': peerIds,

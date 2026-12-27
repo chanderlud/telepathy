@@ -1,8 +1,7 @@
 name: Star History
 
-# Renders the README's star history chart. The master ruleset only accepts
-# changes through pull requests, so the SVGs are committed to the star-history
-# branch and the README loads them from there.
+# The master ruleset only accepts pull requests, so the charts go to the
+# star-history branch, where the README loads them.
 
 on:
   schedule:

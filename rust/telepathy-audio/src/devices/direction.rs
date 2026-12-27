@@ -1,13 +1,9 @@
-//! Identifies whether a device query was for an input or output.
-
 use std::fmt;
 
 /// Identifies a CPAL device direction for the sake of error reporting.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum DeviceDirection {
-    /// Input (microphone capture) device.
     Input,
-    /// Output (speaker) device.
     Output,
 }
 

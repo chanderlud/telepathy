@@ -1,11 +1,7 @@
 import 'package:telepathy/core/rust/types.dart';
 
-/// Shared `Contact` fake for unit and widget tests. `Contact` is a
-/// `RustOpaqueInterface` marker — the native bridge is not initialized in the
-/// test harness, so production callers cannot construct one.
-///
-/// A real contact's id is a UUID that differs from its peer id. Pass [peerId]
-/// where a test looks a contact up by peer, so a lookup by the wrong key fails.
+/// Stands in for the Rust-backed [Contact]. A real contact's id differs from
+/// its peer id, so pass [peerId] where a test looks a contact up by peer.
 class FakeContact implements Contact {
   FakeContact({
     required String id,

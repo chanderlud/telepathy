@@ -12,7 +12,6 @@ import 'call_start_lifecycle.dart';
 import 'contact_row_style.dart';
 import 'package:telepathy/ui/ui.dart';
 
-/// A widget which displays a single contact.
 class ContactWidget extends StatefulWidget {
   final Contact contact;
 
@@ -51,7 +50,6 @@ class ContactWidgetState extends State<ContactWidget> {
       stateController.isActiveContact(widget.contact) ||
       stateController.pendingContact?.id() == widget.contact.id();
 
-  /// Explains why the contact cannot be deleted while it is a call target.
   void _showDeleteLockedError(
       BuildContext context, StateController stateController) {
     showErrorDialog(
@@ -68,9 +66,8 @@ class ContactWidgetState extends State<ContactWidget> {
     final profilesController = context.read<ProfilesController>();
     double contactOutputVolume = widget.contact.outputVolume();
 
-    // Nickname and volume edits apply as they are made, so Esc and a click
-    // outside close the dialog like Save does; the edits are saved below
-    // however the dialog closes.
+    // Edits apply as they are made, and are saved below however the dialog
+    // closes.
     await showTpDialog<void>(
       context: context,
       builder: (BuildContext dialogContext) {
@@ -84,21 +81,15 @@ class ContactWidgetState extends State<ContactWidget> {
                 const Text('Edit Contact'),
                 TpIconButton(
                   onPressed: () async {
-                    // Lifecycle-lock: deleting a pending target would
-                    // remove the only frontend hangup control while the
-                    // backend start request is still in flight. The
-                    // target must remain editable-only after the
-                    // lifecycle returns to idle, matching the active
-                    // target gate.
+                    // Deleting a pending target would remove the only hangup
+                    // control while the start request is still in flight.
                     if (!_isCallTarget(stateController)) {
                       final bool confirm = await _confirmDelete(context);
 
                       if (confirm) {
-                        // The lock is checked again because the confirmation
-                        // stays open for as long as the user likes: a call
-                        // from this contact can be accepted above it in the
-                        // meantime, and deleting then would stop the session
-                        // carrying that call.
+                        // A call from this contact can be accepted above the
+                        // confirmation, and deleting then would stop the
+                        // session that carries it.
                         if (_isCallTarget(stateController)) {
                           if (context.mounted) {
                             _showDeleteLockedError(context, stateController);
@@ -127,9 +118,8 @@ class ContactWidgetState extends State<ContactWidget> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // The lock follows the call state: a call from this contact
-                // can be accepted above the open editor, and a contact on
-                // a call keeps its name.
+                // A call from this contact can be accepted above the open
+                // editor.
                 Consumer<StateController>(
                   builder: (BuildContext context, StateController state, _) =>
                       TpTextField(
@@ -241,7 +231,6 @@ class ContactWidgetState extends State<ContactWidget> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              // Hovering the row swaps the avatar for the edit icon.
               TpAvatar(
                 radius: 17,
                 child: TpIcon(states.contains(WidgetState.hovered)
@@ -249,10 +238,7 @@ class ContactWidgetState extends State<ContactWidget> {
                     : TpIcons.profile),
               ),
               const SizedBox(width: 10),
-              // The nickname is the row's slack absorber (replacing the old
-              // Spacer): the tight Expanded slot keeps the buttons flush
-              // right, while the left-aligned text inside keeps its natural
-              // width and only ellipsizes when the row gets narrow.
+              // The tight slot keeps the buttons flush right.
               Expanded(
                 child: Text(widget.contact.nickname(),
                     style: theme.type.large,
@@ -284,10 +270,8 @@ class ContactWidgetState extends State<ContactWidget> {
                       size: 26,
                     )),
               if (online && connectedStatus != null)
-                // Status group: a tight slot whose end-aligned contents hug
-                // the call button; the address ellipsizes inside when space
-                // runs out. Tight is required — a loose slot underfills and
-                // the button ends up floating mid-row.
+                // Tight, because a loose slot leaves the call button floating
+                // mid-row.
                 Expanded(
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.end,
@@ -345,14 +329,12 @@ class ContactWidgetState extends State<ContactWidget> {
                           'Cannot make a call while in an audio test');
                       return;
                     } else if (stateController.callEndedRecently) {
-                      // if the call button is pressed right after a call ended, we assume the user did not want to make a call
+                      // A press right after a call ended is taken as a mistake.
                       return;
                     }
 
-                    // Capture the target before any await so the continuation
-                    // and the `callState` gate observe the same contact the
-                    // user clicked, even if the widget is rebuilt against a
-                    // different contact while `startCall` is still resolving.
+                    // The widget can be rebuilt for another contact while
+                    // `startCall` is still resolving.
                     final Contact target = widget.contact;
                     final operation = telepathy.newStartOperation();
                     stateController.setStatus('Connecting');

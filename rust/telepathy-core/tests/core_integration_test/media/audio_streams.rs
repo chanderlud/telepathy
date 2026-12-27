@@ -145,7 +145,6 @@ async fn audio_test_input_stream_error_propagates_and_clears_state() {
     client.telepathy.shutdown().await;
 }
 
-/// CALL-07: the caller of a running test goes away without ending it.
 #[tokio::test(flavor = "multi_thread")]
 async fn call_07_a_dropped_audio_test_frees_the_call_slot() {
     init_test_tracing();
@@ -268,10 +267,7 @@ async fn audio_test_output_stream_error_propagates_and_clears_state() {
     client.telepathy.shutdown().await;
 }
 
-/// An `end_call` made right after an audio test is requested stops the test
-/// before it opens a device, although the test has not run yet. Before the fix
-/// the request registered nothing until its future ran, so the `end_call` found
-/// nothing to end and the loopback then ran with nobody left to stop it.
+/// The request must register at once, because its future has not run at the `end_call`.
 #[tokio::test(flavor = "multi_thread")]
 async fn audio_test_ended_before_it_runs_never_opens_a_device() {
     init_test_tracing();
@@ -551,8 +547,6 @@ async fn room_stream_error_surfaces_local_message(trigger_input: bool) {
     probe.wait_captured().await;
     probe.trigger(simulated_stream_error(simulated_message));
 
-    // Terminal contract: local `CallEnded`, remote `RoomLeave`, local slot release,
-    // remote peer retains its `RoomCall` slot. No wall-clock budget.
     wait_for_call_ended_contains(&call_states_a, expected_message, false, "room client a").await;
     wait_for_room_leave_count(&call_states_b, &peer_a, 1).await;
     wait_for_slot_idle(&client_a, &peer_b).await;
@@ -698,9 +692,8 @@ async fn normal_call_output_xrun_keeps_call_connected() {
     normal_call_stream_diagnostic_keeps_call_connected(false, simulated_xrun()).await;
 }
 
-/// A non-fatal diagnostic (`RealtimeDenied` or `Xrun`) must not end the audio
-/// test. The stream keeps its error callback, so a later fatal error is the one
-/// that ends the test.
+/// The stream keeps its error callback, so a later fatal error is the one that ends the
+/// test.
 async fn audio_test_stream_diagnostic_keeps_stream_running(
     trigger_input: bool,
     diagnostic: CpalError,
@@ -760,8 +753,7 @@ async fn audio_test_stream_diagnostic_keeps_stream_running(
     client.telepathy.shutdown().await;
 }
 
-/// A non-fatal diagnostic (`RealtimeDenied` or `Xrun`) during a connected call
-/// must leave the call running, so a later user hangup is silent on both sides.
+/// A later user hangup is then silent on both sides.
 async fn normal_call_stream_diagnostic_keeps_call_connected(
     trigger_input: bool,
     diagnostic: CpalError,

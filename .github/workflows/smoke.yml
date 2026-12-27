@@ -1,9 +1,7 @@
 name: Smoke
 
-# Proves the built app launches on every platform without crashing at
-# startup. Exists because months of Android breakage (missing native
-# library, bad JNI version, desktop-only plugins, read-only log path)
-# shipped untested; see docs/solutions/runtime-errors/android-native-build-and-startup-chain-2026-08-03.md
+# Launches the built app on each platform to catch startup crashes. See
+# docs/solutions/runtime-errors/android-native-build-and-startup-chain-2026-08-03.md
 
 on:
   workflow_call:
@@ -126,10 +124,8 @@ jobs:
     if: inputs.target == 'macos'
     runs-on: macos-15
     name: Launch on macOS
-    # CI builds the app without a certificate, and the data protection
-    # keychain that stores the profiles refuses an unsigned app
-    # (errSecMissingEntitlement). The app then starts with a session-only
-    # profile and says so, so this job launches the unsigned artifact. See
+    # CI builds are unsigned, so the macOS keychain refuses them and the app starts
+    # with a session-only profile. See
     # docs/solutions/runtime-errors/startup-failures-the-smoke-jobs-could-not-see.md
     steps:
       - name: Download macOS artifact
@@ -139,9 +135,8 @@ jobs:
           path: telepathy-macos.app
 
       - name: Launch app and assert clean startup
-        # Logs are checked after the launch, and a match fails the step. A
-        # negated grep under `set -e` would not: bash exempts a negated
-        # command from errexit.
+        # Bash exempts a negated command from errexit, so "! grep" would not fail
+        # the step.
         run: |
           set -eux
           APP=telepathy-macos.app

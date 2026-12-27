@@ -33,9 +33,8 @@ use tracing::{Instrument, debug, error, info, warn};
 use wasmtimer::{std::Instant, tokio::interval};
 
 const ROOM_DIAL_RECONCILE_INTERVAL: Duration = Duration::from_secs(1);
-/// Incoming connections that may be in their handshake at once. Nobody is known
-/// before it completes, so later connections wait in the transport: refusing them
-/// would let strangers that stall their handshakes turn contacts away.
+/// Incoming connections that may be in their handshake at once. Later ones wait in the
+/// transport, because refusing them would let strangers that stall turn contacts away.
 const MAX_INCOMING_HANDSHAKES: usize = 64;
 
 /// All three workers can become the session task. A join reports the end
@@ -50,9 +49,8 @@ enum WorkerExit {
 struct RunningDial {
     /// The attempt the worker completes when it exits.
     attempt: u64,
-    /// A start submitted while this dial was running for an earlier attempt, which
-    /// happens after the peer was removed and added back. It is launched once the
-    /// worker exits, and completes only its own attempt.
+    /// A start submitted while this dial was running, after the peer was removed and
+    /// added back. It is launched once the worker exits.
     redial: Option<u64>,
 }
 
@@ -275,11 +273,8 @@ where
 
     async fn reconcile_room_dials(&mut self) {
         let desired = self.sessions.rooms.dial_targets(&self.endpoint.id()).await;
-        // Without a live room there is nothing to dial or rearm: drop any room
-        // dials and return before touching the session map. This runs on the
-        // manager loop every second, so reading the map here would stop the loop
-        // from accepting incoming connections whenever a session-map writer is
-        // active, even though no room needs the result.
+        // This runs every second, so it takes a directory turn only when a room needs the
+        // result.
         let Some((room_generation, peers)) = &desired else {
             self.room_dials.cancel_all();
             return;
@@ -340,9 +335,8 @@ where
         self.scope.cancel();
         self.room_dials.cancel_all();
         self.sessions.rooms.revoke_admission();
-        // One directory turn tells the frontend the manager stopped, ends what is left of a
-        // direct call, detaches and signals every session and rejects new admissions. The
-        // directory keeps serving cleanup until the workers that depend on it have joined.
+        // One directory turn announces the stop and detaches every session. The directory
+        // keeps serving cleanup until the workers that depend on it have joined.
         let events = states.clone();
         let sessions = self
             .directory

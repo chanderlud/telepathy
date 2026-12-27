@@ -291,11 +291,9 @@ impl CapabilityProbe {
     }
 }
 
-/// Holds the latest capability probe so starting or answering a share never waits on FFmpeg.
-///
-/// A probe that found no FFmpeg runtime is not kept, so installing FFmpeg takes effect on the
-/// next query. Settings refresh the cache explicitly. A probe can take many seconds,
-/// so it never holds up a query that the last result can answer.
+/// Holds the latest capability probe, so that starting or answering a share never waits
+/// on FFmpeg. A probe that found no FFmpeg is not kept, so installing it takes effect on
+/// the next query.
 #[derive(Default)]
 pub(crate) struct CapabilityCache {
     latest: std::sync::Mutex<Option<std::sync::Arc<CapabilityProbe>>>,

@@ -25,9 +25,7 @@ use tracing::{debug, error, info};
 
 type NetworkWorker = JoinHandle<std::result::Result<(), Error>>;
 
-/// The audio resources of one call. Samples and packets move between the
-/// device streams and the network workers without passing through the call's
-/// controller, which only observes stream errors.
+/// The audio resources of one call.
 pub(crate) struct CallAudio<H: AudioHost> {
     input: InputHelper<H::InputStream>,
     output: OutputHelper<H::OutputStream>,
@@ -45,9 +43,7 @@ pub(crate) struct CallAudio<H: AudioHost> {
 }
 
 impl<H: AudioHost + Clone> AudioDevices<H> {
-    /// Opens the input and output streams for a call and starts its statistics.
-    /// `owner` is the call slot the call holds.
-    /// A direct call passes its session so statistics report the connection's
+    /// A direct call passes its session, so that statistics report the connection's
     /// latency and bandwidth.
     pub(crate) async fn start_call_audio(
         &self,
@@ -133,7 +129,6 @@ impl<H: AudioHost> CallAudio<H> {
         self.network = Some((input, output));
     }
 
-    /// Errors reported by the device streams while the call runs.
     pub(crate) fn stream_errors(&mut self) -> &mut UnboundedReceiver<AudioStreamError> {
         &mut self.stream_errors
     }

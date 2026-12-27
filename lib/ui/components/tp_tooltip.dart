@@ -1,10 +1,8 @@
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
-/// A short label shown above or below [child] after hovering for half a
-/// second, after a long press on touch devices, or when [child] receives
-/// keyboard focus. The message is also exposed to assistive technology as
-/// the child's tooltip.
+/// Shows [message] on hover, long press, or keyboard focus, and exposes it to
+/// assistive technology as the child's tooltip.
 class TpTooltip extends StatefulWidget {
   const TpTooltip({
     super.key,

@@ -37,18 +37,9 @@ struct RoomController<H> {
     identity: RoomIdentity,
 }
 
-/// Bounded join classification for room tasks.
-///
-/// `PeerLocal` covers expected connection closure: the task completed cleanly,
-/// returned an `Err` from a peer-side condition (e.g. socket close), or was
-/// aborted after exceeding [`ROOM_TASK_JOIN_TIMEOUT`]. The owning connection
-/// is already removed by the caller. Native builds schedule task abortion
-/// before this verdict; wasm detaches the task because its handle cannot
-/// abort. Abortion is scheduled, not proof that destructors have run.
-///
-/// `Terminal` covers genuinely unexpected failures: a panic or `JoinError`
-/// observed while awaiting the handle. These can indicate corrupted shared
-/// state and propagate as terminal room errors with user-visible notification.
+/// How a room task ended. `PeerLocal` covers an expected connection failure and a task
+/// that exceeded [`ROOM_TASK_JOIN_TIMEOUT`], whose destructors may not have run yet.
+/// `Terminal` is a panic, which can mean corrupted shared state and ends the room.
 enum RoomTaskOutcome {
     PeerLocal,
     Terminal(Error),
@@ -76,7 +67,6 @@ async fn join_room_io_tasks_bounded(
     terminal_error
 }
 
-/// Joins a room task with a bounded timeout and classifies the outcome.
 async fn join_room_task_bounded(
     handle: &mut JoinHandle<Result<()>>,
     task_kind: &'static str,

@@ -86,10 +86,9 @@ class NativePeer:
 
 
 def new_identity(sorts_before: str | None = None) -> tuple[str, str]:
-    """A fresh Ed25519 identity: the base64 secret key for set_identity, and the hex peer ID.
+    """A fresh Ed25519 identity: the base64 secret key and the hex peer ID.
 
-    When two peers dial each other, the one whose ID sorts first keeps its dial.
-    `sorts_before` picks an ID that wins against that peer.
+    With sorts_before, this peer's dial wins when it and that peer dial each other.
     """
     while True:
         key = Ed25519PrivateKey.generate()

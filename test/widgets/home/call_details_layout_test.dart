@@ -8,11 +8,6 @@ import 'package:telepathy/widgets/common/gradient_chart.dart';
 import '../../support/fake_contact.dart';
 import 'support/layout_harness.dart';
 
-/// Call-details card layout regressions from
-/// https://github.com/chanderlud/telepathy/issues/58 (case 4).
-///
-/// Pins: no vertical overflow at either top-section cap, and the loss
-/// chart's show/hide threshold.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -31,10 +26,8 @@ void main() {
   }
 
   void expectDetailsComplete(WidgetTester tester) {
-    // Guard against vacuous passes: the card must be on screen for the
-    // overflow checks to mean anything.
+    // The overflow checks mean nothing unless the card is on screen.
     expect(find.byType(CallDetailsWidget), findsOneWidget);
-    // Title, both level meters, and the stats row must all be present.
     expect(find.text('Input level'), findsOneWidget);
     expect(find.text('Output level'), findsOneWidget);
     expect(find.byType(AudioLevel), findsNWidgets(2));

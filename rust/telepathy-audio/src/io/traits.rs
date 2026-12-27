@@ -1,17 +1,7 @@
-//! Trait-based data delivery abstractions for audio I/O.
-//!
-//! These traits decouple `telepathy-audio` from any specific channel implementation.
-//! Consumers can provide their own sink/source implementations (e.g. flume, crossbeam,
-//! tokio mpsc) while keeping the processing pipeline unchanged.
-
 use bytes::Bytes;
 
-/// A destination for processed audio input data.
-///
-/// Implementations are used by the input processor thread to deliver each processed
-/// audio frame (encoded or raw, depending on configuration).
+/// Receives each processed frame, encoded or raw, on the input processor thread.
 pub trait AudioDataSink: Send + 'static {
-    /// Deliver a processed audio buffer.
     fn send(&self, data: Bytes) -> Result<(), ClosedOrFailed>;
 }
 
@@ -22,12 +12,9 @@ impl AudioDataSink for Box<dyn Fn(Bytes) + Send + 'static> {
     }
 }
 
-/// A source of audio output data.
-///
-/// Implementations are used by the output processor thread to receive audio frames
-/// to be decoded (optional) and played.
+/// Supplies the frames to play, encoded or raw, on the output processor thread.
 pub trait AudioDataSource: Send + 'static {
-    /// Receive the next audio frame (blocking).
+    /// Blocks until the next frame arrives.
     fn recv(&self) -> Result<Bytes, ClosedOrFailed>;
 }
 

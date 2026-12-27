@@ -12,7 +12,6 @@ import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 
-/// Opens the add contact / add room flow.
 Future<void> showAddEntryDialog(BuildContext context) {
   return showTpDialog(
     context: context,
@@ -22,11 +21,6 @@ Future<void> showAddEntryDialog(BuildContext context) {
 
 enum _AddEntryView { chooser, contact, room }
 
-/// A dialog which guides the user through adding a contact or a room.
-///
-/// The flow starts at a chooser with one card per entry type, then swaps to
-/// the matching form. Both forms validate inline (no modal error popups) and
-/// offer a way back to the chooser.
 class AddEntryDialog extends StatefulWidget {
   const AddEntryDialog({super.key});
 
@@ -99,7 +93,6 @@ class _DialogHeader extends StatelessWidget {
   }
 }
 
-/// The first step: pick between adding a contact or a room.
 class _Chooser extends StatelessWidget {
   final VoidCallback onContact;
   final VoidCallback onRoom;
@@ -197,7 +190,6 @@ class _OptionCard extends StatelessWidget {
   }
 }
 
-/// Inline (non-modal) error line used by both forms.
 class _ErrorLine extends StatelessWidget {
   final String message;
 
@@ -216,7 +208,6 @@ class _ErrorLine extends StatelessWidget {
   }
 }
 
-/// The add-contact form: nickname plus a single peer id.
 class _AddContactForm extends StatefulWidget {
   const _AddContactForm();
 
@@ -340,8 +331,6 @@ class _AddContactFormState extends State<_AddContactForm> {
   }
 }
 
-/// The add-room form: nickname plus a list of member peer ids, built from
-/// typed ids, known contacts, or pasted room details.
 class _AddRoomForm extends StatefulWidget {
   const _AddRoomForm();
 
@@ -610,7 +599,6 @@ String _truncatePeerId(String peerId) {
   return '${peerId.substring(0, 8)}…${peerId.substring(peerId.length - 6)}';
 }
 
-/// A removable pill showing one member of the room being created.
 class _MemberChip extends StatelessWidget {
   final String label;
   final VoidCallback onRemove;

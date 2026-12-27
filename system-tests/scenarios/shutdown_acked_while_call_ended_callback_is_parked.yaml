@@ -1,9 +1,6 @@
 name: shutdown_acked_while_call_ended_callback_is_parked
-# Covers session-3 (docs/findings/2026-12-18-network-race-audit/session.md);
-# room-media-1 is the same mechanism on the room controller.
-# A frontend that stops answering the terminal CallEnded must not pin
-# shutdown(). The session worker delivers that callback inline and the manager
-# drain joins every worker, so today the shutdown ack never arrives.
+# session-3 (docs/findings/2026-12-18-network-race-audit/session.md), and room-media-1 on
+# the room controller: a parked CallEnded callback must not hold up shutdown.
 steps:
   - actor: alice
     expect_event:

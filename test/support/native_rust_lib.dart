@@ -4,12 +4,9 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show ExternalLibrary;
 import 'package:telepathy/core/rust/frb_generated.dart';
 
-/// Loads the host debug build of `telepathy_core` so a test calls the real
-/// Rust code over FFI. Build it first with
-/// `cargo build --manifest-path rust/Cargo.toml -p telepathy_core --lib`.
-///
-/// `RustLib` can be initialized once per isolate, so call this from
-/// `setUpAll` and pair it with `tearDownAll(RustLib.dispose)`.
+/// Loads the host debug build of `telepathy_core`, which must be built first.
+/// `RustLib` can be initialized once per isolate, so call this from `setUpAll`
+/// and pair it with `tearDownAll(RustLib.dispose)`.
 Future<void> initNativeRustLib() async {
   final String fileName = switch (Platform.operatingSystem) {
     'linux' => 'libtelepathy_core.so',

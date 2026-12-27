@@ -17,7 +17,7 @@ final TargetPlatformVariant _desktop =
 Future<void> _pump(WidgetTester tester, Widget child) async {
   await pumpInShell(
     tester,
-    // Pages provide the app text style (Scaffold does today).
+    // Pages provide the app text style.
     Builder(
       builder: (BuildContext context) => DefaultTextStyle(
         style: context.tp.type.base,

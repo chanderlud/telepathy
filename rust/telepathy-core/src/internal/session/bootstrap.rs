@@ -31,7 +31,6 @@ impl<H> Sessions<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    /// Entry point to a session that sets up state and spawns session outer
     #[instrument(name = "session.init", skip_all, fields(peer.id = %peer, session.id = field::Empty))]
     #[allow(clippy::too_many_arguments)]
     pub(in crate::internal) async fn initialize_session(
@@ -64,7 +63,6 @@ where
 
         self.audio.set_peer_output_volume(&contact)?;
 
-        // create the state and a clone of it for the session
         let state = Arc::new(SessionState::new(session_video(&self.events, peer)));
         Span::current().record("session.id", state.id.to_string());
         let local_peer = self.runtime.peer_id().await;
@@ -86,9 +84,8 @@ where
             .await;
         let mut retained_transport = None;
         match admission {
-            // Decided in a directory turn, which the iteration's drain also takes: the
-            // session either lands before the drain and is torn down with the rest, or
-            // sees the cancelled iteration here and is never published.
+            // The drain takes a directory turn too, so the session either lands before it
+            // and is torn down with the rest, or sees the cancelled iteration here.
             Admission::Stopped => {
                 info!(event = "session_init_manager_stopped", peer.id = %peer);
                 connection.close(VarInt::from_u32(0), b"manager stopped");
@@ -109,15 +106,13 @@ where
                 if is_room {
                     state.defer_room_predecessor(old_state).await;
                 } else {
-                    // our own dial won the glare against a live session: a pending
-                    // accept prompt on the loser parks for adoption rather than
-                    // being cancelled
+                    // Our own dial won against a live session. A pending accept prompt on
+                    // the loser waits for the replacement instead of being cancelled.
                     if connection.side().is_client() {
                         old_state.mark_replaced_by_outbound();
                     }
                     old_state.teardown().await;
                 }
-                // the dial has landed and replaced its predecessor
                 drop(dial_landing.take());
             }
             Admission::Deferred {
@@ -147,7 +142,7 @@ where
                 };
                 // Once the predecessor is gone this session takes over even without a
                 // stream. It then waits for one like any other session, which bounds the
-                // wait and lets the user hang up on a call it was left with.
+                // wait.
                 let stream_result = select! {
                     _ = candidate.cancelled() => {
                         connection.close(VarInt::from_u32(0), b"session candidate canceled");
@@ -317,9 +312,8 @@ where
 
         self.rooms.request_reconcile();
 
-        // The connection monitor tells the frontend where the session runs. It is
-        // polled only as part of the session, so it cannot outlive it. The monitor
-        // ending first, on a closed connection, leaves the session to end by itself.
+        // The monitor is polled only as part of the session, so it cannot outlive it.
+        // When it ends first, on a closed connection, the session still ends by itself.
         {
             let session = self.session_outer(
                 peer,
@@ -360,12 +354,9 @@ where
             connection.close(VarInt::from_u32(0), b"replacement aborted");
         }
 
-        // A session that is no longer the current entry for `peer` (collision-loser
-        // cleanup, a reset drain, or contact removal) does not own the connection,
-        // the call slot, the output volume or the Inactive status; its replacement
-        // or the drain does. Otherwise the directory closes the connection, releases
-        // pending ownership and removes the entry in one turn, after any deferred
-        // candidate behind this session has resolved.
+        // A session that is no longer the current entry for `peer` does not own the
+        // connection, the call slot, the output volume or the Inactive status. Its
+        // replacement or the drain does.
         let mut awaited = None;
         let still_current = loop {
             let message = peer_goodbye_reason_message(
@@ -391,7 +382,6 @@ where
             }
         };
         if still_current {
-            // this session still owned the connection
             connection.close(VarInt::from_u32(0), &[]);
         } else {
             debug!(
@@ -444,9 +434,8 @@ where
 pub(super) struct SessionTransport {
     pub(super) send: ControlWriter,
     pub(super) recv: ControlReader,
-    /// The deadline the buffered offer got when it arrived. The wait for
-    /// promotion can outlast the offer registry's memory of it, and the offer
-    /// must not get a fresh deadline then.
+    /// The deadline the buffered offer got when it arrived. The offer registry can forget
+    /// it before promotion, and the offer must not get a fresh one then.
     pub(super) buffered_offer_deadline: Option<(u64, Instant)>,
 }
 

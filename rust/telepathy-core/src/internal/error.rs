@@ -25,7 +25,6 @@ pub const CALL_END_PEER_FRONTEND_UNRESPONSIVE: &str = "The other app stopped res
 pub const MICROPHONE_REFUSED: &str = "Telepathy needs the microphone for calls. \
      Allow it in the browser's site settings and try again.";
 
-/// generic error type for Telepathy
 #[derive(Debug)]
 pub struct Error {
     pub(crate) kind: ErrorKind,
@@ -331,10 +330,8 @@ impl AudioStreamError {
     }
 }
 
-/// User-visible copy for a `CallState::CallEnded` emission. All `CallEnded`
-/// emissions must flow through this type so internal error wording and
-/// `GoodbyeReason` wire strings are converted into stable, user-facing sentences
-/// in exactly one place.
+/// User-visible copy for `CallState::CallEnded`. Every emission goes through this type,
+/// so that internal error wording and wire reasons never reach the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallEndMessage {
     text: String,
@@ -345,8 +342,6 @@ impl CallEndMessage {
         Self { text: text.into() }
     }
 
-    /// Maps each `ErrorKind` to a user-facing sentence; never passes
-    /// `error.to_string()` through to the frontend.
     pub fn from_error(error: &Error) -> Self {
         let text = match &error.kind {
             ErrorKind::SessionStopped => CALL_END_SESSION_STOPPED.to_string(),
@@ -366,8 +361,6 @@ impl CallEndMessage {
         Self { text }
     }
 
-    /// Audio stream errors render as direction-specific copy (microphone /
-    /// speaker); the underlying cpal/driver wording is dropped.
     pub fn from_stream_error(error: &AudioStreamError) -> Self {
         let text = match error.direction {
             AudioStreamDirection::Input => CALL_END_AUDIO_INPUT_FAILURE.to_string(),
@@ -376,12 +369,8 @@ impl CallEndMessage {
         Self { text }
     }
 
-    /// Converts a transport [`GoodbyeReason`] to user-facing copy. Wire reasons
-    /// remain canonical transport vocabulary; conversion happens only here.
-    ///
-    /// `GoodbyeReason::None` produces an empty string so the frontend dialog
-    /// guard (`state.field0.isNotEmpty` in `lib/main.dart`) suppresses the
-    /// failure dialog and the silent hangup tone plays instead.
+    /// `GoodbyeReason::None` becomes an empty string, for which the frontend shows no
+    /// failure dialog.
     pub fn from_goodbye_reason(reason: GoodbyeReason) -> Self {
         let text = match reason {
             GoodbyeReason::None => String::new(),
@@ -400,9 +389,6 @@ impl CallEndMessage {
     }
 }
 
-/// `nickname` is supplied by the caller; the wire contract deliberately
-/// omits the peer nickname, so pulling it would require a re-resolution the dialer
-/// has already done locally.
 pub fn peer_busy_message(nickname: &str) -> String {
     format!("{nickname} is busy")
 }
@@ -415,9 +401,6 @@ pub fn peer_not_accepted_message(nickname: &str) -> String {
     format!("{nickname} did not accept the call")
 }
 
-/// Peer-facing rejection keyed on a typed [`GoodbyeReason`]. Each variant maps
-/// to a natural English sentence so raw transport vocabulary (e.g. "session
-/// stopped" or "AudioDeviceError") never reaches the dialer's UI.
 pub fn peer_goodbye_reason_message(nickname: &str, reason: GoodbyeReason) -> String {
     match reason {
         GoodbyeReason::SessionStopped | GoodbyeReason::SessionReplaced => {
@@ -484,8 +467,7 @@ mod tests {
 
     #[tokio::test]
     async fn from_error_maps_timeout_to_user_facing_copy() {
-        // Timeout errors are constructed via `From<Elapsed>` in production; we
-        // cannot instantiate `Elapsed` directly, so delegate through `tokio::time::timeout`.
+        // `Elapsed` cannot be constructed directly.
         let error: Error = match tokio::time::timeout(
             std::time::Duration::from_millis(1),
             std::future::pending::<()>(),
@@ -503,8 +485,6 @@ mod tests {
 
     #[test]
     fn from_error_maps_other_kinds_to_generic_copy() {
-        // Non-audio, non-session-stopped, non-already-active, non-timeout errors
-        // must collapse to the generic copy.
         for kind in [
             ErrorKind::Poison("test poison"),
             ErrorKind::TransportSend,
@@ -516,9 +496,8 @@ mod tests {
                 CALL_END_GENERIC,
                 "internal wording for {error:?} leaked to CallEnded"
             );
-            // Sanity: the internal `Display` wording must contain text the
-            // generic copy does NOT — proves the generic copy is genuinely free
-            // of internal wording.
+            // The internal wording differs from the generic copy, or the check above
+            // proves nothing.
             assert_ne!(error.to_string(), CALL_END_GENERIC);
         }
     }
@@ -547,15 +526,12 @@ mod tests {
             "output stream errors must surface as the speaker copy"
         );
 
-        // Remote-side wire mapping must stay generic — direction-specific copy is
-        // local-only and must not leak into the wire payload.
         assert_eq!(input_error.remote_reason(), GoodbyeReason::AudioDeviceError);
         assert_eq!(
             output_error.remote_reason(),
             GoodbyeReason::AudioDeviceError
         );
 
-        // Raw cpal/driver wording must never appear in user-facing copy.
         assert!(
             !CallEndMessage::from_stream_error(&input_error)
                 .into_string()
@@ -584,8 +560,6 @@ mod tests {
             CallEndMessage::from_goodbye_reason(GoodbyeReason::Error).into_string(),
             CALL_END_GENERIC
         );
-        // Normal hangup must render to an EMPTY string so the frontend dialog guard
-        // (`state.field0.isNotEmpty` in `lib/main.dart`) stays silent.
         assert_eq!(
             CallEndMessage::from_goodbye_reason(GoodbyeReason::None).into_string(),
             "",

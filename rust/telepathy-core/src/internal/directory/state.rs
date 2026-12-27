@@ -1,8 +1,6 @@
-//! The directory's private state and its synchronous transitions.
-//!
-//! Every decision that reads the current session for a peer and then changes
-//! ownership happens in one call here. No transition awaits; callers run the
-//! returned effects (teardown, callbacks, network writes) afterwards.
+//! The directory's private state and its synchronous transitions. A decision that reads
+//! the current session for a peer and then changes ownership happens in one call here.
+//! Callers run the returned effects afterwards.
 use super::availability::{Availability, IncomingCandidateLease};
 use super::candidates::{
     PendingSessionCandidateLease, PendingSessionCandidateRegistry,
@@ -254,8 +252,8 @@ impl DirectoryState {
     }
 
     /// Looks for what replaces `session_id` for a pending outgoing call. With
-    /// `claim_terminal`, a candidate found here also owes the call's end if it aborts,
-    /// which is decided in the same turn, so the caller can leave the call to it.
+    /// `claim_terminal`, a candidate found here also takes on the call's end if it
+    /// aborts, so the caller can leave the call to it.
     pub(crate) fn replacement_for(
         &self,
         peer: PublicKey,
@@ -418,9 +416,8 @@ impl DirectoryState {
         true
     }
 
-    /// Restores a room predecessor after its replacement aborted admission,
-    /// only while the predecessor is viable and the replacement still owns
-    /// the entry.
+    /// Restores a room predecessor after its replacement aborted admission, if it is
+    /// still viable and the replacement still owns the entry.
     pub(crate) fn restore_room_predecessor(
         &mut self,
         peer: PublicKey,
@@ -437,11 +434,10 @@ impl DirectoryState {
         }
     }
 
-    /// Retires a finished session. While a deferred candidate behind it is
-    /// unresolved, the caller waits and retries with that resolution's ID.
-    /// A session still current when it retires owns its connection, which the
-    /// caller closes. An outgoing call that no session can place any more ends with
-    /// `notice`.
+    /// Retires a finished session. The caller waits for an unresolved candidate behind it
+    /// and retries with that resolution's ID. A session that is still current owns its
+    /// connection, which the caller closes. An outgoing call that no session can place
+    /// any more ends with `notice`.
     pub(crate) fn retire(
         &mut self,
         peer: PublicKey,
@@ -491,10 +487,8 @@ impl DirectoryState {
         })
     }
 
-    /// Retires a deleted contact in one turn: removes its session, ends its
-    /// pending call, and clears its candidate, prompt pause, withdrawn
-    /// and received offers, and direct attempt. Every other peer is
-    /// untouched. The caller finishes the returned session's asynchronous teardown.
+    /// Ends everything of a deleted contact in one turn. The caller finishes the returned
+    /// session's asynchronous teardown.
     pub(crate) fn stop_peer(&mut self, peer: PublicKey) -> Option<Arc<SessionState>> {
         let removed = self.sessions.remove(&peer);
         self.call_slot.abandon(Some(peer));
@@ -506,9 +500,8 @@ impl DirectoryState {
         removed
     }
 
-    /// Detaches and signals every session, cancels
-    /// candidates, terminalizes attempts and clears any pending direct call.
-    /// Active, room, test and switch owners keep their leases. The caller
+    /// Detaches and signals every session, and ends whatever waits on one. An active
+    /// call, a room, an audio test and an identity switch keep the slot. The caller
     /// finishes each returned session's asynchronous teardown.
     pub(crate) fn drain(&mut self) -> Vec<Arc<SessionState>> {
         self.draining = true;
@@ -565,9 +558,8 @@ impl DirectoryState {
         }
     }
 
-    /// Activates the pending call `id` on `session_id` while that is current (see
-    /// [`CallSlot::activate`]). A session that was replaced must not, because the replacement
-    /// may already answer the call.
+    /// Activates the pending call `id` (see [`CallSlot::activate`]) only on the current
+    /// session, because a replacement may already answer the call.
     pub(crate) fn activate_call(
         &self,
         peer: PublicKey,
@@ -598,9 +590,8 @@ impl DirectoryState {
         }
     }
 
-    /// Ends the user's pending call when a critical error ends the session `session_id` it
-    /// was placed on, unless a candidate can still re-drive it. An active call is left to its
-    /// controller, which reports the end once the call's audio has stopped.
+    /// Ends the user's pending call when a critical error ends its session, unless a
+    /// candidate can still re-drive it. An active call is left to its controller.
     pub(crate) fn end_call_on_session_error(
         &self,
         peer: PublicKey,
@@ -634,10 +625,8 @@ impl DirectoryState {
 
     // Public starts.
 
-    /// Starts a public call in one turn: validates the current session,
-    /// acquires or matches the slot, installs the staged input and notifies
-    /// the session with the slot generation. Nothing is left to undo, so a
-    /// start cannot be displaced between deciding and handing off.
+    /// Starts a public call in one turn, so that nothing displaces it between taking the
+    /// slot and notifying the session.
     pub(crate) fn start_call(
         &mut self,
         peer: PublicKey,
@@ -679,12 +668,10 @@ impl DirectoryState {
     }
 }
 
-/// A directory that goes away still holding sessions, such as when a turn
-/// panics, signals them and their candidates. An established session stops
-/// only on `stop_session`, so the iteration's workers could otherwise never
-/// join. The call slot outlives the directory, so a call that waits for one of
-/// the sessions ends here too. A normal shutdown drained all of them already.
-/// This runs during unwinding, so it must not panic.
+/// A directory that goes away still holding sessions, such as when a turn panics, signals
+/// them. An established session stops only on `stop_session`, so the iteration's workers
+/// could otherwise never join. The call slot outlives the directory, so a call that waits
+/// for a session ends here too. This runs during unwinding, so it must not panic.
 impl Drop for DirectoryState {
     fn drop(&mut self) {
         for session in self.sessions.values() {
@@ -711,10 +698,8 @@ mod tests {
 
     const OFFER: u64 = 0x0ff3_0000_0000_0001;
 
-    /// SESS-02: a re-driven offer either takes a held call over with the user's
-    /// acceptance or leaves the call held. The caller re-drives it around the moment the
-    /// acceptance expires. Only the time of the call is chosen here, and nothing pauses
-    /// inside the directory turn.
+    /// SESS-02: a re-driven offer takes a held call over with the user's acceptance or
+    /// leaves it held, also around the moment the acceptance expires.
     #[tokio::test]
     async fn sess_02_a_held_call_never_resumes_without_its_acceptance() {
         use std::time::Duration;

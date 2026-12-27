@@ -24,7 +24,6 @@ impl<H> Sessions<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    /// Manages connection with one room peer
     #[instrument(
         name = "room.handshake",
         skip_all,
@@ -110,7 +109,6 @@ where
                     break
                 }
                 _ = cancel.cancelled() => {
-                    // try to say goodbye
                     info!(event = "room_cancelled_sending_goodbye", peer.id = %peer_id);
                     _ = send.enqueue(&ProtocolMessage::goodbye());
                     break
@@ -138,12 +136,10 @@ where
             }
         }
 
-        // Discard any `reconcile_room_call` permit latched on this session
-        // during the handshake. Without this drain, `session_inner` re-launches
-        // `negotiate_outgoing_call` against a peer that has already moved on,
-        // deadlocking both sessions in a hello_ack_timeout loop. Clearing the
-        // generation only on an actual drain avoids dropping a fresh reconcile
-        // that races between the two calls.
+        // Discard a reconcile permit latched during the handshake. Otherwise the idle
+        // loop negotiates again with a peer that has moved on, and both sessions time out
+        // in a loop. The generation is cleared only with an actual permit, so that a
+        // fresh reconcile is not dropped.
         if timeout(Duration::ZERO, session.reconcile_room_call.notified())
             .await
             .is_ok()
@@ -167,12 +163,8 @@ where
         Ok(())
     }
 
-    /// Ends a room handshake that never reached the admitted control loop.
-    ///
-    /// Room notifications carry their generation, and a start permit carries
-    /// the slot generation it was issued for, so the idle session discards any
-    /// permit the room's acquisition made stale. Reconciliation handles any
-    /// room that still needs this peer.
+    /// Ends a room handshake that never reached the admitted control loop. The idle
+    /// session discards stale permits by their generation, so none is drained here.
     pub(super) fn abandon_room_handshake(&self, send: &mut ControlWriter) {
         _ = send.enqueue(&ProtocolMessage::goodbye());
         self.rooms.request_reconcile();

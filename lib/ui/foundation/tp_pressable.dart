@@ -6,17 +6,9 @@ import 'package:telepathy/ui/theme/tp_theme.dart';
 typedef TpStateWidgetBuilder = Widget Function(
     BuildContext context, Set<WidgetState> states, Widget? child);
 
-/// The interaction base for every tappable Telepathy component.
-///
-/// Provides hover and press tints clipped to [borderRadius], the keyboard
-/// focus ring, Enter/Space activation, click and basic cursors, and button
-/// semantics. It replaces Material's InkWell: there is no ripple.
-///
-/// The pressable is enabled when any of [onPressed], [onLongPress], or
-/// [onSecondaryTapUp] is set. Use [TpPressable.builder] when the content
-/// itself changes with state (for example a button whose fill changes on
-/// hover); set [showStateOverlay] to false if the builder draws its own
-/// hover and press feedback.
+/// The interaction base for every tappable component. Use [TpPressable.builder]
+/// when the content changes with its state. Set [showStateOverlay] to false if
+/// it draws its own hover and press feedback.
 class TpPressable extends StatefulWidget {
   const TpPressable({
     super.key,

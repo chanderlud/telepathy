@@ -22,10 +22,8 @@ use tokio_util::sync::CancellationToken;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::sleep;
 
-/// Application codes for ending a media stream early.
-///
-/// A receiver that finishes normally (for example, the user closed the playback window) stops
-/// the stream with CLOSED, which the sender treats as a clean end of the session.
+/// The receiver finished normally, for example because the user closed the playback
+/// window. The sender treats this as a clean end of the session.
 pub(crate) const VIDEO_STREAM_CLOSED: VarInt = VarInt::from_u32(0);
 pub(crate) const VIDEO_STREAM_FAILED: VarInt = VarInt::from_u32(1);
 /// The stream names no session that is waiting for media.
@@ -36,10 +34,9 @@ const MAX_PENDING_PREAMBLES: usize = 4;
 /// A media stream whose preamble has been read and matched to a session.
 pub(crate) type InboundStream = (VideoPreamble, RecvStream);
 
-/// Routes incoming media streams to receiving sessions by the session id in their preamble.
-///
-/// One router serves the whole call, so a late stream from an earlier session can never be
-/// mistaken for the stream a newer session is waiting for.
+/// Routes incoming media streams to receiving sessions by the session id in their
+/// preamble. One router serves the whole call, so a late stream of an earlier session is
+/// never taken for a newer one's.
 pub(crate) struct InboundStreams {
     waiting: HashMap<VideoSessionId, oneshot::Sender<InboundStream>>,
     reading: FuturesUnordered<BoxFuture<'static, Option<InboundStream>>>,
@@ -176,8 +173,6 @@ fn media_codec() -> LengthDelimitedCodec {
         .new_codec()
 }
 
-/// Opens the media stream for a sending session and runs the platform capture into it.
-///
 /// The caller's deadline bounds startup by cancelling this worker.
 pub(crate) async fn run_sender(
     connection: &Connection,

@@ -35,7 +35,7 @@ Unit tests go in the file's single `#[cfg(test)] mod tests`, which is its last i
 
 Each crate has one integration binary with modules under `tests/<binary>/`: `core_integration_test`, `audio_integration_test` and `cli_integration_test`.
 
-- Core modules are grouped by area, so filters look like `call::` or `room::join_races::`. Add a test to the module for the behavior it asserts. Keep a finding ID such as `race_audit_session_` in the test name, not the file name.
+- Core modules are grouped by area, so filters look like `call::` or `room::join_races::`. Add a test to the module for the behavior it asserts. Keep a finding ID such as `race_audit_session_` in the test name, not the file name. The finding's mechanism and fix stay in `docs/findings/`, and [the comment rules](../../rules/comments.md) say what the test itself may explain.
 - `common` holds the shared core harness. The CLI tests share a process harness in `harness.rs`.
 - `scripted_peer` is a helper that speaks the session control protocol directly, for tests that need exact control over what a peer sends or when it reads. Update its mirrored messages whenever `ProtocolMessage` or the session ALPN changes.
 

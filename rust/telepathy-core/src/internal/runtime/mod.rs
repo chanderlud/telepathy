@@ -5,14 +5,9 @@ mod peer_crypto;
 pub(crate) mod retry;
 pub(crate) mod room_dials;
 
-/// Tasks for the browser build.
-///
-/// flutter_rust_bridge's web `spawn` panics when a task finishes after its
-/// handle was dropped. The wasm build aborts on panic, which traps out of the
-/// browser event loop turn without running destructors and surfaces as an
-/// uncaught error. The core detaches tasks on purpose (the frontend event
-/// dispatcher, the screenshare probe, statistics forwarders), so every page
-/// load trapped. A task spawned here outlives its handle, as a tokio task does.
+/// Tasks for the browser build. flutter_rust_bridge's web `spawn` panics when a task
+/// finishes after its handle was dropped, and a panic aborts the wasm build. A task
+/// spawned here outlives its handle, as a tokio task does.
 #[cfg(all(feature = "flutter", target_family = "wasm"))]
 mod web_task {
     use flutter_rust_bridge::for_generated::futures::channel::oneshot;
@@ -48,7 +43,6 @@ mod web_task {
     {
         let (sender, receiver) = oneshot::channel();
         SimpleAsyncRuntime.spawn(async move {
-            // A closed receiver means the handle was dropped: the task was detached.
             let _ = sender.send(future.await);
         });
         JoinHandle(receiver)

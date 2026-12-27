@@ -281,9 +281,6 @@ async fn room_output_setup_synchronous_failure_clears_state_and_releases_slot() 
     client_b.telepathy.shutdown().await;
 }
 
-/// Synchronous input setup failure must remove the `RoomState` installed by
-/// public `join_room` and release its `RoomCall` slot before any room processing
-/// starts.
 #[tokio::test(flavor = "multi_thread")]
 async fn room_input_setup_synchronous_failure_clears_state_and_releases_slot() {
     init_test_tracing();

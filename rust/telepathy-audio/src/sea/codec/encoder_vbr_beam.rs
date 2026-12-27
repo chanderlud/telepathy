@@ -1,8 +1,5 @@
-//! Bounded residual-path beam search used by the non-fast VBR effort levels.
-//!
-//! Ported from upstream sea-codec v0.8.0 (`src/codec/encoder_vbr_beam.rs`),
-//! adapted to this crate's flat dequant table (`SeaDequantTab::get_dqt`
-//! returns one slice plus a stride instead of a vector of vectors).
+//! Beam search over residual paths, ported from upstream sea-codec v0.8.0
+//! (`src/codec/encoder_vbr_beam.rs`) and adapted to the flat dequant table here.
 
 use super::{
     common::clamp_i16,
@@ -39,7 +36,6 @@ pub(super) struct BeamPeriod<'a> {
     pub(super) fallback_residuals: &'a [u8],
 }
 
-/// Bounded residual-path refinement used by non-fast VBR effort levels.
 pub(super) struct ResidualBeamSearch {
     channels: usize,
     scale_factor_bits: usize,
@@ -192,9 +188,8 @@ impl ResidualBeamSearch {
         Some(error)
     }
 
-    /// Returns the neighbouring scale factor whose greedy SSE is within
-    /// `ADAPTIVE_SECOND_FACTOR_GAP_PERCENT` percent of the chosen factor's,
-    /// so the caller can refine both and keep the better path.
+    /// Returns the better neighbouring scale factor if its greedy SSE is within
+    /// `ADAPTIVE_SECOND_FACTOR_GAP_PERCENT` of the chosen factor's.
     pub(super) fn ambiguous_neighbor_factor(
         &self,
         period: &BeamPeriod,
@@ -226,13 +221,10 @@ impl ResidualBeamSearch {
         })
     }
 
-    /// Reject speculative paths whose prediction would not fit the decoder's
-    /// `i32` arithmetic. The scalar encoder never needs this guard because it
-    /// only ever follows the nearest symbol; a beam also sees the second one.
+    /// Rejects a path whose running sum would wrap in the decoder's `i32`
+    /// arithmetic, even if the final sum fits.
     #[inline(always)]
     fn safe_predict(lms: &SeaLMS) -> Option<i32> {
-        // Mirrors the decoder's i32 accumulation term by term, so a running
-        // sum that would wrap there is rejected even if the final sum fits.
         lms.weights
             .iter()
             .zip(lms.history)
@@ -264,9 +256,8 @@ impl ResidualBeamSearch {
         true
     }
 
-    /// Finds the two nearest decoded residuals. The legacy codebook stores
-    /// +/- pairs in ascending magnitude order, allowing an exact small-window
-    /// search whenever no decoded value can saturate the reconstructed sample.
+    /// The codebook stores +/- pairs in ascending magnitude order, so a small
+    /// window is exact unless a reconstructed sample can saturate.
     #[inline(always)]
     fn nearest_two_symbols(
         levels: &[i32],

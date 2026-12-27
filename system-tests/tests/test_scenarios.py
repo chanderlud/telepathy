@@ -1455,9 +1455,8 @@ async def test_call_prompt_survives_session_restart(
     else:
         raise AssertionError("start_call after restart never landed on a live session")
 
-    # Session churn can cancel a raised prompt before the accept lands; accept
-    # the first prompt that is still open, re-issuing the call when Alice's
-    # negotiation has already terminalized.
+    # Churn can cancel a prompt before the accept lands, so accept the first one that is
+    # still open and call again if Alice's negotiation has ended.
     last_error: Exception | None = None
     for _ in range(4):
         try:
@@ -1642,16 +1641,14 @@ async def test_call_repeated_without_restart_keeps_remote_audio(
     first_call_bob_stats = await _collect_statistics_window(bob, duration=3.0)
     _assert_no_sustained_full_loss("bob during first call", first_call_bob_stats)
 
-    # Let the audio sequence climb so the bounded datagram queue holds enough
-    # stale frames to keep bob fully dark past the 20-stat / 2 s threshold
-    # during the second call's handshake.
+    # The bounded datagram queue needs enough stale frames to keep bob dark past the 2 s
+    # threshold during the second call's handshake.
     await asyncio.sleep(5.0)
 
     end_response = await bob.send({"cmd": "end_call", "args": {}})
     assert end_response.get("ok") is True, f"bob end_call failed: {end_response}"
 
-    # bob must start a new call soon after the previous ends
-    # sleep serves this purpose okay
+    # The second call must start soon after the first one ends.
     await asyncio.sleep(0.5)
 
     await _start_call_and_wait_connected(
@@ -1923,22 +1920,10 @@ async def test_start_manager_ack_precedes_active_event(
 
 
 # --- Race-fix coverage (docs/findings/2026-12-01-core-race-hunt) -------------
-#
-# These drive the user-visible behavior that the 2026-12-01 race fixes change,
-# through real processes over the relay/DNS network. Where a window can be
-# forced, the CLI's frontend stalls (stall_callback / release_callback) park
-# the exact frontend call the race needs and the test synchronizes on the
-# callback_stalled event; otherwise a test asserts the invariant that must hold
-# in every outcome of the race it widens.
 
-# Second hang-up delays for the double hang-up sweep. None sends both end_call
-# commands at once; a number waits for the caller's call controller to exit on
-# the callee's Goodbye and then waits that many seconds, which aims the
-# caller's own end_call at the teardown window (controller gone, call slot not
-# yet released) where call_negotiation-1 latches a stale end_call permit.
-# That window is roughly 1-40 ms with the mock audio host, so a single aim
-# misses often under load; rounds are cheap on the clean profile, so sweep the
-# offsets several times.
+# Seconds between the exit of the caller's controller and its own hang-up. None hangs up
+# on both sides at once. The delays aim at the teardown window of call_negotiation-1,
+# which is only about 1 to 40 ms wide, so the sweep repeats.
 DOUBLE_HANG_UP_OFFSETS: tuple[float | None, ...] = (None, None) + (
     0.0,
     0.0005,
@@ -2113,9 +2098,7 @@ async def _double_hang_up(alice: CliProcess, bob: CliProcess, offset: float | No
 
     stderr_index = len(alice.stderr_lines())
     bob_hang_up = asyncio.create_task(_send_ok(bob, "bob", end_call, timeout=15.0))
-    # The log line is only an aiming aid: if it never appears (renamed, or
-    # alice's controller already exited another way), hang up anyway. The
-    # assertions never depend on whether the window was hit.
+    # Aiming only: hang up even without the log line. No assertion depends on it.
     await _wait_for_stderr_since(alice, stderr_index, CALL_CONTROLLER_EXIT_LOG, timeout=5.0)
     if offset > 0:
         await asyncio.sleep(offset)
@@ -2124,11 +2107,7 @@ async def _double_hang_up(alice: CliProcess, bob: CliProcess, offset: float | No
 
 
 def _assert_call_not_ended(actor_name: str, actor: CliProcess, start_index: int) -> None:
-    """The call that connected after start_index has not ended.
-
-    The CallEnded of an earlier call can arrive after the next call has
-    started, so only the CallEnded of this call's id counts.
-    """
+    """Ignores the CallEnded of an earlier call, which can arrive during this one."""
     messages = actor.stdout_lines()[start_index:]
     connected = next(message for message in messages if _is_call_state(message, "Connected"))
     ended = [
@@ -2173,14 +2152,7 @@ async def test_call_double_hang_up_then_next_call_connects(
     cli_pair: dict[str, CliProcess],
     profile: NetworkProfile,
 ) -> None:
-    """call_negotiation-1: after a double hang-up the next call connects and stays up.
-
-    Each round connects a call, then both peers hang up: at once, or the callee
-    first and the caller just after its call controller exited on the callee's
-    Goodbye. Whether a round lands inside the teardown window is a race; the
-    invariant checked in every outcome is that the following call reaches
-    Connected on both sides, and the last call stays connected.
-    """
+    """call_negotiation-1: after a double hang-up the next call connects and stays up."""
     _ = topology, profile
     alice = cli_pair["alice"]
     bob = cli_pair["bob"]
@@ -2201,9 +2173,8 @@ async def test_call_double_hang_up_then_next_call_connects(
 async def _connect_with_parked_winning_dial(
     actors: dict[str, CliProcess],
 ) -> tuple[tuple[str, CliProcess], tuple[str, CliProcess]]:
-    """Connects the pair on the dial of the peer that sorts last. The dial of the other one,
-    which wins against it, waits until `session_connecting` is released. Returns the winner
-    and the loser."""
+    """Connects the pair on the dial that loses, and parks the winning one until
+    session_connecting is released. Returns the winner and the loser."""
     winner, loser = sorted(actors.items(), key=lambda item: item[1].identity_peer_id)
     winner_name, winner_cli = winner
     loser_name, loser_cli = loser
@@ -2240,9 +2211,8 @@ async def test_hang_up_during_a_network_cut_stops_the_ringing(
     cli_pair: dict[str, CliProcess],
     profile: NetworkProfile,
 ) -> None:
-    """The caller hangs up while nothing it sends arrives, and a new connection is about to
-    replace the one that rings. Whichever of them gets through first, the callee must stop
-    ringing well before the offer expires by itself."""
+    """A hang-up stops the ringing although nothing the caller sends arrives and a new
+    connection is about to replace the one that rings."""
     _ = profile
     (caller_name, caller), (callee_name, callee) = await _connect_with_parked_winning_dial(
         cli_pair
@@ -2292,9 +2262,8 @@ async def test_hang_up_right_before_a_manager_restart_stops_the_ringing(
 ) -> None:
     """Saving network settings restarts the caller's manager, also just after a hang-up."""
     _ = profile
-    # The caller's key sorts first, so its new connection replaces the one the callee still
-    # holds from before the restart. The other way round, the callee would keep the stale
-    # connection, which nobody answers on, until it times out.
+    # The caller sorts first, so its new connection replaces the callee's stale one. The
+    # other way round, the callee would keep the stale one until it times out.
     (caller_name, caller), (callee_name, callee) = sorted(
         cli_pair.items(), key=lambda item: item[1].identity_peer_id
     )
@@ -2315,9 +2284,8 @@ async def test_hang_up_right_before_a_manager_restart_stops_the_ringing(
         )
         rings_since = loop.time()
 
-        # Nothing the caller sends arrives until its old endpoint is closed, so the session
-        # that rings cannot deliver the hang-up, not even by a retransmission. Only the
-        # restarted manager can.
+        # Cut the caller off until its old endpoint closes, so that only the restarted
+        # manager can deliver the hang-up.
         await topology.cut(caller.namespace)
         await topology.reset_tcp(caller.namespace)
         await _send_ok(caller, caller_name, {"cmd": "end_call", "args": {}})
@@ -2465,16 +2433,11 @@ async def test_chat_without_call_not_flushed_into_call(
 
 # --- Forced interleavings through CLI frontend stalls --------------------------
 
-# How long a teardown may take once nothing it legitimately waits on is stalled.
-# A fixed build needs about 0.3 s for a new endpoint and up to 3 s for endpoint
-# close. On the unfixed build a released dial installs a ghost session that
-# pins the teardown until its idle QUIC transport dies, observed at 15-16 s,
-# so the bound sits well between the two.
+# Longer than the 3 s that closing an endpoint can take, and shorter than the 15 s for
+# which a ghost session would hold the teardown.
 TEARDOWN_ACK_BOUND_SECONDS = 10.0
-# The manager emits manager_active(Stopped) right before it cancels in-flight
-# dials and drains the session map. Releasing a parked call after that event
-# (plus this margin for the drain) lands it after the teardown, where the
-# race-hunt findings need it. Aiming aid only: assertions never depend on it.
+# How long the manager needs after Stopped to cancel its dials and drain its sessions.
+# Aiming only: no assertion depends on it.
 TEARDOWN_AIM_GRACE_SECONDS = 0.3
 
 
@@ -2506,12 +2469,9 @@ async def _release_stall(actor: CliProcess, actor_name: str, kind: str) -> None:
 async def _release_stall_during_shutdown(
     actor: CliProcess, actor_name: str, kind: str, shutdown: asyncio.Task
 ) -> None:
-    """Releases a parked callback while `shutdown` may still be running.
+    """Releases a parked callback while shutdown may still be running.
 
-    The CLI stops reading commands once shutdown returns and then exits, so a
-    release sent after a shutdown that did not need it is never acked. Such a
-    release is excused only when shutdown has already acked; a shutdown that
-    still waits for the parked callback must see the release land.
+    Only a CLI that has acked its shutdown may leave the release unanswered.
     """
     if shutdown.done():
         return
@@ -2627,9 +2587,8 @@ async def _expect_fresh_session(
 async def _expect_no_ghost_session(
     alice: CliProcess, bob_peer_id: str, finding: str, release_index: int
 ) -> None:
-    # alice's legitimate session to bob reported Connected before the contact was
-    # removed, so any Connected for bob logged after the release is the released
-    # dial or accept publishing a ghost. Watch for longer than one needs to land.
+    # alice's real session connected before the removal, so a later Connected is a ghost.
+    # Watch for longer than a dial needs to land.
     await asyncio.sleep(12.0)
     ghosts = [
         message
@@ -2649,12 +2608,7 @@ async def test_manager_restart_with_stalled_stopped_callback(
     cli_pair: dict[str, CliProcess],
     profile: NetworkProfile,
 ) -> None:
-    """state_lifecycle-1: restart_manager must not wait for a stalled Stopped callback.
-
-    The frontend stops answering manager_active(Stopped). restart_manager must
-    still return while it is stalled; after the frontend recovers, a fresh
-    session connects.
-    """
+    """state_lifecycle-1: restart_manager must not wait for a stalled Stopped callback."""
     _ = topology, profile
     alice = cli_pair["alice"]
     bob = cli_pair["bob"]
@@ -2715,11 +2669,7 @@ async def test_session_restart_manager_with_parked_outgoing_dial(
     cli_pair: dict[str, CliProcess],
     profile: NetworkProfile,
 ) -> None:
-    """manager_dials-1: a dial parked in the Connecting callback across restart_manager.
-
-    Park the dial, restart the manager, release the callback after the
-    teardown: restart_manager must return and a fresh session must connect.
-    """
+    """manager_dials-1: a dial parked in the Connecting callback across restart_manager."""
     _ = topology, profile
     alice = cli_pair["alice"]
     bob = cli_pair["bob"]
@@ -2746,15 +2696,7 @@ async def test_session_remove_contact_with_parked_outgoing_dial(
     room_cli_three: RoomCliGroup,
     profile: NetworkProfile,
 ) -> None:
-    """manager_dials-1 through stop_session: deleting a contact while another dial is parked.
-
-    alice has a live session to bob and a dial to carol parked in her
-    Connecting callback. She deletes bob. Since removal retires only the
-    removed contact (fix plan phase 3), the parked dial to carol is a
-    bystander that must survive it; before, removal tore the manager iteration
-    down and the parked dial missed that teardown. Afterwards bob must have no
-    session (he never dials back) and a session to carol connects.
-    """
+    """manager_dials-1: deleting bob must not disturb a parked dial to carol."""
     _ = profile
     await _remove_contact_while_parked(
         room_cli_three.actors,
@@ -2828,9 +2770,8 @@ async def _remove_contact_while_parked(
     )
     await park(alice, carol)
 
-    # Removal retires only bob and leaves the manager running, so there is no
-    # teardown to wait out: the ack means bob is gone, and the release lands
-    # right after it, while the parked call is still in flight.
+    # Removal leaves the manager running, so the ack means that bob is gone while the
+    # parked call is still in flight.
     removal_index = len(alice.stdout_lines())
     await _send_ok(
         alice,
@@ -2900,16 +2841,8 @@ async def test_room_end_call_during_join_setup_leaves_room(
 ) -> None:
     """room_controller-1: end_call while join_room owns the slot but has not published.
 
-    alice's input device is slow to report its format, so her join parks in
-    setup_call after claiming the RoomCall slot and before RoomState exists.
-    She hangs up there. Once the device answers, she must not end up in the
-    room, and a later join must work.
-
-    While her join is in flight, alice's pending admission legitimately
-    accepts the room handshakes bob and carol keep dialing, so they may see
-    her join and then leave once the hang-up cancels the join. What must
-    hold is the end state: alice never reaches the room herself, and every
-    peer's last membership event for her is a leave.
+    The pending join still admits bob and carol, so they may see alice join and leave.
+    Only her last membership event has to be a leave.
     """
     _ = profile
     actors = room_cli_three.actors
@@ -2984,13 +2917,7 @@ async def test_room_shutdown_during_join_setup_exits(
     room_cli_three: RoomCliGroup,
     profile: NetworkProfile,
 ) -> None:
-    """room_controller-3: shutdown while the room controller is opening the input.
-
-    alice's input device is slow to open, so her room controller parks in
-    setup_input before the room is published. She shuts down; the device then
-    opens. Shutdown must return and the process exit, and bob and carol settle
-    back to a room without her.
-    """
+    """room_controller-3: shutdown while the room controller is opening the input."""
     _ = profile
     alice = room_cli_three.actors["alice"]
     members, remaining = await _room_with_bob_and_carol(room_cli_three)
@@ -3024,11 +2951,7 @@ async def test_room_cancelled_join_releases_slot_for_retry(
 ) -> None:
     """room_controller-2: a dropped join_room future must not hold the RoomCall slot.
 
-    alice's join parks in setup_call (slow input format query) after claiming
-    the slot; the caller then drops the join (cancel_join). Once the query
-    returns, the same poll spawns the room controller and the join future is
-    dropped, orphaning the controller, which parks opening the slow input. An
-    immediate retry must not fail with CallAlreadyActive, and the room works.
+    The join is cancelled while it parks just before it starts the room controller.
     """
     _ = profile
     actors = room_cli_three.actors
@@ -3052,9 +2975,8 @@ async def test_room_cancelled_join_releases_slot_for_retry(
 
     orphan_index = len(alice.stdout_lines())
     await _release_stall(alice, "alice", "audio_input_sample_rate")
-    # Unfixed: the orphaned controller parks in open_input while owning the
-    # slot. A fixed build may release the slot without opening the input, so
-    # this is observed, not required.
+    # An orphaned controller parks here and owns the slot. The slot may also be released
+    # without opening the input, so this is only observed.
     try:
         await _wait_for_stall(alice, orphan_index, "audio_input_open", timeout=5.0)
         orphan_parked = True
@@ -3109,10 +3031,7 @@ async def test_call_crashed_accept_prompt_releases_callee(
 ) -> None:
     """call_negotiation-3: a crashed accept prompt must not leak the callee's call slot.
 
-    bob's prompt for alice's call crashes (the prompt task panics, so the core
-    sees Err(JoinError)). bob must then be able to call carol, and alice must be
-    told promptly that her call is over. (A call back to alice would not show
-    the leak: a pending incoming slot for the same peer is treated as glare.)
+    bob calls carol, because a call back to alice would count as glare and hide a leak.
     """
     _ = profile
     actors = room_cli_three.actors
@@ -3154,8 +3073,7 @@ async def test_call_crashed_accept_prompt_releases_callee(
         timeout=20.0,
         description="bob's accept prompt crashed",
     )
-    # Generous here; promptness is asserted last so the slot leak, the core
-    # of the finding, is what an unfixed build reports.
+    # Promptness is asserted last, so that a leaked slot fails the test first.
     await _wait_for_message_since(
         alice,
         alice_index,

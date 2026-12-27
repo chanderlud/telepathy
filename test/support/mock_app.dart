@@ -34,10 +34,8 @@ Finder svgAsset(String name) {
       (widget.bytesLoader as SvgAssetLoader).assetName == assetName);
 }
 
-/// Advances fake time in fixed steps so SVG decodes, route transitions, and
-/// implicit animations finish. Fixed steps (never `pumpAndSettle`) keep
-/// endless spinners, such as a connecting contact, on the same frame in
-/// every run.
+/// Advances fake time in fixed steps, because `pumpAndSettle` never settles
+/// while a spinner is on screen, such as a connecting contact's.
 Future<void> settle(WidgetTester tester, {int steps = 8}) async {
   for (int i = 0; i < steps; i++) {
     await tester.pump(const Duration(milliseconds: 100));

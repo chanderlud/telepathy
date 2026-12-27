@@ -69,9 +69,8 @@ void main() {
         attachments: attachments,
       );
 
-  /// Hands [messages] to the chat together, the way the backend does, and
-  /// returns once every one of them has been handled, which is when the
-  /// backend would count its delivery as answered.
+  /// Hands [messages] to the chat together, and returns once the backend would
+  /// count every delivery as answered.
   Future<void> receive(List<ReceivedChat> messages) =>
       Future.wait(messages.map(chat.messageReceived));
 

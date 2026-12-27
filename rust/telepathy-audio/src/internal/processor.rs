@@ -1,23 +1,5 @@
-//! Core audio processor functions.
-//!
-//! This module contains the main audio processing functions for input
-//! and output streams, including resampling, noise suppression, volume
-//! control, and silence detection.
-//!
-//! ## Threading Model
-//!
-//! Both [`input_processor`] and [`output_processor`] are designed to run in
-//! dedicated threads. They perform blocking operations on ring buffers/channels
-//! and should not be called from async contexts without spawning a blocking task.
-//!
-//! ## Channel Closure Behavior
-//!
-//! When the data source closes (`AudioDataSource::recv` returns
-//! `ClosedOrFailed::Closed`), both processors return `Ok(())` gracefully. This
-//! is the normal shutdown mechanism triggered when the audio handle is dropped.
-//!
-//! Callers typically spawn [`input_processor`] and [`output_processor`] in
-//! dedicated threads, since they perform blocking I/O on the source/sink.
+//! The processing loops of input and output streams. They block, so each one
+//! needs its own thread.
 
 use crate::constants::MINIMUM_SILENCE_LENGTH;
 use crate::error::{ChannelError, Error};
@@ -52,45 +34,8 @@ fn bound_captured_samples(samples: &mut [f32]) {
     }
 }
 
-/// Processes audio input and sends it to the output channel.
-///
-/// This function handles the complete input processing pipeline:
-/// - Reading from the audio input source
-/// - Resampling from `input_rate` to `output_rate` (when they differ)
-/// - Applying input volume adjustment
-/// - Noise suppression (if enabled)
-/// - RMS calculation and threshold detection
-/// - Silence transition handling
-/// - Converting to i16 samples for network transmission
-///
-/// ## Threading
-///
-/// This function is designed to run in a dedicated thread. It performs blocking
-/// reads from the input source and blocking sends to the output channel. The
-/// function returns when the input source signals end-of-stream (read returns 0).
-///
-/// ## Channel Communication
-///
-/// - Sends `Bytes` (encoded or raw i16 bytes) to the `AudioDataSink`
-/// - Sink closure causes function to return `Ok(())`
-///
-/// # Arguments
-///
-/// * `input` - The audio input source implementing `AudioInput`
-/// * `sink` - Destination for processed audio frames, implementing
-///   `AudioDataSink`. Receives a `Bytes` per frame.
-/// * `input_rate` - Sample rate of the audio input device in Hz.
-/// * `output_rate` - Target network/output sample rate in Hz. The processor
-///   resamples from `input_rate` to `output_rate` when they differ.
-/// * `denoiser` - Optional noise suppression state (requires 48kHz input)
-/// * `state` - Shared state for volume, mute, and statistics
-/// * `encoder_option` - Optional SEA encoder; encodes into the `Bytes`
-///   before sending when present.
-///
-/// # Returns
-///
-/// Returns whether the input stream ended or the sink closed, or an error if
-/// processing fails.
+/// Processes captured audio and sends it to `sink` until the input ends or the
+/// sink closes. A `denoiser` needs an `output_rate` of 48 kHz.
 pub fn input_processor<I: AudioInput>(
     mut input: I,
     sink: &impl AudioDataSink,
@@ -100,18 +45,13 @@ pub fn input_processor<I: AudioInput>(
     state: InputProcessorState,
     mut encoder_option: Option<SeaEncoder>,
 ) -> Result<ProcessorEnd, Error> {
-    // the maximum value for i16 as f32
     let max_i16_f32 = i16::MAX as f32;
 
-    // the output for rnnoise
     let mut out_buf = [0_f32; FRAME_SIZE];
-    // output for 16 bit samples
     let mut int_buffer = [0; FRAME_SIZE];
 
-    // resampler is Some if resampling is needed
     let mut resampler =
         resampler_factory(input_rate, output_rate, 1, FRAME_SIZE, FixedSync::Output)?;
-    // the maximum number of samples per input
     let input_buffer_size = resampler
         .as_ref()
         .map(|r| r.input_frames_max())
@@ -122,9 +62,7 @@ pub fn input_processor<I: AudioInput>(
     // the output for the resampler
     let mut post_buf = vec![0_f32; FRAME_SIZE];
 
-    // the position in pre_buf
     let mut position = 0;
-    // a counter for short silence detection
     let mut silence_length = 0_u16;
 
     loop {
@@ -159,7 +97,6 @@ pub fn input_processor<I: AudioInput>(
         position = 0;
 
         let (target_buffer, len) = if let Some(resampler) = &mut resampler {
-            // resample the data
             bound_captured_samples(&mut pre_buf[..in_len]);
             let input_adapter = InterleavedSlice::new(&pre_buf, 1, in_len)?;
             let mut output_adapter = InterleavedSlice::new_mut(&mut post_buf, 1, FRAME_SIZE)?;
@@ -177,25 +114,20 @@ pub fn input_processor<I: AudioInput>(
             continue;
         }
 
-        // apply the input volume & scale the samples to -32768.0 to 32767.0
         scale_to_i16_range(
             &mut target_buffer[..len],
             max_i16_f32 * state.input_volume(),
         );
 
         if let Some(ref mut denoiser) = denoiser {
-            // denoise the frame
             denoiser.process_frame(&mut out_buf, &target_buffer[..len]);
         } else {
             out_buf = target_buffer[..len].try_into()?;
         };
 
-        // calculate the rms
         let rms = calculate_rms(&out_buf);
-        // send the rms to the statistics collector
         state.send_rms(rms);
 
-        // check if the frame is below the rms threshold
         if rms < state.rms_threshold() {
             if silence_length < MINIMUM_SILENCE_LENGTH {
                 silence_length += 1; // short silences are ignored
@@ -218,11 +150,9 @@ pub fn input_processor<I: AudioInput>(
             })
         };
 
-        // send the frame to the network
         match sink.send(frame) {
             Ok(()) => (),
             Err(ClosedOrFailed::Closed) => return Ok(ProcessorEnd::ChannelClosed),
-            // propagate failures
             Err(ClosedOrFailed::Failed(error)) => {
                 return Err(Error::Channel(ChannelError::DataSinkFailed(error)));
             }
@@ -230,44 +160,8 @@ pub fn input_processor<I: AudioInput>(
     }
 }
 
-/// Processes audio output from the network and sends it to the output device.
-///
-/// This function handles the complete output processing pipeline:
-/// - Receiving audio frames from the network
-/// - Converting from i16 to f32 samples
-/// - Applying output volume adjustment
-/// - RMS calculation for statistics
-/// - Resampling to the output device sample rate
-/// - Handling deafen state and buffer overflow
-///
-/// ## Threading
-///
-/// This function is designed to run in a dedicated thread. It performs blocking
-/// receives from the input channel and writes to the output sink. The function
-/// returns when the input channel closes (sender dropped).
-///
-/// ## Channel Communication
-///
-/// - Receives `Bytes` from the `AudioDataSource` (blocking `recv`)
-/// - Drops frames when output is full (tracks loss via state)
-/// - Counts malformed frames as loss and keeps playing
-/// - Ignores frames when deafened
-///
-/// # Arguments
-///
-/// * `source` - Source of audio frames implementing `AudioDataSource`. Each
-///   frame is `Bytes` containing i16 samples (raw or encoded).
-/// * `output` - The audio output destination implementing `AudioOutput`.
-/// * `input_rate` - Network/source sample rate in Hz.
-/// * `output_rate` - Sample rate of the audio output device in Hz. The
-///   processor resamples from `input_rate` to `output_rate` when they differ.
-/// * `state` - Shared state for volume, deafen, and statistics
-/// * `decoder_option` - Optional `SeaDecoder` for decoding received frames
-///   before playback. When `None`, frames are treated as raw i16 samples.
-///
-/// # Returns
-///
-/// Returns when the source closes, or an error if processing fails.
+/// Plays frames from `source` until it closes. Frames are dropped while deafened,
+/// and count as loss when they are malformed or `output` is full.
 pub fn output_processor<O: AudioOutput>(
     source: &impl AudioDataSource,
     mut output: O,
@@ -276,19 +170,15 @@ pub fn output_processor<O: AudioOutput>(
     state: OutputProcessorState,
     mut decoder_option: Option<SeaDecoder>,
 ) -> Result<ProcessorEnd, Error> {
-    // base scale to convert i16 to f32
     let scale = 1_f32 / i16::MAX as f32;
 
-    // resampler is Some if resampling is needed
     let mut resampler_option =
         resampler_factory(input_rate, output_rate, 1, FRAME_SIZE, FixedSync::Input)?;
-    // the maximum number of samples per output
     let output_buffer_size = resampler_option
         .as_ref()
         .map(|r| r.output_frames_max())
         .unwrap_or(FRAME_SIZE);
 
-    // The output of the decoder
     let mut decoded_buf = [0_i16; FRAME_SIZE];
     // The input for the resampler
     let mut pre_buf = [0_f32; FRAME_SIZE];
@@ -310,13 +200,12 @@ pub fn output_processor<O: AudioOutput>(
         }
         if output.is_full() {
             state.send_loss(FRAME_SIZE);
-            continue; // ignore frames while output is full
+            continue;
         }
 
         let is_well_formed = if let Some(decoder) = &mut decoder_option {
             decoder.decode_frame(&buffer, &mut decoded_buf).is_ok()
         } else {
-            // copy samples from the payload into decoded_buf
             for (dst, src) in decoded_buf.iter_mut().zip(buffer.as_chunks::<2>().0) {
                 *dst = i16::from_ne_bytes(*src);
             }
@@ -333,22 +222,16 @@ pub fn output_processor<O: AudioOutput>(
             continue;
         }
 
-        // convert the i16 samples to f32 & apply the output volume
         i16_to_f32(&decoded_buf, &mut pre_buf, scale * state.output_volume());
-        // send the rms to the statistics collector
         state.send_rms(calculate_rms(&pre_buf));
-        // get finalized samples
         let float_samples = if let Some(resampler) = &mut resampler_option {
-            // resample the data
             let input_adapter = InterleavedSlice::new(&pre_buf, 1, FRAME_SIZE)?;
             let mut output_adapter =
                 InterleavedSlice::new_mut(&mut post_buf, 1, output_buffer_size)?;
             let processed =
                 resampler.process_into_buffer(&input_adapter, &mut output_adapter, None)?;
-            // send the resampled data to the output stream
             &post_buf[..processed.1]
         } else {
-            // if no resampling is needed, send the data to the output stream
             &pre_buf
         };
 

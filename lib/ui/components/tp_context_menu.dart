@@ -29,12 +29,7 @@ final Set<LogicalKeyboardKey> _kModifierKeys = <LogicalKeyboardKey>{
   LogicalKeyboardKey.metaRight,
 };
 
-/// The surface every Telepathy menu and text toolbar draws on: a flat panel
-/// with a 1 px subtle border and the default 10 px radius.
-///
-/// Menus use the large radius rather than the 5 px of the old attachment
-/// dialog so they match fields, buttons, and dialogs; rows inside use the
-/// small radius so the hover tint stays concentric with the panel corner.
+/// The surface of every menu and text toolbar.
 class TpMenuPanel extends StatelessWidget {
   const TpMenuPanel({
     super.key,
@@ -112,10 +107,8 @@ class TpMenuPanel extends StatelessWidget {
 }
 
 /// One row of a [TpContextMenu], [TpSelect] menu, or text-selection toolbar.
-///
-/// Activating the row closes the enclosing menu before [onPressed] runs, so a
-/// failing callback never leaves a stale menu on screen. The row is disabled
-/// when [onPressed] is null.
+/// The menu closes before [onPressed] runs, and a null [onPressed] disables the
+/// row.
 class TpMenuItem extends StatefulWidget {
   const TpMenuItem({
     super.key,
@@ -302,20 +295,12 @@ class TpMenuDivider extends StatelessWidget {
   }
 }
 
-/// A popup menu built on [RawMenuAnchor].
+/// A popup menu, opened below its anchor or at a local position with the
+/// [MenuController] that [builder] receives. Use [showTpContextMenu] for a
+/// global pointer position.
 ///
-/// Use [builder] (or [child]) for the anchor; call the [MenuController] it
-/// receives to open the menu below the anchor, or at a local position with
-/// MenuController.open(position: ...). To open a menu at a global pointer
-/// position without an anchor widget, use [showTpContextMenu].
-///
-/// While open, the first enabled row (or the [TpMenuItem.selected] row) has
-/// focus when the menu was opened from the keyboard; a menu opened with the
-/// pointer focuses the menu itself, so no row shows a focus ring until the
-/// keyboard is used. Up/Down and Home/End move between enabled rows and
-/// wrap, typing jumps to a row with a word starting with the typed text,
-/// and Esc or an outside tap closes the menu. If focus is still in the menu
-/// when it closes, focus returns to the control that had it before opening.
+/// Opened from the keyboard, the menu focuses the selected or first enabled
+/// row. Opened with the pointer, it shows no focus ring until a key is pressed.
 class TpContextMenu extends StatefulWidget {
   const TpContextMenu({
     super.key,
@@ -415,9 +400,8 @@ class _TpContextMenuState extends State<TpContextMenu> {
   }
 }
 
-/// Opens a modal [TpContextMenu] at [globalPosition], such as a right-click
-/// position. An outside pointer-down or system back dismisses the menu.
-/// The returned future completes when the menu closes.
+/// Opens a [TpContextMenu] at [globalPosition], such as a right-click position.
+/// The future completes when the menu closes.
 Future<void> showTpContextMenu({
   required BuildContext context,
   required Offset globalPosition,
@@ -595,9 +579,7 @@ class _TpMenuOverlayState extends State<_TpMenuOverlay> {
     }
   }
 
-  /// Moves from the focused row to the next row matching a repeated
-  /// [needle]: label starts first, then rows that only match at a later
-  /// word, each in list order, and around again.
+  /// Label starts come first, then rows that only match at a later word.
   void _cycleToMatch(String needle, List<_TpMenuEntry> enabled, int current) {
     final RegExp labelPrefix = RegExp('^${RegExp.escape(needle)}');
     final RegExp wordPrefix = RegExp(

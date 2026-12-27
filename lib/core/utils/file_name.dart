@@ -24,12 +24,9 @@ final RegExp _windowsDevice = RegExp(
 /// Windows drops dots and spaces at the end of a name.
 final RegExp _trailingDotsAndSpaces = RegExp(r'[. ]+$');
 
-/// Turns the name a peer gave an attachment into one that is safe to save
-/// under and to show.
-///
-/// The result has no folders, reads the way it is stored, is valid on every
-/// platform and keeps its extension when it is shortened. A name with nothing
-/// left becomes "attachment".
+/// Turns the name a peer gave an attachment into one that is safe to save under
+/// and to show on every platform. The extension survives shortening, and a name
+/// with nothing left becomes "attachment".
 String sanitizeFileName(String fileName) {
   // The sender may be on any platform, so both separators count.
   String name = p.posix

@@ -21,7 +21,6 @@ class VideoControlActions {
   final Future<VideoStopOutcome> Function(VideoSessionIdentity identity) stop;
 }
 
-/// A widget with commonly used controls for a call.
 class CallControls extends StatefulWidget {
   const CallControls({super.key, this.videoActions});
 
@@ -31,9 +30,7 @@ class CallControls extends StatefulWidget {
   State<CallControls> createState() => _CallControlsState();
 }
 
-/// Layout height of the call-control sliders: the 20 px hover thumb plus
-/// 8 px above and below, so three labelled sliders fit the panel without
-/// scrolling.
+/// Dense enough that three labelled sliders fit the panel without scrolling.
 const double _sliderHeight = 36;
 
 class _CallControlsState extends State<CallControls> {
@@ -91,7 +88,7 @@ class _CallControlsState extends State<CallControls> {
       context,
       TpPageRoute<void>(
         builder: (BuildContext context) => Padding(
-          // Keeps the page above the on-screen keyboard, as Scaffold did.
+          // Keeps the page above the on-screen keyboard.
           padding:
               EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
           child: LayoutBuilder(
@@ -212,11 +209,9 @@ class _CallControlsState extends State<CallControls> {
             child: Center(child: body),
           );
         }),
-        // The sliders use a dense row height so they fit without scrolling
-        // at every regular window size. The scroll view is only a fallback
-        // for very short windows, where it keeps the bottom control bar in
-        // view (issue #58, case 2). When everything fits it has no scroll
-        // extent and simply fills the space the old Spacer absorbed.
+        // The sliders fit without scrolling at every regular window size. In a
+        // very short window the scroll view keeps the bottom control bar in
+        // view.
         Expanded(
           child: SingleChildScrollView(
             child: Padding(

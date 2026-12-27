@@ -18,13 +18,10 @@ class NetworkSettingsController with ChangeNotifier {
   /// ones.
   late NetworkSettings networkSettings;
 
-  /// the screenshare configuration
   late ScreenshareConfig screenshareConfig;
 
-  /// the overlay configuration
   late OverlayConfig overlayConfig;
 
-  /// the codec configuration
   late CodecConfig codecConfig;
 
   NetworkSettingsController({required this.options});
@@ -69,9 +66,9 @@ class NetworkSettingsController with ChangeNotifier {
     );
   }
 
-  /// Stores [settings] and has the backend take them over. Settings it cannot
-  /// connect with yet are kept, and the result says why. After an error the
-  /// previous settings are in use and stored.
+  /// Stores [settings] and hands them to the backend. Settings it cannot
+  /// connect with yet are kept, and the result says why. An error restores the
+  /// previous settings.
   Future<AppliedNetworkSettings> applyNetworkSettings(
     NetworkSettings settings, {
     required Telepathy telepathy,
@@ -143,8 +140,7 @@ class NetworkSettingsController with ChangeNotifier {
     );
   }
 
-  /// Changes what is given and stores it. The backend has to be handed the new
-  /// [codecConfig] as well.
+  /// The caller must also hand the new [codecConfig] to the backend.
   Future<void> updateCodec({
     bool? enabled,
     bool? vbr,

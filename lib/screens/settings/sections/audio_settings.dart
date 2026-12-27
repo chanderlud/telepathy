@@ -259,7 +259,6 @@ class _AudioSettingsState extends State<AudioSettings> {
                 onPressed: hasLiveCall
                     ? null
                     : () async {
-                        // 100ms debounce for safety
                         if (testCooldown) {
                           return;
                         } else {
@@ -322,21 +321,16 @@ class _AudioSettingsState extends State<AudioSettings> {
                     value: useDenoise ? (denoiseModel ?? 'Vanilla') : 'Off',
                     onSelected: (String value) {
                       if (value == 'Off') {
-                        // save denoise option
                         unawaited(
                             audioSettingsController.updateUseDenoise(false));
-                        // set denoise to false
                         telepathy.setDenoise(denoise: false);
                       } else {
-                        // save denoise option
                         unawaited(
                             audioSettingsController.updateUseDenoise(true));
-                        // save denoise model
                         unawaited(
                             audioSettingsController.setDenoiseModel(value));
-                        // set denoise to true
                         telepathy.setDenoise(denoise: true);
-                        // set denoise model — pass null for Vanilla (built-in default)
+                        // Null selects Vanilla, the built-in model.
                         unawaited(updateDenoiseModel(
                             value == 'Vanilla' ? null : value, telepathy));
                       }
@@ -523,9 +517,8 @@ class _AudioSettingsState extends State<AudioSettings> {
   }
 }
 
-/// The select items for [devices]. When the saved selection [missingId] is
-/// not connected, it is listed first as a disabled row so the field still
-/// names it; [missingName] is its last known name.
+/// A saved device [missingId] that is not connected is listed as a disabled
+/// row, so that the field still names it.
 List<TpSelectItem<String>> _deviceItems(
   List<AudioDevice> devices, {
   required String? missingId,

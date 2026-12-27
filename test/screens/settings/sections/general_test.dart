@@ -39,10 +39,9 @@ void main() {
     await tester.tap(buttonOf(find.text('Check for updates')));
 
     const String notice = 'Could not check for updates. Please try again.';
-    // The test binding answers every HTTP request with status 400, so the
-    // GitHub lookup fails the way it does when the API is unreachable.
-    // Real time passes only inside runAsync; pumping outside it keeps the
-    // toast's timer on the test clock.
+    // The test binding answers every HTTP request with status 400. Real time
+    // passes only inside runAsync, and pumping outside it keeps the toast's
+    // timer on the test clock.
     for (int i = 0; i < 50 && find.text(notice).evaluate().isEmpty; i++) {
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 20)));

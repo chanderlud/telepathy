@@ -11,18 +11,13 @@ import 'package:telepathy/ui/components/tp_text_magnifier.dart';
 import 'package:telepathy/ui/components/tp_text_selection.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
-/// Copies the whole text. iOS and Android list it among a row's actions.
-/// Every platform delivers activate, which copies as well, so desktop
-/// screen readers have a route too.
+/// Copies the whole text. iOS and Android list this among a row's actions.
+/// Desktop screen readers copy through activate instead.
 const CustomSemanticsAction tpSelectableTextCopyAction =
     CustomSemanticsAction(label: 'Copy');
 
-/// Read-only text the user can select and copy, built on [SelectableRegion].
-///
-/// Mouse drag, double-click, and keyboard shortcuts (copy, select all) work
-/// on desktop, a right click opens the Copy/Select all menu, and touch
-/// platforms get accent handles and the touch toolbar. The text style comes
-/// from the ambient DefaultTextStyle merged with [style], as with Text.
+/// Read-only text the user can select and copy. [style] merges into the ambient
+/// DefaultTextStyle, as with Text.
 class TpSelectableText extends StatefulWidget {
   const TpSelectableText(
     this.data, {
@@ -38,9 +33,8 @@ class TpSelectableText extends StatefulWidget {
   final String data;
   final TextStyle? style;
 
-  /// Highlight behind selected text. Defaults to the theme's selection
-  /// color; pass a contrasting color when the text sits on an accent
-  /// surface (for example a sent chat bubble).
+  /// Highlight behind selected text. Pass a contrasting color on an accent
+  /// surface, where the default would vanish.
   final Color? selectionColor;
   final TextAlign? textAlign;
   final int? maxLines;
