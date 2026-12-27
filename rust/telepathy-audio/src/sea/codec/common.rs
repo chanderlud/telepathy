@@ -58,27 +58,19 @@ impl SeaResidualSize {
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum SeaError {
-    ReadError,
     InvalidParameters,
     InvalidFile,
     InvalidFrame,
-    EncoderClosed,
     UnsupportedVersion,
-    TooManyFrames,
-    MetadataTooLarge,
 }
 
 impl fmt::Display for SeaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SeaError::ReadError => f.write_str("failed to read SEA data"),
             SeaError::InvalidParameters => f.write_str("invalid SEA parameters"),
             SeaError::InvalidFile => f.write_str("invalid SEA file"),
             SeaError::InvalidFrame => f.write_str("invalid SEA frame"),
-            SeaError::EncoderClosed => f.write_str("SEA encoder is closed"),
             SeaError::UnsupportedVersion => f.write_str("unsupported SEA version"),
-            SeaError::TooManyFrames => f.write_str("too many SEA frames"),
-            SeaError::MetadataTooLarge => f.write_str("SEA metadata too large"),
         }
     }
 }

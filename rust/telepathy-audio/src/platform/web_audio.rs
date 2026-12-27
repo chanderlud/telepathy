@@ -98,7 +98,7 @@ use web_sys::BlobPropertyBag;
 pub struct WebAudioWrapper {
     consumer: Option<rtrb::Consumer<f32>>,
     notify: Arc<Condvar>,
-    pub sample_rate: f32,
+    sample_rate: f32,
     _source: web_sys::MediaStreamAudioSourceNode,
     _media_devices: web_sys::MediaDevices,
     /// Owns the ring's producer; dropped in `Drop` before the reader is
@@ -155,6 +155,11 @@ fn microphone_error(error: JsValue) -> Error {
 }
 
 impl WebAudioWrapper {
+    /// The rate the browser captures at.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate as u32
+    }
+
     /// Creates a new WebAudioWrapper and initializes the audio input.
     ///
     /// This async method performs the complete audio initialization sequence:

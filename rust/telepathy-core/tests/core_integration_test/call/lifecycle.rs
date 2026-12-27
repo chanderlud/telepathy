@@ -1,20 +1,22 @@
 use crate::common;
 use crate::common::{
-    CallEndedPark, CallbackCapturingAudioHost, ClientHarness, ConnectedCallbackGate,
-    DEFAULT_SAMPLE_RATE, DeviceSelectionOperation, DeviceSelectionProbe, InputSampleRateGate,
-    MOCK_DEVICE_ID, ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, StreamErrorProbe,
-    TwoClientShutdownGuard, assert_call_slot_idle, assert_no_busy_end,
-    assert_no_call_ended_before_connected, build_client, build_client_with_accept_probe,
-    build_client_with_call_ended_park, build_client_with_connected_gate, build_client_with_options,
-    call_state_snapshot, init_test_tracing, log_lines_containing, shared_relay_map,
-    wait_for_active_transport, wait_for_connected, wait_for_log_line, wait_for_sessions,
-    wait_for_slot_idle, wait_for_slot_owned_by, wait_for_stable_session_pair,
+    CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE,
+    DeviceSelectionOperation, DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID,
+    ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, StreamErrorProbe, TwoClientShutdownGuard,
+    assert_call_slot_idle, assert_no_busy_end, assert_no_call_ended_before_connected, build_client,
+    build_client_with, build_client_with_accept_probe, call_state_snapshot, init_test_tracing,
+    log_lines_containing, shared_relay_map, wait_for_active_transport, wait_for_connected,
+    wait_for_log_line, wait_for_sessions, wait_for_slot_idle, wait_for_slot_owned_by,
+    wait_for_stable_session_pair,
 };
+use crate::scripted_peer::{
+    ScriptedControl, bind_scripted_peer, open_scripted_session, open_scripted_session_with_window,
+    read_scripted_control, send_scripted_control,
+};
+use crate::signals::Gate;
 
-use futures_util::{SinkExt, StreamExt};
-use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
-use iroh::{Endpoint, PublicKey, RelayMap, RelayMode, SecretKey};
-use speedy::Writable;
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::{Endpoint, PublicKey, RelayMap, SecretKey};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
@@ -337,7 +339,7 @@ async fn public_start_session_then_start_call_waits_for_publication_and_connects
     let states_a = Arc::new(Mutex::new(Vec::new()));
     let states_b = Arc::new(Mutex::new(Vec::new()));
     let accept_probe = PendingAcceptProbe::default();
-    let client_a = build_client_with_options(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -349,11 +351,10 @@ async fn public_start_session_then_start_call_waits_for_publication_and_connects
             DEFAULT_SAMPLE_RATE,
         ),
         states_a.clone(),
-        None,
-        ManagerLifecycle::Single,
+        CallbackSpec::default(),
     )
     .await;
-    let client_b = build_client_with_options(
+    let client_b = build_client_with(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -365,8 +366,10 @@ async fn public_start_session_then_start_call_waits_for_publication_and_connects
             DEFAULT_SAMPLE_RATE,
         ),
         states_b.clone(),
-        Some(accept_probe.clone()),
-        ManagerLifecycle::Single,
+        CallbackSpec {
+            accept_probe: Some(accept_probe.clone()),
+            ..Default::default()
+        },
     )
     .await;
 
@@ -903,98 +906,6 @@ async fn stale_incoming_owner_cannot_release_replacement_matched_generation() {
     client_b.telepathy.shutdown().await;
 }
 
-// The session control protocol is crate-private. Script only the messages these
-// tests need, over the same Iroh ALPN and length-delimited stream as a real peer.
-use crate::scripted_peer::{SESSION_ALPN, open_scripted_session_with_window};
-const CONTROL_HELLO: u32 = 0;
-const CONTROL_GOODBYE: u32 = 4;
-const CONTROL_KEEP_ALIVE: u32 = 6;
-
-#[derive(Clone, Writable)]
-enum ScriptedControl {
-    #[speedy(tag = 0)]
-    Hello {
-        ringtone: Option<Vec<u8>>,
-        sample_rate: u32,
-        codec_enabled: bool,
-        vbr: bool,
-        residual_bits: f64,
-        room_hash: Option<u64>,
-        offer_id: u64,
-    },
-    #[speedy(tag = 6)]
-    KeepAlive,
-}
-
-async fn bind_scripted_peer(relays: &RelayMap, key: SecretKey) -> Endpoint {
-    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-    provider.kx_groups = vec![
-        rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
-        rustls::crypto::aws_lc_rs::kx_group::X25519,
-    ];
-    Endpoint::builder(presets::Empty)
-        .secret_key(key)
-        .crypto_provider(Arc::new(provider))
-        .alpns(vec![SESSION_ALPN.to_vec()])
-        .relay_mode(RelayMode::Custom(relays.clone()))
-        .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
-        .address_lookup(common::shared_address_lookup().clone())
-        .bind()
-        .await
-        .expect("bind the scripted peer")
-}
-
-async fn open_scripted_session(
-    endpoint: &Endpoint,
-    peer: PublicKey,
-) -> (
-    Connection,
-    FramedWrite<SendStream, LengthDelimitedCodec>,
-    FramedRead<RecvStream, LengthDelimitedCodec>,
-) {
-    tokio::time::timeout(Duration::from_secs(15), async {
-        let connection = endpoint.connect(peer, SESSION_ALPN).await.unwrap();
-        let (send, recv) = connection.open_bi().await.unwrap();
-        let codec = LengthDelimitedCodec::builder()
-            .length_field_type::<u64>()
-            .to_owned();
-        let mut send = codec.new_write(send);
-        send_scripted_control(&mut send, ScriptedControl::KeepAlive).await;
-        (connection, send, codec.new_read(recv))
-    })
-    .await
-    .expect("open a scripted control stream")
-}
-
-async fn send_scripted_control(
-    send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
-    message: ScriptedControl,
-) {
-    send.send(tokio_util::bytes::Bytes::from(
-        message.write_to_vec().unwrap(),
-    ))
-    .await
-    .expect("send a scripted control message");
-}
-
-async fn read_scripted_control_tag(recv: &mut FramedRead<RecvStream, LengthDelimitedCodec>) -> u32 {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let frame = recv
-                .next()
-                .await
-                .expect("control frame")
-                .expect("read control frame");
-            let tag = u32::from_le_bytes(frame[..4].try_into().unwrap());
-            if tag != CONTROL_KEEP_ALIVE {
-                return tag;
-            }
-        }
-    })
-    .await
-    .expect("receive a control message other than KeepAlive")
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn deferred_collision_before_prompt_preserves_original_call() {
     init_test_tracing();
@@ -1062,9 +973,11 @@ async fn deferred_collision_before_prompt_preserves_original_call() {
         .start_call(&contact_b)
         .await
         .expect("original caller should start the pending outgoing call");
-    assert_eq!(
-        read_scripted_control_tag(&mut predecessor_recv).await,
-        CONTROL_HELLO,
+    assert!(
+        matches!(
+            read_scripted_control(&mut predecessor_recv).await,
+            ScriptedControl::Hello { .. }
+        ),
         "the predecessor must receive the original offer before the collision"
     );
     let pending_owner = client_a.telepathy.call_slot().snapshot();
@@ -1208,9 +1121,11 @@ async fn aborted_deferred_collision_terminalizes_original_call_once() {
         .start_call(&contact_b)
         .await
         .expect("original caller should start the pending call");
-    assert_eq!(
-        read_scripted_control_tag(&mut predecessor_recv).await,
-        CONTROL_HELLO,
+    assert!(
+        matches!(
+            read_scripted_control(&mut predecessor_recv).await,
+            ScriptedControl::Hello { .. }
+        ),
         "the predecessor must receive the original offer before the collision"
     );
     let pending_owner = client_a.telepathy.call_slot().snapshot();
@@ -1873,7 +1788,7 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
 
     // `client_a` needs a multi-lifecycle mock; `client_b` uses the standard
     // single-lifecycle builder.
-    let client_a = build_client_with_options(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -1885,8 +1800,10 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_a.clone(),
-        None,
-        ManagerLifecycle::Restartable,
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
     )
     .await;
 
@@ -1999,9 +1916,9 @@ async fn parked_connected_callback_does_not_block_end_call() {
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let connected_gate_a = ConnectedCallbackGate::new();
+    let connected_gate_a = Gate::default();
 
-    let client_a = build_client_with_connected_gate(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -2013,7 +1930,10 @@ async fn parked_connected_callback_does_not_block_end_call() {
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_a.clone(),
-        connected_gate_a.clone(),
+        CallbackSpec {
+            connected_gate: Some(connected_gate_a.clone()),
+            ..Default::default()
+        },
     )
     .await;
 
@@ -2044,7 +1964,7 @@ async fn parked_connected_callback_does_not_block_end_call() {
 
     // Block until the frontend is invoked with Connected and stops answering.
     // The call holds the ActiveDirect slot for peer_b.
-    connected_gate_a.wait_for_connected().await;
+    connected_gate_a.wait_entered().await;
 
     let active_snapshot = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
@@ -2095,9 +2015,9 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let call_ended_park_a = CallEndedPark::new();
+    let call_ended_gate_a = Gate::default();
 
-    let client_a = build_client_with_call_ended_park(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -2109,7 +2029,10 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_a.clone(),
-        call_ended_park_a.clone(),
+        CallbackSpec {
+            call_ended_gate: Some(call_ended_gate_a.clone()),
+            ..Default::default()
+        },
     )
     .await;
 
@@ -2166,12 +2089,9 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
     // Confirm the CallEnded observation actually arrived on client_a and is
     // parked. Without this guarantee the test would not exercise the wedge
     // path.
-    tokio::time::timeout(
-        Duration::from_secs(15),
-        call_ended_park_a.wait_for_call_ended(),
-    )
-    .await
-    .expect("client_a must observe CallEnded from client_b's hangup");
+    tokio::time::timeout(Duration::from_secs(15), call_ended_gate_a.wait_entered())
+        .await
+        .expect("client_a must observe CallEnded from client_b's hangup");
 
     // The decisive assertion: the slot is Idle even though the CallEnded
     // callback is still parked. The old ordering would leave it ActiveDirect.
@@ -2194,7 +2114,7 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
 
     // Drain the fresh call so the test can shut down cleanly. Release the
     // parked callback from the FIRST call first so any bookkeeping finishes.
-    call_ended_park_a.release();
+    call_ended_gate_a.release();
     tokio::time::timeout(Duration::from_secs(15), client_a.telepathy.end_call())
         .await
         .expect("client_a fresh-call end_call must return promptly");
@@ -3286,7 +3206,7 @@ async fn setup_scripted_prompt_glare(
     common::shared_address_lookup().add_endpoint_info(endpoint_a.addr());
     let accept_probe_b = PendingAcceptProbe::default();
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let client_b = build_client_with_options(
+    let client_b = build_client_with(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -3298,8 +3218,10 @@ async fn setup_scripted_prompt_glare(
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_b.clone(),
-        Some(accept_probe_b.clone()),
-        ManagerLifecycle::Single,
+        CallbackSpec {
+            accept_probe: Some(accept_probe_b.clone()),
+            ..Default::default()
+        },
     )
     .await;
 
@@ -3430,9 +3352,11 @@ async fn accepted_prompt_on_stale_session_aborts_before_hello_ack() {
     .await;
     let winner = fixture.land_winning_dial().await;
 
-    assert_eq!(
-        read_scripted_control_tag(&mut fixture.old_recv).await,
-        CONTROL_GOODBYE,
+    assert!(
+        matches!(
+            read_scripted_control(&mut fixture.old_recv).await,
+            ScriptedControl::Goodbye { .. }
+        ),
         "the accepted predecessor must abort before any HelloAck is sent"
     );
     wait_for_log_line(

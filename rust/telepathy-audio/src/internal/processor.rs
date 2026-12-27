@@ -22,7 +22,6 @@
 use crate::constants::MINIMUM_SILENCE_LENGTH;
 use crate::error::{ChannelError, Error};
 use crate::internal::NETWORK_FRAME;
-use crate::internal::buffer_pool::BufferPool;
 use crate::internal::processing::*;
 use crate::internal::state::{InputProcessorState, OutputProcessorState};
 use crate::internal::traits::{AudioInput, AudioOutput};
@@ -32,6 +31,7 @@ use crate::io::traits::{AudioDataSink, AudioDataSource, ClosedOrFailed};
 use crate::sea::decoder::SeaDecoder;
 use crate::sea::encoder::SeaEncoder;
 use audioadapter_buffers::direct::InterleavedSlice;
+use bytes::{Bytes, BytesMut};
 use nnnoiseless::{DenoiseState, FRAME_SIZE};
 use rubato::{FixedSync, Resampler};
 use tracing::warn;
@@ -39,9 +39,9 @@ use tracing::warn;
 /// Largest captured sample magnitude that is passed on, 24 dB above full scale.
 const MAX_CAPTURED_SAMPLE: f32 = 16.0;
 
-/// Replaces NaN with silence and limits extreme samples. The resampler and the
-/// denoiser both panic when their FFT produces a NaN, and it does so for a NaN,
-/// an infinity or a value large enough to overflow.
+/// Replaces NaN with silence and limits extreme samples. The resampler panics
+/// when its FFT produces a NaN, and it does so for a NaN, an infinity or a value
+/// large enough to overflow.
 fn bound_captured_samples(samples: &mut [f32]) {
     for sample in samples {
         *sample = if sample.is_nan() {
@@ -71,20 +71,20 @@ fn bound_captured_samples(samples: &mut [f32]) {
 ///
 /// ## Channel Communication
 ///
-/// - Sends `PooledBuffer` (encoded or raw i16 bytes) to the `AudioDataSink`
+/// - Sends `Bytes` (encoded or raw i16 bytes) to the `AudioDataSink`
 /// - Sink closure causes function to return `Ok(())`
 ///
 /// # Arguments
 ///
 /// * `input` - The audio input source implementing `AudioInput`
 /// * `sink` - Destination for processed audio frames, implementing
-///   `AudioDataSink`. Receives a `PooledBuffer` per frame.
+///   `AudioDataSink`. Receives a `Bytes` per frame.
 /// * `input_rate` - Sample rate of the audio input device in Hz.
 /// * `output_rate` - Target network/output sample rate in Hz. The processor
 ///   resamples from `input_rate` to `output_rate` when they differ.
 /// * `denoiser` - Optional noise suppression state (requires 48kHz input)
 /// * `state` - Shared state for volume, mute, and statistics
-/// * `encoder_option` - Optional SEA encoder; encodes into the `PooledBuffer`
+/// * `encoder_option` - Optional SEA encoder; encodes into the `Bytes`
 ///   before sending when present.
 ///
 /// # Returns
@@ -140,7 +140,6 @@ pub fn input_processor<I: AudioInput>(
             if read == 0 {
                 return Ok(ProcessorEnd::DeviceEnded);
             }
-            bound_captured_samples(&mut pre_buf[position..position + read]);
             position += read;
         }
 
@@ -161,6 +160,7 @@ pub fn input_processor<I: AudioInput>(
 
         let (target_buffer, len) = if let Some(resampler) = &mut resampler {
             // resample the data
+            bound_captured_samples(&mut pre_buf[..in_len]);
             let input_adapter = InterleavedSlice::new(&pre_buf, 1, in_len)?;
             let mut output_adapter = InterleavedSlice::new_mut(&mut post_buf, 1, FRAME_SIZE)?;
             let processed =
@@ -178,7 +178,7 @@ pub fn input_processor<I: AudioInput>(
         }
 
         // apply the input volume & scale the samples to -32768.0 to 32767.0
-        wide_float_scaler(
+        scale_to_i16_range(
             &mut target_buffer[..len],
             max_i16_f32 * state.input_volume(),
         );
@@ -206,23 +206,20 @@ pub fn input_processor<I: AudioInput>(
             silence_length = 0;
         }
 
-        // use SIMD-accelerated f32 to i16 conversion
-        wide_f32_to_i16(&out_buf, &mut int_buffer);
+        f32_to_i16(&out_buf, &mut int_buffer);
 
-        // acquire a buffer from the pool
-        let mut pooled = BufferPool::acquire(state.buffer_pool());
-        if let Some(encoder) = &mut encoder_option {
-            // encode frame into the pooled buffer
-            encoder.encode_frame(int_buffer, pooled.inner_mut())?;
+        let frame = if let Some(encoder) = &mut encoder_option {
+            let mut encoded = BytesMut::new();
+            encoder.encode_frame(int_buffer, &mut encoded)?;
+            encoded.freeze()
         } else {
-            // copy frame data into the pooled buffer
-            pooled.inner_mut().copy_from_slice(unsafe {
+            Bytes::copy_from_slice(unsafe {
                 std::slice::from_raw_parts(int_buffer.as_ptr() as *const u8, NETWORK_FRAME)
-            });
-        }
+            })
+        };
 
-        // send buffer to network
-        match sink.send(pooled) {
+        // send the frame to the network
+        match sink.send(frame) {
             Ok(()) => (),
             Err(ClosedOrFailed::Closed) => return Ok(ProcessorEnd::ChannelClosed),
             // propagate failures
@@ -337,7 +334,7 @@ pub fn output_processor<O: AudioOutput>(
         }
 
         // convert the i16 samples to f32 & apply the output volume
-        wide_i16_to_f32(&decoded_buf, &mut pre_buf, scale * state.output_volume());
+        i16_to_f32(&decoded_buf, &mut pre_buf, scale * state.output_volume());
         // send the rms to the statistics collector
         state.send_rms(calculate_rms(&pre_buf));
         // get finalized samples

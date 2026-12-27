@@ -1,6 +1,6 @@
 use crate::constants::TRANSITION_LENGTH;
 use crate::devices::DeviceDirection;
-use crate::devices::{AudioDeviceInfo, AudioDeviceList, AudioHost, DeviceError, device_to_info};
+use crate::devices::{AudioDeviceList, AudioHost, DeviceError, device_to_info};
 #[cfg(not(target_family = "wasm"))]
 use crate::internal::traits::{AudioInput, RingBufferInput};
 use crate::internal::traits::{AudioOutput, CHANNEL_SIZE, RingBufferOutput};
@@ -28,9 +28,7 @@ use tracing::error;
 ///
 /// ## Platform Behavior
 ///
-/// - On **WASM**: Attempts to use `cpal::HostId::AudioWorklet` for better performance,
-///   falls back to cpal's default host if AudioWorklet is unavailable. The fallback
-///   is determined by cpal and may vary by browser.
+/// - On **WASM**: Uses cpal's default host, which plays through Web Audio
 /// - On **Windows**: Uses WASAPI (Windows Audio Session API)
 /// - On **macOS**: Uses CoreAudio
 /// - On **Linux**: Uses ALSA
@@ -90,31 +88,19 @@ impl AudioHost for CpalAudioHost {
     type InputStream = Stream;
     type OutputStream = SendStream;
 
-    fn list_input_devices(&self) -> Result<Vec<AudioDeviceInfo>, DeviceError> {
-        let devices = self
+    fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
+        let input_devices = self
             .inner()
             .input_devices()
             .map_err(DeviceError::EnumerateInput)?;
-
-        Ok(devices.filter_map(|d| device_to_info(&d)).collect())
-    }
-
-    fn list_output_devices(&self) -> Result<Vec<AudioDeviceInfo>, DeviceError> {
-        let devices = self
+        let output_devices = self
             .inner()
             .output_devices()
             .map_err(DeviceError::EnumerateOutput)?;
 
-        Ok(devices.filter_map(|d| device_to_info(&d)).collect())
-    }
-
-    fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
-        let input_devices = self.list_input_devices()?;
-        let output_devices = self.list_output_devices()?;
-
         Ok(AudioDeviceList {
-            input_devices,
-            output_devices,
+            input_devices: input_devices.filter_map(|d| device_to_info(&d)).collect(),
+            output_devices: output_devices.filter_map(|d| device_to_info(&d)).collect(),
         })
     }
 
@@ -125,17 +111,6 @@ impl AudioHost for CpalAudioHost {
             .map(|c| c.sample_rate())
             .map_err(|source| DeviceError::DefaultConfig {
                 direction: DeviceDirection::Input,
-                source,
-            })
-    }
-
-    fn output_sample_rate(&self, device_id: Option<&str>) -> Result<u32, DeviceError> {
-        let output_device = self.get_output_device(device_id)?;
-        output_device
-            .default_output_config()
-            .map(|c| c.sample_rate())
-            .map_err(|source| DeviceError::DefaultConfig {
-                direction: DeviceDirection::Output,
                 source,
             })
     }

@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use telepathy_audio::ChannelError;
 use telepathy_audio::Error;
 use telepathy_audio::FRAME_SIZE;
-use telepathy_audio::internal::buffer_pool::DEFAULT_POOL_CAPACITY;
 use telepathy_audio::internal::state::{InputProcessorState, OutputProcessorState};
 use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
 use telepathy_audio::io::traits::{AudioDataSource, ClosedOrFailed};
@@ -97,13 +96,9 @@ impl AudioInput for PatternAudioInput {
 
 impl AudioDataSource for SineSource {
     fn recv(&self) -> Result<Bytes, ClosedOrFailed> {
-        self.try_recv()?.ok_or(ClosedOrFailed::Closed)
-    }
-
-    fn try_recv(&self) -> Result<Option<Bytes>, ClosedOrFailed> {
         let mut state = self.state.lock().unwrap();
         if state.frames_remaining == 0 {
-            return Ok(None);
+            return Err(ClosedOrFailed::Closed);
         }
 
         let mut frame = Vec::with_capacity(FRAME_SIZE * 2);
@@ -115,7 +110,7 @@ impl AudioDataSource for SineSource {
             state.phase += state.phase_step;
         }
         state.frames_remaining -= 1;
-        Ok(Some(Bytes::from(frame)))
+        Ok(Bytes::from(frame))
     }
 }
 
@@ -379,23 +374,12 @@ impl AudioDataSource for QueueSource {
         let mut guard = self.inner.lock().unwrap();
         guard.pop_front().ok_or(ClosedOrFailed::Closed)
     }
-
-    fn try_recv(&self) -> Result<Option<Bytes>, ClosedOrFailed> {
-        let mut guard = self.inner.lock().unwrap();
-        Ok(guard.pop_front())
-    }
 }
 
 pub struct FailingSource;
 
 impl AudioDataSource for FailingSource {
     fn recv(&self) -> Result<Bytes, ClosedOrFailed> {
-        Err(ClosedOrFailed::Failed(std::io::Error::other(
-            "intentional source failure",
-        )))
-    }
-
-    fn try_recv(&self) -> Result<Option<Bytes>, ClosedOrFailed> {
         Err(ClosedOrFailed::Failed(std::io::Error::other(
             "intentional source failure",
         )))
@@ -409,13 +393,7 @@ pub fn make_input_state(
     muted: &Arc<AtomicBool>,
     rms_sender: Arc<AtomicF32>,
 ) -> InputProcessorState {
-    InputProcessorState::new(
-        input_volume,
-        rms_threshold,
-        muted,
-        rms_sender,
-        DEFAULT_POOL_CAPACITY,
-    )
+    InputProcessorState::new(input_volume, rms_threshold, muted, rms_sender)
 }
 
 /// Builds an [`OutputProcessorState`] wired to caller-owned atomics.

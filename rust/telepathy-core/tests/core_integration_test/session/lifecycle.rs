@@ -1,7 +1,7 @@
 use crate::common::{
-    DEFAULT_SAMPLE_RATE, ManagerLifecycle, PendingAcceptProbe, TwoClientShutdownGuard,
-    assert_no_busy_end, assert_no_call_ended_before_connected, build_client,
-    build_client_with_accept_probe, build_client_with_options, call_state_snapshot,
+    CallbackSpec, DEFAULT_SAMPLE_RATE, ManagerLifecycle, PendingAcceptProbe,
+    TwoClientShutdownGuard, assert_no_busy_end, assert_no_call_ended_before_connected,
+    build_client, build_client_with, build_client_with_accept_probe, call_state_snapshot,
     init_test_tracing, shared_address_lookup, shared_relay_map, wait_for_active_transport,
     wait_for_connected, wait_for_initial_sessions, wait_for_log_line, wait_for_sessions,
     wait_for_slot_idle, wait_for_stable_session_pair,
@@ -433,7 +433,7 @@ async fn prompt_cancellation_then_manager_restart_promotes_replacement_and_conne
     let peer_b = contact_b.get_peer_id();
     let accept_probe_b = PendingAcceptProbe::default();
 
-    let client_a = build_client_with_options(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -445,8 +445,10 @@ async fn prompt_cancellation_then_manager_restart_promotes_replacement_and_conne
             DEFAULT_SAMPLE_RATE,
         ),
         Arc::new(Mutex::new(Vec::new())),
-        None,
-        ManagerLifecycle::Restartable,
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
     )
     .await;
     let client_b = build_client_with_accept_probe(
@@ -791,7 +793,7 @@ async fn stale_session_with_no_replacement_closes_connection_promptly() {
     )
     .await;
 
-    let client_b = build_client_with_options(
+    let client_b = build_client_with(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -803,8 +805,10 @@ async fn stale_session_with_no_replacement_closes_connection_promptly() {
             DEFAULT_SAMPLE_RATE,
         ),
         Arc::new(Mutex::new(Vec::new())),
-        Some(accept_probe_b.clone()),
-        ManagerLifecycle::Single,
+        CallbackSpec {
+            accept_probe: Some(accept_probe_b.clone()),
+            ..Default::default()
+        },
     )
     .await;
 

@@ -4,134 +4,45 @@
 //! these tests reproduce. Every test here FAILS on the current code.
 
 use crate::common::{
-    DEFAULT_SAMPLE_RATE, ManagerLifecycle, Observe, PromptAnswers, RecordingEvents,
-    RecordingTelepathyHandle, build_client, build_client_with_options, call_state_snapshot,
+    CallbackSpec, DEFAULT_SAMPLE_RATE, ManagerLifecycle, RecordingTelepathyHandle,
+    SessionStatusProbe, build_client, build_client_with, call_state_snapshot,
     in_process_network_config, init_test_tracing, observe, shared_address_lookup, shared_relay_map,
-    wait_for_connected, wait_for_sessions, wait_for_slot_idle,
+    unstarted_handle, wait_for_connected, wait_for_sessions, wait_for_slot_idle,
 };
-use iroh::{PublicKey, SecretKey};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use crate::signals::{EventLog, Gate};
+use iroh::SecretKey;
 use std::sync::{Arc, Mutex};
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::TelepathyHandle;
-use telepathy_core::overlay::Overlay;
-use telepathy_core::types::{
-    CallState, CodecConfig, Contact, ManagerState, NetworkConfig, ScreenshareConfig, SessionStatus,
-};
-use tokio::sync::Notify;
+use telepathy_core::types::{CallState, CodecConfig, Contact, ManagerState, NetworkConfig};
 use tokio::time::{Duration, timeout};
 
 type RecordingHandle = RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>;
-
-/// Parks the manager task inside a `manager_state` delivery until the test
-/// releases it. Models a frontend that stops servicing callbacks exactly when
-/// the backend is being torn down.
-#[derive(Clone, Default)]
-struct CallbackGate {
-    entered: Arc<AtomicBool>,
-    entered_notify: Arc<Notify>,
-    released: Arc<AtomicBool>,
-    released_notify: Arc<Notify>,
-}
-
-impl CallbackGate {
-    fn new() -> Self {
-        Self::default()
-    }
-
-    async fn wait_entered(&self) {
-        loop {
-            let notified = self.entered_notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.entered.load(Relaxed) {
-                return;
-            }
-            notified.await;
-        }
-    }
-
-    fn release(&self) {
-        self.released.store(true, Relaxed);
-        self.released_notify.notify_waiters();
-    }
-
-    async fn wait_released(&self) {
-        loop {
-            let notified = self.released_notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.released.load(Relaxed) {
-                return;
-            }
-            self.entered.store(true, Relaxed);
-            self.entered_notify.notify_waiters();
-            notified.await;
-        }
-    }
-}
 
 fn runtime_config() -> NetworkConfig {
     in_process_network_config(0, shared_relay_map())
 }
 
-/// Records every `manager_state` invocation (the moment the callback is called,
-/// which is when the Flutter binding posts the message), in invocation order.
-#[derive(Clone, Default)]
-struct ManagerStateLog {
-    states: Arc<Mutex<Vec<String>>>,
-    changed: Arc<Notify>,
+/// Every `manager_state` invocation (the moment the callback is called, which is
+/// when the Flutter binding posts the message), in invocation order.
+type ManagerStateLog = EventLog<String>;
+
+/// Waits (bounded) until at least `count` invocations were recorded.
+async fn wait_for_states(log: &ManagerStateLog, count: usize) -> Vec<String> {
+    assert!(
+        log.wait_for_len(count).await,
+        "expected {count} manager_state invocations, got {:?}",
+        log.snapshot()
+    );
+    log.snapshot()
 }
 
-impl ManagerStateLog {
-    fn record(&self, state: &ManagerState) {
-        self.states.lock().unwrap().push(format!("{state:?}"));
-        self.changed.notify_waiters();
-    }
-
-    fn snapshot(&self) -> Vec<String> {
-        self.states.lock().unwrap().clone()
-    }
-
-    /// Waits (bounded) until at least `count` invocations were recorded.
-    async fn wait_for_len(&self, count: usize) -> Vec<String> {
-        let wait = async {
-            loop {
-                let changed = self.changed.notified();
-                tokio::pin!(changed);
-                changed.as_mut().enable();
-                let states = self.snapshot();
-                if states.len() >= count {
-                    return states;
-                }
-                changed.await;
-            }
-        };
-        match timeout(Duration::from_secs(10), wait).await {
-            Ok(states) => states,
-            Err(_) => panic!(
-                "expected {count} manager_state invocations, got {:?}",
-                self.snapshot()
-            ),
-        }
-    }
-}
-
-/// Minimal callback set mirroring `recording_callbacks` (single manager
-/// lifecycle, no contacts) with the `Stopped` observation parked on `stopped`
-/// and, when given, the `Starting` observation parked on `starting`.
-/// Every other observation resolves immediately so the only stall in the
-/// system is the one under test. Every `manager_state` invocation is recorded
-/// in `log`.
-fn gated_callbacks(
-    starting: Option<CallbackGate>,
-    stopped: CallbackGate,
-    log: ManagerStateLog,
-) -> RecordingEvents {
-    let session_status: Observe<(SessionStatus, PublicKey)> = observe(|_| Box::pin(async {}));
-
-    let manager_state: Observe<ManagerState> = observe(move |state| {
-        log.record(&state);
+/// A handle whose `Stopped` observation is parked on `stopped` and, when given,
+/// whose `Starting` observation is parked on `starting`. Every other observation
+/// resolves immediately, so the only stall in the system is the one under test.
+fn gated_handle(starting: Option<&Gate>, stopped: &Gate, log: &ManagerStateLog) -> RecordingHandle {
+    let (starting, stopped, log) = (starting.cloned(), stopped.clone(), log.clone());
+    let manager_state = observe(move |state: ManagerState| {
+        log.record(format!("{state:?}"));
         let gate = match state {
             ManagerState::Starting => starting.clone(),
             ManagerState::Stopped => Some(stopped.clone()),
@@ -139,46 +50,16 @@ fn gated_callbacks(
         };
         Box::pin(async move {
             if let Some(gate) = gate {
-                gate.wait_released().await;
+                gate.pass().await;
             }
         })
     });
-
-    let call_state: Observe<CallState> = observe(|_| Box::pin(async {}));
-
-    RecordingEvents {
-        session_status: Some(session_status),
+    let spec = CallbackSpec {
+        lifecycle: ManagerLifecycle::Restartable,
         manager_state: Some(manager_state),
-        call_state: Some(call_state),
-        prompts: PromptAnswers::default(),
-        fail_prompts: false,
-        incoming_call: None,
-        incoming_call_closed: None,
-        video_lifecycle: None,
-        message_received: None,
-        statistics: None,
-        exact_lifecycle: None,
-    }
-}
-
-fn gated_handle(
-    starting: Option<&CallbackGate>,
-    stopped: &CallbackGate,
-    log: &ManagerStateLog,
-) -> RecordingHandle {
-    TelepathyHandle::new(
-        MockAudioHost::new(
-            MockAudioInput::default(),
-            DEFAULT_SAMPLE_RATE,
-            MockAudioOutput,
-            DEFAULT_SAMPLE_RATE,
-        ),
-        &runtime_config(),
-        &ScreenshareConfig::default(),
-        &Overlay::default(),
-        &CodecConfig::new(true, true, 5.0),
-        gated_callbacks(starting.cloned(), stopped.clone(), log.clone()).handler(),
-    )
+        ..Default::default()
+    };
+    unstarted_handle(&runtime_config(), spec, SessionStatusProbe::default())
 }
 
 async fn start_ready(handle: &mut RecordingHandle) {
@@ -199,7 +80,7 @@ async fn start_ready(handle: &mut RecordingHandle) {
 #[tokio::test(flavor = "multi_thread")]
 async fn repeated_readiness_waits_follow_identity_changes_without_duplicate_starts() {
     init_test_tracing();
-    let stopped = CallbackGate::new();
+    let stopped = Gate::default();
     stopped.release();
     let log = ManagerStateLog::default();
     let mut handle = gated_handle(None, &stopped, &log);
@@ -208,7 +89,7 @@ async fn repeated_readiness_waits_follow_identity_changes_without_duplicate_star
         .start_manager_and_wait()
         .await
         .expect("observe current runtime");
-    assert_eq!(log.wait_for_len(2).await, ["Starting", "Active"]);
+    assert_eq!(wait_for_states(&log, 2).await, ["Starting", "Active"]);
 
     let replacement = SecretKey::generate();
     handle
@@ -263,7 +144,7 @@ async fn repeated_readiness_waits_follow_identity_changes_without_duplicate_star
 #[tokio::test(flavor = "multi_thread")]
 async fn race_state_lifecycle_shutdown_does_not_wait_for_stalled_stopped_callback() {
     init_test_tracing();
-    let gate = CallbackGate::new();
+    let gate = Gate::default();
     let mut handle = gated_handle(None, &gate, &ManagerStateLog::default());
     start_ready(&mut handle).await;
 
@@ -314,7 +195,7 @@ async fn race_state_lifecycle_shutdown_does_not_wait_for_stalled_stopped_callbac
 #[tokio::test(flavor = "multi_thread")]
 async fn race_state_lifecycle_restart_manager_is_not_pinned_by_stalled_stopped_callback() {
     init_test_tracing();
-    let gate = CallbackGate::new();
+    let gate = Gate::default();
     let mut handle = gated_handle(None, &gate, &ManagerStateLog::default());
     start_ready(&mut handle).await;
 
@@ -355,7 +236,7 @@ async fn race_state_lifecycle_restart_manager_is_not_pinned_by_stalled_stopped_c
 #[tokio::test(flavor = "multi_thread")]
 async fn race_state_lifecycle_restart_invokes_manager_states_in_order_past_stalled_stopped() {
     init_test_tracing();
-    let gate = CallbackGate::new();
+    let gate = Gate::default();
     let log = ManagerStateLog::default();
     let mut handle = gated_handle(None, &gate, &log);
     start_ready(&mut handle).await;
@@ -373,8 +254,8 @@ async fn race_state_lifecycle_restart_invokes_manager_states_in_order_past_stall
         panic!("the superseded iteration never invoked Stopped");
     }
     let restart_result = timeout(Duration::from_secs(10), restart).await;
-    let states = log.wait_for_len(5).await;
-    let stopped_still_parked = !gate.released.load(Relaxed);
+    let states = wait_for_states(&log, 5).await;
+    let stopped_still_parked = !gate.is_released();
     gate.release();
     let _ = timeout(Duration::from_secs(10), handle.shutdown()).await;
 
@@ -403,8 +284,8 @@ async fn race_state_lifecycle_restart_invokes_manager_states_in_order_past_stall
 #[tokio::test(flavor = "multi_thread")]
 async fn race_state_lifecycle_restart_during_setup_invokes_stopped_before_next_starting() {
     init_test_tracing();
-    let starting_gate = CallbackGate::new();
-    let stopped_gate = CallbackGate::new();
+    let starting_gate = Gate::default();
+    let stopped_gate = Gate::default();
     let log = ManagerStateLog::default();
     let handle = gated_handle(Some(&starting_gate), &stopped_gate, &log);
     let identity = SecretKey::generate();
@@ -429,11 +310,11 @@ async fn race_state_lifecycle_restart_during_setup_invokes_stopped_before_next_s
     };
     // The interrupted iteration's Stopped and the next iteration's Starting are
     // both invoked while the Starting gate is still closed.
-    let before_release = log.wait_for_len(3).await;
+    let before_release = wait_for_states(&log, 3).await;
     starting_gate.release();
     let restart_result = timeout(Duration::from_secs(10), restart).await;
-    let states = log.wait_for_len(4).await;
-    let stopped_still_parked = !stopped_gate.released.load(Relaxed);
+    let states = wait_for_states(&log, 4).await;
+    let stopped_still_parked = !stopped_gate.is_released();
     stopped_gate.release();
     let _ = timeout(Duration::from_secs(10), handle.shutdown()).await;
 
@@ -480,8 +361,8 @@ async fn race_state_lifecycle_restart_during_setup_invokes_stopped_before_next_s
 #[tokio::test(flavor = "multi_thread")]
 async fn race_state_lifecycle_shutdown_interrupting_setup_parks_on_stopped_callback() {
     init_test_tracing();
-    let starting_gate = CallbackGate::new();
-    let stopped_gate = CallbackGate::new();
+    let starting_gate = Gate::default();
+    let stopped_gate = Gate::default();
     let handle = gated_handle(
         Some(&starting_gate),
         &stopped_gate,
@@ -606,7 +487,7 @@ async fn race_state_lifecycle_stop_session_during_active_call_emits_no_call_ende
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
 
     // `stop_session` restarts the manager, so client a needs the multi-lifecycle recorder.
-    let client_a = build_client_with_options(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -618,8 +499,7 @@ async fn race_state_lifecycle_stop_session_during_active_call_emits_no_call_ende
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_a.clone(),
-        None,
-        ManagerLifecycle::Single,
+        CallbackSpec::default(),
     )
     .await;
     let client_b = build_client(

@@ -32,7 +32,7 @@ use crate::devices::DeviceDirection;
 use crate::devices::DeviceError;
 use crate::error::{AudioFileError, ChannelError, Error, StreamDirection, StreamError, TaskError};
 use crate::format::AudioFormat;
-use crate::internal::processing::wide_mul;
+use crate::internal::processing::multiply;
 #[cfg(target_family = "wasm")]
 use crate::internal::thread::safe_spawn;
 use crate::internal::traits::CHANNEL_SIZE;
@@ -427,7 +427,7 @@ impl AudioPlayer {
         let (init_tx, init_rx) = oneshot::channel::<Result<(), Error>>();
 
         #[cfg(not(target_family = "wasm"))]
-        let handle = tokio::spawn(async move {
+        tokio::spawn(async move {
             if let Err(e) = play_sound_with_device(
                 source,
                 cancel_clone,
@@ -465,12 +465,6 @@ impl AudioPlayer {
         // Wait for initialization result from the spawned task
         // This returns as soon as the stream is built and playing, or on error
         match init_rx.await {
-            #[cfg(not(target_family = "wasm"))]
-            Ok(Ok(())) => Ok(SoundHandle {
-                cancel,
-                _handle: handle,
-            }),
-            #[cfg(target_family = "wasm")]
             Ok(Ok(())) => Ok(SoundHandle { cancel }),
             Ok(Err(e)) => Err(e),
             Err(_) => Err(Error::Task(TaskError::PlaybackInitChannelClosed)),
@@ -507,13 +501,10 @@ impl AudioPlayer {
 /// Handle for controlling active sound playback.
 ///
 /// The handle allows canceling playback, which triggers a graceful
-/// fade-out to prevent audio pops.
+/// fade-out to prevent audio pops. Playback goes on when the handle is dropped.
 pub struct SoundHandle {
     /// Notification channel for cancellation.
     cancel: Arc<Notify>,
-    /// Task handle (kept alive to ensure playback continues).
-    #[cfg(not(target_family = "wasm"))]
-    _handle: tokio::task::JoinHandle<()>,
 }
 
 impl SoundHandle {
@@ -525,6 +516,9 @@ impl SoundHandle {
         self.cancel.notify_one();
     }
 }
+
+/// How long the writer waits before it looks at the ring again on its own.
+const WRITE_WAIT_BOUND: Duration = Duration::from_millis(50);
 
 /// Blocking ring buffer audio output for native and WASM platforms.
 ///
@@ -601,7 +595,8 @@ impl BlockingRingBufferOutput {
                 break;
             }
 
-            drop(self.notify.wait(guard).unwrap());
+            // The callback notifies without the mutex, so a wakeup can be missed.
+            drop(self.notify.wait_timeout(guard, WRITE_WAIT_BOUND).unwrap());
         }
 
         let chunk = self.producer.write_chunk_uninit(target)?;
@@ -820,6 +815,7 @@ async fn play_sound_with_device(
                 output_config.into(),
                 move |output: &mut [f32], _| {
                     let mut canceled = processor_canceled_for_stream.load(Relaxed);
+                    let mut made_space = false;
                     for frame in output.chunks_mut(output_channels) {
                         if canceled {
                             // After full fade fill frames with 0
@@ -847,7 +843,7 @@ async fn play_sound_with_device(
                                         *out = sample;
                                     }
                                     last_samples.copy_from_slice(frame);
-                                    space_available_for_stream.notify_one();
+                                    made_space = true;
                                 }
                                 Err(_) => {
                                     // If the processor has finished and the buffer is empty, begin fading out.
@@ -860,6 +856,10 @@ async fn play_sound_with_device(
                                 }
                             }
                         }
+                    }
+                    // Waking the writer is a system call, so once per callback is enough.
+                    if made_space {
+                        space_available_for_stream.notify_one();
                     }
                 },
                 move |err| {
@@ -1043,7 +1043,7 @@ fn processor<S: AudioFrameSource>(
             break;
         };
 
-        wide_mul(&mut pre_buf, output_volume);
+        multiply(&mut pre_buf, output_volume);
 
         let (target_buffer, len) = if let Some(resampler) = &mut resampler {
             let input_adapter =

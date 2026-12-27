@@ -5,11 +5,11 @@ use crate::common::{
     PatternAudioInput, QueueSource, RecordingAudioOutput, TEST_SAMPLE_RATE, TestAudioInput,
     bytes_to_i16_samples, patterned_samples, raw_frame_with_start,
 };
+use bytes::Bytes;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use telepathy_audio::adapters::{MpscSink, MpscSource};
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_audio::internal::buffer_pool::PooledBuffer;
 use telepathy_audio::internal::processor::{input_processor, output_processor};
 use telepathy_audio::internal::state::{InputProcessorState, OutputProcessorState};
 use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
@@ -22,7 +22,7 @@ fn callback_sink_receives_frames() {
     let frames = Arc::new(Mutex::new(Vec::new()));
     let frames_clone = frames.clone();
 
-    let sink: Box<dyn Fn(PooledBuffer) + Send + 'static> = Box::new(move |buf| {
+    let sink: Box<dyn Fn(Bytes) + Send + 'static> = Box::new(move |buf| {
         frames_clone
             .lock()
             .unwrap()
@@ -53,7 +53,7 @@ fn callback_sink_receives_frames() {
 struct FailingSink;
 
 impl AudioDataSink for FailingSink {
-    fn send(&self, _data: PooledBuffer) -> Result<(), ClosedOrFailed> {
+    fn send(&self, _data: Bytes) -> Result<(), ClosedOrFailed> {
         Err(ClosedOrFailed::Failed(std::io::Error::other(
             "intentional error",
         )))

@@ -42,33 +42,21 @@ where
     type InputStream = ();
     type OutputStream = ();
 
-    fn list_input_devices(&self) -> Result<Vec<AudioDeviceInfo>, DeviceError> {
-        Ok(vec![AudioDeviceInfo {
-            name: "Mock Input".to_string(),
-            id: MOCK_DEVICE_ID.to_string(),
-        }])
-    }
-
-    fn list_output_devices(&self) -> Result<Vec<AudioDeviceInfo>, DeviceError> {
-        Ok(vec![AudioDeviceInfo {
-            name: "Mock Output".to_string(),
-            id: MOCK_DEVICE_ID.to_string(),
-        }])
-    }
-
     fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
         Ok(AudioDeviceList {
-            input_devices: self.list_input_devices()?,
-            output_devices: self.list_output_devices()?,
+            input_devices: vec![AudioDeviceInfo {
+                name: "Mock Input".to_string(),
+                id: MOCK_DEVICE_ID.to_string(),
+            }],
+            output_devices: vec![AudioDeviceInfo {
+                name: "Mock Output".to_string(),
+                id: MOCK_DEVICE_ID.to_string(),
+            }],
         })
     }
 
     fn input_sample_rate(&self, _: Option<&str>) -> Result<u32, DeviceError> {
         Ok(self.input_rate)
-    }
-
-    fn output_sample_rate(&self, _: Option<&str>) -> Result<u32, DeviceError> {
-        Ok(self.output_rate)
     }
 
     #[cfg(not(target_family = "wasm"))]

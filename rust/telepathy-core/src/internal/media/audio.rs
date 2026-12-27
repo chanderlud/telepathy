@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 #[cfg(target_family = "wasm")]
 use telepathy_audio::WebAudioWrapper;
 use telepathy_audio::devices::AudioHost;
-use telepathy_audio::internal::buffer_pool::PooledBuffer;
 use telepathy_audio::io::{
     AudioDataSink, AudioDataSource, AudioInputBuilder, AudioInputHandle, AudioOutputBuilder,
     AudioOutputHandle, CodecBitrateMode, ProcessorEnd, traits::ClosedOrFailed,
@@ -298,7 +297,7 @@ impl<H: AudioHost> AudioDevices<H> {
             return Ok(sample_rate);
         }
         let wrapper = open_web_input().await?;
-        let sample_rate = wrapper.sample_rate as u32;
+        let sample_rate = wrapper.sample_rate();
         if let Some(owner) = owner {
             self.call_slot.install_web_input(owner, wrapper);
         }
@@ -432,7 +431,7 @@ pub(crate) struct InputHelper<I> {
     /// Declared first, so the stream is retired before its device closes.
     _retirement: StreamRetirement,
     _handle: AudioInputHandle<I>,
-    receiver: Option<kanal::AsyncReceiver<PooledBuffer>>,
+    receiver: Option<kanal::AsyncReceiver<Bytes>>,
 }
 
 impl<I> InputHelper<I> {
@@ -440,7 +439,7 @@ impl<I> InputHelper<I> {
     fn new(
         retirement: StreamRetirement,
         handle: AudioInputHandle<I>,
-        receiver: kanal::AsyncReceiver<PooledBuffer>,
+        receiver: kanal::AsyncReceiver<Bytes>,
     ) -> Self {
         Self {
             _retirement: retirement,
@@ -449,18 +448,18 @@ impl<I> InputHelper<I> {
         }
     }
 
-    pub(crate) fn receiver(&mut self) -> kanal::AsyncReceiver<PooledBuffer> {
+    pub(crate) fn receiver(&mut self) -> kanal::AsyncReceiver<Bytes> {
         self.receiver.take().expect("receiver already taken")
     }
 }
 
 /// An `AudioDataSink` backed by a `kanal` channel.
 struct KanalSink {
-    sender: kanal::Sender<PooledBuffer>,
+    sender: kanal::Sender<Bytes>,
 }
 
 impl KanalSink {
-    fn new(sender: kanal::AsyncSender<PooledBuffer>) -> Self {
+    fn new(sender: kanal::AsyncSender<Bytes>) -> Self {
         Self {
             sender: sender.to_sync(),
         }
@@ -468,7 +467,7 @@ impl KanalSink {
 }
 
 impl AudioDataSink for KanalSink {
-    fn send(&self, data: PooledBuffer) -> std::result::Result<(), ClosedOrFailed> {
+    fn send(&self, data: Bytes) -> std::result::Result<(), ClosedOrFailed> {
         self.sender.send(data).map_err(|_| ClosedOrFailed::Closed)
     }
 }
@@ -488,15 +487,11 @@ impl AudioDataSource for KanalSource {
     fn recv(&self) -> std::result::Result<Bytes, ClosedOrFailed> {
         self.receiver.recv().map_err(|_| ClosedOrFailed::Closed)
     }
-
-    fn try_recv(&self) -> std::result::Result<Option<Bytes>, ClosedOrFailed> {
-        self.receiver.try_recv().map_err(|_| ClosedOrFailed::Closed)
-    }
 }
 
 /// Used for audio tests, plays the input into the output
 pub(crate) async fn loopback(
-    input_receiver: AsyncReceiver<PooledBuffer>,
+    input_receiver: AsyncReceiver<Bytes>,
     output_sender: kanal::Sender<Bytes>,
     cancel: &CancellationToken,
     end_call: &Arc<Notify>,
@@ -522,7 +517,7 @@ pub(crate) async fn loopback(
             },
             message = input_receiver.recv() => {
                 if let Ok(message) = message {
-                    if output_sender.try_send(message.clone_inner().freeze()).is_err() {
+                    if output_sender.try_send(message).is_err() {
                         break;
                     }
                 } else {
