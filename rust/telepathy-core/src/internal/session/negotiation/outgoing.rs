@@ -25,12 +25,12 @@ use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
 #[cfg(not(target_family = "wasm"))]
-use tokio::time::{Instant, sleep_until, timeout};
+use tokio::time::{Instant, sleep_until};
 use tracing::{info, warn};
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
 #[cfg(target_family = "wasm")]
-use wasmtimer::tokio::{sleep_until, timeout};
+use wasmtimer::tokio::sleep_until;
 
 /// How much longer a caller that sent a custom ringtone waits, so the callee
 /// can receive the larger `Hello` before its own window starts.
@@ -440,12 +440,7 @@ where
                     }
                     return Ok(HelloResponse::SessionStopped);
                 }
-                _ = async {
-                    match room_goodbye_grace_deadline {
-                        Some(deadline) => sleep_until(deadline).await,
-                        None => std::future::pending::<()>().await,
-                    }
-                } => {
+                _ = reached(room_goodbye_grace_deadline) => {
                     // No answer followed the goodbye, so the peer is not in this room.
                     info!(event = "room_goodbye_grace_elapsed", peer.id = %peer);
                     return Ok(HelloResponse::EndedSilently);
@@ -470,33 +465,26 @@ where
                         None => Instant::now() + hello_timeout,
                     });
                 }
-                result = async {
-                    let message = io.recv.next();
-                    match hello_deadline {
-                        Some(deadline) => {
-                            timeout(deadline.saturating_duration_since(Instant::now()), message)
-                                .await
-                        }
-                        None => Ok(message.await),
-                    }
-                } => {
+                // A branch of its own, so that it is reached while the peer keeps a
+                // message ready to read.
+                _ = reached(hello_deadline) => {
+                    warn!(
+                        event = "hello_ack_timeout",
+                        hello_timeout_ms = hello_timeout.as_millis() as u64,
+                        peer.id = %args.contact.peer_id,
+                        offer.id = offer_id
+                    );
+                    // Best effort: a callee whose prompt is somehow still open (a
+                    // Hello delayed in transit) closes it as soon as it reads this.
+                    _ = io.send.enqueue(&ProtocolMessage::Withdraw { offer_id });
+                    return Ok(HelloResponse::EndedWith(peer_no_response_message(
+                        &args.contact.nickname,
+                    )));
+                }
+                result = io.recv.next() => {
                     match result {
-                        Err(_elapsed) => {
-                            warn!(
-                                event = "hello_ack_timeout",
-                                hello_timeout_ms = hello_timeout.as_millis() as u64,
-                                peer.id = %args.contact.peer_id,
-                                offer.id = offer_id
-                            );
-                            // Best effort: a callee whose prompt is somehow still open (a
-                            // Hello delayed in transit) closes it as soon as it reads this.
-                            _ = io.send.enqueue(&ProtocolMessage::Withdraw { offer_id });
-                            return Ok(HelloResponse::EndedWith(peer_no_response_message(
-                                &args.contact.nickname,
-                            )));
-                        }
-                        Ok(Err(error)) => return Err(error),
-                        Ok(Ok(message)) => {
+                        Err(error) => return Err(error),
+                        Ok(message) => {
                             // After a double hang-up the peer's goodbye for the previous
                             // call can arrive here. A callee never answers a direct Hello
                             // with a plain goodbye, and a dialing peer withdraws its
@@ -690,5 +678,13 @@ impl OutgoingNegotiationOutcome {
             Self::SessionStopped => SessionStep::Stop,
             _ => SessionStep::LegFinished,
         }
+    }
+}
+
+/// Resolves at `deadline`, and never without one.
+async fn reached(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => sleep_until(deadline).await,
+        None => std::future::pending().await,
     }
 }

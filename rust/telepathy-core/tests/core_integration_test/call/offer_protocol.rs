@@ -1822,3 +1822,40 @@ async fn ms_calls_01_messages_of_the_previous_call_leave_the_next_offer_waiting(
         "the second call connects: {states:?}"
     );
 }
+
+/// The callee writes without a pause, so a message is always waiting to be read when the
+/// caller's deadline passes.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_02_an_offer_expires_while_the_callee_keeps_writing() {
+    init_test_tracing();
+    let mut fixture = scripted_callee("Yevheniia Kovalenko", "Tadhg Ó Súilleabháin").await;
+    let caller = &fixture.caller;
+
+    caller.telepathy.start_call(&fixture.callee).await.unwrap();
+    next_offer(&mut fixture.recv).await;
+    let offered = Instant::now();
+    let caller_window = HELLO_TIMEOUT + CALLER_OFFER_MARGIN;
+    let writes_on = async {
+        loop {
+            send_scripted_control(&mut fixture.send, ScriptedControl::KeepAlive).await;
+        }
+    };
+    let ends = holds_within(
+        || call_ended(&fixture.caller_states).is_some(),
+        caller_window + DEADLINE_SLACK,
+    );
+    let expired = tokio::select! {
+        expired = ends => expired,
+        () = writes_on => unreachable!("the callee never stops writing"),
+    };
+    let waited = offered.elapsed();
+    let end = call_ended(&fixture.caller_states);
+    caller.telepathy.end_call().await;
+    caller.telepathy.shutdown().await;
+    fixture.endpoint.close().await;
+
+    assert!(expired, "the offer is still open after {waited:?}");
+    assert!(waited >= caller_window - DEADLINE_SLACK, "{waited:?}");
+    let unanswered = format!("{} did not respond to the call", fixture.callee.nickname());
+    assert_eq!(end, Some((unanswered, true)));
+}
