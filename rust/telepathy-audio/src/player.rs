@@ -1694,6 +1694,89 @@ mod tests {
         assert_eq!(frames, 1);
         assert!((output[0] - 0.333).abs() < 0.001);
     }
+    /// Each sample type at zero, near its ends and, for floats, past them.
+    #[test]
+    fn every_wav_sample_type_converts_to_the_range_of_the_target() {
+        fn unpack<T: SampleConversion + Clone>(format: SampleFormat, bytes: &[u8]) -> Vec<T> {
+            let count = bytes.len() / format.sample_size();
+            let mut output = vec![T::from_f32_sample(1.0); count];
+            assert_eq!(
+                unpack_wav_frame(bytes, format, 1, &mut output).unwrap(),
+                count
+            );
+            output
+        }
+        let f32_bytes = [0.0, 1.0, -1.0, 0.5, 2.0, -2.0, f32::NAN].map(f32::to_le_bytes);
+        let f64_bytes = [0.0, 1.0, -1.0, 0.5, 2.0, -2.0, f64::NAN].map(f64::to_le_bytes);
+        let i32_bytes = [0, i32::MAX, i32::MIN, 1 << 30, 65_535, -1].map(i32::to_le_bytes);
+        let i16_bytes = [0, i16::MAX, i16::MIN, 1 << 14].map(i16::to_le_bytes);
+
+        for (format, bytes, expected) in [
+            (
+                SampleFormat::U8,
+                &[128, 255, 0, 192][..],
+                &[0, 32_512, -32_768, 16_384][..],
+            ),
+            (
+                SampleFormat::I16,
+                i16_bytes.as_flattened(),
+                &[0, 32_767, -32_768, 16_384],
+            ),
+            (
+                SampleFormat::I32,
+                i32_bytes.as_flattened(),
+                &[0, 32_767, -32_768, 16_384, 0, -1],
+            ),
+            (
+                SampleFormat::F32,
+                f32_bytes.as_flattened(),
+                &[0, 32_767, -32_767, 16_383, 32_767, -32_768, 0],
+            ),
+            (
+                SampleFormat::F64,
+                f64_bytes.as_flattened(),
+                &[0, 32_767, -32_767, 16_383, 32_767, -32_768, 0],
+            ),
+        ] {
+            assert_eq!(unpack::<i16>(format, bytes), expected, "{format} to i16");
+        }
+        for (format, bytes, expected) in [
+            (
+                SampleFormat::U8,
+                &[128, 255, 0, 192][..],
+                &[0.0, 1.0, -1.0, 0.5][..],
+            ),
+            (
+                SampleFormat::I16,
+                i16_bytes.as_flattened(),
+                &[0.0, 1.0, -1.0, 0.5],
+            ),
+            (
+                SampleFormat::I32,
+                i32_bytes.as_flattened(),
+                &[0.0, 1.0, -1.0, 0.5, 0.0, 0.0],
+            ),
+            // The volume step limits floats and silences NaN.
+            (
+                SampleFormat::F32,
+                &f32_bytes.as_flattened()[..24],
+                &[0.0, 1.0, -1.0, 0.5, 2.0, -2.0],
+            ),
+            (
+                SampleFormat::F64,
+                &f64_bytes.as_flattened()[..48],
+                &[0.0, 1.0, -1.0, 0.5, 2.0, -2.0],
+            ),
+        ] {
+            let converted = unpack::<f32>(format, bytes);
+            assert_eq!(converted.len(), expected.len());
+            for (converted, expected) in converted.iter().zip(expected) {
+                // Half a step of the 8-bit format.
+                let close = (converted - expected).abs() <= 1.0 / 128.0;
+                assert!(close, "{format} to f32: {converted}, not {expected}");
+            }
+        }
+    }
 
     #[test]
     fn test_unpack_wav_frame_surround_51() {
