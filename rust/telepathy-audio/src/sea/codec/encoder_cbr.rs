@@ -32,8 +32,10 @@ impl CbrEncoder {
         }
     }
 
-    pub fn get_lms(&self) -> &Vec<SeaLMS> {
-        &self.base_encoder.lms
+    /// Must run before every `encode_into`. Returns the state the chunk header
+    /// carries.
+    pub fn begin_chunk(&mut self) -> &Vec<SeaLMS> {
+        self.base_encoder.begin_chunk()
     }
 }
 

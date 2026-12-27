@@ -116,8 +116,10 @@ impl VbrEncoder {
         }
     }
 
-    pub fn get_lms(&self) -> &Vec<SeaLMS> {
-        &self.base_encoder.lms
+    /// Must run before every `encode_into`. Returns the state the chunk header
+    /// carries.
+    pub fn begin_chunk(&mut self) -> &Vec<SeaLMS> {
+        self.base_encoder.begin_chunk()
     }
 
     fn get_normalized_vbr_bitrate(
@@ -362,9 +364,6 @@ impl VbrEncoder {
         let slice_size = scale_factor_frames as usize * channels;
         let frames = input.len() / channels;
 
-        if scratch.period_lms.is_empty() {
-            scratch.period_lms.clone_from(&base_encoder.lms);
-        }
         scratch.greedy_lms.resize(channels, SeaLMS::new());
         scratch.greedy_factors.resize(channels, 0);
         scratch.greedy_residuals.resize(slice_size, 0);
@@ -446,6 +445,9 @@ impl SeaEncoderTrait for VbrEncoder {
         residuals.resize(samples.len(), 0);
 
         self.analyze(samples, residual_bits);
+        self.beam_scratch
+            .period_lms
+            .clone_from(&self.base_encoder.lms);
 
         let slice_size = self.scale_factor_frames as usize * self.channels;
 
@@ -511,7 +513,8 @@ impl SeaEncoderTrait for VbrEncoder {
 /// scratch so the pass can borrow it while `beam` is borrowed as well.
 #[derive(Default)]
 struct BeamScratch {
-    /// Running LMS state across periods; refined paths replace greedy ones here.
+    /// Running LMS state across the periods of a chunk; refined paths replace greedy
+    /// ones here.
     period_lms: Vec<SeaLMS>,
     greedy_lms: Vec<SeaLMS>,
     greedy_factors: Vec<u8>,
@@ -712,7 +715,7 @@ mod tests {
                         let ActiveEncoder::Vbr(vbr) = encoder_file.encoder.as_ref().unwrap() else {
                             panic!("expected VBR encoder");
                         };
-                        for weight in vbr.get_lms().iter().flat_map(|lms| lms.weights) {
+                        for weight in vbr.base_encoder.lms.iter().flat_map(|lms| lms.weights) {
                             min_weight = min_weight.min(weight);
                             max_weight = max_weight.max(weight);
                         }

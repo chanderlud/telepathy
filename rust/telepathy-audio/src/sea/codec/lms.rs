@@ -53,6 +53,14 @@ impl SeaLMS {
         self.history[LMS_LEN - 1] = sample as i32;
     }
 
+    /// Limits the weights to the `i16` range a chunk header can carry. An encoder
+    /// must do this before every chunk, or the decoder starts from other weights.
+    pub fn limit_weights(&mut self) {
+        for weight in &mut self.weights {
+            *weight = (*weight).clamp(i16::MIN as i32, i16::MAX as i32);
+        }
+    }
+
     pub fn get_weights_penalty(&self) -> u64 {
         let mut sum: i64 = 0;
 

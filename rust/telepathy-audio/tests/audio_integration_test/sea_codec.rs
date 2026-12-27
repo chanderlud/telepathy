@@ -412,6 +412,63 @@ fn extreme_predictor_state_decodes_by_wrapping() {
     // prediction as an empty state.
     assert_eq!(extreme[0], zeroed[0]);
 }
+/// Tones that a microphone clips drive the predictor weights past the range a
+/// chunk header can carry. Every header holds the encoder's last four samples,
+/// which must be the ones the decoder produced.
+#[test]
+fn decoder_stays_in_step_with_the_encoder_on_clipped_tones() {
+    const LIVE_CODECS: [(bool, u8, f32); 4] = [
+        (false, 0, 5.0),
+        (true, 0, 5.0),
+        (true, 2, 5.0),
+        (true, 6, 1.4),
+    ];
+    for (vbr, vbr_residual_beam_width, residual_bits) in LIVE_CODECS {
+        for frequency in [350.0, 750.0, 850.0, 1_150.0, 1_250.0] {
+            let settings = EncoderSettings {
+                vbr,
+                vbr_residual_beam_width,
+                residual_bits,
+                ..EncoderSettings::default()
+            };
+            let mut encoder = SeaEncoder::new(1, SAMPLE_RATE, settings).unwrap();
+            let mut decoder = None;
+            let mut decoded = [0_i16; FRAME_SIZE];
+            let mut encoded = BytesMut::new();
+            for chunk in 0..60 {
+                let frame = std::array::from_fn(|index| {
+                    let time = (chunk * FRAME_SIZE + index) as f64 / SAMPLE_RATE as f64;
+                    let tone = (2.0 * std::f64::consts::PI * frequency * time).sin();
+                    (tone * 3.0 * i16::MAX as f64) as i16
+                });
+                encoder.encode_frame(frame, &mut encoded).unwrap();
+                let decoder = decoder.get_or_insert_with(|| {
+                    let header = header_from_encoder(
+                        1,
+                        FRAME_SIZE as u16,
+                        SAMPLE_RATE,
+                        encoder.chunk_size(),
+                    );
+                    SeaDecoder::new(header).unwrap()
+                });
+
+                let carried: Vec<i16> = encoded[4..12]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|bytes| i16::from_le_bytes(*bytes))
+                    .collect();
+                assert_eq!(
+                    carried,
+                    decoded[FRAME_SIZE - 4..],
+                    "chunk {chunk} of {frequency} Hz, vbr {vbr}, \
+                     effort {vbr_residual_beam_width}, {residual_bits} bits"
+                );
+                decoder.decode_frame(&encoded, &mut decoded).unwrap();
+            }
+        }
+    }
+}
 
 #[test]
 fn bitpacker_bitunpacker_round_trip() {

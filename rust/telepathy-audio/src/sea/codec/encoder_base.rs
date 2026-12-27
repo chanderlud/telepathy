@@ -32,6 +32,13 @@ impl EncoderBase {
         }
     }
 
+    /// Prepares the predictors for the next chunk and returns the state its header
+    /// must carry.
+    pub fn begin_chunk(&mut self) -> &Vec<SeaLMS> {
+        self.lms.iter_mut().for_each(SeaLMS::limit_weights);
+        &self.lms
+    }
+
     /// Full scale-factor search with the historical LMS-stability penalty.
     /// Used by CBR and by the fast VBR encode pass.
     pub fn get_residuals_for_chunk(
@@ -174,8 +181,8 @@ fn lms_prediction(lms: &SeaLMS) -> Option<i32> {
         .map(|sum| sum >> 13)
 }
 
-/// LMS weights are serialized as `i16` at every chunk boundary, so a weight
-/// leaving that range would desynchronise the decoder. Reject the path instead.
+/// A weight outside the `i16` range is limited at the next chunk, which the beam
+/// search cannot foresee. It rejects such a path instead.
 #[inline]
 fn lms_update_is_safe(lms: &SeaLMS, residual: i32) -> bool {
     let delta = residual >> 4;
@@ -191,7 +198,8 @@ fn lms_update_is_safe(lms: &SeaLMS, residual: i32) -> bool {
 }
 
 /// `GUARD` enables the overflow checks for the beam search. The fast VBR and CBR
-/// paths skip them for speed, because their quantizer stays far from the limits.
+/// paths skip them for speed. Their weights can leave the `i16` range within a chunk,
+/// where the decoder follows them, and `begin_chunk` brings them back.
 #[allow(clippy::too_many_arguments)]
 fn calculate_residuals<const GUARD: bool>(
     channels: usize,
@@ -309,6 +317,27 @@ fn get_residuals_with_scalefactor_limit<const GUARD: bool>(
             best_lms.clone_from(&current_lms);
             best_scalefactor = scalefactor;
         }
+    }
+
+    if GUARD && best_rank == u64::MAX {
+        // The guards refused every scale factor. The decoder wraps the same way, so an
+        // unguarded result still decodes to what is encoded here.
+        return get_residuals_with_scalefactor_limit::<false>(
+            scale_factor_bits,
+            channels,
+            dequant_tab,
+            dqt_stride,
+            scalefactor_reciprocals,
+            samples,
+            prev_scalefactor,
+            ref_lms,
+            residual_size,
+            max_candidates,
+            skip_penalty,
+            quant_tab,
+            best_residual_bits,
+            current_residuals,
+        );
     }
 
     (best_rank, best_lms, best_scalefactor)
