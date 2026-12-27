@@ -38,7 +38,6 @@ Telepathy needs some outside services to connect people. They can't read your ca
 | DNS providers | Find the address of a contact or service | The Peer IDs you look up, and your IP address or your provider's |
 | GitHub | Tells the installed apps whether a new version is out | Your IP address, the time, and that the request comes from Telepathy |
 | Cloudflare | Hosts our website and web app, and counts visits | Your IP address, the pages you open, the page that sent you, how fast pages load, your browser, operating system, device type and approximate country |
-| Google Fonts | Shows emoji and some alphabets in the web app | Your IP address, the web app's address, and which font files are needed |
 
 **Discovery.** Telepathy refreshes your published record about every five minutes while it is running. It looks up the Peer IDs of your contacts and Room members when it needs to reach them. The IDs and their timing can suggest who you know.
 
