@@ -165,6 +165,8 @@ where
             biased;
             _ = launch.cancel.cancelled() => {
                 debug!(event = "room_outbound_connection_canceled", peer.id = %peer);
+                self.emit_outbound_status(&directory, peer, outbound_generation, SessionStatus::Inactive, None)
+                    .await;
             }
             _ = iteration_scope.cancelled() => {
                 debug!(event = "room_outbound_connection_manager_canceled", peer.id = %peer);
@@ -180,6 +182,8 @@ where
                             || !self.rooms.is_current_dial(&peer, launch.room_generation).await
                         {
                             connection.close(VarInt::from_u32(0), b"room dial canceled");
+                            self.emit_outbound_status(&directory, peer, outbound_generation, SessionStatus::Inactive, None)
+                                .await;
                         } else if let Err(error) = self
                             .initialize_session(
                                 peer,

@@ -3117,6 +3117,66 @@ async fn room_teardown_cancels_a_pending_canonical_reconnect() {
     client_b.telepathy.shutdown().await;
 }
 
+/// The contact row offers no way to connect while it shows a dial.
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_a_room_ends_the_connecting_status_of_a_member_still_being_dialed() {
+    init_test_tracing();
+    let codec_config = CodecConfig::new(true, true, 5.0);
+    let mut keys = [SecretKey::generate(), SecretKey::generate()];
+    keys.sort_by_key(SecretKey::public);
+    let [key_a, key_b] = keys;
+    let contact = |name: &str, key: &SecretKey| {
+        Contact::new(name.to_string(), key.public().to_string()).unwrap()
+    };
+    let (contact_a, contact_b) = (contact("Amara Okafor", &key_a), contact("Björn", &key_b));
+    let peer_b = contact_b.get_peer_id();
+    let client = async |key, contacts| {
+        let host = MockAudioHost::new(
+            MockAudioInput::default(),
+            DEFAULT_SAMPLE_RATE,
+            MockAudioOutput,
+            DEFAULT_SAMPLE_RATE,
+        );
+        build_client(
+            shared_relay_map(),
+            key,
+            contacts,
+            &codec_config,
+            host,
+            Arc::default(),
+        )
+        .await
+    };
+    let client_a = client(key_a, vec![contact_b.clone()]).await;
+    let client_b = client(key_b, vec![contact_a.clone()]).await;
+    client_b.telepathy.start_session(&contact_a).await;
+    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    // Its address stays known, so a dial waits for an answer that never comes.
+    client_b.telepathy.shutdown().await;
+    let status = &client_a.session_status_probe;
+    status
+        .wait_for(peer_b.as_bytes(), SessionStatus::Inactive)
+        .await;
+    client_a
+        .telepathy
+        .join_room(sorted_room_members(&contact_a, &contact_b))
+        .await
+        .unwrap();
+    status
+        .wait_for(peer_b.as_bytes(), SessionStatus::Connecting)
+        .await;
+
+    client_a.telepathy.end_call().await;
+
+    let over = tokio::time::timeout(
+        Duration::from_secs(10),
+        status.wait_for(peer_b.as_bytes(), SessionStatus::Inactive),
+    )
+    .await;
+    client_a.telepathy.shutdown().await;
+    over.expect("nothing dials the contact any more, and it still shows as connecting");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn direct_start_terminalizes_while_room_dial_is_in_flight() {
     init_test_tracing();
