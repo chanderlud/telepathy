@@ -1742,6 +1742,15 @@ async fn sess_03_a_call_ends_when_the_peer_gave_way_to_an_offer_the_user_withdre
         ),
         "the user must hear that the call the peer is not in ended: {states:?}"
     );
+
+    // The peer answers the acceptance of its dropped offer with a goodbye, which can
+    // arrive during the user's next call.
+    let next_offer = call.place_call().await;
+    call.send(ScriptedControl::Goodbye { reason: HUNG_UP })
+        .await;
+    call.send(ScriptedControl::hello_ack(next_offer)).await;
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
     call.shut_down().await;
 }
 
