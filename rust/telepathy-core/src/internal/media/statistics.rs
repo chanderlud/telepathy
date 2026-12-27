@@ -367,4 +367,130 @@ mod tests {
         assert_eq!(posted.lock().unwrap().last(), Some(&0));
         assert!(posted.lock().unwrap().contains(&42));
     }
+    #[test]
+    fn a_level_is_relative_to_the_loudest_recent_one() {
+        let mut loudest = 0.0;
+        for (level, expected) in [
+            (0.0, 0.0),
+            (200.0, 1.0),
+            (100.0, 0.5),
+            (2.0, 0.01),
+            (1.9, 0.0),
+            (400.0, 1.0),
+            (100.0, 0.25),
+        ] {
+            assert_eq!(
+                level_from_window(level, &mut loudest),
+                expected,
+                "{level} of {loudest}"
+            );
+        }
+    }
+
+    /// Samples arrive every 100 ms, so each step below lies between two of them. The first
+    /// one is left out, because the loudest level may halve right before or after it.
+    #[tokio::test(start_paused = true)]
+    async fn samples_carry_what_happened_since_the_last_one_and_stop_while_paused() {
+        let posted = Arc::new(StdMutex::new(Vec::<Statistics>::new()));
+        let events = {
+            let posted = posted.clone();
+            FrontendEvents::new(Arc::new(move |event| {
+                if let CoreEvent::Statistics(sample) = event {
+                    posted.lock().unwrap().push(sample);
+                }
+                Box::pin(async { Ok(()) }) as EventAnswer
+            }))
+        };
+        let state = call_state(30);
+        state.upload_bandwidth.store(1_000, Relaxed);
+        state.download_bandwidth.store(2_000, Relaxed);
+        let paused = Arc::new(AtomicBool::new(false));
+        let stop = CancellationToken::new();
+        let set = |input: f32, output: f32, loss: usize| {
+            state.input_rms.store(input, Relaxed);
+            state.output_rms.store(output, Relaxed);
+            state.loss.store(loss, Relaxed);
+        };
+        let latest = || posted.lock().unwrap().last().cloned().unwrap();
+        let collector = tokio::spawn(statistics_collector(
+            state.clone(),
+            events,
+            stop.clone(),
+            false,
+            paused.clone(),
+            StatisticsPosts::default().begin(),
+        ));
+
+        sleep(Duration::from_millis(50)).await;
+        set(100.0, 0.5, 480);
+        sleep(Duration::from_millis(100)).await;
+        let first = latest();
+        assert_eq!((first.input_level, first.output_level), (1.0, 1.0));
+        assert_eq!(
+            (first.latency, first.loss, LOSS.load(Relaxed)),
+            (30, 480, 480)
+        );
+        assert_eq!(
+            (first.upload_bandwidth, first.download_bandwidth),
+            (1_000, 2_000)
+        );
+
+        set(25.0, 0.25, 0);
+        sleep(Duration::from_millis(100)).await;
+        let second = latest();
+        assert_eq!(
+            (second.input_level, second.output_level, second.loss),
+            (0.25, 0.5, 0)
+        );
+
+        paused.store(true, Relaxed);
+        let posts = posted.lock().unwrap().len();
+        set(50.0, 0.0, 960);
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!(posted.lock().unwrap().len(), posts);
+        assert_eq!(
+            LOSS.load(Relaxed),
+            960,
+            "the overlay goes on while the app is hidden"
+        );
+        paused.store(false, Relaxed);
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!((latest().input_level, latest().loss), (0.5, 0));
+
+        // The loudest level halves every five seconds, here from 100 to 50.
+        sleep(Duration::from_millis(4_600)).await;
+        set(25.0, 0.25, 0);
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!((latest().input_level, latest().output_level), (0.5, 1.0));
+
+        stop.cancel();
+        collector.await.unwrap();
+        sleep(Duration::from_millis(10)).await;
+        assert_eq!((latest().latency, latest().upload_bandwidth), (0, 0));
+        assert_eq!(LOSS.load(Relaxed), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn efficiency_mode_samples_twice_a_second() {
+        for (efficient, expected) in [(false, 20), (true, 4)] {
+            let posted = Arc::new(StdMutex::new(Vec::new()));
+            let stop = CancellationToken::new();
+            let collector = tokio::spawn(statistics_collector(
+                call_state(1),
+                frontend(posted.clone(), Arc::default()),
+                stop.clone(),
+                efficient,
+                Arc::default(),
+                StatisticsPosts::default().begin(),
+            ));
+            sleep(Duration::from_millis(1_950)).await;
+            assert_eq!(
+                posted.lock().unwrap().len(),
+                expected,
+                "efficient: {efficient}"
+            );
+            stop.cancel();
+            collector.await.unwrap();
+        }
+    }
 }
