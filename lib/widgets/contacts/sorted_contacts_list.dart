@@ -18,27 +18,22 @@ class _SortedContactsListState extends State<SortedContactsList> {
   int? _previousContactsHashCode;
   int? _previousSessionsHashCode;
 
+  /// Connected contacts lead, then the ones that are connecting. Two connected
+  /// statuses are never equal, because each has its own address.
+  static int _rank(SessionStatus status) => switch (status) {
+        SessionStatus_Connected() => 0,
+        SessionStatus_Connecting() => 1,
+        SessionStatus_Inactive() || SessionStatus_Unknown() => 2,
+      };
+
   List<Contact> _sortContacts(
       ProfilesController profilesController, StateController stateController) {
     final List<Contact> contacts = profilesController.contacts.values.toList();
 
     contacts.sort((a, b) {
-      final SessionStatus aStatus = stateController.sessionStatus(a);
-      final SessionStatus bStatus = stateController.sessionStatus(b);
-
-      if (aStatus == bStatus) {
-        return a.nickname().compareTo(b.nickname());
-      } else if (aStatus.runtimeType == SessionStatus_Connected) {
-        return -1;
-      } else if (bStatus.runtimeType == SessionStatus_Connected) {
-        return 1;
-      } else if (aStatus.runtimeType == SessionStatus_Connecting) {
-        return -1;
-      } else if (bStatus.runtimeType == SessionStatus_Connecting) {
-        return 1;
-      } else {
-        return 0;
-      }
+      final int byStatus = _rank(stateController.sessionStatus(a))
+          .compareTo(_rank(stateController.sessionStatus(b)));
+      return byStatus != 0 ? byStatus : a.nickname().compareTo(b.nickname());
     });
 
     return contacts;
