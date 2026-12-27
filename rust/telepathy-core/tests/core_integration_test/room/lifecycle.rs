@@ -5,17 +5,17 @@ use crate::common::{
     assert_call_slot_idle, assert_room_event_sequence, assert_room_rejoin_sequence,
     assert_slot_remains_outside_direct_call_states, build_client, build_client_with,
     build_client_with_accept_probe, call_state_snapshot, init_test_tracing, log_lines_containing,
-    room_join_count, room_leave_count, shared_relay_map, sorted_room_members,
-    wait_for_call_ended_contains, wait_for_connected, wait_for_initial_sessions, wait_for_log_line,
-    wait_for_log_line_count, wait_for_no_extra_room_leave, wait_for_room_join_count,
-    wait_for_room_leave_count, wait_for_sessions, wait_for_slot_idle, wait_for_slot_room_call,
-    wait_for_stable_session_pair,
+    room_join_count, room_leave_count, shared_address_lookup, shared_relay_map,
+    sorted_room_members, wait_for_call_ended_contains, wait_for_connected,
+    wait_for_initial_sessions, wait_for_log_line, wait_for_log_line_count,
+    wait_for_no_extra_room_leave, wait_for_room_join_count, wait_for_room_leave_count,
+    wait_for_sessions, wait_for_slot_idle, wait_for_slot_room_call, wait_for_stable_session_pair,
 };
 use crate::signals::Gate;
 
 use crate::scripted_peer::{ScriptedControl, bind_scripted_peer, open_scripted_session_with};
 use futures_util::{SinkExt, StreamExt};
-use iroh::{PublicKey, SecretKey};
+use iroh::{EndpointAddr, PublicKey, SecretKey};
 use speedy::{Readable, Writable};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::AtomicBool;
@@ -3115,6 +3115,44 @@ async fn room_teardown_cancels_a_pending_canonical_reconnect() {
     wait_for_slot_idle(&client_b, &peer_b_str).await;
     client_a.telepathy.shutdown().await;
     client_b.telepathy.shutdown().await;
+}
+
+/// Only some dials run at once, so a member that never answers must not keep its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_room_member_is_given_up_before_its_connection_times_out() {
+    // iroh gives a connection up after this long.
+    const CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
+    let (client, mut members) = client_and_room_of(1).await;
+    let own_key: PublicKey = members[0].parse().unwrap();
+    let silent = loop {
+        let key = SecretKey::generate().public();
+        // The member with the lower key dials.
+        if key > own_key {
+            break key;
+        }
+    };
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    shared_address_lookup()
+        .add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr().unwrap()));
+    members.push(silent.to_string());
+    client.telepathy.join_room(members).await.unwrap();
+    let status = &client.session_status_probe;
+    let connecting = async {
+        while status.connecting_count(silent.as_bytes()) == 0 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), connecting)
+        .await
+        .expect("the member is dialed");
+    let given_up = tokio::time::timeout(
+        CONNECTION_TIMEOUT - Duration::from_secs(5),
+        status.wait_for(silent.as_bytes(), SessionStatus::Inactive),
+    )
+    .await;
+
+    client.telepathy.shutdown().await;
+    given_up.expect("another member could have had this dial's place");
 }
 
 /// The contact row offers no way to connect while it shows a dial.

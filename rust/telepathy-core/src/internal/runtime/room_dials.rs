@@ -8,7 +8,10 @@ use tokio_util::sync::CancellationToken;
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
 
-const ROOM_DIAL_CONCURRENCY: usize = 4;
+const ROOM_DIAL_CONCURRENCY: usize = 16;
+/// How long a dial may keep its place among those running at once. A member that is there
+/// answers sooner. Without this limit an absent one keeps the place for iroh's 30 seconds.
+pub(crate) const ROOM_DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 const ROOM_DIAL_BACKOFF_BASE_MS: u64 = 100;
 const ROOM_DIAL_BACKOFF_MAX_MS: u64 = 30_000;
 const ROOM_DIAL_EXISTING_SESSION_BACKOFF: Duration = Duration::from_secs(5);
@@ -222,6 +225,7 @@ fn room_dial_backoff(retries: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::internal::room::MAX_ROOM_MEMBERS;
     use iroh::SecretKey;
 
     const LONGEST_BACKOFF: Duration = Duration::from_millis(ROOM_DIAL_BACKOFF_MAX_MS);
@@ -417,6 +421,43 @@ mod tests {
 
         assert!(scheduler.rearm(peer, 1, now));
         assert!(!scheduler.rearm(peer, 1, now));
+    }
+
+    /// Every other member is away, and each dial to one runs to its limit.
+    #[test]
+    fn a_member_of_the_largest_room_is_dialed_within_three_minutes() {
+        let members = peers(MAX_ROOM_MEMBERS - 1);
+        let mut waiting: HashSet<_> = members.iter().copied().collect();
+        let mut scheduler = RoomDialScheduler::default();
+        let joined = Instant::now();
+        let mut now = joined;
+        scheduler.reconcile(
+            Some((1, waiting.clone())),
+            &HashSet::new(),
+            &HashSet::new(),
+            now,
+        );
+
+        while !waiting.is_empty() {
+            assert!(
+                now - joined < Duration::from_secs(180),
+                "{} members still wait for their first dial",
+                waiting.len()
+            );
+            let launches = scheduler.take_ready(now, |_| false);
+            now += ROOM_DIAL_TIMEOUT;
+            for launch in launches {
+                waiting.remove(&launch.peer);
+                scheduler.complete(
+                    RoomDialEvent {
+                        peer: launch.peer,
+                        room_generation: launch.room_generation,
+                        attempt_id: launch.attempt_id,
+                    },
+                    now,
+                );
+            }
+        }
     }
 
     #[test]

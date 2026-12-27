@@ -3,7 +3,8 @@
 
 use crate::internal::ALPN;
 use crate::internal::directory::{DirectoryHandle, StatusDecision};
-use crate::internal::runtime::{PeerScope, room_dials::RoomDialLaunch};
+use crate::internal::runtime::PeerScope;
+use crate::internal::runtime::room_dials::{ROOM_DIAL_TIMEOUT, RoomDialLaunch};
 use crate::internal::session::Sessions;
 use crate::types::SessionStatus;
 use iroh::endpoint::{
@@ -161,6 +162,12 @@ where
         )
         .await;
 
+        let connect = async {
+            match timeout(ROOM_DIAL_TIMEOUT, endpoint.connect(peer, ALPN)).await {
+                Ok(connected) => connected.map_err(|error| error.to_string()),
+                Err(_) => Err("the member did not answer in time".to_string()),
+            }
+        };
         select! {
             biased;
             _ = launch.cancel.cancelled() => {
@@ -174,7 +181,7 @@ where
             _ = peer_scope.cancelled() => {
                 debug!(event = "room_outbound_connection_peer_retired", peer.id = %peer);
             }
-            result = endpoint.connect(peer, ALPN) => {
+            result = connect => {
                 match result {
                     Ok(connection) => {
                         info!(event = "room_connect_succeeded", peer.id = %peer);
