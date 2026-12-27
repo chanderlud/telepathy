@@ -6,11 +6,12 @@ use crate::common::{
     DeviceSelectionOperation, DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID,
     ManagerLifecycle, OutputOpenGate, RecordingOutput, SequencedInput, StreamErrorProbe,
     build_client, build_client_with, call_state_snapshot, init_test_tracing, log_lines_containing,
-    room_join_count, shared_relay_map, sorted_room_members, wait_for_room_join_count,
+    observe, room_join_count, shared_relay_map, sorted_room_members, wait_for_room_join_count,
     wait_for_room_leave_count, wait_for_sessions,
 };
+use crate::signals::Gate;
 use iroh::SecretKey;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{
@@ -19,7 +20,7 @@ use telepathy_audio::devices::{
 use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
 use telepathy_audio::io::StreamErrorCallback;
 use telepathy_core::internal::call::slot::{CallSlotSnapshot, CallSlotState};
-use telepathy_core::types::{CallState, CodecConfig, Contact};
+use telepathy_core::types::{CallState, CodecConfig, Contact, ManagerState};
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
@@ -481,6 +482,78 @@ async fn race_room_controller_shutdown_never_returns_while_join_controller_is_in
          join outcome: {join_outcome}; room generation after shutdown began: {room_after_shutdown:?}; \
          slot while parked: {slot_while_parked:?}"
     );
+}
+
+/// The first manager lifetime ends before the room is published, and the second one is
+/// still starting at shutdown, so neither teardown finds the room.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_published_between_two_manager_lifetimes_ends_at_shutdown() {
+    init_test_tracing();
+    let input_open_gate = InputOpenGate::default();
+    let host = InputOpenGatedHost {
+        inner: CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new()),
+        input_open_gate: input_open_gate.clone(),
+    };
+    let second_start = Gate::default();
+    let manager_state = {
+        let (starts, second_start) = (Arc::new(AtomicUsize::new(0)), second_start.clone());
+        observe(move |state| {
+            let hold = matches!(state, ManagerState::Starting)
+                && starts.fetch_add(1, Ordering::SeqCst) == 1;
+            let second_start = second_start.clone();
+            Box::pin(async move {
+                if hold {
+                    second_start.pass().await;
+                }
+            })
+        })
+    };
+    let client = Arc::new(
+        build_client_with(
+            shared_relay_map(),
+            SecretKey::generate(),
+            vec![],
+            &CodecConfig::new(true, true, 5.0),
+            host,
+            Arc::default(),
+            CallbackSpec {
+                lifecycle: ManagerLifecycle::Restartable,
+                manager_state: Some(manager_state),
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    let join_task = {
+        let client = Arc::clone(&client);
+        tokio::spawn(async move { client.telepathy.join_room(vec![]).await })
+    };
+    timeout(ORPHAN_STEP_BOUND, input_open_gate.entered_notify.notified())
+        .await
+        .expect("the room controller opens the microphone");
+
+    client
+        .telepathy
+        .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
+        .await
+        .unwrap();
+    timeout(ORPHAN_STEP_BOUND, second_start.wait_entered())
+        .await
+        .expect("the first lifetime ends without the unpublished room");
+    input_open_gate.release();
+    let joined = timeout(ORPHAN_STEP_BOUND, join_task).await.unwrap();
+    assert!(
+        joined.unwrap().unwrap().is_some(),
+        "precondition: a join outlives the manager lifetime it started in"
+    );
+    assert_eq!(call_slot(&client).state, CallSlotState::RoomCall);
+
+    let shutdown = timeout(ORPHAN_STEP_BOUND, client.telepathy.shutdown()).await;
+
+    let slot = call_slot(&client);
+    client.telepathy.end_call().await;
+    assert!(shutdown.is_ok(), "shutdown waits for a room nobody ended");
+    assert_eq!(slot.state, CallSlotState::Idle);
 }
 
 /// Finding `room_controller-3` before the controller exists: `shutdown()` has nothing to

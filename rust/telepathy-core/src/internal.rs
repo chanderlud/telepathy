@@ -448,6 +448,8 @@ where
         self.runtime.stop_manager.cancel();
         self.rooms.cancel_unpublished();
         self.wait_for_manager_exit().await;
+        // A room published after the last iteration drained has not been told to end.
+        self.rooms.reset_active().await;
         self.room_joins.join_controllers().await;
         // Room controllers emit their terminal state after cleanup, so this runs last.
         self.events.flush_invocations().await;
