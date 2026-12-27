@@ -31,6 +31,32 @@ with write access to that repository only.
 merged change is published within minutes, before the next release. Edit them
 here, because the next sync overwrites changes made in the website's repository.
 
+## Android releases
+
+A tag run builds an APK for GitHub Releases and an app bundle for Google Play.
+[check_android_package.sh](../.github/scripts/check_android_package.sh) fails the
+build if either has a 64-bit library that does not support 16 KB memory pages.
+Pull requests run the same check on their debug APK.
+
+`Release` signs the bundle with the upload key and keeps it as the
+`telepathy-android-app-bundle` artifact of its run. Download it from there and
+upload it in Play Console. The signing job reads three secrets from the
+`google-play` environment and fails without them. The GitHub release does not
+wait for it.
+
+| Secret | Value |
+| --- | --- |
+| `ANDROID_UPLOAD_KEYSTORE_BASE64` | The upload keystore, encoded with `base64 -w0` |
+| `ANDROID_UPLOAD_KEYSTORE_PASSWORD` | The password of the keystore and its key |
+| `ANDROID_UPLOAD_KEY_ALIAS` | The alias of the upload key in the keystore |
+
+Android and iOS builds use the number of their CI run as the build number, which
+Google Play and the App Store require to rise with every upload. Running a CI run
+again keeps its number, so push a new tag to replace a build that was already
+uploaded.
+
+## Build caches
+
 Only master saves the Gradle downloads and the six native Rust build caches.
 Pull requests can restore those archives. A changed lockfile can mean a cold
 build until the next full run on master.
