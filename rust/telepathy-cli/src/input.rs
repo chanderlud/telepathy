@@ -2,24 +2,56 @@
 
 use std::io::{self, BufRead};
 
+/// The core sends a chat of up to 8 MiB, and base64 makes its send_chat command a
+/// third longer.
+pub const MAX_LINE_LENGTH: usize = 16 * 1024 * 1024;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum InputLine {
     /// The line without its line ending.
     Text(String),
     NotUtf8,
+    /// More than the limit came before the line ending. None of it was kept.
+    TooLong,
 }
 
-/// Returns `None` at the end of the input. A last line needs no line ending.
-pub fn read_line(input: &mut impl BufRead) -> io::Result<Option<InputLine>> {
+/// Reads one line of at most `limit` bytes. Returns `None` at the end of the input. A
+/// last line needs no line ending.
+pub fn read_line(input: &mut impl BufRead, limit: usize) -> io::Result<Option<InputLine>> {
     let mut line = Vec::new();
-    if input.read_until(b'\n', &mut line)? == 0 {
+    let mut too_long = false;
+    let mut read_any = false;
+    let mut ended = false;
+    while !ended {
+        let available = match input.fill_buf() {
+            Ok(available) => available,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if available.is_empty() {
+            break;
+        }
+        read_any = true;
+        let line_ending = available.iter().position(|byte| *byte == b'\n');
+        let content = &available[..line_ending.unwrap_or(available.len())];
+        if line.len() + content.len() > limit {
+            too_long = true;
+            line = Vec::new();
+        } else if !too_long {
+            line.extend_from_slice(content);
+        }
+        ended = line_ending.is_some();
+        let consumed = content.len() + usize::from(ended);
+        input.consume(consumed);
+    }
+    if !read_any {
         return Ok(None);
     }
-    if line.last() == Some(&b'\n') {
+    if too_long {
+        return Ok(Some(InputLine::TooLong));
+    }
+    if ended && line.last() == Some(&b'\r') {
         line.pop();
-        if line.last() == Some(&b'\r') {
-            line.pop();
-        }
     }
     Ok(Some(match String::from_utf8(line) {
         Ok(text) => InputLine::Text(text),
@@ -30,12 +62,15 @@ pub fn read_line(input: &mut impl BufRead) -> io::Result<Option<InputLine>> {
 #[cfg(test)]
 mod tests {
     use super::{InputLine, read_line};
-    use std::io::Cursor;
+    use std::io::{BufReader, Cursor};
+
+    const LIMIT: usize = 8;
 
     fn lines(input: &[u8]) -> Vec<InputLine> {
-        let mut input = Cursor::new(input);
+        // The small buffer hands every line over in several pieces.
+        let mut input = BufReader::with_capacity(3, Cursor::new(input));
         let mut lines = Vec::new();
-        while let Some(line) = read_line(&mut input).expect("a cursor cannot fail") {
+        while let Some(line) = read_line(&mut input, LIMIT).expect("a cursor cannot fail") {
             lines.push(line);
         }
         lines
@@ -48,9 +83,9 @@ mod tests {
     #[test]
     fn lines_lose_their_ending_and_nothing_else() {
         assert_eq!(
-            lines("{\"id\":\"zoë\"}\n\r\n \r \r\n\nlast".as_bytes()),
+            lines("{\"zoë\"}\n\r\n \r \r\n\nlast".as_bytes()),
             [
-                text("{\"id\":\"zoë\"}"),
+                text("{\"zoë\"}"),
                 text(""),
                 text(" \r "),
                 text(""),
@@ -67,6 +102,21 @@ mod tests {
         assert_eq!(
             lines(b"caf\xe9\n{}\n\xff"),
             [InputLine::NotUtf8, text("{}"), InputLine::NotUtf8]
+        );
+    }
+
+    #[test]
+    fn a_line_over_the_limit_is_dropped_up_to_its_ending() {
+        assert_eq!(
+            lines(b"12345678\n123456789\nnext\n123456789 and more \xff\n\n123456789"),
+            [
+                text("12345678"),
+                InputLine::TooLong,
+                text("next"),
+                InputLine::TooLong,
+                text(""),
+                InputLine::TooLong
+            ]
         );
     }
 }

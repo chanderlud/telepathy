@@ -234,3 +234,38 @@ fn a_line_that_is_not_utf8_is_refused_and_the_next_command_runs() {
     assert_eq!(reply["kind"], "result", "the next command failed: {reply}");
     cli.shutdown();
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_line_over_the_length_limit_is_refused_without_being_kept() {
+    const LINE_MEBIBYTES: u64 = 192;
+    let mut cli = Cli::spawn();
+    cli.wait_for_ready();
+
+    let mebibyte = vec![b'a'; 1024 * 1024];
+    for _ in 0..LINE_MEBIBYTES {
+        cli.send_bytes(&mebibyte);
+    }
+    cli.send_bytes(b"\n");
+    cli.send(json!({"id": "devices-after-long-line", "cmd": "list_devices"}));
+
+    let refused = cli.wait_for("the error for the long line", COMMAND_BOUND, |value| {
+        value["type"] == "error"
+    });
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("longer than")),
+        "the error names the limit: {refused}"
+    );
+    let reply = cli.wait_for("the reply after the long line", COMMAND_BOUND, |value| {
+        value["id"] == "devices-after-long-line"
+    });
+    assert_eq!(reply["kind"], "result", "the next command failed: {reply}");
+    let peak = cli.peak_memory_kib();
+    assert!(
+        peak < LINE_MEBIBYTES * 1024 / 2,
+        "the CLI held {peak} KiB while reading a {LINE_MEBIBYTES} MiB line"
+    );
+    cli.shutdown();
+}

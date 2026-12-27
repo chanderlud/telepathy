@@ -1,7 +1,7 @@
 use crate::callbacks::Hub;
 use crate::commands::{Command, Envelope};
 use crate::events::Event;
-use crate::input::{InputLine, read_line};
+use crate::input::{InputLine, MAX_LINE_LENGTH, read_line};
 use crate::output::{OutputLine, spawn_writer};
 use crate::stalls::StallingAudioHost;
 use crate::test_audio::FrameCapture;
@@ -244,7 +244,7 @@ fn spawn_command_dispatcher(
     let (line_tx, mut line_rx) = unbounded_channel::<std::io::Result<InputLine>>();
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
-        while let Some(line) = read_line(&mut stdin).transpose() {
+        while let Some(line) = read_line(&mut stdin, MAX_LINE_LENGTH).transpose() {
             let failed = line.is_err();
             if line_tx.send(line).is_err() || failed {
                 break;
@@ -263,6 +263,18 @@ fn spawn_command_dispatcher(
                         Event::Error {
                             id: None,
                             message: "invalid command: the line is not valid UTF-8".to_string(),
+                        },
+                    );
+                    continue;
+                }
+                Ok(InputLine::TooLong) => {
+                    send_event(
+                        &output_tx,
+                        Event::Error {
+                            id: None,
+                            message: format!(
+                                "invalid command: the line is longer than {MAX_LINE_LENGTH} bytes"
+                            ),
                         },
                     );
                     continue;
