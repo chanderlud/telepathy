@@ -172,18 +172,20 @@ void main() {
     await tester
         .tapAt(Offset(track.left + track.width * 0.75, track.center.dy));
     await tester.pumpAndSettle();
-    expect(networkSettingsController.codecConfig.toValues().$3, 6.5);
+    expect(networkSettingsController.codecConfig.residualBits, 6.5);
     expect(tester.getSemantics(residualBits),
         isSemantics(label: 'Residual Bits', value: '6.5'));
 
     await tester.tap(_toggleLabelled('Variable Bitrate (VBR)'));
     await tester.pumpAndSettle();
-    expect(networkSettingsController.codecConfig.toValues().$2, isFalse);
+    expect(networkSettingsController.codecConfig.vbr, isFalse);
 
     // Turning the codec off hides its dependent controls.
     await tester.tap(_toggleLabelled('Enable Codec'));
     await tester.pumpAndSettle();
-    expect(networkSettingsController.codecConfig.toValues().$1, isFalse);
+    expect(networkSettingsController.codecConfig.enabled, isFalse);
+    expect(telepathy.codecConfigs.last, networkSettingsController.codecConfig,
+        reason: 'the next call uses what the screen shows');
     expect(_toggleLabelled('Variable Bitrate (VBR)'), findsNothing);
     expect(_sliderLabelled('Residual Bits'), findsNothing);
   });
@@ -412,7 +414,7 @@ void main() {
     slider.onChanged!(2);
     await tester.pumpAndSettle();
 
-    expect(network.codecConfig.vbrEffort(), 2);
+    expect(network.codecConfig.vbrEffort, 2);
     expect(_vbrEffortLabel(tester), '2 (Recommended)');
     expect(tester.widget<TpSlider>(_vbrEffortSlider).value, 2);
     expect(await SharedPreferencesAsync().getInt('codecVbrEffort'), 2);
@@ -434,15 +436,15 @@ void main() {
       networkSettingsController: network,
     );
 
-    await network.updateCodecVbrEffort(40);
+    await network.updateCodec(vbrEffort: 40);
     await tester.pumpAndSettle();
-    expect(network.codecConfig.vbrEffort(), 6);
+    expect(network.codecConfig.vbrEffort, 6);
     expect(tester.widget<TpSlider>(_vbrEffortSlider).value, 6);
     expect(await SharedPreferencesAsync().getInt('codecVbrEffort'), 6);
 
-    await network.updateCodecVbrEffort(-3);
+    await network.updateCodec(vbrEffort: -3);
     await tester.pumpAndSettle();
-    expect(network.codecConfig.vbrEffort(), 0);
+    expect(network.codecConfig.vbrEffort, 0);
     expect(_vbrEffortLabel(tester), 'Off');
   });
 
@@ -457,7 +459,7 @@ void main() {
     );
     expect(find.text('VBR Effort'), findsOneWidget);
 
-    await network.updateCodecVbr(false);
+    await network.updateCodec(vbr: false);
     await tester.pumpAndSettle();
 
     expect(find.text('VBR Effort'), findsNothing);
@@ -612,55 +614,9 @@ class _FakePreferencesController extends PreferencesController {
 
 class _FakeNetworkSettingsController extends NetworkSettingsController {
   _FakeNetworkSettingsController() : super(options: SharedPreferencesAsync()) {
-    codecConfig = _FakeCodecConfig();
+    codecConfig = const CodecConfig(
+        enabled: true, vbr: true, residualBits: 5, vbrEffort: 0);
   }
-}
-
-class _FakeCodecConfig implements CodecConfig {
-  bool _enabled = true;
-  bool _vbr = true;
-  double _residualBits = 5.0;
-  int _vbrEffort = 0;
-
-  @override
-  void dispose() {}
-
-  @override
-  bool get isDisposed => false;
-
-  @override
-  void setEnabled({required bool enabled}) {
-    _enabled = enabled;
-  }
-
-  @override
-  void setResidualBits({required double residualBits}) {
-    _residualBits = residualBits;
-  }
-
-  @override
-  void setVbr({required bool vbr}) {
-    _vbr = vbr;
-  }
-
-  @override
-  (bool, bool, double) toValues() => (_enabled, _vbr, _residualBits);
-
-  // Mirrors MAX_VBR_EFFORT / RECOMMENDED_VBR_EFFORT in telepathy-audio; the
-  // real values come from Rust, which widget tests do not load.
-  @override
-  int maxVbrEffort() => 6;
-
-  @override
-  int recommendedVbrEffort() => 2;
-
-  @override
-  void setVbrEffort({required int effort}) {
-    _vbrEffort = effort;
-  }
-
-  @override
-  int vbrEffort() => _vbrEffort;
 }
 
 class _FakeSoundPlayer implements SoundPlayer {
@@ -701,6 +657,9 @@ class _FakeTelepathy implements Telepathy {
   void dispose() {}
 
   @override
+  bool answerCall({required int promptId, required bool accept}) => false;
+
+  @override
   Future<void> audioTest() => _audioTestCompleter.future;
 
   void completeAudioTestError() {
@@ -719,13 +678,14 @@ class _FakeTelepathy implements Telepathy {
   }
 
   @override
-  Future<void> endCall() async {}
+  Future<void> endCall({int? callId}) async {}
 
   @override
-  Future<void> joinRoom({
+  Future<int?> joinRoom({
     required List<String> memberStrings,
     required StartOperation operation,
-  }) async {}
+  }) async =>
+      null;
 
   @override
   Future<(List<AudioDevice>, List<AudioDevice>)> listDevices() async =>
@@ -736,6 +696,21 @@ class _FakeTelepathy implements Telepathy {
 
   @override
   void pauseStatistics() {}
+
+  @override
+  NetworkSettings networkSettings() =>
+      const NetworkSettings(listenPort: 0, bindAddresses: <String>['0.0.0.0']);
+
+  @override
+  Future<AppliedNetworkSettings> applyNetworkSettings(
+          {required NetworkSettings settings}) async =>
+      AppliedNetworkSettings(settings: settings);
+
+  final List<CodecConfig> codecConfigs = <CodecConfig>[];
+
+  @override
+  void setCodecConfig({required CodecConfig config}) =>
+      codecConfigs.add(config);
 
   @override
   Future<void> restartManager() async {}
@@ -804,10 +779,11 @@ class _FakeTelepathy implements Telepathy {
   Future<void> shutdown() async {}
 
   @override
-  Future<void> startCall({
+  Future<int?> startCall({
     required Contact contact,
     required StartOperation operation,
-  }) async {}
+  }) async =>
+      null;
 
   @override
   Future<void> startManager() async {}
@@ -824,15 +800,6 @@ class _FakeTelepathy implements Telepathy {
     required VideoSessionIdentity identity,
   }) async =>
       VideoStopOutcome.notFound;
-
-  @override
-  Future<VideoCapabilities> videoCapabilities() async =>
-      const VideoCapabilities(
-        send: VideoCapabilityAvailability.available(),
-        receive: VideoCapabilityAvailability.available(),
-        sendSources: [],
-        receiveFormats: [],
-      );
 
   @override
   Future<void> startSession({required Contact contact}) async {}

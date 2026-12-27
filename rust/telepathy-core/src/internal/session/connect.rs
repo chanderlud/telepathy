@@ -2,31 +2,33 @@
 //! iteration that spawned it and hands the connection to session bootstrap.
 
 use crate::internal::ALPN;
-use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{DirectoryHandle, StatusDecision};
-use crate::internal::frontend_events::Observation;
 use crate::internal::runtime::{PeerScope, room_dials::RoomDialLaunch};
 use crate::internal::session::Sessions;
 use crate::types::SessionStatus;
-use iroh::endpoint::{Accepting, ConnectError, ConnectingError, ConnectionError, VarInt};
+use iroh::endpoint::{
+    Accepting, AuthenticationError, ConnectError, ConnectingError, Connection, ConnectionError,
+    ConnectionState, VarInt,
+};
 use iroh::{Endpoint, PublicKey};
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
 use tokio::sync::OwnedSemaphorePermit;
 #[cfg(not(target_family = "wasm"))]
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, instrument, warn};
 #[cfg(target_family = "wasm")]
-use wasmtimer::tokio::timeout;
+use wasmtimer::tokio::{sleep, timeout};
 
 /// How long an incoming connection may take to finish its handshake.
 const INCOMING_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often an incoming connection is checked for the end of its handshake.
+const INCOMING_HANDSHAKE_POLL: Duration = Duration::from_millis(10);
 
-impl<C, H> Sessions<C, H>
+impl<H> Sessions<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     /// Completes one incoming handshake and starts its session if the peer is a
@@ -40,12 +42,14 @@ where
         iteration_cancellation: CancellationToken,
         directory: DirectoryHandle,
     ) {
-        let connection = select! {
+        let incoming = self.admit_incoming(accepting, &iteration_cancellation);
+        let (connection, peer_scope) = select! {
             biased;
             _ = self.runtime.stop_manager.cancelled() => return,
             _ = iteration_cancellation.cancelled() => return,
-            result = timeout(INCOMING_HANDSHAKE_TIMEOUT, accepting) => match result {
-                Ok(Ok(connection)) => connection,
+            result = timeout(INCOMING_HANDSHAKE_TIMEOUT, incoming) => match result {
+                Ok(Ok(Some(admitted))) => admitted,
+                Ok(Ok(None)) => return,
                 Ok(Err(error)) => {
                     warn!(event = "incoming_connection_failed", error = %error);
                     return;
@@ -59,24 +63,9 @@ where
         drop(handshake);
 
         let peer_id = connection.remote_id();
-        // Captured before the contact is looked up. Removing the contact or replacing
-        // the identity from here on cancels the scope, and the directory then refuses
-        // the session, so the lookup never admits a peer under another identity.
-        let peer_scope = self.runtime.peer_scope(peer_id);
-        if self.runtime.contact(peer_id).is_none() {
-            match self.rooms.admits(&peer_id).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    warn!(event = "unknown_peer_connected", peer.id = %peer_id);
-                    connection.close(VarInt::from_u32(1), b"unknown peer");
-                    return;
-                }
-                Err(error) => {
-                    error!(event = "incoming_admission_check_failed", peer.id = %peer_id, error = %error);
-                    connection.close(VarInt::from_u32(1), b"admission check failed");
-                    return;
-                }
-            }
+        // Admission can change while iroh registers the connection.
+        if !self.admits_incoming(peer_id, &connection).await {
+            return;
         }
 
         let candidate_attempt = directory.hand_off_incoming_candidate(peer_id).await;
@@ -95,6 +84,64 @@ where
         {
             error!(event = "session_init_failed", error = %error);
         }
+    }
+
+    /// Finishes the handshake of a contact or room member, and closes anyone
+    /// else's connection before iroh tells them this device's addresses.
+    ///
+    /// Awaiting `accepting` registers the connection with iroh, which sends the
+    /// addresses at once, before the after-handshake hook. The 0-RTT handle is
+    /// not registered until `handshake_completed` is awaited, so the peer is
+    /// checked in between. No early data is read or written.
+    async fn admit_incoming(
+        &self,
+        accepting: Accepting,
+        iteration: &CancellationToken,
+    ) -> Result<Option<(Connection, PeerScope)>, ConnectingError> {
+        let pending = accepting.into_0rtt();
+        // The peer's ID can be readable before the peer has proved it owns the
+        // key. This side sends HANDSHAKE_DONE only after that proof, and iroh
+        // 1.6 offers no future for it.
+        while pending.stats().frame_tx.handshake_done == 0 {
+            select! {
+                error = pending.closed() => return Err(error.into()),
+                _ = sleep(INCOMING_HANDSHAKE_POLL) => {}
+            }
+        }
+        let peer_id = pending.remote_id().map_err(AuthenticationError::from)?;
+        // Capture the scope before looking up the contact. A removal or profile
+        // switch invalidates the decision even if the peer is added back.
+        let peer_scope = self.runtime.peer_scope(peer_id);
+        if !self.admits_incoming(peer_id, &pending).await
+            || iteration.is_cancelled()
+            || peer_scope.is_cancelled()
+        {
+            return Ok(None);
+        }
+        let connection = pending.handshake_completed().await?;
+        Ok(Some((connection, peer_scope)))
+    }
+
+    async fn admits_incoming(
+        &self,
+        peer_id: PublicKey,
+        connection: &Connection<impl ConnectionState>,
+    ) -> bool {
+        if self.runtime.contact(peer_id).is_some() {
+            return true;
+        }
+        match self.rooms.admits(&peer_id).await {
+            Ok(true) => return true,
+            Ok(false) => {
+                warn!(event = "unknown_peer_connected", peer.id = %peer_id);
+                connection.close(VarInt::from_u32(1), b"unknown peer");
+            }
+            Err(error) => {
+                error!(event = "incoming_admission_check_failed", peer.id = %peer_id, error = %error);
+                connection.close(VarInt::from_u32(1), b"admission check failed");
+            }
+        }
+        false
     }
 
     pub(in crate::internal) async fn open_room_session(
@@ -278,14 +325,18 @@ where
         status: SessionStatus,
         answer_within: Option<[&CancellationToken; 2]>,
     ) {
-        let inactive = matches!(status, SessionStatus::Inactive);
-        match directory.outbound_status(peer, generation, inactive).await {
-            StatusDecision::Emit => match answer_within {
-                None => self.events.session_status(status, peer),
-                Some([scope, peer_scope]) => {
-                    let answered = self
-                        .events
-                        .emit_and_wait(Observation::Session(status, peer));
+        let (decision, answered) = directory
+            .emit_outbound_status(
+                peer,
+                generation,
+                status.clone(),
+                self.events.clone(),
+                answer_within.is_some(),
+            )
+            .await;
+        match decision {
+            StatusDecision::Emit => {
+                if let (Some(answered), Some([scope, peer_scope])) = (answered, answer_within) {
                     // Dropping `answered` abandons the callback.
                     select! {
                         biased;
@@ -295,7 +346,7 @@ where
                         _ = answered => {}
                     }
                 }
-            },
+            }
             StatusDecision::Stale => debug!(
                 event = "outbound_session_status_stale",
                 peer.id = %peer,

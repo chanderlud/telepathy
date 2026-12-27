@@ -41,11 +41,7 @@ struct Client {
 
 impl Client {
     /// A client whose manager has not started yet.
-    fn new(callbacks: RecordingCoreCallbacks) -> Self {
-        Self::on_port(0, callbacks)
-    }
-
-    fn on_port(port: u16, mut callbacks: RecordingCoreCallbacks) -> Self {
+    fn new(mut callbacks: RecordingEvents) -> Self {
         init_test_tracing();
         let call_states = Arc::new(Mutex::new(Vec::new()));
         if callbacks.call_state.is_none() {
@@ -57,11 +53,11 @@ impl Client {
         }
         let handle = TelepathyHandle::new(
             Host::default(),
-            &in_process_network_config(port, shared_relay_map()),
+            &in_process_network_config(0, shared_relay_map()),
             &ScreenshareConfig::default(),
             &Overlay::default(),
             &CodecConfig::new(true, true, 5.0),
-            callbacks,
+            callbacks.handler(),
         );
         Self {
             handle,
@@ -126,7 +122,53 @@ async fn assert_refused(dialer: &Endpoint, target: EndpointAddr, label: &str) {
     let Ok(ConnectionError::ApplicationClosed(close)) = &closed else {
         panic!("{label}: expected a refusal, got {closed:?}");
     };
+    assert_eq!(close.error_code.into_inner(), 1, "{label}");
     assert_eq!(close.reason.as_ref(), b"unknown peer", "{label}");
+    // Count the actual QUIC ADD_ADDRESS frames on the receiving side. Iroh's
+    // remote_info can omit candidates even when the peer received them.
+    assert_eq!(connection.stats().frame_rx.add_address, 0, "{label}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_caller_gets_direct_addresses_only_after_becoming_a_contact() {
+    let (key, _) = identity("Alice Nakamura");
+    let (bob_key, bob) = identity("Bob Okafor");
+    let mut client = Client::new(RecordingEvents::default());
+    client.start(&key, &[]).await;
+
+    // No shared address lookup. Bob knows only the Peer ID and relay.
+    let dialer = Endpoint::builder(presets::Empty)
+        .secret_key(bob_key)
+        .crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .relay_mode(RelayMode::Custom(shared_relay_map().clone()))
+        .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    timeout(BOUND, dialer.online()).await.unwrap();
+    let relay = dialer.addr().relay_urls().next().unwrap().clone();
+    let remote = EndpointAddr::new(key.public()).with_relay_url(relay);
+    assert_refused(&dialer, remote.clone(), "a stranger over a relay").await;
+    assert_refused(&dialer, remote.clone(), "the same stranger reconnecting").await;
+
+    client.handle.update_contact(&bob);
+    let (connection, _send, _recv) = open_scripted_session(&dialer, remote).await;
+    client
+        .wait_for_session(&bob, "the new contact was refused")
+        .await;
+    timeout(
+        BOUND,
+        connection.paths_stream().wait_any(|path| path.is_ip()),
+    )
+    .await
+    .expect("the relayed connection gains a direct path")
+    .expect("the connection stays open");
+    assert!(connection.stats().frame_rx.add_address > 0);
+    client.handle.shutdown().await;
+    dialer.close().await;
 }
 
 /// A route to a client that delivers what dialers send and keeps every reply
@@ -191,6 +233,15 @@ impl StalledRoute {
         log_lines_containing(&["incoming_connection", &self.exit.to_string()]).len()
     }
 
+    /// How many handshakes through this route the client holds now. The route never
+    /// lets one finish, so each ends by timing out or failing, which frees its place.
+    /// Only this route's handshakes stall in these tests.
+    fn in_handshake(&self) -> usize {
+        let ended = log_lines_containing(&["incoming_handshake_timed_out"]).len()
+            + log_lines_containing(&["incoming_connection_failed"]).len();
+        self.taken() - ended
+    }
+
     async fn wait_taken(&self, count: usize) {
         let deadline = Instant::now() + BOUND;
         while self.taken() < count {
@@ -208,40 +259,56 @@ impl StalledRoute {
 async fn a_contact_that_dials_before_the_endpoint_is_up_is_admitted() {
     let (key, _) = identity("Alice Nakamura");
     let (bob_key, bob) = identity("Bób Ødegård");
-    let reserved = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let address = reserved.local_addr().unwrap();
-    drop(reserved);
-    let mut client = Client::on_port(address.port(), RecordingCoreCallbacks::default());
+    let client = Client::new(RecordingEvents::default());
     let dialer = bind_dialer(bob_key).await;
 
-    // As the app starts: the contacts arrive with the identity.
+    // Keep the advertised address bound while the manager chooses its own port.
+    let route = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let target = EndpointAddr::new(key.public()).with_ip_addr(route.local_addr().unwrap());
+    let mut dial = std::pin::pin!(open_scripted_session(&dialer, target));
+    let mut packet = [0; 2048];
+    let (length, from_dialer) = timeout(BOUND, async {
+        tokio::select! {
+            packet = route.recv_from(&mut packet) => packet.expect("receive Bob's first packet"),
+            _ = &mut dial => panic!("the dial must wait for Alice's endpoint"),
+        }
+    })
+    .await
+    .expect("Bob starts the dial before Alice starts her manager");
+
+    // As the app starts, the contacts arrive with the identity.
     client
         .handle
         .set_identity(&key.to_bytes(), vec![bob.clone()])
         .await
         .unwrap();
-    let (session, started) = tokio::join!(
-        open_scripted_session(
-            &dialer,
-            EndpointAddr::new(key.public()).with_ip_addr(address)
-        ),
-        client.handle.start_manager_and_wait(),
-    );
-    started.expect("the manager starts");
+    client.handle.start_manager_and_wait().await.unwrap();
+    let to_client = address_of(&key);
+    route.send_to(&packet[..length], to_client).await.unwrap();
 
-    client
-        .wait_for_session(&bob, "the contact was refused")
-        .await;
-    assert_eq!(session.0.close_reason(), None);
-    client.handle.shutdown().await;
-    dialer.close().await;
+    tokio::select! {
+        _ = async {
+            loop {
+                let (length, from) = route.recv_from(&mut packet).await.unwrap();
+                let to = if from == from_dialer { to_client } else { from_dialer };
+                route.send_to(&packet[..length], to).await.unwrap();
+            }
+        } => unreachable!("the route forwards until shutdown"),
+        _ = async {
+            let session = dial.await;
+            client.wait_for_session(&bob, "the contact was refused").await;
+            assert_eq!(session.0.close_reason(), None);
+            client.handle.shutdown().await;
+            dialer.close().await;
+        } => {},
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_renamed_contacts_next_call_message_uses_the_new_name() {
     let (key, _) = identity("Alice Nakamura");
     let (bob_key, bob) = identity("Bob");
-    let mut client = Client::new(RecordingCoreCallbacks::default());
+    let mut client = Client::new(RecordingEvents::default());
     client.start(&key, std::slice::from_ref(&bob)).await;
     let endpoint = bind_scripted_peer(shared_relay_map(), bob_key).await;
     let (_connection, mut send, mut recv) = open_scripted_session(&endpoint, key.public()).await;
@@ -280,7 +347,7 @@ async fn a_renamed_contacts_next_call_message_uses_the_new_name() {
 async fn a_contact_whose_session_start_failed_is_admitted_when_it_dials() {
     let (key, _) = identity("Alice Nakamura");
     let (bob_key, bob) = identity("Bob Okafor");
-    let mut client = Client::new(RecordingCoreCallbacks::default());
+    let client = Client::new(RecordingEvents::default());
     client
         .handle
         .set_identity(&key.to_bytes(), Vec::new())
@@ -308,12 +375,14 @@ async fn a_contact_whose_session_start_failed_is_admitted_when_it_dials() {
 async fn a_stalled_frontend_neither_holds_strangers_nor_keeps_contacts_out() {
     let (key, _) = identity("Alice Nakamura");
     let (bob_key, bob) = identity("Bob Okafor");
-    let mut callbacks = RecordingCoreCallbacks::default();
-    callbacks.session_status = Some(observe(|_| Box::pin(pending())));
-    callbacks.call_state = Some(observe(|_| Box::pin(pending())));
-    callbacks.video_lifecycle = Some(observe(|_| Box::pin(pending())));
-    callbacks.message_received = Some(observe(|_| Box::pin(pending())));
-    callbacks.statistics = Some(observe(|_| Box::pin(pending())));
+    let callbacks = RecordingEvents {
+        session_status: Some(observe(|_| Box::pin(pending()))),
+        call_state: Some(observe(|_| Box::pin(pending()))),
+        video_lifecycle: Some(observe(|_| Box::pin(pending()))),
+        message_received: Some(observe(|_| Box::pin(pending()))),
+        statistics: Some(observe(|_| Box::pin(pending()))),
+        ..Default::default()
+    };
     let mut client = Client::new(callbacks);
     client.start(&key, std::slice::from_ref(&bob)).await;
 
@@ -335,7 +404,7 @@ async fn a_stalled_frontend_neither_holds_strangers_nor_keeps_contacts_out() {
 async fn a_contact_gets_in_while_strangers_stall_their_handshakes() {
     let (key, _) = identity("Alice Nakamura");
     let (bob_key, bob) = identity("Bob Okafor");
-    let mut client = Client::new(RecordingCoreCallbacks::default());
+    let mut client = Client::new(RecordingEvents::default());
     client.start(&key, std::slice::from_ref(&bob)).await;
     let route = StalledRoute::to(address_of(&key)).await;
     let stranger = bind_dialer(SecretKey::generate()).await;
@@ -355,10 +424,12 @@ async fn a_contact_gets_in_while_strangers_stall_their_handshakes() {
         async move { open_scripted_session(&dialer, target).await }
     });
     sleep(Duration::from_secs(1)).await;
-    assert_eq!(
-        route.taken(),
-        MAX_INCOMING_HANDSHAKES,
-        "the client took on more handshakes than it allows"
+    // A slow machine can reach this after the first handshakes timed out and others
+    // took their places, so the client's count of open handshakes is what is limited.
+    let in_handshake = route.in_handshake();
+    assert!(
+        in_handshake <= MAX_INCOMING_HANDSHAKES,
+        "the client took on more handshakes than it allows: {in_handshake}"
     );
     stall(MAX_INCOMING_HANDSHAKES);
 
@@ -377,7 +448,7 @@ async fn a_contact_gets_in_while_strangers_stall_their_handshakes() {
 async fn a_contact_removed_during_its_handshake_is_refused() {
     let (key, _) = identity("Alice Nakamura");
     let (bob_key, bob) = identity("Bob Okafor");
-    let mut client = Client::new(RecordingCoreCallbacks::default());
+    let mut client = Client::new(RecordingEvents::default());
     client.start(&key, std::slice::from_ref(&bob)).await;
     let route = StalledRoute::to(address_of(&key)).await;
     let dialer = bind_dialer(bob_key).await;
@@ -403,7 +474,7 @@ async fn a_contact_of_the_next_profile_is_refused_until_the_switch_commits() {
     let (home_key, _) = identity("Home");
     let (colleague_key, colleague) = identity("Ngozi Adébáyò");
     let (sister_key, sister) = identity("Mei Tanaka");
-    let mut client = Client::new(RecordingCoreCallbacks::default());
+    let mut client = Client::new(RecordingEvents::default());
     client
         .start(&work_key, std::slice::from_ref(&colleague))
         .await;

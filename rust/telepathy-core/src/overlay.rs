@@ -76,15 +76,6 @@ pub struct Overlay {
     /// the overlay window's height in pixels
     height: Arc<AtomicI32>,
 
-    /// the font height in pixels
-    font_height: Arc<AtomicI32>,
-
-    /// the background color of the overlay window
-    background_color: Arc<AtomicU32>,
-
-    /// the primary font color for the overlay
-    font_color: Arc<AtomicU32>,
-
     /// notifies when the window moves or resizes
     window_changed: Arc<Notify>,
 
@@ -127,9 +118,6 @@ impl Overlay {
             y: Arc::new(AtomicI32::new(y)),
             width: Arc::new(AtomicI32::new(width)),
             height: Arc::new(AtomicI32::new(height)),
-            font_height: Arc::new(AtomicI32::new(font_height)),
-            background_color: Arc::new(AtomicU32::new(background_color)),
-            font_color: Arc::new(AtomicU32::new(font_color)),
             window_changed: Arc::new(Default::default()),
             redraw_overlay: Arc::new(Default::default()),
         };
@@ -162,9 +150,6 @@ impl Overlay {
             y: Arc::new(Default::default()),
             width: Arc::new(Default::default()),
             height: Arc::new(Default::default()),
-            font_height: Arc::new(Default::default()),
-            background_color: Arc::new(Default::default()),
-            font_color: Arc::new(Default::default()),
             window_changed: Arc::new(Default::default()),
             redraw_overlay: Arc::new(Default::default()),
         }
@@ -317,8 +302,6 @@ impl Overlay {
 
     /// change the font height (size) of the overlay
     pub fn set_font_height(&self, height: i32) {
-        self.font_height.store(height, Relaxed);
-
         let old_height = FONT_HEIGHT.swap(height, Relaxed);
 
         if old_height != height {
@@ -328,8 +311,6 @@ impl Overlay {
 
     /// change the background color of the overlay
     pub fn set_background_color(&self, background_color: u32) {
-        self.background_color.store(background_color, Relaxed);
-
         let old_color = BACKGROUND_COLOR.swap(background_color, Relaxed);
 
         if old_color != background_color {
@@ -339,8 +320,6 @@ impl Overlay {
 
     /// change the font color of the overlay
     pub fn set_font_color(&self, font_color: u32) {
-        self.font_color.store(font_color, Relaxed);
-
         let old_color = FONT_COLOR.swap(font_color, Relaxed);
 
         if old_color != font_color {

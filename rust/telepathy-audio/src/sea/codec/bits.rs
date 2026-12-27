@@ -113,58 +113,16 @@ impl BitUnpacker {
     }
 }
 
+#[derive(Default)]
 pub struct BitPacker {
     accum: u64,
     bits_stored: u32,
-    output: Vec<u8>,
-}
-
-impl Default for BitPacker {
-    fn default() -> Self {
-        Self {
-            accum: 0,
-            bits_stored: 0,
-            output: Vec::with_capacity(MAX_PACKED_BYTES),
-        }
-    }
 }
 
 impl BitPacker {
-    pub fn reset(&mut self) {
-        self.accum = 0;
-        self.bits_stored = 0;
-        self.output.clear();
-        self.output.reserve(MAX_PACKED_BYTES);
-    }
-
     pub fn reset_writer(&mut self) {
         self.accum = 0;
         self.bits_stored = 0;
-    }
-
-    pub fn push(&mut self, input: u32, bits: u8) {
-        debug_assert!(bits <= 8);
-        let mask: u32 = (1 << bits as u32) - 1;
-        let value = (input) & mask;
-        debug_assert!(
-            input == value,
-            "cannot pack value={} into {} bits",
-            input,
-            bits
-        );
-        self.accum = (self.accum << bits) | u64::from(value);
-        self.bits_stored += bits as u32;
-
-        while self.bits_stored >= 8 {
-            let value = self.accum >> (self.bits_stored - 8);
-            self.output.push(value as u8);
-            self.bits_stored -= 8;
-            self.accum = if self.bits_stored == 0 {
-                0
-            } else {
-                self.accum & ((1u64 << self.bits_stored) - 1)
-            };
-        }
     }
 
     pub fn push_into(&mut self, input: u32, bits: u8, output: &mut Vec<u8>) {
@@ -192,17 +150,6 @@ impl BitPacker {
         }
     }
 
-    pub fn finish(&mut self) -> &[u8] {
-        if self.bits_stored > 0 {
-            let byte = (self.accum << (8 - self.bits_stored)) as u8;
-            self.output.push(byte);
-        }
-        self.accum = 0;
-        self.bits_stored = 0;
-
-        &self.output
-    }
-
     pub fn finish_into(&mut self, output: &mut Vec<u8>) {
         if self.bits_stored > 0 {
             let byte = (self.accum << (8 - self.bits_stored)) as u8;
@@ -210,17 +157,6 @@ impl BitPacker {
         }
         self.accum = 0;
         self.bits_stored = 0;
-    }
-
-    pub fn drain_into(&mut self, output: &mut Vec<u8>) {
-        if self.bits_stored > 0 {
-            let byte = (self.accum << (8 - self.bits_stored)) as u8;
-            self.output.push(byte);
-        }
-        self.accum = 0;
-        self.bits_stored = 0;
-        output.append(&mut self.output);
-        self.output.reserve(MAX_PACKED_BYTES);
     }
 }
 
@@ -237,10 +173,11 @@ mod tests {
                 .collect();
 
             let mut packer = BitPacker::default();
+            let mut encoded = Vec::new();
             for value in &values {
-                packer.push(*value as u32, bits);
+                packer.push_into(*value as u32, bits, &mut encoded);
             }
-            let encoded = packer.finish();
+            packer.finish_into(&mut encoded);
 
             let split = encoded.len() / 2;
             let mut unpacker = BitUnpacker::new_const_bits(bits);

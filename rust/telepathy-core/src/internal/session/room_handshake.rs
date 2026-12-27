@@ -2,13 +2,12 @@
 //! terminal controls and leaves without stranding latched notifications.
 
 use crate::internal::Result;
-use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{ProtocolMessage, RoomControl, RoomJoinAdmission, RoomMessage};
 use crate::internal::room::RoomIdentity;
 use crate::internal::session::Sessions;
-use crate::internal::session::{ControlWriter, SessionState, read_message};
-use iroh::endpoint::{Connection, RecvStream};
+use crate::internal::session::{ControlReader, ControlWriter, SessionState};
+use iroh::endpoint::Connection;
 use std::sync::Arc;
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
@@ -17,14 +16,12 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::oneshot;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::timeout;
-use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 use tracing::{debug, info, instrument, warn};
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::timeout;
 
-impl<C, H> Sessions<C, H>
+impl<H> Sessions<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     /// Manages connection with one room peer
@@ -36,7 +33,7 @@ where
     pub(super) async fn room_handshake(
         &self,
         send: &mut ControlWriter,
-        recv: &mut FramedRead<RecvStream, LengthDelimitedCodec>,
+        recv: &mut ControlReader,
         connection: &Connection,
         call_state: EarlyCallState,
         session: &Arc<SessionState>,
@@ -118,7 +115,7 @@ where
                     _ = send.enqueue(&ProtocolMessage::goodbye());
                     break
                 }
-                result = read_message(recv) => {
+                result = recv.next() => {
                     match result {
                         Ok(ProtocolMessage::Goodbye { reason }) => {
                             info!(event = "room_goodbye_received", peer.id = %peer_id, ?reason);

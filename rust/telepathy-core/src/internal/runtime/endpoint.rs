@@ -3,22 +3,19 @@ use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::runtime::RuntimeIntent;
 use crate::internal::runtime::peer_crypto;
 use crate::internal::{ALPN, Result};
-use crate::types::ManagerState;
+use crate::types::{ManagerState, NetworkValues};
 use iroh::address_lookup::PkarrPublisher;
 use iroh::endpoint::{Builder, default_relay_mode, presets};
 use iroh::{Endpoint, RelayMode, RelayProtocolVersion, SecretKey, Watcher};
 #[cfg(not(target_family = "wasm"))]
 use std::net::SocketAddr;
 use std::sync::Arc;
-#[cfg(not(target_family = "wasm"))]
-use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 use tokio::select;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use tracing::{instrument, trace};
-use url::Url;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::sleep;
 
@@ -55,13 +52,7 @@ impl RuntimeIntent {
 
         // Register this endpoint's own `addr()` (relay URL + direct addrs) into
         // the configured lookup so peers sharing it can resolve this endpoint.
-        let shared_lookup = self
-            .network_config
-            .address_lookup
-            .read()
-            .map_err(|_| ErrorKind::Poison("address_lookup"))?
-            .clone();
-        if let Some(shared_lookup) = shared_lookup {
+        if let Some(shared_lookup) = self.network_config.snapshot().address_lookup {
             shared_lookup.add_endpoint_info(endpoint.addr());
         }
 
@@ -79,6 +70,11 @@ impl RuntimeIntent {
 
     /// Configures an endpoint from the network settings.
     fn endpoint_builder(&self, identity: &SecretKey) -> Result<Builder> {
+        let NetworkValues {
+            settings,
+            address_lookup,
+            tls_config,
+        } = self.network_config.snapshot();
         let mut endpoint_builder = Endpoint::builder(presets::Empty)
             .secret_key(identity.clone())
             .crypto_provider(Arc::new(peer_crypto::peer_crypto_provider()))
@@ -88,14 +84,7 @@ impl RuntimeIntent {
             .min_relay_protocol_version(RelayProtocolVersion::V3)
             .relay_mode(default_relay_mode());
 
-        let pkarr_relay_value: Option<Url> = self
-            .network_config
-            .pkarr_relay
-            .read()
-            .map_err(|_| ErrorKind::Poison("pkarr_relay"))?
-            .clone();
-
-        if let Some(ref relay) = pkarr_relay_value {
+        if let Some(relay) = &settings.pkarr_relay {
             endpoint_builder =
                 endpoint_builder.address_lookup(PkarrPublisher::builder(relay.clone()));
         } else {
@@ -106,7 +95,7 @@ impl RuntimeIntent {
             if #[cfg(target_family = "wasm")] {
                 use iroh::address_lookup::PkarrResolver;
 
-                if let Some(relay) = pkarr_relay_value {
+                if let Some(relay) = &settings.pkarr_relay {
                     endpoint_builder = endpoint_builder.address_lookup(PkarrResolver::builder(relay.clone()));
                 } else {
                     endpoint_builder = endpoint_builder.address_lookup(PkarrResolver::n0_dns());
@@ -119,32 +108,12 @@ impl RuntimeIntent {
                     .hooks(peer_crypto::RequireHybridPeerKx)
                     .clear_ip_transports();
 
-                let listen_port = self.network_config.listen_port.load(Relaxed);
-                let bind_addresses = self
-                    .network_config
-                    .bind_addresses
-                    .read()
-                    .map_err(|_| ErrorKind::Poison("bind_addresses"))?
-                    .clone();
-
-                for ip in bind_addresses {
+                for ip in settings.bind_addresses {
                     endpoint_builder = endpoint_builder
-                        .bind_addr(SocketAddr::new(ip, listen_port))?;
+                        .bind_addr(SocketAddr::new(ip, settings.listen_port))?;
                 }
 
-                let dns_endpoint = *self
-                    .network_config
-                    .dns_endpoint
-                    .read()
-                    .map_err(|_| ErrorKind::Poison("dns_endpoint"))?;
-
-                let dns_origin_domain = self
-                    .network_config
-                    .dns_origin_domain
-                    .read()
-                    .map_err(|_| ErrorKind::Poison("dns_origin_domain"))?.clone();
-
-                if let (Some(endpoint), Some(origin_domain)) = (dns_endpoint, dns_origin_domain) {
+                if let Some((endpoint, origin_domain)) = settings.dns {
                     let resolver = DnsResolver::with_nameserver(endpoint);
                     endpoint_builder = endpoint_builder.address_lookup(
                         DnsAddressLookup::builder(origin_domain)
@@ -157,36 +126,19 @@ impl RuntimeIntent {
             }
         }
 
-        if let Some(ref relays) = *self
-            .network_config
-            .relays
-            .read()
-            .map_err(|_| ErrorKind::Poison("relays"))?
-        {
+        if let Some(relays) = settings.relays {
             // Keep endpoint relay identity exactly aligned with NetworkConfig so PKARR
             // advertisements use one canonical relay URL per physical relay service.
-            endpoint_builder = endpoint_builder.relay_mode(RelayMode::Custom(relays.clone()));
+            endpoint_builder = endpoint_builder.relay_mode(RelayMode::Custom(relays));
         }
 
         // A configured lookup replaces the PKARR / DNS discovery path entirely.
-        let lookup = self
-            .network_config
-            .address_lookup
-            .read()
-            .map_err(|_| ErrorKind::Poison("address_lookup"))?
-            .clone();
-        if let Some(configured) = lookup {
+        if let Some(configured) = address_lookup {
             endpoint_builder = endpoint_builder
                 .clear_address_lookup()
                 .address_lookup(configured);
         }
 
-        let tls_config = self
-            .network_config
-            .tls_config
-            .read()
-            .map_err(|_| ErrorKind::Poison("tls_config"))?
-            .clone();
         if let Some(tls_config) = tls_config {
             endpoint_builder = endpoint_builder.ca_tls_config(tls_config);
         }

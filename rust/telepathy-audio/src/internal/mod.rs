@@ -6,7 +6,7 @@
 //!
 //! ## Modules
 //!
-//! - `processing` - SIMD-optimized audio processing functions
+//! - `processing` - Sample conversions and level measurement
 //! - `processor` - Core audio processor functions for input/output
 //! - `state` - Processor state structures
 //! - `traits` - AudioInput/AudioOutput traits and implementations
@@ -14,7 +14,6 @@
 
 use nnnoiseless::FRAME_SIZE;
 
-pub mod buffer_pool;
 pub mod processing;
 pub mod processor;
 pub mod state;

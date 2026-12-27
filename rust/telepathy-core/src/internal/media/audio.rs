@@ -1,5 +1,5 @@
 use crate::internal::Result;
-use crate::internal::call::slot::{CallSlot, CallSlotSnapshot};
+use crate::internal::call::slot::{CallId, CallSlot};
 use crate::internal::error::{AudioStreamDirection, AudioStreamError};
 use crate::internal::media::{AudioControls, CapturePlan, CodecOptions, StatisticsCollectorState};
 use crate::internal::messages::AudioHeader;
@@ -11,12 +11,11 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 #[cfg(target_family = "wasm")]
 use telepathy_audio::WebAudioWrapper;
 use telepathy_audio::devices::AudioHost;
-use telepathy_audio::internal::buffer_pool::PooledBuffer;
 use telepathy_audio::io::{
     AudioDataSink, AudioDataSource, AudioInputBuilder, AudioInputHandle, AudioOutputBuilder,
     AudioOutputHandle, CodecBitrateMode, ProcessorEnd, traits::ClosedOrFailed,
 };
-use telepathy_audio::{CpalError, CpalErrorKind};
+use telepathy_audio::{CpalError, CpalErrorKind, FRAME_SIZE};
 use tokio::select;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, error::TryRecvError};
@@ -79,7 +78,7 @@ impl StagedCallInput {
     /// Moves the staged input into the call slot `owner` just acquired. Runs
     /// inside a directory turn, so it never waits.
     #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
-    pub(crate) fn install(&self, call_slot: &CallSlot, owner: CallSlotSnapshot) -> Result<()> {
+    pub(crate) fn install(&self, call_slot: &CallSlot, owner: CallId) {
         #[cfg(target_family = "wasm")]
         {
             let staged = self
@@ -88,10 +87,9 @@ impl StagedCallInput {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take();
             if let Some(input) = staged {
-                call_slot.install_web_input(owner, input)?;
+                call_slot.install_web_input(owner, input);
             }
         }
-        Ok(())
     }
 }
 
@@ -116,7 +114,7 @@ impl<H: AudioHost> AudioDevices<H> {
     #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
     pub(crate) async fn setup_input(
         &self,
-        owner: CallSlotSnapshot,
+        owner: CallId,
         plan: &CapturePlan,
         codec_options: CodecOptions,
         statistics_state: &StatisticsCollectorState,
@@ -126,7 +124,7 @@ impl<H: AudioHost> AudioDevices<H> {
         let audio = &self.controls;
         let (codec_enabled, vbr, residual_bits) = codec_options;
         // Channel for receiving processed audio data
-        let (sender, receiver) = kanal::unbounded_async();
+        let (sender, receiver) = kanal::bounded_async(live_queue_frames(plan.header.sample_rate));
         let reporter = StreamReporter::new(
             AudioStreamDirection::Input,
             stream_error,
@@ -174,7 +172,7 @@ impl<H: AudioHost> AudioDevices<H> {
             // input error instead of a panic that would take down the app.
             let wrapper = self
                 .call_slot
-                .take_web_input(owner)?
+                .take_web_input(owner)
                 .ok_or_else(web_input_missing)?;
 
             builder = builder.web_audio_wrapper(wrapper);
@@ -197,7 +195,7 @@ impl<H: AudioHost> AudioDevices<H> {
         let audio = &self.controls;
         let device_id = audio.output_device.lock().await.clone();
         // Create the input channel
-        let (sender, receiver) = kanal::unbounded();
+        let (sender, receiver) = kanal::bounded(live_queue_frames(remote_sample_rate as u32));
         // Get the shared volume multiplier
         let output_volume = audio.output_volume_for_peer(peer)?;
         let reporter = StreamReporter::new(AudioStreamDirection::Output, stream_error, end_call);
@@ -224,31 +222,27 @@ impl<H: AudioHost> AudioDevices<H> {
     /// `owner` is the call slot the setup is for, if the caller knows it.
     pub(crate) async fn plan_call_capture(
         &self,
-        owner: Option<CallSlotSnapshot>,
+        owner: Option<CallId>,
     ) -> Result<Arc<CapturePlan>> {
-        let codec = &self.controls.codec_config;
-        let codec_options = (
-            codec.enabled.load(Relaxed),
-            codec.vbr.load(Relaxed),
-            codec.residual_bits.load(Relaxed),
-        );
-        self.plan_capture(owner, codec_options).await
+        let codec = self.controls.codec_config();
+        let codec_options = (codec.enabled, codec.vbr, codec.residual_bits);
+        self.plan_capture(owner, codec_options, codec.vbr_effort)
+            .await
     }
 
     /// Reads the microphone settings for a room. Every member's leg announces
     /// this plan, because the room opens one input for all of them.
-    pub(crate) async fn plan_room_capture(
-        &self,
-        owner: CallSlotSnapshot,
-    ) -> Result<Arc<CapturePlan>> {
-        self.plan_capture(Some(owner), ROOM_CODEC).await
+    pub(crate) async fn plan_room_capture(&self, owner: CallId) -> Result<Arc<CapturePlan>> {
+        let vbr_effort = self.controls.codec_config().vbr_effort;
+        self.plan_capture(Some(owner), ROOM_CODEC, vbr_effort).await
     }
 
     #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
     async fn plan_capture(
         &self,
-        owner: Option<CallSlotSnapshot>,
+        owner: Option<CallId>,
         (codec_enabled, vbr, residual_bits): CodecOptions,
+        vbr_effort: u8,
     ) -> Result<Arc<CapturePlan>> {
         // The web build opens the microphone here, except for an outgoing start,
         // which installed it already. A failure (no device, permission refused)
@@ -282,7 +276,7 @@ impl<H: AudioHost> AudioDevices<H> {
         Ok(Arc::new(CapturePlan::new(
             input_device.clone(),
             denoise,
-            audio.codec_config.vbr_effort(),
+            vbr_effort,
             AudioHeader {
                 sample_rate,
                 codec_enabled,
@@ -297,14 +291,14 @@ impl<H: AudioHost> AudioDevices<H> {
     /// once its rate is known. An owner that lost the slot meanwhile gets no
     /// error: its negotiation checks that itself and ends as the loss requires.
     #[cfg(target_family = "wasm")]
-    async fn ensure_web_input(&self, owner: Option<CallSlotSnapshot>) -> Result<u32> {
-        if let Some(sample_rate) = self.call_slot.web_input_sample_rate()? {
+    async fn ensure_web_input(&self, owner: Option<CallId>) -> Result<u32> {
+        if let Some(sample_rate) = self.call_slot.web_input_sample_rate() {
             return Ok(sample_rate);
         }
         let wrapper = open_web_input().await?;
-        let sample_rate = wrapper.sample_rate as u32;
+        let sample_rate = wrapper.sample_rate();
         if let Some(owner) = owner {
-            self.call_slot.install_web_input(owner, wrapper)?;
+            self.call_slot.install_web_input(owner, wrapper);
         }
         Ok(sample_rate)
     }
@@ -436,7 +430,7 @@ pub(crate) struct InputHelper<I> {
     /// Declared first, so the stream is retired before its device closes.
     _retirement: StreamRetirement,
     _handle: AudioInputHandle<I>,
-    receiver: Option<kanal::AsyncReceiver<PooledBuffer>>,
+    receiver: Option<kanal::AsyncReceiver<Bytes>>,
 }
 
 impl<I> InputHelper<I> {
@@ -444,7 +438,7 @@ impl<I> InputHelper<I> {
     fn new(
         retirement: StreamRetirement,
         handle: AudioInputHandle<I>,
-        receiver: kanal::AsyncReceiver<PooledBuffer>,
+        receiver: kanal::AsyncReceiver<Bytes>,
     ) -> Self {
         Self {
             _retirement: retirement,
@@ -453,18 +447,24 @@ impl<I> InputHelper<I> {
         }
     }
 
-    pub(crate) fn receiver(&mut self) -> kanal::AsyncReceiver<PooledBuffer> {
+    pub(crate) fn receiver(&mut self) -> kanal::AsyncReceiver<Bytes> {
         self.receiver.take().expect("receiver already taken")
     }
 }
 
+/// How many frames can wait between an audio processor and the network: a second of audio.
+/// Older audio is not worth playing, so new frames are dropped until the reader catches up.
+fn live_queue_frames(sample_rate: u32) -> usize {
+    (sample_rate as usize / FRAME_SIZE).max(1)
+}
+
 /// An `AudioDataSink` backed by a `kanal` channel.
 struct KanalSink {
-    sender: kanal::Sender<PooledBuffer>,
+    sender: kanal::Sender<Bytes>,
 }
 
 impl KanalSink {
-    fn new(sender: kanal::AsyncSender<PooledBuffer>) -> Self {
+    fn new(sender: kanal::AsyncSender<Bytes>) -> Self {
         Self {
             sender: sender.to_sync(),
         }
@@ -472,8 +472,12 @@ impl KanalSink {
 }
 
 impl AudioDataSink for KanalSink {
-    fn send(&self, data: PooledBuffer) -> std::result::Result<(), ClosedOrFailed> {
-        self.sender.send(data).map_err(|_| ClosedOrFailed::Closed)
+    fn send(&self, data: Bytes) -> std::result::Result<(), ClosedOrFailed> {
+        // The frame is dropped when the queue is full. Waiting would stall the device.
+        self.sender
+            .try_send(data)
+            .map(|_queued| ())
+            .map_err(|_| ClosedOrFailed::Closed)
     }
 }
 
@@ -492,15 +496,11 @@ impl AudioDataSource for KanalSource {
     fn recv(&self) -> std::result::Result<Bytes, ClosedOrFailed> {
         self.receiver.recv().map_err(|_| ClosedOrFailed::Closed)
     }
-
-    fn try_recv(&self) -> std::result::Result<Option<Bytes>, ClosedOrFailed> {
-        self.receiver.try_recv().map_err(|_| ClosedOrFailed::Closed)
-    }
 }
 
 /// Used for audio tests, plays the input into the output
 pub(crate) async fn loopback(
-    input_receiver: AsyncReceiver<PooledBuffer>,
+    input_receiver: AsyncReceiver<Bytes>,
     output_sender: kanal::Sender<Bytes>,
     cancel: &CancellationToken,
     end_call: &Arc<Notify>,
@@ -526,7 +526,7 @@ pub(crate) async fn loopback(
             },
             message = input_receiver.recv() => {
                 if let Ok(message) = message {
-                    if output_sender.try_send(message.clone_inner().freeze()).is_err() {
+                    if output_sender.try_send(message).is_err() {
                         break;
                     }
                 } else {
@@ -542,8 +542,27 @@ pub(crate) async fn loopback(
     }
 }
 
+/// The device's audio session, which is active until this is dropped. Only iOS has
+/// one. Take it before the streams open, so a failed setup gives it back.
+pub(crate) struct AudioSession(());
+
+impl AudioSession {
+    pub(crate) fn activate() -> Self {
+        #[cfg(target_os = "ios")]
+        configure_audio_session();
+        Self(())
+    }
+}
+
+impl Drop for AudioSession {
+    fn drop(&mut self) {
+        #[cfg(target_os = "ios")]
+        deactivate_audio_session();
+    }
+}
+
 #[cfg(target_os = "ios")]
-pub(crate) fn configure_audio_session() {
+fn configure_audio_session() {
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{class, msg_send};
     use objc2_foundation::ns_string;
@@ -578,7 +597,7 @@ pub(crate) fn configure_audio_session() {
 }
 
 #[cfg(target_os = "ios")]
-pub(crate) fn deactivate_audio_session() {
+fn deactivate_audio_session() {
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{class, msg_send};
 
@@ -591,5 +610,98 @@ pub(crate) fn deactivate_audio_session() {
         if success == Bool::NO {
             tracing::error!("Failed to deactivate AVAudioSession.");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use telepathy_audio::devices::{MockAudioHost, MockAudioInput};
+    use telepathy_audio::internal::traits::AudioOutput;
+    use tokio::sync::mpsc::unbounded_channel;
+
+    /// A speaker whose write blocks until the test ends it.
+    #[derive(Clone)]
+    struct BlockedSpeaker {
+        release: kanal::Receiver<()>,
+        entered: Arc<AtomicBool>,
+    }
+
+    impl AudioOutput for BlockedSpeaker {
+        fn is_full(&self) -> bool {
+            false
+        }
+
+        fn write_samples(
+            &mut self,
+            samples: &[f32],
+        ) -> std::result::Result<usize, telepathy_audio::Error> {
+            self.entered.store(true, Relaxed);
+            let _ = self.release.recv();
+            Ok(samples.len())
+        }
+    }
+
+    /// MEDIAX-03: a minute of audio arrives while the output processor is stalled.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stalled_speaker_holds_at_most_a_second_of_audio() {
+        for (sample_rate, frames) in [(16_000, 33), (48_000, 100), (96_000, 200)] {
+            let (release, blocked) = kanal::unbounded();
+            let entered = Arc::new(AtomicBool::new(false));
+            let speaker = BlockedSpeaker {
+                release: blocked,
+                entered: entered.clone(),
+            };
+            let host = MockAudioHost::new(MockAudioInput::default(), 48_000, speaker, 48_000);
+            let controls = AudioControls::new(&crate::types::CodecConfig::new(false, false, 5.0));
+            let devices = AudioDevices::new(host, Arc::new(controls), &CallSlot::default());
+            let mut output = devices
+                .setup_output(
+                    iroh::SecretKey::generate().public(),
+                    sample_rate as f64,
+                    false,
+                    &StatisticsCollectorState::new(None),
+                    Arc::default(),
+                    unbounded_channel().0,
+                )
+                .await
+                .unwrap();
+            let sender = output.sender();
+            let send = || {
+                sender
+                    .try_send(Bytes::from_static(&[1; 960]))
+                    .expect("a full queue must not look like a closed one")
+            };
+
+            while !entered.load(Relaxed) {
+                send();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            for _ in 0..6_000 {
+                send();
+            }
+
+            assert_eq!(sender.len(), frames, "at {sample_rate} Hz");
+            drop(release);
+        }
+    }
+
+    #[test]
+    fn a_microphone_nobody_reads_drops_new_frames_and_keeps_running() {
+        let limit = live_queue_frames(48_000);
+        let (sender, receiver) = kanal::bounded_async(limit);
+        let sink = KanalSink::new(sender);
+        for frame in 0..=limit {
+            let frame = Bytes::from(frame.to_be_bytes().to_vec());
+            assert!(sink.send(frame).is_ok(), "a full queue is not an error");
+        }
+
+        assert_eq!(receiver.len(), limit);
+        let receiver = receiver.to_sync();
+        let first = receiver.recv().unwrap();
+        assert_eq!(first, 0_usize.to_be_bytes().as_slice(), "the order is kept");
+        drop(receiver);
+        assert!(sink.send(Bytes::new()).is_err());
     }
 }

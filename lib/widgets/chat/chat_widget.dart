@@ -110,7 +110,6 @@ class ChatWidgetState extends State<ChatWidget> {
   @override
   Widget build(BuildContext context) {
     final chatStateController = context.watch<ChatStateController>();
-    final profilesController = context.read<ProfilesController>();
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -121,12 +120,10 @@ class ChatWidgetState extends State<ChatWidget> {
                 itemCount: chatStateController.messages.length,
                 itemBuilder: (BuildContext context, int index) {
                   final ChatEntry entry = chatStateController.messages[index];
-                  bool sender = entry.message
-                      .isSender(identity: profilesController.peerId);
 
                   return MessageItem(
                     entry: entry,
-                    isSender: sender,
+                    isSender: entry.sent,
                     onShowAttachmentMenu: showAttachmentMenu,
                     onShowImagePreview: showImagePreview,
                   );

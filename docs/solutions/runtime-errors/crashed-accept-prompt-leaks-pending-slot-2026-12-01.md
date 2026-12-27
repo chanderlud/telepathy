@@ -37,6 +37,16 @@ Match on the prompt result. On `Err`: release the pending generation
 (`release_pending`), close the prompt, send a best-effort `Reject` so the caller is
 not left waiting, then return the error so the session still logs it.
 
+## Update (prompts with an id)
+
+The prompt is no longer a task whose `JoinHandle` the negotiation awaits. The
+frontend shows it through the `IncomingCall` event and answers through
+`answer_call(prompt_id, accept)`. A frontend that cannot show the prompt fails
+that handler, and the delivery answers the prompt with a decline, so the offer
+ends through the ordinary decline path and the pending slot is released at
+once. A frontend that never answers is covered by the offer's deadline, which
+closes the prompt first.
+
 ## Prevention
 
 - Every exit from a negotiation that holds a pending slot must release or hand it off;

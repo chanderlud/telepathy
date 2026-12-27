@@ -5,7 +5,7 @@ pub(crate) use join::{MAX_ROOM_MEMBERS, RoomJoins};
 pub(crate) use registry::{RoomIdentity, RoomRegistry};
 
 use crate::internal::Result;
-use crate::internal::call::slot::CallSlotSnapshot;
+use crate::internal::call::slot::CallId;
 use crate::internal::directory::RoomSessions;
 use crate::internal::error::Error;
 use crate::internal::frontend_events::FrontendEvents;
@@ -23,17 +23,16 @@ use wasmtimer::tokio::timeout;
 
 const ROOM_TASK_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-struct RoomController<C, H> {
+struct RoomController<H> {
     rooms: Arc<RoomRegistry>,
     sessions: RoomSessions,
     devices: AudioDevices<H>,
     capture: Arc<CapturePlan>,
-    callbacks: Arc<C>,
     events: FrontendEvents,
     end_sessions: CancellationToken,
     end_call: Arc<Notify>,
     operation: CancellationToken,
-    room_owner: CallSlotSnapshot,
+    room_owner: CallId,
     identity: RoomIdentity,
 }
 
@@ -42,9 +41,9 @@ struct RoomController<C, H> {
 /// `PeerLocal` covers expected connection closure: the task completed cleanly,
 /// returned an `Err` from a peer-side condition (e.g. socket close), or was
 /// aborted after exceeding [`ROOM_TASK_JOIN_TIMEOUT`]. The owning connection
-/// is already removed by the caller and the task itself is aborted before
-/// this verdict is returned, so a slow peer-output shutdown stays scoped to
-/// that peer and never tears down the rest of the room.
+/// is already removed by the caller. Native builds schedule task abortion
+/// before this verdict; wasm detaches the task because its handle cannot
+/// abort. Abortion is scheduled, not proof that destructors have run.
 ///
 /// `Terminal` covers genuinely unexpected failures: a panic or `JoinError`
 /// observed while awaiting the handle. These can indicate corrupted shared
@@ -76,14 +75,6 @@ async fn join_room_io_tasks_bounded(
     terminal_error
 }
 
-fn abort_room_task<T>(handle: &JoinHandle<T>) {
-    #[cfg(all(feature = "native", not(feature = "flutter")))]
-    handle.abort();
-
-    #[cfg(not(all(feature = "native", not(feature = "flutter"))))]
-    let _ = handle;
-}
-
 /// Joins a room task with a bounded timeout and classifies the outcome.
 async fn join_room_task_bounded(
     handle: &mut JoinHandle<Result<()>>,
@@ -97,12 +88,12 @@ async fn join_room_task_bounded(
             RoomTaskOutcome::PeerLocal
         }
         Ok(Err(error)) => {
-            abort_room_task(handle);
+            handle.abort();
             warn!(event = %format!("{task_kind}_join_failed_on_{event_kind}"), ?error);
             RoomTaskOutcome::Terminal(error.into())
         }
         Err(error) => {
-            abort_room_task(handle);
+            handle.abort();
             warn!(event = %format!("{task_kind}_timed_out_on_{event_kind}"), ?error);
             RoomTaskOutcome::PeerLocal
         }

@@ -15,10 +15,12 @@ up. Every peer uses the same Compose relay and DNS server as the system tests
 | `test_declined_call_releases_the_microphone` | browser calls the CLI, which declines | the microphone track the call opened ends |
 | `test_hanging_up_while_ringing_releases_the_microphone` | browser calls the CLI and hangs up first | the track ends |
 | `test_caller_leaving_during_setup_releases_the_microphone` | the CLI stops its session while the browser opens its microphone | the track ends |
+| `test_held_incoming_call_releases_the_microphone` | a scripted caller closes its transport during browser microphone setup | the track ends while the accepted call is held |
 | `test_failed_audio_worklet_releases_the_microphone` | browser calls the CLI, but its audio worklet fails to load | the track ends, the audio context closes and the worklet's URL is revoked |
 | `test_call_moved_to_a_replacement_session_sends_audio` | the CLI's own dial replaces the session of an accepted call | the browser opens its microphone again and its audio reaches the CLI |
 | `test_microphone_opened_too_late_for_its_call_closes` | the session is replaced while the browser still opens its microphone | the late track ends and the call keeps the one the replacement opened |
 | `test_opening_the_app_leaves_the_microphone_closed` | one browser | starting the app requests no microphone, so the browser does not ask for it |
+| `test_fonts_the_app_does_not_bundle_come_from_its_own_server` | one browser | a contact name in Arabic with an emoji loads both fonts from the app's own server, and none from Google |
 | `test_declining_a_call_never_requests_the_microphone` | the CLI calls the browser, which declines | no microphone request while the call rings or after it |
 | `test_call_after_refusing_the_microphone` | browser calls the CLI with the microphone refused, then allowed | a dialog says why the first call failed, and the second connects with audio |
 | `test_accepting_a_call_but_refusing_the_microphone_ends_it` | the CLI calls a browser that accepts but refuses the microphone | the dialog says why, and the call ends on both sides |
@@ -71,12 +73,13 @@ changes what a screen reader announces.
 
 Requirements: Docker with Compose v2, Python 3.12, `rustup`, `wasm-pack`,
 and Flutter. `web/build_web.sh` installs the nightly toolchain it pins.
+It also downloads the fonts that Flutter would otherwise load from Google.
 
 ```sh
 python3 -m venv ~/.cache/telepathy-browser-tests-venv
 ~/.cache/telepathy-browser-tests-venv/bin/python -m pip install -r system-tests/requirements.txt
 ~/.cache/telepathy-browser-tests-venv/bin/python -m playwright install chromium
-bash system-tests/build.sh
+bash system-tests/build.sh --browser
 ./web/build_web.sh
 flutter build web --debug --no-web-resources-cdn
 system-tests/browser/run.sh ~/.cache/telepathy-browser-tests-venv/bin/python -m pytest system-tests/browser

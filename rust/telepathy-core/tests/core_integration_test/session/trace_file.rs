@@ -266,8 +266,18 @@ async fn a_peer_cannot_fill_the_trace_with_unexpected_messages() {
     for _ in 0..FLOOD {
         traced.peer.send(chat(51)).await;
         traced.peer.send(hello()).await;
-        traced.peer.send_short_datagram();
     }
+    for _ in 0..FLOOD / 2 {
+        traced.peer.send_short_datagram().await;
+    }
+    traced.trace_with("audio_datagram_too_short").await;
+    for _ in FLOOD / 2..FLOOD {
+        traced.peer.send_short_datagram().await;
+    }
+    // A reliable Goodbye can arrive before the audio datagrams. Keep the call
+    // open until the receiver processes the audio keep-alive.
+    traced.peer.send_audio_keep_alive().await;
+    traced.trace_with("audio_output received keep alive").await;
     traced.peer.hang_up().await;
     wait_for_slot_idle(&traced.client, &traced.peer_id).await;
 
@@ -302,8 +312,25 @@ async fn a_peer_cannot_fill_the_trace_with_unexpected_messages() {
     assert_eq!(recorded, UNEXPECTED_MESSAGE_RECORDS);
     let total = format!("\"count\":{}", 5 * FLOOD);
     assert_eq!(records_of(&trace, &total), 1, "one record holds the total");
-    assert_eq!(records_of(&trace, "audio_datagram_too_short"), 1);
-    let total = format!("\"short_datagrams\":{FLOOD}");
-    assert_eq!(records_of(&trace, &total), 1, "one record holds the total");
+    // Audio datagrams may be lost. The trace must summarize multiple short
+    // datagrams in one stream without writing a warning for each one.
+    let short_datagrams: Vec<usize> = trace
+        .lines()
+        .filter_map(|record| record.split("\"short_datagrams\":").nth(1))
+        .map(|rest| {
+            let digits = rest.chars().take_while(char::is_ascii_digit);
+            digits.collect::<String>().parse().unwrap()
+        })
+        .collect();
+    assert!(
+        short_datagrams.iter().any(|&count| count > 1)
+            && short_datagrams.iter().sum::<usize>() <= FLOOD,
+        "expected multiple short datagrams in one stream, got {short_datagrams:?}"
+    );
+    assert_eq!(
+        records_of(&trace, "audio_datagram_too_short"),
+        short_datagrams.len(),
+        "each stream reports the first one"
+    );
     traced.finish().await;
 }

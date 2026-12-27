@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:telepathy/controllers/state_controller.dart';
+import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/room.dart';
@@ -36,12 +37,14 @@ VideoLifecycleEvent _videoEvent({
       terminalReason: reason,
     );
 
+class _Operation extends Fake implements StartOperation {}
+
 void _activateVideoCall(StateController controller) {
-  controller.promotePendingCallAttempt(
-    controller.setPendingContact(
+  controller
+    ..setPendingContact(
       FakeContact(id: 'peer-a', contactNickname: 'Alice Ng'),
-    ),
-  );
+    )
+    ..promotePendingCall();
 }
 
 void main() {
@@ -98,11 +101,11 @@ void main() {
       expect(controller.isCallActive, isFalse);
     });
 
-    test('promoting a pending room attempt clears the pending slot', () {
+    test('promoting a pending room clears the pending slot', () {
       final controller = StateController();
       final room = _roomFixture('room-2');
-      final attempt = controller.setPendingRoom(room);
-      controller.promotePendingCallAttempt(attempt);
+      controller.setPendingRoom(room);
+      controller.promotePendingCall();
 
       expect(controller.pendingRoom, isNull);
       expect(controller.callLifecycle, CallLifecycle.active);
@@ -195,8 +198,7 @@ void main() {
       controller.setPendingRoom(room);
 
       // Production handler invoked by `main.dart`'s `callState()` switch.
-      final accepted =
-          controller.handleConnectedEvent(controller.currentCallAttempt);
+      final accepted = controller.handleConnectedEvent();
 
       expect(accepted, isTrue,
           reason: 'first Connected must promote the connecting lifecycle');
@@ -211,7 +213,7 @@ void main() {
         'room Connected after Waiting resets stale status and runs the '
         'connected path', () {
       // Regression: previously a `Connected` event arriving after `Waiting`
-      // was discarded because `promotePendingCallAttempt` returned false on
+      // was discarded because `promotePendingCall` returned false on
       // the already-active lifecycle. The stale `Waiting for peers` status
       // lingered and the connected sound was suppressed.
       final controller = StateController();
@@ -222,7 +224,7 @@ void main() {
       // `main.dart`'s `callState()` promotes the room on `Waiting` so the
       // call controls render, then surfaces the waiting status. Both calls
       // are production handlers exercised verbatim here.
-      controller.promotePendingCallAttempt(controller.currentCallAttempt);
+      controller.promotePendingCall();
       controller.setStatus('Waiting for peers');
 
       expect(controller.callLifecycle, CallLifecycle.active);
@@ -232,8 +234,7 @@ void main() {
       // Production handler invoked when the `Connected` event arrives. Must
       // NOT be rejected just because the room is already active after the
       // earlier `Waiting` promotion.
-      final accepted =
-          controller.handleConnectedEvent(controller.currentCallAttempt);
+      final accepted = controller.handleConnectedEvent();
 
       expect(accepted, isTrue,
           reason:
@@ -244,24 +245,22 @@ void main() {
       expect(controller.activeRoom, same(room));
     });
 
-    test(
-        'Connected is rejected in idle and ending lifetimes even for the '
-        'current attempt', () {
+    test('Connected is rejected in idle and ending lifetimes', () {
       final controller = StateController();
-      final attempt = controller.setPendingRoom(_roomFixture('idle-reject'));
+      controller.setPendingRoom(_roomFixture('idle-reject'));
       // Move to active then explicitly to ending without going through the
       // connected handler.
-      controller.promotePendingCallAttempt(attempt);
+      controller.promotePendingCall();
       controller.beginCallEnding();
       expect(controller.callLifecycle, CallLifecycle.ending);
 
-      expect(controller.handleConnectedEvent(attempt), isFalse,
+      expect(controller.handleConnectedEvent(), isFalse,
           reason: 'ending lifecycle must reject a trailing Connected');
       expect(controller.callLifecycle, CallLifecycle.ending);
 
       controller.endOfCall();
       expect(controller.callLifecycle, CallLifecycle.idle);
-      expect(controller.handleConnectedEvent(null), isFalse,
+      expect(controller.handleConnectedEvent(), isFalse,
           reason: 'idle lifecycle must reject a stray Connected');
     });
 
@@ -320,7 +319,7 @@ void main() {
 
       // A late promotion after endOfCall() must be skipped so the
       // call does not resurrect and the timer does not restart.
-      controller.promotePendingCallAttempt(controller.currentCallAttempt);
+      controller.promotePendingCall();
       expect(controller.callLifecycle, CallLifecycle.idle,
           reason: 'post-endOfCall promotion must be skipped');
       expect(controller.pendingContact, isNull,
@@ -335,7 +334,7 @@ void main() {
       // Race scenario: the widget has called setPendingContact, the backend
       // fires a CallEnded callback that endOfCall()s the controller to idle,
       // and then the `await startCall` future resumes. The connected
-      // callback's atomic promotion must reject the old attempt so the call
+      // callback's promotion must find nothing to promote so the call
       // does not come back.
       final controller = StateController();
       final contact = FakeContact(
@@ -344,7 +343,7 @@ void main() {
       );
 
       controller.setStatus('Connecting');
-      final attempt = controller.setPendingContact(contact);
+      controller.setPendingContact(contact);
       expect(controller.hasLiveCall, isTrue,
           reason: 'gate must be open while we are negotiating');
 
@@ -352,7 +351,7 @@ void main() {
       // the gate observes the `CallEnded` event.
       controller.endOfCall();
 
-      final promoted = controller.promotePendingCallAttempt(attempt);
+      final promoted = controller.promotePendingCall();
       expect(promoted, isFalse,
           reason:
               'promote must refuse after a racing endOfCall cleared the lifecycle');
@@ -363,19 +362,47 @@ void main() {
           reason: 'pending slot must be cleared');
     });
 
-    test('a delayed Connected callback cannot promote a newer attempt', () {
+    test('events of an earlier call do not reach the one being placed', () {
       final controller = StateController();
-      final firstAttempt = controller.setPendingRoom(_roomFixture('first'));
+      controller.setAcceptedCall(
+          FakeContact(id: 'first', contactNickname: 'Inês Álvarez'), 4);
       controller.endOfCall();
-      final secondRoom = _roomFixture('second');
-      final secondAttempt = controller.setPendingRoom(secondRoom);
+      controller.setPendingRoom(_roomFixture('second'));
 
-      expect(controller.promotePendingCallAttempt(firstAttempt), isFalse);
-      expect(controller.pendingRoom, same(secondRoom));
-      expect(controller.callLifecycle, CallLifecycle.connecting);
+      expect(controller.takesEventOf(4), isFalse);
+      expect(controller.callId, isNull);
 
-      expect(controller.promotePendingCallAttempt(secondAttempt), isTrue);
-      expect(controller.activeRoom, same(secondRoom));
+      expect(controller.takesEventOf(5), isTrue,
+          reason: 'the first event can arrive before the request returns');
+      expect(controller.callId, 5);
+      expect(controller.takesEventOf(6), isFalse);
+      expect(controller.takesEventOf(4), isFalse);
+    });
+
+    test('a start that returned nothing takes the call off the screen', () {
+      final controller = StateController();
+      controller.setPendingRoom(_roomFixture('cancelled'), _Operation());
+
+      controller.settleStart(null);
+
+      expect(controller.callLifecycle, CallLifecycle.idle);
+      expect(controller.pendingRoom, isNull);
+    });
+
+    test('a call that ends before its start request returns is not shown again',
+        () {
+      final controller = StateController();
+      controller.setPendingRoom(_roomFixture('ends-fast'), _Operation());
+      expect(controller.takesEventOf(3), isTrue);
+      controller.endOfCall();
+      expect(controller.callLifecycle, CallLifecycle.ending,
+          reason: 'the next call waits for the request');
+
+      controller.settleStart(3);
+
+      expect(controller.callLifecycle, CallLifecycle.idle);
+      controller.setPendingRoom(_roomFixture('next'));
+      expect(controller.takesEventOf(3), isFalse);
     });
 
     test(
@@ -402,36 +429,11 @@ void main() {
           reason: 'first call slot must be undisturbed by the rejected tap');
     });
 
-    test('promotion accepts current attempt and rejects stale attempt', () {
-      final controller = StateController();
-      final first = _roomFixture('promote-1');
-
-      controller.setStatus('Connecting');
-      final attempt = controller.setPendingRoom(first);
-
-      final wrongResult = controller.promotePendingCallAttempt(attempt! - 1);
-      expect(wrongResult, isFalse, reason: 'promote must refuse stale attempt');
-      expect(controller.callLifecycle, CallLifecycle.connecting,
-          reason: 'lifecycle must stay connecting on a rejected promote');
-      expect(controller.pendingRoom, first,
-          reason: 'pending slot must stay intact on a rejected promote');
-
-      final okResult = controller.promotePendingCallAttempt(attempt);
-      expect(okResult, isTrue,
-          reason: 'promote must accept the same room instance');
-      expect(controller.callLifecycle, CallLifecycle.active,
-          reason: 'lifecycle must advance to active on success');
-      expect(controller.pendingRoom, isNull,
-          reason: 'pending slot must be cleared on success');
-      expect(controller.activeRoom, first,
-          reason: 'active room must be the promoted one');
-    });
-
     test('ending keeps backend-mutating controls blocked until confirmation',
         () {
       final controller = StateController();
-      final attempt = controller.setPendingRoom(_roomFixture('ending'));
-      controller.promotePendingCallAttempt(attempt);
+      controller.setPendingRoom(_roomFixture('ending'));
+      controller.promotePendingCall();
 
       expect(controller.beginCallEnding(), isTrue);
       expect(controller.callLifecycle, CallLifecycle.ending);
@@ -499,8 +501,9 @@ void main() {
       expect(state.isReceivingScreenshare, isFalse);
 
       state.endOfCall();
-      state.promotePendingCallAttempt(
-          state.setPendingRoom(_roomFixture('planning')));
+      state
+        ..setPendingRoom(_roomFixture('planning'))
+        ..promotePendingCall();
       state.videoLifecycle(event(3, VideoRole.sender));
       expect(state.isSendingScreenshare, isFalse);
     });
@@ -541,7 +544,9 @@ void main() {
 
       final contact = state.activeContact!;
       state.endOfCall();
-      state.promotePendingCallAttempt(state.setPendingContact(contact));
+      state
+        ..setPendingContact(contact)
+        ..promotePendingCall();
       state.videoLifecycle(event(1, VideoRole.sender,
           phase: VideoPhase.terminal, reason: VideoTerminalReason.failed));
       await Future<void>.delayed(Duration.zero);

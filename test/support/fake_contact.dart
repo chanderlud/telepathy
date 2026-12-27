@@ -1,4 +1,3 @@
-import 'package:telepathy/core/rust/lib.dart';
 import 'package:telepathy/core/rust/types.dart';
 
 /// Shared `Contact` fake for unit and widget tests. `Contact` is a
@@ -24,9 +23,6 @@ class FakeContact implements Contact {
   String id() => _id;
 
   @override
-  Future<PublicKey> getPeerId() async => FakePublicKey();
-
-  @override
   String nickname() => _contactNickname;
 
   @override
@@ -44,14 +40,6 @@ class FakeContact implements Contact {
   @override
   void setOutputVolume({required double decibel}) {}
 
-  @override
-  void dispose() {}
-
-  @override
-  bool get isDisposed => false;
-}
-
-class FakePublicKey implements PublicKey {
   @override
   void dispose() {}
 

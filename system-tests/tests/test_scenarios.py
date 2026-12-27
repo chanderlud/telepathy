@@ -426,9 +426,11 @@ async def wait_for_relay_ready(actor: CliProcess, timeout: float = 30.0) -> dict
         await asyncio.sleep(0.05)
 
     transcript = "\n".join(str(message) for message in actor.stdout_lines())
+    stderr = "\n".join(actor.stderr_lines())
     raise AssertionError(
         "manager_active Active event not observed within timeout.\n"
-        f"Captured stdout transcript:\n{transcript}"
+        f"Captured stdout transcript:\n{transcript}\n"
+        f"Captured stderr:\n{stderr}"
     )
 
 
@@ -1124,6 +1126,96 @@ async def test_room_peer_leave_and_rejoin(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_room_member_that_rejoined_while_muted_hears_the_unmute(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+) -> None:
+    """bob leaves and rejoins on one session while alice sends nothing."""
+    _ = topology, profile
+    alice = cli_pair["alice"]
+    bob = cli_pair["bob"]
+    bob_peer_id = bob.identity_peer_id
+    members = _room_member_peer_ids(cli_pair)
+    await _connect_pair_sessions(alice, bob)
+    await _send_ok(alice, "alice", {"cmd": "set_muted", "args": {"value": True}})
+    await _join_room_from_all(cli_pair)
+
+    async def alice_sees(state: str, since: int) -> None:
+        await _wait_for_message_since(
+            alice,
+            since,
+            lambda message: _room_peer_from_state(message, state) == bob_peer_id,
+            timeout=30.0,
+            description=f"alice {state} of bob",
+        )
+
+    await alice_sees("RoomJoin", 0)
+    left_at = len(alice.stdout_lines())
+    await _send_ok(bob, "bob", {"cmd": "end_call", "args": {}})
+    await alice_sees("RoomLeave", left_at)
+    await _join_room_from_actor("bob", bob, members)
+    await alice_sees("RoomJoin", left_at)
+
+    await _send_ok(alice, "alice", {"cmd": "set_muted", "args": {"value": False}})
+
+    stats = await _collect_statistics_window(bob, duration=4.0)
+    assert _max_stat_value(stats, "output_level") > 0.0, f"bob hears nothing: {stats}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_call_lines_name_their_call(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+) -> None:
+    """CALL-04: a reader of the CLI can tell which call a line belongs to."""
+    _ = topology, profile
+    alice = cli_pair["alice"]
+    bob = cli_pair["bob"]
+    await _connect_pair_sessions(alice, bob)
+
+    call_ids: list[int] = []
+    for text in ("Première appel", "Deuxième appel 📞"):
+        started_at, _bob_index = await _call_and_wait_connected_since(alice, bob, label=text)
+        await _send_ok(
+            bob,
+            "bob",
+            {
+                "cmd": "send_chat",
+                "args": {"contact_id": "alice", "text": text, "attachments": []},
+            },
+        )
+        received = await _wait_for_message_since(
+            alice,
+            started_at,
+            lambda message: message.get("type") == "message_received",
+            timeout=20.0,
+            description=f"alice receives {text}",
+        )
+        await _send_ok(bob, "bob", {"cmd": "end_call", "args": {}})
+        await _wait_for_message_since(
+            alice,
+            started_at,
+            lambda message: _is_call_state(message, "CallEnded"),
+            timeout=20.0,
+            description=f"alice CallEnded of {text}",
+        )
+        named = {
+            message["call_id"]
+            for message in alice.stdout_lines()[started_at:]
+            if message.get("type") in ("call_state", "message_received")
+        }
+        assert received["text"] == text
+        assert len(named) == 1, f"the lines of one call name {named}"
+        call_ids += named
+
+    assert call_ids[0] < call_ids[1], call_ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
 async def test_room_peer_hard_crash_relaunch_and_rejoin(
     room_cli_four: RoomCliGroup,
     profile: NetworkProfile,
@@ -1775,6 +1867,10 @@ async def test_session_client_disappears_and_reappears(
     assert not _has_error_event(bob_after_restart)
 
 
+# How long a CLI may take to answer a command that waits for nothing.
+START_MANAGER_ACK_BOUND_SECONDS = 10.0
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
 async def test_start_manager_ack_precedes_active_event(
@@ -1800,31 +1896,27 @@ async def test_start_manager_ack_precedes_active_event(
         await actor.start()
         await _set_identity_on_actor(actor, _generate_identity())
 
-        loop = asyncio.get_running_loop()
-        ack_start = loop.time()
-        ack = await actor.send({"cmd": "start_manager", "args": {}})
-        ack_elapsed = loop.time() - ack_start
-
+        # Nothing reaches the relay, so the manager cannot become active, and the ack
+        # must not wait for it.
+        await topology.cut(namespace)
+        try:
+            ack = await asyncio.wait_for(
+                actor.send({"cmd": "start_manager", "args": {}}),
+                timeout=START_MANAGER_ACK_BOUND_SECONDS,
+            )
+        except asyncio.TimeoutError as error:
+            raise AssertionError(
+                "start_manager was not acked while the manager could not become active; "
+                "the wait-for-active path appears to have been restored"
+            ) from error
+        finally:
+            await topology.restore(namespace)
         assert ack.get("ok") is True, f"start_manager ack failed: {ack}"
 
-        active_event = await actor.expect_event(
+        await actor.expect_event(
             lambda event: _manager_state_from_event(event) == "Active",
             timeout=30.0,
         )
-        active_elapsed = loop.time() - ack_start
-
-        assert active_elapsed > ack_elapsed, (
-            "manager_active Active was observed before the start_manager ack, "
-            "indicating start_manager blocked until Active. "
-            f"ack_elapsed={ack_elapsed:.3f}s, active_elapsed={active_elapsed:.3f}s"
-        )
-        assert ack_elapsed < 1.0, (
-            f"start_manager ack took {ack_elapsed:.3f}s — the manager spawn "
-            "should return near-instantly; the wait-for-active path appears to "
-            "have been restored"
-        )
-
-        _ = active_event
     finally:
         await actor.terminate()
 
@@ -2031,11 +2123,20 @@ async def _double_hang_up(alice: CliProcess, bob: CliProcess, offset: float | No
     await bob_hang_up
 
 
-def _assert_no_call_ended_since(actor_name: str, actor: CliProcess, start_index: int) -> None:
+def _assert_call_not_ended(actor_name: str, actor: CliProcess, start_index: int) -> None:
+    """The call that connected after start_index has not ended.
+
+    The CallEnded of an earlier call can arrive after the next call has
+    started, so only the CallEnded of this call's id counts.
+    """
+    messages = actor.stdout_lines()[start_index:]
+    connected = next(message for message in messages if _is_call_state(message, "Connected"))
     ended = [
         message
-        for message in actor.stdout_lines()[start_index:]
-        if message.get("kind") == "event" and _is_call_state(message, "CallEnded")
+        for message in messages
+        if message.get("kind") == "event"
+        and _is_call_state(message, "CallEnded")
+        and message.get("call_id") == connected["call_id"]
     ]
     assert not ended, f"{actor_name} call ended without a hang-up: {ended}"
 
@@ -2051,18 +2152,6 @@ def _assert_only_in_call_chat_delivered(bob: CliProcess) -> None:
         "call was active must never be delivered into a later call "
         f"(protocol_transport-2). received={received}"
     )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
-async def test_call_stop_session_during_active_call(
-    topology: TopologyManager,
-    cli_pair: dict[str, CliProcess],
-    profile: NetworkProfile,
-) -> None:
-    """state_lifecycle-2: stop_session under an active call emits CallEnded."""
-    _ = topology, profile
-    await _run_scenario("call_stop_session_during_active_call.yaml", cli_pair)
 
 
 @pytest.mark.asyncio
@@ -2105,8 +2194,247 @@ async def test_call_double_hang_up_then_next_call_connects(
         alice, bob, label="the final call after the double hang-ups"
     )
     await asyncio.sleep(3.0)
-    _assert_no_call_ended_since("alice", alice, alice_index)
-    _assert_no_call_ended_since("bob", bob, bob_index)
+    _assert_call_not_ended("alice", alice, alice_index)
+    _assert_call_not_ended("bob", bob, bob_index)
+
+
+async def _connect_with_parked_winning_dial(
+    actors: dict[str, CliProcess],
+) -> tuple[tuple[str, CliProcess], tuple[str, CliProcess]]:
+    """Connects the pair on the dial of the peer that sorts last. The dial of the other one,
+    which wins against it, waits until `session_connecting` is released. Returns the winner
+    and the loser."""
+    winner, loser = sorted(actors.items(), key=lambda item: item[1].identity_peer_id)
+    winner_name, winner_cli = winner
+    loser_name, loser_cli = loser
+    winner_index = len(winner_cli.stdout_lines())
+    loser_index = len(loser_cli.stdout_lines())
+    await _add_contact(winner_cli, loser_name, loser_cli.identity_peer_id)
+    await _add_contact(loser_cli, winner_name, winner_cli.identity_peer_id)
+    await _arm_stall(winner_cli, winner_name, "session_connecting", loser_name)
+    start = {"cmd": "start_session", "args": {"contact_id": loser_name}}
+    await _send_ok(winner_cli, winner_name, start)
+    await _wait_for_stall(winner_cli, winner_index, "session_connecting", loser_name)
+    start = {"cmd": "start_session", "args": {"contact_id": winner_name}}
+    await _send_ok(loser_cli, loser_name, start)
+    for name, actor, index, peer in (
+        (winner_name, winner_cli, winner_index, loser_cli),
+        (loser_name, loser_cli, loser_index, winner_cli),
+    ):
+        await _wait_for_message_since(
+            actor,
+            index,
+            lambda message, peer=peer: _is_session_status(
+                message, peer.identity_peer_id, "Connected"
+            ),
+            timeout=45.0,
+            description=f"{name} session on the losing dial",
+        )
+    return winner, loser
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_hang_up_during_a_network_cut_stops_the_ringing(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+) -> None:
+    """The caller hangs up while nothing it sends arrives, and a new connection is about to
+    replace the one that rings. Whichever of them gets through first, the callee must stop
+    ringing well before the offer expires by itself."""
+    _ = profile
+    (caller_name, caller), (callee_name, callee) = await _connect_with_parked_winning_dial(
+        cli_pair
+    )
+    callee_index = len(callee.stdout_lines())
+    await _send_ok(
+        caller, caller_name, {"cmd": "start_call", "args": {"contact_id": callee_name}}
+    )
+    prompt = await _wait_for_message_since(
+        callee,
+        callee_index,
+        lambda message: message.get("type") == "accept_call_prompt",
+        timeout=20.0,
+        description="the callee rings",
+    )
+    rings_since = asyncio.get_running_loop().time()
+
+    await topology.cut(caller.namespace)
+    await _send_ok(caller, caller_name, {"cmd": "end_call", "args": {}})
+    await _release_stall(caller, caller_name, "session_connecting")
+    await asyncio.sleep(1.0)
+    await topology.restore(caller.namespace)
+
+    await _wait_for_message_since(
+        callee,
+        callee_index,
+        lambda message: message.get("type") == "accept_call_canceled"
+        and message.get("request_id") == prompt["request_id"],
+        timeout=20.0,
+        description="the callee stops ringing",
+    )
+    rang_for = asyncio.get_running_loop().time() - rings_since
+    assert rang_for < 8.0, f"the callee rang for {rang_for:.1f}s, until its offer expired"
+
+    # Nothing of the call is left on either side.
+    await _call_and_wait_connected_since(
+        cli_pair["alice"], cli_pair["bob"], label="the call after the hang-up"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_hang_up_right_before_a_manager_restart_stops_the_ringing(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+) -> None:
+    """Saving network settings restarts the caller's manager, also just after a hang-up."""
+    _ = profile
+    # The caller's key sorts first, so its new connection replaces the one the callee still
+    # holds from before the restart. The other way round, the callee would keep the stale
+    # connection, which nobody answers on, until it times out.
+    (caller_name, caller), (callee_name, callee) = sorted(
+        cli_pair.items(), key=lambda item: item[1].identity_peer_id
+    )
+    await _connect_pair_sessions(cli_pair["alice"], cli_pair["bob"])
+    loop = asyncio.get_running_loop()
+    # The app pauses a caller that gives up on more calls in a row.
+    for round_index in range(3):
+        callee_index = len(callee.stdout_lines())
+        await _send_ok(
+            caller, caller_name, {"cmd": "start_call", "args": {"contact_id": callee_name}}
+        )
+        prompt = await _wait_for_message_since(
+            callee,
+            callee_index,
+            lambda message: message.get("type") == "accept_call_prompt",
+            timeout=30.0,
+            description=f"the callee rings in round {round_index}",
+        )
+        rings_since = loop.time()
+
+        # Nothing the caller sends arrives until its old endpoint is closed, so the session
+        # that rings cannot deliver the hang-up, not even by a retransmission. Only the
+        # restarted manager can.
+        await topology.cut(caller.namespace)
+        await topology.reset_tcp(caller.namespace)
+        await _send_ok(caller, caller_name, {"cmd": "end_call", "args": {}})
+        caller_index = len(caller.stdout_lines())
+        restart = _start_teardown(caller, {"cmd": "restart_manager", "args": {}})
+        # The next manager starts once the previous one has closed its endpoint.
+        await _wait_for_message_since(
+            caller,
+            caller_index,
+            lambda message: _manager_state_from_event(message) == "Starting",
+            timeout=10.0,
+            description=f"the caller's next manager starts in round {round_index}",
+        )
+        await topology.allow_tcp(caller.namespace)
+        await topology.restore(caller.namespace)
+        await _expect_teardown_ack(
+            restart,
+            caller_name,
+            "restart_manager",
+            finding="FIX-13",
+            situation=f"in round {round_index}",
+        )
+
+        await _wait_for_message_since(
+            callee,
+            callee_index,
+            lambda message: message.get("type") == "accept_call_canceled"
+            and message.get("request_id") == prompt["request_id"],
+            timeout=20.0,
+            description=f"the callee stops ringing in round {round_index}",
+        )
+        rang_for = loop.time() - rings_since
+        # An offer expires by itself after ten seconds.
+        assert rang_for < 8.0, (
+            f"the callee rang for {rang_for:.1f}s in round {round_index}, until the offer expired"
+        )
+
+
+# When the peer hangs up after both users have called each other, while the winning
+# connection takes over. The outcome depends on what arrives first.
+CROSSED_HANG_UP_OFFSETS = (0.0, 0.01, 0.05, 0.2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hang_up_after", CROSSED_HANG_UP_OFFSETS)
+@pytest.mark.parametrize("profile", [NETWORK_PROFILES[0]], ids=lambda profile: profile.name)
+async def test_hang_up_on_crossed_calls_leaves_nobody_in_a_call_alone(
+    topology: TopologyManager,
+    cli_pair: dict[str, CliProcess],
+    profile: NetworkProfile,
+    hang_up_after: float,
+) -> None:
+    """Both users call each other while the connection is replaced, and one hangs up. The other
+    one's call either ends or rings at the first one, who can take it."""
+    _ = topology, profile
+    (staying_name, staying), (leaving_name, leaving) = await _connect_with_parked_winning_dial(
+        cli_pair
+    )
+    staying_index = len(staying.stdout_lines())
+    await asyncio.gather(
+        _send_ok(
+            staying, staying_name, {"cmd": "start_call", "args": {"contact_id": leaving_name}}
+        ),
+        _send_ok(
+            leaving, leaving_name, {"cmd": "start_call", "args": {"contact_id": staying_name}}
+        ),
+    )
+    await _release_stall(staying, staying_name, "session_connecting")
+    await asyncio.sleep(hang_up_after)
+    leaving_index = len(leaving.stdout_lines())
+    await _send_ok(leaving, leaving_name, {"cmd": "end_call", "args": {}})
+
+    def open_prompt() -> dict | None:
+        """The prompt that no later message closed."""
+        messages = leaving.stdout_lines()[leaving_index:]
+        closed = {
+            message.get("request_id")
+            for message in messages
+            if message.get("type") == "accept_call_canceled"
+        }
+        for message in messages:
+            if message.get("type") == "accept_call_prompt" and message["request_id"] not in closed:
+                return message
+        return None
+
+    def outcome() -> str | None:
+        if open_prompt() is not None:
+            return "rings"
+        for message in staying.stdout_lines()[staying_index:]:
+            if message.get("kind") == "event" and _is_call_state(message, "CallEnded"):
+                return "ended"
+        return None
+
+    # An offer that nobody answers ends after twelve seconds.
+    deadline = asyncio.get_running_loop().time() + 20.0
+    while (result := outcome()) is None:
+        assert asyncio.get_running_loop().time() < deadline, (
+            f"{staying_name} is in a call that {leaving_name} left: "
+            f"{staying.stdout_lines()[staying_index:][-10:]}"
+        )
+        await asyncio.sleep(0.05)
+    if result == "rings":
+        prompt = open_prompt()
+        assert prompt is not None, f"{leaving_name} stopped ringing"
+        accept = {"request_id": prompt["request_id"], "accept": True}
+        await _send_ok(leaving, leaving_name, {"cmd": "accept_call", "args": accept})
+        for name, actor, index in (
+            (staying_name, staying, staying_index),
+            (leaving_name, leaving, leaving_index),
+        ):
+            await _wait_for_message_since(
+                actor,
+                index,
+                lambda message: _is_call_state(message, "Connected"),
+                timeout=20.0,
+                description=f"{name} connects the call that goes on",
+            )
 
 
 @pytest.mark.asyncio

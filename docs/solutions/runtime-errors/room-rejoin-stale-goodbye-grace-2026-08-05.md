@@ -79,7 +79,7 @@ costs 500ms in a background negotiation task.
 The deterministic regression test
 (`stale_room_goodbye_during_rejoin_negotiation_survives_until_peer_affirms`)
 parks the callee's first room controller inside its `Connected` callback
-(`ConnectedCallbackGate`) before it admits the session handshake, so the
+(`CallbackSpec::connected_gate`) before it admits the session handshake, so the
 callee's session task waits on admission without reading its stream. The caller
 ends and rejoins; the callee's `end_call` then abandons the parked callback and
 its handshake writes the gen-1 goodbye straight into the caller's parked gen-2

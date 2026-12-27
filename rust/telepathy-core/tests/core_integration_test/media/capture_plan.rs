@@ -122,24 +122,16 @@ impl AudioHost for TwoMicrophones {
     type InputStream = ();
     type OutputStream = ();
 
-    fn list_input_devices(&self) -> Result<Vec<AudioDeviceInfo>, DeviceError> {
-        Ok(vec![AudioDeviceInfo {
-            name: "Headset".into(),
-            id: HEADSET.into(),
-        }])
-    }
-
-    fn list_output_devices(&self) -> Result<Vec<AudioDeviceInfo>, DeviceError> {
-        Ok(vec![AudioDeviceInfo {
-            name: "Speakers".into(),
-            id: "speakers".into(),
-        }])
-    }
-
     fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
         Ok(AudioDeviceList {
-            input_devices: self.list_input_devices()?,
-            output_devices: self.list_output_devices()?,
+            input_devices: vec![AudioDeviceInfo {
+                name: "Headset".into(),
+                id: HEADSET.into(),
+            }],
+            output_devices: vec![AudioDeviceInfo {
+                name: "Speakers".into(),
+                id: "speakers".into(),
+            }],
         })
     }
 
@@ -159,10 +151,6 @@ impl AudioHost for TwoMicrophones {
             .unwrap()
             .push((device.map(str::to_owned), rate));
         Ok(rate)
-    }
-
-    fn output_sample_rate(&self, _: Option<&str>) -> Result<u32, DeviceError> {
-        Ok(DEFAULT_SAMPLE_RATE)
     }
 
     fn open_input(

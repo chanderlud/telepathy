@@ -377,6 +377,47 @@ async fn cancelling_the_first_stop_waiter_still_releases_the_session_after_join(
     assert!(sessions.start_local(launch.descriptor()).await.is_some());
 }
 
+/// The peer stops its share and offers another before the player of the first one has
+/// exited. The new offer waits for the place. It is not refused.
+#[tokio::test]
+async fn an_offer_that_follows_a_stop_waits_for_the_stopping_player() {
+    let (sessions, _events) = sessions();
+    let (old, new) = (VideoSessionId::new(), VideoSessionId::new());
+    let descriptor = display(1280, 720);
+    let launch = sessions.admit(old, descriptor).await.unwrap();
+    let (release, released) = oneshot::channel::<()>();
+    let player = async move {
+        released.await.unwrap();
+        VideoTerminalReason::Stopped
+    };
+    assert!(sessions.install(&launch, player).await);
+    assert_eq!(
+        sessions.offer_admission(new, descriptor).await,
+        OfferAdmission::Unavailable,
+        "a running share keeps its place"
+    );
+
+    let stopping = sessions.begin_stop(old, VideoTerminalReason::Stopped).await;
+    assert!(stopping.unwrap().is_first());
+
+    assert_eq!(
+        sessions.offer_admission(new, descriptor).await,
+        OfferAdmission::Open
+    );
+    assert_eq!(
+        sessions.admit(new, descriptor).await.unwrap_err(),
+        OfferAdmission::Unavailable,
+        "two players never run for one source"
+    );
+    let mut vacated = std::pin::pin!(sessions.receiver_vacated(descriptor.source()));
+    assert!(futures_util::poll!(&mut vacated).is_pending());
+    release.send(()).unwrap();
+    timeout(Duration::from_secs(2), vacated)
+        .await
+        .expect("the place is free once the player has exited");
+    assert!(sessions.admit(new, descriptor).await.is_ok());
+}
+
 #[tokio::test]
 async fn concurrent_stops_wait_for_one_join_and_emit_once() {
     let (sessions, mut events) = sessions();

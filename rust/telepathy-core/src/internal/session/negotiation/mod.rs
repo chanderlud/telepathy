@@ -1,38 +1,41 @@
 //! Call negotiation on an idle session: incoming offers, outgoing offers and
 //! the dispatch of a negotiated call into a direct call or a room handshake.
 
+mod crossing;
 mod incoming;
 mod outgoing;
 
+pub(super) use crossing::{CallKind, Refusal, VoidOffers, refusal_for};
+use crossing::{Offering, OfferingStep};
 pub(super) use incoming::IncomingCallArgs;
-pub(super) use outgoing::OutgoingCallArgs;
+pub(super) use outgoing::{OutgoingCallArgs, OutgoingLeg};
 
 use super::idle::SessionIo;
 use crate::internal::Result;
 use crate::internal::call::CallClose;
-use crate::internal::call::slot::{CallSlotSnapshot, CallSlotState, PendingDirectCallSlot};
-use crate::internal::callbacks::CoreCallbacks;
+use crate::internal::call::slot::CallId;
 use crate::internal::directory::collision::should_keep_new_session;
-use crate::internal::directory::{DirectoryHandle, ReplacementProgress};
+use crate::internal::directory::{DirectoryHandle, Replacement};
 use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage};
 use crate::internal::room::RoomIdentity;
+use crate::internal::session::SessionState;
 use crate::internal::session::Sessions;
-use crate::internal::session::{ControlWriter, SessionState};
 use iroh::PublicKey;
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
+use tokio::select;
 #[cfg(not(target_family = "wasm"))]
-use tokio::time::{Instant, interval, timeout};
+use tokio::time::{Instant, sleep_until, timeout};
+use tracing::debug;
 use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
 #[cfg(target_family = "wasm")]
-use wasmtimer::tokio::{interval, timeout};
+use wasmtimer::tokio::{sleep_until, timeout};
 
-impl<C, H> Sessions<C, H>
+impl<H> Sessions<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     /// The early state an offer or an answer announces. A room leg announces the
@@ -42,10 +45,10 @@ where
         io: &SessionIo<'_>,
         peer: PublicKey,
         room: Option<RoomIdentity>,
-        owner: Option<CallSlotSnapshot>,
+        call: Option<CallId>,
     ) -> Result<Option<EarlyCallState>> {
         let Some(room) = room else {
-            return self.calls.setup(peer, owner).await.map(Some);
+            return self.calls.setup(peer, call).await.map(Some);
         };
         let capture = self
             .rooms
@@ -69,7 +72,7 @@ where
     pub(super) async fn perform_call_handshake_dispatch(
         &self,
         io: &mut SessionIo<'_>,
-        pending_slot: &mut Option<PendingDirectCallSlot>,
+        call: Option<CallId>,
         call_state: EarlyCallState,
         expected_room: Option<RoomIdentity>,
         accepted_offer: Option<u64>,
@@ -89,10 +92,16 @@ where
             ))
             .await?;
             Ok(HandshakeDispatch::Completed)
-        } else if let Some(_slot) = pending_slot.take() {
-            match Box::pin(self.calls.call_handshake(io, call_state, accepted_offer)).await {
+        } else if let Some(call) = call {
+            match Box::pin(
+                self.calls
+                    .call_handshake(io, call, call_state, accepted_offer),
+            )
+            .await
+            {
                 Ok(CallClose::Ended) => Ok(HandshakeDispatch::Completed),
                 Ok(CallClose::SessionLost) => Ok(HandshakeDispatch::SessionLost),
+                Ok(CallClose::OfferWithdrawn) => Ok(HandshakeDispatch::OfferWithdrawn),
                 Err(error) if error.is_session_stopped() => Ok(HandshakeDispatch::SessionStopped),
                 Err(error) => Err(error),
             }
@@ -121,31 +130,57 @@ where
         _ = timeout(WINNING_DIAL_WAIT, directory.dials().wait_landed(peer)).await;
     }
 
-    /// Briefly waits for a collision replacement for `peer` to materialize while a
-    /// pending outgoing call could still be re-driven. An installed replacement
-    /// (`Replaced`) and a freshly registered deferred candidate
-    /// (`CandidateRegistered`) both stop the wait promptly.
+    /// Applies the peer's withdrawal of its own offer `offer_id`. It names an offer whose
+    /// prompt is parked for a replacement session, one this side holds a call for, or one
+    /// not yet seen here (its Hello may still be in flight on another connection). A call
+    /// this side offered is not that offer and is left alone.
+    pub(in crate::internal::session) fn peer_withdrew_offer(
+        &self,
+        directory: &DirectoryHandle,
+        peer: PublicKey,
+        offer_id: u64,
+    ) {
+        debug!(event = "peer_withdrew_offer", peer.id = %peer, offer.id = offer_id);
+        directory.withdraw_incoming(peer, offer_id);
+    }
+
+    /// Waits until `deadline` for a collision replacement for `peer` to materialize
+    /// while the pending outgoing `call` could still be re-driven. An installed
+    /// replacement (`Replaced`) and a deferred candidate (`CandidateRegistered`) both
+    /// stop the wait at once, as does the end of that call.
+    ///
+    /// Each look is one directory turn that also subscribes to the next change, so
+    /// nothing that arrives between two looks is missed. With `claim_terminal` the
+    /// candidate reported here has taken on the call's end in that same turn.
     pub(in crate::internal::session) async fn wait_for_pending_outgoing_replacement(
         &self,
         directory: &DirectoryHandle,
         peer: PublicKey,
         session_id: Uuid,
+        call: CallId,
         deadline: Instant,
+        claim_terminal: bool,
     ) -> PendingOutgoingWait {
-        let mut poll = interval(PENDING_OUTGOING_REPLACEMENT_POLL);
         loop {
-            poll.tick().await;
-            match directory.replacement_progress(peer, session_id).await {
-                ReplacementProgress::Replaced => return PendingOutgoingWait::Replaced,
-                ReplacementProgress::CandidateRegistered => {
+            let mut changes = match directory
+                .replacement_for(peer, session_id, claim_terminal)
+                .await
+            {
+                Some(Replacement::Replaced) => return PendingOutgoingWait::Replaced,
+                Some(Replacement::Candidate) => {
                     return PendingOutgoingWait::CandidateRegistered;
                 }
-                ReplacementProgress::None => {}
-            }
-            if !matches!(self.call_slot.current(), CallSlotState::PendingOutgoing)
-                || Instant::now() >= deadline
-            {
-                return PendingOutgoingWait::Elapsed;
+                Some(Replacement::Wait(changes)) => changes,
+                None => return PendingOutgoingWait::Elapsed,
+            };
+            select! {
+                changed = changes.changed() => {
+                    if changed.is_err() {
+                        return PendingOutgoingWait::Elapsed;
+                    }
+                }
+                _ = self.call_slot.wait_until_over(call) => return PendingOutgoingWait::Elapsed,
+                _ = sleep_until(deadline) => return PendingOutgoingWait::Elapsed,
             }
         }
     }
@@ -156,12 +191,13 @@ pub(super) enum HandshakeDispatch {
     Completed,
     /// The call ran and ended because its session went away.
     SessionLost,
+    /// The peer withdrew the crossing offer. The user's own call goes on.
+    OfferWithdrawn,
     SessionStopped,
 }
 
 pub(in crate::internal::session) const PENDING_OUTGOING_REPLACEMENT_GRACE: Duration =
     Duration::from_millis(500);
-const PENDING_OUTGOING_REPLACEMENT_POLL: Duration = Duration::from_millis(10);
 
 /// How long a HelloAck is held for our own collision-winning dial to land or fail.
 const WINNING_DIAL_WAIT: Duration = Duration::from_secs(5);
@@ -187,19 +223,4 @@ fn session_stopped_goodbye(state: &SessionState) -> ProtocolMessage {
         GoodbyeReason::SessionStopped
     };
     ProtocolMessage::Goodbye { reason }
-}
-
-/// Sends a session-stopped `Goodbye` and releases this negotiation's pending generation.
-pub(super) async fn abort_negotiation_session_stopped(
-    directory: &DirectoryHandle,
-    peer: PublicKey,
-    state: &SessionState,
-    send: &mut ControlWriter,
-    pending_slot: &mut Option<PendingDirectCallSlot>,
-) -> Result<()> {
-    _ = send.enqueue(&session_stopped_goodbye(state));
-    directory
-        .release_pending(peer, state.id, pending_slot)
-        .await?;
-    Ok(())
 }

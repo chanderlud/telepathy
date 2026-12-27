@@ -386,6 +386,32 @@ mod tests {
     }
 
     #[test]
+    fn cli_runtime_has_the_configured_worker_budget() {
+        let _env = EnvVarGuard::clear("TELEPATHY_CLI_WORKER_THREADS");
+        let mut args = base_args();
+        let default = parse_args(args.clone()).unwrap();
+        assert_eq!(
+            build_runtime(default.worker_threads)
+                .unwrap()
+                .metrics()
+                .num_workers(),
+            2,
+            "the default CLI runtime keeps two workers"
+        );
+
+        args.extend(["--worker-threads".to_string(), "6".to_string()]);
+        let wide = parse_args(args).unwrap();
+        assert_eq!(
+            build_runtime(wide.worker_threads)
+                .unwrap()
+                .metrics()
+                .num_workers(),
+            6,
+            "the CLI runtime uses the requested worker count"
+        );
+    }
+
+    #[test]
     fn worker_threads_must_be_a_positive_integer() {
         let unset = EnvVarGuard::clear("TELEPATHY_CLI_WORKER_THREADS");
         for value in ["0", "-2", "two", "", "１"] {

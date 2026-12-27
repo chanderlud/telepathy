@@ -41,21 +41,21 @@ use crate::sea::decoder::SeaDecoder;
 use atomic_float::AtomicF32;
 use nnnoiseless::FRAME_SIZE;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 /// Configuration for an audio output stream. Prefer [`AudioOutputBuilder`].
-pub struct AudioOutputConfig {
+struct AudioOutputConfig {
     /// Output device ID; `None` selects the system default.
-    pub device_id: Option<String>,
+    device_id: Option<String>,
     /// Remote (source) sample rate. The processor resamples to the device's
     /// native rate as needed.
-    pub sample_rate: u32,
+    sample_rate: u32,
     /// Output gain. 1.0 = unity; values < 1.0 attenuate, > 1.0 amplify.
-    pub volume: f32,
+    volume: f32,
     /// When true, the SEA codec decodes incoming frames.
-    pub codec_enabled: bool,
+    codec_enabled: bool,
     /// Stream-error callback; `None` falls back to a default log path.
-    pub error_callback: Option<StreamErrorCallback>,
+    error_callback: Option<StreamErrorCallback>,
 }
 
 impl Default for AudioOutputConfig {
@@ -169,8 +169,7 @@ where
     /// and have the changes immediately affect audio playback.
     ///
     /// Use this when you need to share deafen control with other components,
-    /// such as a core state manager. The deafened state can still be controlled
-    /// via the handle's `deafen()` and `undeafen()` methods after building.
+    /// such as a core state manager.
     pub fn deafened_shared(mut self, deafened: &Arc<AtomicBool>) -> Self {
         self.shared_deafened = Some(deafened.clone());
         self
@@ -267,8 +266,7 @@ where
             .source
             .ok_or(Error::Config(ConfigError::MissingDataSource))?;
 
-        let state =
-            OutputProcessorState::new(&output_volume, rms_sender, &deafened, loss_sender.clone());
+        let state = OutputProcessorState::new(&output_volume, rms_sender, &deafened, loss_sender);
 
         let decoder = if self.config.codec_enabled {
             Some(SeaDecoder::new(SeaFileHeader {
@@ -298,9 +296,6 @@ where
         Ok(AudioOutputHandle {
             _stream: Some(stream),
             _processor_handle: Some(processor_handle),
-            output_volume,
-            deafened,
-            loss_sender,
         })
     }
 }
@@ -313,48 +308,9 @@ impl Default for AudioOutputBuilder<Box<dyn AudioDataSource>> {
 
 /// Handle to a running audio output stream.
 ///
-/// All control methods (`deafen`, `undeafen`, `set_volume`, …) are thread-safe
-/// via the underlying atomics. Dropping the handle closes the stream. The
-/// processor thread ends on its own once the source closes.
+/// Dropping the handle closes the stream. The processor thread ends on its own
+/// once the source closes.
 pub struct AudioOutputHandle<S> {
     _stream: Option<S>,
     _processor_handle: Option<JoinHandle<()>>,
-    output_volume: Arc<AtomicF32>,
-    deafened: Arc<AtomicBool>,
-    loss_sender: Arc<AtomicUsize>,
-}
-
-impl<S> AudioOutputHandle<S> {
-    /// Deafens the audio output.
-    ///
-    /// When deafened, incoming audio data will be discarded and no sound
-    /// will be played.
-    pub fn deafen(&self) {
-        self.deafened.store(true, Relaxed);
-    }
-
-    /// Undeafens the audio output.
-    pub fn undeafen(&self) {
-        self.deafened.store(false, Relaxed);
-    }
-
-    /// Returns whether the output is currently deafened.
-    pub fn is_deafened(&self) -> bool {
-        self.deafened.load(Relaxed)
-    }
-
-    /// Sets the output volume multiplier.
-    pub fn set_volume(&self, volume: f32) {
-        self.output_volume.store(volume, Relaxed);
-    }
-
-    /// Gets the current output volume multiplier.
-    pub fn volume(&self) -> f32 {
-        self.output_volume.load(Relaxed)
-    }
-
-    /// Gets the loss receiver
-    pub fn loss_receiver(&self) -> Arc<AtomicUsize> {
-        self.loss_sender.clone()
-    }
 }

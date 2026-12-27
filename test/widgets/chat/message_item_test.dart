@@ -6,7 +6,6 @@ import 'package:telepathy/widgets/chat/message_item.dart';
 
 import '../../support/test_page.dart';
 import '../home/support/layout_harness.dart' show Harness;
-import 'support/fake_chat_message.dart';
 
 const String _longMessage =
     'Heads-up: overlay colours on Windows still look washed out with HDR '
@@ -18,12 +17,10 @@ const String _longMessage =
 Widget _message(String text, {required bool isSender}) {
   return MessageItem(
     entry: ChatEntry(
-      FakeChatMessage(
-        text: text,
-        senderPeerId: isSender ? 'me' : 'ada-lovelace',
-        time: '14:06',
-      ),
-      const <ChatAttachment>[],
+      text: text,
+      time: '14:06',
+      sent: isSender,
+      attachments: const <ChatAttachment>[],
     ),
     isSender: isSender,
     onShowAttachmentMenu: (_, __) {},

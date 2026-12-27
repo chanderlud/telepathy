@@ -1,22 +1,22 @@
 //! One controller owns a room generation from input setup through teardown.
 use super::{
-    ROOM_TASK_JOIN_TIMEOUT, RoomController, RoomTaskOutcome, abort_room_task,
-    join_room_io_tasks_bounded, join_room_task_bounded, record_room_terminal_error, timeout,
+    ROOM_TASK_JOIN_TIMEOUT, RoomController, RoomTaskOutcome, join_room_io_tasks_bounded,
+    join_room_task_bounded, record_room_terminal_error, timeout,
 };
 use crate::internal::Result;
-use crate::internal::callbacks::CoreCallbacks;
+use crate::internal::call::slot::EndNotice;
 use crate::internal::error::{CALL_END_GENERIC, CallEndMessage, Error};
-#[cfg(target_os = "ios")]
-use crate::internal::media::audio::{configure_audio_session, deactivate_audio_session};
+use crate::internal::frontend_events::Observation;
 use crate::internal::media::connections::{
     DynamicConnection, SharedConnections, audio_input, audio_output,
 };
 use crate::internal::media::{
-    StatisticsCollectorState, audio::OutputHelper, statistics::statistics_collector,
+    StatisticsCollectorState,
+    audio::{AudioSession, OutputHelper},
+    statistics::statistics_collector,
 };
 use crate::internal::messages::{GoodbyeReason, RoomControl, RoomJoinAdmission, RoomMessage};
 use crate::internal::runtime::{JoinHandle, spawn_task};
-use crate::overlay::CONNECTED;
 use crate::types::CallState;
 use futures_util::FutureExt;
 use iroh::PublicKey;
@@ -35,10 +35,38 @@ use tracing::{debug, error, info, instrument, warn};
 
 struct RoomConnection<O> {
     connection: Connection,
+    /// Tells this leg from an earlier one on the same connection, which a member that
+    /// left the room and rejoined on its session had.
+    leg: u64,
     _output: OutputHelper<O>,
     handle: JoinHandle<Result<()>>,
     cancel: CancellationToken,
     terminal_sender: UnboundedSender<RoomControl>,
+}
+
+/// Takes the leg `connection_id` out of the room and waits for its output task. With
+/// a `close_reason` its connection is closed, which ends the member's session. Without
+/// one the session stays, so the member can rejoin on it. Returns whether the room had
+/// the leg, or the error of a task whose failure ends the room.
+async fn retire_leg<O>(
+    connections: &mut HashMap<usize, RoomConnection<O>>,
+    senders: &SharedConnections,
+    connection_id: usize,
+    event_kind: &'static str,
+    close_reason: Option<&'static [u8]>,
+) -> Result<bool> {
+    let Some(mut leg) = connections.remove(&connection_id) else {
+        return Ok(false);
+    };
+    senders.remove(&leg.connection);
+    leg.cancel.cancel();
+    if let Some(reason) = close_reason {
+        leg.connection.close(VarInt::from_u32(0), reason);
+    }
+    match join_room_task_bounded(&mut leg.handle, "room_output", event_kind).await {
+        RoomTaskOutcome::PeerLocal => Ok(true),
+        RoomTaskOutcome::Terminal(error) => Err(error),
+    }
 }
 
 /// Resource-owning tasks registered before each cancellable wait.
@@ -47,14 +75,14 @@ struct RoomWorkers<O> {
     connections: HashMap<usize, RoomConnection<O>>,
     statistics_handle: Option<JoinHandle<()>>,
     terminal_error: Option<Error>,
+    audio_session: Option<AudioSession>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 enum RoomControllerOutcome {
     Silent,
-    /// Terminal room observation. The `message` is emitted from the outer
-    /// controller task AFTER `cleanup_room_controller` has released
-    /// `room_state` and the call slot.
+    /// Terminal room observation. `cleanup_room_controller` reports the `message` as it
+    /// releases the call slot, after `room_state`.
     Notify {
         message: String,
     },
@@ -67,17 +95,16 @@ impl RoomControllerOutcome {
         }
     }
 
-    fn into_message(self) -> Option<String> {
+    fn into_notice(self) -> Option<EndNotice> {
         match self {
             RoomControllerOutcome::Silent => None,
-            RoomControllerOutcome::Notify { message } => Some(message),
+            RoomControllerOutcome::Notify { message } => Some((message, false)),
         }
     }
 }
 
-impl<C, H> RoomController<C, H>
+impl<H> RoomController<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     #[instrument(name = "room.controller", skip_all,
@@ -94,6 +121,7 @@ where
             connections: HashMap::new(),
             statistics_handle: None,
             terminal_error: None,
+            audio_session: None,
         };
         let stop_io = CancellationToken::new();
         let outcome = self
@@ -105,12 +133,9 @@ where
                 &mut workers,
             )
             .await;
-        self.cleanup_room_controller(&stop_io, workers).await;
+        self.cleanup_room_controller(&stop_io, workers, outcome)
+            .await;
         let _ = completion.send(());
-        // Emitted, never awaited: shutdown joins this task.
-        if let Some(message) = outcome.into_message() {
-            self.events.call_state(CallState::CallEnded(message, false));
-        }
     }
 
     async fn drive(
@@ -128,9 +153,7 @@ where
         if end_sessions.is_cancelled() || operation.is_cancelled() {
             return RoomControllerOutcome::Silent;
         }
-        // on ios the audio session must be configured
-        #[cfg(target_os = "ios")]
-        configure_audio_session();
+        workers.audio_session = Some(AudioSession::activate());
 
         // moves sockets to audio_input
         let connection_sender = SharedConnections::default();
@@ -138,16 +161,18 @@ where
         let statistics_state = StatisticsCollectorState::new(None);
         // tracks connection state for peers keyed by transport stable id
         let connections = &mut workers.connections;
+        // Numbers the legs, so an output task's completion retires only its own leg.
+        let mut next_leg: u64 = 0;
         let mut peer_connections: HashMap<PublicKey, usize> = HashMap::new();
         let (stream_error_sender, mut stream_error_receiver) = unbounded_channel();
         let mut stream_errors_open = true;
         let terminal_error = &mut workers.terminal_error;
         // Completion channel for per-peer output tasks. Each spawned
-        // `audio_output` signals its `connection_id` here on return so the
-        // controller can remove the entry promptly instead of leaving the
+        // `audio_output` signals its `connection_id` and leg here on return so
+        // the controller can remove the entry promptly instead of leaving the
         // handle dormant in the map.
         let (output_completion_tx, mut output_completion_rx) =
-            unbounded_channel::<(usize, Result<()>)>();
+            unbounded_channel::<(usize, u64, Result<()>)>();
         // Input task completion channel. The spawned input wrapper reports its
         // outcome here; a dropped sender (task panic before send) surfaces as
         // `RecvError`, letting the controller react to panics as well as clean
@@ -218,13 +243,14 @@ where
             Ok(())
         }));
 
+        let statistics = self.devices.controls.statistics_posts.begin();
         workers.statistics_handle = Some(spawn_task(statistics_collector(
             statistics_state.clone(),
-            self.callbacks.statistics_callback(),
+            self.events.clone(),
             stop_io.clone(),
             self.devices.controls.efficiency_mode.load(Relaxed),
             self.devices.controls.statistics_paused.clone(),
-            self.devices.controls.statistics_posts.clone(),
+            statistics.clone(),
         )));
 
         // kick the UI out of connecting mode
@@ -360,8 +386,23 @@ where
                                     break;
                                 }
                             };
+                            // Another session can have replaced this one while its speaker opened.
+                            let current = select! {
+                                _ = end_sessions.cancelled() => break,
+                                _ = operation.cancelled() => break,
+                                current = self.sessions.is_current(state.peer, session_id) => current,
+                            };
+                            if !current {
+                                info!(
+                                    event = "room_join_replaced_during_setup",
+                                    peer.id = %state.peer,
+                                    connection.id = connection_id
+                                );
+                                let _ = admission_sender.send(RoomJoinAdmission::Aborted);
+                                continue;
+                            }
                             if connections.is_empty() {
-                                CONNECTED.store(true, Relaxed);
+                                statistics.connected();
                                 if self.teardown_pending() {
                                     let _ = admission_sender.send(RoomJoinAdmission::Aborted);
                                     break;
@@ -369,6 +410,8 @@ where
                                 self.observe(CallState::Connected, stop_io);
                             }
                             connection_sender.push(connection.clone());
+                            let leg = next_leg;
+                            next_leg += 1;
                             // begin sending. The wrapper reports completion to
                             // `output_completion_rx` so the controller can
                             // retire the entry instead of leaving the handle
@@ -391,7 +434,7 @@ where
                                     output_sample_rate,
                                 )
                                 .await;
-                                let _ = completion_tx.send((connection_id, result));
+                                let _ = completion_tx.send((connection_id, leg, result));
                                 Ok(())
                             });
 
@@ -399,6 +442,7 @@ where
                                 connection_id,
                                 RoomConnection {
                                     connection,
+                                    leg,
                                     _output: helper,
                                     handle,
                                     cancel: output_cancel,
@@ -415,54 +459,43 @@ where
                                 } else {
                                     peer_connections.remove(&state.peer);
                                 }
-                                if let Some(mut installed) = connections.remove(&connection_id) {
-                                    connection_sender.remove(&installed.connection);
-                                    installed.cancel.cancel();
-                                    installed
-                                        .connection
-                                        .close(VarInt::from_u32(0), b"admission canceled");
-                                    match join_room_task_bounded(
-                                        &mut installed.handle,
-                                        "room_output",
-                                        "admission",
-                                    )
-                                    .await
-                                    {
-                                        RoomTaskOutcome::PeerLocal => {}
-                                        RoomTaskOutcome::Terminal(error) => {
-                                            *terminal_error = Some(error);
-                                            outcome = RoomControllerOutcome::generic_terminal();
-                                            break;
-                                        }
-                                    }
-                                }
-                                continue;
-                            }
-                            if let Some(old_connection_id) = previous_connection_id
-                                && old_connection_id != connection_id
-                                && let Some(old_connection) = connections.remove(&old_connection_id)
-                            {
-                                info!(
-                                    event = "room_duplicate_join_replacing_connection",
-                                    peer.id = %state.peer,
-                                    old.connection.id = old_connection_id,
-                                    new.connection.id = connection_id
-                                );
-                                connection_sender.remove(&old_connection.connection);
-                                old_connection.cancel.cancel();
-                                old_connection
-                                    .connection
-                                    .close(VarInt::from_u32(0), b"replaced");
-                                let mut old_handle = old_connection.handle;
-                                match join_room_task_bounded(
-                                    &mut old_handle,
-                                    "room_output",
-                                    "replacement",
+                                match retire_leg(
+                                    connections,
+                                    &connection_sender,
+                                    connection_id,
+                                    "admission",
+                                    Some(b"admission canceled"),
                                 )
                                 .await
                                 {
-                                    RoomTaskOutcome::PeerLocal => {}
-                                    RoomTaskOutcome::Terminal(error) => {
+                                    Ok(_) => continue,
+                                    Err(error) => {
+                                        *terminal_error = Some(error);
+                                        outcome = RoomControllerOutcome::generic_terminal();
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Some(old_connection_id) =
+                                previous_connection_id.filter(|old| *old != connection_id)
+                            {
+                                match retire_leg(
+                                    connections,
+                                    &connection_sender,
+                                    old_connection_id,
+                                    "replacement",
+                                    Some(b"replaced"),
+                                )
+                                .await
+                                {
+                                    Ok(true) => info!(
+                                        event = "room_duplicate_join_replacing_connection",
+                                        peer.id = %state.peer,
+                                        old.connection.id = old_connection_id,
+                                        new.connection.id = connection_id
+                                    ),
+                                    Ok(false) => {}
+                                    Err(error) => {
                                         *terminal_error = Some(error);
                                         outcome = RoomControllerOutcome::generic_terminal();
                                         break;
@@ -487,29 +520,26 @@ where
                                     }
                                     self.observe(CallState::RoomLeave(peer.to_string()), stop_io);
                                     peer_connections.remove(&peer);
-                                    if let Some(connection) = connections.remove(&connection_id) {
-                                        connection_sender.remove(&connection.connection);
-                                        connection.cancel.cancel();
-                                        let mut handle = connection.handle;
-                                        match join_room_task_bounded(
-                                            &mut handle,
-                                            "room_output",
-                                            "leave",
-                                        )
-                                        .await
-                                        {
-                                            RoomTaskOutcome::PeerLocal => {}
-                                            RoomTaskOutcome::Terminal(error) => {
-                                                *terminal_error = Some(error);
-                                                outcome = RoomControllerOutcome::generic_terminal();
-                                                break;
-                                            }
-                                        }
-                                        info!(
+                                    match retire_leg(
+                                        connections,
+                                        &connection_sender,
+                                        connection_id,
+                                        "leave",
+                                        None,
+                                    )
+                                    .await
+                                    {
+                                        Ok(true) => info!(
                                             event = "room_connection_cleaned_up",
                                             peer.id = %peer,
                                             connection.id = connection_id
-                                        );
+                                        ),
+                                        Ok(false) => {}
+                                        Err(error) => {
+                                            *terminal_error = Some(error);
+                                            outcome = RoomControllerOutcome::generic_terminal();
+                                            break;
+                                        }
                                     }
                                 }
                                 Some(active_connection_id) => {
@@ -541,30 +571,31 @@ where
                     break;
                 }
                 completion = output_completion_rx.recv() => {
-                    if let Some((connection_id, result)) = completion
-                        && let Some(connection) = connections.remove(&connection_id)
-                    {
-                        connection_sender.remove(&connection.connection);
-                        let mut handle = connection.handle;
-                        match join_room_task_bounded(
-                            &mut handle,
-                            "room_output",
+                    if let Some((connection_id, leg, result)) = completion {
+                        // A leg that was taken out reports its end later, by which time
+                        // its member may have rejoined on the same connection.
+                        if connections
+                            .get(&connection_id)
+                            .is_none_or(|current| current.leg != leg)
+                        {
+                            continue;
+                        }
+                        match retire_leg(
+                            connections,
+                            &connection_sender,
+                            connection_id,
                             "completion",
+                            None,
                         )
                         .await
                         {
-                            RoomTaskOutcome::PeerLocal => {
-                                let classification = match &result {
-                                    Ok(()) => "clean",
-                                    Err(_) => "error",
-                                };
-                                info!(
-                                    event = "room_output_completed",
-                                    connection.id = connection_id,
-                                    completion.classification = classification,
-                                );
-                            }
-                            RoomTaskOutcome::Terminal(error) => {
+                            Ok(true) => info!(
+                                event = "room_output_completed",
+                                connection.id = connection_id,
+                                completion.classification = if result.is_ok() { "clean" } else { "error" },
+                            ),
+                            Ok(false) => {}
+                            Err(error) => {
                                 *terminal_error = Some(error);
                                 outcome = RoomControllerOutcome::generic_terminal();
                                 break;
@@ -603,24 +634,26 @@ where
     /// It is abandoned when the controller's I/O stops, so an observation the
     /// frontend has not answered by teardown is never delivered late.
     fn observe(&self, state: CallState, stop_io: &CancellationToken) {
-        self.events.emit_until(state, stop_io.clone());
+        self.events
+            .emit_until(Observation::Call(self.room_owner, state), stop_io.clone());
     }
 
     async fn cleanup_room_controller(
         &self,
         stop_io: &CancellationToken,
         workers: RoomWorkers<H::OutputStream>,
+        outcome: RoomControllerOutcome,
     ) {
         let RoomWorkers {
             input_handle,
             connections,
             statistics_handle,
             terminal_error,
+            audio_session,
         } = workers;
         debug!(event = "room_processing_teardown_start");
         self.end_sessions.cancel();
-        #[cfg(target_os = "ios")]
-        deactivate_audio_session();
+        drop(audio_session);
         stop_io.cancel();
         let mut terminal_error = terminal_error;
         if let Some(error) =
@@ -640,14 +673,6 @@ where
             record_room_terminal_error(&mut terminal_error, error);
         }
         debug!(event = "room_processing_teardown_done");
-        if let Err(error) = self
-            .rooms
-            .finish(self.identity.generation, self.room_owner)
-            .await
-        {
-            warn!(event = "room_call_slot_release_failed_on_teardown", ?error);
-            record_room_terminal_error(&mut terminal_error, error);
-        }
         if let Some(mut statistics_handle) = statistics_handle {
             match timeout(ROOM_TASK_JOIN_TIMEOUT, &mut statistics_handle).await {
                 Ok(Ok(())) => {}
@@ -656,12 +681,19 @@ where
                     record_room_terminal_error(&mut terminal_error, error.into());
                 }
                 Err(error) => {
-                    abort_room_task(&statistics_handle);
+                    statistics_handle.abort();
                     warn!(event = "room_statistics_join_timed_out", ?error);
                     record_room_terminal_error(&mut terminal_error, error.into());
                 }
             }
         }
+        self.rooms
+            .finish(
+                self.identity.generation,
+                self.room_owner,
+                outcome.into_notice(),
+            )
+            .await;
         if let Some(error) = terminal_error {
             error!(event = "room_controller_terminated_with_error", ?error);
         }

@@ -1,7 +1,7 @@
 //! Per-handle room admission, publication and teardown. The manager and
 //! controller share snapshots and signals, never the storage locks.
 use crate::internal::Result;
-use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
+use crate::internal::call::slot::{CallId, CallSlot, EndNotice, Exclusive};
 use crate::internal::error::ErrorKind;
 use crate::internal::media::CapturePlan;
 use crate::internal::messages::RoomMessage;
@@ -15,7 +15,7 @@ use std::sync::{
 use tokio::select;
 use tokio::sync::{Notify, RwLock, mpsc::Sender, watch};
 use tokio_util::sync::CancellationToken;
-use tracing::{error, info};
+use tracing::info;
 
 pub(crate) struct RoomRegistry {
     slot: CallSlot,
@@ -26,7 +26,7 @@ pub(crate) struct RoomRegistry {
 }
 
 struct UnpublishedJoin {
-    owner: CallSlotSnapshot,
+    owner: CallId,
     cancel: CancellationToken,
     // A manager restart can revoke admission without ending the caller's join.
     admission: Option<Admission>,
@@ -56,6 +56,10 @@ fn room_hash_for_peers(peers: &[PublicKey]) -> u64 {
     })
 }
 
+fn live_room(active: &Option<RoomState>) -> Option<&RoomState> {
+    active.as_ref().filter(|room| !room.cancel.is_cancelled())
+}
+
 struct RoomState {
     peers: Vec<PublicKey>,
 
@@ -71,9 +75,9 @@ struct RoomState {
 }
 
 impl RoomState {
-    /// Whether this is still the live room `expected` names and `peer` is in it.
+    /// Whether this is the room `expected` names and `peer` is in it.
     fn serves(&self, peer: &PublicKey, expected: RoomIdentity) -> bool {
-        !self.cancel.is_cancelled() && self.identity == expected && self.peers.contains(peer)
+        self.identity == expected && self.peers.contains(peer)
     }
 }
 
@@ -113,7 +117,7 @@ impl RoomRegistry {
         let mut pending = self.pending();
         let owner = self
             .slot
-            .try_acquire_with_snapshot(CallSlotState::RoomCall)?
+            .acquire(Exclusive::Room)
             .ok_or(ErrorKind::CallAlreadyActive)?;
         let identity = RoomIdentity {
             hash,
@@ -153,7 +157,7 @@ impl RoomRegistry {
         }
     }
 
-    fn cancel_if_match(&self, owner: CallSlotSnapshot) -> bool {
+    fn cancel_if_match(&self, owner: CallId) -> bool {
         if let Some(join) = self.pending().as_ref().filter(|join| join.owner == owner) {
             join.cancel.cancel();
             return true;
@@ -161,13 +165,17 @@ impl RoomRegistry {
         false
     }
 
-    pub(crate) async fn end_call(&self, owner: CallSlotSnapshot) -> bool {
+    pub(crate) async fn end_call(&self, owner: CallId) -> bool {
         if self.cancel_if_match(owner) {
             return true;
         }
         if let Some(room) = self.active.read().await.as_ref()
-            && self.slot.snapshot().ok() == Some(owner)
+            && self.slot.is_current(owner)
         {
+            // The room stops being live at the hang-up. Until its controller hears of
+            // it, a reconcile would otherwise still offer the room to a member that
+            // left, and that member's next room would take the offer.
+            room.cancel.cancel();
             room.end_call.notify_one();
             return true;
         }
@@ -176,10 +184,9 @@ impl RoomRegistry {
 
     fn pending_for(&self, peer: &PublicKey) -> Result<Option<(RoomIdentity, CancellationToken)>> {
         let pending = self.pending();
-        let owner = self.slot.snapshot()?;
         Ok(pending
             .as_ref()
-            .filter(|join| join.owner == owner)
+            .filter(|join| self.slot.is_current(join.owner))
             .and_then(|join| join.admission.as_ref())
             .filter(|admission| admission.members.contains(peer))
             .map(|admission| (admission.identity, admission.completion.clone())))
@@ -193,17 +200,40 @@ impl RoomRegistry {
         Ok(self.pending_for(peer)?.is_some() || self.contains(peer).await)
     }
 
+    /// Resolves once neither the live room nor a join still being published has `peer`
+    /// as a member.
+    pub(crate) async fn no_longer_admits(&self, peer: &PublicKey) {
+        loop {
+            // Publication takes these locks in the same order, so a join cannot move
+            // from pending to live between the two lookups.
+            let scope = {
+                let active = self.active.read().await;
+                let live = live_room(&active)
+                    .filter(|room| room.peers.contains(peer))
+                    .map(|room| room.cancel.clone());
+                match live {
+                    Some(ended) => Some(ended),
+                    None => self
+                        .pending_for(peer)
+                        .ok()
+                        .flatten()
+                        .map(|(_, published_or_revoked)| published_or_revoked),
+                }
+            };
+            match scope {
+                Some(changed) => changed.cancelled().await,
+                None => return,
+            }
+        }
+    }
+
     async fn active_capture_plan(
         &self,
         peer: &PublicKey,
         expected: RoomIdentity,
     ) -> Option<Arc<CapturePlan>> {
-        self.active
-            .read()
+        self.live(|room| room.serves(peer, expected).then(|| room.capture.clone()))
             .await
-            .as_ref()
-            .filter(|state| state.serves(peer, expected))
-            .map(|state| state.capture.clone())
     }
 
     /// The plan the `expected` room captures with, which every leg announces.
@@ -238,6 +268,13 @@ impl RoomRegistry {
         }
     }
 
+    /// Reads the live room. A room that is ending stays installed until its
+    /// controller has cleaned up, and is not live any more.
+    async fn live<T>(&self, read: impl FnOnce(&RoomState) -> Option<T>) -> Option<T> {
+        let active = self.active.read().await;
+        live_room(&active).and_then(read)
+    }
+
     pub(crate) fn request_reconcile(&self) {
         self.reconcile.notify_one();
     }
@@ -253,10 +290,9 @@ impl RoomRegistry {
         }
     }
 
-    pub(super) async fn finish(&self, generation: u64, owner: CallSlotSnapshot) -> Result<()> {
+    pub(super) async fn finish(&self, generation: u64, owner: CallId, notice: Option<EndNotice>) {
         self.clear_generation(generation).await;
-        self.slot.release_if_match(owner)?;
-        Ok(())
+        self.slot.end(owner, notice);
     }
 
     async fn clear_generation(&self, room_generation: u64) {
@@ -282,19 +318,16 @@ impl RoomRegistry {
         &self,
         local_peer: &PublicKey,
     ) -> Option<(u64, HashSet<PublicKey>)> {
-        self.active.read().await.as_ref().and_then(|state| {
-            (!state.cancel.is_cancelled()).then(|| {
-                (
-                    state.identity.generation,
-                    state
-                        .peers
-                        .iter()
-                        .copied()
-                        .filter(|peer| peer != local_peer && local_peer < peer)
-                        .collect::<HashSet<_>>(),
-                )
-            })
+        self.live(|room| {
+            let targets = room
+                .peers
+                .iter()
+                .copied()
+                .filter(|peer| peer != local_peer && local_peer < peer)
+                .collect();
+            Some((room.identity.generation, targets))
         })
+        .await
     }
 
     /// Returns the generation of the currently installed `RoomState`, or
@@ -307,6 +340,8 @@ impl RoomRegistry {
             .map(|s| s.identity.generation)
     }
 
+    /// Whether `peer_id` is a member of the installed room, also while that room is
+    /// ending, so its sessions are still recognized as a member's.
     pub(crate) async fn contains(&self, peer_id: &PublicKey) -> bool {
         self.active
             .read()
@@ -316,12 +351,8 @@ impl RoomRegistry {
     }
 
     pub(crate) async fn active_for(&self, peer: &PublicKey) -> Option<RoomIdentity> {
-        self.active
-            .read()
+        self.live(|room| room.peers.contains(peer).then_some(room.identity))
             .await
-            .as_ref()
-            .filter(|state| !state.cancel.is_cancelled() && state.peers.contains(peer))
-            .map(|state| state.identity)
     }
 
     pub(crate) async fn incoming_for(&self, peer: &PublicKey) -> Result<Option<RoomIdentity>> {
@@ -329,8 +360,9 @@ impl RoomRegistry {
         // looking up the live generation and checking pending admission.
         let active = self.active.read().await;
         match active.as_ref() {
-            Some(state) => Ok((!state.cancel.is_cancelled() && state.peers.contains(peer))
-                .then_some(state.identity)),
+            Some(_) => Ok(live_room(&active)
+                .filter(|room| room.peers.contains(peer))
+                .map(|room| room.identity)),
             None => self.pending_identity(peer),
         }
     }
@@ -340,20 +372,17 @@ impl RoomRegistry {
         peer: &PublicKey,
         expected: RoomIdentity,
     ) -> Option<(Sender<RoomMessage>, CancellationToken)> {
-        self.active
-            .read()
-            .await
-            .as_ref()
-            .filter(|state| state.serves(peer, expected))
-            .map(|s| (s.sender.clone(), s.cancel.clone()))
+        self.live(|room| {
+            room.serves(peer, expected)
+                .then(|| (room.sender.clone(), room.cancel.clone()))
+        })
+        .await
     }
 
     pub(crate) async fn is_current_dial(&self, peer: &PublicKey, room_generation: u64) -> bool {
-        self.active.read().await.as_ref().is_some_and(|state| {
-            !state.cancel.is_cancelled()
-                && state.identity.generation == room_generation
-                && state.peers.contains(peer)
-        })
+        self.active_for(peer)
+            .await
+            .is_some_and(|room| room.generation == room_generation)
     }
 
     pub(crate) async fn await_handshake(
@@ -390,7 +419,7 @@ impl RoomRegistry {
 pub(crate) struct PendingRoomJoin<'a> {
     registry: &'a RoomRegistry,
     identity: RoomIdentity,
-    owner: CallSlotSnapshot,
+    owner: CallId,
     members: &'a [PublicKey],
     cancel: CancellationToken,
     controller_spawned: bool,
@@ -402,7 +431,7 @@ impl PendingRoomJoin<'_> {
         self.identity
     }
 
-    pub(crate) fn owner(&self) -> CallSlotSnapshot {
+    pub(crate) fn owner(&self) -> CallId {
         self.owner
     }
 
@@ -441,7 +470,7 @@ impl PendingRoomJoin<'_> {
         let mut pending = self.registry.pending();
         if self.cancel.is_cancelled()
             || pending.as_ref()?.owner != self.owner
-            || self.registry.slot.snapshot().ok() != Some(self.owner)
+            || !self.registry.slot.is_current(self.owner)
         {
             return None;
         }
@@ -475,10 +504,8 @@ impl Drop for PendingRoomJoin<'_> {
         {
             pending.take();
         }
-        if !self.controller_spawned
-            && let Err(error) = self.registry.slot.release_if_match(self.owner)
-        {
-            error!(event = "room_join_drop_slot_release_failed", %error);
+        if !self.controller_spawned {
+            self.registry.slot.end(self.owner, None);
         }
     }
 }
@@ -498,7 +525,9 @@ impl RoomPublication {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::internal::call::slot::CallSlotState;
     use crate::internal::messages::AudioHeader;
+    use futures_util::FutureExt;
     use iroh::SecretKey;
     use std::pin::pin;
     use std::task::{Context, Waker};
@@ -535,7 +564,7 @@ mod tests {
         let join = rooms.begin_join(&peers, &operation).unwrap();
         let identity = join.identity();
         assert_eq!(identity.hash, room_hash_for_peers(&[peers[1], peers[0]]));
-        assert_eq!(slot.snapshot().unwrap(), join.owner());
+        assert_eq!(slot.snapshot().id(), join.owner());
         assert_eq!(rooms.pending_identity(&peers[0]).unwrap(), Some(identity));
         assert!(rooms.admits(&peers[1]).await.unwrap());
         assert!(!rooms.admits(&outsider).await.unwrap());
@@ -656,6 +685,43 @@ mod tests {
         assert!(retry.cancellation().is_cancelled());
     }
 
+    /// A hang-up ends the room for new legs at once. The controller hears of it on its
+    /// next poll, and until then the room must not be dialed or offered to a member,
+    /// nor take a member's offer.
+    #[tokio::test]
+    async fn a_room_the_user_hung_up_on_is_not_offered_before_its_controller_hears_of_it() {
+        let slot = CallSlot::default();
+        let rooms = RoomRegistry::new(&slot);
+        let peers = members();
+        let operation = CancellationToken::new();
+        let mut join = rooms.begin_join(&peers, &operation).unwrap();
+        let owner = join.owner();
+        let identity = join.identity();
+        let (sender, _receiver) = mpsc::channel(32);
+        let end_call = Arc::new(Notify::new());
+        join.controller_spawned();
+        join.publish(
+            sender,
+            CancellationToken::new(),
+            end_call.clone(),
+            capture_plan(),
+        )
+        .await
+        .unwrap()
+        .stop_previous();
+        assert_eq!(rooms.active_for(&peers[1]).await, Some(identity));
+
+        assert!(rooms.end_call(owner).await);
+
+        assert_eq!(rooms.active_for(&peers[1]).await, None);
+        assert_eq!(rooms.incoming_for(&peers[1]).await.unwrap(), None);
+        assert!(rooms.dial_targets(&peers[0]).await.is_none());
+        assert!(
+            end_call.notified().now_or_never().is_some(),
+            "the controller is told to end the room"
+        );
+    }
+
     #[tokio::test]
     async fn handshake_rechecks_active_membership_after_revocation_and_publication() {
         let slot = CallSlot::default();
@@ -700,6 +766,75 @@ mod tests {
         assert_eq!(rooms.current_generation().await, None);
     }
 
+    /// A member is admitted from the start of a join, across its publication, until the
+    /// room ends. Someone outside the room never is.
+    #[tokio::test]
+    async fn a_member_stays_admitted_from_the_join_until_the_room_ends() {
+        let slot = CallSlot::default();
+        let rooms = RoomRegistry::new(&slot);
+        let peers = members();
+        let outsider = SecretKey::generate().public();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(
+            pin!(rooms.no_longer_admits(&peers[0]))
+                .poll(&mut cx)
+                .is_ready(),
+            "no room admits anyone before a join"
+        );
+
+        let operation = CancellationToken::new();
+        let mut join = rooms.begin_join(&peers, &operation).unwrap();
+        let mut member = pin!(rooms.no_longer_admits(&peers[0]));
+        assert!(member.as_mut().poll(&mut cx).is_pending());
+        assert!(
+            pin!(rooms.no_longer_admits(&outsider))
+                .poll(&mut cx)
+                .is_ready()
+        );
+
+        let (sender, _receiver) = mpsc::channel(32);
+        let cancel = CancellationToken::new();
+        join.controller_spawned();
+        join.publish(
+            sender,
+            cancel.clone(),
+            Arc::new(Notify::new()),
+            capture_plan(),
+        )
+        .await
+        .unwrap()
+        .stop_previous();
+        assert!(
+            member.as_mut().poll(&mut cx).is_pending(),
+            "publication keeps the member admitted"
+        );
+
+        cancel.cancel();
+        assert!(member.as_mut().poll(&mut cx).is_ready());
+    }
+
+    /// A join that is given up before it is published stops admitting its members.
+    #[tokio::test]
+    async fn an_abandoned_join_stops_admitting_its_members() {
+        let slot = CallSlot::default();
+        let rooms = RoomRegistry::new(&slot);
+        let peers = members();
+        let operation = CancellationToken::new();
+        let mut cx = Context::from_waker(Waker::noop());
+
+        let join = rooms.begin_join(&peers, &operation).unwrap();
+        let mut dropped = pin!(rooms.no_longer_admits(&peers[1]));
+        assert!(dropped.as_mut().poll(&mut cx).is_pending());
+        drop(join);
+        assert!(dropped.as_mut().poll(&mut cx).is_ready());
+
+        let _join = rooms.begin_join(&peers, &operation).unwrap();
+        let mut revoked = pin!(rooms.no_longer_admits(&peers[1]));
+        assert!(revoked.as_mut().poll(&mut cx).is_pending());
+        rooms.revoke_admission();
+        assert!(revoked.as_mut().poll(&mut cx).is_ready());
+    }
+
     #[tokio::test]
     async fn same_members_rejoin_rejects_old_handshake_leave_and_cleanup() {
         let slot = CallSlot::default();
@@ -732,10 +867,7 @@ mod tests {
             .unwrap();
         drop(receiver);
         stop.cancel();
-        rooms
-            .finish(original.generation, first_owner)
-            .await
-            .unwrap();
+        rooms.finish(original.generation, first_owner, None).await;
 
         let mut retry = rooms.begin_join(&peers, &operation).unwrap();
         let current = retry.identity();
@@ -770,15 +902,12 @@ mod tests {
             receiver.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)
         ));
-        rooms
-            .finish(original.generation, first_owner)
-            .await
-            .unwrap();
-        assert_eq!(slot.snapshot().unwrap(), owner);
+        rooms.finish(original.generation, first_owner, None).await;
+        assert_eq!(slot.snapshot().id(), owner);
         assert_eq!(rooms.active_for(&peers[0]).await, Some(current));
         assert!(!rooms.is_current_dial(&peers[0], original.generation).await);
         assert!(rooms.is_current_dial(&peers[0], current.generation).await);
-        rooms.finish(current.generation, owner).await.unwrap();
+        rooms.finish(current.generation, owner, None).await;
         assert_eq!(slot.current(), CallSlotState::Idle);
     }
 
@@ -794,12 +923,12 @@ mod tests {
 
         // A failed controller can release the slot before the caller observes
         // the closed ready channel and drops its guard.
-        assert!(slot.release_if_match(first.owner()).unwrap());
+        assert!(slot.end(first.owner(), None));
         let retry = rooms.begin_join(&peers, &operation).unwrap();
         let (_, retry_completion) = rooms.pending_for(&peers[0]).unwrap().unwrap();
         assert!(first_completion.is_cancelled());
         drop(first);
-        assert_eq!(slot.snapshot().unwrap(), retry.owner());
+        assert_eq!(slot.snapshot().id(), retry.owner());
         assert_eq!(
             rooms.pending_identity(&peers[0]).unwrap(),
             Some(retry.identity())
@@ -822,9 +951,9 @@ mod tests {
         join.controller_spawned();
         drop(join);
         assert!(cancel.is_cancelled());
-        assert_eq!(slot.snapshot().unwrap(), owner);
+        assert_eq!(slot.snapshot().id(), owner);
         assert!(!rooms.admits(&peers[0]).await.unwrap());
-        assert!(slot.release_if_match(owner).unwrap());
+        assert!(slot.end(owner, None));
         let retry = rooms.begin_join(&peers, &operation).unwrap();
         assert_ne!(owner, retry.owner());
         assert!(!rooms.cancel_if_match(owner));

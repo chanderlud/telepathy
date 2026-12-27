@@ -51,8 +51,8 @@ jobs:
           name: telepathy_ubuntu-24.04_web
           path: build/web-artifact
 
-      - name: Build CLI binary
-        run: bash system-tests/build.sh
+      - name: Build native test peers
+        run: bash system-tests/build.sh --browser
 
       - name: Run browser tests
         env:

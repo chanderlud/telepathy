@@ -1,0 +1,75 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
+import 'package:telepathy/controllers/index.dart';
+import 'package:telepathy/core/rust/flutter.dart';
+import 'package:telepathy/core/rust/frb_generated.dart';
+import 'package:telepathy/core/rust/overlay.dart';
+import 'package:telepathy/core/rust/player.dart';
+import 'package:telepathy/core/rust/types.dart';
+
+import '../support/native_rust_lib.dart';
+
+/// Stored settings that an earlier version or another program left unreadable.
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(initNativeRustLib);
+  tearDownAll(RustLib.dispose);
+  tearDown(() => SharedPreferencesAsyncPlatform.instance = null);
+
+  const Map<String, Map<String, Object>> unreadable =
+      <String, Map<String, Object>>{
+    'bind addresses': <String, Object>{
+      'bindAddresses': <String>['0.0.0.0', 'localhost'],
+    },
+    'relay': <String, Object>{
+      'customRelaysEnabled': true,
+      'relays': <String>['relay.example.com'],
+    },
+    'DNS server': <String, Object>{
+      'customDnsEnabled': true,
+      'dnsEndpoint': 'dns.example.com:53',
+      'dnsOriginDomain': 'dns.example.com.',
+    },
+    'Pkarr relay': <String, Object>{
+      'customPkarrEnabled': true,
+      'pkarrRelay': 'pkarr.example.com',
+    },
+  };
+  for (final MapEntry(key: name, value: stored) in unreadable.entries) {
+    test('an unreadable stored $name starts the app as if newly installed',
+        () async {
+      final NetworkSettings fresh = await _settingsInUse(<String, Object>{});
+      final NetworkSettings recovered = await _settingsInUse(
+          <String, Object>{'listenPort': 40142, ...stored});
+
+      expect(recovered.listenPort, fresh.listenPort);
+      expect(recovered.bindAddresses, fresh.bindAddresses);
+      expect(recovered.bindAddresses, contains('::'));
+      expect(recovered.relays, isNull);
+      expect(recovered.dns, isNull);
+      expect(recovered.pkarrRelay, isNull);
+    });
+  }
+}
+
+/// Loads [stored] as the app does, and returns what the core uses.
+Future<NetworkSettings> _settingsInUse(Map<String, Object> stored) async {
+  SharedPreferencesAsyncPlatform.instance =
+      InMemorySharedPreferencesAsync.withData(stored);
+  final NetworkSettingsController controller =
+      NetworkSettingsController(options: SharedPreferencesAsync());
+  final Telepathy telepathy = Telepathy(
+    host: SoundPlayer(outputVolume: 0).host(),
+    networkSettings: await controller.loadNetworkSettings(),
+    screenshareConfig: await ScreenshareConfig.default_(),
+    overlay: await Overlay.default_(),
+    codecConfig: await controller.loadCodecConfig(),
+    onEvent: (CoreEvent _) async {},
+  );
+  final NetworkSettings settings = telepathy.networkSettings();
+  await telepathy.shutdown();
+  return settings;
+}

@@ -279,22 +279,6 @@ fn generic_controller_failure_emits_localized_copy() {
 
     // Every internal error kind that maps to the generic copy must produce exactly
     // the expected string and MUST NOT leak the raw `Display` wording.
-    let error: Error = ErrorKind::MpscSend.into();
-    let rendered = CallEndMessage::from_error(&error).into_string();
-    assert_eq!(
-        rendered, CALL_END_GENERIC,
-        "MpscSend must produce the generic copy"
-    );
-    assert_ne!(
-        rendered,
-        error.to_string(),
-        "raw Display wording must not leak through CallEndMessage"
-    );
-    assert!(
-        !rendered.contains("mpsc"),
-        "internal acronym leaked into user copy: {rendered}"
-    );
-
     let error: Error = ErrorKind::TransportSend.into();
     let rendered = CallEndMessage::from_error(&error).into_string();
     assert_eq!(
@@ -327,17 +311,12 @@ async fn raw_internal_error_strings_never_reach_call_ended() {
     let forbidden_substrings = [
         // `ErrorKind::Poison` wording
         "Poison",
-        // `ErrorKind::MpscSend` wording
-        "mpsc",
         // `ErrorKind::TransportSend` / `TransportRecv` wording
         "Transport",
-        // `ErrorKind::KanalSend` / `KanalReceive` / `KanalClose` wording
-        "Kanal",
         // `ErrorKind::InvalidContactFormat` wording
         "Invalid contact format",
-        // `ErrorKind::NoIdentityAvailable` / `NoEncoderAvailable` wording
+        // `ErrorKind::NoIdentityAvailable` wording
         "No identity",
-        "No encoder",
         // `ErrorKind::ManagerRestartDuringCall` wording
         "Cannot restart manager",
         // `ErrorKind::AttachmentsTooLarge` wording
@@ -356,8 +335,6 @@ async fn raw_internal_error_strings_never_reach_call_ended() {
         "Device error:",
         // `ErrorKind::BindError` wording
         "Bind error",
-        // `ErrorKind::KeyParsing` wording
-        "Key parsing",
         // `ErrorKind::Connection` wording
         "Connection error",
         // `ErrorKind::Poison` from anywhere via session-error wording

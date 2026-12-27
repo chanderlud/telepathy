@@ -6,24 +6,21 @@
 use crate::internal::Result;
 use crate::internal::call::chat::chat_is_within_limits;
 use crate::internal::call::port::{CallInbox, OutgoingChat};
-use crate::internal::call::slot::{CallSlot, CallSlotSnapshot};
-use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::directory::{DirectoryHandle, HeldCall, SessionRelation};
+use crate::internal::call::slot::{Activation, CallId, CallSlot};
+use crate::internal::directory::{DirectoryHandle, SessionRelation};
 use crate::internal::error::{AudioStreamError, CallEndMessage, Error, ErrorKind};
 use crate::internal::frontend_events::{ChatBacklog, FrontendEvents};
 use crate::internal::media::EarlyCallState;
 use crate::internal::media::audio::AudioDevices;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::runtime::RuntimeIntent;
-use crate::internal::session::{SessionIo, SessionState, read_message};
+use crate::internal::session::{SessionIo, SessionState};
 use crate::internal::video::call::CallVideo;
-use crate::overlay::{CONNECTED, Overlay};
-use crate::types::{CallState, ChatMessage, ScreenshareConfig};
+use crate::overlay::Overlay;
+use crate::types::{ChatMessage, ScreenshareConfig};
 use chrono::Local;
-use futures_util::FutureExt;
 use iroh::PublicKey;
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver};
@@ -32,31 +29,27 @@ use tracing::{debug, error, info, instrument, warn};
 /// What a direct call needs from outside its session: the call slot it
 /// activates and releases, the local identity for incoming chat, the audio
 /// devices, the overlay, the screenshare configuration for video and the
-/// frontend callbacks. The session task that negotiated the call runs it.
-pub(crate) struct DirectCalls<C, H>
+/// frontend events. The session task that negotiated the call runs it.
+pub(crate) struct DirectCalls<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     call_slot: CallSlot,
     runtime: Arc<RuntimeIntent>,
-    callbacks: Arc<C>,
     events: FrontendEvents,
     devices: AudioDevices<H>,
     overlay: Overlay,
     screenshare_config: ScreenshareConfig,
 }
 
-impl<C, H> Clone for DirectCalls<C, H>
+impl<H> Clone for DirectCalls<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     fn clone(&self) -> Self {
         Self {
             call_slot: self.call_slot.clone(),
             runtime: Arc::clone(&self.runtime),
-            callbacks: Arc::clone(&self.callbacks),
             events: self.events.clone(),
             devices: self.devices.clone(),
             overlay: self.overlay.clone(),
@@ -65,15 +58,13 @@ where
     }
 }
 
-impl<C, H> DirectCalls<C, H>
+impl<H> DirectCalls<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     pub(crate) fn new(
         call_slot: CallSlot,
         runtime: Arc<RuntimeIntent>,
-        callbacks: Arc<C>,
         events: FrontendEvents,
         devices: AudioDevices<H>,
         overlay: Overlay,
@@ -82,7 +73,6 @@ where
         Self {
             call_slot,
             runtime,
-            callbacks,
             events,
             devices,
             overlay,
@@ -95,7 +85,7 @@ where
     pub(crate) async fn setup(
         &self,
         peer: PublicKey,
-        owner: Option<CallSlotSnapshot>,
+        owner: Option<CallId>,
     ) -> Result<EarlyCallState> {
         let capture = self.devices.plan_call_capture(owner).await?;
         Ok(EarlyCallState::new(peer, capture))
@@ -114,16 +104,21 @@ where
     pub(in crate::internal) async fn call_handshake(
         &self,
         io: &mut SessionIo<'_>,
+        call: CallId,
         call_state: EarlyCallState,
         accepted_offer: Option<u64>,
     ) -> Result<CallClose> {
         let state = io.state;
         let call_slot = &self.call_slot;
-        let Some(expected_active) = io
+        let activation = io
             .directory
-            .activate_call(call_state.peer, state.id)
-            .await?
-        else {
+            .activate_call(call_state.peer, state.id, call, accepted_offer)
+            .await;
+        if activation == Activation::OfferWithdrawn {
+            info!(event = "crossed_offer_withdrawn_before_its_answer", peer.id = %call_state.peer);
+            return Ok(CallClose::OfferWithdrawn);
+        }
+        if activation == Activation::CallOver {
             if state.stop_session.is_cancelled()
                 || !io.directory.is_current(call_state.peer, state.id).await
             {
@@ -136,91 +131,53 @@ where
                 })?;
                 return Err(ErrorKind::SessionStopped.into());
             }
-            // The user hung up first, so the call ends without having started.
-            let ending = call_slot.snapshot()?;
-            if ending.direct_peer == Some(call_state.peer) && call_slot.is_hung_up(ending) {
-                info!(event = "call_hung_up_before_it_started", peer.id = %call_state.peer);
-                call_slot.end(ending)?;
-                let answer = match accepted_offer {
-                    Some(offer_id) => ProtocolMessage::Reject {
-                        offer_id,
-                        reason: RejectReason::Declined,
-                    },
-                    None => {
-                        state.expect_crossing_goodbye();
-                        ProtocolMessage::goodbye()
-                    }
-                };
-                _ = io.send.enqueue(&answer);
-                return Ok(CallClose::Ended);
-            }
-            // Whoever took the slot away has reported the end.
-            error!(
-                event = "call_handshake_slot_transition_failed",
-                peer.id = %call_state.peer
-            );
-            return Err(ErrorKind::CallAlreadyActive.into());
-        };
+            // The call is over, normally because the user hung up first. Whoever ended it has
+            // reported that. The peer hears of it here.
+            info!(event = "call_over_before_it_started", peer.id = %call_state.peer);
+            let answer = match accepted_offer {
+                Some(offer_id) => ProtocolMessage::Reject {
+                    offer_id,
+                    reason: RejectReason::Declined,
+                },
+                None => {
+                    state.expect_crossing_goodbye();
+                    ProtocolMessage::goodbye()
+                }
+            };
+            _ = io.send.enqueue(&answer);
+            return Ok(CallClose::Ended);
+        }
         // show the overlay
         self.overlay.show();
 
-        let peer = call_state.peer;
         let result = self
-            .run_direct_call(io, call_state, expected_active, accepted_offer)
+            .run_direct_call(io, call_state, call, accepted_offer)
             .await;
 
         info!(event = "call_handshake_ended");
-        // the call has ended; release only against the snapshot captured before the call ran.
-        let held = match (&result, accepted_offer) {
-            (Ok(ending), Some(offer_id)) if ending.close == CallClose::SessionLost => {
-                io.directory
-                    .hold_call(
-                        state.id,
-                        HeldCall {
-                            peer: expected_active.direct_peer.unwrap_or(peer),
-                            offer_id,
-                            owner: expected_active,
-                            notice: ending.notice.clone().unwrap_or_else(session_stopped_notice),
-                            events: self.events.clone(),
-                        },
-                    )
-                    .await?
-            }
-            _ => false,
-        };
-        if held {
-            // The caller may re-drive this call on a replacement session. Until then
-            // the frontend keeps showing it, and the held call owns the slot.
-            self.overlay.hide();
-            return Ok(CallClose::SessionLost);
-        }
-        let slot_released = call_slot.release_if_match(expected_active)?;
-        if slot_released {
-            // hide the overlay
-            self.overlay.hide();
-        }
-        // Terminal `CallEnded` is emitted AFTER authoritative teardown: by this
-        // point I/O is joined and the call slot has been released (when this
-        // session still owns it), so a frontend reacting to it can place the next
-        // call. The emission never waits for the frontend. A call that another owner
-        // ended was reported there, and a user who hung up needs no notice of it.
+        self.overlay.hide();
         // The session-stopped path stays silent (handled upstream as
-        // `HandshakeDispatch::SessionStopped`); every other error path emits the
+        // `HandshakeDispatch::SessionStopped`); every other error path ends with the
         // user-facing copy here.
-        let terminal_payload = match result.as_ref() {
+        let notice = match result.as_ref() {
             Ok(ending) => ending.notice.clone(),
             Err(error) if !error.is_session_stopped() => {
-                let message = CallEndMessage::from_error(error);
-                Some((message.into_string(), false))
+                Some((CallEndMessage::from_error(error).into_string(), false))
             }
             Err(_) => None,
         };
-        if let Some((message, remote)) = terminal_payload
-            && slot_released
-            && !call_slot.is_hung_up(expected_active)
-        {
-            self.events
-                .call_state(CallState::CallEnded(message, remote));
+        // I/O is joined by now, so the next call can start as soon as this one is over. If only
+        // the session was lost, the caller may send the offer this side accepted again on
+        // another one. Until then the frontend keeps showing the call.
+        match notice {
+            Some(notice) => {
+                let session_lost =
+                    matches!(&result, Ok(ending) if ending.close == CallClose::SessionLost);
+                call_slot.settle(call, state.id, session_lost, notice);
+            }
+            None => {
+                call_slot.end(call, None);
+            }
         }
         // send a goodbye message on errors and notify the frontend so the caller
         // exits the connecting state. Session-stopped is intentionally silent
@@ -249,9 +206,14 @@ where
         &self,
         io: &mut SessionIo<'_>,
         call_state: EarlyCallState,
-        owner: CallSlotSnapshot,
+        owner: CallId,
         accepted_offer: Option<u64>,
     ) -> Result<CallEnding> {
+        // The caller can hang up on another connection while this one still looks alive.
+        if self.call_slot.is_withdrawn(owner) {
+            info!(event = "call_withdrawn_before_its_answer", peer.id = %call_state.peer);
+            return Ok(CallEnding::remote_hang_up());
+        }
         if let Some(offer_id) = accepted_offer
             && let Err(error) = io.send.enqueue(&call_state.hello_ack(offer_id))
         {
@@ -266,9 +228,14 @@ where
                 Some(io.state),
                 // The controller hears of stream errors, and nobody needs one after it.
                 &Arc::default(),
-                self.callbacks.statistics_callback(),
+                self.events.clone(),
             )
             .await?;
+        if self.call_slot.is_withdrawn(owner) {
+            info!(event = "call_withdrawn_while_its_audio_opened", peer.id = %call_state.peer);
+            audio.stop().await?;
+            return Ok(CallEnding::remote_hang_up());
+        }
         audio.connect(io.connection);
 
         // A fresh port admits this call's chat and video. Opening it before the
@@ -366,16 +333,13 @@ where
         let identity = self.runtime.peer_id().await;
         let mut stream_errors_open = true;
 
-        CONNECTED.store(true, Relaxed);
         let call_slot = &self.call_slot;
         // A hang-up or session teardown that landed during device setup ends the
         // call before the frontend hears of it, so it never sees a `Connected`
-        // that no `CallEnded` follows. The check is synchronous: the slot has
-        // recorded a hang-up, which one poll finds. Then emit the
+        // that no `CallEnded` follows. Then emit the
         // same best-effort goodbye the in-loop `end_call` branch does: a local
         // hang-up ends silently, a session teardown reports the end of the call.
-        let hang_up_pending = call_slot.hang_up_requested(peer).now_or_never().is_some();
-        if hang_up_pending || state.stop_session.is_cancelled() {
+        if state.stop_session.is_cancelled() || !call_slot.report_connected(owner) {
             info!(
                 event = "call_controller_teardown_during_connected",
                 peer.id = %peer
@@ -383,9 +347,6 @@ where
             _ = io.send.enqueue(&ProtocolMessage::goodbye());
             state.expect_crossing_goodbye();
             return Ok(session_teardown_outcome(directory, peer, state).await);
-        }
-        if call_slot.mark_connected(owner) {
-            self.events.call_state(CallState::Connected);
         }
         // Chat the frontend has not answered yet, bounded because a remote peer
         // controls how much arrives.
@@ -407,11 +368,16 @@ where
                     stream_errors_open = false;
                 }
                 // ends the call
-                _ = call_slot.hang_up_requested(peer) => {
+                _ = call_slot.hang_up_requested(owner) => {
                     io.send.enqueue(&ProtocolMessage::goodbye())?;
                     state.expect_crossing_goodbye();
                     break Ok(CallControllerOutcome::Silent);
                 },
+                // The caller hung up on another connection, and this one may stay silent.
+                _ = call_slot.withdrawal(owner) => {
+                    info!(event = "call_offer_withdrawn_elsewhere", peer.id = %peer);
+                    break Ok(CallControllerOutcome::remote_hang_up());
+                }
                 _ = state.stop_session.cancelled() => {
                     // The backend tore the session down under the call (`stop_session`,
                     // identity switch, manager restart or shutdown); the frontend did not
@@ -431,12 +397,12 @@ where
                     break Ok(CallControllerOutcome::Notify { message, remote: false });
                 }
                 action = video.next_action() => {
-                    if call_slot.snapshot()? == owner {
+                    if call_slot.is_current(owner) {
                         video.apply(action, peer, io.send).await?;
                     }
                 }
                 // receives and handles messages from the callee
-                result = read_message(io.recv) => {
+                result = io.recv.next() => {
                     let message: ProtocolMessage = result?;
 
                     match message {
@@ -466,7 +432,7 @@ where
                             }
                         }
                         ProtocolMessage::Chat { text, attachments } => {
-                            self.events.chat(&chat_backlog, ChatMessage {
+                            self.events.chat(&chat_backlog, owner, peer, ChatMessage {
                                 text,
                                 receiver: identity,
                                 timestamp: Local::now(),
@@ -485,12 +451,17 @@ where
                         ProtocolMessage::Withdraw { offer_id } if Some(offer_id) == accepted_offer => {
                             info!(event = "call_offer_withdrawn", peer.id = %peer, offer.id = offer_id);
                             directory.withdraw_incoming(peer, offer_id);
-                            let message = CallEndMessage::from_goodbye_reason(GoodbyeReason::None)
-                                .into_string();
-                            break Ok(CallControllerOutcome::Notify {
-                                message,
-                                remote: true,
-                            });
+                            break Ok(CallControllerOutcome::remote_hang_up());
+                        }
+                        // The peer answered an offer of this side's that this call does
+                        // not run on. It does that only when it gave way to that offer,
+                        // which drops the offer of its own that this call answers, so the
+                        // peer is not in this call. That happens when the user withdrew
+                        // the offer and then accepted the peer's.
+                        ProtocolMessage::HelloAck { offer_id, .. } if accepted_offer.is_some() => {
+                            info!(event = "call_answered_offer_was_dropped", peer.id = %peer, offer.id = offer_id);
+                            state.expect_crossing_goodbye();
+                            break Ok(CallControllerOutcome::remote_hang_up());
                         }
                         _ => {
                             if state.unexpected_messages.may_log() {
@@ -526,6 +497,16 @@ enum CallControllerOutcome {
     Replaced,
 }
 
+impl CallControllerOutcome {
+    fn remote_hang_up() -> Self {
+        let message = CallEndMessage::from_goodbye_reason(GoodbyeReason::None);
+        Self::Notify {
+            message: message.into_string(),
+            remote: true,
+        }
+    }
+}
+
 /// Why a direct call is over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CallClose {
@@ -534,6 +515,8 @@ pub(crate) enum CallClose {
     /// The session under the call went away. The caller may re-drive the call on
     /// a replacement.
     SessionLost,
+    /// It never started, see [`Activation::OfferWithdrawn`].
+    OfferWithdrawn,
 }
 
 /// How a call ended and what the frontend hears about it.
@@ -562,6 +545,11 @@ impl CallEnding {
         Self::notify(message, false, close)
     }
 
+    fn remote_hang_up() -> Self {
+        let message = CallEndMessage::from_goodbye_reason(GoodbyeReason::None);
+        Self::notify(message.into_string(), true, CallClose::Ended)
+    }
+
     fn silent(close: CallClose) -> Self {
         Self {
             notice: None,
@@ -574,7 +562,7 @@ impl CallEnding {
 /// this side is the callee, the offer it answered.
 #[derive(Clone, Copy)]
 struct ControlledCall {
-    owner: CallSlotSnapshot,
+    owner: CallId,
     peer: PublicKey,
     accepted_offer: Option<u64>,
 }

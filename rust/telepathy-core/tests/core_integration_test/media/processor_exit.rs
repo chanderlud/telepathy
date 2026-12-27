@@ -5,7 +5,7 @@ use iroh::SecretKey;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
-use telepathy_audio::devices::{AudioDeviceInfo, AudioDeviceList, AudioHost, DeviceError};
+use telepathy_audio::devices::{AudioDeviceList, AudioHost, DeviceError};
 use telepathy_audio::internal::traits::{AudioInput, AudioOutput};
 use telepathy_audio::io::StreamErrorCallback;
 use telepathy_audio::{ChannelError, Error};
@@ -29,6 +29,7 @@ struct FaultyHost {
     microphone: Arc<Mutex<Fault>>,
     speaker: Arc<Mutex<Fault>>,
     speaker_writes: Arc<AtomicUsize>,
+    microphone_reads: Arc<AtomicUsize>,
     microphones_ended: Arc<AtomicUsize>,
     parked_speaker: Arc<ParkedSpeaker>,
 }
@@ -72,11 +73,13 @@ struct Microphone {
     inner: SequencedInput,
     fault: Arc<Mutex<Fault>>,
     closed: Arc<AtomicBool>,
+    reads: Arc<AtomicUsize>,
     ended: Arc<AtomicUsize>,
 }
 
 impl AudioInput for Microphone {
     fn read_into(&mut self, dst: &mut [f32]) -> Result<usize, Error> {
+        self.reads.fetch_add(1, Relaxed);
         if self.closed.load(Relaxed) {
             self.ended.fetch_add(1, Relaxed);
             return Ok(0);
@@ -131,14 +134,6 @@ impl AudioHost for FaultyHost {
     type InputStream = MicrophoneStream;
     type OutputStream = ();
 
-    fn list_input_devices(&self) -> Result<Vec<AudioDeviceInfo>, DeviceError> {
-        Ok(Vec::new())
-    }
-
-    fn list_output_devices(&self) -> Result<Vec<AudioDeviceInfo>, DeviceError> {
-        Ok(Vec::new())
-    }
-
     fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
         Ok(AudioDeviceList {
             input_devices: Vec::new(),
@@ -147,10 +142,6 @@ impl AudioHost for FaultyHost {
     }
 
     fn input_sample_rate(&self, _: Option<&str>) -> Result<u32, DeviceError> {
-        Ok(DEFAULT_SAMPLE_RATE)
-    }
-
-    fn output_sample_rate(&self, _: Option<&str>) -> Result<u32, DeviceError> {
         Ok(DEFAULT_SAMPLE_RATE)
     }
 
@@ -164,6 +155,7 @@ impl AudioHost for FaultyHost {
             inner: SequencedInput::new(DEFAULT_SAMPLE_RATE),
             fault: self.microphone.clone(),
             closed: closed.clone(),
+            reads: self.microphone_reads.clone(),
             ended: self.microphones_ended.clone(),
         };
         Ok((microphone, DEFAULT_SAMPLE_RATE, MicrophoneStream(closed)))
@@ -357,6 +349,13 @@ async fn audio_01_hanging_up_reports_no_device_failure() {
     let pair = Pair::new().await;
     pair.call().await;
     pair.alice.telepathy.set_muted(true);
+    // A frame read before the mute can still reach the sink, so wait for a later one.
+    let reads = &pair.alice_host.microphone_reads;
+    let muted_at = reads.load(Relaxed);
+    eventually("Alice's input processor noticed the mute", || {
+        reads.load(Relaxed) >= muted_at + 2
+    })
+    .await;
     pair.alice.telepathy.end_call().await;
     wait_for_slot_idle(&pair.alice, &pair.bob_contact.get_peer_id().to_string()).await;
     wait_for_slot_idle(&pair.bob, &pair.alice_contact.get_peer_id().to_string()).await;

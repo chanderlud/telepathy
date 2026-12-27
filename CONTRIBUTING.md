@@ -92,6 +92,8 @@ For web development, use the repository's build script so the Rust/WASM and Flut
 ./web/build_web.sh
 ```
 
+It also downloads 36 MB of fonts for emoji and other scripts into `web/fallback_fonts`, so that the web app does not load them from Google. A Flutter upgrade can change that set. The build then stops and says which values to update.
+
 ## Generated Flutter/Rust Bridge Code
 
 The bridge configuration is defined in `flutter_rust_bridge.yaml`, with generated Dart output under `lib/core/rust/`.

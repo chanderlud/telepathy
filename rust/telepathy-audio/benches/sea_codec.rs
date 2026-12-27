@@ -176,16 +176,18 @@ pub fn bench_bitpacker_roundtrip(c: &mut Criterion) {
         let residuals: Vec<u8> = (0..FRAME_SIZE).map(|i| (i % 8) as u8).collect();
         let mut packer = BitPacker::default();
         let mut unpacker = BitUnpacker::new_const_bits(3);
+        let mut packed = Vec::new();
 
         b.iter(|| {
-            packer.reset();
+            packer.reset_writer();
+            packed.clear();
             for value in residuals.iter() {
-                packer.push(*value as u32, 3);
+                packer.push_into(*value as u32, 3, &mut packed);
             }
-            let packed = packer.finish();
+            packer.finish_into(&mut packed);
 
             unpacker.reset_const(3);
-            unpacker.process_bytes(packed);
+            unpacker.process_bytes(&packed);
             let unpacked = unpacker.finish();
 
             black_box(unpacked);

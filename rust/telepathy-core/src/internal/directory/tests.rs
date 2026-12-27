@@ -1,8 +1,7 @@
 //! The directory task: mailbox saturation, closure, drain and late completions.
 use super::*;
-use crate::internal::call::slot::CallSlotState;
+use crate::internal::call::slot::{CallSlotState, IncomingClaim};
 use crate::internal::media::audio::StagedCallInput;
-use crate::internal::session::StartPermitUse;
 use crate::internal::video::VideoSessions;
 use iroh::SecretKey;
 use std::future::{Future, poll_fn};
@@ -11,6 +10,10 @@ use std::task::Poll;
 use tokio::sync::mpsc::unbounded_channel;
 
 const OFFER: u64 = 0x0ff3_0000_0000_0001;
+
+fn notice() -> EndNotice {
+    ("Björk is not available".into(), true)
+}
 
 fn session() -> Arc<SessionState> {
     Arc::new(SessionState::new(VideoSessions::new(
@@ -23,6 +26,17 @@ fn spawn_directory(slot: &CallSlot) -> DirectoryHandle {
     let (directory, task) = DirectoryHandle::new(slot.clone(), Default::default());
     tokio::spawn(task.run());
     directory
+}
+
+async fn incoming(directory: &DirectoryHandle, peer: PublicKey, session: Uuid) -> CallId {
+    let offer = PromptOffer {
+        offer_id: OFFER,
+        deadline: tokio::time::Instant::now() + crate::internal::HELLO_TIMEOUT,
+    };
+    match directory.reserve_incoming(peer, session, offer, None).await {
+        IncomingReservation::Claimed(IncomingClaim::Prompting { call, .. }) => call,
+        _ => panic!("the current session must ask the user"),
+    }
 }
 
 async fn publish(directory: &DirectoryHandle, peer: PublicKey) -> Arc<SessionState> {
@@ -48,13 +62,12 @@ async fn start(directory: &DirectoryHandle, peer: PublicKey) -> CallStart {
     directory
         .start_call(peer, CancellationToken::new(), StagedCallInput::default())
         .await
-        .unwrap()
 }
 
 /// Whether `session` holds a start permit the idle loop would act on. A stale
 /// permit is consumed and discarded by the check.
 fn dial_permit_ready(session: &SessionState, slot: &CallSlot) -> bool {
-    let mut requested = pin!(session.start_call_requested(slot, StartPermitUse::Dial));
+    let mut requested = pin!(session.start_call_requested(slot));
     requested
         .as_mut()
         .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
@@ -97,7 +110,10 @@ async fn start_dropped_before_its_turn_ran_under_a_full_mailbox_places_no_call()
         !dial_permit_ready(&session, &slot),
         "no session may have been notified for the abandoned start"
     );
-    assert!(matches!(start(&directory, peer).await, CallStart::Started));
+    assert!(matches!(
+        start(&directory, peer).await,
+        CallStart::Started(_)
+    ));
     assert_eq!(slot.current(), CallSlotState::PendingOutgoing);
 }
 
@@ -136,9 +152,33 @@ async fn start_dropped_after_its_turn_ran_still_hands_the_call_to_the_session() 
         "the session must still hold the start the turn issued"
     );
     assert!(
-        matches!(start(&directory, peer).await, CallStart::InProgress),
+        matches!(start(&directory, peer).await, CallStart::InProgress(_)),
         "a second start finds the session's own call and places no other"
     );
+}
+
+/// The user accepts an offer whose negotiation is gone before it learned that the prompt is
+/// open. The call waits for the caller like any other accepted one, and then ends.
+#[tokio::test(start_paused = true)]
+async fn an_answer_to_an_offer_whose_reservation_nobody_read_is_held() {
+    let slot = CallSlot::default();
+    let directory = spawn_directory(&slot);
+    let peer = SecretKey::generate().public();
+    let session = publish(&directory, peer).await;
+    {
+        let mut reservation = pin!(incoming(&directory, peer, session.id));
+        assert!(poll_once(reservation.as_mut()));
+        let _ = directory.sessions().await;
+        assert_eq!(slot.current(), CallSlotState::PendingIncoming);
+        assert!(matches!(
+            start(&directory, peer).await,
+            CallStart::Started(_)
+        ));
+    }
+    assert_eq!(slot.current(), CallSlotState::AwaitingRedrive);
+
+    tokio::time::sleep(REDRIVE_WINDOW + std::time::Duration::from_millis(1)).await;
+    assert_eq!(slot.current(), CallSlotState::Idle);
 }
 
 #[tokio::test]
@@ -168,13 +208,7 @@ async fn closed_directory_answers_as_if_every_session_were_absent() {
     let directory = spawn_directory(&slot);
     let peer = SecretKey::generate().public();
     let accepted = publish(&directory, peer).await;
-    let IncomingReservation::Acquired { slot: incoming, .. } = directory
-        .reserve_incoming(peer, accepted.id, OFFER)
-        .await
-        .unwrap()
-    else {
-        panic!("the current session must acquire the idle slot");
-    };
+    let incoming = incoming(&directory, peer, accepted.id).await;
 
     directory.close().await;
     assert_eq!(
@@ -191,12 +225,9 @@ async fn closed_directory_answers_as_if_every_session_were_absent() {
             .await,
         Admission::Stopped
     ));
-    let mut pending = Some(incoming);
     directory
-        .release_pending(peer, accepted.id, &mut pending)
-        .await
-        .unwrap();
-    assert!(pending.is_none());
+        .settle(peer, accepted.id, incoming, false, notice())
+        .await;
     assert_eq!(
         slot.current(),
         CallSlotState::Idle,
@@ -245,15 +276,9 @@ async fn drain_rejects_new_work_and_keeps_serving_cleanup() {
     let directory = spawn_directory(&slot);
     let peer = SecretKey::generate().public();
     let drained = publish(&directory, peer).await;
-    let IncomingReservation::Acquired { slot: incoming, .. } = directory
-        .reserve_incoming(peer, drained.id, OFFER)
-        .await
-        .unwrap()
-    else {
-        panic!("the current session must acquire the idle slot");
-    };
+    let incoming = incoming(&directory, peer, drained.id).await;
 
-    let sessions = directory.drain().await.sessions;
+    let sessions = directory.drain(|| {}).await;
     assert_eq!(sessions.len(), 1);
     assert!(drained.stop_session.is_cancelled());
     assert_eq!(slot.current(), CallSlotState::Idle);
@@ -271,18 +296,17 @@ async fn drain_rejects_new_work_and_keeps_serving_cleanup() {
 
     // Cleanup from a drained session still gets an answer.
     assert!(matches!(
-        directory.retire(peer, drained.id, None).await.unwrap(),
+        directory
+            .retire(peer, drained.id, None, notice())
+            .await
+            .unwrap(),
         Retirement::Done {
-            still_current: false,
-            pending_call_ended: false
+            still_current: false
         }
     ));
-    let mut pending = Some(incoming);
     directory
-        .release_pending(peer, drained.id, &mut pending)
-        .await
-        .unwrap();
-    assert!(pending.is_none());
+        .settle(peer, drained.id, incoming, false, notice())
+        .await;
 }
 
 #[tokio::test]
@@ -297,21 +321,23 @@ async fn shutdown_wakes_a_predecessor_waiting_on_a_parked_candidate() {
     else {
         panic!("a losing connection waits behind the live predecessor");
     };
-    let Retirement::WaitForCandidate(resolution) =
-        directory.retire(peer, predecessor.id, None).await.unwrap()
+    let Retirement::WaitForCandidate(resolution) = directory
+        .retire(peer, predecessor.id, None, notice())
+        .await
+        .unwrap()
     else {
         panic!("the predecessor waits for its candidate");
     };
     let mut waiting = pin!(resolution.completed());
     assert!(poll_once(waiting.as_mut()));
 
-    directory.drain().await;
+    directory.drain(|| {}).await;
     tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
         .await
         .expect("drain must wake the predecessor while the candidate lease is still held");
     assert!(matches!(
         directory
-            .retire(peer, predecessor.id, Some(resolution.id()))
+            .retire(peer, predecessor.id, Some(resolution.id()), notice())
             .await
             .unwrap(),
         Retirement::Done {
@@ -366,6 +392,10 @@ async fn failed_directory_signals_the_sessions_and_candidates_it_held() {
     else {
         panic!("a losing connection waits behind the live predecessor");
     };
+    assert!(matches!(
+        start(&directory, peer).await,
+        CallStart::Started(_)
+    ));
 
     assert!(
         directory
@@ -378,7 +408,7 @@ async fn failed_directory_signals_the_sessions_and_candidates_it_held() {
         .expect("a failed turn must end the task");
 
     assert!(
-        directory.drain().await.sessions.is_empty(),
+        directory.drain(|| {}).await.is_empty(),
         "the iteration's drain can no longer reach these sessions"
     );
     assert!(
@@ -390,4 +420,104 @@ async fn failed_directory_signals_the_sessions_and_candidates_it_held() {
         candidate.is_cancelled(),
         "a deferred candidate must not wait on a directory that is gone"
     );
+    assert_eq!(
+        slot.current(),
+        CallSlotState::Idle,
+        "the next iteration must not place a call the user made on this one"
+    );
+}
+
+/// A pending outgoing call that waits for a replacement hears of one that arrives after
+/// it looked, because it subscribed in the turn that found none.
+#[tokio::test]
+async fn a_replacement_that_arrives_after_the_look_wakes_the_waiting_call() {
+    let slot = CallSlot::default();
+    let directory = spawn_directory(&slot);
+    let amara = SecretKey::generate().public();
+    let bjorn = SecretKey::generate().public();
+    let calling = publish(&directory, amara).await;
+
+    // A deferred candidate behind the calling session.
+    let Some(Replacement::Wait(changes)) =
+        directory.replacement_for(amara, calling.id, false).await
+    else {
+        panic!("nothing replaces the session yet");
+    };
+    assert!(!changes.has_changed().unwrap());
+    let Admission::Deferred {
+        candidate: lease, ..
+    } = directory
+        .admit(amara, session(), false, Default::default())
+        .await
+    else {
+        panic!("a losing connection must wait behind the live session");
+    };
+    assert!(
+        changes.has_changed().unwrap(),
+        "the candidate must wake the call without another look"
+    );
+    assert!(matches!(
+        directory.replacement_for(amara, calling.id, false).await,
+        Some(Replacement::Candidate)
+    ));
+    // The look that leaves the call to the candidate makes it owe the call's end.
+    assert!(matches!(
+        directory.replacement_for(amara, calling.id, true).await,
+        Some(Replacement::Candidate)
+    ));
+    drop(lease);
+    let Retirement::WaitForCandidate(resolution) = directory
+        .retire(amara, calling.id, None, notice())
+        .await
+        .unwrap()
+    else {
+        panic!("a candidate that owes the call's end stays until the session retires");
+    };
+    assert!(resolution.aborted_with_terminal());
+
+    // A session that replaces the calling one outright.
+    let calling = publish(&directory, bjorn).await;
+    let Some(Replacement::Wait(changes)) = directory.replacement_for(bjorn, calling.id, true).await
+    else {
+        panic!("nothing replaces the session yet");
+    };
+    publish(&directory, bjorn).await;
+    assert!(changes.has_changed().unwrap());
+    assert!(matches!(
+        directory.replacement_for(bjorn, calling.id, true).await,
+        Some(Replacement::Replaced)
+    ));
+
+    // A closed directory has nothing to wait for.
+    directory.close().await;
+    assert!(
+        directory
+            .replacement_for(bjorn, calling.id, true)
+            .await
+            .is_none()
+    );
+}
+
+/// The manager restarts with the same identity, and later with another one.
+#[tokio::test]
+async fn a_restart_keeps_the_hang_ups_of_its_identity_only() {
+    const OFFER: u64 = 0x5f3a_9c1e_d2b4_8e07;
+    let key = || SecretKey::generate().public();
+    let (ines, work_profile, peer) = (key(), key(), key());
+    let directories = CurrentDirectory::default();
+    let restart_as = |identity| {
+        let (directory, _task) = DirectoryHandle::new(CallSlot::default(), Default::default());
+        directories.install(&directory, identity);
+        directory
+    };
+    restart_as(ines);
+    directories.record_withdrawn_offer(peer, OFFER);
+
+    let restarted = restart_as(ines);
+    let session = uuid::Uuid::new_v4();
+    assert_eq!(restarted.withdrawn().take_unsent(peer, session), [OFFER]);
+
+    let switched = restart_as(work_profile);
+    let session = uuid::Uuid::new_v4();
+    assert!(switched.withdrawn().take_unsent(peer, session).is_empty());
 }

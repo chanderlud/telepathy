@@ -35,28 +35,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       get rust_arc_decrement_strong_count_ChatMessagePtr => wire
           ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerChatMessagePtr;
 
-  CrossPlatformFinalizerArg
-      get rust_arc_decrement_strong_count_CodecConfigPtr => wire
-          ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfigPtr;
-
   CrossPlatformFinalizerArg get rust_arc_decrement_strong_count_ContactPtr => wire
       ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContactPtr;
 
   CrossPlatformFinalizerArg
-      get rust_arc_decrement_strong_count_FlutterCallbacksPtr => wire
-          ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacksPtr;
-
-  CrossPlatformFinalizerArg
       get rust_arc_decrement_strong_count_FlutterSoundHandlePtr => wire
           ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterSoundHandlePtr;
-
-  CrossPlatformFinalizerArg
-      get rust_arc_decrement_strong_count_FrontendNotifyPtr => wire
-          ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotifyPtr;
-
-  CrossPlatformFinalizerArg
-      get rust_arc_decrement_strong_count_NetworkConfigPtr => wire
-          ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfigPtr;
 
   CrossPlatformFinalizerArg get rust_arc_decrement_strong_count_OverlayPtr => wire
       ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerOverlayPtr;
@@ -64,9 +48,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CrossPlatformFinalizerArg
       get rust_arc_decrement_strong_count_PreparedIdentitySwitchPtr => wire
           ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedIdentitySwitchPtr;
-
-  CrossPlatformFinalizerArg get rust_arc_decrement_strong_count_PublicKeyPtr =>
-      wire._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKeyPtr;
 
   CrossPlatformFinalizerArg
       get rust_arc_decrement_strong_count_RecordingConfigPtr => wire
@@ -106,33 +87,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
           dynamic raw);
 
   @protected
-  CodecConfig
-      dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfig(
-          dynamic raw);
-
-  @protected
   Contact
       dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact(
           dynamic raw);
 
   @protected
-  FlutterCallbacks
-      dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacks(
-          dynamic raw);
-
-  @protected
   FlutterSoundHandle
       dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterSoundHandle(
-          dynamic raw);
-
-  @protected
-  FrontendNotify
-      dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotify(
-          dynamic raw);
-
-  @protected
-  NetworkConfig
-      dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfig(
           dynamic raw);
 
   @protected
@@ -143,11 +104,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   PreparedIdentitySwitch
       dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedIdentitySwitch(
-          dynamic raw);
-
-  @protected
-  PublicKey
-      dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKey(
           dynamic raw);
 
   @protected
@@ -191,11 +147,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
           dynamic raw);
 
   @protected
-  Telepathy
-      dco_decode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerTelepathy(
-          dynamic raw);
-
-  @protected
   Capabilities
       dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCapabilities(
           dynamic raw);
@@ -206,11 +157,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
           dynamic raw);
 
   @protected
-  CodecConfig
-      dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfig(
-          dynamic raw);
-
-  @protected
   Contact
       dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact(
           dynamic raw);
@@ -218,16 +164,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   FlutterSoundHandle
       dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterSoundHandle(
-          dynamic raw);
-
-  @protected
-  FrontendNotify
-      dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotify(
-          dynamic raw);
-
-  @protected
-  NetworkConfig
-      dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfig(
           dynamic raw);
 
   @protected
@@ -261,38 +197,8 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
           dynamic raw);
 
   @protected
-  FutureOr<void> Function(ChatMessage)
-      dco_decode_DartFn_Inputs_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerChatMessage_Output_unit_AnyhowException(
-          dynamic raw);
-
-  @protected
-  FutureOr<void> Function(CallState)
-      dco_decode_DartFn_Inputs_call_state_Output_unit_AnyhowException(
-          dynamic raw);
-
-  @protected
-  FutureOr<void> Function(ManagerState)
-      dco_decode_DartFn_Inputs_manager_state_Output_unit_AnyhowException(
-          dynamic raw);
-
-  @protected
-  FutureOr<bool> Function((String, Uint8List?, FrontendNotify))
-      dco_decode_DartFn_Inputs_record_string_opt_list_prim_u_8_strict_auto_owned_rust_opaque_flutter_rust_bridgefor_generated_rust_auto_opaque_inner_frontend_notify_Output_bool_AnyhowException(
-          dynamic raw);
-
-  @protected
-  FutureOr<void> Function((String, SessionStatus))
-      dco_decode_DartFn_Inputs_record_string_session_status_Output_unit_AnyhowException(
-          dynamic raw);
-
-  @protected
-  FutureOr<void> Function(Statistics)
-      dco_decode_DartFn_Inputs_statistics_Output_unit_AnyhowException(
-          dynamic raw);
-
-  @protected
-  FutureOr<void> Function(VideoLifecycleEvent)
-      dco_decode_DartFn_Inputs_video_lifecycle_event_Output_unit_AnyhowException(
+  FutureOr<void> Function(CoreEvent)
+      dco_decode_DartFn_Inputs_core_event_Output_unit_AnyhowException(
           dynamic raw);
 
   @protected
@@ -314,33 +220,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
           dynamic raw);
 
   @protected
-  CodecConfig
-      dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfig(
-          dynamic raw);
-
-  @protected
   Contact
       dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact(
           dynamic raw);
 
   @protected
-  FlutterCallbacks
-      dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacks(
-          dynamic raw);
-
-  @protected
   FlutterSoundHandle
       dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterSoundHandle(
-          dynamic raw);
-
-  @protected
-  FrontendNotify
-      dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotify(
-          dynamic raw);
-
-  @protected
-  NetworkConfig
-      dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfig(
           dynamic raw);
 
   @protected
@@ -351,11 +237,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   PreparedIdentitySwitch
       dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedIdentitySwitch(
-          dynamic raw);
-
-  @protected
-  PublicKey
-      dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKey(
           dynamic raw);
 
   @protected
@@ -390,6 +271,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String dco_decode_String(dynamic raw);
 
   @protected
+  AppliedNetworkSettings dco_decode_applied_network_settings(dynamic raw);
+
+  @protected
   AudioDevice dco_decode_audio_device(dynamic raw);
 
   @protected
@@ -401,7 +285,38 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
           dynamic raw);
 
   @protected
+  CallState dco_decode_box_autoadd_call_state(dynamic raw);
+
+  @protected
+  CodecConfig dco_decode_box_autoadd_codec_config(dynamic raw);
+
+  @protected
+  DnsSettings dco_decode_box_autoadd_dns_settings(dynamic raw);
+
+  @protected
+  IncomingCall dco_decode_box_autoadd_incoming_call(dynamic raw);
+
+  @protected
+  NetworkSettings dco_decode_box_autoadd_network_settings(dynamic raw);
+
+  @protected
+  NetworkSettingsField dco_decode_box_autoadd_network_settings_field(
+      dynamic raw);
+
+  @protected
+  ReceivedChat dco_decode_box_autoadd_received_chat(dynamic raw);
+
+  @protected
+  SessionStatus dco_decode_box_autoadd_session_status(dynamic raw);
+
+  @protected
+  Statistics dco_decode_box_autoadd_statistics(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  VideoLifecycleEvent dco_decode_box_autoadd_video_lifecycle_event(dynamic raw);
 
   @protected
   VideoMediaFormat dco_decode_box_autoadd_video_media_format(dynamic raw);
@@ -420,7 +335,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CallState dco_decode_call_state(dynamic raw);
 
   @protected
+  ChatFile dco_decode_chat_file(dynamic raw);
+
+  @protected
+  CodecConfig dco_decode_codec_config(dynamic raw);
+
+  @protected
+  CoreEvent dco_decode_core_event(dynamic raw);
+
+  @protected
   DartError dco_decode_dart_error(dynamic raw);
+
+  @protected
+  DnsSettings dco_decode_dns_settings(dynamic raw);
 
   @protected
   double dco_decode_f_32(dynamic raw);
@@ -430,6 +357,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int dco_decode_i_32(dynamic raw);
+
+  @protected
+  IncomingCall dco_decode_incoming_call(dynamic raw);
 
   @protected
   PlatformInt64 dco_decode_isize(dynamic raw);
@@ -446,6 +376,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<AudioDevice> dco_decode_list_audio_device(dynamic raw);
 
   @protected
+  List<ChatFile> dco_decode_list_chat_file(dynamic raw);
+
+  @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
 
   @protected
@@ -456,23 +389,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       dynamic raw);
 
   @protected
-  List<VideoMediaFormat> dco_decode_list_video_media_format(dynamic raw);
-
-  @protected
-  List<VideoSourceCapability> dco_decode_list_video_source_capability(
-      dynamic raw);
-
-  @protected
-  ManagerRestartError dco_decode_manager_restart_error(dynamic raw);
-
-  @protected
   ManagerState dco_decode_manager_state(dynamic raw);
 
   @protected
-  NetworkConfigField dco_decode_network_config_field(dynamic raw);
+  NetworkSettings dco_decode_network_settings(dynamic raw);
 
   @protected
-  NetworkConfigUpdateError dco_decode_network_config_update_error(dynamic raw);
+  NetworkSettingsError dco_decode_network_settings_error(dynamic raw);
+
+  @protected
+  NetworkSettingsField dco_decode_network_settings_field(dynamic raw);
 
   @protected
   String? dco_decode_opt_String(dynamic raw);
@@ -481,6 +407,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RecordingConfig?
       dco_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerRecordingConfig(
           dynamic raw);
+
+  @protected
+  DnsSettings? dco_decode_opt_box_autoadd_dns_settings(dynamic raw);
+
+  @protected
+  NetworkSettingsField? dco_decode_opt_box_autoadd_network_settings_field(
+      dynamic raw);
 
   @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
@@ -496,7 +429,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
 
   @protected
-  (bool, bool, double) dco_decode_record_bool_bool_f_32(dynamic raw);
+  ReceivedChat dco_decode_received_chat(dynamic raw);
 
   @protected
   (int, int) dco_decode_record_i_32_i_32(dynamic raw);
@@ -508,17 +441,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   (String, Uint8List) dco_decode_record_string_list_prim_u_8_strict(
       dynamic raw);
-
-  @protected
-  (
-    String,
-    Uint8List?,
-    FrontendNotify
-  ) dco_decode_record_string_opt_list_prim_u_8_strict_auto_owned_rust_opaque_flutter_rust_bridgefor_generated_rust_auto_opaque_inner_frontend_notify(
-      dynamic raw);
-
-  @protected
-  (String, SessionStatus) dco_decode_record_string_session_status(dynamic raw);
 
   @protected
   SessionStatus dco_decode_session_status(dynamic raw);
@@ -545,13 +467,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt dco_decode_usize(dynamic raw);
 
   @protected
-  VideoCapabilities dco_decode_video_capabilities(dynamic raw);
-
-  @protected
-  VideoCapabilityAvailability dco_decode_video_capability_availability(
-      dynamic raw);
-
-  @protected
   VideoCodec dco_decode_video_codec(dynamic raw);
 
   @protected
@@ -574,9 +489,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   VideoSource dco_decode_video_source(dynamic raw);
-
-  @protected
-  VideoSourceCapability dco_decode_video_source_capability(dynamic raw);
 
   @protected
   VideoStartOutcome dco_decode_video_start_outcome(dynamic raw);
@@ -609,33 +521,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
           SseDeserializer deserializer);
 
   @protected
-  CodecConfig
-      sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfig(
-          SseDeserializer deserializer);
-
-  @protected
   Contact
       sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact(
           SseDeserializer deserializer);
 
   @protected
-  FlutterCallbacks
-      sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacks(
-          SseDeserializer deserializer);
-
-  @protected
   FlutterSoundHandle
       sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterSoundHandle(
-          SseDeserializer deserializer);
-
-  @protected
-  FrontendNotify
-      sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotify(
-          SseDeserializer deserializer);
-
-  @protected
-  NetworkConfig
-      sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfig(
           SseDeserializer deserializer);
 
   @protected
@@ -646,11 +538,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   PreparedIdentitySwitch
       sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedIdentitySwitch(
-          SseDeserializer deserializer);
-
-  @protected
-  PublicKey
-      sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKey(
           SseDeserializer deserializer);
 
   @protected
@@ -694,11 +581,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
           SseDeserializer deserializer);
 
   @protected
-  Telepathy
-      sse_decode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerTelepathy(
-          SseDeserializer deserializer);
-
-  @protected
   Capabilities
       sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCapabilities(
           SseDeserializer deserializer);
@@ -709,11 +591,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
           SseDeserializer deserializer);
 
   @protected
-  CodecConfig
-      sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfig(
-          SseDeserializer deserializer);
-
-  @protected
   Contact
       sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact(
           SseDeserializer deserializer);
@@ -721,16 +598,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   FlutterSoundHandle
       sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterSoundHandle(
-          SseDeserializer deserializer);
-
-  @protected
-  FrontendNotify
-      sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotify(
-          SseDeserializer deserializer);
-
-  @protected
-  NetworkConfig
-      sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfig(
           SseDeserializer deserializer);
 
   @protected
@@ -782,33 +649,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
           SseDeserializer deserializer);
 
   @protected
-  CodecConfig
-      sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfig(
-          SseDeserializer deserializer);
-
-  @protected
   Contact
       sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact(
           SseDeserializer deserializer);
 
   @protected
-  FlutterCallbacks
-      sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacks(
-          SseDeserializer deserializer);
-
-  @protected
   FlutterSoundHandle
       sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterSoundHandle(
-          SseDeserializer deserializer);
-
-  @protected
-  FrontendNotify
-      sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotify(
-          SseDeserializer deserializer);
-
-  @protected
-  NetworkConfig
-      sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfig(
           SseDeserializer deserializer);
 
   @protected
@@ -819,11 +666,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   PreparedIdentitySwitch
       sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedIdentitySwitch(
-          SseDeserializer deserializer);
-
-  @protected
-  PublicKey
-      sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKey(
           SseDeserializer deserializer);
 
   @protected
@@ -859,6 +701,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
+  AppliedNetworkSettings sse_decode_applied_network_settings(
+      SseDeserializer deserializer);
+
+  @protected
   AudioDevice sse_decode_audio_device(SseDeserializer deserializer);
 
   @protected
@@ -870,7 +716,43 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
           SseDeserializer deserializer);
 
   @protected
+  CallState sse_decode_box_autoadd_call_state(SseDeserializer deserializer);
+
+  @protected
+  CodecConfig sse_decode_box_autoadd_codec_config(SseDeserializer deserializer);
+
+  @protected
+  DnsSettings sse_decode_box_autoadd_dns_settings(SseDeserializer deserializer);
+
+  @protected
+  IncomingCall sse_decode_box_autoadd_incoming_call(
+      SseDeserializer deserializer);
+
+  @protected
+  NetworkSettings sse_decode_box_autoadd_network_settings(
+      SseDeserializer deserializer);
+
+  @protected
+  NetworkSettingsField sse_decode_box_autoadd_network_settings_field(
+      SseDeserializer deserializer);
+
+  @protected
+  ReceivedChat sse_decode_box_autoadd_received_chat(
+      SseDeserializer deserializer);
+
+  @protected
+  SessionStatus sse_decode_box_autoadd_session_status(
+      SseDeserializer deserializer);
+
+  @protected
+  Statistics sse_decode_box_autoadd_statistics(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  VideoLifecycleEvent sse_decode_box_autoadd_video_lifecycle_event(
+      SseDeserializer deserializer);
 
   @protected
   VideoMediaFormat sse_decode_box_autoadd_video_media_format(
@@ -892,7 +774,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CallState sse_decode_call_state(SseDeserializer deserializer);
 
   @protected
+  ChatFile sse_decode_chat_file(SseDeserializer deserializer);
+
+  @protected
+  CodecConfig sse_decode_codec_config(SseDeserializer deserializer);
+
+  @protected
+  CoreEvent sse_decode_core_event(SseDeserializer deserializer);
+
+  @protected
   DartError sse_decode_dart_error(SseDeserializer deserializer);
+
+  @protected
+  DnsSettings sse_decode_dns_settings(SseDeserializer deserializer);
 
   @protected
   double sse_decode_f_32(SseDeserializer deserializer);
@@ -902,6 +796,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
+
+  @protected
+  IncomingCall sse_decode_incoming_call(SseDeserializer deserializer);
 
   @protected
   PlatformInt64 sse_decode_isize(SseDeserializer deserializer);
@@ -918,6 +815,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<AudioDevice> sse_decode_list_audio_device(SseDeserializer deserializer);
 
   @protected
+  List<ChatFile> sse_decode_list_chat_file(SseDeserializer deserializer);
+
+  @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
 
   @protected
@@ -928,26 +828,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       SseDeserializer deserializer);
 
   @protected
-  List<VideoMediaFormat> sse_decode_list_video_media_format(
-      SseDeserializer deserializer);
-
-  @protected
-  List<VideoSourceCapability> sse_decode_list_video_source_capability(
-      SseDeserializer deserializer);
-
-  @protected
-  ManagerRestartError sse_decode_manager_restart_error(
-      SseDeserializer deserializer);
-
-  @protected
   ManagerState sse_decode_manager_state(SseDeserializer deserializer);
 
   @protected
-  NetworkConfigField sse_decode_network_config_field(
+  NetworkSettings sse_decode_network_settings(SseDeserializer deserializer);
+
+  @protected
+  NetworkSettingsError sse_decode_network_settings_error(
       SseDeserializer deserializer);
 
   @protected
-  NetworkConfigUpdateError sse_decode_network_config_update_error(
+  NetworkSettingsField sse_decode_network_settings_field(
       SseDeserializer deserializer);
 
   @protected
@@ -957,6 +848,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RecordingConfig?
       sse_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerRecordingConfig(
           SseDeserializer deserializer);
+
+  @protected
+  DnsSettings? sse_decode_opt_box_autoadd_dns_settings(
+      SseDeserializer deserializer);
+
+  @protected
+  NetworkSettingsField? sse_decode_opt_box_autoadd_network_settings_field(
+      SseDeserializer deserializer);
 
   @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
@@ -972,8 +871,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
-  (bool, bool, double) sse_decode_record_bool_bool_f_32(
-      SseDeserializer deserializer);
+  ReceivedChat sse_decode_received_chat(SseDeserializer deserializer);
 
   @protected
   (int, int) sse_decode_record_i_32_i_32(SseDeserializer deserializer);
@@ -985,18 +883,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   (String, Uint8List) sse_decode_record_string_list_prim_u_8_strict(
-      SseDeserializer deserializer);
-
-  @protected
-  (
-    String,
-    Uint8List?,
-    FrontendNotify
-  ) sse_decode_record_string_opt_list_prim_u_8_strict_auto_owned_rust_opaque_flutter_rust_bridgefor_generated_rust_auto_opaque_inner_frontend_notify(
-      SseDeserializer deserializer);
-
-  @protected
-  (String, SessionStatus) sse_decode_record_string_session_status(
       SseDeserializer deserializer);
 
   @protected
@@ -1024,13 +910,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt sse_decode_usize(SseDeserializer deserializer);
 
   @protected
-  VideoCapabilities sse_decode_video_capabilities(SseDeserializer deserializer);
-
-  @protected
-  VideoCapabilityAvailability sse_decode_video_capability_availability(
-      SseDeserializer deserializer);
-
-  @protected
   VideoCodec sse_decode_video_codec(SseDeserializer deserializer);
 
   @protected
@@ -1055,10 +934,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   VideoSource sse_decode_video_source(SseDeserializer deserializer);
-
-  @protected
-  VideoSourceCapability sse_decode_video_source_capability(
-      SseDeserializer deserializer);
 
   @protected
   VideoStartOutcome sse_decode_video_start_outcome(
@@ -1095,33 +970,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void
-      sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfig(
-          CodecConfig self, SseSerializer serializer);
-
-  @protected
-  void
       sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact(
           Contact self, SseSerializer serializer);
 
   @protected
   void
-      sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacks(
-          FlutterCallbacks self, SseSerializer serializer);
-
-  @protected
-  void
       sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterSoundHandle(
           FlutterSoundHandle self, SseSerializer serializer);
-
-  @protected
-  void
-      sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotify(
-          FrontendNotify self, SseSerializer serializer);
-
-  @protected
-  void
-      sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfig(
-          NetworkConfig self, SseSerializer serializer);
 
   @protected
   void
@@ -1132,11 +987,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void
       sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedIdentitySwitch(
           PreparedIdentitySwitch self, SseSerializer serializer);
-
-  @protected
-  void
-      sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKey(
-          PublicKey self, SseSerializer serializer);
 
   @protected
   void
@@ -1180,11 +1030,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void
-      sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerTelepathy(
-          Telepathy self, SseSerializer serializer);
-
-  @protected
-  void
       sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCapabilities(
           Capabilities self, SseSerializer serializer);
 
@@ -1195,11 +1040,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void
-      sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfig(
-          CodecConfig self, SseSerializer serializer);
-
-  @protected
-  void
       sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact(
           Contact self, SseSerializer serializer);
 
@@ -1207,16 +1047,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void
       sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterSoundHandle(
           FlutterSoundHandle self, SseSerializer serializer);
-
-  @protected
-  void
-      sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotify(
-          FrontendNotify self, SseSerializer serializer);
-
-  @protected
-  void
-      sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfig(
-          NetworkConfig self, SseSerializer serializer);
 
   @protected
   void
@@ -1249,39 +1079,8 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
           Telepathy self, SseSerializer serializer);
 
   @protected
-  void
-      sse_encode_DartFn_Inputs_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerChatMessage_Output_unit_AnyhowException(
-          FutureOr<void> Function(ChatMessage) self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_DartFn_Inputs_call_state_Output_unit_AnyhowException(
-      FutureOr<void> Function(CallState) self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_DartFn_Inputs_manager_state_Output_unit_AnyhowException(
-      FutureOr<void> Function(ManagerState) self, SseSerializer serializer);
-
-  @protected
-  void
-      sse_encode_DartFn_Inputs_record_string_opt_list_prim_u_8_strict_auto_owned_rust_opaque_flutter_rust_bridgefor_generated_rust_auto_opaque_inner_frontend_notify_Output_bool_AnyhowException(
-          FutureOr<bool> Function((String, Uint8List?, FrontendNotify)) self,
-          SseSerializer serializer);
-
-  @protected
-  void
-      sse_encode_DartFn_Inputs_record_string_session_status_Output_unit_AnyhowException(
-          FutureOr<void> Function((String, SessionStatus)) self,
-          SseSerializer serializer);
-
-  @protected
-  void sse_encode_DartFn_Inputs_statistics_Output_unit_AnyhowException(
-      FutureOr<void> Function(Statistics) self, SseSerializer serializer);
-
-  @protected
-  void
-      sse_encode_DartFn_Inputs_video_lifecycle_event_Output_unit_AnyhowException(
-          FutureOr<void> Function(VideoLifecycleEvent) self,
-          SseSerializer serializer);
+  void sse_encode_DartFn_Inputs_core_event_Output_unit_AnyhowException(
+      FutureOr<void> Function(CoreEvent) self, SseSerializer serializer);
 
   @protected
   void sse_encode_DartOpaque(Object self, SseSerializer serializer);
@@ -1303,33 +1102,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void
-      sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfig(
-          CodecConfig self, SseSerializer serializer);
-
-  @protected
-  void
       sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact(
           Contact self, SseSerializer serializer);
 
   @protected
   void
-      sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacks(
-          FlutterCallbacks self, SseSerializer serializer);
-
-  @protected
-  void
       sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterSoundHandle(
           FlutterSoundHandle self, SseSerializer serializer);
-
-  @protected
-  void
-      sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotify(
-          FrontendNotify self, SseSerializer serializer);
-
-  @protected
-  void
-      sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfig(
-          NetworkConfig self, SseSerializer serializer);
 
   @protected
   void
@@ -1340,11 +1119,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void
       sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedIdentitySwitch(
           PreparedIdentitySwitch self, SseSerializer serializer);
-
-  @protected
-  void
-      sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKey(
-          PublicKey self, SseSerializer serializer);
 
   @protected
   void
@@ -1379,6 +1153,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
+  void sse_encode_applied_network_settings(
+      AppliedNetworkSettings self, SseSerializer serializer);
+
+  @protected
   void sse_encode_audio_device(AudioDevice self, SseSerializer serializer);
 
   @protected
@@ -1390,7 +1168,47 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
           RecordingConfig self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_call_state(
+      CallState self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_codec_config(
+      CodecConfig self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_dns_settings(
+      DnsSettings self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_incoming_call(
+      IncomingCall self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_network_settings(
+      NetworkSettings self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_network_settings_field(
+      NetworkSettingsField self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_received_chat(
+      ReceivedChat self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_session_status(
+      SessionStatus self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_statistics(
+      Statistics self, SseSerializer serializer);
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_video_lifecycle_event(
+      VideoLifecycleEvent self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_video_media_format(
@@ -1412,7 +1230,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_call_state(CallState self, SseSerializer serializer);
 
   @protected
+  void sse_encode_chat_file(ChatFile self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_codec_config(CodecConfig self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_core_event(CoreEvent self, SseSerializer serializer);
+
+  @protected
   void sse_encode_dart_error(DartError self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_dns_settings(DnsSettings self, SseSerializer serializer);
 
   @protected
   void sse_encode_f_32(double self, SseSerializer serializer);
@@ -1423,6 +1253,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_incoming_call(IncomingCall self, SseSerializer serializer);
 
   @protected
   void sse_encode_isize(PlatformInt64 self, SseSerializer serializer);
@@ -1440,6 +1273,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       List<AudioDevice> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_chat_file(List<ChatFile> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
 
   @protected
@@ -1451,27 +1287,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       List<(String, Uint8List)> self, SseSerializer serializer);
 
   @protected
-  void sse_encode_list_video_media_format(
-      List<VideoMediaFormat> self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_list_video_source_capability(
-      List<VideoSourceCapability> self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_manager_restart_error(
-      ManagerRestartError self, SseSerializer serializer);
-
-  @protected
   void sse_encode_manager_state(ManagerState self, SseSerializer serializer);
 
   @protected
-  void sse_encode_network_config_field(
-      NetworkConfigField self, SseSerializer serializer);
+  void sse_encode_network_settings(
+      NetworkSettings self, SseSerializer serializer);
 
   @protected
-  void sse_encode_network_config_update_error(
-      NetworkConfigUpdateError self, SseSerializer serializer);
+  void sse_encode_network_settings_error(
+      NetworkSettingsError self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_network_settings_field(
+      NetworkSettingsField self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
@@ -1480,6 +1308,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void
       sse_encode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerRecordingConfig(
           RecordingConfig? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_dns_settings(
+      DnsSettings? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_network_settings_field(
+      NetworkSettingsField? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
@@ -1496,8 +1332,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
       Uint8List? self, SseSerializer serializer);
 
   @protected
-  void sse_encode_record_bool_bool_f_32(
-      (bool, bool, double) self, SseSerializer serializer);
+  void sse_encode_received_chat(ReceivedChat self, SseSerializer serializer);
 
   @protected
   void sse_encode_record_i_32_i_32((int, int) self, SseSerializer serializer);
@@ -1509,15 +1344,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_record_string_list_prim_u_8_strict(
       (String, Uint8List) self, SseSerializer serializer);
-
-  @protected
-  void
-      sse_encode_record_string_opt_list_prim_u_8_strict_auto_owned_rust_opaque_flutter_rust_bridgefor_generated_rust_auto_opaque_inner_frontend_notify(
-          (String, Uint8List?, FrontendNotify) self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_record_string_session_status(
-      (String, SessionStatus) self, SseSerializer serializer);
 
   @protected
   void sse_encode_session_status(SessionStatus self, SseSerializer serializer);
@@ -1542,14 +1368,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_usize(BigInt self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_video_capabilities(
-      VideoCapabilities self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_video_capability_availability(
-      VideoCapabilityAvailability self, SseSerializer serializer);
 
   @protected
   void sse_encode_video_codec(VideoCodec self, SseSerializer serializer);
@@ -1578,10 +1396,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_video_source(VideoSource self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_video_source_capability(
-      VideoSourceCapability self, SseSerializer serializer);
 
   @protected
   void sse_encode_video_start_outcome(
@@ -1711,38 +1525,6 @@ class RustLibWire implements BaseWire {
           .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
 
   void
-      rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfig(
-    ffi.Pointer<ffi.Void> ptr,
-  ) {
-    return _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfig(
-      ptr,
-    );
-  }
-
-  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfigPtr =
-      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
-          'frbgen_telepathy_rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfig');
-  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfig =
-      _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfigPtr
-          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
-
-  void
-      rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfig(
-    ffi.Pointer<ffi.Void> ptr,
-  ) {
-    return _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfig(
-      ptr,
-    );
-  }
-
-  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfigPtr =
-      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
-          'frbgen_telepathy_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfig');
-  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfig =
-      _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerCodecConfigPtr
-          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
-
-  void
       rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerContact(
     ffi.Pointer<ffi.Void> ptr,
   ) {
@@ -1775,38 +1557,6 @@ class RustLibWire implements BaseWire {
           .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
 
   void
-      rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacks(
-    ffi.Pointer<ffi.Void> ptr,
-  ) {
-    return _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacks(
-      ptr,
-    );
-  }
-
-  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacksPtr =
-      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
-          'frbgen_telepathy_rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacks');
-  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacks =
-      _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacksPtr
-          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
-
-  void
-      rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacks(
-    ffi.Pointer<ffi.Void> ptr,
-  ) {
-    return _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacks(
-      ptr,
-    );
-  }
-
-  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacksPtr =
-      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
-          'frbgen_telepathy_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacks');
-  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacks =
-      _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterCallbacksPtr
-          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
-
-  void
       rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterSoundHandle(
     ffi.Pointer<ffi.Void> ptr,
   ) {
@@ -1836,70 +1586,6 @@ class RustLibWire implements BaseWire {
           'frbgen_telepathy_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterSoundHandle');
   late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterSoundHandle =
       _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFlutterSoundHandlePtr
-          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
-
-  void
-      rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotify(
-    ffi.Pointer<ffi.Void> ptr,
-  ) {
-    return _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotify(
-      ptr,
-    );
-  }
-
-  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotifyPtr =
-      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
-          'frbgen_telepathy_rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotify');
-  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotify =
-      _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotifyPtr
-          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
-
-  void
-      rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotify(
-    ffi.Pointer<ffi.Void> ptr,
-  ) {
-    return _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotify(
-      ptr,
-    );
-  }
-
-  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotifyPtr =
-      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
-          'frbgen_telepathy_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotify');
-  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotify =
-      _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerFrontendNotifyPtr
-          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
-
-  void
-      rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfig(
-    ffi.Pointer<ffi.Void> ptr,
-  ) {
-    return _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfig(
-      ptr,
-    );
-  }
-
-  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfigPtr =
-      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
-          'frbgen_telepathy_rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfig');
-  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfig =
-      _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfigPtr
-          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
-
-  void
-      rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfig(
-    ffi.Pointer<ffi.Void> ptr,
-  ) {
-    return _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfig(
-      ptr,
-    );
-  }
-
-  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfigPtr =
-      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
-          'frbgen_telepathy_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfig');
-  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfig =
-      _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerNetworkConfigPtr
           .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
 
   void
@@ -1964,38 +1650,6 @@ class RustLibWire implements BaseWire {
           'frbgen_telepathy_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedIdentitySwitch');
   late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedIdentitySwitch =
       _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedIdentitySwitchPtr
-          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
-
-  void
-      rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKey(
-    ffi.Pointer<ffi.Void> ptr,
-  ) {
-    return _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKey(
-      ptr,
-    );
-  }
-
-  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKeyPtr =
-      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
-          'frbgen_telepathy_rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKey');
-  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKey =
-      _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKeyPtr
-          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
-
-  void
-      rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKey(
-    ffi.Pointer<ffi.Void> ptr,
-  ) {
-    return _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKey(
-      ptr,
-    );
-  }
-
-  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKeyPtr =
-      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
-          'frbgen_telepathy_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKey');
-  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKey =
-      _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPublicKeyPtr
           .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
 
   void

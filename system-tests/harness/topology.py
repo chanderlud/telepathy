@@ -15,6 +15,11 @@ from dataclasses import dataclass
 CLIENT_NETWORK = ipaddress.ip_network("100.80.0.0/12")
 
 
+def _random_mac() -> str:
+    """A random unicast, locally administered MAC address."""
+    return "02:" + ":".join(f"{byte:02x}" for byte in os.urandom(5))
+
+
 @dataclass(frozen=True)
 class NetworkProfile:
     name: str
@@ -221,16 +226,25 @@ class TopologyManager:
 
                 await self._delete_link_if_exists(gateway_iface)
                 await self._delete_link_if_exists(client_iface)
+                # udev's MACAddressPolicy=persistent replaces the random MAC of a new
+                # interface in the root namespace, under load seconds later. A client that
+                # resolved its gateway before then sends everything to the old address,
+                # which the gateway drops, until it resolves the gateway again. udev keeps
+                # an address that was set explicitly.
                 await self._run(
                     "ip",
                     "link",
                     "add",
                     gateway_iface,
+                    "address",
+                    _random_mac(),
                     "type",
                     "veth",
                     "peer",
                     "name",
                     client_iface,
+                    "address",
+                    _random_mac(),
                 )
                 await self._run("ip", "link", "set", client_iface, "netns", client_ns)
 
@@ -346,6 +360,38 @@ class TopologyManager:
             if profile.burst_loss:
                 cmd.append("25%")
         await self._run(*cmd)
+
+    async def cut(self, client_namespace: str) -> None:
+        """Drops everything the client sends, on the relay path and the direct one. What it
+        receives still arrives, so only its own messages are lost."""
+        await self._netem(client_namespace, "replace", "root", "netem", "loss", "100%")
+
+    async def restore(self, client_namespace: str) -> None:
+        """Ends a `cut` on a client whose profile shapes nothing."""
+        await self._netem(client_namespace, "del", "root")
+
+    async def reset_tcp(self, client_namespace: str) -> None:
+        """Resets each TCP connection of the client, such as its relay connection, as soon
+        as it sends. During a `cut` alone, TCP keeps what the client sent and delivers it
+        after the `restore`."""
+        await self._client_tcp_reject(client_namespace, "-I")
+
+    async def allow_tcp(self, client_namespace: str) -> None:
+        """Ends `reset_tcp`."""
+        await self._client_tcp_reject(client_namespace, "-D")
+
+    async def _client_tcp_reject(self, client_namespace: str, action: str) -> None:
+        await self._run(
+            "ip", "netns", "exec", client_namespace,
+            "iptables", action, "OUTPUT", "-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset",
+        )  # fmt: skip
+
+    async def _netem(self, client_namespace: str, action: str, *args: str) -> None:
+        iface = self._client_ifaces[client_namespace]
+        await self._run(
+            "ip", "netns", "exec", client_namespace,
+            "tc", "qdisc", action, "dev", iface, *args,
+        )  # fmt: skip
 
     async def _delete_namespace_if_exists(self, namespace: str) -> None:
         proc = await asyncio.create_subprocess_exec(

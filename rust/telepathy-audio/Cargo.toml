@@ -4,7 +4,7 @@ version = "0.3.0"
 edition = "2024"
 # nnnoiseless uses f32::algebraic_add/algebraic_mul, stable since Rust 1.98.
 rust-version = "1.98"
-description = "Audio processing library for telepathy with device management, codec support, and SIMD optimization"
+description = "Audio processing library for telepathy with device management and codec support"
 license = "MIT"
 
 [package.metadata]
@@ -12,9 +12,6 @@ wasm-opt = ["-O", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "
 
 [lib]
 crate-type = ["lib"]
-
-[features]
-test-internals = []
 
 [dependencies]
 atomic_float = "1"
@@ -71,14 +68,6 @@ wasm-bindgen-test = "0.3"
 
 [[bench]]
 name = "throughput_bench"
-harness = false
-
-[[bench]]
-name = "x86_processing"
-harness = false
-
-[[bench]]
-name = "wasm_processing"
 harness = false
 
 [[bench]]

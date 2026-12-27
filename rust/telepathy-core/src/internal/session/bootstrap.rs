@@ -4,36 +4,31 @@
 use super::idle::ringtone_is_within_limit;
 use crate::internal::Result;
 use crate::internal::call::slot::CallSlotState;
-use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::collision::should_keep_new_session;
 use crate::internal::directory::{
     Admission, DirectoryHandle, InFlightDial, IncomingCandidateLease, Retirement, StatusDecision,
 };
-use crate::internal::error::{CallEndMessage, peer_goodbye_reason_message};
+use crate::internal::error::peer_goodbye_reason_message;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage};
-use crate::internal::runtime::spawn_task;
 use crate::internal::session::Sessions;
-use crate::internal::session::{ControlWriter, SessionState, control_codec, read_message};
+use crate::internal::session::{ControlReader, ControlWriter, SessionState};
 use crate::internal::video::call::session_video;
-use crate::types::{CallState, Contact, SessionStatus};
+use crate::types::Contact;
 use iroh::PublicKey;
 use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
-use std::collections::VecDeque;
 use std::sync::Arc;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::Instant;
-use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
 use tracing::{Span, debug, error, field, info, instrument, warn};
 use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
 
-impl<C, H> Sessions<C, H>
+impl<H> Sessions<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     /// Entry point to a session that sets up state and spawns session outer
@@ -70,7 +65,7 @@ where
         self.audio.set_peer_output_volume(&contact)?;
 
         // create the state and a clone of it for the session
-        let state = Arc::new(SessionState::new(session_video(&self.callbacks, peer)));
+        let state = Arc::new(SessionState::new(session_video(&self.events, peer)));
         Span::current().record("session.id", state.id.to_string());
         let local_peer = self.runtime.peer_id().await;
         let is_room = self.rooms.contains(&peer).await;
@@ -179,7 +174,7 @@ where
                 }
 
                 while let Some(transport) = &mut transport {
-                    let slot_before_read = self.call_slot.snapshot()?;
+                    let slot_before_read = self.call_slot.snapshot();
                     select! {
                         _ = candidate.cancelled() => {
                             connection.close(VarInt::from_u32(0), b"session candidate canceled");
@@ -187,7 +182,7 @@ where
                         }
                         _ = connection.closed() => return Ok(()),
                         _ = old_state.finished() => break,
-                        result = read_message(&mut transport.recv) => {
+                        result = transport.recv.read_ahead() => {
                             let message = match result {
                                 Ok(message) => message,
                                 Err(error) => {
@@ -195,31 +190,34 @@ where
                                     return Ok(());
                                 }
                             };
-                            // With an offer buffered, keep reading: the caller's withdrawal
-                            // of that offer may already be queued behind it, and then the
-                            // offer must not prompt once this candidate takes over.
-                            if let Some(ProtocolMessage::Hello { offer_id: buffered, .. }) =
-                                transport.buffered_message.front()
-                            {
-                                let buffered = *buffered;
+                            // The offer can be on the session this one waits for, which would
+                            // answer it, or buffered here, where it must not prompt later.
+                            if let ProtocolMessage::Withdraw { offer_id } = message {
+                                directory.withdraw_incoming(peer, offer_id);
+                                if transport.recv.held_offer() == Some(offer_id) {
+                                    transport.recv.forget_held();
+                                    transport.buffered_offer_deadline = None;
+                                }
+                                info!(
+                                    event = "session_candidate_offer_withdrawn",
+                                    peer.id = %peer,
+                                    session.id = %state.id,
+                                    offer.id = offer_id
+                                );
+                                continue;
+                            }
+                            // With an offer buffered, keep reading: its withdrawal may already
+                            // be queued behind it.
+                            if transport.recv.held_offer().is_some() {
                                 match message {
                                     ProtocolMessage::KeepAlive => continue,
-                                    ProtocolMessage::Withdraw { offer_id } => {
-                                        directory.withdraw_incoming(peer, offer_id);
-                                        if offer_id == buffered {
-                                            transport.buffered_message.clear();
-                                            transport.buffered_offer_deadline = None;
-                                            info!(
-                                                event = "session_candidate_offer_withdrawn",
-                                                peer.id = %peer,
-                                                session.id = %state.id,
-                                                offer.id = offer_id
-                                            );
-                                        }
-                                        continue;
-                                    }
                                     message => {
-                                        transport.buffered_message.push_back(message);
+                                        transport.recv.hold(message);
+                                        info!(
+                                            event = "session_candidate_followup_buffered",
+                                            peer.id = %peer,
+                                            session.id = %state.id
+                                        );
                                         break;
                                     }
                                 }
@@ -236,9 +234,9 @@ where
                                     // An offer the user accepted continues its call here.
                                     && !self
                                         .call_slot
-                                        .can_carry_acceptance(peer, *offer_id, state.id)?
+                                        .can_carry_acceptance(peer, *offer_id, state.id)
                             ) {
-                                let slot_after_read = self.call_slot.snapshot()?;
+                                let slot_after_read = self.call_slot.snapshot();
                                 let predecessor_current =
                                     directory.is_current(peer, old_state.id).await;
                                 !candidate.is_cancelled()
@@ -274,7 +272,7 @@ where
                                     } else {
                                         false
                                     };
-                                    transport.buffered_message.push_back(message);
+                                    transport.recv.hold(message);
                                     info!(
                                         event = "session_candidate_message_buffered",
                                         peer.id = %peer,
@@ -314,48 +312,33 @@ where
                     old_session.id = %old_state.id
                 );
             }
-            Admission::KeptExisting {
-                predecessor: old_state,
-            } => {
-                drop(dial_landing.take());
-                drop(incoming_candidate);
-                warn!(
-                    event = "session_collision_kept_existing",
-                    peer.id = %peer,
-                    peer.local = %local_peer,
-                    session.id = %state.id,
-                    old_session.id = %old_state.id,
-                    connection.side.client = connection.side().is_client()
-                );
-                state.teardown().await;
-                connection.close(VarInt::from_u32(0), &[]);
-                return Ok(());
-            }
         }
         drop(dial_landing);
 
         self.rooms.request_reconcile();
 
-        // connection monitor sends SessionStatus::Connected to the frontend
-        let state_clone = state.clone();
-        let events = self.events.clone();
-        let connection_clone = connection.clone();
-        spawn_task(async move {
-            state_clone
-                .connection_monitor(connection_clone, events, peer)
-                .await;
-        });
-
-        let _ = self
-            .session_outer(
+        // The connection monitor tells the frontend where the session runs. It is
+        // polled only as part of the session, so it cannot outlive it. The monitor
+        // ending first, on a closed connection, leaves the session to end by itself.
+        {
+            let session = self.session_outer(
                 peer,
                 &connection,
                 &state,
                 &contact,
                 retained_transport,
                 directory,
-            )
-            .await;
+            );
+            let monitor = state.connection_monitor(&connection, directory, &self.events, peer);
+            tokio::pin!(session, monitor);
+            let mut monitoring = true;
+            loop {
+                select! {
+                    _ = &mut session => break,
+                    _ = &mut monitor, if monitoring => monitoring = false,
+                }
+            }
+        }
         state.mark_finished();
         state.unexpected_messages.log_total();
 
@@ -384,8 +367,15 @@ where
         // pending ownership and removes the entry in one turn, after any deferred
         // candidate behind this session has resolved.
         let mut awaited = None;
-        let (still_current, pending_call_ended) = loop {
-            match directory.retire(peer, state.id, awaited).await? {
+        let still_current = loop {
+            let message = peer_goodbye_reason_message(
+                &self.current_contact(&contact).nickname,
+                GoodbyeReason::SessionStopped,
+            );
+            match directory
+                .retire(peer, state.id, awaited, (message, true))
+                .await?
+            {
                 Retirement::WaitForCandidate(resolution) => {
                     if awaited.is_none() {
                         info!(
@@ -397,10 +387,7 @@ where
                     resolution.completed().await;
                     awaited = Some(resolution.id());
                 }
-                Retirement::Done {
-                    still_current,
-                    pending_call_ended,
-                } => break (still_current, pending_call_ended),
+                Retirement::Done { still_current } => break still_current,
             }
         };
         if still_current {
@@ -412,16 +399,6 @@ where
                 peer.id = %peer,
                 session.id = %state.id
             );
-        }
-
-        if pending_call_ended {
-            warn!(event = "session_error_while_call_pending_candidate_aborted");
-            let message = CallEndMessage::from_text(peer_goodbye_reason_message(
-                &self.current_contact(&contact).nickname,
-                GoodbyeReason::SessionStopped,
-            ));
-            self.events
-                .call_state(CallState::CallEnded(message.into_string(), true));
         }
 
         // avoid sending session statuses for dummy contacts
@@ -445,8 +422,11 @@ where
         peer: PublicKey,
         session_generation: u64,
     ) {
-        match directory.inactive_status(peer, session_generation).await {
-            StatusDecision::Emit => self.events.session_status(SessionStatus::Inactive, peer),
+        match directory
+            .emit_inactive(peer, session_generation, self.events.clone())
+            .await
+        {
+            StatusDecision::Emit => {}
             StatusDecision::Stale => debug!(
                 event = "session_inactive_stale_outbound_attempt",
                 peer.id = %peer,
@@ -463,9 +443,7 @@ where
 
 pub(super) struct SessionTransport {
     pub(super) send: ControlWriter,
-    pub(super) recv: FramedRead<RecvStream, LengthDelimitedCodec>,
-    /// Messages read before promotion: at most an offer and the message after it.
-    pub(super) buffered_message: VecDeque<ProtocolMessage>,
+    pub(super) recv: ControlReader,
     /// The deadline the buffered offer got when it arrived. The wait for
     /// promotion can outlast the offer registry's memory of it, and the offer
     /// must not get a fresh deadline then.
@@ -476,8 +454,7 @@ impl SessionTransport {
     pub(super) fn new(connection: &Connection, (send, recv): (SendStream, RecvStream)) -> Self {
         Self {
             send: ControlWriter::new(connection.clone(), send),
-            recv: FramedRead::new(recv, control_codec()),
-            buffered_message: VecDeque::new(),
+            recv: ControlReader::new(recv),
             buffered_offer_deadline: None,
         }
     }

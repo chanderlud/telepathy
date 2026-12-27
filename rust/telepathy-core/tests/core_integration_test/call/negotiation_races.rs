@@ -1,86 +1,24 @@
 //! Race-hunt reproductions: call_negotiation scope.
 //! See docs/findings/2026-12-01-core-race-hunt/call_negotiation.md
 
-use crate::common;
 use crate::common::{
-    CallbackCapturingAudioHost, ClientHarness, DEFAULT_SAMPLE_RATE, ManagerLifecycle, Observe,
-    OutputOpenGate, PendingAcceptProbe, RecordingCoreCallbacks, StreamErrorProbe,
-    TwoClientShutdownGuard, accept_call, assert_call_slot_idle, build_client,
-    build_client_with_accept_probe, build_client_with_options, call_state_snapshot,
-    in_process_network_config, init_test_tracing, log_lines_containing, observe, shared_relay_map,
-    start_ready_manager, wait_for_connected, wait_for_initial_sessions, wait_for_log_line,
-    wait_for_log_line_count, wait_for_sessions, wait_for_stable_session_pair,
+    CallbackCapturingAudioHost, CallbackSpec, DEFAULT_SAMPLE_RATE, OutputOpenGate,
+    PendingAcceptProbe, StreamErrorProbe, TwoClientShutdownGuard, assert_call_slot_idle,
+    build_client, build_client_with, build_client_with_accept_probe, call_state_snapshot,
+    init_test_tracing, log_lines_containing, shared_relay_map, wait_for_connected,
+    wait_for_initial_sessions, wait_for_log_line, wait_for_log_line_count, wait_for_sessions,
+    wait_for_stable_session_pair,
 };
 use crate::scripted_peer::{ScriptedFrame, ScriptedPeer};
-use iroh::{RelayMap, SecretKey};
+use iroh::SecretKey;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use telepathy_audio::devices::{AudioHost, MockAudioHost, MockAudioInput, MockAudioOutput};
-use telepathy_core::internal::TelepathyHandle;
+use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::call::slot::CallSlotState;
-use telepathy_core::overlay::Overlay;
 use telepathy_core::types::Contact;
-use telepathy_core::types::{CallState, CodecConfig, ScreenshareConfig, SessionStatus};
-
-/// Minimal callback set whose accept prompt is `accept_handle`: every observation
-/// resolves immediately. Mirrors `recording_callbacks` in `common.rs` minus the probes this module does not need
-/// (the shared constructor has no control point for the prompt task).
-fn callbacks_with_accept_handle(
-    call_states: Arc<Mutex<Vec<CallState>>>,
-    accept_handle: fn() -> tokio::task::JoinHandle<bool>,
-) -> RecordingCoreCallbacks {
-    let call_state: Observe<CallState> = observe(move |state| {
-        let call_states = call_states.clone();
-        Box::pin(async move {
-            call_states.lock().unwrap().push(state);
-        })
-    });
-
-    RecordingCoreCallbacks {
-        call_state: Some(call_state),
-        get_accept_handle: Some(accept_call(move |_, _, _| accept_handle())),
-        session_status: None,
-        manager_state: None,
-        video_lifecycle: None,
-        message_received: None,
-        statistics: None,
-        exact_lifecycle: None,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn build_client_with_accept_handle<H>(
-    relay_map: &RelayMap,
-    identity: SecretKey,
-    contacts: Vec<Contact>,
-    codec_config: &CodecConfig,
-    host: H,
-    call_states: Arc<Mutex<Vec<CallState>>>,
-    accept_handle: fn() -> tokio::task::JoinHandle<bool>,
-) -> ClientHarness<H>
-where
-    H: AudioHost + Send + Sync + Clone + 'static,
-{
-    let network_config = in_process_network_config(0, relay_map);
-    let callbacks = callbacks_with_accept_handle(call_states, accept_handle);
-    let mut telepathy: common::RecordingTelepathyHandle<H> = TelepathyHandle::new(
-        host,
-        &network_config,
-        &ScreenshareConfig::default(),
-        &Overlay::default(),
-        codec_config,
-        callbacks,
-    );
-    start_ready_manager(&mut telepathy, &identity, &contacts).await;
-
-    ClientHarness {
-        telepathy,
-        is_active: Arc::new(AtomicBool::new(false)),
-        session_status_probe: Default::default(),
-    }
-}
+use telepathy_core::types::{CallState, CodecConfig, SessionStatus};
 
 fn mock_host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
     MockAudioHost::new(
@@ -89,21 +27,6 @@ fn mock_host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
         MockAudioOutput,
         DEFAULT_SAMPLE_RATE,
     )
-}
-
-fn auto_accept_prompt() -> tokio::task::JoinHandle<bool> {
-    tokio::spawn(async { true })
-}
-
-/// Panics when polled, so the spawned prompt task dies with a `JoinError`.
-fn prompt_task_crash() -> bool {
-    panic!("platform accept prompt task crashed")
-}
-
-/// A platform prompt task that dies before answering: awaiting the handle
-/// yields `Err(JoinError)` inside `negotiate_incoming_call`'s accept branch.
-fn crashing_accept_prompt() -> tokio::task::JoinHandle<bool> {
-    tokio::spawn(async { prompt_task_crash() })
 }
 
 /// Polls the authoritative call-state transcript (the same bounded poll the harness
@@ -194,7 +117,7 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
     let accept_probe_b = PendingAcceptProbe::default();
     let close_gate_a = OutputOpenGate::default();
 
-    let client_a = build_client_with_accept_handle(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -202,7 +125,7 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
         CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
             .with_input_close_gate(close_gate_a.clone()),
         call_states_a.clone(),
-        auto_accept_prompt,
+        CallbackSpec::default(),
     )
     .await;
     let client_b = build_client_with_accept_probe(
@@ -243,11 +166,7 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
         "alice's call controller exits on bob's goodbye",
     )
     .await;
-    let owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed");
+    let owner = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         owner.state,
         CallSlotState::ActiveDirect,
@@ -316,31 +235,19 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
 /// Finding `call_negotiation-3`
 /// (docs/findings/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-3).
 ///
-/// Mechanism: in `negotiate_incoming_call` the accepted branch starts with
-/// `if !accept_result?` while `pending_slot` still owns the `PendingIncoming`
-/// generation. The accept handle is a `JoinHandle<bool>`, so a platform prompt
-/// task that dies surfaces as `Err(JoinError)`, and the `?` returns from the
-/// negotiation with the slot still held and nothing parked in the transfer
-/// registry. `PendingDirectCallSlot` has no `Drop`, and `session_outer`'s error
-/// path only releases `ActiveDirect`/`PendingOutgoing`; a `JoinError` is not
-/// session-critical, so the session logs `session_error_recoverable` and keeps
-/// running with a call slot nobody owns. Every later `join_room`/`start_call` on
-/// this client fails with `CallAlreadyActive` until the session ends.
+/// Mechanism (fixed): the accept prompt used to be a task whose `JoinHandle`
+/// a dead prompt surfaced as `Err(JoinError)`, returning from the negotiation
+/// with the `PendingIncoming` generation still held. Now the frontend shows
+/// the prompt through a handler; a handler that fails declines the offer at
+/// once, so the caller is rejected and the pending slot is released.
 ///
 /// Interleaving forced by the test:
-/// 1. Alice calls Bob. Bob's `get_accept_handle` returns a task that panics on
-///    its first poll, so `guard.handle_mut()` resolves to `Err(JoinError)`.
-/// 2. The test waits for Bob's session to settle (`session_error_recoverable`)
-///    and asserts the call slot is idle.
+/// 1. Alice calls Bob. Bob's frontend fails to show every prompt.
+/// 2. The test waits for Alice to hear her call end and asserts Bob's call slot
+///    is idle.
 ///
-/// Fails on current code at `assert_call_slot_idle(&client_b, ..)`: the slot is
-/// still `PendingIncoming` with `direct_peer = Alice` after the prompt died.
-///
-/// Fix direction: release the pending generation before propagating a prompt
-/// error — match on `accept_result` and run `release_pending` (plus the prompt
-/// guard drop) in the `Err` arm — or give `PendingDirectCallSlot` a `Drop` that
-/// releases when the session is absent, as `AcceptPromptGuard` already does for
-/// the prompt itself.
+/// Fails without the decline at `assert_call_slot_idle(&client_b, ..)`: the
+/// slot is still `PendingIncoming` with `direct_peer = Alice`.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot() {
     init_test_tracing();
@@ -364,14 +271,17 @@ async fn race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot
         call_states_a.clone(),
     )
     .await;
-    let client_b = build_client_with_accept_handle(
+    let client_b = build_client_with(
         relay_map,
         key_b,
         vec![contact_a.clone()],
         &codec_config,
         mock_host(),
         call_states_b.clone(),
-        crashing_accept_prompt,
+        CallbackSpec {
+            fail_prompts: true,
+            ..Default::default()
+        },
     )
     .await;
     let shutdown_guard = TwoClientShutdownGuard {
@@ -388,13 +298,25 @@ async fn race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot
         .start_call(&contact_b)
         .await
         .expect("alice starts the call");
-    // Bob's prompt task panics on its first poll; the JoinError leaves the
-    // negotiation through `accept_result?` and the session loop classifies it.
-    wait_for_log_line(
-        &["session_error_recoverable"],
-        "bob's session treats the crashed prompt as a recoverable error",
+    let baseline_a = call_state_snapshot(&call_states_a).len();
+    // Bob's frontend fails to show the prompt, so the core declines at once
+    // and Alice hears her call end well inside the offer's 10 s deadline.
+    let ended = wait_for_call_state_after(
+        &call_states_a,
+        baseline_a,
+        is_call_ended,
+        Duration::from_secs(5),
+        "alice's call ends once bob's prompt fails",
     )
     .await;
+    let ended = call_state_snapshot(&call_states_a)[ended].clone();
+    assert!(
+        matches!(
+            &ended,
+            CallState::CallEnded(message, true) if message.contains("did not accept")
+        ),
+        "a prompt that could not be shown declines the offer, got {ended:?}"
+    );
 
     assert_call_slot_idle(
         &client_b,
@@ -581,15 +503,17 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
         call_states_a.clone(),
     )
     .await;
-    let client_b = build_client_with_options(
+    let client_b = build_client_with(
         relay_map,
         key_b,
         vec![contact_a.clone()],
         &codec_config,
         mock_host(),
         call_states_b.clone(),
-        Some(accept_probe_b.clone()),
-        ManagerLifecycle::Single,
+        CallbackSpec {
+            accept_probe: Some(accept_probe_b.clone()),
+            ..Default::default()
+        },
     )
     .await;
     let shutdown_guard = TwoClientShutdownGuard {
@@ -617,7 +541,7 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
         .expect("caller should reserve the outgoing offer");
     accept_probe_b.wait_opened().await;
     let call_slot = &client_a.telepathy.call_slot();
-    let pending = call_slot.snapshot().unwrap();
+    let pending = call_slot.snapshot();
     assert_eq!(pending.state, CallSlotState::PendingOutgoing);
     assert_eq!(pending.direct_peer, Some(peer_b));
     accept_probe_b.accept();
@@ -627,7 +551,7 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
     )
     .await;
 
-    assert_eq!(call_slot.snapshot().unwrap(), pending);
+    assert_eq!(call_slot.snapshot(), pending);
     client_a.session_status_probe.release_connecting();
     wait_for_stable_session_pair(&client_a, &peer_b, &client_b, &peer_a, Some(predecessor)).await;
     let winner = client_a.telepathy.session_id(&peer_b).await.unwrap();
@@ -652,7 +576,7 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
          {before_connected:?}"
     );
 
-    let active = call_slot.snapshot().unwrap();
+    let active = call_slot.snapshot();
     assert_eq!(active.state, CallSlotState::ActiveDirect);
     assert_eq!(active.direct_peer, Some(peer_b));
     assert_eq!(active.generation, pending.generation);

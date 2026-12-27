@@ -121,7 +121,7 @@ impl RoomDialScheduler {
     pub(crate) fn take_ready(
         &mut self,
         now: Instant,
-        direct_dials: &HashSet<PublicKey>,
+        has_direct_dial: impl Fn(&PublicKey) -> bool,
     ) -> Vec<RoomDialLaunch> {
         let available = ROOM_DIAL_CONCURRENCY.saturating_sub(
             self.dials
@@ -142,7 +142,7 @@ impl RoomDialScheduler {
                     && dial.retries < ROOM_DIAL_MAX_RETRIES
                     && dial.next_attempt_at <= now
             })
-            .filter(|(peer, _)| !direct_dials.contains(*peer))
+            .filter(|(peer, _)| !has_direct_dial(peer))
             .take(available)
             .map(|(peer, dial)| {
                 dial.in_flight = true;
@@ -256,10 +256,10 @@ mod tests {
         let now = Instant::now();
 
         scheduler.reconcile(Some((1, desired)), &HashSet::new(), &HashSet::new(), now);
-        let first = scheduler.take_ready(now, &HashSet::new());
+        let first = scheduler.take_ready(now, |_| false);
 
         assert_eq!(first.len(), ROOM_DIAL_CONCURRENCY);
-        assert!(scheduler.take_ready(now, &HashSet::new()).is_empty());
+        assert!(scheduler.take_ready(now, |_| false).is_empty());
         assert_eq!(
             first
                 .iter()
@@ -281,7 +281,7 @@ mod tests {
             &HashSet::new(),
             now,
         );
-        let launch = scheduler.take_ready(now, &HashSet::new()).pop().unwrap();
+        let launch = scheduler.take_ready(now, |_| false).pop().unwrap();
 
         scheduler.complete(
             RoomDialEvent {
@@ -317,8 +317,12 @@ mod tests {
             now,
         );
 
-        assert!(scheduler.take_ready(now, &HashSet::from([peer])).is_empty());
-        assert_eq!(scheduler.take_ready(now, &HashSet::new()).len(), 1);
+        assert!(
+            scheduler
+                .take_ready(now, |dialed| *dialed == peer)
+                .is_empty()
+        );
+        assert_eq!(scheduler.take_ready(now, |_| false).len(), 1);
     }
 
     #[test]
@@ -359,12 +363,11 @@ mod tests {
 
         scheduler.reconcile(desired.clone(), &active, &active, now);
         scheduler.reconcile(desired.clone(), &HashSet::new(), &active, now);
-        assert!(scheduler.take_ready(now, &HashSet::new()).is_empty());
+        assert!(scheduler.take_ready(now, |_| false).is_empty());
 
         scheduler.reconcile(desired, &HashSet::new(), &HashSet::new(), now);
-        assert!(scheduler.take_ready(now, &HashSet::new()).is_empty());
-        let rearmed =
-            scheduler.take_ready(now + ROOM_DIAL_EXISTING_SESSION_BACKOFF, &HashSet::new());
+        assert!(scheduler.take_ready(now, |_| false).is_empty());
+        let rearmed = scheduler.take_ready(now + ROOM_DIAL_EXISTING_SESSION_BACKOFF, |_| false);
         assert_eq!(rearmed.len(), 1);
         assert_eq!(room_dial_backoff(1), Duration::from_millis(100));
         assert_eq!(room_dial_backoff(2), Duration::from_millis(200));
@@ -401,7 +404,7 @@ mod tests {
         );
 
         for _ in 0..ROOM_DIAL_MAX_RETRIES {
-            let launch = scheduler.take_ready(now, &HashSet::new()).pop().unwrap();
+            let launch = scheduler.take_ready(now, |_| false).pop().unwrap();
             scheduler.complete(
                 RoomDialEvent {
                     peer,
@@ -413,7 +416,7 @@ mod tests {
             now += room_dial_backoff(ROOM_DIAL_MAX_RETRIES);
         }
 
-        assert!(scheduler.take_ready(now, &HashSet::new()).is_empty());
+        assert!(scheduler.take_ready(now, |_| false).is_empty());
     }
 
     /// Finding `runtime-3`
@@ -435,7 +438,7 @@ mod tests {
 
         for drops in 0..ROOM_DIAL_MAX_RETRIES {
             let launch = scheduler
-                .take_ready(now, &HashSet::new())
+                .take_ready(now, |_| false)
                 .pop()
                 .unwrap_or_else(|| {
                     panic!(
@@ -462,7 +465,7 @@ mod tests {
         }
 
         assert_eq!(
-            scheduler.take_ready(now, &HashSet::new()).len(),
+            scheduler.take_ready(now, |_| false).len(),
             1,
             "BUG runtime-3: the scheduler stopped dialing after {ROOM_DIAL_MAX_RETRIES} dials that each published an hour-long session"
         );
@@ -478,7 +481,7 @@ mod tests {
         let desired = Some((1, member.clone()));
         scheduler.reconcile(desired.clone(), &nobody, &nobody, now);
 
-        let failure = scheduler.take_ready(now, &nobody).pop().unwrap();
+        let failure = scheduler.take_ready(now, |_| false).pop().unwrap();
         scheduler.complete(
             RoomDialEvent {
                 peer,
@@ -490,7 +493,7 @@ mod tests {
         assert_eq!(scheduler.dials[&peer].retries, 1);
 
         let now = now + room_dial_backoff(1);
-        let success = scheduler.take_ready(now, &nobody).pop().unwrap();
+        let success = scheduler.take_ready(now, |_| false).pop().unwrap();
         scheduler.reconcile(desired.clone(), &member, &member, now);
         let completed_id = scheduler.dials[&peer].attempt_id;
         assert_ne!(completed_id, success.attempt_id);
@@ -502,9 +505,9 @@ mod tests {
 
         scheduler.reconcile(desired.clone(), &nobody, &nobody, now);
         assert_eq!(scheduler.dials[&peer].retries, 0);
-        assert!(scheduler.take_ready(now, &nobody).is_empty());
+        assert!(scheduler.take_ready(now, |_| false).is_empty());
         let now = now + ROOM_DIAL_EXISTING_SESSION_BACKOFF;
-        let redial = scheduler.take_ready(now, &nobody).pop().unwrap();
+        let redial = scheduler.take_ready(now, |_| false).pop().unwrap();
         scheduler.complete(
             RoomDialEvent {
                 peer,

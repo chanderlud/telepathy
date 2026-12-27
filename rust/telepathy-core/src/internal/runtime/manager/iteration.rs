@@ -1,5 +1,4 @@
 //! One endpoint and all the work that must finish before the next bind.
-use crate::internal::call::session_stopped_notice;
 use crate::internal::directory::{CurrentDirectory, DirectoryHandle};
 use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::runtime::{
@@ -8,8 +7,8 @@ use crate::internal::runtime::{
     spawn_task,
 };
 use crate::internal::session::Sessions;
-use crate::internal::{Result, callbacks::CoreCallbacks, error::ErrorKind};
-use crate::types::{CallState, ManagerState};
+use crate::internal::{Result, error::ErrorKind};
+use crate::types::ManagerState;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use iroh::endpoint::Incoming;
 use iroh::{Endpoint, PublicKey};
@@ -59,12 +58,21 @@ async fn next_incoming(
     (handshake, endpoint.accept().await)
 }
 
-pub(super) struct Iteration<'a, C, H>
+/// A direct dial whose worker has not exited.
+struct RunningDial {
+    /// The attempt the worker completes when it exits.
+    attempt: u64,
+    /// A start submitted while this dial was running for an earlier attempt, which
+    /// happens after the peer was removed and added back. It is launched once the
+    /// worker exits, and completes only its own attempt.
+    redial: Option<u64>,
+}
+
+pub(super) struct Iteration<'a, H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    sessions: &'a Sessions<C, H>,
+    sessions: &'a Sessions<H>,
     directories: &'a CurrentDirectory,
     endpoint: Endpoint,
     scope: CancellationToken,
@@ -74,33 +82,26 @@ where
     directory_task: Option<JoinHandle<()>>,
     handshakes: Arc<Semaphore>,
     workers: FuturesUnordered<JoinHandle<WorkerExit>>,
-    direct_dials: HashSet<PublicKey>,
-    /// The attempt each running direct dial completes when it exits.
-    in_flight_attempts: HashMap<PublicKey, u64>,
-    /// Starts submitted while a dial for an earlier attempt of the same peer
-    /// was still running, which happens after the peer was removed and added
-    /// back. Launched once that worker exits; it completes only its own attempt.
-    redials: HashMap<PublicKey, u64>,
+    direct_dials: HashMap<PublicKey, RunningDial>,
     room_dials: RoomDialScheduler,
 }
 
-impl<'a, C, H> Iteration<'a, C, H>
+impl<'a, H> Iteration<'a, H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     pub(super) fn new(
-        sessions: &'a Sessions<C, H>,
+        sessions: &'a Sessions<H>,
         directories: &'a CurrentDirectory,
         endpoint: Endpoint,
         scope: CancellationToken,
     ) -> Self {
         // The previous iteration closed its directory before its endpoint, so
-        // this one starts from an empty directory.
+        // this one starts from an empty directory. Only undelivered hang-ups carry over.
         let (directory, task) =
             DirectoryHandle::new(sessions.call_slot.clone(), Arc::clone(&sessions.audio));
         let directory_task = spawn_task(task.run());
-        directories.install(&directory);
+        directories.install(&directory, endpoint.id());
         Self {
             sessions,
             directories,
@@ -110,9 +111,7 @@ where
             directory_task: Some(directory_task),
             handshakes: Arc::new(Semaphore::new(MAX_INCOMING_HANDSHAKES)),
             workers: FuturesUnordered::new(),
-            direct_dials: HashSet::new(),
-            in_flight_attempts: HashMap::new(),
-            redials: HashMap::new(),
+            direct_dials: HashMap::new(),
             room_dials: RoomDialScheduler::default(),
         }
     }
@@ -175,10 +174,9 @@ where
                     match result? {
                         WorkerExit::Incoming => continue,
                         WorkerExit::Direct(peer, id) => {
-                            self.direct_dials.remove(&peer);
-                            self.in_flight_attempts.remove(&peer);
+                            let finished = self.direct_dials.remove(&peer);
                             self.directory.complete_direct_attempt(peer, id).await;
-                            if let Some(next) = self.redials.remove(&peer) {
+                            if let Some(next) = finished.and_then(|dial| dial.redial) {
                                 self.dial(peer, Some(next)).await;
                             }
                         }
@@ -225,7 +223,9 @@ where
         }
         if peer == self.endpoint.id() {
             debug!(event = "dial_ignored_self", peer.id = %peer);
-        } else if self.directory.session(&peer).await.is_some() {
+        } else if self.directory.report_session_again(peer).await {
+            // The frontend asked for a contact it is already connected to. It hears
+            // where that session runs once more, as its answer.
             warn!(event = "ignored_redundant_outgoing", peer.id = %peer);
         } else if self.room_dials.is_in_flight(peer) {
             debug!(event = "dial_coalesced_room_in_flight", peer.id = %peer);
@@ -233,12 +233,12 @@ where
             if self.scope.is_cancelled() || self.sessions.runtime.stop_manager.is_cancelled() {
                 return;
             }
-            if self.direct_dials.contains(&peer) {
+            if let Some(running) = self.direct_dials.get_mut(&peer) {
                 if let Some(id) = submitted
-                    && self.in_flight_attempts.get(&peer) != Some(&id)
+                    && running.attempt != id
                 {
                     debug!(event = "dial_deferred_behind_retiring_worker", peer.id = %peer, attempt_id = id);
-                    self.redials.insert(peer, id);
+                    running.redial = Some(id);
                 } else {
                     debug!(event = "dial_coalesced_in_flight", peer.id = %peer);
                 }
@@ -252,13 +252,18 @@ where
                 }
                 return;
             };
-            self.direct_dials.insert(peer);
             debug!(event = "dial_initial", peer.id = %peer);
             let id = match submitted {
                 Some(id) => id,
                 None => self.directory.begin_direct_attempt(peer).await,
             };
-            self.in_flight_attempts.insert(peer, id);
+            self.direct_dials.insert(
+                peer,
+                RunningDial {
+                    attempt: id,
+                    redial: None,
+                },
+            );
             self.spawn_direct(peer, id, peer_scope);
             return;
         }
@@ -319,7 +324,7 @@ where
 
         for launch in self
             .room_dials
-            .take_ready(Instant::now(), &self.direct_dials)
+            .take_ready(Instant::now(), |peer| self.direct_dials.contains_key(peer))
         {
             let outbound_generation = self.directory.begin_outbound_attempt(launch.peer).await;
             // The scheduler stops charging capacity once a session is visible.
@@ -347,17 +352,16 @@ where
         self.scope.cancel();
         self.room_dials.cancel_all();
         self.sessions.rooms.revoke_admission();
-        states.emit(ManagerState::Stopped);
-        // One directory turn detaches and signals every session and rejects new
-        // admissions. The directory keeps serving cleanup until the workers
-        // that depend on it have joined.
-        let detached = self.directory.drain().await;
-        for session in detached.sessions {
+        // One directory turn tells the frontend the manager stopped, ends what is left of a
+        // direct call, detaches and signals every session and rejects new admissions. The
+        // directory keeps serving cleanup until the workers that depend on it have joined.
+        let events = states.clone();
+        let sessions = self
+            .directory
+            .drain(move || events.emit(ManagerState::Stopped))
+            .await;
+        for session in sessions {
             session.teardown().await;
-        }
-        if detached.call_ended {
-            let (message, remote) = session_stopped_notice();
-            states.call_state(CallState::CallEnded(message, remote));
         }
         self.sessions.rooms.reset_active().await;
         let mut result = Ok(());

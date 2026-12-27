@@ -1,19 +1,21 @@
 mod bootstrap;
 mod connect;
+mod control_reader;
 mod control_writer;
 mod idle;
 mod negotiation;
 mod room_handshake;
 mod unexpected_messages;
 
+pub(crate) use control_reader::ControlReader;
 pub(crate) use control_writer::{ControlWriter, control_codec};
 pub(crate) use idle::SessionIo;
 use unexpected_messages::UnexpectedMessages;
 
 use crate::internal::call::DirectCalls;
 use crate::internal::call::port::{CallInbox, CallPort};
-use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
-use crate::internal::callbacks::CoreCallbacks;
+use crate::internal::call::slot::{CallId, CallSlot};
+use crate::internal::directory::DirectoryHandle;
 use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::media::AudioControls;
 use crate::internal::messages::ProtocolMessage;
@@ -28,7 +30,7 @@ use iroh::{PublicKey, TransportAddr};
 use speedy::Readable;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
 use std::time::Duration;
 use telepathy_audio::devices::AudioHost;
 use tokio::select;
@@ -37,7 +39,7 @@ use tokio::sync::{Mutex, Notify};
 use tokio::time::interval;
 use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::interval;
@@ -46,23 +48,20 @@ use wasmtimer::tokio::interval;
 /// negotiation, a direct call or a room handshake. A worker never reaches the
 /// live directory through this: it carries the handle of the iteration that
 /// spawned it, so a late completion can only reach that iteration.
-pub(crate) struct Sessions<C, H>
+pub(crate) struct Sessions<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     pub(crate) runtime: Arc<RuntimeIntent>,
     pub(crate) call_slot: CallSlot,
     pub(crate) audio: Arc<AudioControls>,
     pub(crate) rooms: Arc<RoomRegistry>,
-    pub(crate) callbacks: Arc<C>,
     pub(crate) events: FrontendEvents,
-    calls: DirectCalls<C, H>,
+    calls: DirectCalls<H>,
 }
 
-impl<C, H> Sessions<C, H>
+impl<H> Sessions<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     pub(crate) fn new(
@@ -70,16 +69,14 @@ where
         call_slot: CallSlot,
         audio: Arc<AudioControls>,
         rooms: Arc<RoomRegistry>,
-        callbacks: Arc<C>,
         events: FrontendEvents,
-        calls: DirectCalls<C, H>,
+        calls: DirectCalls<H>,
     ) -> Self {
         Self {
             runtime,
             call_slot,
             audio,
             rooms,
-            callbacks,
             events,
             calls,
         }
@@ -94,9 +91,8 @@ where
     }
 }
 
-impl<C, H> Clone for Sessions<C, H>
+impl<H> Clone for Sessions<H>
 where
-    C: CoreCallbacks + Send + Sync + 'static,
     H: AudioHost + Send + Sync + Clone + 'static,
 {
     fn clone(&self) -> Self {
@@ -105,20 +101,10 @@ where
             call_slot: self.call_slot.clone(),
             audio: Arc::clone(&self.audio),
             rooms: Arc::clone(&self.rooms),
-            callbacks: Arc::clone(&self.callbacks),
             events: self.events.clone(),
             calls: self.calls.clone(),
         }
     }
-}
-
-/// What a session does with a start permit it reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StartPermitUse {
-    /// The idle loop places the outgoing call the start acquired.
-    Dial,
-    /// An open accept prompt treats the user's start as answering the offer.
-    Accept,
 }
 
 /// shared values for a single session
@@ -127,16 +113,16 @@ pub struct SessionState {
     /// identifies a unique session state
     pub(crate) id: Uuid,
 
-    /// Signals the session to start a call. The directory records the slot
-    /// generation the start was issued for before it notifies (see
+    /// Signals the session to start a call. The directory records the call the
+    /// start was issued for before it notifies (see
     /// [`Self::request_start_call`]), and consumers honor a permit only while
-    /// that generation still holds the slot pending (see
-    /// [`Self::start_call_requested`]). A bare notification carries no
-    /// generation and is discarded.
+    /// that call still holds the slot pending (see
+    /// [`Self::start_call_requested`]). A bare notification names no
+    /// call and is discarded.
     pub start_call: Notify,
 
-    /// Call-slot generation the latest start on this session was issued for.
-    start_call_generation: AtomicU64,
+    /// The call the latest start on this session was issued for.
+    started_call: AtomicU32,
 
     pub(crate) reconcile_room_call: Notify,
 
@@ -164,6 +150,12 @@ pub struct SessionState {
     /// for adoption by the replacement instead of being cancelled.
     replaced_by_outbound: AtomicBool,
 
+    /// Set while the frontend has not been told where this session's connection runs
+    /// since the session last became the peer's current one, or since it was last told
+    /// another status for the peer. The directory sets and clears it in its turns, and
+    /// the connection monitor reads it.
+    status_unreported: AtomicBool,
+
     /// Set when the last direct call on this session ended with our own `Goodbye` (local
     /// hang-up or stream error) before we read the peer's. If the peer hung up at the same
     /// time, its goodbye for that finished call is still in flight. See
@@ -184,7 +176,7 @@ impl SessionState {
         Self {
             id: Uuid::new_v4(),
             start_call: Notify::new(),
-            start_call_generation: AtomicU64::new(0),
+            started_call: AtomicU32::new(0),
             reconcile_room_call: Notify::new(),
             stop_session: Default::default(),
             latency: Default::default(),
@@ -194,6 +186,7 @@ impl SessionState {
             call_port: Default::default(),
             finished: Default::default(),
             replaced_by_outbound: AtomicBool::new(false),
+            status_unreported: AtomicBool::new(true),
             crossing_goodbye_possible: AtomicBool::new(false),
             unexpected_messages: Default::default(),
             room_admission: AtomicU64::new(0),
@@ -204,14 +197,14 @@ impl SessionState {
 
     /// Opens a fresh command port for the direct call that owns `owner`. The
     /// registration is what admits chat and video requests for that call.
-    pub(crate) fn open_call_port(&self, owner: CallSlotSnapshot) -> CallInbox {
+    pub(crate) fn open_call_port(&self, owner: CallId) -> CallInbox {
         let (port, inbox) = CallPort::open(owner);
         *self.call_port.lock().expect("call port lock poisoned") = Some(port);
         inbox
     }
 
     /// The open port of the call that owns `owner` while this session is live.
-    pub(crate) fn call_port(&self, owner: CallSlotSnapshot) -> Option<CallPort> {
+    pub(crate) fn call_port(&self, owner: CallId) -> Option<CallPort> {
         if self.stop_session.is_cancelled() {
             return None;
         }
@@ -225,7 +218,7 @@ impl SessionState {
 
     /// Withdraws the port of the call that owns `owner`. A newer call's port
     /// stays registered.
-    pub(crate) fn close_call_port(&self, owner: CallSlotSnapshot) {
+    pub(crate) fn close_call_port(&self, owner: CallId) {
         let mut port = self.call_port.lock().expect("call port lock poisoned");
         if port.as_ref().is_some_and(|port| port.owner() == owner) {
             *port = None;
@@ -250,6 +243,19 @@ impl SessionState {
 
     pub(crate) fn was_replaced_by_outbound(&self) -> bool {
         self.replaced_by_outbound.load(Relaxed)
+    }
+
+    /// The frontend has to hear this session's path again, whether or not it changed.
+    pub(crate) fn mark_status_unreported(&self) {
+        self.status_unreported.store(true, Release);
+    }
+
+    pub(crate) fn mark_status_reported(&self) {
+        self.status_unreported.store(false, Release);
+    }
+
+    pub(crate) fn status_unreported(&self) -> bool {
+        self.status_unreported.load(Acquire)
     }
 
     /// Records that the direct call on this session just ended with our goodbye, so a
@@ -307,46 +313,26 @@ impl SessionState {
         }
     }
 
-    /// Hands a public start, or a re-driven pending outgoing call, to this
-    /// session. `owner` is the pending slot the start acquired or matched.
-    pub(crate) fn request_start_call(&self, owner: CallSlotSnapshot) {
-        self.start_call_generation.store(owner.generation, Release);
+    /// Hands the user's own call, just started or re-driven, to this session.
+    pub(crate) fn request_start_call(&self, call: CallId) {
+        self.started_call.store(call.0, Release);
         self.start_call.notify_one();
     }
 
-    /// Resolves once a start permit names the pending call that holds
-    /// `call_slot` in a state `purpose` can use.
-    ///
-    /// A permit can outlive its call: a start that matched an offer the user
-    /// had already answered is stored while no prompt listens, and is read
-    /// only after that call ended. Such permits name a generation that no
-    /// longer holds the slot pending, and are consumed and dropped here so
-    /// they cannot place a call or answer a later offer.
-    pub(crate) async fn start_call_requested(&self, call_slot: &CallSlot, purpose: StartPermitUse) {
+    /// Resolves once a start permit names the user's own call that holds `call_slot`, and
+    /// returns that call. A permit can outlive its call. It is then consumed and dropped here,
+    /// so it cannot place a later one.
+    pub(crate) async fn start_call_requested(&self, call_slot: &CallSlot) -> CallId {
         loop {
             self.start_call.notified().await;
-            let target = self.start_call_generation.load(Acquire);
-            let current = match call_slot.snapshot() {
-                Ok(current) => current,
-                Err(error) => {
-                    warn!(event = "start_call_permit_unverified", %error);
-                    continue;
-                }
-            };
-            let usable = match purpose {
-                StartPermitUse::Dial => current.state == CallSlotState::PendingOutgoing,
-                StartPermitUse::Accept => matches!(
-                    current.state,
-                    CallSlotState::PendingOutgoing | CallSlotState::PendingIncoming
-                ),
-            };
-            if usable && current.generation == target {
-                return;
+            let started = CallId(self.started_call.load(Acquire));
+            if call_slot.is_dialing(started) {
+                return started;
             }
             debug!(
                 event = "stale_start_call_discarded",
-                target_generation = target,
-                current = ?current,
+                ?started,
+                current = ?call_slot.snapshot(),
             );
         }
     }
@@ -377,15 +363,22 @@ impl SessionState {
         self.video.stop_all(VideoTerminalReason::Teardown).await;
     }
 
-    /// monitors the session connection to update bandwidth, latency, and push session statuses
+    /// Monitors the session connection to update bandwidth and latency every second, and
+    /// tells the frontend where the connection runs when that changed or the frontend has
+    /// not heard it. The directory decides whether this session still speaks for the peer.
     pub(crate) async fn connection_monitor(
         &self,
-        connection: Connection,
-        events: FrontendEvents,
+        connection: &Connection,
+        directory: &DirectoryHandle,
+        events: &FrontendEvents,
         peer: PublicKey,
     ) {
         let mut interval = interval(Duration::from_secs(1));
         interval.tick().await;
+        // The path this monitor last asked the directory to report. The directory may
+        // have refused, for a session that is not the peer's current one. It then marks
+        // the session unreported once it becomes current again.
+        let mut offered: Option<PrimaryPath> = None;
 
         loop {
             select! {
@@ -399,51 +392,75 @@ impl SessionState {
                     self.upload_bandwidth.store(connection.stats().udp_tx.bytes as usize, Relaxed);
                     self.download_bandwidth.store(connection.stats().udp_rx.bytes as usize, Relaxed);
 
-                    let paths = connection.paths();
-                    let mut max_data = u64::MIN;
-                    let mut primary_connection: Option<Path> = None;
-
-                    for path in paths.iter() {
-                        let stats = path.stats();
-                        // Log scalar fields only: `Path`'s Debug output includes the whole
-                        // QUIC connection state, which is costly to format every second for
-                        // every path of every session.
-                        debug!(
-                            event = "connection_path",
-                            path.id = ?path.id(),
-                            path.remote = ?path.remote_addr(),
-                            path.selected = path.is_selected(),
-                            path.rtt_ms = path.rtt().as_millis() as u64,
-                        );
-
-                        // the connection with the most bandwidth should be considered primary
-                        let bandwidth = stats.udp_rx.bytes + stats.udp_tx.bytes;
-                        if bandwidth > max_data {
-                            max_data = bandwidth;
-                            primary_connection = Some(path);
+                    match self.sample_primary_path(connection) {
+                        Some(path) if self.status_unreported() || offered.as_ref() != Some(&path) => {
+                            directory
+                                .report_connected(peer, self.id, path.status(), events.clone())
+                                .await;
+                            offered = Some(path);
                         }
-                    }
-
-                    if let Some(primary_connection) = primary_connection {
-                        self.latency.store(primary_connection.rtt().as_millis() as usize, Relaxed);
-
-                        events.session_status(
-                            SessionStatus::Connected {
-                                relayed: primary_connection.is_relay(),
-                                remote_address: match primary_connection.remote_addr() {
-                                    TransportAddr::Ip(socket) => socket.ip().to_string(),
-                                    TransportAddr::Relay(relay_url) => relay_identifier(relay_url),
-                                    TransportAddr::Custom(_) => "custom".to_string(),
-                                    _ => "unknown".to_string(),
-                                },
-                            },
-                            peer,
-                        );
-                    } else {
-                        info!(event = "no_primary_connection", peer.id = %peer)
+                        Some(_) => {}
+                        None => info!(event = "no_primary_connection", peer.id = %peer),
                     }
                 }
             }
+        }
+    }
+
+    /// Records the latency of the connection's primary path and returns what the
+    /// frontend shows of it. The path with the most traffic counts as primary.
+    fn sample_primary_path(&self, connection: &Connection) -> Option<PrimaryPath> {
+        let paths = connection.paths();
+        let mut max_data = u64::MIN;
+        let mut primary_connection: Option<Path> = None;
+
+        for path in paths.iter() {
+            let stats = path.stats();
+            // Log scalar fields only: `Path`'s Debug output includes the whole
+            // QUIC connection state, which is costly to format every second for
+            // every path of every session.
+            debug!(
+                event = "connection_path",
+                path.id = ?path.id(),
+                path.remote = ?path.remote_addr(),
+                path.selected = path.is_selected(),
+                path.rtt_ms = path.rtt().as_millis() as u64,
+            );
+
+            let bandwidth = stats.udp_rx.bytes + stats.udp_tx.bytes;
+            if bandwidth > max_data {
+                max_data = bandwidth;
+                primary_connection = Some(path);
+            }
+        }
+
+        let primary_connection = primary_connection?;
+        self.latency
+            .store(primary_connection.rtt().as_millis() as usize, Relaxed);
+        Some(PrimaryPath {
+            relayed: primary_connection.is_relay(),
+            remote_address: match primary_connection.remote_addr() {
+                TransportAddr::Ip(socket) => socket.ip().to_string(),
+                TransportAddr::Relay(relay_url) => relay_identifier(relay_url),
+                TransportAddr::Custom(_) => "custom".to_string(),
+                _ => "unknown".to_string(),
+            },
+        })
+    }
+}
+
+/// What the frontend shows of a session's connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PrimaryPath {
+    relayed: bool,
+    remote_address: String,
+}
+
+impl PrimaryPath {
+    fn status(&self) -> SessionStatus {
+        SessionStatus::Connected {
+            relayed: self.relayed,
+            remote_address: self.remote_address.clone(),
         }
     }
 }

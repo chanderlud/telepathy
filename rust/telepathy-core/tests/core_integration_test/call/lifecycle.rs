@@ -1,20 +1,21 @@
 use crate::common;
 use crate::common::{
-    CallEndedPark, CallbackCapturingAudioHost, ClientHarness, ConnectedCallbackGate,
-    DEFAULT_SAMPLE_RATE, DeviceSelectionOperation, DeviceSelectionProbe, InputSampleRateGate,
-    MOCK_DEVICE_ID, ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, StreamErrorProbe,
-    TwoClientShutdownGuard, assert_call_slot_idle, assert_no_busy_end,
-    assert_no_call_ended_before_connected, build_client, build_client_with_accept_probe,
-    build_client_with_call_ended_park, build_client_with_connected_gate, build_client_with_options,
-    call_state_snapshot, init_test_tracing, log_lines_containing, shared_relay_map,
-    wait_for_active_transport, wait_for_connected, wait_for_log_line, wait_for_sessions,
-    wait_for_slot_idle, wait_for_slot_owned_by, wait_for_stable_session_pair,
+    CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE,
+    DeviceSelectionOperation, DeviceSelectionProbe, InputSampleRateGate, MOCK_DEVICE_ID,
+    ManagerLifecycle, OutputOpenGate, PendingAcceptProbe, StreamErrorProbe, TwoClientShutdownGuard,
+    assert_call_slot_idle, assert_no_busy_end, assert_no_call_ended_before_connected, build_client,
+    build_client_with, build_client_with_accept_probe, call_state_snapshot, init_test_tracing,
+    log_lines_containing, shared_relay_map, wait_for_active_transport, wait_for_connected,
+    wait_for_log_line, wait_for_sessions, wait_for_slot_idle, wait_for_stable_session_pair,
 };
+use crate::scripted_peer::{
+    ScriptedControl, bind_scripted_peer, open_scripted_session, open_scripted_session_with_window,
+    read_scripted_control, send_scripted_control,
+};
+use crate::signals::Gate;
 
-use futures_util::{SinkExt, StreamExt};
-use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
-use iroh::{Endpoint, PublicKey, RelayMap, RelayMode, SecretKey};
-use speedy::Writable;
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::{Endpoint, PublicKey, RelayMap, SecretKey};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
@@ -337,7 +338,7 @@ async fn public_start_session_then_start_call_waits_for_publication_and_connects
     let states_a = Arc::new(Mutex::new(Vec::new()));
     let states_b = Arc::new(Mutex::new(Vec::new()));
     let accept_probe = PendingAcceptProbe::default();
-    let client_a = build_client_with_options(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -349,11 +350,10 @@ async fn public_start_session_then_start_call_waits_for_publication_and_connects
             DEFAULT_SAMPLE_RATE,
         ),
         states_a.clone(),
-        None,
-        ManagerLifecycle::Single,
+        CallbackSpec::default(),
     )
     .await;
-    let client_b = build_client_with_options(
+    let client_b = build_client_with(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -365,8 +365,10 @@ async fn public_start_session_then_start_call_waits_for_publication_and_connects
             DEFAULT_SAMPLE_RATE,
         ),
         states_b.clone(),
-        Some(accept_probe.clone()),
-        ManagerLifecycle::Single,
+        CallbackSpec {
+            accept_probe: Some(accept_probe.clone()),
+            ..Default::default()
+        },
     )
     .await;
 
@@ -446,11 +448,7 @@ async fn cancelled_idempotent_retry_preserves_original_pending_call_generation()
         .expect("original outgoing call should start");
     accept_probe_b.wait_opened().await;
 
-    let original_owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("original pending call slot snapshot should succeed");
+    let original_owner = client_a.telepathy.call_slot().snapshot();
     assert_eq!(original_owner.state, CallSlotState::PendingOutgoing);
     assert_eq!(original_owner.direct_peer, Some(contact_b.get_peer_id()));
 
@@ -469,11 +467,7 @@ async fn cancelled_idempotent_retry_preserves_original_pending_call_generation()
     }
     .expect("retry should complete without disturbing the original offer");
 
-    let owner_after_retry = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed after retry cancellation");
+    let owner_after_retry = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         owner_after_retry, original_owner,
         "cancelling a matched retry must not release or replace original call ownership"
@@ -487,11 +481,7 @@ async fn cancelled_idempotent_retry_preserves_original_pending_call_generation()
     wait_for_connected(&call_states_a, "original caller").await;
     wait_for_connected(&call_states_b, "peer").await;
 
-    let connected_owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("connected call slot snapshot should succeed");
+    let connected_owner = client_a.telepathy.call_slot().snapshot();
     assert_eq!(connected_owner.state, CallSlotState::ActiveDirect);
     assert_eq!(connected_owner.direct_peer, original_owner.direct_peer);
     assert_eq!(
@@ -669,11 +659,7 @@ async fn stale_collision_loser_cleanup_preserves_replacement_pending_outgoing() 
         .await
         .expect("client a should start the pending outgoing call");
     predecessor_accept_probe.wait_opened().await;
-    let pending_owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("pending outgoing call slot snapshot should succeed");
+    let pending_owner = client_a.telepathy.call_slot().snapshot();
     assert_eq!(pending_owner.state, CallSlotState::PendingOutgoing);
     assert_eq!(pending_owner.direct_peer, Some(peer_b));
 
@@ -721,11 +707,7 @@ async fn stale_collision_loser_cleanup_preserves_replacement_pending_outgoing() 
         Some(predecessor_id),
     )
     .await;
-    let replacement_owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("replacement call slot snapshot should succeed");
+    let replacement_owner = client_a.telepathy.call_slot().snapshot();
     if replacement_owner != pending_owner {
         replacement_client_b.telepathy.shutdown().await;
         client_a.telepathy.shutdown().await;
@@ -748,11 +730,7 @@ async fn stale_collision_loser_cleanup_preserves_replacement_pending_outgoing() 
     )
     .await;
 
-    let connected_owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("connected replacement call slot snapshot should succeed");
+    let connected_owner = client_a.telepathy.call_slot().snapshot();
     assert_eq!(connected_owner.state, CallSlotState::ActiveDirect);
     assert_eq!(connected_owner.direct_peer, pending_owner.direct_peer);
     assert_eq!(connected_owner.generation, pending_owner.generation);
@@ -838,11 +816,7 @@ async fn stale_incoming_owner_cannot_release_replacement_matched_generation() {
         .await
         .expect("predecessor should start incoming call");
     accept_probe_b.wait_opened().await;
-    let pending_owner = client_b
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("callee pending slot snapshot should succeed");
+    let pending_owner = client_b.telepathy.call_slot().snapshot();
     assert_eq!(pending_owner.state, CallSlotState::PendingIncoming);
     assert_eq!(pending_owner.direct_peer, Some(peer_a));
 
@@ -873,13 +847,8 @@ async fn stale_incoming_owner_cannot_release_replacement_matched_generation() {
     )
     .await;
     predecessor_client_a.telepathy.shutdown().await;
-    accept_probe_b.wait_cancelled().await;
 
-    let after_predecessor = client_b
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("callee slot snapshot should succeed after predecessor cleanup");
+    let after_predecessor = client_b.telepathy.call_slot().snapshot();
     if after_predecessor != pending_owner {
         replacement_client_a.telepathy.shutdown().await;
         client_b.telepathy.shutdown().await;
@@ -888,19 +857,26 @@ async fn stale_incoming_owner_cannot_release_replacement_matched_generation() {
         after_predecessor, pending_owner,
         "stale incoming owner must not release generation retained by replacement session"
     );
+    assert_eq!(
+        accept_probe_b.cancelled.load(Relaxed),
+        0,
+        "the offer may still arrive on the replacement, so its prompt stays open"
+    );
 
     replacement_client_a
         .telepathy
         .start_call(&contact_b)
         .await
-        .expect("replacement should match retained incoming generation");
+        .expect("replacement should call with an offer of its own");
     accept_probe_b.wait_opened_count(2).await;
-    let replacement_owner = client_b
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("replacement-matched slot snapshot should succeed");
-    assert_eq!(replacement_owner, pending_owner);
+    accept_probe_b.wait_cancelled().await;
+    let replacement_owner = client_b.telepathy.call_slot().snapshot();
+    assert_eq!(replacement_owner.state, CallSlotState::PendingIncoming);
+    assert_eq!(replacement_owner.direct_peer, Some(peer_a));
+    assert_ne!(
+        replacement_owner.generation, pending_owner.generation,
+        "another offer is another call, which the first prompt cannot answer"
+    );
 
     replacement_client_a.telepathy.end_call().await;
     accept_probe_b.wait_cancelled_count(2).await;
@@ -927,98 +903,6 @@ async fn stale_incoming_owner_cannot_release_replacement_matched_generation() {
     client_b.telepathy.end_call().await;
     replacement_client_a.telepathy.shutdown().await;
     client_b.telepathy.shutdown().await;
-}
-
-// The session control protocol is crate-private. Script only the messages these
-// tests need, over the same Iroh ALPN and length-delimited stream as a real peer.
-use crate::scripted_peer::{SESSION_ALPN, open_scripted_session_with_window};
-const CONTROL_HELLO: u32 = 0;
-const CONTROL_GOODBYE: u32 = 4;
-const CONTROL_KEEP_ALIVE: u32 = 6;
-
-#[derive(Clone, Writable)]
-enum ScriptedControl {
-    #[speedy(tag = 0)]
-    Hello {
-        ringtone: Option<Vec<u8>>,
-        sample_rate: u32,
-        codec_enabled: bool,
-        vbr: bool,
-        residual_bits: f64,
-        room_hash: Option<u64>,
-        offer_id: u64,
-    },
-    #[speedy(tag = 6)]
-    KeepAlive,
-}
-
-async fn bind_scripted_peer(relays: &RelayMap, key: SecretKey) -> Endpoint {
-    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-    provider.kx_groups = vec![
-        rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
-        rustls::crypto::aws_lc_rs::kx_group::X25519,
-    ];
-    Endpoint::builder(presets::Empty)
-        .secret_key(key)
-        .crypto_provider(Arc::new(provider))
-        .alpns(vec![SESSION_ALPN.to_vec()])
-        .relay_mode(RelayMode::Custom(relays.clone()))
-        .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
-        .address_lookup(common::shared_address_lookup().clone())
-        .bind()
-        .await
-        .expect("bind the scripted peer")
-}
-
-async fn open_scripted_session(
-    endpoint: &Endpoint,
-    peer: PublicKey,
-) -> (
-    Connection,
-    FramedWrite<SendStream, LengthDelimitedCodec>,
-    FramedRead<RecvStream, LengthDelimitedCodec>,
-) {
-    tokio::time::timeout(Duration::from_secs(15), async {
-        let connection = endpoint.connect(peer, SESSION_ALPN).await.unwrap();
-        let (send, recv) = connection.open_bi().await.unwrap();
-        let codec = LengthDelimitedCodec::builder()
-            .length_field_type::<u64>()
-            .to_owned();
-        let mut send = codec.new_write(send);
-        send_scripted_control(&mut send, ScriptedControl::KeepAlive).await;
-        (connection, send, codec.new_read(recv))
-    })
-    .await
-    .expect("open a scripted control stream")
-}
-
-async fn send_scripted_control(
-    send: &mut FramedWrite<SendStream, LengthDelimitedCodec>,
-    message: ScriptedControl,
-) {
-    send.send(tokio_util::bytes::Bytes::from(
-        message.write_to_vec().unwrap(),
-    ))
-    .await
-    .expect("send a scripted control message");
-}
-
-async fn read_scripted_control_tag(recv: &mut FramedRead<RecvStream, LengthDelimitedCodec>) -> u32 {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let frame = recv
-                .next()
-                .await
-                .expect("control frame")
-                .expect("read control frame");
-            let tag = u32::from_le_bytes(frame[..4].try_into().unwrap());
-            if tag != CONTROL_KEEP_ALIVE {
-                return tag;
-            }
-        }
-    })
-    .await
-    .expect("receive a control message other than KeepAlive")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1088,16 +972,14 @@ async fn deferred_collision_before_prompt_preserves_original_call() {
         .start_call(&contact_b)
         .await
         .expect("original caller should start the pending outgoing call");
-    assert_eq!(
-        read_scripted_control_tag(&mut predecessor_recv).await,
-        CONTROL_HELLO,
+    assert!(
+        matches!(
+            read_scripted_control(&mut predecessor_recv).await,
+            ScriptedControl::Hello { .. }
+        ),
         "the predecessor must receive the original offer before the collision"
     );
-    let pending_owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("pending outgoing call slot snapshot should succeed");
+    let pending_owner = client_a.telepathy.call_slot().snapshot();
     assert_eq!(pending_owner.state, CallSlotState::PendingOutgoing);
     assert_eq!(pending_owner.direct_peer, Some(peer_b));
 
@@ -1151,11 +1033,7 @@ async fn deferred_collision_before_prompt_preserves_original_call() {
     .await;
     replacement_accept_probe.wait_opened().await;
 
-    let prompted_owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("caller slot snapshot should succeed after replacement prompt");
+    let prompted_owner = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         prompted_owner, pending_owner,
         "original outgoing ownership must survive collision through replacement prompt"
@@ -1242,16 +1120,14 @@ async fn aborted_deferred_collision_terminalizes_original_call_once() {
         .start_call(&contact_b)
         .await
         .expect("original caller should start the pending call");
-    assert_eq!(
-        read_scripted_control_tag(&mut predecessor_recv).await,
-        CONTROL_HELLO,
+    assert!(
+        matches!(
+            read_scripted_control(&mut predecessor_recv).await,
+            ScriptedControl::Hello { .. }
+        ),
         "the predecessor must receive the original offer before the collision"
     );
-    let pending_owner = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("pending outgoing call slot snapshot should succeed");
+    let pending_owner = client_a.telepathy.call_slot().snapshot();
     assert_eq!(pending_owner.state, CallSlotState::PendingOutgoing);
     assert_eq!(pending_owner.direct_peer, Some(peer_b));
 
@@ -1286,10 +1162,7 @@ async fn aborted_deferred_collision_terminalizes_original_call_once() {
         client_a.telepathy.session_id(&peer_b).await,
         Some(predecessor_id)
     );
-    assert_eq!(
-        client_a.telepathy.call_slot().snapshot().unwrap(),
-        pending_owner
-    );
+    assert_eq!(client_a.telepathy.call_slot().snapshot(), pending_owner);
 
     predecessor.close(0u32.into(), b"predecessor stopped");
     client_a
@@ -1361,7 +1234,8 @@ async fn repeated_start_call_same_outgoing_does_not_queue_stale_permit() {
     )
     .await;
 
-    let client_b = build_client(
+    let prompts_b = PendingAcceptProbe::default();
+    let client_b = build_client_with_accept_probe(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -1373,6 +1247,7 @@ async fn repeated_start_call_same_outgoing_does_not_queue_stale_permit() {
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_b.clone(),
+        prompts_b.clone(),
     )
     .await;
 
@@ -1392,6 +1267,8 @@ async fn repeated_start_call_same_outgoing_does_not_queue_stale_permit() {
         .start_call(&contact_b)
         .await
         .expect("second start_call to same peer must succeed as an idempotent local start");
+    // Bob answers only now, because a start during the running call would be refused.
+    prompts_b.accept();
 
     wait_for_connected(&call_states_a, "alice").await;
     wait_for_connected(&call_states_b, "bob").await;
@@ -1413,11 +1290,7 @@ async fn repeated_start_call_same_outgoing_does_not_queue_stale_permit() {
     // hundred ms. Without the bug, the slot must remain Idle because no permit was queued.
     sleep(Duration::from_secs(2)).await;
 
-    let final_snapshot = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed after teardown");
+    let final_snapshot = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         final_snapshot.state,
         CallSlotState::Idle,
@@ -1456,6 +1329,7 @@ async fn reset_sessions_clears_pending_outgoing_slot() {
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
+    let accept_probe_b = PendingAcceptProbe::default();
 
     let client_a = build_client(
         relay_map,
@@ -1468,11 +1342,11 @@ async fn reset_sessions_clears_pending_outgoing_slot() {
             MockAudioOutput,
             DEFAULT_SAMPLE_RATE,
         ),
-        call_states_a.clone(),
+        call_states_a,
     )
     .await;
 
-    let client_b = build_client(
+    let client_b = build_client_with_accept_probe(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -1483,13 +1357,13 @@ async fn reset_sessions_clears_pending_outgoing_slot() {
             MockAudioOutput,
             DEFAULT_SAMPLE_RATE,
         ),
-        call_states_b.clone(),
+        call_states_b,
+        accept_probe_b.clone(),
     )
     .await;
 
     client_a.telepathy.start_session(&contact_b).await;
-    client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    common::wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
     // Drive an outgoing dial through the public `start_call` API.
     client_a
@@ -1498,12 +1372,10 @@ async fn reset_sessions_clears_pending_outgoing_slot() {
         .await
         .expect("alice should start the outgoing call");
 
-    // Confirm we are exercising the real acquisition path, not a bypass.
-    let before = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed while pending");
+    // The remote prompt proves the outgoing offer was sent. Keep it unanswered so
+    // shutdown drains a pending call, regardless of how quickly it reaches Bob.
+    accept_probe_b.wait_opened().await;
+    let before = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         before.state,
         CallSlotState::PendingOutgoing,
@@ -1511,22 +1383,10 @@ async fn reset_sessions_clears_pending_outgoing_slot() {
     );
     assert_eq!(before.direct_peer, Some(peer_id_b));
 
-    // Terminal teardown via `shutdown` -> `reset_sessions`. Per-session
-    // `release_pending` no-ops on the empty post-drain map; deterministic
-    // `clear_pending_direct` is what actually clears the slot.
     client_a.telepathy.shutdown().await;
     client_b.telepathy.shutdown().await;
 
-    // Per-session teardown runs asynchronously; re-check after a beat to catch a
-    // delayed teardown re-pending the slot.
-    wait_for_slot_idle(&client_a, &peer_id_b.to_string()).await;
-    sleep(Duration::from_millis(200)).await;
-
-    let after = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed after reset_sessions");
+    let after = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         after.state,
         CallSlotState::Idle,
@@ -1602,11 +1462,7 @@ async fn reset_sessions_clears_pending_incoming_slot() {
         .expect("alice should start the outgoing call");
     accept_probe_b.wait_opened().await;
 
-    let before = client_b
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed while pending incoming");
+    let before = client_b.telepathy.call_slot().snapshot();
     assert_eq!(
         before.state,
         CallSlotState::PendingIncoming,
@@ -1635,11 +1491,7 @@ async fn reset_sessions_clears_pending_incoming_slot() {
 
     wait_for_slot_idle(&client_b, &peer_id_a.to_string()).await;
 
-    let after = client_b
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed after reset_sessions");
+    let after = client_b.telepathy.call_slot().snapshot();
     assert_eq!(
         after.state,
         CallSlotState::Idle,
@@ -1787,18 +1639,10 @@ async fn remote_shutdown_during_pending_acceptance_ends_call_and_clears_caller_s
         .await
         .expect("caller should start the outgoing call");
     accept_probe_b.wait_opened().await;
-    let caller_pending = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("caller slot snapshot should succeed");
+    let caller_pending = client_a.telepathy.call_slot().snapshot();
     assert_eq!(caller_pending.state, CallSlotState::PendingOutgoing);
     assert_eq!(caller_pending.direct_peer, Some(peer_b));
-    let callee_pending = client_b
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("callee slot snapshot should succeed");
+    let callee_pending = client_b.telepathy.call_slot().snapshot();
     assert_eq!(callee_pending.state, CallSlotState::PendingIncoming);
     assert_eq!(callee_pending.direct_peer, Some(peer_a));
 
@@ -1822,11 +1666,7 @@ async fn remote_shutdown_during_pending_acceptance_ends_call_and_clears_caller_s
     }
 
     let caller_states = call_state_snapshot(&call_states_a);
-    let caller_slot = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("final caller slot snapshot should succeed");
+    let caller_slot = client_a.telepathy.call_slot().snapshot();
     let caller_session_present = client_a.telepathy.session(&peer_b).await.is_some();
     let caller_session_active = client_a.is_active.load(Relaxed);
     client_a.telepathy.shutdown().await;
@@ -1914,11 +1754,7 @@ async fn reset_sessions_cancels_public_pending_outgoing_acceptance() {
     client_b.telepathy.shutdown().await;
     accept_probe_b.wait_cancelled().await;
 
-    let after = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed after reset_sessions");
+    let after = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         after.state,
         CallSlotState::Idle,
@@ -1943,14 +1779,16 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
         .expect("contact a invalid");
     let contact_b = Contact::new("client-b".to_string(), key_b.public().to_string())
         .expect("contact b invalid");
+    let peer_id_a = contact_a.get_peer_id();
     let peer_id_b = contact_b.get_peer_id();
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
+    let accept_probe_b = PendingAcceptProbe::default();
 
     // `client_a` needs a multi-lifecycle mock; `client_b` uses the standard
     // single-lifecycle builder.
-    let client_a = build_client_with_options(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -1962,12 +1800,14 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_a.clone(),
-        None,
-        ManagerLifecycle::Restartable,
+        CallbackSpec {
+            lifecycle: ManagerLifecycle::Restartable,
+            ..Default::default()
+        },
     )
     .await;
 
-    let client_b = build_client(
+    let client_b = build_client_with_accept_probe(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -1979,6 +1819,7 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_b.clone(),
+        accept_probe_b.clone(),
     )
     .await;
 
@@ -1992,24 +1833,24 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
     };
 
     client_a.telepathy.start_session(&contact_b).await;
-    client_b.telepathy.start_session(&contact_a).await;
-    wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
+    common::wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    // `restart_manager` rejects a non-idle slot; drain any in-flight dial first.
-    client_a
+    let pre_restart_session_a = client_a.telepathy.session_id(&peer_id_b).await.unwrap();
+    let pre_restart_session_b = client_b.telepathy.session_id(&peer_id_a).await.unwrap();
+
+    // Hold the first call at Bob's prompt. Wait for its withdrawal on both sides
+    // so Bob has no accepted call to hold when Alice's transport closes.
+    let first_call = client_a
         .telepathy
         .start_call(&contact_b)
         .await
-        .expect("alice should start the outgoing call");
+        .expect("Alice should start the outgoing call")
+        .expect("the start was not cancelled");
+    accept_probe_b.wait_opened().await;
     client_a.telepathy.end_call().await;
-    wait_for_slot_idle(&client_a, &peer_id_b.to_string()).await;
-
-    let pre_restart_session_id = client_a
-        .telepathy
-        .session(&peer_id_b)
-        .await
-        .map(|s| s.id())
-        .expect("client_a should have a session for contact_b before restart");
+    accept_probe_b.wait_cancelled().await;
+    wait_for_slot_idle(&client_a, "Alice before restart").await;
+    wait_for_slot_idle(&client_b, "Bob before restart").await;
 
     // Bound the wait for the restarted manager to apply the requested revision.
     tokio::time::timeout(
@@ -2020,11 +1861,7 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
     .expect("restart_manager should not hang waiting for the new manager to come online")
     .expect("restart_manager should succeed while the slot is idle");
 
-    let after_restart = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed after restart");
+    let after_restart = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         after_restart.state,
         CallSlotState::Idle,
@@ -2035,28 +1872,45 @@ async fn restart_manager_recovers_slot_respawns_sessions_and_allows_fresh_start_
         "no peer should own the slot after restart_manager; got {after_restart:?}"
     );
 
-    // Wait for the full post-restart session pair to stabilize; `restart_manager`
-    // re-spawns asynchronously after the new manager activates and `client_b`'s
-    // pre-restart transport may still be tearing down.
-    wait_for_stable_session_pair(
-        &client_a,
-        &peer_id_b,
-        &client_b,
-        &contact_a.get_peer_id(),
-        Some(pre_restart_session_id),
+    // Bob can still be tearing down the old session. The new call can wait for
+    // Alice's session attempt, which restart_manager schedules before returning.
+    wait_for_log_line(
+        &["session_cleaned_up", &pre_restart_session_b.to_string()],
+        "Bob's pre-restart session should finish",
     )
     .await;
+    let fresh_call = tokio::time::timeout(
+        Duration::from_secs(15),
+        client_a.telepathy.start_call(&contact_b),
+    )
+    .await
+    .expect("Alice's new session attempt should finish")
+    .expect("start_call after restart_manager should succeed")
+    .expect("the start was not cancelled");
+    assert!(fresh_call > first_call);
 
-    client_a
-        .telepathy
-        .start_call(&contact_b)
-        .await
-        .expect("start_call after restart_manager should succeed");
-
-    wait_for_slot_owned_by(&client_a, &peer_id_b).await;
+    accept_probe_b.wait_opened_count(2).await;
+    accept_probe_b.accept();
+    tokio::join!(
+        wait_for_connected(&call_states_a, "Alice's fresh call"),
+        wait_for_connected(&call_states_b, "Bob's fresh call"),
+    );
+    let fresh_owner = client_a.telepathy.call_slot().snapshot();
+    assert_eq!(fresh_owner.state, CallSlotState::ActiveDirect);
+    assert_eq!(fresh_owner.direct_peer, Some(peer_id_b));
+    assert_eq!(fresh_owner.generation, fresh_call);
+    assert_ne!(
+        client_a.telepathy.session_id(&peer_id_b).await.unwrap(),
+        pre_restart_session_a
+    );
+    assert_ne!(
+        client_b.telepathy.session_id(&peer_id_a).await.unwrap(),
+        pre_restart_session_b
+    );
 
     client_a.telepathy.end_call().await;
-    wait_for_slot_idle(&client_a, &peer_id_b.to_string()).await;
+    wait_for_slot_idle(&client_a, "Alice after restart").await;
+    wait_for_slot_idle(&client_b, "Bob after restart").await;
 
     shutdown_guard.disarm();
     drop(shutdown_guard);
@@ -2080,9 +1934,9 @@ async fn parked_connected_callback_does_not_block_end_call() {
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let connected_gate_a = ConnectedCallbackGate::new();
+    let connected_gate_a = Gate::default();
 
-    let client_a = build_client_with_connected_gate(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -2094,7 +1948,10 @@ async fn parked_connected_callback_does_not_block_end_call() {
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_a.clone(),
-        connected_gate_a.clone(),
+        CallbackSpec {
+            connected_gate: Some(connected_gate_a.clone()),
+            ..Default::default()
+        },
     )
     .await;
 
@@ -2125,13 +1982,9 @@ async fn parked_connected_callback_does_not_block_end_call() {
 
     // Block until the frontend is invoked with Connected and stops answering.
     // The call holds the ActiveDirect slot for peer_b.
-    connected_gate_a.wait_for_connected().await;
+    connected_gate_a.wait_entered().await;
 
-    let active_snapshot = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("active slot snapshot should succeed while Connected is parked");
+    let active_snapshot = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         active_snapshot.state,
         CallSlotState::ActiveDirect,
@@ -2180,9 +2033,9 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
 
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let call_ended_park_a = CallEndedPark::new();
+    let call_ended_gate_a = Gate::default();
 
-    let client_a = build_client_with_call_ended_park(
+    let client_a = build_client_with(
         relay_map,
         key_a,
         vec![contact_b.clone()],
@@ -2194,7 +2047,10 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_a.clone(),
-        call_ended_park_a.clone(),
+        CallbackSpec {
+            call_ended_gate: Some(call_ended_gate_a.clone()),
+            ..Default::default()
+        },
     )
     .await;
 
@@ -2230,11 +2086,7 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
         .expect("client_a should start the outgoing call");
     wait_for_connected(&call_states_a, "parked_call_ended_wedge_test").await;
 
-    let active_snapshot = client_a
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("active slot snapshot should succeed once Connected is observed");
+    let active_snapshot = client_a.telepathy.call_slot().snapshot();
     assert_eq!(
         active_snapshot.state,
         CallSlotState::ActiveDirect,
@@ -2255,12 +2107,9 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
     // Confirm the CallEnded observation actually arrived on client_a and is
     // parked. Without this guarantee the test would not exercise the wedge
     // path.
-    tokio::time::timeout(
-        Duration::from_secs(15),
-        call_ended_park_a.wait_for_call_ended(),
-    )
-    .await
-    .expect("client_a must observe CallEnded from client_b's hangup");
+    tokio::time::timeout(Duration::from_secs(15), call_ended_gate_a.wait_entered())
+        .await
+        .expect("client_a must observe CallEnded from client_b's hangup");
 
     // The decisive assertion: the slot is Idle even though the CallEnded
     // callback is still parked. The old ordering would leave it ActiveDirect.
@@ -2283,7 +2132,7 @@ async fn parked_call_ended_callback_does_not_wedge_slot_ownership() {
 
     // Drain the fresh call so the test can shut down cleanly. Release the
     // parked callback from the FIRST call first so any bookkeeping finishes.
-    call_ended_park_a.release();
+    call_ended_gate_a.release();
     tokio::time::timeout(Duration::from_secs(15), client_a.telepathy.end_call())
         .await
         .expect("client_a fresh-call end_call must return promptly");
@@ -3375,7 +3224,7 @@ async fn setup_scripted_prompt_glare(
     common::shared_address_lookup().add_endpoint_info(endpoint_a.addr());
     let accept_probe_b = PendingAcceptProbe::default();
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
-    let client_b = build_client_with_options(
+    let client_b = build_client_with(
         relay_map,
         key_b,
         vec![contact_a.clone()],
@@ -3387,8 +3236,10 @@ async fn setup_scripted_prompt_glare(
             DEFAULT_SAMPLE_RATE,
         ),
         call_states_b.clone(),
-        Some(accept_probe_b.clone()),
-        ManagerLifecycle::Single,
+        CallbackSpec {
+            accept_probe: Some(accept_probe_b.clone()),
+            ..Default::default()
+        },
     )
     .await;
 
@@ -3437,7 +3288,7 @@ async fn transferred_accept_prompt_timeout_cancels_without_reparking() {
     let accept_probe_b = &fixture.accept_probe_b;
     let peer_a = fixture.contact_a.get_peer_id();
     let predecessor_id = client_b.telepathy.session_id(&peer_a).await.unwrap();
-    let original_owner = client_b.telepathy.call_slot().snapshot().unwrap();
+    let original_owner = client_b.telepathy.call_slot().snapshot();
     assert_eq!(original_owner.state, CallSlotState::PendingIncoming);
     assert_eq!(original_owner.direct_peer, Some(peer_a));
 
@@ -3464,10 +3315,7 @@ async fn transferred_accept_prompt_timeout_cancels_without_reparking() {
         "the winning session must adopt the original unanswered prompt",
     )
     .await;
-    assert_eq!(
-        client_b.telepathy.call_slot().snapshot().unwrap(),
-        original_owner
-    );
+    assert_eq!(client_b.telepathy.call_slot().snapshot(), original_owner);
     assert_eq!(accept_probe_b.cancelled.load(Relaxed), 0);
 
     wait_for_log_line(
@@ -3522,9 +3370,11 @@ async fn accepted_prompt_on_stale_session_aborts_before_hello_ack() {
     .await;
     let winner = fixture.land_winning_dial().await;
 
-    assert_eq!(
-        read_scripted_control_tag(&mut fixture.old_recv).await,
-        CONTROL_GOODBYE,
+    assert!(
+        matches!(
+            read_scripted_control(&mut fixture.old_recv).await,
+            ScriptedControl::Goodbye { .. }
+        ),
         "the accepted predecessor must abort before any HelloAck is sent"
     );
     wait_for_log_line(

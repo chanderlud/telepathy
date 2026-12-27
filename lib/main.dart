@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart' hide Overlay;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -9,7 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:telepathy/app.dart';
 import 'package:telepathy/app_providers.dart';
 import 'package:telepathy/controllers/index.dart';
-import 'package:telepathy/core/utils/unseen_call.dart';
+import 'package:telepathy/core/core_event_handler.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/overlay.dart';
@@ -95,136 +94,24 @@ Future<void> main(List<String> args) async {
 
   final chatStateController = ChatStateController(soundPlayer, stateController);
 
-  // The callbacks below reach the backend that they are passed to.
-  late final Telepathy telepathy;
-
-  /// called when there is an incoming call
-  FutureOr<bool> acceptCall(
-      (String id, Uint8List? ringtone, FrontendNotify cancel) record) async {
-    final (String id, Uint8List? ringtone, FrontendNotify cancel) = record;
-
-    Contact? contact = profilesController.getContact(id);
-
-    if (stateController.hasLiveCall) {
-      return false;
-    } else if (contact == null) {
-      DebugConsole.warn('contact is null');
-      return false;
-    }
-
-    FlutterSoundHandle? handle = await playIncomingRingtone(
-      player: soundPlayer,
-      customRingtone: ringtone,
-    );
-
-    if (navigatorKey.currentState == null ||
-        !navigatorKey.currentState!.mounted) {
-      handle?.cancel();
-      return false;
-    }
-
-    final result = await confirmIncomingCall(
-      navigatorKey.currentState!.context,
-      contact,
-      cancel.notified(),
-      stopRinging: () => handle?.cancel(),
-    );
-
-    if (result) {
-      // Move through the same connecting->active gate the outgoing
-      // path uses.
-      stateController.setStatus('Connecting');
-      stateController.setPendingContact(contact);
-    }
-
-    return result;
-  }
-
-  /// called when the call state changes
-  FutureOr<void> callState(CallState state) async {
-    if (await isForUnseenCall(state,
-        stateController: stateController, telepathy: telepathy)) {
-      return;
-    }
-
-    // ensure the outgoing sound has been canceled as the call is now active
-    outgoingSoundHandle?.cancel();
-    List<int> bytes;
-
-    switch (state) {
-      case CallState_Connected():
-        // Distinguish a first promotion (connecting -> active) from an
-        // already-active room (e.g. after a `Waiting` event promoted the
-        // pending slot first). Stale callbacks for idle/ending/attempts are
-        // rejected. The start future can resolve after this callback, so it
-        // must not own promotion.
-        final attempt = stateController.currentCallAttempt;
-        if (!stateController.handleConnectedEvent(attempt)) {
-          return;
-        }
-        bytes = await readSeaBytes('connected');
-        if (!stateController.isCurrentCallAttempt(attempt) ||
-            stateController.callLifecycle != CallLifecycle.active) {
-          return;
-        }
-      case CallState_Waiting():
-        // Rooms can wait for peers without a Connected callback. Promote the
-        // pending room so its normal call controls, including hangup, render.
-        stateController
-            .promotePendingCallAttempt(stateController.currentCallAttempt);
-        stateController.setStatus('Waiting for peers');
-        return;
-      case CallState_RoomJoin():
-        stateController.roomJoin(state.field0);
-        return; // TODO add room join sound
-      case CallState_RoomLeave():
-        stateController.roomLeave(state.field0);
-        return; // TODO add room leave sound
-      case CallState_CallEnded():
-        // Local hangup remains in `ending` until endCall confirms backend slot
-        // release. Its trailing event must not clear that gate early.
-        final localHangup =
-            stateController.callLifecycle == CallLifecycle.ending;
-        if (localHangup) {
-          return;
-        }
-        stateController.endOfCall();
-        bytes = await readSeaBytes('call_ended');
-
-        if (!localHangup &&
-            state.field0.isNotEmpty &&
-            navigatorKey.currentState != null &&
-            navigatorKey.currentState!.mounted) {
-          showErrorDialog(
-              navigatorKey.currentState!.context,
-              state.field1 ? 'Call failed (remote)' : 'Call failed',
-              state.field0);
-        }
-    }
-
-    otherSoundHandle = await playSoundEffect(
-      player: soundPlayer,
-      bytes: bytes,
-      sound: state is CallState_Connected ? 'connected' : 'call-ended',
-    );
-  }
-
-  FlutterCallbacks callbacks = FlutterCallbacks(
-      acceptCall: acceptCall,
-      callState: callState,
-      sessionStatus: stateController.updateSession,
-      statistics: statisticsController.setStatistics,
-      messageReceived: chatStateController.messageReceived,
-      managerActive: stateController.setSessionManager,
-      videoLifecycle: stateController.videoLifecycle);
-
-  telepathy = Telepathy(
+  final CoreEventHandler events = CoreEventHandler(
+    profilesController: profilesController,
+    stateController: stateController,
+    statisticsController: statisticsController,
+    chatStateController: chatStateController,
+    soundPlayer: soundPlayer,
+  );
+  final Telepathy telepathy = Telepathy(
       host: host,
-      networkConfig: networkSettingsController.networkConfig,
+      networkSettings: networkSettingsController.networkSettings,
       screenshareConfig: networkSettingsController.screenshareConfig,
       overlay: overlay,
       codecConfig: networkSettingsController.codecConfig,
-      callbacks: callbacks);
+      onEvent: events.handle);
+  events.telepathy = telepathy;
+  // The backend writes some settings its own way, and replaces stored ones it cannot
+  // read by the defaults.
+  networkSettingsController.networkSettings = telepathy.networkSettings();
 
   // The manager dials these contacts itself. It needs them before it starts, or
   // a contact that connects early would be refused.

@@ -3,7 +3,7 @@ use crate::internal::error::ErrorKind;
 use crate::internal::{MAX_RINGTONE_LENGTH, Result};
 use crate::types::{CodecConfig, Contact};
 use atomic_float::AtomicF32;
-use iroh::PublicKey;
+use iroh::{PublicKey, SecretKey};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -12,6 +12,7 @@ use telepathy_audio::error::AudioFileError;
 use telepathy_audio::internal::utils::db_to_multiplier;
 use telepathy_audio::player::check_sea_file;
 use tokio::sync::{Mutex, Notify, RwLock};
+use tracing::error;
 
 /// Shared by all streams and sessions on a handle. Open streams retain their
 /// atomic controls while new streams read the latest device preferences.
@@ -54,12 +55,12 @@ pub(crate) struct AudioControls {
     /// Pauses statistics callbacks when window is minimized
     pub(crate) statistics_paused: Arc<AtomicBool>,
 
-    /// Orders statistics posts across calls, so a call that ended never posts
-    /// after the call that followed it.
+    /// Orders statistics across calls, so a call that ended never reports after
+    /// the call that followed it.
     pub(crate) statistics_posts: StatisticsPosts,
 
     /// configuration for audio codec, or lack thereof
-    pub(crate) codec_config: CodecConfig,
+    codec_config: StdMutex<CodecConfig>,
 
     /// Controls the threshold for silence detection
     rms_threshold: Arc<AtomicF32>,
@@ -81,9 +82,24 @@ pub(crate) struct AudioControls {
 }
 
 impl AudioControls {
+    /// What the next call or audio test encodes with.
+    pub(crate) fn codec_config(&self) -> CodecConfig {
+        *self
+            .codec_config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn set_codec_config(&self, config: CodecConfig) {
+        *self
+            .codec_config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = config.within_limits();
+    }
+
     pub(crate) fn new(codec_config: &CodecConfig) -> Self {
         Self {
-            codec_config: codec_config.clone(),
+            codec_config: StdMutex::new(codec_config.within_limits()),
             input_multiplier: Arc::new(AtomicF32::new(1.0)),
             ..Self::default()
         }
@@ -101,6 +117,7 @@ impl AudioControls {
         Some(AudioTestRegistration {
             controls: Arc::clone(self),
             end,
+            peer: SecretKey::generate().public(),
         })
     }
 
@@ -262,9 +279,15 @@ impl PeerVolume {
 pub(crate) struct AudioTestRegistration {
     controls: Arc<AudioControls>,
     end: Arc<Notify>,
+    /// Stands in for the peer that the test plays.
+    peer: PublicKey,
 }
 
 impl AudioTestRegistration {
+    pub(crate) fn peer(&self) -> PublicKey {
+        self.peer
+    }
+
     /// Notified when `end_call` asks the test to end.
     pub(crate) fn end(&self) -> &Arc<Notify> {
         &self.end
@@ -275,6 +298,9 @@ impl Drop for AudioTestRegistration {
     fn drop(&mut self) {
         lock_audio_test(&self.controls.end_audio_test)
             .take_if(|registered| Arc::ptr_eq(registered, &self.end));
+        if let Err(error) = self.controls.reset_peer_output_volume(&self.peer) {
+            error!(event = "audio_test_volume_reset_failed", %error);
+        }
     }
 }
 
@@ -291,12 +317,39 @@ mod tests {
     use super::AudioControls;
     use crate::types::CodecConfig;
     use std::sync::atomic::Ordering::Relaxed;
+    use telepathy_audio::sea::encoder::MAX_VBR_EFFORT;
 
     #[test]
     fn new_initializes_input_multiplier_at_unity_gain() {
         let state = AudioControls::new(&CodecConfig::default());
 
         assert_eq!(state.get_input_volume().load(Relaxed), 1.0);
+    }
+
+    #[test]
+    fn an_audio_test_leaves_no_volume_behind() {
+        let audio = std::sync::Arc::new(AudioControls::new(&CodecConfig::default()));
+        for _ in 0..3 {
+            let test = audio.register_audio_test().expect("no test is running");
+            audio.output_volume_for_peer(test.peer()).unwrap();
+        }
+
+        assert!(audio.peer_output_volumes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_vbr_effort_past_the_highest_is_limited() {
+        let past_the_highest = CodecConfig {
+            vbr_effort: u8::MAX,
+            ..CodecConfig::default()
+        };
+
+        let started_with = AudioControls::new(&past_the_highest);
+        assert_eq!(started_with.codec_config().vbr_effort, MAX_VBR_EFFORT);
+
+        let changed_later = AudioControls::new(&CodecConfig::default());
+        changed_later.set_codec_config(past_the_highest);
+        assert_eq!(changed_later.codec_config().vbr_effort, MAX_VBR_EFFORT);
     }
 
     #[test]

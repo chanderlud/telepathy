@@ -33,7 +33,13 @@ A code-review finding on the branch (P2: "Sleep-synchronized race test") made th
 
 **Inject cloneable probe objects into mock callbacks. Each probe records the events the test cares about and exposes a bounded `wait_for(...)` API. Tests await specific conditions, never arbitrary durations.**
 
-The probes live in `rust/telepathy-core/tests/core_integration_test/common.rs` and are passed to `recording_callbacks`:
+The probes live in `rust/telepathy-core/tests/core_integration_test/common.rs` and are passed to a client through `CallbackSpec`, which says how its frontend differs from one that answers everything at once.
+
+### `Gate` and `EventLog`
+
+> Added 2026-12-26. These replaced seven gates and two logs, which each had their own way to wait.
+
+`signals.rs` has the two building blocks. A `Gate` holds whatever enters it until the test releases it, and `wait_entered` says when something has. An `EventLog` records events and waits for a number of them. Both keep their state in a `watch` channel, so a waiter that starts late still sees what already happened. Use them for a new hold point or record.
 
 ### Holding a connection before its session exists
 
@@ -41,7 +47,7 @@ The core used to ask the frontend for each peer's contact, and `ContactLookupPro
 
 - `StalledRoute` in `session/admission.rs` forwards what a dialer sends and withholds the replies, which holds a real handshake open.
 - A scripted peer (`scripted_peer.rs`) decides when each connection, stream and message happens.
-- An unanswered `session_status(Connecting)` holds an outgoing dial.
+- An unanswered `session_status(Connecting)` holds an outgoing dial to a contact. A room dial does not wait for it.
 
 ### `SessionStatusProbe` — records the latest `SessionStatus` per peer
 

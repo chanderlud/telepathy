@@ -6,6 +6,7 @@ use crate::internal::video::platform::{Decoder, Device, Encoder};
 use crate::internal::video::{VIDEO_PROTOCOL_REVISION, VideoCodec};
 use crate::types::{VideoLifecycleEvent, VideoPhase};
 use speedy::{Readable, Writable};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, channel};
 use tokio::time::timeout;
@@ -44,17 +45,19 @@ fn newer_envelope(control: VideoControl) -> VideoEnvelope {
 
 pub(in crate::internal) async fn iroh_pair()
 -> (iroh::Endpoint, iroh::Endpoint, Connection, Connection) {
-    let server = iroh::Endpoint::builder(iroh::endpoint::presets::N0)
-        .relay_mode(iroh::RelayMode::Disabled)
+    let loopback_endpoint = || {
+        iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .unwrap()
+    };
+    let server = loopback_endpoint()
         .alpns(vec![crate::internal::ALPN.to_vec()])
         .bind()
         .await
         .unwrap();
-    let client = iroh::Endpoint::builder(iroh::endpoint::presets::N0)
-        .relay_mode(iroh::RelayMode::Disabled)
-        .bind()
-        .await
-        .unwrap();
+    let client = loopback_endpoint().bind().await.unwrap();
     let (connection, inbound) = tokio::join!(
         client.connect(server.addr(), crate::internal::ALPN),
         async { server.accept().await.unwrap().await }
@@ -238,7 +241,20 @@ async fn unanswered_offer_expires_and_tells_the_peer() {
     let mut video = CallVideo::new(&call.state.video, &call.config, &call.local, idle_port());
     let session_id = start(&mut video, call.peer, &mut call.control).await;
     Coordinator::peer_receives(&call.remote, &mut call.peer_reads).await;
-    video.offers.get_mut(&session_id).unwrap().deadline = Instant::now();
+    let unknown = VideoSessionId::new();
+    let rejection = VideoEnvelope::seal(VideoControl::reject(
+        unknown,
+        VideoRejectReason::SessionUnavailable,
+    ));
+    assert_eq!(video.receive(&rejection).await, None);
+    assert!(
+        video
+            .offers
+            .as_ref()
+            .is_some_and(|offer| offer.session_id == session_id),
+        "an unknown session must not take the live pending offer"
+    );
+    video.offers.as_mut().unwrap().deadline = Instant::now();
 
     let action = timeout(Duration::from_secs(2), video.next_action())
         .await
@@ -586,8 +602,8 @@ async fn concurrent_stop_during_call_end_reports_one_terminal_event() {
 mod direct_call {
     use super::*;
     use crate::internal::call::slot::CallSlotState;
+    use crate::internal::callbacks::{EventAnswer, EventHandler};
     use crate::internal::directory::Admission;
-    use crate::native::NativeCallbacks;
     use crate::overlay::Overlay;
     use crate::types::{CodecConfig, NetworkConfig};
 
@@ -602,19 +618,11 @@ mod direct_call {
             &ScreenshareConfig::default(),
             &Overlay::default(),
             &CodecConfig::default(),
-            NativeCallbacks::new(
-                |_, _, _, _| {},
-                |_| Box::pin(async {}),
-                |_| Box::pin(async {}),
-                |_| Box::pin(async {}),
-                |_| Box::pin(async {}),
-                |_| Box::pin(async {}),
-                |_| Box::pin(async {}),
-            ),
+            Arc::new(|_| Box::pin(async { Ok(()) }) as EventAnswer) as EventHandler,
         );
         let peer = SecretKey::generate().public();
         let state = Arc::new(SessionState::new(super::session_video(
-            &handle.callbacks,
+            &handle.events,
             peer,
         )));
         let (directory, task) = crate::internal::directory::DirectoryHandle::new(
@@ -622,7 +630,9 @@ mod direct_call {
             Arc::clone(&handle.audio),
         );
         tokio::spawn(task.run());
-        handle.directories.install(&directory);
+        handle
+            .directories
+            .install(&directory, iroh::SecretKey::generate().public());
         assert!(matches!(
             directory
                 .admit(peer, Arc::clone(&state), true, Default::default())
@@ -633,7 +643,6 @@ mod direct_call {
             handle
                 .call_slot
                 .try_acquire(CallSlotState::ActiveDirect, Some(peer))
-                .unwrap()
         );
 
         // The audio controller has exited, but call teardown still owns the call slot.
@@ -647,7 +656,7 @@ mod direct_call {
 
         // Poll an actual start until preparation yields, then hang up and redial the same peer.
         let slot = &handle.call_slot;
-        let first = slot.snapshot().unwrap();
+        let first = slot.snapshot().id();
         let first_call = state.open_call_port(first);
         let commands = handle.call_ports.direct_video_commands(peer).await.unwrap();
         let (_prepared, preparing) = oneshot::channel();
@@ -655,12 +664,9 @@ mod direct_call {
         tokio::pin!(starting);
         assert!(futures_util::poll!(&mut starting).is_pending());
         drop(first_call);
-        assert!(slot.release_if_match(first).unwrap());
-        assert!(
-            slot.try_acquire(CallSlotState::ActiveDirect, Some(peer))
-                .unwrap()
-        );
-        let mut replacement = state.open_call_port(slot.snapshot().unwrap());
+        assert!(slot.end(first, None));
+        assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer)));
+        let mut replacement = state.open_call_port(slot.snapshot().id());
         assert_eq!(starting.await, VideoStartOutcome::NoSession);
         assert!(matches!(
             replacement.video.try_recv(),
