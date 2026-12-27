@@ -85,6 +85,27 @@ void main() {
     expect(profilesController.createdNames, isEmpty);
   });
 
+  testWidgets('a long profile name leaves the buttons of its row in reach',
+      (WidgetTester tester) async {
+    const String name = 'Æthelred the Unready of Wessex · 二台目のノートパソコン · '
+        'spare key for the office laptop on the third floor';
+    final profilesController = FakeProfilesController()
+      ..addProfile('Beta')
+      ..addProfile(name);
+
+    await tester.pumpProfileSettings(profilesController: profilesController);
+
+    final Rect page = tester.getRect(find.byType(ProfileSettings));
+    expect(
+        tester.getRect(find.text(name)).left, greaterThanOrEqualTo(page.left));
+    expect(tester.getRect(_deleteButtonFor(name)).right,
+        lessThanOrEqualTo(page.right));
+
+    await tester.tap(buttonOf(find.text('Set Active')));
+    await tester.pumpAndSettle();
+    expect(profilesController.switchActiveCalls, <String>['profile-1']);
+  });
+
   testWidgets('Set Active stays blocked while audio changes are blocked',
       (WidgetTester tester) async {
     final profilesController = FakeProfilesController()..addProfile('Alpha');

@@ -244,11 +244,15 @@ class ProfileSettingsState extends State<ProfileSettings> {
                         top: 5, bottom: 5, left: 20, right: 10),
                     child: Row(
                       children: [
-                        Text(
-                          profile.nickname,
-                          style: const TextStyle(fontSize: 18),
+                        Expanded(
+                          child: Text(
+                            profile.nickname,
+                            style: const TextStyle(fontSize: 18),
+                            overflow: TextOverflow.ellipsis,
+                            maxLines: 1,
+                          ),
                         ),
-                        const Spacer(),
+                        const SizedBox(width: 10),
                         TpButton(
                           label: isActive ? 'Active' : 'Set Active',
                           width: 68,
