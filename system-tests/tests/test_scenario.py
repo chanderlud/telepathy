@@ -252,6 +252,21 @@ async def test_send_step_fails_when_the_cli_does_not_answer() -> None:
         )
 
 
+async def test_expected_ack_can_name_a_variable() -> None:
+    alice = _ScriptedActor(
+        replies={"start_session": {"ok": False, "error": "unknown peer 5a1f11ff"}}
+    )
+    step = {
+        "actor": "alice",
+        "send": {"cmd": "start_session"},
+        "expect_ack": {"ok": False, "error": "unknown peer ${bob.peer_id}"},
+    }
+
+    await _run(_steps(step), {"bob.peer_id": "5a1f11ff"}, alice=alice)
+    with pytest.raises(AssertionError, match="send expectation failed"):
+        await _run(_steps(step), {"bob.peer_id": "d51fd0c0"}, alice=alice)
+
+
 async def test_variables_fill_whole_values_and_parts_of_strings() -> None:
     alice = _ScriptedActor()
 

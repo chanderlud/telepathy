@@ -128,7 +128,7 @@ class ScenarioRunner:
                 f"{send_timeout:.1f}s.\n{diagnostics}"
             ) from exc
         self._capture(actor_name, response)
-        expected = step.get("expect_ack", {})
+        expected = self._resolve(step.get("expect_ack", {}))
         try:
             self._assert_subset(expected, response, f"{actor_name} send response")
         except Exception as exc:
