@@ -328,4 +328,25 @@ mod tests {
             .await
             .expect("nothing else holds the connection");
     }
+
+    /// The peer does not read, so the frame behind the stream's window never arrives.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn finishing_gives_up_on_a_peer_that_does_not_read() {
+        let (_client, _server, remote, local) = iroh_pair().await;
+        let stream = local.open_uni().await.unwrap();
+        let mut writer = ControlWriter::new(local, stream);
+        writer.enqueue(&chat(SESSION_MAX_FRAME_LENGTH / 2)).unwrap();
+        let _unread = remote.accept_uni().await.unwrap();
+        let started = Instant::now();
+
+        timeout(5 * FINISH_TIMEOUT, writer.finish())
+            .await
+            .expect("the wait for the peer is bounded");
+
+        assert!(
+            started.elapsed() >= FINISH_TIMEOUT,
+            "{:?}",
+            started.elapsed()
+        );
+    }
 }
