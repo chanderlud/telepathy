@@ -6,17 +6,17 @@ use std::time::Duration;
 #[cfg(target_family = "wasm")]
 use wasm_sync::{Condvar, Mutex};
 
-/// Samples in an input ring, 50 ms at 48 kHz. Output rings hold four times as
-/// many.
-pub const CHANNEL_SIZE: usize = 2_400;
+/// The smallest ring, 200 ms at 48 kHz. A device can deliver or ask for this much in
+/// one callback.
+const MIN_RING_FRAMES: usize = 9_600;
 
 /// Longest time [`RingBufferInput::read_into`] parks before it checks the ring
 /// again. Producers notify without the mutex, so a notification can be lost.
 const READ_WAIT_BOUND: Duration = Duration::from_millis(50);
 
 pub trait AudioInput {
-    /// Fills `dst` as far as it can and returns the number of samples written.
-    /// Zero means the end of the stream.
+    /// Writes the samples that are available to `dst` and returns how many. It blocks
+    /// until there is at least one, so zero means the end of the stream.
     fn read_into(&mut self, dst: &mut [f32]) -> Result<usize, Error>;
 }
 
@@ -28,8 +28,8 @@ pub trait AudioOutput {
     fn write_samples(&mut self, samples: &[f32]) -> Result<usize, Error>;
 }
 
-/// Reads from a ring that the device callback fills. A read blocks until it can
-/// fill `dst` and returns zero once the producer is dropped.
+/// Reads from a ring that the device callback fills. The stream ends once the
+/// producer is dropped and the ring is empty.
 pub struct RingBufferInput {
     consumer: rtrb::Consumer<f32>,
 
@@ -51,18 +51,20 @@ impl RingBufferInput {
 
 impl AudioInput for RingBufferInput {
     fn read_into(&mut self, dst: &mut [f32]) -> Result<usize, Error> {
-        let target = dst.len();
-        loop {
+        // Waiting for all of `dst` could wait for more than the ring can hold.
+        let available = loop {
+            // Read before the samples, so that the last ones are not missed.
+            let abandoned = self.consumer.is_abandoned();
             let available = self.consumer.slots();
-            if available >= target {
-                break;
-            } else if self.consumer.is_abandoned() {
+            if available > 0 {
+                break available;
+            } else if abandoned {
                 return Ok(0); // EOF
             }
             let guard = self.mutex.lock().unwrap();
             drop(self.notify.wait_timeout(guard, READ_WAIT_BOUND).unwrap());
-        }
-        let chunk = self.consumer.read_chunk(target)?;
+        };
+        let chunk = self.consumer.read_chunk(available.min(dst.len()))?;
         let written = chunk.len();
         for (i, o) in chunk.into_iter().zip(dst) {
             *o = i;
@@ -103,6 +105,12 @@ impl AudioOutput for RingBufferOutput {
             Err(_) => Ok(samples.len()),
         }
     }
+}
+
+/// How many frames a ring holds between a device and its processor: 200 ms at the
+/// device's rate.
+pub(crate) fn ring_frames(sample_rate: u32) -> usize {
+    (sample_rate as usize / 5).max(MIN_RING_FRAMES)
 }
 
 #[cfg(test)]

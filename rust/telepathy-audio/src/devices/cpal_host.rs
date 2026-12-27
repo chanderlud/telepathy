@@ -3,7 +3,7 @@ use crate::devices::DeviceDirection;
 use crate::devices::{AudioDeviceList, AudioHost, DeviceError, device_to_info};
 #[cfg(not(target_family = "wasm"))]
 use crate::internal::traits::{AudioInput, RingBufferInput};
-use crate::internal::traits::{AudioOutput, CHANNEL_SIZE, RingBufferOutput};
+use crate::internal::traits::{AudioOutput, RingBufferOutput, ring_frames};
 use crate::internal::utils::{hann_fade_in, hann_fade_out};
 #[cfg(not(target_family = "wasm"))]
 use crate::io::input::RingBufferSender;
@@ -109,7 +109,8 @@ impl AudioHost for CpalAudioHost {
         let device_sample_rate = config.sample_rate();
         let sample_format = config.sample_format();
 
-        let (input_producer, input_consumer) = RingBuffer::<f32>::new(CHANNEL_SIZE);
+        let (input_producer, input_consumer) =
+            RingBuffer::<f32>::new(ring_frames(device_sample_rate));
         let input_notify = Arc::new(Condvar::new());
         let input_sender = RingBufferSender::new(input_producer, input_notify.clone());
         let processor_input = RingBufferInput::new(input_consumer, input_notify);
@@ -214,11 +215,12 @@ impl AudioHost for CpalAudioHost {
                     source,
                 })?;
 
-        let (output_producer, output_consumer) = RingBuffer::<f32>::new(CHANNEL_SIZE * 4);
-
         let output_channels = output_config.channels() as usize;
         let device_sample_rate = output_config.sample_rate();
         let sample_format = output_config.sample_format();
+
+        let (output_producer, output_consumer) =
+            RingBuffer::<f32>::new(ring_frames(device_sample_rate));
 
         let stream = match sample_format {
             SampleFormat::I8 => build_output_stream_with_format::<i8>(
@@ -577,7 +579,16 @@ where
 #[cfg(not(target_family = "wasm"))]
 mod tests {
     use super::*;
+    use crate::adapters::{MpscSink, MpscSource};
     use crate::devices::DeviceDirection;
+    use crate::devices::scripted_device::ScriptedDevice;
+    use crate::io::{AudioInputBuilder, AudioOutputBuilder};
+    use bytes::Bytes;
+    use nnnoiseless::FRAME_SIZE;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn get_input_device_rejects_unparseable_id() {
@@ -644,6 +655,102 @@ mod tests {
                 id,
             }) => assert_eq!(id, bogus),
             other => panic!("expected DeviceNotFound for missing output ID, got {other:?}"),
+        }
+    }
+    /// Waits for a processor thread to catch up with what the test did.
+    fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !condition() {
+            if Instant::now() > deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
+    /// Drivers choose how much audio one callback delivers. A resampler asks for as many
+    /// samples as 10 ms take at the device's rate.
+    #[test]
+    fn capture_delivers_all_audio_for_every_device_rate_and_callback_size() {
+        let mut failures = Vec::new();
+        for (device_rate, callback_frames) in [
+            (48_000, 128),
+            (48_000, 4_096),
+            (48_000, 8_192),
+            (44_100, 4_410),
+            (192_000, 1_400),
+            (192_000, 8_192),
+            (384_000, 480),
+        ] {
+            let device = ScriptedDevice::new(2, device_rate, SampleFormat::F32);
+            let (sender, receiver) = mpsc::channel();
+            let input = AudioInputBuilder::new()
+                .output_sample_rate(48_000)
+                .sink(MpscSink::new(sender))
+                .build(&CpalAudioHost::from(device.host()))
+                .unwrap();
+
+            let mut captured = 0;
+            let mut frames = 0;
+            let mut last_frame = Bytes::new();
+            let mut kept_up = true;
+            while kept_up && captured < device_rate as usize {
+                // The first channel is captured, and the second must not leak into it.
+                device.capture::<f32>(&mut [0.25, -0.5].repeat(callback_frames));
+                captured += callback_frames;
+                // The resampler holds back at most two of its frames.
+                let expected = (captured * 100 / device_rate as usize).saturating_sub(2);
+                kept_up = wait_until(|| {
+                    for frame in receiver.try_iter() {
+                        frames += 1;
+                        last_frame = frame;
+                    }
+                    frames >= expected
+                });
+            }
+            drop(input);
+
+            let level = last_frame
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|sample| i16::from_ne_bytes(*sample) as f32 / i16::MAX as f32)
+                .fold(0.0, f32::max);
+            if !kept_up || (level - 0.25).abs() > 0.01 {
+                failures.push((device_rate, callback_frames, frames, level));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "audio was lost at (rate, callback size, frames sent, level): {failures:?}"
+        );
+    }
+
+    /// The output ring has to absorb the same burst at every device rate.
+    #[test]
+    fn playback_absorbs_a_burst_of_frames_at_every_device_rate() {
+        for device_rate in [44_100, 48_000, 96_000, 192_000, 384_000] {
+            let device = ScriptedDevice::new(2, device_rate, SampleFormat::F32);
+            let loss = Arc::new(AtomicUsize::new(0));
+            let (sender, receiver) = mpsc::channel();
+            let (ended, processor_end) = mpsc::channel();
+            let output = AudioOutputBuilder::new()
+                .source(MpscSource::new(receiver))
+                .sample_rate(16_000)
+                .loss_shared(&loss)
+                .on_exit(move |end| ended.send(end.is_ok()).unwrap())
+                .build(&CpalAudioHost::from(device.host()))
+                .unwrap();
+            // Four frames are 120 ms at 16 kHz.
+            for _ in 0..4 {
+                sender.send(Bytes::from(vec![0; FRAME_SIZE * 2])).unwrap();
+            }
+            drop(sender);
+            assert!(processor_end.recv_timeout(Duration::from_secs(5)).unwrap());
+
+            assert_eq!(loss.load(Relaxed), 0, "samples lost at {device_rate} Hz");
+            drop(output);
         }
     }
 }

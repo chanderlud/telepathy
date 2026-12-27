@@ -22,7 +22,7 @@ use crate::format::AudioFormat;
 use crate::internal::processing::multiply;
 #[cfg(target_family = "wasm")]
 use crate::internal::thread::safe_spawn;
-use crate::internal::traits::CHANNEL_SIZE;
+use crate::internal::traits::ring_frames;
 use crate::internal::utils::{db_to_multiplier, resampler_factory};
 use crate::sea::codec::file::SeaFileHeader;
 use crate::sea::decoder::SeaDecoder;
@@ -642,7 +642,9 @@ async fn play_sound_with_device(
         let processor_canceled = Arc::new(AtomicBool::new(false));
         let processor_finished = Arc::new(AtomicBool::new(false));
 
-        let (processor_producer, stream_consumer) = RingBuffer::<f32>::new(CHANNEL_SIZE * 4);
+        let output_channels = output_config.channels() as usize;
+        let (processor_producer, stream_consumer) =
+            RingBuffer::<f32>::new(ring_frames(output_config.sample_rate()) * output_channels);
         let space_available = Arc::new(Condvar::new());
         let processor_output = BlockingRingBufferOutput::new(
             processor_producer,
@@ -652,7 +654,6 @@ async fn play_sound_with_device(
 
         let output_finished = Arc::new(Notify::new());
         let output_finished_clone = output_finished.clone();
-        let output_channels = output_config.channels() as usize;
         let mut last_samples = vec![0_f32; output_channels];
         // A counter used for fading out the last samples when the sound is canceled
         let mut i = 0;
