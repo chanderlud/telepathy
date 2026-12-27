@@ -211,6 +211,39 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
+  testWidgets(
+      'the reason a call ended shows at once, and its sound stays out of the '
+      'next call', (WidgetTester tester) async {
+    await open(tester);
+    final sound = Completer<ByteData?>();
+    stubRootBundle((String key) =>
+        key.contains('call_ended') ? sound.future : emptyAsset(key));
+    await ring(tester, 7);
+    await press(tester, 'Accept');
+    await deliver(tester, call(7, const CallState.connected()));
+
+    await deliver(
+        tester, call(7, const CallState.callEnded('Microphone error', true)));
+    expect(find.text('Call failed (remote)'), findsOneWidget,
+        reason: 'the reason does not wait for the sound to load');
+    expect(find.text('Microphone error'), findsOneWidget);
+    await press(tester, 'Close');
+
+    await tester.pump(const Duration(seconds: 1));
+    await ring(tester, 8);
+    await press(tester, 'Accept');
+    await deliver(tester, call(8, const CallState.connected()));
+    final int played = player.playCalls;
+
+    sound.complete(ByteData(0));
+    await tester.pumpAndSettle();
+
+    expect(player.playCalls, played,
+        reason: 'call 8 is on screen, and nothing ended in it');
+    expect(find.text('Microphone error'), findsNothing);
+    expect(state.callLifecycle, CallLifecycle.active);
+  });
+
   testWidgets('a room shows who is there', (WidgetTester tester) async {
     await open(tester);
     state.setPendingRoom(

@@ -128,16 +128,19 @@ class CoreEventHandler {
           return;
         }
         stateController.endOfCall();
-        bytes = await readSeaBytes('call_ended');
-
-        if (!localHangup &&
-            state.field0.isNotEmpty &&
+        if (state.field0.isNotEmpty &&
             navigatorKey.currentState != null &&
             navigatorKey.currentState!.mounted) {
           showErrorDialog(
               navigatorKey.currentState!.context,
               state.field1 ? 'Call failed (remote)' : 'Call failed',
               state.field0);
+        }
+
+        bytes = await readSeaBytes('call_ended');
+        // The next call can be on screen by now, and nothing ended in it.
+        if (stateController.hasLiveCall) {
+          return;
         }
     }
 
