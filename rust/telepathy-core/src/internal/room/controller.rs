@@ -625,7 +625,7 @@ where
         {
             record_room_terminal_error(&mut terminal_error, error);
         }
-        // iOS refuses to deactivate a session that still has a running stream.
+        // If a stream still runs, iOS stops it and reports the deactivation as failed.
         drop(audio_session);
         debug!(event = "room_processing_teardown_done");
         if let Some(mut statistics_handle) = statistics_handle {

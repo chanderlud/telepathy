@@ -172,8 +172,8 @@ impl<H: AudioHost> CallAudio<H> {
         }
 
         debug!(event = "call_teardown_start");
-        // Dropping the helpers closes the device streams. iOS refuses to deactivate a
-        // session that still has a running stream.
+        // Dropping the helpers closes the device streams. If one still runs, iOS stops it
+        // and reports the deactivation as failed.
         drop(input);
         drop(output);
         drop(session);
