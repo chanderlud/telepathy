@@ -82,6 +82,40 @@ void main() {
     expect(find.text('#ff5538e5'), findsOneWidget);
   });
 
+  testWidgets('a six-digit color is opaque, and a partly typed one is refused',
+      (WidgetTester tester) async {
+    final interfaceController = await _pumpGeneralSettings(tester);
+    final Finder field = textFieldLabelled('Primary Color');
+
+    await tester.enterText(field, '#1E88e5');
+    await tester.pump();
+    expect(find.text('Invalid hex color'), findsNothing);
+    expect(interfaceController.primaryColor, 0xff1e88e5);
+
+    // Each of these would otherwise be a color with no opacity, or none of
+    // the 32 bits a color has.
+    for (final String entry in <String>[
+      '#1e88e',
+      '#f',
+      '',
+      '#',
+      '#ff1e88e5a',
+      '-1e88e5',
+      '#1e 88e5',
+    ]) {
+      await tester.enterText(field, entry);
+      await tester.pump();
+      expect(find.text('Invalid hex color'), findsOneWidget, reason: entry);
+      expect(interfaceController.primaryColor, 0xff1e88e5, reason: entry);
+    }
+
+    await tester.enterText(field, '801e88e5');
+    await tester.pump();
+    expect(find.text('Invalid hex color'), findsNothing);
+    expect(interfaceController.primaryColor, 0x801e88e5,
+        reason: 'eight digits carry their own opacity');
+  });
+
   testWidgets('reverting an invalid primary color clears its error',
       (WidgetTester tester) async {
     final interfaceController = await _pumpGeneralSettings(tester);

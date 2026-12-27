@@ -35,6 +35,18 @@ class GeneralSettingsState extends State<GeneralSettings> {
     super.dispose();
   }
 
+  /// The ARGB value of a color written as six hex digits, which is opaque, or
+  /// as eight. Null for anything else, such as a color that is half typed.
+  static int? _parseColor(String text) {
+    final String digits = text.trim().replaceFirst('#', '');
+    if (!RegExp(r'^[0-9a-fA-F]+$').hasMatch(digits)) return null;
+    return switch (digits.length) {
+      6 => 0xFF000000 | int.parse(digits, radix: 16),
+      8 => int.parse(digits, radix: 16),
+      _ => null,
+    };
+  }
+
   Future<void> _checkForUpdates() async {
     setState(() {
       _checkingForUpdates = true;
@@ -83,8 +95,7 @@ class GeneralSettingsState extends State<GeneralSettings> {
                 label: 'Primary Color',
                 controller: _primaryColorInput,
                 onChanged: (String value) {
-                  int? color =
-                      int.tryParse(value.replaceAll('#', ''), radix: 16);
+                  final int? color = _parseColor(value);
 
                   setState(() {
                     _primaryColorError =
