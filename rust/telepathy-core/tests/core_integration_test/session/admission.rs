@@ -122,7 +122,53 @@ async fn assert_refused(dialer: &Endpoint, target: EndpointAddr, label: &str) {
     let Ok(ConnectionError::ApplicationClosed(close)) = &closed else {
         panic!("{label}: expected a refusal, got {closed:?}");
     };
+    assert_eq!(close.error_code.into_inner(), 1, "{label}");
     assert_eq!(close.reason.as_ref(), b"unknown peer", "{label}");
+    // Count the actual QUIC ADD_ADDRESS frames on the receiving side. Iroh's
+    // remote_info can omit candidates even when the peer received them.
+    assert_eq!(connection.stats().frame_rx.add_address, 0, "{label}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_caller_gets_direct_addresses_only_after_becoming_a_contact() {
+    let (key, _) = identity("Alice Nakamura");
+    let (bob_key, bob) = identity("Bob Okafor");
+    let mut client = Client::new(RecordingEvents::default());
+    client.start(&key, &[]).await;
+
+    // No shared address lookup. Bob knows only the Peer ID and relay.
+    let dialer = Endpoint::builder(presets::Empty)
+        .secret_key(bob_key)
+        .crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .relay_mode(RelayMode::Custom(shared_relay_map().clone()))
+        .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify())
+        .clear_ip_transports()
+        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    timeout(BOUND, dialer.online()).await.unwrap();
+    let relay = dialer.addr().relay_urls().next().unwrap().clone();
+    let remote = EndpointAddr::new(key.public()).with_relay_url(relay);
+    assert_refused(&dialer, remote.clone(), "a stranger over a relay").await;
+    assert_refused(&dialer, remote.clone(), "the same stranger reconnecting").await;
+
+    client.handle.update_contact(&bob);
+    let (connection, _send, _recv) = open_scripted_session(&dialer, remote).await;
+    client
+        .wait_for_session(&bob, "the new contact was refused")
+        .await;
+    timeout(
+        BOUND,
+        connection.paths_stream().wait_any(|path| path.is_ip()),
+    )
+    .await
+    .expect("the relayed connection gains a direct path")
+    .expect("the connection stays open");
+    assert!(connection.stats().frame_rx.add_address > 0);
+    client.handle.shutdown().await;
+    dialer.close().await;
 }
 
 /// A route to a client that delivers what dialers send and keeps every reply
