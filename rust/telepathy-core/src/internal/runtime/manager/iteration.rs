@@ -225,7 +225,9 @@ where
         }
         if peer == self.endpoint.id() {
             debug!(event = "dial_ignored_self", peer.id = %peer);
-        } else if self.directory.session(&peer).await.is_some() {
+        } else if self.directory.report_session_again(peer).await {
+            // The frontend asked for a contact it is already connected to. It hears
+            // where that session runs once more, as its answer.
             warn!(event = "ignored_redundant_outgoing", peer.id = %peer);
         } else if self.room_dials.is_in_flight(peer) {
             debug!(event = "dial_coalesced_room_in_flight", peer.id = %peer);
@@ -347,11 +349,14 @@ where
         self.scope.cancel();
         self.room_dials.cancel_all();
         self.sessions.rooms.revoke_admission();
-        states.emit(ManagerState::Stopped);
-        // One directory turn detaches and signals every session and rejects new
-        // admissions. The directory keeps serving cleanup until the workers
-        // that depend on it have joined.
-        let detached = self.directory.drain().await;
+        // One directory turn tells the frontend the manager stopped, detaches and
+        // signals every session and rejects new admissions. The directory keeps
+        // serving cleanup until the workers that depend on it have joined.
+        let events = states.clone();
+        let detached = self
+            .directory
+            .drain(move || events.emit(ManagerState::Stopped))
+            .await;
         for session in detached.sessions {
             session.teardown().await;
         }

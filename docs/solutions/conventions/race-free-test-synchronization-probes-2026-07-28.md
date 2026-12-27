@@ -41,7 +41,7 @@ The core used to ask the frontend for each peer's contact, and `ContactLookupPro
 
 - `StalledRoute` in `session/admission.rs` forwards what a dialer sends and withholds the replies, which holds a real handshake open.
 - A scripted peer (`scripted_peer.rs`) decides when each connection, stream and message happens.
-- An unanswered `session_status(Connecting)` holds an outgoing dial.
+- An unanswered `session_status(Connecting)` holds an outgoing dial to a contact. A room dial does not wait for it.
 
 ### `SessionStatusProbe` — records the latest `SessionStatus` per peer
 

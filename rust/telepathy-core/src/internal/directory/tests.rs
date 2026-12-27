@@ -253,7 +253,7 @@ async fn drain_rejects_new_work_and_keeps_serving_cleanup() {
         panic!("the current session must acquire the idle slot");
     };
 
-    let sessions = directory.drain().await.sessions;
+    let sessions = directory.drain(|| {}).await.sessions;
     assert_eq!(sessions.len(), 1);
     assert!(drained.stop_session.is_cancelled());
     assert_eq!(slot.current(), CallSlotState::Idle);
@@ -305,7 +305,7 @@ async fn shutdown_wakes_a_predecessor_waiting_on_a_parked_candidate() {
     let mut waiting = pin!(resolution.completed());
     assert!(poll_once(waiting.as_mut()));
 
-    directory.drain().await;
+    directory.drain(|| {}).await;
     tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
         .await
         .expect("drain must wake the predecessor while the candidate lease is still held");
@@ -378,7 +378,7 @@ async fn failed_directory_signals_the_sessions_and_candidates_it_held() {
         .expect("a failed turn must end the task");
 
     assert!(
-        directory.drain().await.sessions.is_empty(),
+        directory.drain(|| {}).await.sessions.is_empty(),
         "the iteration's drain can no longer reach these sessions"
     );
     assert!(
@@ -389,5 +389,74 @@ async fn failed_directory_signals_the_sessions_and_candidates_it_held() {
     assert!(
         candidate.is_cancelled(),
         "a deferred candidate must not wait on a directory that is gone"
+    );
+}
+
+/// A pending outgoing call that waits for a replacement hears of one that arrives after
+/// it looked, because it subscribed in the turn that found none.
+#[tokio::test]
+async fn a_replacement_that_arrives_after_the_look_wakes_the_waiting_call() {
+    let slot = CallSlot::default();
+    let directory = spawn_directory(&slot);
+    let amara = SecretKey::generate().public();
+    let bjorn = SecretKey::generate().public();
+    let calling = publish(&directory, amara).await;
+
+    // A deferred candidate behind the calling session.
+    let Some(Replacement::Wait(changes)) =
+        directory.replacement_for(amara, calling.id, false).await
+    else {
+        panic!("nothing replaces the session yet");
+    };
+    assert!(!changes.has_changed().unwrap());
+    let Admission::Deferred {
+        candidate: lease, ..
+    } = directory
+        .admit(amara, session(), false, Default::default())
+        .await
+    else {
+        panic!("a losing connection must wait behind the live session");
+    };
+    assert!(
+        changes.has_changed().unwrap(),
+        "the candidate must wake the call without another look"
+    );
+    assert!(matches!(
+        directory.replacement_for(amara, calling.id, false).await,
+        Some(Replacement::Candidate)
+    ));
+    // The look that leaves the call to the candidate makes it owe the call's end.
+    assert!(matches!(
+        directory.replacement_for(amara, calling.id, true).await,
+        Some(Replacement::Candidate)
+    ));
+    drop(lease);
+    let Retirement::WaitForCandidate(resolution) =
+        directory.retire(amara, calling.id, None).await.unwrap()
+    else {
+        panic!("a candidate that owes the call's end stays until the session retires");
+    };
+    assert!(resolution.aborted_with_terminal());
+
+    // A session that replaces the calling one outright.
+    let calling = publish(&directory, bjorn).await;
+    let Some(Replacement::Wait(changes)) = directory.replacement_for(bjorn, calling.id, true).await
+    else {
+        panic!("nothing replaces the session yet");
+    };
+    publish(&directory, bjorn).await;
+    assert!(changes.has_changed().unwrap());
+    assert!(matches!(
+        directory.replacement_for(bjorn, calling.id, true).await,
+        Some(Replacement::Replaced)
+    ));
+
+    // A closed directory has nothing to wait for.
+    directory.close().await;
+    assert!(
+        directory
+            .replacement_for(bjorn, calling.id, true)
+            .await
+            .is_none()
     );
 }

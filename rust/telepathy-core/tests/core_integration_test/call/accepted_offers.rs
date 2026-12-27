@@ -989,6 +989,119 @@ async fn a_call_moves_to_a_session_that_waited_behind_the_old_one() {
     call.shut_down().await;
 }
 
+/// The user is in the accepted call, and the caller's second connection waits behind it
+/// with the same offer and then a hang-up already read. Losing the first connection
+/// promotes the second.
+async fn promote_with_buffered_goodbye(
+    call: &mut ScriptedCall,
+    reason: u32,
+) -> (Connection, ScriptedSend, ScriptedRecv) {
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+    call.accept_prompt().await;
+    let (connection, mut send, recv) = open_scripted_session(&call.endpoint, call.callee_id).await;
+    send_scripted_control(&mut send, ScriptedControl::hello(OFFER)).await;
+    wait_for_log_line(
+        &[
+            "session_candidate_message_buffered",
+            &call.caller.get_peer_id().to_string(),
+        ],
+        "the waiting session reads the offer",
+    )
+    .await;
+    send_scripted_control(&mut send, ScriptedControl::Goodbye { reason }).await;
+    // Nothing reports the second buffered frame. Loopback delivers it well within this.
+    sleep(Duration::from_millis(500)).await;
+    call.connection.close(0u32.into(), b"path lost");
+    (connection, send, recv)
+}
+
+/// SESS-04: the hang-up that followed the re-driven offer ends the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_04_a_hang_up_buffered_behind_a_redriven_offer_ends_the_call() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    let (_connection, _send, mut recv) = promote_with_buffered_goodbye(&mut call, HUNG_UP).await;
+    assert_eq!(
+        read_scripted_control(&mut recv).await,
+        ScriptedControl::hello_ack(OFFER),
+        "precondition: the promoted session answers the offer the user accepted"
+    );
+    let promoted_at = Instant::now();
+
+    while call.slot() != CallSlotState::Idle && promoted_at.elapsed() < Duration::from_secs(15) {
+        sleep(Duration::from_millis(50)).await;
+    }
+
+    let slot = call.slot();
+    let states = call_state_snapshot(&call.states);
+    assert_eq!(
+        slot,
+        CallSlotState::Idle,
+        "the caller hung up, so the call must end; states {states:?}"
+    );
+    call.shut_down().await;
+}
+
+/// SESS-04: the same with the goodbye of a caller whose own dial replaced the session. The
+/// call must be held for the next session.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_04_a_replacement_goodbye_buffered_behind_an_offer_holds_the_call() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    let (_connection, _send, mut recv) =
+        promote_with_buffered_goodbye(&mut call, SESSION_REPLACED).await;
+    assert_eq!(
+        read_scripted_control(&mut recv).await,
+        ScriptedControl::hello_ack(OFFER)
+    );
+    sleep(Duration::from_secs(3)).await;
+    assert_eq!(call.slot(), CallSlotState::AwaitingRedrive);
+    call.shut_down().await;
+}
+
+/// SESS-04, control: the same hang-up read after promotion ends the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_04_control_a_hang_up_after_promotion_ends_the_call() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+    call.accept_prompt().await;
+    let (_connection, mut send, mut recv) =
+        open_scripted_session(&call.endpoint, call.callee_id).await;
+    send_scripted_control(&mut send, ScriptedControl::hello(OFFER)).await;
+    sleep(Duration::from_millis(500)).await;
+    call.connection.close(0u32.into(), b"path lost");
+    assert_eq!(
+        read_scripted_control(&mut recv).await,
+        ScriptedControl::hello_ack(OFFER)
+    );
+    send_scripted_control(&mut send, ScriptedControl::Goodbye { reason: HUNG_UP }).await;
+    call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+    call.shut_down().await;
+}
+
+/// SESS-04, control: a real caller that hangs up on an unanswered offer sends a Withdraw,
+/// which the waiting session does read behind the offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_04_control_a_buffered_withdrawal_is_not_skipped() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+    call.accept_prompt().await;
+    let (_connection, mut send, mut recv) =
+        open_scripted_session(&call.endpoint, call.callee_id).await;
+    send_scripted_control(&mut send, ScriptedControl::hello(OFFER)).await;
+    send_scripted_control(&mut send, ScriptedControl::Withdraw { offer_id: OFFER }).await;
+    sleep(Duration::from_millis(500)).await;
+    call.connection.close(0u32.into(), b"path lost");
+    call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+    call.hears_one_end().await;
+    assert_eq!(
+        read_scripted_control_within(&mut recv, Duration::from_secs(1)).await,
+        None
+    );
+    call.shut_down().await;
+}
+
 /// Both sides called at once and the callee gave way, so calling the peer was the user's
 /// consent to its offer.
 #[tokio::test(flavor = "multi_thread")]
@@ -1112,6 +1225,515 @@ async fn an_unanswered_call_ends_once_at_shutdown() {
         call.callee.telepathy.shutdown().await;
     })
     .await;
+}
+
+/// The peer's offer for a room.
+fn room_offer(room_hash: u64) -> ScriptedControl {
+    ScriptedControl::Hello {
+        ringtone: None,
+        sample_rate: 48_000,
+        codec_enabled: true,
+        vbr: true,
+        residual_bits: 5.0,
+        room_hash: Some(room_hash),
+        offer_id: OFFER,
+    }
+}
+
+/// The peer's refusal of an offer for a room it is not in.
+const fn not_in_room(offer_id: u64) -> ScriptedControl {
+    ScriptedControl::Reject {
+        offer_id,
+        reason: ScriptedRejectReason::Declined,
+    }
+}
+
+/// The user joins a room with the scripted peer. Returns the room hash and the offer id
+/// the app sent, with the room negotiation waiting for the peer's answer.
+async fn offer_room(call: &mut ScriptedCall) -> (u64, u64) {
+    let members = vec![
+        call.caller.get_peer_id().to_string(),
+        call.callee_id.to_string(),
+    ];
+    call.callee.telepathy.join_room(members).await.unwrap();
+    loop {
+        if let ScriptedControl::Hello {
+            room_hash: Some(room_hash),
+            offer_id,
+            ..
+        } = read_scripted_control(&mut call.recv).await
+        {
+            return (room_hash, offer_id);
+        }
+    }
+}
+
+impl ScriptedCall {
+    fn room_joins(&self) -> usize {
+        self.count(|state| matches!(state, CallState::RoomJoin(_)))
+    }
+
+    /// Checks that the frontend heard one thing: the peer is busy.
+    fn assert_only_heard_busy(&self) {
+        let states = call_state_snapshot(&self.states);
+        assert!(
+            matches!(
+                states.as_slice(),
+                [CallState::CallEnded(message, true)] if message == "Søren Kierkegård is busy"
+            ),
+            "the user must only hear that the peer is busy: {states:?}"
+        );
+    }
+
+    /// Checks that for a moment the app says nothing but its room offer again, which
+    /// the member that dials a room repeats for a member that has not joined.
+    async fn assert_only_offers_its_room_again(&mut self) {
+        let until = Instant::now() + Duration::from_millis(500);
+        while let Some(message) = read_scripted_control_within(
+            &mut self.recv,
+            until.saturating_duration_since(Instant::now()),
+        )
+        .await
+        {
+            assert!(
+                matches!(
+                    message,
+                    ScriptedControl::Hello {
+                        room_hash: Some(_),
+                        ..
+                    }
+                ),
+                "the app must only offer its room again: {message:?}"
+            );
+        }
+    }
+
+    /// Checks that the app says nothing more for a moment.
+    async fn assert_silent(&mut self) {
+        assert_eq!(
+            read_scripted_control_within(&mut self.recv, Duration::from_millis(500)).await,
+            None
+        );
+    }
+}
+
+/// SESS-03: the user calls a contact that offers a room at the same moment. The room
+/// offer is refused like any offer for a room the user is not in. The contact is in that
+/// room, so the user's call ends as busy at once, whatever the contact answers and
+/// whether it answers at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_03_a_direct_call_ends_as_busy_when_a_room_offer_crosses_it() {
+    for mut call in [
+        ScriptedCall::connected().await,
+        ScriptedCall::connected_sorting_last().await,
+    ] {
+        let own_offer = call.place_call().await;
+
+        call.send(room_offer(0x0bad_c0de)).await;
+
+        assert_eq!(
+            read_scripted_control(&mut call.recv).await,
+            not_in_room(OFFER)
+        );
+        assert_eq!(
+            read_scripted_control(&mut call.recv).await,
+            ScriptedControl::Withdraw {
+                offer_id: own_offer
+            },
+            "a contact that has left its room must not ring for the call"
+        );
+        call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+        call.assert_only_heard_busy();
+
+        // A newer contact says Busy as well, which changes nothing.
+        call.send(ScriptedControl::Busy {
+            offer_id: own_offer,
+        })
+        .await;
+        call.assert_silent().await;
+        call.assert_only_heard_busy();
+        call.assert_no_audio_opened();
+        call.shut_down().await;
+    }
+}
+
+/// Checks that the app gave up its own offer and then says nothing but that offer's room
+/// again, which the member that dials a room repeats for a member that has not joined.
+async fn assert_own_offer_ended(call: &mut ScriptedCall, own_offer: u64) {
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::Withdraw {
+            offer_id: own_offer
+        },
+        "the offer for the other call cannot be answered any more"
+    );
+    // A newer peer refuses the offer as well, which changes nothing.
+    call.send(not_in_room(own_offer)).await;
+    call.assert_only_offers_its_room_again().await;
+}
+
+/// SESS-03: the user is joining a room when a member calls directly. The caller hears
+/// that the user is busy, as it would a moment later, and the user's room goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_03_a_room_does_not_accept_a_crossing_direct_call() {
+    for mut call in [
+        ScriptedCall::connected().await,
+        ScriptedCall::connected_sorting_last().await,
+    ] {
+        let (_, own_offer) = offer_room(&mut call).await;
+
+        call.send(ScriptedControl::hello(OFFER)).await;
+
+        assert_eq!(
+            read_scripted_control(&mut call.recv).await,
+            ScriptedControl::Busy { offer_id: OFFER }
+        );
+        assert_own_offer_ended(&mut call, own_offer).await;
+        assert_eq!(call.slot(), CallSlotState::RoomCall);
+        assert_eq!(call.room_joins(), 0);
+        assert_eq!(call.prompts_opened(), 0);
+        assert_eq!(call.ends_heard(), 0, "the user's room goes on");
+        call.shut_down().await;
+    }
+}
+
+/// SESS-03: the user and a contact join two different rooms at the same moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_03_a_room_does_not_admit_a_member_offering_another_room() {
+    for mut call in [
+        ScriptedCall::connected().await,
+        ScriptedCall::connected_sorting_last().await,
+    ] {
+        let (room_hash, own_offer) = offer_room(&mut call).await;
+
+        call.send(room_offer(room_hash ^ 1)).await;
+
+        assert_eq!(
+            read_scripted_control(&mut call.recv).await,
+            not_in_room(OFFER)
+        );
+        assert_own_offer_ended(&mut call, own_offer).await;
+        assert_eq!(call.slot(), CallSlotState::RoomCall);
+        assert_eq!(call.room_joins(), 0);
+        call.shut_down().await;
+    }
+}
+
+/// SESS-03, control: two offers for the same room still join it, whichever side gives way.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_03_control_crossing_offers_for_the_same_room_join_it() {
+    // The app sorts first and answers the peer's offer.
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    let (room_hash, _) = offer_room(&mut call).await;
+    call.send(room_offer(room_hash)).await;
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::hello_ack(OFFER)
+    );
+    call.shut_down().await;
+
+    // The app sorts last and waits for the peer's answer to its own offer.
+    let mut call = ScriptedCall::connected().await;
+    let (room_hash, own_offer) = offer_room(&mut call).await;
+    call.send(room_offer(room_hash)).await;
+    call.assert_silent().await;
+    call.send(ScriptedControl::hello_ack(own_offer)).await;
+    call.assert_silent().await;
+    assert_eq!(call.slot(), CallSlotState::RoomCall);
+    call.shut_down().await;
+}
+
+/// SESS-03, control: without a crossing the same room offer is declined.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_03_control_an_idle_session_declines_another_rooms_offer() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    call.send(room_offer(0x0bad_c0de)).await;
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        not_in_room(OFFER)
+    );
+    call.shut_down().await;
+}
+
+/// SESS-03, an app from before the crossing decision: it gives way to any crossing offer
+/// and accepts it, then runs the call it meant itself. Here it is in a room and accepts
+/// the user's direct call, which has already ended. Its room leg must end too.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_03_an_older_app_in_a_room_cannot_accept_a_direct_call_into_it() {
+    let mut call = ScriptedCall::connected().await;
+    let own_offer = call.place_call().await;
+
+    call.send(room_offer(0x0bad_c0de)).await;
+    call.send(ScriptedControl::hello_ack(own_offer)).await;
+
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        not_in_room(OFFER)
+    );
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::Withdraw {
+            offer_id: own_offer
+        }
+    );
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::Goodbye { reason: HUNG_UP },
+        "the older app leaves its room leg on a goodbye"
+    );
+    call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+    call.assert_only_heard_busy();
+    call.assert_no_audio_opened();
+
+    // The acceptance is answered once.
+    call.send(ScriptedControl::hello_ack(own_offer)).await;
+    call.assert_silent().await;
+    call.shut_down().await;
+}
+
+/// SESS-03, an older app that calls directly and accepts the user's room offer on the
+/// way: the user's room must not show it as a member, and its direct call is ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_03_an_older_app_calling_directly_cannot_accept_a_room_offer() {
+    let mut call = ScriptedCall::connected().await;
+    let (_, own_offer) = offer_room(&mut call).await;
+
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.send(ScriptedControl::hello_ack(own_offer)).await;
+
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::Busy { offer_id: OFFER }
+    );
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::Withdraw {
+            offer_id: own_offer
+        },
+        "the older app ends the call it runs on this offer when it is withdrawn"
+    );
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::Goodbye { reason: HUNG_UP }
+    );
+    call.assert_silent().await;
+    assert_eq!(call.slot(), CallSlotState::RoomCall);
+    assert_eq!(call.room_joins(), 0);
+    assert_eq!(call.ends_heard(), 0, "the user's room goes on");
+    call.shut_down().await;
+}
+
+/// SESS-03, an older app in another room that accepts the user's room offer on the way.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_03_an_older_app_in_another_room_cannot_accept_a_room_offer() {
+    let mut call = ScriptedCall::connected().await;
+    let (room_hash, own_offer) = offer_room(&mut call).await;
+
+    call.send(room_offer(room_hash ^ 1)).await;
+    call.send(ScriptedControl::hello_ack(own_offer)).await;
+
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        not_in_room(OFFER)
+    );
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::Withdraw {
+            offer_id: own_offer
+        }
+    );
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::Goodbye { reason: HUNG_UP },
+        "the older app leaves its room leg on a goodbye"
+    );
+    call.assert_silent().await;
+    assert_eq!(call.slot(), CallSlotState::RoomCall);
+    assert_eq!(call.room_joins(), 0);
+    call.shut_down().await;
+}
+
+/// SESS-03, an older app that sorts last: it ignores the user's direct call, which
+/// crossed its room offer, and never answers it. The user's call does not wait for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_03_a_direct_call_does_not_wait_for_an_older_app_that_ignores_it() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    let own_offer = call.place_call().await;
+    let called_at = Instant::now();
+
+    call.send(room_offer(0x0bad_c0de)).await;
+
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        not_in_room(OFFER)
+    );
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::Withdraw {
+            offer_id: own_offer
+        }
+    );
+    call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+    assert!(
+        called_at.elapsed() < Duration::from_secs(2),
+        "the call must not ring on for its offer window"
+    );
+    call.assert_only_heard_busy();
+    call.assert_silent().await;
+    call.shut_down().await;
+}
+
+/// SESS-03: both users call at once and the user hangs up before reading the peer's
+/// offer. The peer sorts first, so it gave way to the user's offer and dropped its own.
+/// The user then accepts that dropped offer, and the peer's answer to the user's own
+/// offer shows that the peer is not in the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_03_a_call_ends_when_the_peer_gave_way_to_an_offer_the_user_withdrew() {
+    let mut call = ScriptedCall::connected().await;
+    let own_offer = call.place_call().await;
+    call.callee.telepathy.end_call().await;
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::Withdraw {
+            offer_id: own_offer
+        }
+    );
+
+    // The peer wrote both before it read the withdrawal.
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+    call.accept_prompt().await;
+    call.send(ScriptedControl::hello_ack(own_offer)).await;
+
+    call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+    call.hears_one_end().await;
+    let states = call_state_snapshot(&call.states);
+    assert!(
+        matches!(
+            states.as_slice(),
+            [CallState::Connected, CallState::CallEnded(_, true)]
+        ),
+        "the user must hear that the call the peer is not in ended: {states:?}"
+    );
+    call.shut_down().await;
+}
+
+/// SESS-03, the other side of the same crossing: the user sorts first, gives way to the
+/// peer's offer and drops its own. The peer withdrew that offer, and then accepts the
+/// user's dropped one. The peer is told that the call it now shows does not exist.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_03_an_acceptance_of_an_offer_dropped_by_giving_way_is_answered_with_a_goodbye() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    let own_offer = call.place_call().await;
+
+    call.send(ScriptedControl::hello(OFFER)).await;
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::hello_ack(OFFER),
+        "precondition: the user gives way and answers the peer's offer"
+    );
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
+    call.send(ScriptedControl::Withdraw { offer_id: OFFER })
+        .await;
+    call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+
+    call.send(ScriptedControl::hello_ack(own_offer)).await;
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::Goodbye { reason: HUNG_UP }
+    );
+    call.hears_one_end().await;
+    assert_eq!(call.slot(), CallSlotState::Idle);
+    call.shut_down().await;
+}
+
+/// The same crossing, but the user calls again before the peer's acceptance of the dropped
+/// offer arrives. The peer still has to leave the call it is alone in, and the new call
+/// keeps ringing.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_03_an_acceptance_of_a_dropped_offer_gets_its_goodbye_during_the_next_call() {
+    let mut call = ScriptedCall::connected_sorting_last().await;
+    let dropped_offer = call.place_call().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::hello_ack(OFFER),
+        "precondition: the user gives way and answers the peer's offer"
+    );
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
+    call.send(ScriptedControl::Withdraw { offer_id: OFFER })
+        .await;
+    call.wait_for_slot(CallSlotState::Idle, PROMPTLY).await;
+
+    let live_offer = call.place_call().await;
+    call.send(ScriptedControl::hello_ack(dropped_offer)).await;
+    assert_eq!(
+        read_scripted_control(&mut call.recv).await,
+        ScriptedControl::Goodbye { reason: HUNG_UP }
+    );
+    assert_eq!(call.slot(), CallSlotState::PendingOutgoing);
+    call.send(ScriptedControl::hello_ack(live_offer)).await;
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
+    call.shut_down().await;
+}
+
+/// Checks that the user's own call still rings and connects after the peer withdrew OFFER.
+async fn assert_own_call_survives_withdrawal(call: &mut ScriptedCall, own_offer: u64) {
+    call.send(ScriptedControl::Withdraw { offer_id: OFFER })
+        .await;
+    call.assert_silent().await;
+    let states = call_state_snapshot(&call.states);
+    assert_eq!(
+        call.slot(),
+        CallSlotState::PendingOutgoing,
+        "withdrawing the peer's offer must leave the user's own call ringing; {states:?}"
+    );
+    assert!(states.is_empty(), "{states:?}");
+    call.send(ScriptedControl::hello_ack(own_offer)).await;
+    call.wait_for_slot(CallSlotState::ActiveDirect, PROMPTLY)
+        .await;
+}
+
+/// SESS-03: both users call at once, and the peer hangs up on its own offer before it
+/// reads the user's. The app sorts last, so it keeps waiting for an answer to its offer.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_03_a_withdrawn_crossing_offer_leaves_the_users_own_call_ringing() {
+    let mut call = ScriptedCall::connected().await;
+    let own_offer = call.place_call().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    assert_own_call_survives_withdrawal(&mut call, own_offer).await;
+    call.shut_down().await;
+}
+
+/// SESS-03: the user declines the peer's offer and calls back while the peer's withdrawal
+/// of that offer is still on its way.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_03_a_late_withdrawal_leaves_the_call_back_ringing() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+    call.callee.telepathy.end_call().await;
+    let own_offer = call.place_call().await;
+    assert_own_call_survives_withdrawal(&mut call, own_offer).await;
+    call.shut_down().await;
+}
+
+/// SESS-03: a withdrawal that names no offer this side has seen changes nothing either.
+#[tokio::test(flavor = "multi_thread")]
+async fn sess_03_a_withdrawal_of_an_unknown_offer_leaves_the_users_own_call_ringing() {
+    let mut call = ScriptedCall::connected().await;
+    let own_offer = call.place_call().await;
+    // The peer's offer ids are its own, so even the user's offer id names none of the
+    // user's offers when the peer withdraws it.
+    call.send(ScriptedControl::Withdraw {
+        offer_id: own_offer,
+    })
+    .await;
+    assert_own_call_survives_withdrawal(&mut call, own_offer).await;
+    call.shut_down().await;
 }
 
 /// The new session finds the user's call and the peer's offer at the same time, and takes

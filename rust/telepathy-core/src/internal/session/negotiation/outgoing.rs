@@ -2,8 +2,8 @@
 //! deadline, simultaneous dials and the peer's answer.
 
 use super::{
-    HandshakeDispatch, PENDING_OUTGOING_REPLACEMENT_GRACE, PendingOutgoingWait,
-    session_stopped_goodbye,
+    CallKind, HandshakeDispatch, Offering, OfferingStep, PENDING_OUTGOING_REPLACEMENT_GRACE,
+    PendingOutgoingWait, Refusal, session_stopped_goodbye,
 };
 use crate::internal::Result;
 use crate::internal::call::session_stopped_notice;
@@ -17,7 +17,7 @@ use crate::internal::media::EarlyCallState;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::room::RoomIdentity;
 use crate::internal::session::Sessions;
-use crate::internal::session::idle::{SessionIo, read_session_message};
+use crate::internal::session::idle::{SessionIo, SessionStep};
 use crate::internal::{HELLO_TIMEOUT, OFFER_ANSWER_MARGIN};
 use crate::types::{CallState, Contact};
 use std::time::Duration;
@@ -48,19 +48,6 @@ where
     ) -> Result<HelloResponse> {
         let is_in_room = args.room.is_some();
         let hello_deadline = offer.deadline;
-        // Every answer names its offer. One for an earlier offer (the callee answered
-        // after this side had moved on) says nothing about the live one.
-        if let Some(answered) = message.answered_offer()
-            && answered != offer.offer_id
-        {
-            info!(
-                event = "stale_offer_answer_ignored",
-                peer.id = %args.contact.peer_id,
-                offer.id = answered,
-                live_offer.id = offer.offer_id
-            );
-            return Ok(HelloResponse::Continue);
-        }
         match message {
             ProtocolMessage::HelloAck { audio_header, .. } => {
                 if !audio_header.is_valid() {
@@ -135,12 +122,17 @@ where
                     }
                     _ => None,
                 };
-                if let Some(deadline) = replacement_deadline {
+                let own_call = pending_slot
+                    .as_ref()
+                    .and_then(|slot| slot.release_snapshot());
+                if let (Some(deadline), Some(own_call)) = (replacement_deadline, own_call) {
                     let wait = select! {
                                             wait = self.wait_for_pending_outgoing_replacement(
                     io.directory, args.contact.peer_id,
                                                 io.state.id,
+                                                own_call,
                                                 deadline,
+                                                true,
                                             ) => wait,
                                             _ = self.call_slot.hang_up_requested(args.contact.peer_id) => {
                                                 info!(event = "end_call_notified_waiting_replacement");
@@ -158,9 +150,6 @@ where
                         }
                         PendingOutgoingWait::CandidateRegistered => {
                             info!(event = "goodbye_preserved_for_candidate", peer.id = %args.contact.peer_id);
-                            io.directory
-                                .claim_terminal_resolution(args.contact.peer_id, io.state.id)
-                                .await;
                             return Ok(HelloResponse::LeftToCandidate);
                         }
                         PendingOutgoingWait::Elapsed => {}
@@ -201,65 +190,64 @@ where
                 )))
             }
             ProtocolMessage::KeepAlive => Ok(HelloResponse::Continue),
-            // Simultaneous dial: both sides sent Hello before receiving the other's. The lower peer-id
-            // yields and accepts the incoming Hello as if it were the callee.
+            // Simultaneous dial: both sides sent a Hello for the same call before receiving
+            // the other's, and this side gives way ([`OfferingStep::AnswerTheirs`]). It accepts
+            // the incoming Hello as if it were the callee, mirroring
+            // negotiate_incoming_call's HelloAck path.
             ProtocolMessage::Hello {
                 audio_header,
                 offer_id: their_offer,
                 ..
             } => {
-                // We are the lower peer -> we lose the tiebreaker -> accept their Hello here
-                // (mirrors negotiate_incoming_call's HelloAck path). Otherwise, we win and keep
-                // waiting for their HelloAck.
-                if self.runtime.peer_id().await < args.contact.peer_id {
-                    info!(event = "simultaneous_dial_detected_yielding");
-                    if !audio_header.is_valid() {
-                        warn!(event = "invalid_audio_header_rejected");
-                        io.send.enqueue(&ProtocolMessage::Reject {
-                            offer_id: their_offer,
-                            reason: RejectReason::Declined,
-                        })?;
-                        Ok(HelloResponse::EndedWith(peer_unexpected_message(
-                            &args.contact.nickname,
-                        )))
-                    } else {
-                        call_state.remote_configuration = audio_header;
-                        // Calling this peer is the user's consent to its offer, for as
-                        // long as this call lasts.
-                        if let Some(own_call) = pending_slot
-                            .as_ref()
-                            .and_then(|slot| slot.release_snapshot())
-                        {
-                            io.directory
-                                .accept_incoming(
-                                    args.contact.peer_id,
-                                    io.state.id,
-                                    their_offer,
-                                    Some(own_call),
-                                )
-                                .await?;
-                        }
+                info!(event = "simultaneous_dial_detected_yielding");
+                if !audio_header.is_valid() {
+                    warn!(event = "invalid_audio_header_rejected");
+                    io.send.enqueue(&ProtocolMessage::Reject {
+                        offer_id: their_offer,
+                        reason: RejectReason::Declined,
+                    })?;
+                    return Ok(HelloResponse::EndedWith(peer_unexpected_message(
+                        &args.contact.nickname,
+                    )));
+                }
+                call_state.remote_configuration = audio_header;
+                // This side's own offer is dropped here. The peer ignores it when it sees
+                // the answer to its own, and may still accept it when it withdrew its own
+                // in the meantime.
+                if !is_in_room {
+                    io.void_offers.mark(offer.offer_id);
+                }
+                // Calling this peer is the user's consent to its offer, for as
+                // long as this call lasts.
+                if let Some(own_call) = pending_slot
+                    .as_ref()
+                    .and_then(|slot| slot.release_snapshot())
+                {
+                    io.directory
+                        .accept_incoming(
+                            args.contact.peer_id,
+                            io.state.id,
+                            their_offer,
+                            Some(own_call),
+                        )
+                        .await?;
+                }
 
-                        match self
-                            .perform_call_handshake_dispatch(
-                                io,
-                                pending_slot,
-                                call_state.clone(),
-                                args.room,
-                                Some(their_offer),
-                            )
-                            .await?
-                        {
-                            HandshakeDispatch::Completed | HandshakeDispatch::SessionLost => {
-                                io.keep_alive.reset();
-                                Ok(HelloResponse::Completed)
-                            }
-                            HandshakeDispatch::SessionStopped => Ok(HelloResponse::SessionStopped),
-                        }
+                match self
+                    .perform_call_handshake_dispatch(
+                        io,
+                        pending_slot,
+                        call_state.clone(),
+                        args.room,
+                        Some(their_offer),
+                    )
+                    .await?
+                {
+                    HandshakeDispatch::Completed | HandshakeDispatch::SessionLost => {
+                        io.keep_alive.reset();
+                        Ok(HelloResponse::Completed)
                     }
-                } else {
-                    info!(event = "simultaneous_dial_detected_winning");
-                    Ok(HelloResponse::Continue)
+                    HandshakeDispatch::SessionStopped => Ok(HelloResponse::SessionStopped),
                 }
             }
             message if is_in_room => {
@@ -398,6 +386,11 @@ where
         // collision replacement keeps it from the start, and messages that keep the
         // negotiation going (KeepAlive in particular) never restart it.
         let mut hello_deadline = io.directory.offers().recorded_deadline(offer_id);
+        let offering = Offering::new(
+            CallKind::of_offer(args.room.map(|room| room.hash)),
+            offer_id,
+            self.runtime.peer_id().await < peer,
+        );
 
         // Set when a Goodbye arrives mid-negotiation: a room teardown goodbye from the
         // previous generation can cross with a fresh join (end_call followed by an
@@ -445,7 +438,7 @@ where
                         Some(io.directory.offers().deadline_for(offer_id, hello_timeout));
                 }
                 result = async {
-                    let message = read_session_message(&mut io.buffered_message, io.recv);
+                    let message = io.recv.next();
                     match hello_deadline {
                         Some(deadline) => {
                             timeout(deadline.saturating_duration_since(Instant::now()), message)
@@ -506,6 +499,14 @@ where
                                 }
                                 continue;
                             }
+                            if let Some(response) =
+                                self.step_offering(io, args, &offering, &message).await?
+                            {
+                                if matches!(response, HelloResponse::Continue) {
+                                    continue;
+                                }
+                                return Ok(response);
+                            }
                             let live_offer = LiveOffer {
                                 offer_id,
                                 deadline: hello_deadline
@@ -529,6 +530,74 @@ where
                 }
             }
         }
+    }
+
+    /// Applies what a message means to the offer this side is waiting on, when that is
+    /// decided without the call itself: a stale answer, the peer's withdrawal of its own
+    /// offer and an offer of the peer's that this side does not answer. Returns `None` for
+    /// a message [`Self::handle_outgoing_hello_response`] handles.
+    async fn step_offering(
+        &self,
+        io: &mut SessionIo<'_>,
+        args: &OutgoingCallArgs<'_>,
+        offering: &Offering,
+        message: &ProtocolMessage,
+    ) -> Result<Option<HelloResponse>> {
+        let peer = args.contact.peer_id;
+        Ok(Some(match offering.on_message(message) {
+            OfferingStep::Handle | OfferingStep::AnswerTheirs => return Ok(None),
+            // Every answer names its offer. One for an earlier offer (the callee answered
+            // after this side had moved on) says nothing about the live one.
+            OfferingStep::StaleAnswer { offer_id } => {
+                info!(
+                    event = "stale_offer_answer_ignored",
+                    peer.id = %peer,
+                    offer.id = offer_id,
+                    live_offer.id = offering.offer_id()
+                );
+                // The peer accepted an offer this side had dropped, and now runs a call
+                // this side is not in.
+                if matches!(message, ProtocolMessage::HelloAck { .. })
+                    && io.void_offers.take(offer_id)
+                {
+                    io.send.enqueue(&ProtocolMessage::goodbye())?;
+                    // The peer may hang up on that call at the same moment.
+                    io.state.expect_crossing_goodbye();
+                }
+                HelloResponse::Continue
+            }
+            OfferingStep::PeerWithdrew { offer_id } => {
+                self.peer_withdrew_offer(io.directory, peer, offer_id);
+                HelloResponse::Continue
+            }
+            OfferingStep::KeepWaiting => {
+                info!(event = "simultaneous_dial_detected_winning");
+                HelloResponse::Continue
+            }
+            OfferingStep::DifferentCall { offer_id, refusal } => {
+                // A session that was replaced leaves a direct caller to its replacement,
+                // as it does outside a negotiation, where the directory checks the
+                // session before the slot answers Busy.
+                if refusal == Refusal::Busy && !io.directory.is_current(peer, io.state.id).await {
+                    info!(event = "incoming_call_skipped_stale_session", peer.id = %peer);
+                    return Ok(Some(HelloResponse::SessionStopped));
+                }
+                info!(event = "crossed_offer_refused", peer.id = %peer, offer.id = offer_id, ?refusal);
+                io.send.enqueue(&refusal.answer(offer_id))?;
+                // A peer that has left its own call by now would otherwise ring for this
+                // offer or join its room.
+                io.send.enqueue(&ProtocolMessage::Withdraw {
+                    offer_id: offering.offer_id(),
+                })?;
+                io.void_offers.mark(offering.offer_id());
+                if args.room.is_some() {
+                    HelloResponse::EndedSilently
+                } else {
+                    // The peer offered a room, so it is in one.
+                    HelloResponse::EndedWith(peer_busy_message(&args.contact.nickname))
+                }
+            }
+        }))
     }
 }
 
@@ -566,17 +635,20 @@ enum HelloResponse {
 
 /// Outcome of [`Sessions::negotiate_outgoing_call`], mapped by [`Sessions::session_inner`].
 pub(in crate::internal::session) enum OutgoingNegotiationOutcome {
-    /// Handshake finished; session loop continues (`Ok(true)`).
+    /// Handshake finished.
     HandshakeComplete,
-    /// Call ended before handshake; session loop continues (`Ok(true)`).
+    /// Call ended before handshake.
     CallEnded,
-    /// Session was stopped during negotiation; exit session loop (`Ok(false)`).
+    /// Session was stopped during negotiation; exit session loop.
     SessionStopped,
 }
 
 impl OutgoingNegotiationOutcome {
-    pub(in crate::internal::session) fn to_outcome(&self) -> bool {
-        !matches!(self, Self::SessionStopped)
+    pub(in crate::internal::session) fn to_step(&self) -> SessionStep {
+        match self {
+            Self::SessionStopped => SessionStep::Stop,
+            _ => SessionStep::LegFinished,
+        }
     }
 }
 

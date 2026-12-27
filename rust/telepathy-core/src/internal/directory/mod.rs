@@ -24,18 +24,20 @@ pub(crate) use continuity::{
 pub(crate) use held_call::{HeldCall, HeldCalls};
 pub(crate) use prompts::{AcceptPromptGuard, PendingAcceptTransferRegistry, PromptOffer};
 pub(crate) use state::{
-    Admission, CallStart, Detached, DirectoryState, IncomingReservation, Rearm,
-    ReplacementProgress, Retirement, SessionErrorEnd, SessionRelation, StatusDecision,
+    Admission, CallStart, Detached, DirectoryState, IncomingReservation, Rearm, Replacement,
+    Retirement, SessionErrorEnd, SessionRelation, StatusDecision,
 };
 
 use crate::internal::Result;
 use crate::internal::call::slot::{
     CallSlot, CallSlotSnapshot, OutgoingSlotDecision, PendingDirectCallSlot,
 };
+use crate::internal::frontend_events::{FrontendEvents, Observation};
 use crate::internal::media::AudioControls;
 use crate::internal::media::audio::StagedCallInput;
 use crate::internal::runtime::{DialQueue, RuntimeIntent};
 use crate::internal::session::SessionState;
+use crate::types::SessionStatus;
 use futures_util::StreamExt;
 use iroh::PublicKey;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -187,6 +189,13 @@ impl DirectoryHandle {
             .flatten()
     }
 
+    /// See [`DirectoryState::report_session_again`]. A closed directory has no session.
+    pub(crate) async fn report_session_again(&self, peer: PublicKey) -> bool {
+        self.turn(move |state| state.report_session_again(peer))
+            .await
+            .unwrap_or(false)
+    }
+
     pub(crate) async fn relation(&self, peer: PublicKey, session_id: Uuid) -> SessionRelation {
         self.turn(move |state| state.relation(peer, session_id))
             .await
@@ -209,26 +218,17 @@ impl DirectoryHandle {
             .await;
     }
 
-    pub(crate) async fn replacement_progress(
+    /// See [`DirectoryState::replacement_for`]. A closed directory has no replacement
+    /// and nothing to wait for.
+    pub(crate) async fn replacement_for(
         &self,
         peer: PublicKey,
         session_id: Uuid,
-    ) -> ReplacementProgress {
-        self.turn(move |state| state.replacement_progress(peer, session_id))
+        claim_terminal: bool,
+    ) -> Option<Replacement> {
+        self.turn(move |state| state.replacement_for(peer, session_id, claim_terminal))
             .await
-            .unwrap_or(ReplacementProgress::None)
-    }
-
-    pub(crate) async fn has_candidate(&self, peer: PublicKey, predecessor: Uuid) -> bool {
-        self.turn(move |state| state.has_candidate(peer, predecessor))
-            .await
-            .unwrap_or(false)
-    }
-
-    pub(crate) async fn claim_terminal_resolution(&self, peer: PublicKey, predecessor: Uuid) {
-        _ = self
-            .turn(move |state| state.claim_terminal_resolution(peer, predecessor))
-            .await;
+            .ok()
     }
 
     // Outbound status generations. A closed directory reports every status stale.
@@ -245,25 +245,54 @@ impl DirectoryHandle {
             .unwrap_or(0)
     }
 
-    pub(crate) async fn outbound_status(
+    /// Decides whether the frontend hears `status` for an outbound connection and emits
+    /// it in the same turn, so it is ordered against the drain's `Stopped` and against a
+    /// session's own status. With `wait`, also returns the receiver that resolves once
+    /// the frontend has answered. A closed directory reports every status stale.
+    pub(crate) async fn emit_outbound_status(
         &self,
         peer: PublicKey,
         generation: u64,
-        inactive: bool,
-    ) -> StatusDecision {
-        self.turn(move |state| state.outbound_status(peer, generation, inactive))
-            .await
-            .unwrap_or(StatusDecision::Stale)
+        status: SessionStatus,
+        events: FrontendEvents,
+        wait: bool,
+    ) -> (StatusDecision, Option<oneshot::Receiver<()>>) {
+        self.turn(move |state| {
+            let inactive = matches!(status, SessionStatus::Inactive);
+            let decision = state.outbound_status(peer, generation, inactive);
+            if decision != StatusDecision::Emit {
+                return (decision, None);
+            }
+            state.status_told(peer);
+            if wait {
+                let answered = events.emit_and_wait(Observation::Session(status, peer));
+                (decision, Some(answered))
+            } else {
+                events.session_status(status, peer);
+                (decision, None)
+            }
+        })
+        .await
+        .unwrap_or((StatusDecision::Stale, None))
     }
 
-    pub(crate) async fn inactive_status(
+    /// Decides whether the frontend hears `Inactive` for a retired session and emits it
+    /// in the same turn.
+    pub(crate) async fn emit_inactive(
         &self,
         peer: PublicKey,
         session_generation: u64,
+        events: FrontendEvents,
     ) -> StatusDecision {
-        self.turn(move |state| state.inactive_status(peer, session_generation))
-            .await
-            .unwrap_or(StatusDecision::Stale)
+        self.turn(move |state| {
+            let decision = state.inactive_status(peer, session_generation);
+            if decision == StatusDecision::Emit {
+                events.session_status(SessionStatus::Inactive, peer);
+            }
+            decision
+        })
+        .await
+        .unwrap_or(StatusDecision::Stale)
     }
 
     // Direct attempts.
@@ -385,8 +414,46 @@ impl DirectoryHandle {
             .unwrap_or_default()
     }
 
-    pub(crate) async fn drain(&self) -> Detached {
-        self.turn(DirectoryState::drain).await.unwrap_or_default()
+    /// Runs `announce_stopped` and drains the directory, in one turn. A session's
+    /// connection status is decided and emitted in a turn too
+    /// ([`Self::report_connected`]), so none can follow the announcement.
+    pub(crate) async fn drain(
+        &self,
+        announce_stopped: impl Fn() + Clone + Send + 'static,
+    ) -> Detached {
+        let in_turn = announce_stopped.clone();
+        let drained = self
+            .turn(move |state| {
+                in_turn();
+                state.drain()
+            })
+            .await;
+        drained.unwrap_or_else(|DirectoryClosed| {
+            // No turn ran, so no session of this directory can report either.
+            announce_stopped();
+            Detached::default()
+        })
+    }
+
+    /// Tells the frontend where `session_id`'s connection runs, while it is the peer's
+    /// current session, has not finished and the directory has not drained. Deciding and
+    /// emitting in one turn orders the status before the drain's `Stopped` and before
+    /// whatever follows the session's retirement. The session's monitor calls this only
+    /// for a path the frontend has not heard.
+    pub(crate) async fn report_connected(
+        &self,
+        peer: PublicKey,
+        session_id: Uuid,
+        status: SessionStatus,
+        events: FrontendEvents,
+    ) {
+        _ = self
+            .turn(move |state| {
+                if state.take_status_report(peer, session_id) {
+                    events.session_status(status, peer);
+                }
+            })
+            .await;
     }
 
     // Pending direct-call ownership. A closed directory behaves as if the

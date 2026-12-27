@@ -193,6 +193,34 @@ impl RoomRegistry {
         Ok(self.pending_for(peer)?.is_some() || self.contains(peer).await)
     }
 
+    /// Resolves once neither the live room nor a join still being published has `peer`
+    /// as a member.
+    pub(crate) async fn no_longer_admits(&self, peer: &PublicKey) {
+        loop {
+            // Publication takes these locks in the same order, so a join cannot move
+            // from pending to live between the two lookups.
+            let scope = {
+                let active = self.active.read().await;
+                let live = active
+                    .as_ref()
+                    .filter(|state| !state.cancel.is_cancelled() && state.peers.contains(peer))
+                    .map(|state| state.cancel.clone());
+                match live {
+                    Some(ended) => Some(ended),
+                    None => self
+                        .pending_for(peer)
+                        .ok()
+                        .flatten()
+                        .map(|(_, published_or_revoked)| published_or_revoked),
+                }
+            };
+            match scope {
+                Some(changed) => changed.cancelled().await,
+                None => return,
+            }
+        }
+    }
+
     async fn active_capture_plan(
         &self,
         peer: &PublicKey,
@@ -698,6 +726,75 @@ mod tests {
         rooms.reset_active().await;
         assert!(stop.is_cancelled());
         assert_eq!(rooms.current_generation().await, None);
+    }
+
+    /// A member is admitted from the start of a join, across its publication, until the
+    /// room ends. Someone outside the room never is.
+    #[tokio::test]
+    async fn a_member_stays_admitted_from_the_join_until_the_room_ends() {
+        let slot = CallSlot::default();
+        let rooms = RoomRegistry::new(&slot);
+        let peers = members();
+        let outsider = SecretKey::generate().public();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(
+            pin!(rooms.no_longer_admits(&peers[0]))
+                .poll(&mut cx)
+                .is_ready(),
+            "no room admits anyone before a join"
+        );
+
+        let operation = CancellationToken::new();
+        let mut join = rooms.begin_join(&peers, &operation).unwrap();
+        let mut member = pin!(rooms.no_longer_admits(&peers[0]));
+        assert!(member.as_mut().poll(&mut cx).is_pending());
+        assert!(
+            pin!(rooms.no_longer_admits(&outsider))
+                .poll(&mut cx)
+                .is_ready()
+        );
+
+        let (sender, _receiver) = mpsc::channel(32);
+        let cancel = CancellationToken::new();
+        join.controller_spawned();
+        join.publish(
+            sender,
+            cancel.clone(),
+            Arc::new(Notify::new()),
+            capture_plan(),
+        )
+        .await
+        .unwrap()
+        .stop_previous();
+        assert!(
+            member.as_mut().poll(&mut cx).is_pending(),
+            "publication keeps the member admitted"
+        );
+
+        cancel.cancel();
+        assert!(member.as_mut().poll(&mut cx).is_ready());
+    }
+
+    /// A join that is given up before it is published stops admitting its members.
+    #[tokio::test]
+    async fn an_abandoned_join_stops_admitting_its_members() {
+        let slot = CallSlot::default();
+        let rooms = RoomRegistry::new(&slot);
+        let peers = members();
+        let operation = CancellationToken::new();
+        let mut cx = Context::from_waker(Waker::noop());
+
+        let join = rooms.begin_join(&peers, &operation).unwrap();
+        let mut dropped = pin!(rooms.no_longer_admits(&peers[1]));
+        assert!(dropped.as_mut().poll(&mut cx).is_pending());
+        drop(join);
+        assert!(dropped.as_mut().poll(&mut cx).is_ready());
+
+        let _join = rooms.begin_join(&peers, &operation).unwrap();
+        let mut revoked = pin!(rooms.no_longer_admits(&peers[1]));
+        assert!(revoked.as_mut().poll(&mut cx).is_pending());
+        rooms.revoke_admission();
+        assert!(revoked.as_mut().poll(&mut cx).is_ready());
     }
 
     #[tokio::test]

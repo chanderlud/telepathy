@@ -54,8 +54,6 @@ pub(crate) enum Admission {
         predecessor: Arc<SessionState>,
         candidate: PendingSessionCandidateLease,
     },
-    /// The live predecessor keeps the peer and no candidate can wait.
-    KeptExisting { predecessor: Arc<SessionState> },
 }
 
 /// One step of retiring a finished session.
@@ -117,12 +115,17 @@ pub(crate) enum SessionErrorEnd {
     PendingOutgoing,
 }
 
-/// How a pending outgoing call waiting on a collision can continue.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReplacementProgress {
+/// How a pending outgoing call that lost its session can continue.
+#[derive(Debug)]
+pub(crate) enum Replacement {
+    /// Another session took the peer's entry and re-drives the call.
     Replaced,
-    CandidateRegistered,
-    None,
+    /// A deferred candidate waits behind the session. It re-drives the call once it is
+    /// promoted.
+    Candidate,
+    /// Neither yet. The receiver was subscribed in the turn that decided, so a session
+    /// or candidate that arrives afterwards always wakes it.
+    Wait(watch::Receiver<u64>),
 }
 
 /// Outcome of re-driving a pending outgoing call on a new session.
@@ -237,6 +240,42 @@ impl DirectoryState {
         }
     }
 
+    /// Whether `session_id` is the session whose connection the frontend should show
+    /// for `peer`: the current one, still running, in a directory that has not drained.
+    pub(crate) fn reports_status(&self, peer: PublicKey, session_id: Uuid) -> bool {
+        self.is_accepting()
+            && self
+                .sessions
+                .get(&peer)
+                .is_some_and(|session| session.id == session_id && !session.is_finished())
+    }
+
+    /// [`Self::reports_status`], and records that the frontend is told this session's
+    /// path in this turn.
+    pub(crate) fn take_status_report(&self, peer: PublicKey, session_id: Uuid) -> bool {
+        let reports = self.reports_status(peer, session_id);
+        if reports && let Some(session) = self.sessions.get(&peer) {
+            session.mark_status_reported();
+        }
+        reports
+    }
+
+    /// The frontend is told another status for `peer` in this turn, which replaces what
+    /// it showed for the peer's session. That session reports its path again.
+    pub(crate) fn status_told(&self, peer: PublicKey) {
+        _ = self.report_session_again(peer);
+    }
+
+    /// Whether `peer` has a session. If so it reports its connection again at its next
+    /// sample, which answers a request to connect to a contact that is already connected.
+    pub(crate) fn report_session_again(&self, peer: PublicKey) -> bool {
+        let session = self.sessions.get(&peer);
+        if let Some(session) = session {
+            session.mark_status_unreported();
+        }
+        session.is_some()
+    }
+
     pub(crate) fn sessions(&self) -> Vec<(PublicKey, Arc<SessionState>)> {
         self.sessions
             .iter()
@@ -252,28 +291,27 @@ impl DirectoryState {
         }
     }
 
-    pub(crate) fn replacement_progress(
+    /// Looks for what replaces `session_id` for a pending outgoing call. With
+    /// `claim_terminal`, a candidate found here also owes the call's end if it aborts,
+    /// which is decided in the same turn, so the caller can leave the call to it.
+    pub(crate) fn replacement_for(
         &self,
         peer: PublicKey,
         session_id: Uuid,
-    ) -> ReplacementProgress {
+        claim_terminal: bool,
+    ) -> Replacement {
         if self.relation(peer, session_id) == SessionRelation::Replaced {
-            ReplacementProgress::Replaced
-        } else if self.candidates.resolution_for(peer, session_id).is_some() {
-            ReplacementProgress::CandidateRegistered
-        } else {
-            ReplacementProgress::None
+            return Replacement::Replaced;
         }
-    }
-
-    pub(crate) fn has_candidate(&self, peer: PublicKey, predecessor: Uuid) -> bool {
-        self.candidates.resolution_for(peer, predecessor).is_some()
-    }
-
-    pub(crate) fn claim_terminal_resolution(&self, peer: PublicKey, predecessor: Uuid) -> bool {
-        self.candidates
-            .claim_terminal_resolution(peer, predecessor)
-            .is_some()
+        let candidate = if claim_terminal {
+            self.candidates.claim_terminal_resolution(peer, session_id)
+        } else {
+            self.candidates.resolution_for(peer, session_id)
+        };
+        match candidate {
+            Some(_) => Replacement::Candidate,
+            None => Replacement::Wait(self.changes.subscribe()),
+        }
     }
 
     // Outbound status generations.
@@ -382,17 +420,19 @@ impl DirectoryState {
                 predecessor: Some(predecessor),
             }
         } else {
-            match self.candidates.try_install(peer, predecessor.id) {
-                Some(candidate) => Admission::Deferred {
-                    predecessor,
-                    candidate,
-                },
-                None => Admission::KeptExisting { predecessor },
+            let candidate = self.candidates.install(peer, predecessor.id);
+            // A pending outgoing call may be waiting for this candidate.
+            self.changed(true);
+            Admission::Deferred {
+                predecessor,
+                candidate,
             }
         }
     }
 
     fn publish(&mut self, peer: PublicKey, session: &Arc<SessionState>) {
+        // The frontend last heard of the peer from another session, or not at all.
+        session.mark_status_unreported();
         self.sessions.insert(peer, Arc::clone(session));
         self.changed(true);
     }
@@ -902,6 +942,69 @@ mod tests {
         (handle, cancel)
     }
 
+    /// Only the peer's current, running session reports where its connection runs, and
+    /// none does once the directory drained.
+    #[test]
+    fn only_the_current_running_session_reports_its_connection() {
+        let (mut directory, _slot) = directory();
+        let amara = SecretKey::generate().public();
+        let bjorn = SecretKey::generate().public();
+        let replaced = publish(&mut directory, amara);
+        let current = publish(&mut directory, amara);
+        let other = publish(&mut directory, bjorn);
+
+        assert!(directory.reports_status(amara, current.id));
+        assert!(
+            !directory.reports_status(amara, replaced.id),
+            "a replaced session no longer speaks for the peer"
+        );
+        assert!(
+            !directory.reports_status(bjorn, current.id),
+            "a session speaks for its own peer only"
+        );
+        assert!(
+            !directory.reports_status(SecretKey::generate().public(), current.id),
+            "a peer without a session has nothing to report"
+        );
+
+        // A finished session only delivers its last messages.
+        current.mark_finished();
+        assert!(!directory.reports_status(amara, current.id));
+
+        // Told once, a path is not told again until the frontend may show something else
+        // for the peer: another status, or another session that then gave way.
+        assert!(other.status_unreported());
+        assert!(directory.take_status_report(bjorn, other.id));
+        assert!(!other.status_unreported());
+        directory.status_told(bjorn);
+        assert!(other.status_unreported());
+        assert!(directory.take_status_report(bjorn, other.id));
+        // A request to connect to a contact that is already connected gets its answer.
+        assert!(directory.report_session_again(bjorn));
+        assert!(other.status_unreported());
+        assert!(directory.take_status_report(bjorn, other.id));
+        assert!(!directory.report_session_again(SecretKey::generate().public()));
+        let restored = Arc::clone(&other);
+        publish(&mut directory, bjorn);
+        assert!(
+            !restored.status_unreported(),
+            "a replaced session has nothing to tell"
+        );
+        assert!(directory.restore_room_predecessor(
+            bjorn,
+            directory.session(&bjorn).unwrap().id,
+            &restored
+        ));
+        assert!(restored.status_unreported());
+
+        assert!(directory.reports_status(bjorn, other.id));
+        directory.drain();
+        assert!(
+            !directory.reports_status(bjorn, other.id),
+            "nothing reports after the drain"
+        );
+    }
+
     #[test]
     fn current_session_releases_exactly_its_own_generation() {
         let (mut directory, slot) = directory();
@@ -1401,7 +1504,10 @@ mod tests {
         let predecessor = publish(&mut directory, peer);
         let _pending = outgoing(&directory, peer, predecessor.id);
         let (_candidate, lease) = defer(&mut directory, peer);
-        assert!(directory.claim_terminal_resolution(peer, predecessor.id));
+        assert!(matches!(
+            directory.replacement_for(peer, predecessor.id, true),
+            Replacement::Candidate
+        ));
 
         let Retirement::WaitForCandidate(resolution) =
             directory.retire(peer, predecessor.id, None).unwrap()
