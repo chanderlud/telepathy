@@ -59,6 +59,12 @@ struct VideoSession {
     cancellation: CancellationToken,
 }
 
+impl VideoSession {
+    fn is_stopping(&self) -> bool {
+        matches!(self.phase, SessionPhase::Stopping { .. })
+    }
+}
+
 /// Everything a worker needs to run one session.
 #[derive(Debug, Clone)]
 pub(crate) struct VideoLaunch {
@@ -84,12 +90,32 @@ impl VideoLaunch {
 /// How the sessions answer a remote offer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OfferAdmission {
-    /// No session for this role and source exists, so the offer may be prepared.
+    /// No session for this role and source is running, so the offer may be prepared.
     Open,
     /// The same offer was already admitted; answer Ready again.
     Duplicate,
     /// Another session holds this role and source, or the identity is in use.
     Unavailable,
+}
+
+/// A session that was told to stop. Its worker may still be finishing.
+pub(crate) struct StoppingSession {
+    first: bool,
+    joined: Option<CancellationToken>,
+}
+
+impl StoppingSession {
+    /// Whether this stop ended the session, and not an earlier one.
+    pub(crate) const fn is_first(&self) -> bool {
+        self.first
+    }
+
+    /// Resolves once the worker has joined.
+    pub(crate) async fn finished(self) {
+        if let Some(joined) = self.joined {
+            joined.cancelled().await;
+        }
+    }
 }
 
 enum Claim {
@@ -149,9 +175,17 @@ impl VideoSessions {
         role: VideoRole,
         source: VideoSource,
     ) -> bool {
+        Self::holders(sessions, role, source).next().is_some()
+    }
+
+    fn holders(
+        sessions: &HashMap<VideoSessionId, VideoSession>,
+        role: VideoRole,
+        source: VideoSource,
+    ) -> impl Iterator<Item = &VideoSession> {
         sessions
             .values()
-            .any(|session| session.role == role && session.descriptor.source() == source)
+            .filter(move |session| session.role == role && session.descriptor.source() == source)
     }
 
     fn admission(
@@ -162,17 +196,36 @@ impl VideoSessions {
         if let Some(existing) = sessions.get(&session_id) {
             let same_offer = existing.role == VideoRole::Receiver
                 && existing.descriptor == descriptor
-                && !matches!(existing.phase, SessionPhase::Stopping { .. });
+                && !existing.is_stopping();
             return if same_offer {
                 OfferAdmission::Duplicate
             } else {
                 OfferAdmission::Unavailable
             };
         }
-        if Self::occupied(sessions, VideoRole::Receiver, descriptor.source()) {
-            OfferAdmission::Unavailable
-        } else {
+        let mut holders = Self::holders(sessions, VideoRole::Receiver, descriptor.source());
+        if holders.all(VideoSession::is_stopping) {
             OfferAdmission::Open
+        } else {
+            OfferAdmission::Unavailable
+        }
+    }
+
+    /// Resolves once no stopping session holds the place of a share received from
+    /// `source`. A peer can stop one share and offer the next before the first one's
+    /// player has exited.
+    pub(crate) async fn receiver_vacated(&self, source: VideoSource) {
+        let stopping = {
+            let sessions = self.sessions.lock().await;
+            Self::holders(&sessions, VideoRole::Receiver, source).find_map(|session| match &session
+                .phase
+            {
+                SessionPhase::Stopping { joined, .. } => Some(joined.clone()),
+                _ => None,
+            })
+        };
+        if let Some(joined) = stopping {
+            joined.cancelled().await;
         }
     }
 
@@ -219,6 +272,9 @@ impl VideoSessions {
         match Self::admission(&sessions, session_id, descriptor) {
             OfferAdmission::Open => {}
             other => return Err(other),
+        }
+        if Self::occupied(&sessions, VideoRole::Receiver, descriptor.source()) {
+            return Err(OfferAdmission::Unavailable);
         }
         let session = VideoSession {
             role: VideoRole::Receiver,
@@ -286,6 +342,27 @@ impl VideoSessions {
         reason: VideoTerminalReason,
     ) -> Option<VideoLifecycleEvent> {
         self.stop_where(session_id, |_| true, reason).await
+    }
+
+    /// Tells one session to stop. Returns None if there is no such session. The caller
+    /// decides whether to wait for the worker, which can take as long as its process
+    /// takes to exit.
+    pub(crate) async fn begin_stop(
+        &self,
+        session_id: VideoSessionId,
+        reason: VideoTerminalReason,
+    ) -> Option<StoppingSession> {
+        let mut sessions = self.sessions.lock().await;
+        Some(match self.claim(&mut sessions, session_id, reason)? {
+            Claim::Removed(_) => StoppingSession {
+                first: true,
+                joined: None,
+            },
+            Claim::Joining { joined, terminal } => StoppingSession {
+                first: terminal.is_some(),
+                joined: Some(joined),
+            },
+        })
     }
 
     /// Stops every session and waits for all of their workers to join.

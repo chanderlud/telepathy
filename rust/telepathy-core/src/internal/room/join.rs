@@ -6,6 +6,7 @@ use crate::internal::error::ErrorKind;
 use crate::internal::frontend_events::FrontendEvents;
 use crate::internal::media::audio::AudioDevices;
 use crate::internal::runtime::{JoinHandle, spawn_task};
+use futures_util::FutureExt;
 use std::sync::Arc;
 use telepathy_audio::devices::AudioHost;
 use tokio::sync::{Mutex, Notify, mpsc::channel, oneshot};
@@ -219,6 +220,9 @@ async fn register_controller(
     if operation.is_cancelled() {
         return false;
     }
+    // Drops the handles of rooms that are over, which would otherwise stay until
+    // shutdown.
+    handles.retain_mut(|handle| handle.now_or_never().is_none());
     handles.push(spawn_task(controller));
     true
 }
@@ -252,6 +256,25 @@ mod tests {
     use crate::internal::room::RoomRegistry;
     use std::pin::pin;
     use std::task::{Context, Waker};
+
+    #[tokio::test]
+    async fn a_new_room_drops_the_handles_of_finished_ones() {
+        let handles = Mutex::default();
+        let operation = CancellationToken::new();
+        for _ in 0..25 {
+            assert!(register_controller(&handles, &operation, async {}).await);
+            tokio::task::yield_now().await;
+        }
+        let running = async { std::future::pending().await };
+        assert!(register_controller(&handles, &operation, running).await);
+        assert!(register_controller(&handles, &operation, async {}).await);
+
+        assert_eq!(
+            handles.lock().await.len(),
+            2,
+            "the running room keeps its handle for shutdown"
+        );
+    }
 
     #[tokio::test]
     async fn shutdown_while_waiting_for_registration_leaves_release_to_caller() {

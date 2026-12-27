@@ -36,7 +36,7 @@ Every finding from the area audits and reviews, with its final status. Where a r
 | SESS-02 | A held call and its slot can change separately | Fixed | 3 |
 | SESS-03 | Crossed offers skip the normal checks | Fixed. An old app that drops its own call can still leave the other person alone in one | 2 |
 | SESS-04 | Buffered messages can be skipped when a call starts | Fixed. No current app sends the sequence | 5 |
-| SESS-05 | Waiting connections are owned by the directory and by a second registry | The first step is done: installing a waiting connection cannot fail. The rest waits for the call owner | 5 |
+| SESS-05 | Waiting connections are owned by the directory and by a second registry | Installing a waiting connection cannot fail. The registry stays a part of the directory. Merging it would change several lifetimes at once, and no known defect is left in it | 5 |
 | SESS-06 | A connection monitor outlives its session | Fixed | 5 |
 | SESS-07 | A replacement wait polls every 10 ms | Fixed | 5 |
 | SESS-08 | A checked start turns back into an unchecked slot acquisition | Fixed | 3 |
@@ -46,35 +46,35 @@ Every finding from the area audits and reviews, with its final status. Where a r
 
 | ID | Finding | Status | Rec |
 | --- | --- | --- | --- |
-| ROOM-01 | "Is this room live" is worked out in several places | Changed. Abandoned entries must become retiring. Start with one snapshot query | 9 |
-| ROOM-02 | Separate cancellation roots, and room tasks are never aborted in Flutter builds | Changed. The abort fix is built. The controller must keep its operation token, because two tests cancel after publication | 9 |
-| ROOM-03 | Four copies of the peer retirement sequence | Changed. An ordinary leave must not close the connection | 9 |
+| ROOM-01 | "Is this room live" is worked out in several places | Fixed. One query leaves out a room that is ending | 9 |
+| ROOM-02 | Separate cancellation roots, and room tasks are never aborted in Flutter builds | Fixed on native builds. The controller keeps its operation token, because two tests cancel after publication | 9 |
+| ROOM-03 | Four copies of the peer retirement sequence | Fixed. An ordinary leave keeps the connection | 9 |
 | ROOM-04 | The room's early audio state is unused | Rejected. Every room connection uses it, and removing it failed an existing test | 4 |
-| ROOM-05 | Direct dials are tracked in three maps | Changed. Merge the maps first | 9 |
-| ROOM-06 | A second copy of the identity, and a revision number that a token already provides | Changed. Compare tokens first. The identity copy protects an old iteration that is still closing | 9 |
+| ROOM-05 | Direct dials are tracked in three maps | Fixed. One record per running dial | 9 |
+| ROOM-06 | A second copy of the identity, and a revision number that a token already provides | The number is replaced by the token. The identity copy stays, because it protects an old iteration that is still closing | 9 |
 | ROOM-07 | The two-step profile switch should be one call | The mismatch after a failed commit is real. The proposed replacement is rejected | None |
 | ROOMX-01 | A leave is ignored after a rejoin | Rejected. A test shows that the later leave is honoured | None |
-| ROOMX-02 | A failed microphone open returns success from the join | Reproduced. The error still arrives as `CallEnded`. Low value | 9 |
-| ROOMX-03 | A replaced session can still be admitted to a room | Shown with a pause. Membership settles when the replacement joins | 9 |
-| ROOMX-04 | Finished controller handles are kept until shutdown | Reproduced. 25 handles after 25 rooms. Small effect | 9 |
-| ROOMX-05 | Cleanup treats a stuck worker as stopped | Shown with a pause. No current worker triggers it | 9 |
+| ROOMX-02 | A failed microphone open returns success from the join | Left. The error arrives once, as `CallEnded` with the ID the join returned. Returning it as well would show it twice | 9 |
+| ROOMX-03 | A replaced session can still be admitted to a room | Fixed | 9 |
+| ROOMX-04 | Finished controller handles are kept until shutdown | Fixed | 9 |
+| ROOMX-05 | Cleanup treats a stuck worker as stopped | Fixed on native builds with ROOM-02. A browser task cannot be aborted. No current worker triggers it | 9 |
 | ROOMX-06 | One failed speaker ends the room | Reproduced for the local user only. Intended, as decided by the project owner on 2026-12-25 | None |
 
 ## Media and platform
 
 | ID | Finding | Status | Rec |
 | --- | --- | --- | --- |
-| MEDIA-01 | Stopping a video share holds up the call's other controls | Shown with a held worker. Include stops that come from the peer | 9 |
-| MEDIA-02 | One statistics slot could replace the forwarder of each call | Rejected as written. A test showed an old zero overwriting new values. A version with call numbers is built and saves no lines | 9 |
+| MEDIA-01 | Stopping a video share holds up the call's other controls | Fixed. Includes stops that come from the peer | 9 |
+| MEDIA-02 | One statistics slot could replace the forwarder of each call | Rejected as written. A test showed an old zero overwriting new values. The version with call numbers saves no lines, so the forwarders stay | 9 |
 | MEDIA-03 | The announced and opened audio settings can differ | Fixed | 4 |
-| MEDIA-04 | The overlay's state and window thread have no owner | Changed. More work than first estimated. No Windows build | 9 |
+| MEDIA-04 | The overlay's state and window thread have no owner | Left. It needs a Windows machine to test the window thread. The fields nothing read are gone | 9 |
 | MEDIA-05 | Video events bypass the event dispatcher | Fixed | 6 |
-| MEDIA-06 | The iOS audio session stays active when setup fails | Confirmed by reading. No iOS build | 9 |
-| MEDIA-07 | Playback cannot be tested without ffplay | Confirmed by reading. Only the command seam is needed | 9 |
+| MEDIA-06 | The iOS audio session stays active when setup fails | Fixed. Only CI builds it, and no failed setup was tried on a device | 9 |
+| MEDIA-07 | Playback cannot be tested without ffplay | Fixed. A stand-in process takes the place of ffplay | 9 |
 | MEDIA-08 | One pending share is kept in a map and stopped twice | Fixed | 7 |
-| MEDIAX-01 | An old call can clear the next call's overlay values | Shown with a pause. Built | 9 |
-| MEDIAX-02 | A capability refresh blocks readers of the cached value | Shown with a pause | 9 |
-| MEDIAX-03 | Live audio queues have no limit | Shown with a stalled worker. Rejected for a full output device, which drops frames | 9 |
+| MEDIAX-01 | An old call can clear the next call's overlay values | Fixed | 9 |
+| MEDIAX-02 | A capability refresh blocks readers of the cached value | Fixed | 9 |
+| MEDIAX-03 | Live audio queues have no limit | Fixed. Each queue holds one second. A full output device never filled it | 9 |
 
 ## Frontend API
 
