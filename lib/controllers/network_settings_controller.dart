@@ -119,10 +119,17 @@ class NetworkSettingsController with ChangeNotifier {
   }
 
   Future<ScreenshareConfig> loadScreenshareConfig() async {
-    final buffer = await options.getString('screenshareConfigBuffer');
-    return await ScreenshareConfig.newInstance(
-      buffer: buffer != null ? base64Decode(buffer) : [],
-    );
+    final String? stored = await options.getString('screenshareConfigBuffer');
+    List<int> buffer = <int>[];
+    if (stored != null) {
+      try {
+        buffer = base64Decode(stored);
+      } on FormatException catch (error) {
+        DebugConsole.warn(
+            'ignoring the stored screenshare configuration: $error');
+      }
+    }
+    return ScreenshareConfig.newInstance(buffer: buffer);
   }
 
   Future<void> saveScreenshareConfig() async {

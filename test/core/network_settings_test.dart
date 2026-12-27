@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
@@ -53,6 +55,28 @@ void main() {
       expect(recovered.pkarrRelay, isNull);
     });
   }
+
+  test('an unreadable stored screenshare configuration starts as a new one',
+      () async {
+    final List<String> unreadable = <String>[
+      'not base64 at all %%',
+      // Cut off in the middle of a write.
+      'AAECAwQFBg',
+      // Base64, but of nothing the core wrote.
+      base64Encode(<int>[0xff, 0x00, 0x7f]),
+    ];
+    for (final String stored in unreadable) {
+      SharedPreferencesAsyncPlatform.instance =
+          InMemorySharedPreferencesAsync.withData(
+              <String, Object>{'screenshareConfigBuffer': stored});
+      final NetworkSettingsController controller =
+          NetworkSettingsController(options: SharedPreferencesAsync());
+
+      final ScreenshareConfig config = await controller.loadScreenshareConfig();
+
+      expect(await config.recordingConfig(), isNull, reason: stored);
+    }
+  });
 }
 
 /// Loads [stored] as the app does, and returns what the core uses.
