@@ -11,11 +11,12 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 #[cfg(target_family = "wasm")]
 use telepathy_audio::WebAudioWrapper;
 use telepathy_audio::devices::AudioHost;
+use telepathy_audio::error::is_stream_diagnostic;
 use telepathy_audio::io::{
     AudioDataSink, AudioDataSource, AudioInputBuilder, AudioInputHandle, AudioOutputBuilder,
     AudioOutputHandle, CodecBitrateMode, ProcessorEnd, traits::ClosedOrFailed,
 };
-use telepathy_audio::{CpalError, CpalErrorKind, FRAME_SIZE};
+use telepathy_audio::{CpalError, FRAME_SIZE};
 use tokio::select;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, error::TryRecvError};
@@ -476,16 +477,6 @@ async fn open_web_input() -> Result<WebAudioWrapper> {
         let _ = opened.send(WebAudioWrapper::new().await);
     });
     Ok(receiver.await.map_err(|_| web_input_missing())??)
-}
-
-/// Conditions that cpal reports through the error callback while the stream keeps
-/// running. `RealtimeDenied` means that the audio thread continues at normal priority,
-/// and `Xrun` that it missed a buffer deadline.
-fn is_stream_diagnostic(error: &CpalError) -> bool {
-    matches!(
-        error.kind(),
-        CpalErrorKind::RealtimeDenied | CpalErrorKind::Xrun
-    )
 }
 
 /// How many frames can wait between an audio processor and the network: a second of audio.

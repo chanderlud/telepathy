@@ -513,6 +513,17 @@ impl std::fmt::Display for SpawnFailureReason {
     }
 }
 
+/// Conditions that cpal reports through the error callback while the stream keeps
+/// running. `RealtimeDenied` means that the audio thread continues at normal priority,
+/// `Xrun` that it missed a buffer deadline, and `DeviceChanged` that the stream moved to
+/// another device.
+pub fn is_stream_diagnostic(error: &cpal::Error) -> bool {
+    matches!(
+        error.kind(),
+        cpal::ErrorKind::RealtimeDenied | cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged
+    )
+}
+
 /// Tells a missing `SharedArrayBuffer` from other spawn panics by the panic
 /// message.
 #[cfg(target_family = "wasm")]

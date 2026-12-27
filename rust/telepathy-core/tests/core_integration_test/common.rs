@@ -1491,6 +1491,12 @@ pub(super) fn simulated_xrun() -> CpalError {
     CpalError::from(CpalErrorKind::Xrun)
 }
 
+/// Mirrors what cpal sends on macOS when the default output changes, and on iOS
+/// when a headset is unplugged. The stream has moved to the new device.
+pub(super) fn simulated_device_changed() -> CpalError {
+    CpalError::with_message(CpalErrorKind::DeviceChanged, "Audio route changed")
+}
+
 pub(super) fn stream_error_scenario<'a>(
     trigger_input: bool,
     input_error_probe: &'a StreamErrorProbe,

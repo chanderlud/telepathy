@@ -3,11 +3,11 @@ use crate::common::{
     PendingAcceptProbe, RecordingOutput, RoomEventKind, SequencedInput, StreamErrorProbe,
     TwoClientShutdownGuard, assert_call_slot_idle, assert_no_call_ended_contains,
     assert_room_event_sequence, build_client, build_client_with, build_client_with_accept_probe,
-    call_state_snapshot, init_test_tracing, observe, shared_relay_map, simulated_realtime_denied,
-    simulated_stream_error, simulated_xrun, sorted_room_members, stream_error_scenario,
-    wait_for_call_ended_contains, wait_for_connected, wait_for_initial_sessions,
-    wait_for_no_extra_room_leave, wait_for_room_join_count, wait_for_room_leave_count,
-    wait_for_slot_idle, wait_for_slot_room_call,
+    call_state_snapshot, init_test_tracing, observe, shared_relay_map, simulated_device_changed,
+    simulated_realtime_denied, simulated_stream_error, simulated_xrun, sorted_room_members,
+    stream_error_scenario, wait_for_call_ended_contains, wait_for_connected,
+    wait_for_initial_sessions, wait_for_no_extra_room_leave, wait_for_room_join_count,
+    wait_for_room_leave_count, wait_for_slot_idle, wait_for_slot_room_call,
 };
 
 use iroh::SecretKey;
@@ -690,6 +690,26 @@ async fn normal_call_input_xrun_keeps_call_connected() {
 #[tokio::test(flavor = "multi_thread")]
 async fn normal_call_output_xrun_keeps_call_connected() {
     normal_call_stream_diagnostic_keeps_call_connected(false, simulated_xrun()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_test_input_device_change_keeps_stream_running() {
+    audio_test_stream_diagnostic_keeps_stream_running(true, simulated_device_changed()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn audio_test_output_device_change_keeps_stream_running() {
+    audio_test_stream_diagnostic_keeps_stream_running(false, simulated_device_changed()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn normal_call_input_device_change_keeps_call_connected() {
+    normal_call_stream_diagnostic_keeps_call_connected(true, simulated_device_changed()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn normal_call_output_device_change_keeps_call_connected() {
+    normal_call_stream_diagnostic_keeps_call_connected(false, simulated_device_changed()).await;
 }
 
 /// The stream keeps its error callback, so a later fatal error is the one that ends the
