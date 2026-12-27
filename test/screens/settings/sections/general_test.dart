@@ -109,6 +109,12 @@ void main() {
       expect(interfaceController.primaryColor, 0xff1e88e5, reason: entry);
     }
 
+    await tester.enterText(field, '#f80');
+    await tester.pump();
+    expect(find.text('Invalid hex color'), findsNothing);
+    expect(interfaceController.primaryColor, 0xffff8800,
+        reason: 'three digits are the short form of six');
+
     await tester.enterText(field, '801e88e5');
     await tester.pump();
     expect(find.text('Invalid hex color'), findsNothing);
