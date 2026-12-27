@@ -258,6 +258,45 @@ mod tests {
         assert!(local.close_reason().is_some());
     }
 
+    /// No task writes here, so the test decides how many bytes the peer has taken.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn exactly_the_limit_may_wait_and_one_frame_more_ends_the_session() {
+        const CHAT_FRAME_OVERHEAD: usize = 20;
+        const KEEP_ALIVE_FRAME: u64 = 12;
+        let (_client, _server, _remote, local) = iroh_pair().await;
+        let (frames, mut queue) = unbounded_channel();
+        let (taken, written) = watch::channel(0);
+        let mut writer = ControlWriter {
+            connection: local.clone(),
+            codec: control_codec(),
+            frames,
+            queued: 0,
+            written,
+        };
+        let largest = SESSION_MAX_FRAME_LENGTH - 12;
+        let rest = MAX_WAITING_BYTES - (largest + CHAT_FRAME_OVERHEAD) - CHAT_FRAME_OVERHEAD;
+
+        writer.enqueue(&chat(largest)).unwrap();
+        let limit = writer.enqueue(&chat(rest)).unwrap();
+        assert_eq!(limit, MAX_WAITING_BYTES as u64);
+
+        // The peer takes as much as the next frame adds.
+        taken.send(KEEP_ALIVE_FRAME).unwrap();
+        let end = writer.enqueue(&ProtocolMessage::KeepAlive).unwrap();
+        assert_eq!(end, limit + KEEP_ALIVE_FRAME);
+        assert!(local.close_reason().is_none());
+
+        writer
+            .enqueue(&ProtocolMessage::KeepAlive)
+            .expect_err("twelve bytes past the limit");
+        assert!(local.close_reason().is_some());
+        let mut queued = 0;
+        while let Ok(frame) = queue.try_recv() {
+            queued += frame.len() as u64;
+        }
+        assert_eq!(queued, end, "a refused frame is not queued");
+    }
+
     /// The session's reader learns of the failure from the closed connection.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_failed_write_closes_the_connection() {
