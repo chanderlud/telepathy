@@ -44,6 +44,8 @@ in `set_identity`, and `update_contact` after each addition or change. The callb
   switches, so a contact cannot reach the wrong identity.
 - At most 64 connections are in their handshake, for five seconds each. Later ones wait in the
   transport. Refusing them would let strangers with stalled handshakes shut contacts out.
+- A peer is looked up before iroh registers its connection, because registering sends the peer this
+  device's addresses. It is looked up again afterwards, because the contacts can change in between.
 
 ## Limit
 
@@ -56,5 +58,8 @@ A trial with retries refused one of 60 dials from a contact on three networks.
 ## Prevention
 
 - Do not add callbacks that return a decision. Give the core the data and let it decide.
+- Do not await an incoming `Accepting` directly. That registers the connection before anyone has
+  checked the peer. `Sessions::admit_incoming` checks first. The admission tests count the
+  `ADD_ADDRESS` frames a refused peer receives, because `Endpoint::remote_info` does not show them.
 - Tests that froze a worker inside the lookup now use a scripted peer, or a UDP route that
   withholds replies (`StalledRoute` in `session/admission.rs`).
