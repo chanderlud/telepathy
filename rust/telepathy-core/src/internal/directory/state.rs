@@ -1355,6 +1355,139 @@ mod tests {
         assert!(!directory.incoming_offers.may_prompt(other));
     }
 
+    /// An older dial may still report after a newer one began, and a session may end after
+    /// its peer was dialed again.
+    #[test]
+    fn only_the_latest_dial_speaks_for_a_peer_without_a_session() {
+        let (mut directory, _slot) = directory();
+        let [peer, other] = [(); 2].map(|()| SecretKey::generate().public());
+        assert_eq!(directory.outbound_generation(peer), 0);
+        assert_eq!(directory.inactive_status(peer, 0), StatusDecision::Emit);
+        let older = directory.begin_outbound_attempt(peer);
+        let newer = directory.begin_outbound_attempt(peer);
+        assert_eq!(directory.outbound_generation(peer), newer);
+        assert_eq!(directory.outbound_generation(other), 0);
+
+        for inactive in [false, true] {
+            let status = |generation| directory.outbound_status(peer, generation, inactive);
+            assert_eq!(status(older), StatusDecision::Stale);
+            assert_eq!(status(newer), StatusDecision::Emit);
+        }
+        assert_eq!(
+            directory.inactive_status(peer, older),
+            StatusDecision::Stale
+        );
+        assert_eq!(directory.inactive_status(peer, newer), StatusDecision::Emit);
+
+        publish(&mut directory, peer);
+        assert_eq!(
+            directory.outbound_status(peer, newer, false),
+            StatusDecision::Emit
+        );
+        for decision in [
+            directory.outbound_status(peer, newer, true),
+            directory.inactive_status(peer, newer),
+        ] {
+            assert_eq!(decision, StatusDecision::SuppressedActiveSession);
+        }
+
+        directory.drain();
+        assert_eq!(
+            directory.outbound_status(peer, newer, false),
+            StatusDecision::Stale
+        );
+    }
+
+    #[test]
+    fn a_start_that_waits_hears_of_a_removal_and_of_the_drain() {
+        for removed in [true, false] {
+            let end = |directory: &mut DirectoryState, peer| {
+                if removed {
+                    directory.stop_peer(peer);
+                } else {
+                    directory.drain();
+                }
+            };
+            let peer = SecretKey::generate().public();
+
+            // It waits for a dial to publish a session.
+            let (mut directory, _slot) = directory();
+            directory.begin_direct_attempt(peer);
+            let CallStart::Wait(changes) = start(&mut directory, peer) else {
+                panic!("the dial can still publish a session");
+            };
+            end(&mut directory, peer);
+            assert!(changes.has_changed().unwrap());
+
+            // It waits for a finished session to be replaced.
+            let (mut directory, _slot) = self::directory();
+            publish(&mut directory, peer).mark_finished();
+            let CallStart::Wait(changes) = start(&mut directory, peer) else {
+                panic!("a session that finishes cannot place a call");
+            };
+            end(&mut directory, peer);
+            assert!(changes.has_changed().unwrap());
+        }
+    }
+
+    #[test]
+    fn the_users_own_call_is_settled_by_any_session_but_a_replaced_one() {
+        let (mut directory, slot) = directory();
+        let peer = SecretKey::generate().public();
+        let replaced = publish(&mut directory, peer);
+        let call = outgoing(&mut directory, peer, replaced.id);
+        let current = publish(&mut directory, peer);
+        directory.settle(peer, replaced.id, call, false, notice());
+        assert_eq!(slot.current(), CallSlotState::PendingOutgoing);
+        directory.settle(peer, current.id, call, false, notice());
+        assert_eq!(slot.current(), CallSlotState::Idle);
+
+        // The session is gone and nothing took its place.
+        let call = outgoing(&mut directory, peer, current.id);
+        directory.sessions.remove(&peer);
+        directory.settle(peer, current.id, call, false, notice());
+        assert_eq!(slot.current(), CallSlotState::Idle);
+    }
+
+    #[test]
+    fn a_joined_room_is_offered_on_the_sessions_of_its_members_only() {
+        let (mut directory, _slot) = directory();
+        let [member, outsider, absent] = [(); 3].map(|()| SecretKey::generate().public());
+        let session = publish(&mut directory, member);
+        let other = publish(&mut directory, outsider);
+
+        directory.notify_members(&[absent, member], 7);
+
+        assert_eq!(session.take_room_reconcile_generation(), Some(7));
+        assert_eq!(other.take_room_reconcile_generation(), None);
+        let mut peers: Vec<_> = directory.sessions().iter().map(|(peer, _)| *peer).collect();
+        peers.sort_unstable();
+        let mut expected = [member, outsider];
+        expected.sort_unstable();
+        assert_eq!(peers, expected);
+    }
+
+    #[test]
+    fn a_removed_contact_takes_its_waiting_connection_with_it() {
+        let (mut directory, _slot) = directory();
+        let [removed, kept] = [(); 2].map(|()| SecretKey::generate().public());
+        let session = publish(&mut directory, removed);
+        publish(&mut directory, kept);
+        let (candidate, lease) = defer(&mut directory, removed);
+        let (_other, other_lease) = defer(&mut directory, kept);
+        directory.begin_direct_attempt(removed);
+
+        assert_eq!(directory.stop_peer(removed).unwrap().id, session.id);
+
+        assert!(lease.is_cancelled());
+        assert!(!directory.promote(removed, &candidate, session.id, lease.id()));
+        assert!(!other_lease.is_cancelled(), "another contact keeps its own");
+        assert!(matches!(
+            start(&mut directory, removed),
+            CallStart::NoSession
+        ));
+    }
+
     #[tokio::test]
     async fn retirement_waits_for_an_aborted_candidate_and_ends_its_call_once() {
         let (events, mut heard) = FrontendEvents::recorded();

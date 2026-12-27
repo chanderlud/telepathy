@@ -372,4 +372,67 @@ mod tests {
         tokio::time::advance(REDRIVE_WINDOW).await;
         assert!(withdrawn.take_unsent(peer, Uuid::new_v4()).is_empty());
     }
+
+    #[test]
+    fn a_withdrawal_leaves_those_of_other_offers_and_peers_alone() {
+        let withdrawn = WithdrawnOffers::default();
+        let [peer, other_peer] = [(); 2].map(|()| SecretKey::generate().public());
+        let later = OFFER + 1;
+        withdrawn.record(peer, OFFER);
+        withdrawn.record(peer, later);
+        withdrawn.record(other_peer, OFFER);
+        assert_eq!(withdrawn.take_unsent(peer, Uuid::new_v4()), [OFFER, later]);
+
+        let told = Uuid::new_v4();
+        withdrawn.mark_sent(peer, OFFER, told);
+        assert_eq!(withdrawn.take_unsent(peer, told), [later]);
+
+        withdrawn.record(peer, OFFER);
+        assert_eq!(
+            withdrawn.take_unsent(peer, Uuid::new_v4()),
+            [later, OFFER],
+            "a repeated hang-up is sent once"
+        );
+
+        withdrawn.clear_peer(peer);
+        assert!(withdrawn.take_unsent(peer, Uuid::new_v4()).is_empty());
+        assert_eq!(withdrawn.take_unsent(other_peer, Uuid::new_v4()), [OFFER]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_offer_is_remembered_while_its_caller_can_still_send_it_again() {
+        let offers = IncomingOffers::default();
+        let peer = SecretKey::generate().public();
+        let first = offers.receive(peer, OFFER);
+        for other in 1..INCOMING_OFFERS_PER_PEER as u64 {
+            offers.receive(peer, OFFER + other);
+        }
+        assert_eq!(offers.receive(peer, OFFER), first, "all of them are kept");
+
+        tokio::time::advance(INCOMING_OFFER_RETENTION - Duration::from_millis(1)).await;
+        assert_eq!(offers.receive(peer, OFFER), first);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_ne!(offers.receive(peer, OFFER), first, "it starts afresh");
+    }
+
+    #[test]
+    fn a_peer_is_being_dialed_until_its_last_dial_lands() {
+        let dials = InFlightDials::default();
+        let [peer, other_peer] = [(); 2].map(|()| SecretKey::generate().public());
+        assert!(!dials.in_flight(peer));
+        let first = dials.begin(peer);
+        let second = dials.begin(peer);
+        assert!(dials.in_flight(peer) && !dials.in_flight(other_peer));
+        let mut landed = std::pin::pin!(dials.wait_landed(peer));
+        assert!(landed.as_mut().now_or_never().is_none());
+
+        drop(first);
+        assert!(dials.in_flight(peer));
+        assert!(landed.as_mut().now_or_never().is_none());
+        drop(second);
+
+        assert!(!dials.in_flight(peer));
+        assert!(landed.now_or_never().is_some());
+        assert!(dials.wait_landed(other_peer).now_or_never().is_some());
+    }
 }

@@ -633,6 +633,45 @@ pub(crate) mod tests {
         );
     }
 
+    fn chat_of(text: usize, file_name: usize, file: usize) -> ReceivedChat {
+        ReceivedChat {
+            call_id: 7,
+            peer_id: String::new(),
+            text: "a".repeat(text),
+            time: String::new(),
+            attachments: vec![ChatFile {
+                name: "b".repeat(file_name),
+                data: vec![0; file],
+            }],
+        }
+    }
+
+    #[test]
+    fn an_unanswered_chat_may_reach_its_limits_and_overflows_past_them() {
+        let overflowed = |backlog: &ChatBacklog| backlog.inner.overflowed.is_cancelled();
+
+        let backlog = ChatBacklog::default();
+        let mut held: Vec<_> = (0..MAX_UNANSWERED_CHAT_MESSAGES)
+            .map(|_| backlog.charge(&chat_of(1, 1, 1)))
+            .collect();
+        assert!(!overflowed(&backlog));
+        // An answer gives its place back.
+        held.pop();
+        held.push(backlog.charge(&chat_of(0, 0, 0)));
+        assert!(!overflowed(&backlog));
+        held.push(backlog.charge(&chat_of(0, 0, 0)));
+        assert!(overflowed(&backlog));
+
+        let backlog = ChatBacklog::default();
+        let all_but_five = chat_of(0, 0, MAX_UNANSWERED_CHAT_BYTES - 5);
+        drop(backlog.charge(&all_but_five));
+        let _file = backlog.charge(&all_but_five);
+        let _text_and_name = backlog.charge(&chat_of(2, 3, 0));
+        assert!(!overflowed(&backlog), "the limit itself is allowed");
+        let _one_more = backlog.charge(&chat_of(1, 0, 0));
+        assert!(overflowed(&backlog));
+    }
+
     /// Video events go through the dispatcher, so they also keep order with the call
     /// states of their call.
     #[tokio::test]
