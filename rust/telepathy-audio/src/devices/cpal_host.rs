@@ -832,4 +832,92 @@ mod tests {
         let end = device.play::<f32>(10);
         assert!(end[0] > 0.45 && end[9].abs() < 1e-3, "{end:?}");
     }
+
+    #[test]
+    fn every_sample_format_plays_and_captures_at_the_same_level() {
+        fn check<T>()
+        where
+            T: SizedSample + FromSample<f32> + PartialEq + std::fmt::Debug,
+        {
+            let half = i16::MAX / 2 + 1;
+            let device = ScriptedDevice::new(2, 48_000, T::FORMAT);
+            let output = open_playback(&device, &[half; FRAME_SIZE]);
+            let played = device.play::<T>(FRAME_SIZE + 200);
+            let expected = T::from_sample(half as f32 / i16::MAX as f32);
+            assert_eq!(played[FRAME_SIZE], expected, "{:?}", T::FORMAT);
+            assert_eq!(*played.last().unwrap(), T::EQUILIBRIUM, "{:?}", T::FORMAT);
+            drop(output);
+
+            let (sender, receiver) = mpsc::channel();
+            let (failed, errors) = mpsc::channel();
+            let input = AudioInputBuilder::new()
+                .sink(MpscSink::new(sender))
+                .on_error(move |error| failed.send(error.kind()).unwrap())
+                .build(&CpalAudioHost::from(device.host()))
+                .unwrap();
+            let frame = [T::from_sample(0.5), T::from_sample(-0.25)];
+            device.capture(&mut frame.repeat(FRAME_SIZE));
+            let captured = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+            for sample in captured.as_chunks::<2>().0 {
+                let sample = i16::from_ne_bytes(*sample);
+                assert!((sample - half).abs() <= 1, "{:?}: {sample}", T::FORMAT);
+            }
+            device.report(cpal::ErrorKind::DeviceNotAvailable);
+            assert_eq!(errors.try_recv(), Ok(cpal::ErrorKind::DeviceNotAvailable));
+            drop(input);
+        }
+        check::<i8>();
+        check::<i16>();
+        check::<i32>();
+        check::<i64>();
+        check::<u8>();
+        check::<u16>();
+        check::<u32>();
+        check::<u64>();
+        check::<f32>();
+        check::<f64>();
+    }
+
+    #[test]
+    fn a_sample_format_without_a_conversion_is_refused() {
+        let device = ScriptedDevice::new(2, 48_000, SampleFormat::I24);
+        let host = CpalAudioHost::from(device.host());
+
+        for (direction, error) in [
+            (DeviceDirection::Input, host.open_input(None, None).err()),
+            (DeviceDirection::Output, host.open_output(None, None).err()),
+        ] {
+            assert!(
+                matches!(
+                    error,
+                    Some(DeviceError::UnsupportedSampleFormat {
+                        direction: refused,
+                        sample_format: SampleFormat::I24,
+                    }) if refused == direction
+                ),
+                "{direction}: {error:?}"
+            );
+        }
+        assert!(!device.is_open());
+    }
+
+    #[test]
+    fn a_listed_device_can_be_opened_by_its_id() {
+        let device = ScriptedDevice::new(2, 44_100, SampleFormat::F32);
+        let host = CpalAudioHost::from(device.host());
+
+        let listed = host.list_all_devices().unwrap();
+        assert_eq!(listed.input_devices, listed.output_devices);
+        let [info] = &listed.input_devices[..] else {
+            panic!("one device: {listed:?}");
+        };
+        assert_eq!(info.name, "Scripted device");
+        assert_eq!(host.input_sample_rate(Some(&info.id)).unwrap(), 44_100);
+
+        let (_, rate, stream) = host.open_output(Some(&info.id), None).unwrap();
+        assert_eq!(rate, 44_100);
+        assert!(device.is_open());
+        drop(stream);
+        assert!(!device.is_open());
+    }
 }
