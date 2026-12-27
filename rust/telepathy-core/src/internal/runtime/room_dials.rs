@@ -56,6 +56,7 @@ impl RoomDialScheduler {
             if has_live_session && !dial.has_live_session {
                 dial.in_flight = false;
                 dial.retries = 0;
+                self.rearms.remove(peer);
                 // The worker reports when the session ends. Retire its attempt
                 // now so that exit cannot charge the budget or touch a redial.
                 self.next_attempt_id = self.next_attempt_id.wrapping_add(1);
@@ -396,6 +397,30 @@ mod tests {
         assert!(scheduler.rearm(peer, 1, now + room_dial_backoff(1)));
         assert!(!scheduler.rearm(peer, 1, now + room_dial_backoff(1)));
         assert!(scheduler.rearm(peer, 2, now + room_dial_backoff(1)));
+    }
+
+    /// Departed members can grow the backoff to its cap. A member that came back and was
+    /// admitted has to be re-armed at once when its leg ends again.
+    #[test]
+    fn an_admission_starts_the_rearm_backoff_over() {
+        let peer = peers(1)[0];
+        let member = HashSet::from([peer]);
+        let nobody = HashSet::new();
+        let desired = Some((1, member.clone()));
+        let mut scheduler = RoomDialScheduler::default();
+        let mut now = Instant::now();
+        scheduler.reconcile(desired.clone(), &nobody, &member, now);
+        for _ in 0..10 {
+            assert!(scheduler.rearm(peer, 1, now));
+            now += LONGEST_BACKOFF;
+        }
+        assert!(scheduler.rearm(peer, 1, now));
+
+        scheduler.reconcile(desired.clone(), &member, &member, now);
+        scheduler.reconcile(desired, &nobody, &member, now);
+
+        assert!(scheduler.rearm(peer, 1, now));
+        assert!(!scheduler.rearm(peer, 1, now));
     }
 
     #[test]
