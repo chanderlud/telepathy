@@ -1,9 +1,6 @@
 import 'dart:typed_data';
 
-/// Minimal `dart:io` shims for platforms where `dart:io` is unavailable (web).
-///
-/// These exist to keep shared code compiling; runtime use of these on web
-/// should be guarded
+/// `dart:io` stand-ins that only keep shared code compiling on the web.
 class Platform {
   static bool get isWindows => false;
   static bool get isMacOS => false;

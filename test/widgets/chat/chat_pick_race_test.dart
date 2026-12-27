@@ -25,9 +25,8 @@ final FakeContact _ada =
 final FakeContact _grace =
     FakeContact(id: 'peer-grace', contactNickname: 'Grace Hopper');
 
-/// A picker that stays open until the test chooses a file. It stands in for
-/// the platform picker behind FilePicker, which has no implementation in
-/// widget tests.
+/// Stays open until the test chooses a file. The platform picker has no
+/// implementation in widget tests.
 class _HeldPicker extends FilePickerPlatform {
   final Completer<PlatformFile?> _picked = Completer<PlatformFile?>();
 
@@ -114,9 +113,8 @@ final class _PathlessFile extends PlatformFile {
   Stream<Uint8List> readAsByteStream() => const Stream<Uint8List>.empty();
 }
 
-/// Picking a file is asynchronous, and so is reading it. What was picked in
-/// one call must not reach another, and a failure reported for an earlier
-/// call must not interrupt the current one.
+/// Picking a file and reading it are both asynchronous, so either can outlast
+/// its call.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(Harness.loadAppFont);
@@ -133,9 +131,8 @@ void main() {
     addTearDown(() => FilePickerPlatform.instance = realPicker);
   });
 
-  /// Holds the platform picker open for the rest of the test. It is made
-  /// inside the test: a completer created in setUp belongs to the real
-  /// zone, and its completion waits for the real event loop.
+  /// Call this inside the test. A completer created in setUp belongs to the
+  /// real zone, and its completion waits for the real event loop.
   _HeldPicker holdPicker() {
     final _HeldPicker held = _HeldPicker();
     FilePickerPlatform.instance = held;
@@ -149,9 +146,8 @@ void main() {
     calls.setActiveContact(next);
   }
 
-  /// Lets the read of a picked file finish. It reads from disk, which needs
-  /// real time, and what follows it waits for a frame. Checks every 20 ms and fails when [done] is still false
-  /// after thirty seconds.
+  /// Lets the read of a picked file finish, which needs real time. Fails when
+  /// [done] is still false after thirty seconds.
   Future<void> settleRead(WidgetTester tester, bool Function() done) async {
     for (int i = 0; i < 1500 && !done(); i++) {
       await tester.runAsync(
@@ -187,8 +183,6 @@ void main() {
       harness.addContact(_ada);
       final ChatStateController chat = await openPicker(tester, harness, _ada);
 
-      // The file is read from disk, which needs real time; wait for the
-      // attachment rather than for a fixed delay.
       picker.choose(_DiskFile('budget.pdf', file.path));
       await settleRead(tester, () => chat.attachments.isNotEmpty);
       await tester.pumpAndSettle();
@@ -375,8 +369,6 @@ void main() {
     /// The screen a failure is reported on, in a call with Ada and the
     /// platform picker held open.
     Future<void> boot(WidgetTester tester) async {
-      // Made inside the test: a completer created in setUp belongs to the
-      // real zone, and its completion waits for the real event loop.
       picker = holdPicker();
       await tester.pumpWidget(
           tpTestApp(navigatorKey: navigatorKey, home: const SizedBox()));
@@ -385,8 +377,7 @@ void main() {
     }
 
     /// Picks a file that is not on disk and lets the pick reach its read.
-    /// Returns whether the pick has settled, which is once its read has
-    /// failed.
+    /// Returns whether the pick has settled.
     Future<bool Function()> pickGone(WidgetTester tester) async {
       bool settled = false;
       unawaited(input.chooseFile().then((_) => settled = true));
@@ -406,7 +397,6 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Failed to load attachment'), findsOneWidget);
-      // Outlasts the one-second pause before calls are allowed again.
       await tester.pump(const Duration(seconds: 1));
     });
 
@@ -424,7 +414,6 @@ void main() {
 
       expect(find.text('Failed to load attachment'), findsNothing,
           reason: 'the failure belongs to the earlier call');
-      // Outlasts the one-second pause before calls are allowed again.
       await tester.pump(const Duration(seconds: 1));
     });
   });

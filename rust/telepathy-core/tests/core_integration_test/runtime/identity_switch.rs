@@ -242,16 +242,9 @@ async fn identity_switch_invariants() {
     manager_retries_after_missing_identity_until_latest_runtime_arrives().await;
 }
 
-/// Finding `facade-2` (the `restart_manager` surface is `runtime-1`,
-/// reproduced in `runtime/start_and_restart.rs`): `PreparedIdentitySwitch::commit`
-/// waits for its revision with no bound either. While it waits it keeps the
-/// session gate and the `IdentitySwitch` call-slot lease, so on a handle whose
-/// manager is not running every session start waits on the gate and every call
-/// fails with `CallAlreadyActive` for as long as the frontend awaits commit.
-///
-/// Interleaving forced by the test:
-/// 1. A fresh handle gets an identity; its manager is never started.
-/// 2. Commit must refuse promptly and release the call slot and session gate.
+/// Finding `facade-2` in docs/findings/2026-12-18-network-race-audit/facade.md. A waiting
+/// commit keeps the session gate and the call slot, so it must not wait for a manager that
+/// was never started.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_audit_facade_identity_switch_commit_before_first_start_never_returns() {
     init_test_tracing();

@@ -1,7 +1,3 @@
-//! A `telepathy-cli` process driven over its NDJSON stdin and stdout the way
-//! the system-test harness drives it. A reader thread drains stdout, so every
-//! wait is bounded, and the process is always reaped on drop.
-
 use base64::Engine;
 use iroh_relay::server::{RelayConfig, RelayUrls, Server, ServerConfig};
 use serde_json::{Value, json};
@@ -12,10 +8,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 use tokio::runtime::{Builder, Runtime};
 
-/// How long a correct CLI needs to answer a command, or to exit after
-/// acknowledging `shutdown`.
 pub(crate) const COMMAND_BOUND: Duration = Duration::from_secs(10);
-/// How long the CLI may take to start and bring its manager to `Active`.
 pub(crate) const STARTUP_BOUND: Duration = Duration::from_secs(30);
 
 pub(crate) struct Cli {
@@ -27,13 +20,10 @@ pub(crate) struct Cli {
 }
 
 impl Cli {
-    /// A CLI with the mock audio host and a private loopback relay.
     pub(crate) fn spawn() -> Self {
         Self::from_command(Self::command())
     }
 
-    /// The command [`Self::spawn`] runs, for tests that add options or
-    /// environment.
     pub(crate) fn command() -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_telepathy-cli"));
         command.arg("--system-test-audio");
@@ -104,7 +94,6 @@ impl Cli {
             .unwrap_or_else(|error| panic!("CLI printed non-JSON output {line:?}: {error}"))
     }
 
-    /// Reads output until `predicate` holds.
     pub(crate) fn wait_for(
         &self,
         what: &str,
@@ -114,9 +103,8 @@ impl Cli {
         self.wait_for_unless_rejected(what, bound, None, predicate)
     }
 
-    /// Reads output until `predicate` holds. If the command `rejected_id`
-    /// is acknowledged with an error first, the setup the test relies on did not
-    /// happen: that is a harness failure, never evidence for a finding.
+    /// Fails early when the command `rejected_id` is rejected, because the setup the
+    /// test relies on did not happen then.
     pub(crate) fn wait_for_unless_rejected(
         &self,
         what: &str,
@@ -161,7 +149,6 @@ impl Cli {
         })
     }
 
-    /// Reads output for up to `bound`, waiting for the ack of `id`.
     pub(crate) fn ack_within(&self, id: &str, bound: Duration) -> Option<Value> {
         let deadline = Instant::now() + bound;
         loop {
@@ -181,7 +168,6 @@ impl Cli {
         }
     }
 
-    /// Sends `command` and requires a successful ack.
     pub(crate) fn command_ok(&mut self, command: Value) {
         let id = command["id"].as_str().expect("command id").to_string();
         self.send(command);
@@ -189,8 +175,7 @@ impl Cli {
         assert_eq!(ack["ok"], true, "harness: {id} failed: {ack}");
     }
 
-    /// Collects every output line for `bound` and returns them with the
-    /// request ids that were answered by an `ack` or `result` line.
+    /// Returns the request ids answered within `bound` and every output line.
     pub(crate) fn collect_replies(&self, bound: Duration) -> (Vec<String>, Vec<Value>) {
         let deadline = Instant::now() + bound;
         let mut answered = Vec::new();
@@ -216,8 +201,6 @@ impl Cli {
         (answered, seen)
     }
 
-    /// Waits up to `bound` for the process to exit and returns its status
-    /// with every output line seen meanwhile.
     pub(crate) fn collect_until_exit(
         &mut self,
         bound: Duration,
@@ -225,7 +208,6 @@ impl Cli {
         let deadline = Instant::now() + bound;
         let mut seen = Vec::new();
         loop {
-            // The reader thread keeps draining stdout while the process lives.
             while let Ok(line) = self.lines.try_recv() {
                 if let Ok(value) = serde_json::from_str(&line) {
                     seen.push(value);
@@ -249,8 +231,6 @@ impl Cli {
         }
     }
 
-    /// Waits for the process to exit on its own, as it must once it has exited
-    /// for a reason other than a successful test (for example a startup error).
     pub(crate) fn wait_for_exit(&mut self) -> ExitStatus {
         self.child.wait().expect("wait for telepathy-cli")
     }
@@ -261,7 +241,6 @@ impl Cli {
         });
     }
 
-    /// Configures a fresh random identity.
     pub(crate) fn set_identity(&mut self) {
         let mut key = [0_u8; 32];
         key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
@@ -272,7 +251,6 @@ impl Cli {
         );
     }
 
-    /// Brings a fresh CLI to a ready runtime: `Active` after `start_manager`.
     pub(crate) fn bring_to_active(&mut self) {
         self.wait_for_ready();
         self.set_identity();
@@ -282,7 +260,6 @@ impl Cli {
         });
     }
 
-    /// Sends SIGINT, as Ctrl-C in a terminal would.
     pub(crate) fn interrupt(&self) {
         let pid = self.child.id().to_string();
         let sent = std::process::Command::new("kill")
@@ -292,7 +269,6 @@ impl Cli {
         assert!(sent.success(), "harness: kill -INT {pid} failed");
     }
 
-    /// Shuts the CLI down and requires it to exit successfully on its own.
     pub(crate) fn shutdown(mut self) {
         self.command_ok(json!({"id": "shutdown-1", "cmd": "shutdown"}));
         let (status, _) = self.collect_until_exit(COMMAND_BOUND);
@@ -308,7 +284,6 @@ impl Drop for Cli {
     }
 }
 
-/// Whether `lines` contain a successful ack for `id`.
 pub(crate) fn ack_ok(lines: &[Value], id: &str) -> bool {
     lines
         .iter()

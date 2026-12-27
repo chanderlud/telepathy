@@ -1,10 +1,4 @@
-//! Audio input API.
-//!
-//! This module provides a high-level API for capturing and processing audio input.
-//! It handles device selection, resampling, noise suppression, codec encoding,
-//! and delivers processed audio through a user-provided [`AudioDataSink`].
-//!
-//! # Example (Native)
+//! Audio capture.
 //!
 //! ```rust,no_run
 //! use telepathy_audio::devices::CpalAudioHost;
@@ -12,52 +6,7 @@
 //!
 //! let host = CpalAudioHost::new();
 //! let input = AudioInputBuilder::new()
-//!     .volume(1.0)
-//!     .callback(|data| {
-//!         // Handle processed audio data
-//!         println!("Received {} bytes", data.as_ref().len());
-//!     })
-//!     .build(&host)
-//!     .unwrap();
-//! ```
-//!
-//! # Example (Custom Sink)
-//!
-//! ```rust,no_run
-//! use telepathy_audio::devices::CpalAudioHost;
-//! use telepathy_audio::io::AudioInputBuilder;
-//! use telepathy_audio::adapters::MpscSink;
-//! use bytes::Bytes;
-//! use std::sync::mpsc;
-//!
-//! let host = CpalAudioHost::new();
-//! let (tx, _rx) = mpsc::channel::<Bytes>();
-//! let _input = AudioInputBuilder::new()
-//!     .sink(MpscSink::new(tx))
-//!     .build(&host)
-//!     .unwrap();
-//! ```
-//!
-//! # Example (WASM)
-//!
-//! On WASM targets, a `WebAudioWrapper`
-//! must be created ahead of time (async) and provided to the builder before calling
-//! [`build`](AudioInputBuilder::build):
-//!
-//! ```rust,ignore
-//! use telepathy_audio::devices::CpalAudioHost;
-//! use telepathy_audio::io::AudioInputBuilder;
-//! use telepathy_audio::platform::web_audio::WebAudioWrapper;
-//!
-//! // WebAudioWrapper::new() is async and must be called on the main thread
-//! let wrapper = WebAudioWrapper::new().await.unwrap();
-//! let host = CpalAudioHost::new();
-//! let input = AudioInputBuilder::new()
-//!     .web_audio_wrapper(wrapper)
-//!     .volume(1.0)
-//!     .callback(|data| {
-//!         println!("Received {} bytes", data.as_ref().len());
-//!     })
+//!     .callback(|data| println!("Received {} bytes", data.len()))
 //!     .build(&host)
 //!     .unwrap();
 //! ```
@@ -82,35 +31,16 @@ use std::sync::Arc;
 use std::sync::Condvar;
 use std::sync::atomic::AtomicBool;
 
-/// Configuration for an audio input stream. Prefer [`AudioInputBuilder`].
-///
-/// When `denoise_enabled` is `true` the processor upsamples to 48 kHz for
-/// RNNoise and outputs 48 kHz; otherwise it passes through at the device's
-/// native rate. The encoder sample rate always matches the processor's output.
 struct AudioInputConfig {
-    /// Input device ID; `None` selects the system default.
     device_id: Option<String>,
-    /// Optional custom RNNoise model. `None` uses the default model.
     denoise_model: Option<RnnModel>,
-    /// Input gain. 1.0 = unity; values < 1.0 attenuate, > 1.0 amplify.
     volume: f32,
-    /// RMS threshold for silence detection. 0.0 disables it.
     rms_threshold: f32,
-    /// When true, the SEA codec encodes the processor output.
     codec_enabled: bool,
-    /// Codec bitrate mode.
     codec_mode: CodecBitrateMode,
-    /// Codec residual bits (typically 2.0–8.0). Higher = better, larger.
     codec_residual_bits: f32,
-    /// VBR encoder effort, 0..=[`MAX_VBR_EFFORT`]. 0 (the default) uses the
-    /// fast encoder; higher values spend more CPU per frame for better
-    /// quality at the same bitrate. Ignored in CBR mode. See
-    /// [`RECOMMENDED_VBR_EFFORT`](crate::sea::encoder::RECOMMENDED_VBR_EFFORT).
     codec_vbr_effort: u8,
-    /// Stream-error callback; `None` falls back to a default log path.
     error_callback: Option<StreamErrorCallback>,
-    /// Output rate override (only when denoise is disabled). When denoise is
-    /// enabled, output is always 48 kHz and this field is ignored.
     output_sample_rate: Option<u32>,
 }
 
@@ -131,32 +61,23 @@ impl Default for AudioInputConfig {
     }
 }
 
-/// Builder for configuring and creating audio input streams.
-///
-/// Use this builder to configure audio input processing options before
-/// starting the stream.
+/// Configures and starts an input stream.
 pub struct AudioInputBuilder<S>
 where
     S: AudioDataSink,
 {
     config: AudioInputConfig,
     sink: Option<S>,
-    /// Optional shared atomic for input volume (enables real-time synchronization)
     shared_input_volume: Option<Arc<AtomicF32>>,
-    /// Optional shared atomic for RMS threshold (enables real-time synchronization)
     shared_rms_threshold: Option<Arc<AtomicF32>>,
-    /// Optional shared atomic for muted state (enables real-time synchronization)
     shared_muted: Option<Arc<AtomicBool>>,
-    /// Optional shared atomic for rms state (enables real-time synchronization)
     shared_rms: Option<Arc<AtomicF32>>,
     on_exit: Option<ProcessorExitCallback>,
-    /// Pre-initialized WebAudioWrapper for WASM audio input
     #[cfg(target_family = "wasm")]
     web_audio_wrapper: Option<WebAudioWrapper>,
 }
 
 impl AudioInputBuilder<Box<dyn Fn(Bytes) + Send + 'static>> {
-    /// Creates a new audio input builder with default configuration.
     pub fn new() -> Self {
         AudioInputBuilder {
             config: AudioInputConfig::default(),
@@ -182,106 +103,61 @@ impl<S> AudioInputBuilder<S>
 where
     S: AudioDataSink,
 {
-    /// Sets the input device by ID.
-    ///
-    /// If not set or set to None, the default input device will be used.
+    /// `None` selects the default input device.
     pub fn device(mut self, device_id: Option<String>) -> Self {
         self.config.device_id = device_id;
         self
     }
 
-    /// Enables denoising.
-    ///
-    /// # Arguments
-    ///
-    /// * `model` - RnnModel::default() or custom model
+    /// Enables noise suppression, which always outputs 48 kHz.
     pub fn denoise(mut self, model: RnnModel) -> Self {
         self.config.output_sample_rate = None;
         self.config.denoise_model = Some(model);
         self
     }
 
-    /// Sets the input volume multiplier.
-    ///
-    /// * 1.0 = unity gain (default)
-    /// * 0.5 = half volume
-    /// * 2.0 = double volume
+    /// Sets the volume as a linear gain. The default is 1.0.
     pub fn volume(mut self, volume: f32) -> Self {
         self.config.volume = volume;
         self
     }
 
-    /// Sets the RMS threshold for silence detection.
-    ///
-    /// Audio below this threshold will be treated as silence.
-    /// A value of 0.0 disables silence detection.
+    /// Sets the RMS level, for samples in the i16 range, below which audio counts
+    /// as silence and is not sent. The default of 0.0 sends everything.
     pub fn rms_threshold(mut self, threshold: f32) -> Self {
         self.config.rms_threshold = threshold;
         self
     }
 
-    /// Sets a shared atomic for input volume, enabling real-time synchronization.
-    ///
-    /// When provided, the builder will use this shared atomic instead of creating
-    /// a new one. This allows external code to modify the volume in real-time
-    /// and have the changes immediately affect audio processing.
-    ///
-    /// Use this when you need to share volume control with other components,
-    /// such as a core state manager. For simple cases where you only need to
-    /// set the initial volume, use [`volume`](Self::volume) instead.
+    /// Reads the volume from this atomic while the stream runs, and ignores
+    /// [`volume`](Self::volume).
     pub fn input_volume_shared(mut self, volume: &Arc<AtomicF32>) -> Self {
         self.shared_input_volume = Some(volume.clone());
         self
     }
 
-    /// Sets a shared atomic for RMS threshold, enabling real-time synchronization.
-    ///
-    /// When provided, the builder will use this shared atomic instead of creating
-    /// a new one. This allows external code to modify the threshold in real-time
-    /// and have the changes immediately affect silence detection.
-    ///
-    /// Use this when you need to share threshold control with other components.
-    /// For simple cases where you only need to set the initial threshold,
-    /// use [`rms_threshold`](Self::rms_threshold) instead.
+    /// Reads the threshold from this atomic while the stream runs, and ignores
+    /// [`rms_threshold`](Self::rms_threshold).
     pub fn rms_threshold_shared(mut self, threshold: &Arc<AtomicF32>) -> Self {
         self.shared_rms_threshold = Some(threshold.clone());
         self
     }
 
-    /// Sets a shared atomic for muted state, enabling real-time synchronization.
-    ///
-    /// When provided, the builder will use this shared atomic instead of creating
-    /// a new one. This allows external code to modify the muted state in real-time
-    /// and have the changes immediately affect audio processing.
-    ///
-    /// Use this when you need to share mute control with other components,
-    /// such as a core state manager.
+    /// Reads the mute state from this atomic while the stream runs.
     pub fn muted_shared(mut self, muted: &Arc<AtomicBool>) -> Self {
         self.shared_muted = Some(muted.clone());
         self
     }
 
-    /// Sets a shared atomic for the current RMS level, enabling real-time monitoring.
-    ///
-    /// When provided, the processor writes the computed RMS of each processed frame
-    /// into this atomic, allowing external code to read the live input level without
-    /// additional synchronization.
-    ///
-    /// Use this when you need to display an input level meter or drive silence
-    /// detection from outside the builder.
+    /// Keeps the highest RMS level in this atomic until the reader resets it. The
+    /// level is for samples in the i16 range.
     pub fn rms_shared(mut self, shared: &Arc<AtomicF32>) -> Self {
         self.shared_rms = Some(shared.clone());
         self
     }
 
-    /// Configures codec encoding.
-    ///
-    /// # Arguments
-    ///
-    /// * `mode` - Whether to use constant bit rate (CBR) or variable bit rate (VBR)
-    /// * `residual_bits` - Quality setting for residual encoding
-    ///
-    /// Calling this method always enables codec encoding.
+    /// Encodes the frames. `residual_bits` goes from 1.0 to 8.0, and higher
+    /// values give better quality and larger frames.
     pub fn codec(mut self, mode: CodecBitrateMode, residual_bits: f32) -> Self {
         self.config.codec_enabled = true;
         self.config.codec_mode = mode;
@@ -289,23 +165,17 @@ where
         self
     }
 
-    /// Sets the VBR encoder effort used when codec encoding runs in
-    /// [`CodecBitrateMode::Vbr`].
-    ///
-    /// 0 (the default) keeps the fast encoder. 1 through
-    /// [`MAX_VBR_EFFORT`] enable a beam search over residual choices that
-    /// improves quality at the same bitrate for more encode time per frame;
+    /// Sets the VBR encoder effort, from 0 (the default) to [`MAX_VBR_EFFORT`].
+    /// Higher values take more encode time for better quality at the same
+    /// bitrate, and
     /// [`RECOMMENDED_VBR_EFFORT`](crate::sea::encoder::RECOMMENDED_VBR_EFFORT)
-    /// is a good balance for live calls. Larger values are clamped. Decoders
-    /// need no matching setting.
+    /// suits live calls. Decoders need no matching setting.
     pub fn codec_vbr_effort(mut self, effort: u8) -> Self {
         self.config.codec_vbr_effort = effort.min(MAX_VBR_EFFORT);
         self
     }
 
-    /// Sets a callback to be triggered on stream errors.
-    ///
-    /// When set, the callback receives the underlying CPAL stream error.
+    /// Sets a callback for stream errors, which replaces the default error log.
     pub fn on_error<F>(mut self, callback: F) -> Self
     where
         F: FnMut(cpal::Error) + Send + 'static,
@@ -325,24 +195,8 @@ where
         self
     }
 
-    /// Sets the output sample rate when denoising is disabled.
-    ///
-    /// This allows forcing a specific output sample rate (e.g., 48kHz for network
-    /// compatibility) without enabling noise suppression. When denoise is enabled,
-    /// this setting is ignored as RNNoise requires 48kHz.
-    ///
-    /// # Arguments
-    ///
-    /// * `sample_rate` - The desired output sample rate in Hz (e.g., 48000)
-    ///
-    /// # Example
-    ///
-    /// ```rust,no_run
-    /// use telepathy_audio::io::AudioInputBuilder;
-    ///
-    /// let builder = AudioInputBuilder::new()
-    ///     .output_sample_rate(48000); // Set custom output rate. Do not enable denoising.
-    /// ```
+    /// Sets the output sample rate in Hz. It has no effect with noise
+    /// suppression, which needs 48 kHz.
     pub fn output_sample_rate(mut self, sample_rate: u32) -> Self {
         if self.config.denoise_model.is_none() {
             self.config.output_sample_rate = Some(sample_rate);
@@ -350,38 +204,14 @@ where
         self
     }
 
-    /// Sets a pre-initialized [`WebAudioWrapper`] for WASM audio input.
-    ///
-    /// This method is **required** on WASM targets before calling [`build`](Self::build).
-    /// The wrapper must be initialized on the main thread during a user interaction
-    /// (e.g., a button click) to satisfy browser autoplay policies.
-    ///
-    /// The wrapper is consumed (moved) into the builder.
-    ///
-    /// ```rust,ignore
-    /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
-    /// use telepathy_audio::devices::CpalAudioHost;
-    /// use telepathy_audio::io::AudioInputBuilder;
-    /// use telepathy_audio::platform::web_audio::WebAudioWrapper;
-    ///
-    /// let host = CpalAudioHost::new();
-    /// let wrapper = WebAudioWrapper::new().await?;
-    /// let input = AudioInputBuilder::new()
-    ///     .web_audio_wrapper(wrapper)
-    ///     .callback(|data| { /* process audio */ })
-    ///     .build(&host)?;
-    /// # Ok(())
-    /// # }
-    /// ```
+    /// Sets the microphone. The web needs one before [`build`](Self::build).
     #[cfg(target_family = "wasm")]
     pub fn web_audio_wrapper(mut self, wrapper: WebAudioWrapper) -> Self {
         self.web_audio_wrapper = Some(wrapper);
         self
     }
 
-    /// Sets the callback for receiving processed audio data.
-    ///
-    /// The callback receives processed audio frames as `Bytes`.
+    /// Sets the callback that receives each processed frame.
     pub fn callback<G>(self, callback: G) -> AudioInputBuilder<Box<dyn Fn(Bytes) + Send + 'static>>
     where
         G: Fn(Bytes) + Send + 'static,
@@ -399,7 +229,7 @@ where
         }
     }
 
-    /// Sets a custom sink for receiving processed audio data.
+    /// Sets the sink that receives each processed frame.
     pub fn sink<T: AudioDataSink>(self, sink: T) -> AudioInputBuilder<T> {
         AudioInputBuilder {
             config: self.config,
@@ -414,39 +244,11 @@ where
         }
     }
 
-    /// Common initialization logic shared between native and WASM builds.
-    ///
-    /// This method handles all shared setup steps:
-    /// - Resolves shared atomics (input_volume, rms_threshold, muted, rms_sender),
-    ///   using caller-supplied `Arc`s when provided or creating new ones otherwise
-    /// - Calculates the output sample rate with the following precedence:
-    ///   1. **Denoise enabled**: Always 48 kHz (RNNoise requirement)
-    ///   2. **Custom `output_sample_rate`**: Uses the specified rate
-    ///   3. **Neither**: Passes through at the device's native rate (`input_rate`)
-    /// - Creates a [`DenoiseState`] if a denoise model was configured
-    /// - Creates an [`InputProcessorState`] for atomic state management
-    /// - Creates a [`SeaEncoder`] if codec encoding is enabled (sample rate matches output rate)
-    /// - Spawns the processor thread via [`input_processor`]
-    ///
-    /// # Type Parameters
-    ///
-    /// * `I` - Type implementing [`AudioInput`] (e.g., `RingBufferInput`, `WebAudioInput`)
-    ///
-    /// # Arguments
-    ///
-    /// * `processor_input` - The audio input source for the processor thread
-    /// * `input_rate` - Device's native sample rate in Hz
-    ///
-    /// # Returns
-    ///
-    /// Returns `Result<InputBuildContext, Error>` containing the shared atomics and
-    /// processor thread handle, or an error if codec initialization or thread spawning fails.
     fn build_common<I: AudioInput + Send + 'static>(
         self,
         processor_input: I,
         input_rate: u32,
     ) -> Result<InputBuildContext, Error> {
-        // Create shared atomic state (use provided shared atomics or create new ones)
         let input_volume = self
             .shared_input_volume
             .unwrap_or_else(|| Arc::new(AtomicF32::new(self.config.volume)));
@@ -461,7 +263,6 @@ where
             .sink
             .ok_or(Error::Config(ConfigError::MissingDataSink))?;
 
-        // create denoiser if needed
         let denoiser = self.config.denoise_model.map(DenoiseState::from_model);
         let state = InputProcessorState::new(&input_volume, &rms_threshold, &muted, rms_sender);
         let output_rate = if denoiser.is_some() {
@@ -484,7 +285,6 @@ where
             None
         };
 
-        // spawn processor thread
         let processor_handle = thread::spawn_processor("input", sink, self.on_exit, move |sink| {
             input_processor(
                 processor_input,
@@ -500,22 +300,8 @@ where
         Ok(InputBuildContext { processor_handle })
     }
 
-    /// Builds and starts the audio input stream.
-    ///
-    /// Delegates device opening to the provided [`AudioHost`] implementation via
-    /// [`AudioHost::open_input`], then spawns the processor thread and returns a
-    /// handle for controlling the running stream.
-    ///
-    /// The type parameter `I` is the host's associated `InputStream` type (e.g.,
-    /// `cpal::Stream` for [`CpalAudioHost`]). It is inferred automatically.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    /// - No sink was set via [`callback`](Self::callback) or [`sink`](Self::sink)
-    /// - The host fails to open the input device (see [`AudioHost::open_input`])
-    /// - Codec initialization fails (invalid encoder settings)
-    /// - The processor thread cannot be spawned
+    /// Opens the input device and starts processing. This needs a
+    /// [`callback`](Self::callback) or a [`sink`](Self::sink).
     #[cfg(not(target_family = "wasm"))]
     pub fn build<I>(
         mut self,
@@ -528,11 +314,9 @@ where
             return Err(Error::Config(ConfigError::MissingDataSink));
         }
 
-        // Open the input
         let error_callback = self.config.error_callback.take();
         let (processor_input, input_rate, stream) =
             host.open_input(self.config.device_id.as_deref(), error_callback)?;
-        // Build common components (channels, threads, state)
         let context = self.build_common(processor_input, input_rate)?;
 
         Ok(AudioInputHandle {
@@ -541,39 +325,10 @@ where
         })
     }
 
-    /// Builds and starts the audio input stream (WASM version).
-    ///
-    /// On WASM targets, a [`WebAudioWrapper`] must be set via
-    /// [`web_audio_wrapper`](Self::web_audio_wrapper) before calling this method.
-    /// The wrapper handles Web Audio API setup including microphone access
-    /// and AudioWorklet registration.
-    ///
-    /// The `host` argument is accepted for API symmetry with the native `build`
-    /// but is not used on WASM; audio routing is handled entirely by the wrapper.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    /// - No sink was set via [`callback`](Self::callback) or [`sink`](Self::sink)
-    /// - No [`WebAudioWrapper`] was provided via [`web_audio_wrapper`](Self::web_audio_wrapper)
-    /// - Codec initialization fails
-    /// - The processor thread cannot be spawned
-    ///
-    /// # Example
-    ///
-    /// ```rust,ignore
-    /// use telepathy_audio::devices::CpalAudioHost;
-    /// use telepathy_audio::io::AudioInputBuilder;
-    /// use telepathy_audio::platform::web_audio::WebAudioWrapper;
-    ///
-    /// let host = CpalAudioHost::new();
-    /// // Must be called on the main thread during a user interaction
-    /// let wrapper = WebAudioWrapper::new().await?;
-    /// let input = AudioInputBuilder::new()
-    ///     .web_audio_wrapper(wrapper)
-    ///     .callback(|data| { /* process audio */ })
-    ///     .build(&host)?;
-    /// ```
+    /// Starts processing the microphone from
+    /// [`web_audio_wrapper`](Self::web_audio_wrapper). This needs a
+    /// [`callback`](Self::callback) or a [`sink`](Self::sink). The host is unused
+    /// and matches the native signature.
     #[cfg(target_family = "wasm")]
     pub fn build<I>(
         mut self,
@@ -590,10 +345,8 @@ where
         let input_sample_rate = web_audio.sample_rate();
         let processor_input = web_audio.get_input();
 
-        // Build common components (channels, threads, state)
         let context = self.build_common(processor_input, input_sample_rate)?;
 
-        // Resume the audio context
         web_audio.resume();
 
         Ok(AudioInputHandle {
@@ -604,15 +357,12 @@ where
     }
 }
 
-/// Internal context for building audio input, shared between native and WASM
 struct InputBuildContext {
     processor_handle: JoinHandle<()>,
 }
 
-/// Handle to a running audio input stream.
-///
-/// Dropping the handle closes the stream, which ends the processor thread
-/// without waiting for it; there is no separate cleanup call.
+/// A running input stream. Dropping it closes the stream, which ends the
+/// processor thread without waiting for it.
 pub struct AudioInputHandle<S> {
     _stream: Option<S>,
     #[cfg(target_family = "wasm")]
@@ -630,11 +380,8 @@ pub enum CodecBitrateMode {
     Vbr,
 }
 
-/// Lock free sender for native targets
-///
-/// Crucially, when the sender is dropped, the input processor is woken up.
-/// The drop abandons the producer before it notifies, so the woken reader
-/// always observes end-of-stream on its first re-check.
+/// Feeds the input ring from the device callback without taking a lock. Dropping
+/// it ends the stream.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) struct RingBufferSender {
     producer: Option<rtrb::Producer<f32>>,

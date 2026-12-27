@@ -18,12 +18,9 @@ import 'package:window_manager/window_manager.dart';
 const String mockScenario =
     String.fromEnvironment('MOCK_SCENARIO', defaultValue: 'demo');
 
-/// Mock-mode entrypoint: boots the real app UI against the fake backend in
-/// `lib/core/testing/mock_backend.dart` — no network, seeded demo data, and
-/// mocked calls, sessions, and contacts. The bundled Rust library is still
-/// loaded because the settings screens hold Rust-backed configuration types
-/// (network, codec, screenshare). Used for visual iteration and headless QA (see
-/// `scripts/run-linux-debug.sh`, which selects this target via `TARGET`).
+/// Boots the real UI against the fake backend, for visual iteration and
+/// headless QA. The Rust library is still loaded, because the settings screens
+/// hold Rust-backed types.
 Future<void> main(List<String> args) async {
   enableFlutterDriverExtension();
   WidgetsFlutterBinding.ensureInitialized();

@@ -9,12 +9,8 @@ use crate::sea::{
 
 use super::{common::SeaEncoderTrait, encoder_base::EncoderBase, file::SeaFileHeader, lms::SeaLMS};
 
-// Share of periods per residual width:
-// ([unused, target-1, target, target+1, target+2, unused])
-//
-// Upstream sea-codec v0.8.0 pairs the wider distributions with the beam
-// search; the fast path keeps the v0.7.0 distribution so its output is
-// unchanged.
+// Share of periods per width, as [unused, target-1, target, target+1, target+2,
+// unused]. The fast path keeps the v0.7.0 shares so that its output is unchanged.
 const FAST_RESIDUAL_DISTRIBUTION: [f32; 6] = [0.00, 0.00, 0.95, 0.05, 0.00, 0.00];
 const STANDARD_RESIDUAL_DISTRIBUTION: [f32; 6] = [0.00, 0.00, 0.90, 0.10, 0.00, 0.00];
 const HIGH_RATE_RESIDUAL_DISTRIBUTION: [f32; 6] = [0.00, 0.00, 0.85, 0.15, 0.00, 0.00];
@@ -183,9 +179,8 @@ impl VbrEncoder {
         res
     }
 
-    /// Upstream v0.8.0 split: re-applies the proportions to whatever is left
-    /// over, so a remainder of two or more can also land on target+1. The
-    /// v0.8.0 rate corrections were tuned against this behaviour.
+    /// Upstream v0.8.0 split, which its rate corrections were tuned against. A
+    /// remainder of two or more can also land on target+1.
     fn interpolate_distribution_proportional(
         distribution: [f32; 6],
         items: usize,
@@ -213,11 +208,8 @@ impl VbrEncoder {
         res
     }
 
-    /// Maps period error ranks to residual widths.
-    ///
-    /// `upstream_width_map` selects the v0.8.0 map used by the beam path,
-    /// including its all-1-bit and 7/8-bit special cases. The fast path keeps
-    /// the clamp-based map it has always used so its output is unchanged.
+    /// `upstream_width_map` selects the v0.8.0 map for the beam path. The fast
+    /// path keeps its older map so that its output is unchanged.
     #[allow(clippy::too_many_arguments)]
     fn choose_residual_len_from_errors(
         vbr_target_bitrate: f32,
@@ -293,16 +285,13 @@ impl VbrEncoder {
     }
 
     fn analyze(&mut self, input_slice: &[i16], residual_bits: &mut Vec<u8>) {
-        // Periods are ranked at the base width they will be encoded with.
-        // Upstream analyses at base + 1; this crate measured 0.1-0.9 dB better
-        // SNR at the base width (and upstream's choice would panic with
-        // SeaResidualSize::from(9) once the target reaches 8).
+        // Upstream analyses at base + 1, which measured worse here and would
+        // panic in `SeaResidualSize::from` once the target reaches 8.
         let analyze_residual_size =
             SeaResidualSize::from(Self::base_residual_bits(self.vbr_target_bitrate));
 
         let slice_size = self.scale_factor_frames as usize * self.channels;
 
-        // Backup LMS
         self.scratch_lms_backup.clone_from(&self.base_encoder.lms);
 
         self.scratch_residual_sizes
@@ -339,7 +328,6 @@ impl VbrEncoder {
             }
         }
 
-        // Restore LMS
         self.base_encoder.lms.clone_from(&self.scratch_lms_backup);
 
         Self::choose_residual_len_from_errors(
@@ -354,9 +342,8 @@ impl VbrEncoder {
         );
     }
 
-    /// Greedy encode of one period followed by the upstream v0.8.0 beam
-    /// refinement per channel. The running LMS state lives in
-    /// `scratch.period_lms` so a refined path can replace the greedy one.
+    /// Encodes one period greedily, then takes the beam's path where it is
+    /// better. The running LMS state is in `scratch.period_lms`.
     #[allow(clippy::too_many_arguments)]
     fn refine_period_with_beam(
         beam: &ResidualBeamSearch,
@@ -628,11 +615,8 @@ mod tests {
         hash
     }
 
-    /// With the default effort the fast encoder must keep producing exactly
-    /// the chunks it produced before the v0.8.0 port. The hashes are FNV-1a
-    /// over the chunk encoded from `synthetic_frame()` by master (4f09504)
-    /// at each residual width; 7.8 and 8.0 are included because upstream's
-    /// 7/8-bit width map would reallocate periods there.
+    /// The hashes are FNV-1a over chunks from master (4f09504), before the v0.8.0
+    /// port. Upstream's width map would change the output at 7.8 and 8.0 bits.
     #[test]
     fn fast_mode_matches_master_output_byte_for_byte() {
         let expected: [(f32, usize, u64); 6] = [
@@ -669,8 +653,7 @@ mod tests {
             let mut encoded_frame = Vec::new();
             encoder_file.make_chunk(&input, &mut encoded_frame).unwrap();
 
-            // VBR chunk type byte and the full-chunk size assertion inside
-            // make_chunk both hold for every effort level.
+            // The VBR chunk type.
             assert_eq!(encoded_frame[0], 0x02, "beam_width={beam_width}");
 
             let mut decoder_file = SeaFile::new_for_decoding(encoder_file.header.clone()).unwrap();
@@ -684,10 +667,8 @@ mod tests {
         }
     }
 
-    /// Encoder-side LMS weights are serialised as `i16` in every chunk
-    /// header, so a weight leaving that range would silently desynchronise the
-    /// decoder. Full-scale input at the lowest and highest widths must keep a
-    /// comfortable margin, in fast mode and in beam mode alike.
+    /// Chunks carry the weights as `i16`, so a weight outside that range would
+    /// desynchronise the decoder.
     #[test]
     fn lms_weights_stay_within_i16_on_worst_case_signals() {
         fn square(n: usize) -> Vec<i16> {
@@ -743,9 +724,8 @@ mod tests {
             }
         }
     }
-    /// Short periods are shorter than the beam's fixed-size result arrays.
-    /// Silence makes the greedy path win, which exercises the fallback copy
-    /// that used to read past the greedy buffer (upstream has the same bug).
+    /// Silence makes the greedy path win, which copies from a buffer shorter than
+    /// the beam's fixed-size arrays.
     #[test]
     fn short_periods_round_trip_through_the_beam_fallback() {
         for vbr_residual_beam_width in [1u8, 6] {
@@ -773,8 +753,6 @@ mod tests {
         }
     }
 
-    /// Periods longer than the beam can trace keep the scalar pass with the
-    /// non-fast scoring and width map; the chunk must stay valid.
     #[test]
     fn long_periods_fall_back_to_scalar_encode() {
         let settings = EncoderSettings {
@@ -798,10 +776,8 @@ mod tests {
         assert!(mean_abs_error(&input, &decoded) <= 2500, "mae too high");
     }
 
-    /// Pins the beam output for one frame so a regression that silently
-    /// disables the refinement (every other test still passes without it)
-    /// is caught. Width 2 at 5 bits; the fast hash for the same input is in
-    /// fast_mode_matches_master_output_byte_for_byte.
+    /// The other tests still pass when the refinement does nothing, so this pins
+    /// its output. The hash it must differ from is the fast encoder's.
     #[test]
     fn beam_effort_changes_output_and_matches_golden() {
         let input = synthetic_frame();
@@ -835,10 +811,7 @@ mod tests {
         assert!(mean_abs_error(&input, &decoded) <= 2500);
     }
 
-    /// Across many chunks the refined encoder must decode with materially
-    /// less error than the fast one on the same input. A broken LMS hand-off
-    /// between periods or chunks shows up here as a large error, and a
-    /// disabled beam shows up as "no better than fast".
+    /// A broken LMS hand-off between periods or chunks shows up as a large error.
     #[test]
     fn beam_refinement_improves_multi_chunk_decoded_error() {
         fn decoded_sse(vbr_residual_beam_width: u8) -> u64 {
@@ -875,17 +848,14 @@ mod tests {
 
         let fast = decoded_sse(0);
         let refined = decoded_sse(4);
-        // 1.5x in SSE is 1.8 dB; the measured margin at width 4 is about
-        // 2.8 dB, so a disabled beam (1.0x) and a broken LMS hand-off (>1x)
-        // both fail here.
+        // 1.5x in SSE is 1.8 dB, and the measured margin is about 2.8 dB.
         assert!(
             refined * 3 < fast * 2,
             "beam sse {refined} should be well below fast sse {fast}"
         );
     }
 
-    /// Floor division, matching Python's double-slash operator, which was
-    /// used to generate the golden hashes for this signal outside Rust.
+    /// Floor division as in Python, which generated the golden hashes.
     fn floor_div(a: i64, b: i64) -> i64 {
         let q = a / b;
         if a % b != 0 && (a < 0) != (b < 0) {
@@ -913,9 +883,7 @@ mod tests {
             .collect()
     }
 
-    /// Fast mode across many chunks: the LMS hand-off between chunks and the
-    /// per-chunk width map must keep producing master's exact byte stream.
-    /// Hashes are FNV-1a over all 32 chunks, from master (4f09504).
+    /// The hashes are FNV-1a over all 32 chunks from master (4f09504).
     #[test]
     fn fast_mode_matches_master_across_chunks() {
         let signal = multichunk_signal(32);

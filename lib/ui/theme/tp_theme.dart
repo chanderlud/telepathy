@@ -37,9 +37,8 @@ class TpThemeData {
   int get hashCode => colors.hashCode;
 }
 
-/// Provides [TpThemeData] to descendants. Extends [InheritedTheme] so
-/// [InheritedTheme.capture] carries it into routes pushed on other
-/// navigators.
+/// An [InheritedTheme], so that [InheritedTheme.capture] carries it into routes
+/// pushed on other navigators.
 class TelepathyTheme extends InheritedTheme {
   const TelepathyTheme({super.key, required this.data, required super.child});
 
@@ -47,13 +46,8 @@ class TelepathyTheme extends InheritedTheme {
 
   static final TpThemeData _fallback = TpThemeData.dark();
 
-  /// The closest theme.
-  ///
-  /// When no [TelepathyTheme] is installed the default dark theme is
-  /// returned, so a component still renders. A missing theme is a wiring
-  /// mistake that silently shows default colors (the black switch thumb),
-  /// so debug builds report the fallback as an error. Tests install the
-  /// theme through `tpTestApp` or the shell.
+  /// Without a [TelepathyTheme] this returns the default dark theme. Debug
+  /// builds also report an error, because a missing theme is a wiring mistake.
   static TpThemeData of(BuildContext context) {
     final TelepathyTheme? theme =
         context.dependOnInheritedWidgetOfExactType<TelepathyTheme>();
@@ -90,7 +84,6 @@ class TelepathyTheme extends InheritedTheme {
   bool updateShouldNotify(TelepathyTheme oldWidget) => data != oldWidget.data;
 }
 
-/// Animates accent changes the way MaterialApp animated ThemeData changes.
 class AnimatedTelepathyTheme extends ImplicitlyAnimatedWidget {
   const AnimatedTelepathyTheme({
     super.key,

@@ -84,7 +84,6 @@ class RoomWidgetState extends State<RoomWidget> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              // Hovering the row swaps the avatar for the edit icon.
               TpAvatar(
                 radius: 17,
                 child: TpIcon(states.contains(WidgetState.hovered)
@@ -92,8 +91,6 @@ class RoomWidgetState extends State<RoomWidget> {
                     : TpIcons.group),
               ),
               const SizedBox(width: 10),
-              // Slack absorber, same pattern as ContactWidget: tight slot
-              // keeps the buttons flush right, text ellipsizes when narrow.
               Expanded(
                 child: Text(widget.room.nickname,
                     style: theme.type.large,
@@ -166,14 +163,11 @@ class RoomWidgetState extends State<RoomWidget> {
                           'Cannot make a call while in an audio test');
                       return;
                     } else if (stateController.callEndedRecently) {
-                      // if the call button is pressed right after a call ended, we assume the user did not want to make a call
                       return;
                     }
 
-                    // Capture the target before any await so the continuation
-                    // and the `callState` gate observe the same room the user
-                    // clicked, even if the widget is rebuilt against a
-                    // different room while `joinRoom` is still resolving.
+                    // The widget can be rebuilt for another room while
+                    // `joinRoom` is still resolving.
                     final Room target = widget.room;
                     final operation = telepathy.newStartOperation();
                     stateController.setStatus('Connecting');
@@ -216,11 +210,8 @@ class RoomWidgetState extends State<RoomWidget> {
               const Text('Edit Room'),
               TpIconButton(
                 onPressed: () async {
-                  // Lifecycle-lock: deleting a pending room would remove the
-                  // only frontend hangup control while the backend join is
-                  // still in flight. The target must remain until the
-                  // lifecycle returns to idle, matching the active target
-                  // gate.
+                  // Deleting a pending room would remove the only hangup
+                  // control while the join is still in flight.
                   final bool isCallTarget =
                       stateController.isActiveRoom(widget.room) ||
                           stateController.pendingRoom?.id == widget.room.id;
@@ -248,9 +239,8 @@ class RoomWidgetState extends State<RoomWidget> {
               ),
             ],
           ),
-          // Sized in 56 px steps like the SimpleDialog this replaced. Wrap
-          // reports an intrinsic width without its spacing, so without the
-          // rounding the member chips wrap onto a second line early.
+          // Wrap reports an intrinsic width without its spacing, so without the
+          // 56 px steps the member chips would wrap early.
           content: IntrinsicWidth(
             stepWidth: 56,
             child: Column(
@@ -272,9 +262,8 @@ class RoomWidgetState extends State<RoomWidget> {
                   runSpacing: 8,
                   children: [
                     for (final String peerId in widget.room.peerIds)
-                      // No status dots here: online state from sessions is a
-                      // guess for anonymous members, so the edit dialog shows
-                      // names only. The active room panel owns status display.
+                      // No status dots, because the online state of anonymous
+                      // members is a guess.
                       MemberStatusChip(
                         name: _memberName(profilesController, peerId),
                       ),

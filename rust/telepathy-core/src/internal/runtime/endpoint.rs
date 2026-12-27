@@ -65,7 +65,6 @@ impl RuntimeIntent {
         Ok(online?.then_some(endpoint))
     }
 
-    /// Configures an endpoint from the network settings.
     fn endpoint_builder(&self, identity: &SecretKey) -> Result<Builder> {
         let NetworkValues {
             settings,

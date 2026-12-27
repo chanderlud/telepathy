@@ -13,14 +13,12 @@ import 'package:telepathy/models/index.dart';
 /// from when it came from disk.
 typedef DraftAttachment = (String, Uint8List, {File? file});
 
-/// A send's claim on the composer. [ChatStateController.beginSend] hands one
-/// to the send that takes it, and only that send can end it with
-/// [ChatStateController.endSend]. No other code can make one.
+/// Held by the send in flight. Only the send that took it can end it with
+/// [ChatStateController.endSend].
 final class SendClaim {
   SendClaim._();
 }
 
-/// Manages the state of chat messages and attachments.
 class ChatStateController extends ChangeNotifier {
   static const int _maxCachedImages = 50;
 
@@ -29,9 +27,8 @@ class ChatStateController extends ChangeNotifier {
   static const int _maxCachedImageBytes = 64 * 1024 * 1024;
   static const int _maxMessages = 500;
 
-  /// What one message can carry. It travels as a single frame of 8 MiB, and
-  /// 128 KiB of that is kept for its text and the names of its files. The Rust
-  /// core enforces the frame and the number of files.
+  /// The Rust core enforces the number of files and a frame of 8 MiB per
+  /// message. 128 KiB of the frame is kept for the text and the file names.
   static const int maxDraftFiles = 50;
   static const int maxDraftBytes = (8 * 1024 - 128) * 1024;
 
@@ -44,23 +41,18 @@ class ChatStateController extends ChangeNotifier {
   /// or a contact could call again to start over.
   final Map<String, ({int files, int bytes})> _autoSaved = {};
 
-  /// a list of messages in the chat
   List<ChatEntry> messages = [];
 
-  /// a list of attachments to be sent with the next message
   List<DraftAttachment> attachments = [];
 
-  /// a flag indicating if the chat is active and should be enabled; once
-  /// it is true while a direct call is active
+  /// Whether a direct call is active.
   bool get active => _active;
   bool _active = false;
 
-  /// the input field for the chat
   TextEditingController messageInput = TextEditingController();
 
   final SoundPlayer soundPlayer;
 
-  /// The calls this chat follows.
   final StateController _calls;
 
   /// The id of the contact in the direct call that the conversation and
@@ -72,8 +64,7 @@ class ChatStateController extends ChangeNotifier {
   bool get sending => _claim != null;
   SendClaim? _claim;
 
-  /// Starts a send; null when one is already in flight or the chat is
-  /// closed. What comes back ends it with [endSend].
+  /// Returns null when a send is in flight or the chat is closed.
   SendClaim? beginSend() {
     if (_claim != null || !active) return null;
     final SendClaim claim = _claim = SendClaim._();
@@ -81,28 +72,21 @@ class ChatStateController extends ChangeNotifier {
     return claim;
   }
 
-  /// Ends the send that took [claim], delivered or not. Nothing else
-  /// releases a send: a claim that has ended one is spent, and a send that
-  /// outlasted its call lost its claim when that call ended.
+  /// Ends the send that took [claim], unless its call ended first.
   void endSend(SendClaim claim) {
     if (_claim != claim) return;
     _claim = null;
     notifyListeners();
   }
 
-  /// Identifies the current call. It changes whenever the chat moves to
-  /// another call or to no call, so work that started in one call, such as
-  /// a file being picked or a message being sent, can tell whether that
-  /// call is still the one on screen. The same contact calling again is a
-  /// new call.
+  /// Changes whenever the chat moves to another call or to no call, so that
+  /// asynchronous work can tell whether the call it started in is still on
+  /// screen. The same contact calling again is a new call.
   int get callGeneration => _callGeneration;
   int _callGeneration = 0;
 
-  /// Keeps the chat in step with the calls [calls] tracks, for as long as
-  /// this controller lives: the chat is [active] during a direct call, and
-  /// the conversation, draft and attachments of a call are dropped when it
-  /// ends or gives way to a call with someone else. This holds while no chat
-  /// panel is built, so nothing written for one contact can reach another.
+  /// Follows [calls] for as long as this controller lives, even while no chat
+  /// panel is built, so that nothing written for one contact can reach another.
   ChatStateController(this.soundPlayer, StateController calls)
       : _calls = calls {
     calls.addListener(_followCalls);
@@ -129,9 +113,8 @@ class ChatStateController extends ChangeNotifier {
     return true;
   }
 
-  /// called when a new chat message is received by the backend. Completes once
-  /// every attachment is saved; the backend counts the message against the
-  /// call's backlog until then, so a frontend that stops saving ends the call.
+  /// Completes once every attachment is saved. Until then the backend counts
+  /// the message against the call's backlog, and a full backlog ends the call.
   Future<void> messageReceived(ReceivedChat message) async {
     final List<(String, Uint8List)> received = <(String, Uint8List)>[
       for (final ChatFile attachment in message.attachments)
@@ -172,16 +155,11 @@ class ChatStateController extends ChangeNotifier {
     notifyListeners();
 
     // TODO there is no message received sound asset
-    // // play the received sound
-    // otherSoundHandle = await soundPlayer.play(bytes: await readSeaBytes(''));
   }
 
-  /// Reads a file into the composer. [read] is not called when [size], where
-  /// the source reports one, already rules the file out.
-  ///
-  /// Returns false when the file does not fit beside the others. A file whose
-  /// call, [generation], is no longer the one on screen is dropped, since a
-  /// read can outlast the call it was meant for.
+  /// Reads a file into the composer, unless [size] already rules it out.
+  /// Returns false when it does not fit beside the others. A file whose call,
+  /// [generation], ended during the read is dropped.
   Future<bool> addAttachment(
     String name,
     Stream<List<int>> Function() read, {
@@ -238,8 +216,6 @@ class ChatStateController extends ChangeNotifier {
     _autoSaved[peerId] = (files: used.files + files, bytes: used.bytes + bytes);
   }
 
-  /// Adds [entry] to the conversation, which drops its oldest message once
-  /// it is full.
   void _addEntry(ChatEntry entry) {
     messages.add(entry);
     if (messages.length > _maxMessages) _dropPreviews(messages.removeAt(0));
@@ -278,7 +254,6 @@ class ChatStateController extends ChangeNotifier {
     }
   }
 
-  /// clears the state of the chat
   void clearState() {
     _clear();
     notifyListeners();
@@ -291,17 +266,14 @@ class ChatStateController extends ChangeNotifier {
     messageInput.clear();
   }
 
-  /// clears the input field and attachments
   void clearInput() {
     messageInput.clear();
     attachments.clear();
     notifyListeners();
   }
 
-  /// Shows [message] in the conversation and clears what it was sent from,
-  /// [sentText] and [sentAttachments]. Text typed and files attached since
-  /// the send started stay in the composer: the sent text is removed from
-  /// the start of the input, leaving what was typed after it.
+  /// Shows [message] and takes what was sent out of the composer. Text typed
+  /// and files attached since the send started stay.
   void messageSent(
     ChatMessage message, {
     required String sentText,
@@ -321,8 +293,7 @@ class ChatStateController extends ChangeNotifier {
         in sentAttachments.indexed) {
       _showPreview(entry.attachments[index], data);
     }
-    // Attachment names are unique, and the bytes are re-created when the
-    // chat panel is rebuilt, so match on the name.
+    // Attachment names are unique.
     attachments.removeWhere(
       (DraftAttachment attachment) => sentAttachments
           .any((DraftAttachment sent) => sent.$1 == attachment.$1),
@@ -354,7 +325,6 @@ class ChatStateController extends ChangeNotifier {
     return validExtensions.contains(extension);
   }
 
-  /// removes an attachment before being sent
   void removeAttachment(String name) {
     attachments.removeWhere((attachment) => attachment.$1 == name);
     notifyListeners();

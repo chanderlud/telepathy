@@ -71,9 +71,7 @@ flutter:
           weight: 700
 
 dependency_overrides:
-  # super_clipboard 0.9.1 (via super_native_extensions) caps device_info_plus
-  # below 12, which holds win32 at 5 and blocks file_picker 13,
-  # package_info_plus 10 and flutter_secure_storage 11. super_native_extensions
-  # 0.10 widens the range to <14; drop this once a stable super_clipboard
-  # release does.
+  # super_clipboard 0.9 caps device_info_plus below 12, which holds back win32,
+  # file_picker, package_info_plus and flutter_secure_storage. Drop this once a
+  # stable release allows 13.
   device_info_plus: ^13.3.0

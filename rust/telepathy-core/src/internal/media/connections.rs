@@ -28,15 +28,10 @@ const KEEP_ALIVE_PACKET_SIZE: usize = HEADER_SIZE + 1;
 
 pub(crate) type SharedConnections = Arc<RoomConnectionRegistry>;
 
-/// Tracks room audio transport connections for the shared uplink path.
-///
-/// Connections are keyed by [`Connection::stable_id`] so duplicate joins and
-/// leaves can remove the exact socket even after a peer reconnects.
-///
-/// `stable_id` is the heap address of the connection state, so it is only unique
-/// among live connections. A tombstone therefore holds the removed `Connection`
-/// itself, which keeps that address from being handed to a reconnect, and the
-/// uplink consumes tombstones once it has applied them.
+/// Changes to a room's audio connections that the uplink has not applied yet. Connections
+/// are told apart by [`Connection::stable_id`], a heap address that is unique only among
+/// live connections. A removal therefore holds the `Connection`, which keeps a reconnect
+/// from getting the same address.
 #[derive(Default)]
 pub(crate) struct RoomConnectionRegistry {
     /// Changes the uplink has not applied yet, oldest first. A member can leave and rejoin
@@ -110,15 +105,8 @@ pub(crate) struct DynamicConnection {
 
     connections: Vec<Connection>,
 
-    /// Single sequence space intentionally shared across all room peers so the
-    /// sender only ever increments one counter regardless of how many peers are
-    /// currently connected. This means a peer that joins mid-talkspurt will
-    /// observe a large initial sequence gap (the counter has already advanced
-    /// for any audio it missed). Newly-joined peers rely on
-    /// [`AudioJitterBuffer`]'s first-packet talkspurt-start handling in
-    /// `insert_audio` to anchor playout: the first packet it sees becomes the
-    /// anchor, jump-starting playback at that point rather than waiting for
-    /// the original sequence origin.
+    /// One sequence for all room peers. A peer that joins late starts at a high number,
+    /// so [`AudioJitterBuffer`] anchors playout at the first packet it sees.
     sequence_number: Arc<AtomicU32>,
 }
 
@@ -273,10 +261,8 @@ impl AudioJitterBuffer {
         self.deadline_for(next_seq)
     }
 
-    /// Returns:
-    /// - None: not time to play yet
-    /// - Some(Some(payload)): play this packet
-    /// - Some(None): packet was missing, count/drop it
+    /// `None` means that nothing is due yet, and `Some(None)` that the due packet is
+    /// missing.
     fn pop_due(&mut self, now: Instant) -> Option<Option<Bytes>> {
         let next_seq = self.next_seq?;
         let deadline = self.deadline_for(next_seq)?;
@@ -308,13 +294,11 @@ impl AudioJitterBuffer {
     }
 }
 
-/// Receives frames of audio data from the input processor and sends them to the socket
 pub(crate) async fn audio_input<S: TelepathyConnection>(
     input_receiver: AsyncReceiver<Bytes>,
     mut sockets: S,
     cancel: CancellationToken,
 ) -> Result<(), Error> {
-    // static signal bytes
     let keep_alive = Bytes::from_static(&[KEEP_ALIVE_TAG]);
 
     loop {
@@ -329,7 +313,6 @@ pub(crate) async fn audio_input<S: TelepathyConnection>(
         match message {
             // send the frame to all connections, dropping any that error
             Ok(Ok(frame)) => sockets.send(&frame),
-            // shutdown
             Ok(_) => {
                 debug!("audio_input ended with input shutdown");
                 break Ok(());
@@ -340,7 +323,6 @@ pub(crate) async fn audio_input<S: TelepathyConnection>(
     }
 }
 
-/// Receives audio data from the socket and sends it to the output processor
 pub(crate) async fn audio_output(
     sender: Sender<Bytes>,
     connection: Connection,
@@ -449,9 +431,8 @@ fn prepare_packet(payload: &[u8], sequence_number: u32, is_keep_alive: bool) -> 
 
     let mut buf = Vec::with_capacity(total_size);
     if is_keep_alive {
-        // Keepalives do not consume a sequence number. They carry the current
-        // next audio sequence as a floor so the receiver can drop stale buffered
-        // packets from the previous talkspurt.
+        // A keepalive consumes no sequence number. It carries the next one as a floor, so
+        // that the receiver drops stale packets of the previous talkspurt.
         buf.put_u8(KEEP_ALIVE_TAG);
         buf.put_u32(sequence_number);
     } else {

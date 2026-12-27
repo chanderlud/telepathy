@@ -273,8 +273,6 @@ async fn buffered_candidate_hello_is_negotiated_after_predecessor_finishes() {
         accept_probe_a.clone(),
     )
     .await;
-    // Only A dials the predecessor. B can then stop this accepted session
-    // without removing a desired contact and restarting its endpoint.
     let old_client_b = build_client(
         relay_map,
         key_b,
@@ -402,11 +400,6 @@ async fn buffered_candidate_hello_is_negotiated_after_predecessor_finishes() {
     client_a.telepathy.shutdown().await;
 }
 
-/// Recreates the manager-restart strand from `core-concurrency-races-pass-04`:
-/// Alice cancels Bob's pending prompt, restarts her manager, and dials a
-/// replacement while Bob may still own the stale predecessor session (#92).
-/// Bob must promote the replacement and Alice must emit a fresh Connected
-/// status.
 #[tokio::test(flavor = "multi_thread")]
 async fn prompt_cancellation_then_manager_restart_promotes_replacement_and_connects() {
     init_test_tracing();
@@ -501,10 +494,8 @@ async fn prompt_cancellation_then_manager_restart_promotes_replacement_and_conne
                 .session_status_probe
                 .wait_for(peer_b.as_bytes(), SessionStatus::Connecting)
                 .await;
-            // Usually Bob still owns the predecessor here, which is the #92
-            // ordering. Alice's restart closes the old connection, though, and
-            // Bob can notice before her replacement dial is parked; the
-            // replacement must connect either way.
+            // Bob usually still owns the predecessor here (#92), but he can notice the closed
+            // connection before the replacement dial is parked. It must connect either way.
             predecessor_current_at_redial = client_b
                 .telepathy
                 .session_id(&peer_a)
@@ -592,13 +583,6 @@ async fn memory_address_lookup_resolves_peer_over_relay() {
     )
     .await;
 
-    // `setup_endpoint` is expected to register each peer's `addr()` in the
-    // shared `MemoryLookup` immediately after `bind()`. The lookup must
-    // therefore hold entries for both public keys before any dial is
-    // attempted. This is the assertion that locks in the new code path:
-    // a regression where the registration step is skipped (e.g. by
-    // re-introducing the PkarrPublisher branch) would leave these
-    // lookups empty and the dial would hang on `HELLO_TIMEOUT`.
     assert!(
         lookup.get_endpoint_info(contact_a.get_peer_id()).is_some(),
         "shared MemoryLookup must contain an entry for client-a after bind"
@@ -818,7 +802,6 @@ async fn stale_session_with_no_replacement_closes_connection_promptly() {
         dropped: AtomicBool::new(false),
     };
 
-    // A alone dials, so stopping B's inbound session leaves its manager running.
     client_a.telepathy.start_session(&contact_b).await;
     wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
     let caller_session = client_a.telepathy.session_id(&peer_b).await.unwrap();
@@ -860,38 +843,15 @@ async fn stale_session_with_no_replacement_closes_connection_promptly() {
     client_b.telepathy.shutdown().await;
 }
 
-/// Reproduces the system-test failure
-/// `test_call_drain_audio_frame_indices_strictly_increasing[iter-1-clean]`
-/// (workflow run 30717774611, sweep 0, seed 30717774611-0): both sides issued
-/// `start_session` simultaneously; Alice's dial installed a listener session
-/// on Bob and her `Hello` opened Bob's accept prompt on it, then Bob's slower
-/// outbound dial completed and `session_collision_kept_new` tore the listener
-/// session down mid-prompt. Bob emitted `accept_call_canceled`, so the
-/// subsequent `accept_call` was rejected with "unknown accept_call
-/// request_id" and the in-flight call offer was lost.
-///
-/// Deterministic ordering via Bob's `SessionStatusProbe`:
-/// 1. Bob's outbound dial is parked at its `Connecting` status emission,
-///    which `open_session` awaits before connecting — the dial is in-flight
-///    (past the `ignored_redundant_outgoing` guard) while no session exists.
-/// 2. Alice's dial then installs the listener session on Bob and her `Hello`
-///    opens Bob's accept prompt on that session.
-/// 3. Releasing the park lets Bob's dial complete; collision resolution runs
-///    while the prompt is still pending.
-///
-/// The prompt must survive collision resolution. On the broken code the
-/// kept-new teardown cancels it, which is exactly the cancellation the system
-/// test observed.
+/// Bob's dial is parked before it connects, so Alice's `Hello` opens his prompt on her
+/// session, and his dial then replaces that session under the pending prompt.
 #[tokio::test(flavor = "multi_thread")]
 async fn session_collision_kept_new_preserves_pending_accept_prompt() {
     init_test_tracing();
     let relay_map = shared_relay_map();
     let codec_config = CodecConfig::new(true, true, 5.0);
 
-    // Bob sorts before Alice so Bob's outbound (client) connection wins the
-    // collision on Bob via `should_keep_new_session` — the same geometry as
-    // the system-test failure (`connection.side.client=true` in the
-    // `session_collision_kept_new` log line).
+    // Bob sorts first, so his outbound connection wins the collision on his side.
     let (key_a, key_b) = loop {
         let key_a = SecretKey::generate();
         let key_b = SecretKey::generate();
@@ -952,9 +912,6 @@ async fn session_collision_kept_new_preserves_pending_accept_prompt() {
         dropped: AtomicBool::new(false),
     };
 
-    // Park Bob's `Connecting` emission, then launch his outbound dial. The
-    // manager spawns `open_session` (no session exists yet, so the dial is not
-    // coalesced) and it blocks inside the status callback before connecting.
     client_b.session_status_probe.park_connecting();
     client_b.telepathy.start_session(&contact_a).await;
     client_b
@@ -962,12 +919,9 @@ async fn session_collision_kept_new_preserves_pending_accept_prompt() {
         .wait_for(peer_a.as_bytes(), SessionStatus::Connecting)
         .await;
 
-    // Alice's dial installs the listener session on Bob while his own dial is
-    // still parked — the glare window from the system test.
     client_a.telepathy.start_session(&contact_b).await;
     wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    // Alice's Hello opens Bob's accept prompt on the listener session.
     client_a
         .telepathy
         .start_call(&contact_b)
@@ -980,15 +934,10 @@ async fn session_collision_kept_new_preserves_pending_accept_prompt() {
         "bob should have exactly one pending accept prompt before the collision"
     );
 
-    // Let Bob's in-flight dial complete; collision resolution now runs while
-    // the accept prompt is still pending on the listener session.
     client_b.session_status_probe.release_connecting();
     wait_for_stable_session_pair(&client_b, &peer_a, &client_a, &peer_b, None).await;
 
-    // Grace window for a wrongful cancellation to surface, then assert the
-    // prompt survived. On the broken code the kept-new teardown fires the
-    // prompt's cancel token (`session_stopped_during_accept_prompt`) during
-    // the swap above.
+    // Leave time for a wrongful cancellation to surface.
     sleep(Duration::from_secs(1)).await;
     assert_eq!(
         accept_probe_b.cancelled.load(Relaxed),
@@ -1005,13 +954,8 @@ async fn session_collision_kept_new_preserves_pending_accept_prompt() {
     client_b.telepathy.shutdown().await;
 }
 
-/// Recreates the system-test strand (`test_session_simultaneous_dial_then_call`,
-/// caller `CallEnded: "did not respond"` while the callee Connected): a call
-/// Hello that arrives on a deferred same-identity candidate connection has no
-/// reader — the candidate parks until the predecessor session finishes — so the
-/// caller waits out its full HelloAck timeout even though the callee is right
-/// there holding an active call with the same identity. The correct behavior
-/// is a prompt terminal answer (Busy) from the parked candidate.
+/// The candidate waits behind the session that owns the call, and must still answer a
+/// `Hello` itself.
 #[tokio::test(flavor = "multi_thread")]
 async fn call_on_deferred_same_identity_candidate_starves_without_reader() {
     init_test_tracing();
@@ -1083,7 +1027,6 @@ async fn call_on_deferred_same_identity_candidate_starves_without_reader() {
         .await
         .expect("bob should register Alice's listener predecessor session");
 
-    // Establish the active call on the session Bob will keep.
     client_a
         .telepathy
         .start_call(&contact_b)
@@ -1097,8 +1040,6 @@ async fn call_on_deferred_same_identity_candidate_starves_without_reader() {
     assert_eq!(active_predecessor_slot.state, CallSlotState::ActiveDirect);
     assert_eq!(active_predecessor_slot.direct_peer, Some(peer_a));
 
-    // The same identity reconnects (new process instance); on Bob it defers
-    // behind the session that owns the active call.
     let replacement_client_a = build_client(
         relay_map,
         replacement_key_a,
@@ -1139,9 +1080,6 @@ async fn call_on_deferred_same_identity_candidate_starves_without_reader() {
         "deferred candidate setup must preserve Bob's active predecessor slot before its call"
     );
 
-    // A call on the deferred candidate connection must be answered, not
-    // starved: the caller should terminalize promptly (Busy), not after the
-    // full HelloAck timeout.
     let started = std::time::Instant::now();
     replacement_client_a
         .telepathy
@@ -1175,7 +1113,6 @@ async fn call_on_deferred_same_identity_candidate_starves_without_reader() {
         "the deferred candidate should answer Busy while the predecessor owns an active call; states={states:?}"
     );
 
-    // Bob's original call is unaffected.
     assert!(
         !call_state_snapshot(&call_states_b)
             .iter()

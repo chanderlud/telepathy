@@ -17,19 +17,17 @@ use wasmtimer::std::Instant;
 /// offer; matches the callee's offer window.
 pub(crate) const REDRIVE_WINDOW: Duration = HELLO_TIMEOUT;
 
-/// How long a callee remembers an offer after first receiving it. A caller's
-/// window is at most `HELLO_TIMEOUT` plus the answer margin plus the ringtone
-/// extension from its first write, so no re-drive of the offer arrives later.
+/// How long a callee remembers an offer. A caller waits for at most `HELLO_TIMEOUT` plus
+/// the answer margin and the ringtone extension, so no re-drive arrives later.
 const INCOMING_OFFER_RETENTION: Duration = Duration::from_secs(30);
 
-/// Offers remembered per peer. A peer has one live offer; the others are
-/// earlier offers kept so a late re-drive or withdrawal still finds its record. More than a
-/// user can place and withdraw in the time an offer is kept for.
+/// Offers remembered per peer, so that a late re-drive or withdrawal still finds its
+/// record. More than a user can place and withdraw in the time an offer is kept for.
 const INCOMING_OFFERS_PER_PEER: usize = 16;
 
-/// Offers the user hung up on, per peer. No session learns whether the peer read what it sent
-/// before its connection failed. So every session of the peer sends a `Withdraw` for each, once,
-/// for as long as the peer's prompt can still be open.
+/// Offers the user hung up on, per peer. A session cannot tell whether the peer read what
+/// it sent before its connection failed. So every session of the peer sends each
+/// `Withdraw` once, for as long as the peer's prompt can still be open.
 #[derive(Clone, Default)]
 pub(crate) struct WithdrawnOffers {
     inner: Arc<StdMutex<HashMap<PublicKey, Vec<Withdrawal>>>>,
@@ -155,10 +153,8 @@ struct IncomingOfferRecord {
     offer: IncomingOffer,
 }
 
-/// The callee's record of each peer's offers: one deadline per offer, from the
-/// first time any session of the peer received its `Hello`, kept across
-/// re-drives, prompt transfers and deferred candidates. It also decides when the peer's next
-/// offer may ask the user (see [`PromptLimits`]).
+/// The callee's record of each peer's offers. An offer keeps the deadline from its first
+/// `Hello` across re-drives, prompt transfers and deferred candidates.
 #[derive(Clone, Default)]
 pub(crate) struct IncomingOffers {
     limits: PromptLimits,
@@ -166,9 +162,8 @@ pub(crate) struct IncomingOffers {
 }
 
 impl IncomingOffers {
-    /// Records that a `Hello` for `offer_id` arrived and returns the offer. The
-    /// first receipt fixes the deadline at `HELLO_TIMEOUT` from now; a later
-    /// receipt of the same offer returns that deadline unchanged.
+    /// Records a `Hello` for `offer_id`. The first receipt fixes the deadline at
+    /// `HELLO_TIMEOUT` from now.
     pub(crate) fn receive(&self, peer: PublicKey, offer_id: u64) -> IncomingOffer {
         self.upsert(peer, offer_id, |_| {})
     }

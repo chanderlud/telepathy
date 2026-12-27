@@ -1,11 +1,4 @@
-//! WASM-specific benchmarks for core audio operations.
-//!
-//! These benchmarks measure the per-frame cost of the four key operations used
-//! in the production audio pipeline:
-//! - SEA codec encode
-//! - SEA codec decode
-//! - nnnoiseless denoise
-//! - rubato resample
+//! Cost per frame of the codec, the denoiser and the resampler on the web.
 //!
 //! Run with:
 //!
@@ -38,7 +31,6 @@ mod wasm_benches {
 
     use self::common::{dummy_float_frame, dummy_int_frame};
 
-    /// Benchmarks SEA encoding of a single 48kHz mono frame (480 i16 samples).
     #[wasm_bindgen_bench]
     pub fn bench_encode(c: &mut Criterion) {
         let src = dummy_int_frame();
@@ -65,7 +57,6 @@ mod wasm_benches {
         });
     }
 
-    /// Benchmarks SEA decoding of a single frame back to 480 i16 samples.
     #[wasm_bindgen_bench]
     pub fn bench_decode(c: &mut Criterion) {
         let header = SeaFileHeader {
@@ -78,7 +69,6 @@ mod wasm_benches {
 
         let mut decoder = SeaDecoder::new(header).expect("SeaDecoder::new");
 
-        // Pre-encode a realistic frame to obtain representative encoded bytes.
         let src = dummy_int_frame();
         let frame: [i16; FRAME_SIZE] = src[..FRAME_SIZE].try_into().expect("FRAME_SIZE slice");
         let mut encoder =
@@ -101,7 +91,6 @@ mod wasm_benches {
         });
     }
 
-    /// Benchmarks nnnoiseless denoising of a single 48kHz frame (480 f32 samples).
     #[wasm_bindgen_bench]
     pub fn bench_denoise(c: &mut Criterion) {
         let mut src = dummy_float_frame();
@@ -121,7 +110,6 @@ mod wasm_benches {
         });
     }
 
-    /// Benchmarks rubato resampling for a realistic 44.1kHz↔48kHz ratio.
     #[wasm_bindgen_bench]
     pub fn bench_resample(c: &mut Criterion) {
         let input_rate = 44_100;

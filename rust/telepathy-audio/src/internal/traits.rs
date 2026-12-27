@@ -1,24 +1,3 @@
-//! Audio input/output traits and platform-specific implementations.
-//!
-//! This module defines the core traits for audio input and output operations,
-//! along with platform-specific implementations using ring buffers and web audio.
-//!
-//! ## Traits
-//!
-//! - [`AudioInput`] - Trait for reading audio samples from a source
-//! - [`AudioOutput`] - Trait for writing audio samples to a destination
-//!
-//! ## Implementations
-//!
-//! - [`RingBufferInput`] - Lock-free ring buffer input for native platforms (uses rtrb)
-//! - [`RingBufferOutput`] - Lock-free ring buffer output for native platforms (uses rtrb)
-//! - `WebOutput` - Shared buffer output for WASM (uses `Arc<Mutex<Vec<f32>>>`)
-//!
-//! ## Buffer Size
-//!
-//! [`CHANNEL_SIZE`] (2,400 samples) defines the buffer capacity for audio buffers.
-//! At 48kHz, this represents 50ms of audio data.
-
 use crate::error::Error;
 use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
@@ -27,78 +6,36 @@ use std::time::Duration;
 #[cfg(target_family = "wasm")]
 use wasm_sync::{Condvar, Mutex};
 
-/// Buffer size for audio data (2,400 samples).
-///
-/// This value is used as the capacity for:
-/// - Native: rtrb ring buffer capacity (input and output)
-/// - WASM: WebOutput shared buffer maximum size
-///
-/// At 48kHz sample rate, this represents 50ms of audio (2400 / 48000 = 0.05s).
+/// Samples in an input ring, 50 ms at 48 kHz. Output rings hold four times as
+/// many.
 pub const CHANNEL_SIZE: usize = 2_400;
 
-/// Longest time [`RingBufferInput::read_into`] parks before it re-checks the
-/// ring for samples and for an abandoned producer.
-///
-/// Producers notify after every write and on drop, so the bound only matters
-/// when a notification is lost: it then costs one poll instead of parking the
-/// processor thread forever.
+/// Longest time [`RingBufferInput::read_into`] parks before it checks the ring
+/// again. Producers notify without the mutex, so a notification can be lost.
 const READ_WAIT_BOUND: Duration = Duration::from_millis(50);
 
-/// Trait for reading audio samples from an input source.
 pub trait AudioInput {
-    /// Attempts to fill `dst` with samples.
-    ///
-    /// Returns:
-    /// - `Ok(n)`: number of samples written (0 means end-of-stream)
-    /// - `Err(_)`: an error occurred during reading
+    /// Fills `dst` as far as it can and returns the number of samples written.
+    /// Zero means the end of the stream.
     fn read_into(&mut self, dst: &mut [f32]) -> Result<usize, Error>;
 }
 
-/// Trait for writing audio samples to an output destination.
 pub trait AudioOutput {
     /// Returns true if pushing more audio would overflow / backlog too much.
     fn is_full(&self) -> bool;
 
-    /// Writes as many samples as it can.
-    /// Returns how many samples were dropped (loss).
+    /// Writes as many samples as it can and returns how many it dropped.
     fn write_samples(&mut self, samples: &[f32]) -> Result<usize, Error>;
 }
 
-/// Lock-free ring buffer audio input for native platforms.
-///
-/// Uses `rtrb::Consumer` with the chunks API for efficient bulk reads,
-/// reducing per-sample overhead compared to channel-based approaches.
-///
-/// ## Blocking Behavior
-///
-/// The `read_into` implementation blocks using a `Condvar` when insufficient
-/// samples are available. This is appropriate for the non-real-time processor
-/// thread and prevents busy-waiting. The producer (audio stream callback)
-/// notifies the condvar after each write, ensuring low-latency wakeup.
-///
-/// ## EOF Detection
-///
-/// When the producer is dropped, `is_abandoned()` returns `true`, signaling
-/// end-of-stream. The reader never relies on a notification to observe it:
-/// each wait is bounded by [`READ_WAIT_BOUND`] and is followed by a re-check,
-/// so a notification that lands before the producer is abandoned, or between
-/// the reader's check and its wait, delays EOF by at most one bound.
+/// Reads from a ring that the device callback fills. A read blocks until it can
+/// fill `dst` and returns zero once the producer is dropped.
 pub struct RingBufferInput {
-    /// The consumer end of the ring buffer for audio samples.
     consumer: rtrb::Consumer<f32>,
 
-    /// Condvar for signaling when new samples are available.
-    ///
-    /// The producer (audio stream callback) calls `notify_one()` after writing
-    /// samples. The consumer waits on this condvar when the ring buffer doesn't
-    /// have enough samples available.
     notify: Arc<Condvar>,
 
-    /// Mutex required for condvar wait protocol.
-    ///
-    /// This is a dummy mutex (contains no data) used solely to satisfy the
-    /// condvar API requirements. The actual synchronization is handled by the
-    /// lock-free ring buffer.
+    /// Holds no data. The condvar needs a mutex to wait on.
     mutex: Mutex<()>,
 }
 
@@ -114,24 +51,19 @@ impl RingBufferInput {
 
 impl AudioInput for RingBufferInput {
     fn read_into(&mut self, dst: &mut [f32]) -> Result<usize, Error> {
-        // block until enough slots are available
         let target = dst.len();
         loop {
             let available = self.consumer.slots();
             if available >= target {
-                break; // there are enough slots available
+                break;
             } else if self.consumer.is_abandoned() {
                 return Ok(0); // EOF
             }
             let guard = self.mutex.lock().unwrap();
-            // Bounded so that a lost wake-up costs one poll (audio-1).
             drop(self.notify.wait_timeout(guard, READ_WAIT_BOUND).unwrap());
         }
-        // read at most the number of samples that will fit in dst
         let chunk = self.consumer.read_chunk(target)?;
-        // written will be <= dst.len()
         let written = chunk.len();
-        // copy samples into dst, consuming chunk
         for (i, o) in chunk.into_iter().zip(dst) {
             *o = i;
         }
@@ -139,37 +71,13 @@ impl AudioInput for RingBufferInput {
     }
 }
 
-/// Lock-free ring buffer audio output for native platforms.
-///
-/// Uses `rtrb::Producer` with the chunks API (`write_chunk_uninit()`) for
-/// efficient bulk writes, eliminating per-sample overhead compared to
-/// channel-based approaches.
-///
-/// ## Non-blocking Behavior
-///
-/// Unlike [`RingBufferInput`], this output is fully non-blocking and does not
-/// use a `Condvar`. When the ring buffer is full, samples are simply dropped
-/// rather than blocking the producer thread. This is the correct behavior for
-/// audio output: it is better to drop samples than to block the processor
-/// thread and cause cascading latency.
-///
-/// ## Chunk-based Writes
-///
-/// The `write_samples` implementation uses `write_chunk_uninit()` to acquire a
-/// contiguous writable region, then fills it using `fill_from_iter()`. The chunk
-/// is automatically committed when dropped, requiring only 1-2 atomic operations
-/// regardless of sample count.
+/// Writes to a ring that the device callback drains. Samples that do not fit are
+/// dropped, because waiting for room would add latency.
 pub struct RingBufferOutput {
-    /// The producer end of the ring buffer for audio samples.
     producer: rtrb::Producer<f32>,
 }
 
 impl RingBufferOutput {
-    /// Creates a new `RingBufferOutput` wrapping the given producer.
-    ///
-    /// # Arguments
-    ///
-    /// * `producer` - The producer end of an `rtrb::RingBuffer<f32>`
     pub fn new(producer: rtrb::Producer<f32>) -> Self {
         Self { producer }
     }
@@ -300,18 +208,8 @@ mod tests {
         assert_eq!(read, 0);
     }
 
-    /// audio-1 (network race audit, 2026-12-18): a reader that re-parks after a
-    /// wake-up delivered *before* its producer is abandoned is never woken
-    /// again, although the producer is gone.
-    ///
-    /// `Drop for RingBufferSender` runs `notify_one()` in its body and only
-    /// then drops the `producer` field, which is what sets `is_abandoned()`.
-    /// A woken reader that re-checks in between sees no data and a live
-    /// producer and parks again; nothing notifies it afterwards, so the input
-    /// processor thread stays parked for the rest of the process. The test
-    /// reproduces that interleaving with the gap widened: the reader is
-    /// woken, settles back onto the condvar, and only then is the producer
-    /// abandoned, exactly the order the drop produces.
+    /// Widens the gap between the wake-up and the abandon that audio-1 in
+    /// docs/findings/2026-12-18-network-race-audit/audio.md describes.
     #[test]
     fn ring_buffer_input_reader_woken_before_abandon_still_reaches_eof() {
         let (producer, consumer) = RingBuffer::<f32>::new(480);
@@ -326,11 +224,10 @@ mod tests {
         // The reader has no data and parks. Whether or not it is parked yet,
         // it is parked by the time the producer is abandoned below.
         thread::sleep(Duration::from_millis(100));
-        // Step one of `Drop for RingBufferSender`: notify_one(). The woken
-        // reader finds `slots() < 480` and `is_abandoned() == false` and parks.
+        // The woken reader finds no samples and a live producer, and parks again.
         notify.notify_one();
         thread::sleep(Duration::from_millis(100));
-        // Step two: the `producer` field is dropped. No notification follows.
+        // No notification follows.
         drop(producer);
 
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -353,12 +250,8 @@ mod tests {
         );
     }
 
-    /// audio-1, drop path: dropping the real input sender wakes a reader that
-    /// is parked *without* a bound, and the producer is abandoned when it
-    /// wakes. A drop that stopped notifying would leave this reader parked and
-    /// make every teardown wait out `READ_WAIT_BOUND`. The order inside the
-    /// drop (abandon, then notify) cannot be forced from outside; the
-    /// bounded-wait test above covers a notification that arrives too early.
+    /// The reader parks without a bound, so it stays parked if the drop does not
+    /// notify.
     #[test]
     fn dropping_the_input_sender_wakes_a_parked_reader_at_end_of_stream() {
         use crate::io::input::RingBufferSender;
@@ -368,7 +261,6 @@ mod tests {
         let gate = Arc::new(Mutex::new(false));
         let mut sender = RingBufferSender::new(producer, notify.clone());
 
-        // Prove the sender is live: a write reaches the consumer.
         sender.write(4, [0.5_f32; 4].into_iter());
         assert_eq!(consumer.slots(), 4);
 

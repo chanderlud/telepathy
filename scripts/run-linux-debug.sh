@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-# Runs the app on Linux headlessly (Xvfb + software GL + a private D-Bus
-# session), exposing DTD for the dart-mcp-server and enabling the Flutter
-# driver extension for automated QA.
-#
-# A gnome-keyring daemon is started inside the D-Bus session when available
-# (the app's secure storage aborts startup when the Secret Service is
-# unreachable). Set GNOME_KEYRING_DAEMON to override the daemon path.
+# Runs the app headlessly and exposes DTD for the Dart MCP server. Without a Secret
+# Service the app keeps its profiles only in memory, so this starts gnome-keyring when
+# it is installed. GNOME_KEYRING_DAEMON overrides its path.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

@@ -47,9 +47,8 @@ steps:
         expect_ack:
           ok: true
 
-  # --- Alice calls during the glare, then hangs up while Bob's prompt is
-  # open. Prompt cancellation must become visible only after Bob's pending
-  # slot is released, so an immediate room join cannot hit CallAlreadyActive. ---
+  # --- Alice calls during the glare and hangs up while Bob's prompt is open. The prompt
+  # may only be cancelled after Bob's slot is free, or the room join can fail. ---
   - actor: alice
     send:
       cmd: start_call

@@ -17,10 +17,8 @@ pub(crate) use crate::types::{
     VideoSessionIdentity, VideoSource, VideoTerminalReason,
 };
 
-/// Revision of the video control body and the media preamble.
-///
-/// The [VideoEnvelope] around each control never changes. A peer that receives a body revision
-/// it cannot read rejects or ends only that video session.
+/// Revision of the video control body and the media preamble. A peer that cannot read a
+/// revision rejects or ends only that video session.
 pub(crate) const VIDEO_PROTOCOL_REVISION: u8 = 1;
 pub(crate) const VIDEO_CONTROL_MAX_LENGTH: usize = 512;
 pub(crate) const VIDEO_PREAMBLE_MAX_LENGTH: usize = 512;
@@ -126,11 +124,8 @@ enum Claim {
     },
 }
 
-/// The video sessions shared with one peer.
-///
-/// Each peer may hold one session per role and source at a time, so both peers can share a
-/// display at once. A session keeps its place until its worker has joined, and every session
-/// reports exactly one terminal event.
+/// The video sessions shared with one peer, at most one per role and source. A session
+/// keeps its place until its worker has joined, and reports exactly one terminal event.
 #[derive(Debug)]
 pub(crate) struct VideoSessions {
     peer_id: String,
@@ -211,9 +206,9 @@ impl VideoSessions {
         }
     }
 
-    /// Resolves once no stopping session holds the place of a share received from
-    /// `source`. A peer can stop one share and offer the next before the first one's
-    /// player has exited.
+    /// Waits while a stopping session still holds the place of a share received from
+    /// `source`. A peer can offer the next share before the first one's player has
+    /// exited.
     pub(crate) async fn receiver_vacated(&self, source: VideoSource) {
         let stopping = {
             let sessions = self.sessions.lock().await;
@@ -332,10 +327,8 @@ impl VideoSessions {
         .await
     }
 
-    /// Stops one session and waits until its worker has joined.
-    ///
-    /// The first caller receives the terminal event. Callers that arrive while the session is
-    /// already stopping wait for the same join and receive None.
+    /// Stops one session and waits until its worker has joined. Only the first caller
+    /// receives the terminal event.
     pub(crate) async fn stop(
         &self,
         session_id: VideoSessionId,
@@ -344,9 +337,8 @@ impl VideoSessions {
         self.stop_where(session_id, |_| true, reason).await
     }
 
-    /// Tells one session to stop. Returns None if there is no such session. The caller
-    /// decides whether to wait for the worker, which can take as long as its process
-    /// takes to exit.
+    /// Tells one session to stop. The caller decides whether to wait for the worker,
+    /// which takes as long as its process takes to exit.
     pub(crate) async fn begin_stop(
         &self,
         session_id: VideoSessionId,
@@ -617,11 +609,9 @@ impl VideoControl {
     }
 }
 
-/// The stable wire frame for video controls.
-///
-/// Never change these fields. Evolve [VideoMessage] and bump [VIDEO_PROTOCOL_REVISION] instead:
-/// the session identity and the opens-session flag stay readable to every peer, so a peer that
-/// cannot read a body can still reject that offer or end that session without ending the call.
+/// The wire frame for video controls. Never change these fields. Evolve [VideoMessage]
+/// and bump [VIDEO_PROTOCOL_REVISION] instead, so that a peer that cannot read a body can
+/// still reject that offer or end that session without ending the call.
 #[derive(Readable, Writable, Clone, PartialEq, Eq)]
 pub(crate) struct VideoEnvelope {
     session_id: VideoSessionId,

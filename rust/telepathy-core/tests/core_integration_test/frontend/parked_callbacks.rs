@@ -1,11 +1,6 @@
-//! A frontend that stops answering a callback holds no backend resource. Each
-//! test parks one observation inside the frontend (the statistics post, a chat
-//! delivery or the terminal `CallEnded`) and requires the call slot, the call
-//! controller and `shutdown()` to make progress without it.
-//!
-//! Findings: call-video-1 (docs/findings/2026-12-18-network-race-audit/call-video.md),
-//! call-video-2-1 (call-video-2.md), room-media-1 (room-media.md) and
-//! session-3 (session.md).
+//! A frontend that stops answering a callback holds no backend resource. The findings are
+//! in docs/findings/2026-12-18-network-race-audit/ (call-video.md, call-video-2.md,
+//! room-media.md and session.md).
 
 use crate::common::{
     CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, Observe,
@@ -26,23 +21,12 @@ use telepathy_core::types::Contact;
 use telepathy_core::types::{CallState, CodecConfig};
 use tokio::time::timeout;
 
-/// The observation a [`CallbackPark`] holds inside the frontend.
 #[derive(Clone, Copy)]
 enum ParkedCallback {
-    /// `statistics_collector` awaits `post(...)` inline in its
-    /// `update_interval` arm, so a parked `post` keeps the collector from
-    /// observing its cancellation; `CallAudio::stop` then blocks on the
-    /// statistics join inside `run_direct_call`, before `call_handshake`
-    /// releases the call slot.
     Statistics,
-    /// `call_controller` awaits `message_received` inline in its `select!`
-    /// loop, so a parked chat delivery keeps the loop from reading the peer's
-    /// `Goodbye` or observing `end_call` and `stop_session`; the call slot
-    /// stays `ActiveDirect` until the frontend answers.
     MessageReceived,
 }
 
-/// Parks one observation once armed, until released.
 #[derive(Clone)]
 struct CallbackPark {
     callback: ParkedCallback,
@@ -63,8 +47,6 @@ impl CallbackPark {
         self.armed.store(true, Relaxed);
     }
 
-    /// An observation hook that resolves at once until the park is armed, then
-    /// waits at the gate.
     fn hook<A>(&self) -> Observe<A> {
         let park = self.clone();
         observe(move |_| {
@@ -91,8 +73,6 @@ impl CallbackPark {
     }
 }
 
-/// Releases the park when the test unwinds, so a failing assertion never leaves
-/// the session task pinned on the statistics join while the shutdown guard runs.
 struct ReleaseOnDrop(CallbackPark);
 
 impl Drop for ReleaseOnDrop {
@@ -101,10 +81,7 @@ impl Drop for ReleaseOnDrop {
     }
 }
 
-/// Both clients of one parked-chat call, in the state finding `call-video-2-1`
-/// needs: Alice and Bob `Connected`, Alice's `message_received` park armed and
-/// her controller inside the callback. Dropping it releases the park first so a
-/// failed assertion never pins the shutdown that follows.
+/// A call in which Alice's frontend is parked inside `message_received`.
 struct ParkedChatCall {
     client_a: ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>,
     client_b: ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>,
@@ -203,8 +180,6 @@ impl ParkedChatCall {
         wait_for_connected(&call.call_states_a, "alice connects").await;
         wait_for_connected(&call_states_b, "bob connects").await;
 
-        // Park Alice's chat delivery, then have Bob send one line so Alice's
-        // controller is inside `message_received` before anything else happens.
         call.park_a.arm();
         let mut chat =
             call.client_b
@@ -269,25 +244,6 @@ fn is_call_ended(state: &CallState) -> bool {
     matches!(state, CallState::CallEnded(..))
 }
 
-/// Finding `call-video-1`
-/// (docs/findings/2026-12-18-network-race-audit/call-video.md#call-video-1).
-///
-/// Mechanism: `run_direct_call` awaits `audio.stop()` before `call_handshake`
-/// releases the call slot, and `CallAudio::stop` joins the statistics collector,
-/// whose loop awaits `callback.post(...)` inline. A frontend that stops answering
-/// `post` therefore pins the whole call teardown after the controller has exited:
-/// the slot stays `ActiveDirect`, no `CallEnded` is delivered, and every later
-/// call on the client fails with `CallAlreadyActive`.
-///
-/// Interleaving forced by the test:
-/// 1. Alice and Bob reach `Connected`.
-/// 2. Alice's statistics collector is parked inside `post` (observable via
-///    `entered`), so it can no longer observe its cancellation.
-/// 3. Bob hangs up. Alice's controller reads the `Goodbye` and returns
-///    (`call_controller_result`); her teardown then parks on the statistics join.
-/// 4. Within a bounded window Alice must observe `CallEnded` and her slot must
-///    be idle. On the current code neither happens and a redial fails with
-///    `CallAlreadyActive`.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_audit_call_video_parked_statistics_post_pins_call_teardown() {
     init_test_tracing();
@@ -346,15 +302,11 @@ async fn race_audit_call_video_parked_statistics_post_pins_call_teardown() {
     wait_for_connected(&call_states_a, "alice connects").await;
     wait_for_connected(&call_states_b, "bob connects").await;
 
-    // Park Alice's statistics collector inside `post` so it cannot observe its
-    // cancellation once the call ends.
     park_a.arm();
     tokio::time::timeout(Duration::from_secs(10), park_a.gate.wait_entered())
         .await
         .expect("alice's statistics collector parks inside `post` once armed");
 
-    // Bob hangs up; Alice's controller exits on the Goodbye and her teardown
-    // blocks on the statistics join with the slot still held.
     client_b.telepathy.end_call().await;
     wait_for_log_line(
         &["call_controller_result"],
@@ -362,7 +314,6 @@ async fn race_audit_call_video_parked_statistics_post_pins_call_teardown() {
     )
     .await;
 
-    // Bounded window for the terminal state the frontend needs.
     let window = Duration::from_secs(3);
     let deadline = tokio::time::Instant::now() + window;
     loop {
@@ -406,35 +357,16 @@ async fn assert_call_slot_idle_after_teardown(
     }
 }
 
-/// Finding `call-video-2-1`
-/// (docs/findings/2026-12-18-network-race-audit/call-video-2.md#call-video-2-1).
-///
-/// Mechanism: `call_controller` awaits `callbacks.message_received(..)` inline
-/// inside its `select!` loop. While the frontend answers that callback, the loop
-/// reads neither the peer's `Goodbye` nor `end_call`/`stop_session`, so the call
-/// slot stays `ActiveDirect` and no `CallEnded` is delivered.
-///
-/// Interleaving forced by the test:
-/// 1. Alice and Bob reach `Connected`.
-/// 2. Alice's `message_received` park is armed; Bob sends one chat line, and
-///    Alice's controller enters the callback (observable via `entered`).
-/// 3. Bob hangs up; his `end_call` returns once his own slot is released, so his
-///    `Goodbye` is on the wire.
-/// 4. Within a bounded window Alice must observe `CallEnded` and her slot must be
-///    idle. On the current code neither happens: the loop is still parked on the
-///    chat callback with the `Goodbye` unread behind it.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_audit_call_video_parked_message_received_pins_call_controller() {
     init_test_tracing();
     let call = ParkedChatCall::enter("remote-hangup").await;
 
-    // Bob hangs up. His own teardown completes and releases his slot, so his
-    // `Goodbye` has been written; Alice's loop cannot read it while parked.
+    // Bob's `end_call` returns once his slot is released, so his `Goodbye` was written.
     tokio::time::timeout(Duration::from_secs(10), call.client_b.telepathy.end_call())
         .await
         .expect("bob's hang-up returns once his slot is released");
 
-    // Bounded window for the terminal state the frontend needs.
     let window = Duration::from_secs(3);
     let deadline = tokio::time::Instant::now() + window;
     loop {
@@ -455,52 +387,22 @@ async fn race_audit_call_video_parked_message_received_pins_call_controller() {
     call.finish();
 }
 
-/// Finding `call-video-2-1`, local hang-up surface.
-///
-/// With Alice's controller parked on `message_received`, her own `end_call`
-/// cannot be observed by the loop. `TelepathyHandle::end_call` bounds its own
-/// wait with `END_CALL_SLOT_RELEASE_TIMEOUT` (5 s) and returns with the slot
-/// still `ActiveDirect`: the user left the call screen, but every later call
-/// fails with `CallAlreadyActive`. The test requires the slot to be idle once
-/// `end_call` returns.
+/// `end_call` returns after `END_CALL_SLOT_RELEASE_TIMEOUT` even while the slot is held,
+/// so the test has to check the slot.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_audit_call_video_parked_message_received_pins_end_call() {
     init_test_tracing();
     let call = ParkedChatCall::enter("local-hangup").await;
 
-    // Alice hangs up herself. The permit is stored, but the loop that polls
-    // `end_call_requested` is parked inside the chat callback.
     tokio::time::timeout(Duration::from_secs(20), call.client_a.telepathy.end_call())
         .await
         .expect("alice's end_call returns (bounded by END_CALL_SLOT_RELEASE_TIMEOUT)");
 
-    // `end_call` returns as soon as `wait_for_release` sees the slot idle; a
-    // slot still held here means the hang-up never reached the controller.
     call.wait_for_slot_idle_a("alice").await;
 
     call.finish();
 }
 
-/// Finding `room-media-1`.
-///
-/// Mechanism: `RoomController::run` releases every resource in
-/// `cleanup_room_controller` (room generation cleared, call slot released) and only
-/// then awaits `callbacks.call_state(CallEnded)` from the controller task itself.
-/// `RoomJoins::join_controllers` awaits that task, so `TelepathyHandle::shutdown`
-/// waits for the frontend to answer a terminal observation it no longer has any
-/// reason to wait for. In Flutter `call_state` is a Dart future, and shutdown is
-/// exactly when Dart may stop answering (see
-/// docs/solutions/runtime-errors/manager-stopped-callback-pins-teardown-2026-12-01.md,
-/// which fixed the same shape for `ManagerState::Stopped`).
-///
-/// Interleaving forced by this test:
-/// 1. The room input task panics on its first read, which is a terminal outcome;
-///    the controller cleans up and delivers `CallEnded`, which the harness parks.
-/// 2. The precondition asserts the slot is already Idle (ownership is released).
-/// 3. `shutdown()` runs on its own task with the callback still parked.
-///
-/// Expected: shutdown completes; the parked observation holds no resource.
-/// Observed on current code: shutdown stays pending until the park is released.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_audit_room_media_shutdown_pinned_by_parked_room_call_ended() {
     init_test_tracing();
@@ -524,7 +426,6 @@ async fn race_audit_room_media_shutdown_pinned_by_parked_room_call_ended() {
         .await,
     );
 
-    // Step 1: a terminal room outcome whose CallEnded delivery is parked.
     timeout(Duration::from_secs(15), client.telepathy.join_room(vec![]))
         .await
         .expect("join_room must return while CallEnded is parked")
@@ -533,14 +434,12 @@ async fn race_audit_room_media_shutdown_pinned_by_parked_room_call_ended() {
         .await
         .expect("the controller must reach its terminal CallEnded delivery");
 
-    // Step 2: backend ownership is fully released before the parked observation.
     wait_for_slot_idle(&client, "none").await;
     assert!(
         client.telepathy.current_room_generation().await.is_none(),
         "precondition: the room generation must already be cleared"
     );
 
-    // Step 3: shutdown must not wait for the parked observation.
     let shutdown = {
         let client = Arc::clone(&client);
         tokio::spawn(async move { client.telepathy.shutdown().await })
@@ -579,14 +478,6 @@ async fn race_audit_room_media_shutdown_pinned_by_parked_room_call_ended() {
     );
 }
 
-/// session-3: Session workers await frontend callbacks inline (`CallEnded` in
-/// `call_handshake`, `Inactive` in `emit_inactive`) and the manager drain joins
-/// every session worker before it closes the directory and endpoint. A
-/// frontend that stops answering `call_state` therefore pins `shutdown()`:
-/// the backend's own teardown never completes, the endpoint stays open and the
-/// Dart `shutdown` future never resolves — the invariant the `Stopped` fix
-/// (state_lifecycle-1) established for manager callbacks, broken on the session
-/// worker path.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_audit_session_shutdown_waits_for_parked_call_ended_callback() {
     init_test_tracing();
@@ -637,8 +528,6 @@ async fn race_audit_session_shutdown_waits_for_parked_call_ended_callback() {
         .expect("client_a starts the call");
     wait_for_connected(&call_states_a, "audit shutdown: caller connected").await;
 
-    // B hangs up: A's controller exits, the slot is released, and the terminal
-    // `CallEnded` callback parks inside A's session worker.
     tokio::time::timeout(Duration::from_secs(15), client_b.telepathy.end_call())
         .await
         .expect("client_b end_call returns");
@@ -651,9 +540,6 @@ async fn race_audit_session_shutdown_waits_for_parked_call_ended_callback() {
         "precondition: the slot is released while the CallEnded callback is parked",
     );
 
-    // Expected: `shutdown()` completes without the frontend answering.
-    // Observed: the manager drain joins the session worker, which is parked in
-    // the callback, so `shutdown()` never returns.
     let shutdown_a = client_a.telepathy.shutdown();
     tokio::pin!(shutdown_a);
     let completed_within_bound = tokio::time::timeout(Duration::from_secs(5), &mut shutdown_a)

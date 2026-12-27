@@ -1,10 +1,8 @@
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
-/// Draws the hover and press tint over [child] for the given [states],
-/// clipped to [borderRadius]. Components that pad their hit area beyond
-/// their visible shape (touch targets) use this directly so the tint only
-/// covers the visible part.
+/// Draws the hover and press tint over [child]. Components that pad their hit
+/// area use it directly, so the tint covers only the visible part.
 class TpStateOverlay extends StatelessWidget {
   const TpStateOverlay({
     super.key,

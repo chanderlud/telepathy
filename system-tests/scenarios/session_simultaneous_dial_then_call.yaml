@@ -47,11 +47,8 @@ steps:
         expect_ack:
           ok: true
 
-  # --- call during the glare window: Alice's Hello can land on a listener
-  # session that Bob's own dial then replaces. Bob's accept prompt must
-  # survive the collision (it transfers to the winning session), so his
-  # accept_call resolves against a live request_id instead of failing with
-  # "unknown accept_call request_id" (the original system-test failure). ---
+  # --- call during the glare: Bob's own dial can replace the session that Alice's call
+  # arrived on. His prompt must survive that, or accept_call fails. ---
   - actor: alice
     send:
       cmd: start_call

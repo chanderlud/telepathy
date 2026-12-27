@@ -29,9 +29,8 @@ fn mock_host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
     )
 }
 
-/// Polls the authoritative call-state transcript (the same bounded poll the harness
-/// `wait_for_connected` uses; the transcript has no notification channel) for a state
-/// recorded at or after `baseline` that satisfies `predicate`. Returns its index.
+/// Returns the index of the first state at or after `baseline` that satisfies
+/// `predicate`.
 async fn wait_for_call_state_after(
     call_states: &Arc<Mutex<Vec<CallState>>>,
     baseline: usize,
@@ -62,44 +61,9 @@ fn is_call_ended(state: &CallState) -> bool {
     matches!(state, CallState::CallEnded(..))
 }
 
-/// Finding `call_negotiation-1`
-/// (docs/findings/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-1).
-///
-/// Mechanism: `SessionState::end_call` is a `Notify` whose permit outlives the call it
-/// was raised for. `TelepathyHandle::end_call` snapshots the slot, calls
-/// `session_state.end_call.notify_one()` and waits for the slot release. The only
-/// consumers of that permit are `negotiate_outgoing_call` (while awaiting `HelloAck`),
-/// `handle_outgoing_hello_response` (while holding a `HelloAck`) and `call_controller`
-/// (while the call is running). Between `call_controller` returning and
-/// `call_handshake` releasing the slot, `call()` joins video/audio/statistics with the
-/// slot still `ActiveDirect`; an `end_call` in that window stores a permit nobody
-/// drains, and the next call on the same session is torn down by it: the negotiation
-/// selects `end_call.notified()` before any `HelloAck`, or `call_controller` delivers
-/// `Connected` against the stale permit and returns `Silent`. Either way the caller's
-/// frontend gets no `CallEnded` and no `Connected` for the new call.
-///
-/// Interleaving forced by the test:
-/// 1. Alice calls Bob; Bob accepts; both reach `Connected`.
-/// 2. Alice's input device is slow to close (an input close gate), so her call teardown
-///    holds the slot after the controller exits.
-/// 3. Bob hangs up. Alice's `call_controller` logs `call_controller_result` and
-///    returns; her slot is asserted still `ActiveDirect`.
-/// 4. Alice presses hang-up too: `end_call` is polled once (`timeout(Duration::ZERO)`)
-///    so its synchronous prefix runs — `end_call.notify_one()` latches the permit — and
-///    it is confirmed pending on `wait_for_release`.
-/// 5. The gate is released; the first call's teardown completes (slot idle, no
-///    `CallEnded` because Alice hung up) and `end_call` returns.
-/// 6. Alice calls Bob again on the same session; Bob's second prompt is accepted.
-///
-/// Fails on current code at `wait_for_call_state_after(&call_states_a, .., is_connected,
-/// ..)`: the caller never reaches `Connected` (her transcript after the baseline is
-/// empty); Bob is prompted, may see `Connected`, and then gets the stale-permit goodbye.
-///
-/// Fix direction: bind the hang-up signal to one call. Either drain the `end_call`
-/// permit when a call starts (in `call_handshake` before `call()` / at the top of
-/// `negotiate_outgoing_call`, like `discard_stale_room_start_call`), or replace the
-/// `Notify` with a per-call token the controller polls and `end_call` resolves against
-/// the slot generation it snapshotted.
+/// Finding `call_negotiation-1`: Alice hangs up after her controller has returned and
+/// before her slot is released, when nothing consumes the hang-up. It must not end her
+/// next call.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_call_silently() {
     init_test_tracing();
@@ -147,7 +111,6 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
     client_a.telepathy.start_session(&contact_b).await;
     wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    // First call: both sides connect.
     client_a
         .telepathy
         .start_call(&contact_b)
@@ -158,8 +121,8 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
     wait_for_connected(&call_states_a, "alice connects").await;
     wait_for_connected(&call_states_b, "bob connects").await;
 
-    // Bob hangs up. Alice's controller observes the goodbye and returns; her
-    // teardown then waits for her input device to close, with the slot still held.
+    // Alice's teardown then waits for her input device to close, with the slot still
+    // held.
     client_b.telepathy.end_call().await;
     wait_for_log_line(
         &["call_controller_result"],
@@ -173,9 +136,7 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
         "precondition: alice's slot is still held while her call teardown is parked"
     );
 
-    // Alice hangs up at the same moment. The first poll runs `end_call`'s synchronous
-    // prefix (`end_call.notify_one()` latches a permit nobody polls anymore) and must
-    // then block on `wait_for_release`, since the slot is still `ActiveDirect`.
+    // The first poll raises the hang-up, which no controller listens for any more.
     let mut end_call_a = Box::pin(client_a.telepathy.end_call());
     assert!(
         tokio::time::timeout(Duration::ZERO, end_call_a.as_mut())
@@ -184,8 +145,7 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
         "precondition: end_call must block while the parked call still owns the slot"
     );
 
-    // Let the first call finish tearing down: slot idle, end_call returns. Alice hung up
-    // before the call released its slot, so she needs no notice that it ended.
+    // Alice hung up before the call released its slot, so she hears no `CallEnded`.
     close_gate_a.release();
     tokio::time::timeout(Duration::from_secs(10), end_call_a)
         .await
@@ -197,7 +157,6 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
             .any(is_call_ended)
     );
 
-    // Second call on the very same session: the stale permit must not end it.
     let baseline_a = call_state_snapshot(&call_states_a).len();
     let baseline_b = call_state_snapshot(&call_states_b).len();
     client_a
@@ -232,22 +191,8 @@ async fn race_call_negotiation_end_call_during_remote_hangup_teardown_ends_next_
     client_b.telepathy.shutdown().await;
 }
 
-/// Finding `call_negotiation-3`
-/// (docs/findings/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-3).
-///
-/// Mechanism (fixed): the accept prompt used to be a task whose `JoinHandle`
-/// a dead prompt surfaced as `Err(JoinError)`, returning from the negotiation
-/// with the `PendingIncoming` generation still held. Now the frontend shows
-/// the prompt through a handler; a handler that fails declines the offer at
-/// once, so the caller is rejected and the pending slot is released.
-///
-/// Interleaving forced by the test:
-/// 1. Alice calls Bob. Bob's frontend fails to show every prompt.
-/// 2. The test waits for Alice to hear her call end and asserts Bob's call slot
-///    is idle.
-///
-/// Fails without the decline at `assert_call_slot_idle(&client_b, ..)`: the
-/// slot is still `PendingIncoming` with `direct_peer = Alice`.
+/// Finding `call_negotiation-3`: a prompt that the frontend fails to show declines the
+/// offer, which releases the slot.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot() {
     init_test_tracing();
@@ -329,30 +274,8 @@ async fn race_call_negotiation_crashed_accept_prompt_leaks_pending_incoming_slot
     client_b.telepathy.shutdown().await;
 }
 
-/// Finding `call_negotiation-2`
-/// (docs/findings/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-2).
-///
-/// Mechanism: same latched `SessionState::end_call` permit as `call_negotiation-1`,
-/// raised through the public API while an incoming offer is prompting.
-/// `TelepathyHandle::end_call` accepts a `PendingIncoming` owner and notified
-/// `session_state.end_call`, but the accept-prompt select in `negotiate_incoming_call`
-/// never polled `end_call`: the hang-up was ignored (`end_call` blocked for its full
-/// release timeout with the prompt still ringing), the permit stayed latched, and the
-/// call the user accepted next was torn down by it with no `Connected` and no
-/// `CallEnded` on the callee.
-///
-/// Contract pinned here: `end_call` while an offer rings declines it — the prompt
-/// closes, the caller is rejected, the slot is free when `end_call` returns — and leaves
+/// Finding `call_negotiation-2`: `end_call` while an offer rings declines it, and leaves
 /// nothing behind that could end the next call on the same session.
-///
-/// Interleaving forced by the test:
-/// 1. Alice calls Bob; Bob's accept prompt opens.
-/// 2. Bob calls `end_call`; it must return well inside its 5 s release timeout, with the
-///    prompt cancelled, Bob's slot idle and Alice told the call ended.
-/// 3. Alice calls Bob again on the same session and Bob accepts: both must connect.
-///
-/// On the pre-fix code `end_call` only returned through its timeout, the prompt was
-/// never cancelled, and the accepted call never reached `Connected` on Bob's side.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_silently() {
     init_test_tracing();
@@ -405,9 +328,8 @@ async fn race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_
         .expect("alice starts the call");
     accept_probe_b.wait_opened().await;
 
-    // Bob hangs up on the ringing offer through the public API. It must decline the
-    // offer instead of waiting out END_CALL_SLOT_RELEASE_TIMEOUT (5 s) on a prompt
-    // nobody closes.
+    // Shorter than `END_CALL_SLOT_RELEASE_TIMEOUT` (5 s), after which `end_call` returns
+    // even if the prompt ignored it.
     tokio::time::timeout(Duration::from_secs(3), client_b.telepathy.end_call())
         .await
         .expect("end_call on a ringing offer must decline it and return once the slot is free");
@@ -415,8 +337,7 @@ async fn race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_
         &client_b,
         "bob's pending slot must be released when end_call returns",
     );
-    // The prompt is closed right after the release (release before notify), and the
-    // platform prompt task records it asynchronously.
+    // The slot is released before the prompt closes, so the cancellation can come later.
     tokio::time::timeout(Duration::from_secs(5), accept_probe_b.wait_cancelled())
         .await
         .expect("end_call while the offer rings must close bob's accept prompt");
@@ -429,7 +350,6 @@ async fn race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_
     )
     .await;
 
-    // Second call on the very same session: nothing the hang-up raised may end it.
     // Bob's client holds back prompts from a caller he just declined for two seconds.
     tokio::time::sleep(Duration::from_millis(2_200)).await;
     let baseline_a = call_state_snapshot(&call_states_a).len();
@@ -466,11 +386,9 @@ async fn race_call_negotiation_end_call_during_accept_prompt_ends_accepted_call_
     client_b.telepathy.shutdown().await;
 }
 
-/// Finding `call_negotiation-4`
-/// (docs/findings/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-4).
-///
-/// A pending outgoing offer crosses a real connection replacement. The
-/// winner must re-drive that generation without a terminal event from the loser.
+/// Finding `call_negotiation-4`: a pending outgoing offer crosses a connection
+/// replacement. The winner must re-drive the same generation without a terminal event
+/// from the loser.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_call_negotiation_stale_session_start_call_reports_spurious_already_active() {
     init_test_tracing();
@@ -592,36 +510,9 @@ async fn race_call_negotiation_stale_session_start_call_reports_spurious_already
     client_b.telepathy.shutdown().await;
 }
 
-/// Finding `call_negotiation-5`
-/// (docs/findings/2026-12-01-core-race-hunt/call_negotiation.md#call_negotiation-5).
-///
-/// Mechanism: in a double hang-up both `call_controller`s exit on their own `end_call`
-/// and each writes a plain `Goodbye`. The goodbyes cross, so neither controller reads the
-/// peer's; each lands on the peer's session after its call is over. On the callee side it
-/// is harmless: the caller's goodbye precedes its next `Hello` on the stream, so the idle
-/// session reads it first and ignores it. The caller's next `Hello`, however, is not
-/// ordered against the peer's goodbye: when the caller redials before reading it, the
-/// stale goodbye is the first message `negotiate_outgoing_call` sees and
-/// `handle_outgoing_hello_response` ends the new call with "did not accept". The callee,
-/// which never sent a goodbye for the new offer, accepts it and connects alone; the
-/// caller drops its `HelloAck` as `session_message_unexpected`, so the callee stays on
-/// a call nobody else is in (system test `test_call_double_hang_up_then_next_call_connects`).
-///
-/// Interleaving forced by the test. Bob is a scripted peer whose control stream is read
-/// only when the test says so, like a callee whose controller is held up behind a
-/// stalled network:
-/// 1. Bob dials Alice; Alice calls Bob and Bob accepts; Alice reaches `Connected`.
-/// 2. Alice hangs up: her controller writes a goodbye that Bob does not read and
-///    releases her slot. She redials at once; her negotiation sends `Hello` and waits
-///    for `HelloAck` (`outgoing_negotiation_waiting_hello_ack`).
-/// 3. Bob hangs up the first call. His goodbye, written before he read Alice's, reaches
-///    her waiting negotiation.
-/// 4. Bob then reads Alice's goodbye and her new `Hello`, and accepts the offer.
-///
-/// Invariant: the call Alice placed after the double hang-up connects; the crossing
-/// goodbye for the previous call must not end it. The callee's side, which reads the
-/// caller's goodbye ahead of the next `Hello`, is covered end to end by the system test
-/// `test_call_double_hang_up_then_next_call_connects`.
+/// Finding `call_negotiation-5`: both sides hang up, and Alice redials before she reads
+/// Bob's goodbye, so it is the first message in her new negotiation. Bob is scripted
+/// because only the test can hold his goodbye back until then.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_call_negotiation_crossing_hang_up_goodbye_ends_next_call_on_one_side_only() {
     init_test_tracing();
@@ -659,7 +550,6 @@ async fn race_call_negotiation_crossing_hang_up_goodbye_ends_next_call_on_one_si
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    // First call: Bob accepts it.
     client_a
         .telepathy
         .start_call(&contact_b)

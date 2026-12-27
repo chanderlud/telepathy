@@ -4,11 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/ui.dart';
 
-/// A Material-free app root for component tests: WidgetsApp with the
-/// Telepathy theme and default text style, plus an optional toast host.
-///
-/// Using WidgetsApp proves the components work without any Material
-/// ancestor, which is the state the app ends up in.
+/// A Material-free app root, which proves that the components need no Material
+/// ancestor.
 Widget tpTestApp({
   required Widget home,
   GlobalKey<NavigatorState>? navigatorKey,

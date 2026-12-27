@@ -1,7 +1,5 @@
-//! No resource owner waits for the frontend: a frontend that stops answering
-//! observations holds no call slot, device, session worker or shutdown.
-//!
-//! Coverage rows C1 to C5 of phase 1 of
+//! A frontend that stops answering holds no call slot, device, session worker or shutdown.
+//! C1 to C5 are coverage rows of phase 1 of
 //! docs/plans/2026-12-18-002-fix-network-race-audit-findings-plan.md.
 use crate::common::*;
 use iroh::{PublicKey, SecretKey};
@@ -18,17 +16,15 @@ use telepathy_core::types::{
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
-/// How long any step may take once its trigger happened. Every step under test
-/// finishes in well under a second when nothing waits for the frontend.
+/// Every step under test finishes in well under a second when nothing waits for the
+/// frontend.
 const BOUND: Duration = Duration::from_secs(8);
 
 type Peer = ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>;
 type StalledHandle = Arc<RecordingTelepathyHandle<CallbackCapturingAudioHost>>;
 type States = Arc<Mutex<Vec<CallState>>>;
 
-/// A frontend that records every observation when it is invoked and, once
-/// parked, stops answering: every later observation and statistics post waits
-/// until the test releases it.
+/// Once parked, every later observation waits until the test releases it.
 #[derive(Default)]
 struct StalledFrontend {
     contacts: Vec<Contact>,
@@ -100,9 +96,7 @@ impl StalledFrontend {
 
         let frontend = Arc::clone(self);
         let call_state: Observe<CallState> = observe(move |state: CallState| {
-            // Recorded on first poll, which is when the Flutter binding calls
-            // Dart: a callback future that is built but never polled is never
-            // seen by the frontend.
+            // Recorded on first poll, because the Flutter binding calls Dart only then.
             let frontend = Arc::clone(&frontend);
             Box::pin(async move {
                 if matches!(state, CallState::CallEnded(..)) {
@@ -130,9 +124,7 @@ impl StalledFrontend {
         let statistics: Observe<Statistics> =
             observe(move |_| Box::pin(frontend.hold(frontend.parks(&frontend.parked_statistics))));
 
-        // Manager states, video lifecycle events and accept prompts stay
-        // answered: the manager waits for Starting, and parking manager states
-        // is covered by the manager-stopped regression tests.
+        // Manager states stay answered, because the manager waits for `Starting`.
         RecordingEvents {
             session_status: Some(session_status),
             call_state: Some(call_state),
@@ -189,7 +181,6 @@ async fn peer(key: SecretKey, contact: &Contact, states: States) -> Peer {
     .await
 }
 
-/// Polls `condition` until it holds, failing with `describe()` after [`BOUND`].
 async fn eventually(mut condition: impl FnMut() -> bool, describe: impl Fn() -> String) {
     let deadline = Instant::now() + BOUND;
     while !condition() {
@@ -238,7 +229,6 @@ fn plain_host() -> CallbackCapturingAudioHost {
     CallbackCapturingAudioHost::new(StreamErrorProbe::new(), StreamErrorProbe::new())
 }
 
-/// Bob dials Alice and calls her; both sides reach Connected.
 async fn connect_call(
     alice: &StalledHandle,
     frontend: &StalledFrontend,
@@ -258,10 +248,7 @@ async fn connect_call(
     wait_for_connected(bob_states, "bob").await;
 }
 
-/// C1: every frontend observation is parked at once (call state, session
-/// status, chat and statistics) through a direct call, a room and teardown. A
-/// contact that connects meanwhile is admitted. The call slot is released each time and shutdown
-/// completes while all of them are still unanswered.
+/// C1: a contact that connects while everything is parked is still admitted.
 #[tokio::test(flavor = "multi_thread")]
 async fn frontend_events_parked_frontend_holds_no_call_room_or_shutdown() {
     let (alice_key, alice_contact) = identity("Alice Nakamura");
@@ -282,7 +269,6 @@ async fn frontend_events_parked_frontend_holds_no_call_room_or_shutdown() {
     )
     .await;
 
-    // From here on Alice's frontend answers nothing.
     frontend.park_everything();
     carol.telepathy.start_session(&alice_contact).await;
     wait_for_session(&alice, &carol_contact, "C1: alice").await;
@@ -316,8 +302,6 @@ async fn frontend_events_parked_frontend_holds_no_call_room_or_shutdown() {
     )
     .await;
 
-    // Bob hangs up. Alice's call must end although her frontend answers
-    // neither the chat, the statistics nor the terminal CallEnded.
     bob.telepathy.end_call().await;
     eventually(
         || frontend.call_ended() && frontend.slot_state() == CallSlotState::Idle,
@@ -332,7 +316,6 @@ async fn frontend_events_parked_frontend_holds_no_call_room_or_shutdown() {
     )
     .await;
 
-    // A room on the same parked frontend: Waiting is never answered.
     alice
         .join_room(Vec::new())
         .await
@@ -375,9 +358,7 @@ async fn frontend_events_parked_frontend_holds_no_call_room_or_shutdown() {
     );
 }
 
-/// C3 (guard): a hang-up that lands while the call's output device is still
-/// opening ends the call before the frontend hears of it. The frontend must
-/// never get a Connected that no CallEnded follows.
+/// C3: the frontend must never get a Connected that no CallEnded follows.
 #[tokio::test(flavor = "multi_thread")]
 async fn frontend_events_hang_up_during_device_setup_never_emits_connected() {
     let (alice_key, alice_contact) = identity("Alice Nakamura");
@@ -403,8 +384,8 @@ async fn frontend_events_hang_up_during_device_setup_never_emits_connected() {
         .await
         .unwrap();
 
-    // Alice hangs up while her output still opens. `end_call` returns after
-    // its bound because the setup holds the slot until the device opens.
+    // `end_call` returns after its bound, because the setup holds the slot until the
+    // device opens.
     assert_eq!(frontend.slot_state(), CallSlotState::ActiveDirect);
     alice.end_call().await;
     gate.release();
@@ -425,8 +406,7 @@ async fn frontend_events_hang_up_during_device_setup_never_emits_connected() {
     );
 }
 
-/// C4: a device failure during outgoing negotiation releases the pending slot
-/// before the frontend is told the call ended, so it can place the next call.
+/// C4: once the frontend is told that the call ended, it can place the next one.
 #[tokio::test(flavor = "multi_thread")]
 async fn frontend_events_outgoing_setup_failure_releases_slot_before_call_ended() {
     let (alice_key, alice_contact) = identity("Alice Nakamura");
@@ -456,9 +436,7 @@ async fn frontend_events_outgoing_setup_failure_releases_slot_before_call_ended(
     );
 }
 
-/// C5: Bob floods chat while Alice's frontend answers none of it. The call ends
-/// with FrontendUnresponsive on both sides, Alice's slot is idle, the core drops
-/// the messages it was still holding, and the next call between them works.
+/// C5: the core also drops the messages it was still holding.
 #[tokio::test(flavor = "multi_thread")]
 async fn frontend_events_chat_flood_ends_call_as_frontend_unresponsive() {
     let (alice_key, alice_contact) = identity("Alice Nakamura");

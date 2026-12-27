@@ -7,9 +7,6 @@ use telepathy_audio::io::{AudioInputBuilder, AudioOutputBuilder};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let host = CpalAudioHost::new();
 
-    // std::sync::mpsc is a simple, dependency-free option for native apps.
-    // For higher throughput or advanced channel features, consider crossbeam/flume/etc.
-
     // Input: deliver processed frames into an mpsc channel via the built-in adapter.
     let (in_tx, in_rx) = mpsc::channel::<Bytes>();
     let _input = AudioInputBuilder::new()

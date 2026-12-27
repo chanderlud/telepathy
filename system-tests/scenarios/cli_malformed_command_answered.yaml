@@ -1,9 +1,6 @@
 name: cli_malformed_command_answered
-# Covers cli-2-1 (docs/findings/2026-12-18-network-race-audit/cli-system-2.md).
-# A command whose arguments do not match the protocol must be answered with a
-# failed ack carrying the request id, like every other rejected command, so a
-# frontend awaiting that reply can correlate it. Today the CLI only emits an
-# error event with id null and the sender is never answered.
+# cli-2-1 (docs/findings/2026-12-18-network-race-audit/cli-system-2.md): a command with
+# malformed arguments must get a failed ack that carries its request id.
 steps:
   - actor: alice
     expect_event:

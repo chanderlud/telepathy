@@ -18,12 +18,9 @@ enum TpButtonVariant {
   danger,
 }
 
-/// A text button.
-///
-/// Sizes follow the platform density: 32 px tall on desktop and 48 px tap
-/// targets on touch platforms, with 24 px (12 px for [TpButtonVariant.ghost])
-/// horizontal padding. When both [width] and [height] are given they size
-/// the label box inside the padding, the way the app's previous Button did.
+/// A text button, 32 px tall on desktop with 48 px tap targets on touch
+/// platforms. [width] and [height] only apply together, and size the label box
+/// inside the padding.
 class TpButton extends StatelessWidget {
   const TpButton({
     super.key,
@@ -66,8 +63,6 @@ class TpButton extends StatelessWidget {
     final double adjust = (density ?? TpDensity.platformDefault).adjustment;
     final bool ghost = variant == TpButtonVariant.ghost;
     final bool enabled = onPressed != null;
-    // Same paddings as the Material buttons this replaces, including their
-    // narrower leading edge when an icon is present.
     final EdgeInsets basePadding = switch ((ghost, icon != null)) {
       (true, false) => const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       (true, true) => const EdgeInsets.fromLTRB(12, 8, 16, 8),
@@ -158,8 +153,6 @@ class TpButton extends StatelessWidget {
     return button;
   }
 
-  /// Accent and danger buttons are flat fills that darken on hover. Ghost
-  /// buttons pick up an accent wash and outline on hover.
   BoxDecoration _decoration({
     required TpThemeData theme,
     required bool enabled,

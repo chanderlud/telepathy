@@ -22,9 +22,8 @@ final Uint8List _png = base64Decode(
 const String _photo = 'harbour-sunset-2026-12-04.png';
 const String _notes = 'design-review-notes-ü.pdf';
 
-/// Pumps the wide home page in a direct call with Ada, whose chat holds a
-/// photo and a document. The document exists only in memory unless
-/// [savedNotes] gives the file it was saved to.
+/// Pumps a direct call with Ada whose chat holds a photo and a document. The
+/// document exists only in memory unless [savedNotes] is given.
 Future<ChatStateController> _pumpChat(WidgetTester tester,
     {Harness? harness, File? savedNotes}) async {
   harness ??= await Harness.create();

@@ -6,18 +6,11 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
 
-/// Lifecycle phases the frontend tracks for an outgoing or room call.
-///
-/// `Connecting` is the phase after the user requests a call but before the backend
-/// has acknowledged the active call (or failed). During this phase, fast `CallEnded`
-/// callbacks from the backend must still update the UI rather than be dropped,
-/// otherwise users see a hung "Connecting" state with no failure reason.
 enum CallLifecycle { idle, connecting, active, ending }
 
 String _videoKey(VideoSessionIdentity identity) =>
     '${identity.peerId}/${identity.sessionId.field0.join(',')}';
 
-/// A controller which helps bridge the gap between the UI and backend.
 class StateController extends ChangeNotifier {
   Contact? _activeContact;
   Room? _activeRoom;
@@ -74,10 +67,8 @@ class StateController extends ChangeNotifier {
 
   bool get isCallActive => _activeContact != null || _activeRoom != null;
 
-  /// True while a call is being placed (before the backend confirms the call is
-  /// active) OR while a call is currently active. Replaces the previous
-  /// `_gate_open_until_active` semantics so early `CallEnded` events from the
-  /// backend are still observed during the connecting phase.
+  /// True from the request for a call until the call has ended. It covers
+  /// connecting, so that an early `CallEnded` from the backend is not dropped.
   bool get hasLiveCall =>
       _callLifecycle == CallLifecycle.connecting ||
       _callLifecycle == CallLifecycle.active ||
@@ -89,8 +80,6 @@ class StateController extends ChangeNotifier {
 
   bool get callEndedRecently => _callEndedRecently;
 
-  /// True while audio device changes must be blocked. See [hasLiveCall]
-  /// for why this covers the connecting phase too.
   bool get blockAudioChanges => hasLiveCall || inAudioTest;
 
   ManagerState get sessionManagerState => _sessionManagerState;
@@ -99,8 +88,7 @@ class StateController extends ChangeNotifier {
 
   void setActiveContact(Contact? contact) {
     if (contact != null && _callLifecycle == CallLifecycle.idle) {
-      // Late promotion after endOfCall already cleared the lifecycle. The
-      // call is over; do not resurrect activeContact or restart the timer.
+      // The call ended before this promotion, so it must not come back.
       return;
     }
     _activeContact = contact;
@@ -116,17 +104,15 @@ class StateController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Records the contact the user is attempting to call, before awaiting
-  /// `Telepathy.startCall()`. This lets the app observe early failure events
-  /// while the backend is still negotiating the call.
+  /// Call this before awaiting `Telepathy.startCall()`, whose events can arrive
+  /// before it returns.
   void setPendingContact(Contact contact, [StartOperation? operation]) {
     _pendingContact = contact;
     _beginConnecting(operation);
   }
 
-  /// Records the room the user is attempting to join, before awaiting
-  /// `Telepathy.joinRoom()`. This lets the app observe early failure events
-  /// while the backend is still negotiating the room.
+  /// Call this before awaiting `Telepathy.joinRoom()`, whose events can arrive
+  /// before it returns.
   void setPendingRoom(Room room, [StartOperation? operation]) {
     _pendingRoom = room;
     _beginConnecting(operation);
@@ -156,9 +142,8 @@ class StateController extends ChangeNotifier {
   /// Whether the backend's event about [callId] is for the call on screen.
   ///
   /// The first event of a call the user started can arrive before the request
-  /// that returns its number, so the number is taken from the event then. The
-  /// backend numbers calls upwards, which tells it apart from the last event of
-  /// an earlier call.
+  /// returns its number, so the number is taken from the event. Numbers only go
+  /// up, which tells the call apart from an earlier one.
   bool takesEventOf(int callId) {
     if (!hasLiveCall) return false;
     if (_callId == null && callId > _lastCallId) _callId = callId;
@@ -192,9 +177,8 @@ class StateController extends ChangeNotifier {
     return true;
   }
 
-  /// Handles a `CallState_Connected` event of the call on screen. Returns
-  /// whether the caller should continue the connected path (e.g. play the
-  /// connected sound), which it should not while the call is ending.
+  /// Returns whether to play the connected sound, which stays silent while the
+  /// call is ending.
   bool handleConnectedEvent() {
     switch (_callLifecycle) {
       case CallLifecycle.idle:
@@ -203,10 +187,8 @@ class StateController extends ChangeNotifier {
       case CallLifecycle.connecting:
         return promotePendingCall();
       case CallLifecycle.active:
-        // The room may already be active because a `Waiting` event promoted
-        // the pending slot earlier. Reset the status to `Active` so the
-        // stale `Waiting for peers` label does not linger, and let the
-        // connected sound play.
+        // A `Waiting` event can have made the room active already, and left
+        // `Waiting for peers` as the status.
         status = 'Active';
         notifyListeners();
         return true;
@@ -215,16 +197,14 @@ class StateController extends ChangeNotifier {
 
   bool get isStartRequestPending => _startRequestPending;
 
-  /// Cancels the operation that owns the current pending start request.
-  /// The call stays on screen until its request future has settled.
+  /// The call stays on screen until its start request has settled.
   void cancelCurrentStartOperation() {
     _startOperation?.cancel();
   }
 
   /// Settles the pending start request, which returned [callId], or null when
-  /// it started nothing. A locally cancelled start remains in `ending` until
-  /// this point so a delayed backend acquisition is still cancelled by its
-  /// original operation handle.
+  /// it started nothing. A cancelled start stays in `ending` until then,
+  /// because the backend can still acquire the call.
   void settleStart(int? callId) {
     if (!_startRequestPending) return;
     _startOperation = null;
@@ -235,9 +215,6 @@ class StateController extends ChangeNotifier {
     }
   }
 
-  /// Clear any pending call target that has not yet transitioned to active.
-  /// Called by the front-end after a fast failure or a transition to active so
-  /// the pending slot doesn't leak into another call attempt.
   void clearPending() {
     if (_pendingContact != null || _pendingRoom != null) {
       _pendingContact = null;
@@ -283,7 +260,6 @@ class StateController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Retires the session statuses when their manager iteration ends.
   void setSessionManager(ManagerState state) {
     _sessionManagerState = state;
     if (state != ManagerState.active) {
@@ -314,7 +290,6 @@ class StateController extends ChangeNotifier {
     return sessionStatus(contact).runtimeType == SessionStatus_Connected;
   }
 
-  /// called when a session changes status
   void updateSession((String peerId, SessionStatus status) record) {
     sessions[record.$1] = record.$2;
     notifyListeners();
@@ -360,10 +335,8 @@ class StateController extends ChangeNotifier {
     });
   }
 
-  /// Applies a video lifecycle event from the backend.
-  ///
-  /// Sessions are tracked only for the active direct call. Each session ends
-  /// with exactly one terminal event, which removes it.
+  /// Tracks the sessions of the active direct call. Each session ends with
+  /// exactly one terminal event.
   void videoLifecycle(VideoLifecycleEvent event) {
     if (event.source != VideoSource.display) return;
     final key = _videoKey(event.identity);
@@ -398,7 +371,6 @@ class StateController extends ChangeNotifier {
     super.dispose();
   }
 
-  /// A group of actions run when the call ends.
   void endOfCall() {
     _activeRoom?.online.clear();
     _activeContact = null;
@@ -408,9 +380,8 @@ class StateController extends ChangeNotifier {
     _clearVideoSession();
 
     if (_startRequestPending) {
-      // Keep the target, call number, and operation until the original start future
-      // settles. Its cancellation handle must remain associated with the exact
-      // request that could still acquire backend ownership.
+      // The cancellation handle must stay with the request that can still
+      // acquire the call, so the rest waits for [settleStart].
       status = 'Ending';
       _callLifecycle = CallLifecycle.ending;
       notifyListeners();
@@ -428,7 +399,6 @@ class StateController extends ChangeNotifier {
   }
 }
 
-/// Notifies listeners every second.
 class PeriodicNotifier extends ChangeNotifier {
   Timer? _timer;
 

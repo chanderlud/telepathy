@@ -60,8 +60,6 @@ class OverlaySettingsState extends State<OverlaySettings> {
     super.dispose();
   }
 
-  /// Whether the overlay can be shown or hidden as a preview: it is enabled
-  /// and no call is showing it.
   bool get _canPreview =>
       !_stateController.isCallActive &&
       _networkSettingsController.overlayConfig.enabled;
@@ -110,7 +108,6 @@ class OverlaySettingsState extends State<OverlaySettings> {
                   await _overlay.disable();
                   _networkSettingsController.overlayConfig.enabled = false;
 
-                  // the overlay is never visible when it is disabled
                   setState(() {
                     overlayVisible = false;
                   });
@@ -119,21 +116,18 @@ class OverlaySettingsState extends State<OverlaySettings> {
                   _networkSettingsController.overlayConfig.enabled = true;
 
                   if (_stateController.isCallActive) {
-                    // if the call is active, the overlay should be shown
                     unawaited(_overlay.show_());
 
                     setState(() {
                       overlayVisible = true;
                     });
                   } else {
-                    // if the call is not active, the overlay should be hidden
                     setState(() {
                       overlayVisible = false;
                     });
                   }
                 }
 
-                // save the config
                 unawaited(_networkSettingsController.saveOverlayConfig());
               },
               width: 110,

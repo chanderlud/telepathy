@@ -130,9 +130,7 @@ where
         }
         workers.audio_session = Some(AudioSession::activate());
 
-        // moves sockets to audio_input
         let connection_sender = SharedConnections::default();
-        // shared statistics
         let statistics_state = StatisticsCollectorState::new(None);
         // tracks connection state for peers keyed by transport stable id
         let connections = &mut workers.connections;
@@ -142,16 +140,12 @@ where
         let (stream_error_sender, mut stream_error_receiver) = unbounded_channel();
         let mut stream_errors_open = true;
         let terminal_error = &mut workers.terminal_error;
-        // Completion channel for per-peer output tasks. Each spawned
-        // `audio_output` signals its `connection_id` and leg here on return so
-        // the controller can remove the entry promptly instead of leaving the
-        // handle dormant in the map.
+        // Each per-peer output task reports its connection and leg here when it returns,
+        // so that its entry is removed promptly.
         let (output_completion_tx, mut output_completion_rx) =
             unbounded_channel::<(usize, u64, Result<()>)>();
-        // Input task completion channel. The spawned input wrapper reports its
-        // outcome here; a dropped sender (task panic before send) surfaces as
-        // `RecvError`, letting the controller react to panics as well as clean
-        // returns without polling the `JoinHandle` directly.
+        // The input task reports its outcome here. A dropped sender means that the task
+        // panicked.
         let (input_done_tx, mut input_done_rx) = oneshot::channel::<Result<()>>();
 
         let mut input_helper = match select! {
@@ -169,9 +163,6 @@ where
             Ok(helper) => helper,
             Err(error) => {
                 drop(ready_sender);
-                // Terminal observation is delivered from the outer controller task
-                // after `cleanup_room_controller` releases `room_state` and the
-                // slot, so a stalled Dart callback cannot wedge backend ownership.
                 let message = CallEndMessage::from_error(&error).into_string();
                 *terminal_error = Some(error);
                 return RoomControllerOutcome::Notify { message };
@@ -211,9 +202,6 @@ where
                 input_stop_io,
             )
             .await;
-            // Report completion to the controller loop. If the loop has already
-            // moved on (receiver dropped during teardown), this send fails
-            // silently; the JoinHandle still resolves for cleanup to classify.
             let _ = input_done_tx.send(result);
             Ok(())
         }));
@@ -228,7 +216,6 @@ where
             statistics.clone(),
         )));
 
-        // kick the UI out of connecting mode
         if end_sessions.is_cancelled() || operation.is_cancelled() {
             return RoomControllerOutcome::Silent;
         }
@@ -387,12 +374,6 @@ where
                             connection_sender.push(connection.clone());
                             let leg = next_leg;
                             next_leg += 1;
-                            // begin sending. The wrapper reports completion to
-                            // `output_completion_rx` so the controller can
-                            // retire the entry instead of leaving the handle
-                            // dormant in the map. If the receiver was dropped
-                            // (room tearing down), the send fails silently;
-                            // the JoinHandle still resolves for cleanup.
                             let completion_tx = output_completion_tx.clone();
                             let output_sender = helper.sender();
                             let output_connection = connection.clone();
@@ -595,19 +576,17 @@ where
         outcome
     }
 
-    /// Whether the room is ending: teardown has begun or a local hang-up is
-    /// pending. A pending hang-up has stored its permit, which one poll consumes,
-    /// so a caller that sees `true` must end the room. Checked before each
-    /// observation, so the frontend never sees a room state after it hung up.
+    /// Whether the room is ending. This consumes the permit of a pending hang-up, so a
+    /// caller that sees `true` must end the room. Checked before each observation, so
+    /// that the frontend never sees a room state after it hung up.
     fn teardown_pending(&self) -> bool {
         self.end_sessions.is_cancelled()
             || self.operation.is_cancelled()
             || self.end_call.notified().now_or_never().is_some()
     }
 
-    /// Emits a non-terminal room observation without waiting for the frontend.
-    /// It is abandoned when the controller's I/O stops, so an observation the
-    /// frontend has not answered by teardown is never delivered late.
+    /// Emits a non-terminal room state, which is abandoned once the controller's I/O
+    /// stops so that it is never delivered late.
     fn observe(&self, state: CallState, stop_io: &CancellationToken) {
         self.events
             .emit_until(Observation::Call(self.room_owner, state), stop_io.clone());
@@ -703,10 +682,10 @@ impl DerefMut for PendingRoomJoinGuard {
     }
 }
 
-/// Takes the leg `connection_id` out of the room and waits for its output task. With
-/// a `close_reason` its connection is closed, which ends the member's session. Without
-/// one the session stays, so the member can rejoin on it. Returns whether the room had
-/// the leg, or the error of a task whose failure ends the room.
+/// Takes the leg `connection_id` out of the room and waits for its output task. A
+/// `close_reason` closes its connection, which ends the member's session. Without one the
+/// member can rejoin on that session. Returns whether the room had the leg, or the error
+/// of a task whose failure ends the room.
 async fn retire_leg<O>(
     connections: &mut HashMap<usize, RoomConnection<O>>,
     senders: &SharedConnections,

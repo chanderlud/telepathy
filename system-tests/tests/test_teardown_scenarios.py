@@ -1,10 +1,4 @@
-"""Calls and the CLI tear down promptly.
-
-Two CLIs in network namespaces: a frontend callback parked by the harness
-(a statistics post, a chat delivery or the terminal CallEnded) never pins a
-call's teardown or shutdown. Each test recreates a finding from
-docs/findings/2026-12-18-network-race-audit/ and names it on failure.
-"""
+"""A frontend callback parked by the harness never holds up a teardown or shutdown."""
 
 from __future__ import annotations
 

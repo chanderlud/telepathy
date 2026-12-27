@@ -205,7 +205,6 @@ impl SeaFile {
             }
         }
 
-        // Encode into scratch buffers
         // For CBR, residual_bits will remain empty; for VBR it will be populated
         match encoder {
             ActiveEncoder::Cbr(encoder) => {
@@ -225,7 +224,6 @@ impl SeaFile {
             ),
         }
 
-        // Serialize chunk directly into caller-provided output buffer
         SeaChunk::serialize_into(
             &self.header,
             &self.lms_snapshot,
@@ -256,7 +254,6 @@ impl SeaFile {
         frame: &[u8],
         output: &mut [i16; 480],
     ) -> Result<(), SeaError> {
-        // Parse chunk into scratch buffers
         let chunk_info = SeaChunk::parse_into(
             frame,
             &self.header,

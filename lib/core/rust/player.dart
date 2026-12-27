@@ -7,18 +7,8 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'types.dart';
 
-/// Converts a WAV file to the SEA file that is sent to contacts as a ringtone.
-///
-/// The caller stores the returned bytes. Nothing is written here.
-///
-/// # Arguments
-///
-/// * `path` - Path to the WAV file to convert.
-///
-/// # Platform Support
-///
-/// - **Native**: Performs the file I/O and encoding.
-/// - **WASM**: Not supported, always returns an error.
+/// Converts a WAV file to the SEA file that is sent to contacts as a ringtone. The caller
+/// stores the returned bytes.
 Future<Uint8List> loadRingtone({required String path}) =>
     RustLib.instance.api.cratePlayerLoadRingtone(path: path);
 
@@ -27,61 +17,24 @@ abstract class ArcHost implements RustOpaqueInterface {}
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<FlutterSoundHandle>>
 abstract class FlutterSoundHandle implements RustOpaqueInterface {
-  /// Cancels the sound playback.
-  ///
-  /// This triggers a graceful fade-out to prevent audio pops/clicks.
+  /// Fades the sound out, which prevents clicks.
   void cancel();
 }
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<SoundPlayer>>
 abstract class SoundPlayer implements RustOpaqueInterface {
-  /// Returns a reference to the audio host.
-  ///
-  /// This can be used to enumerate devices or access other host functionality.
   ArcHost host();
 
-  /// Creates a new sound player with the specified output volume.
-  ///
-  /// # Arguments
-  ///
-  /// * `output_volume` - Output volume in decibels. 0 dB is unity gain,
-  ///   negative values attenuate, positive values amplify.
+  /// `output_volume` is in decibels. 0 dB is unity gain.
   factory SoundPlayer({required double outputVolume}) => RustLib.instance.api
       .cratePlayerSoundPlayerNew(outputVolume: outputVolume);
 
-  /// Plays audio from the provided bytes.
-  ///
-  /// Supports both WAV files (with standard 44-byte header) and SEA codec files.
-  /// The format is auto-detected based on header validation.
-  ///
-  /// # Arguments
-  ///
-  /// * `bytes` - The audio file bytes (WAV or SEA format).
-  ///
-  /// # Returns
-  ///
-  /// A `FlutterSoundHandle` that can be used to cancel playback.
-  ///
-  /// # Errors
-  ///
-  /// Returns `DartError` if:
-  /// - The file is too short (< 14 bytes)
-  /// - No output device is available
-  /// - Stream configuration cannot be obtained
-  /// - Stream creation fails
+  /// Plays a WAV or SEA file, whichever its header shows.
   Future<FlutterSoundHandle> play({required List<int> bytes});
 
-  /// Sets the output device.
-  ///
-  /// # Arguments
-  ///
-  /// * `device_id` - The device ID string to use, or `None` for the default device.
+  /// `None` or an ID that cannot be parsed selects the default device.
   Future<void> updateOutputDevice({String? deviceId});
 
-  /// Updates the output volume.
-  ///
-  /// # Arguments
-  ///
-  /// * `volume` - New volume in decibels.
+  /// `volume` is in decibels.
   void updateOutputVolume({required double volume});
 }

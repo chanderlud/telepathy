@@ -69,15 +69,13 @@ class CoreEventHandler {
       }
     } finally {
       _promptClosed.remove(call.promptId);
-      // The prompt is always answered, so a prompt that failed to open is
-      // declined. The answer and the state change share one turn of the event
-      // loop, so no event of the call can arrive between them. The backend
-      // refuses the answer once the offer ended; there is no call to show then.
+      // A prompt that failed to open is declined. The answer and the state
+      // change share one turn of the event loop, so no event of the call can
+      // arrive between them. The backend refuses the answer once the offer
+      // ended.
       final bool open =
           telepathy.answerCall(promptId: call.promptId, accept: accept);
       if (accept && open && contact != null) {
-        // Move through the same connecting->active gate the outgoing
-        // path uses.
         stateController.setAcceptedCall(contact, call.promptId);
       }
     }
@@ -88,23 +86,19 @@ class CoreEventHandler {
     _promptClosed[promptId]?.complete();
   }
 
-  /// Shows the new state of a call.
   Future<void> _callState(int callId, CallState state) async {
     if (await isForUnseenCall(callId, state,
         stateController: stateController, telepathy: telepathy)) {
       return;
     }
 
-    // ensure the outgoing sound has been canceled as the call is now active
     outgoingSoundHandle?.cancel();
     List<int> bytes;
 
     switch (state) {
       case CallState_Connected():
-        // Distinguish a first promotion (connecting -> active) from an
-        // already-active room (e.g. after a `Waiting` event promoted the
-        // pending slot first). The start future can resolve after this
-        // callback, so it must not own promotion.
+        // The start future can resolve after this event, so the pending call is
+        // promoted here. A `Waiting` event can have promoted a room already.
         if (!stateController.handleConnectedEvent()) {
           return;
         }

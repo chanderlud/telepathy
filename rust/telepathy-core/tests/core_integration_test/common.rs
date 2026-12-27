@@ -35,9 +35,7 @@ use uuid::Uuid;
 pub(super) static TEST_TRACING_INIT: Once = Once::new();
 pub(super) static RELAY_INIT: Once = Once::new();
 pub(super) static RELAY_DETAILS: OnceLock<RelayMap> = OnceLock::new();
-/// Single shared in-process address lookup. `setup_endpoint` registers each
-/// peer's `addr()` here right after bind, so every test client resolves the
-/// others from the same map.
+/// `setup_endpoint` registers every client here, which is how they find each other.
 pub(super) static SHARED_ADDRESS_LOOKUP: OnceLock<MemoryLookup> = OnceLock::new();
 
 pub(super) const SEQUENCED_STEP: f32 = 1.0 / 4096.0;
@@ -47,19 +45,15 @@ pub(super) const STALE_INPUT_DEVICE_ID: &str = "stale-input";
 pub(super) const STALE_OUTPUT_DEVICE_ID: &str = "stale-output";
 static LOG_CAPTURE: std::sync::OnceLock<Arc<Mutex<Vec<String>>>> = std::sync::OnceLock::new();
 
-/// How long a test waits for the manager to set up or tear down an endpoint before
-/// it reports a hang. Setting one up lists the host's network interfaces, which took
-/// 11 s on a host where other tests were creating and removing network namespaces.
-/// The manager itself waits 30 s for readiness.
+/// Setting up an endpoint lists the host's network interfaces, which is slow while other
+/// tests create and remove network namespaces.
 pub(super) const MANAGER_BOUND: Duration = Duration::from_secs(30);
 
 pub(super) type RecordingTelepathyHandle<H> = TelepathyHandle<H>;
 type DeviceSelectionAttempt = (DeviceSelectionOperation, Option<String>);
 type Answerer = Box<dyn Fn(u32, bool) -> bool + Send + Sync>;
 
-/// Future returned by a [`RecordingEvents`] observation hook.
 pub(super) type Observed = Pin<Box<dyn Future<Output = ()> + Send>>;
-/// Hook invoked when the core reports `A`.
 pub(super) type Observe<A> = Arc<dyn Fn(A) -> Observed + Send + Sync>;
 
 pub(super) struct ClientHarness<H>
@@ -70,7 +64,6 @@ where
     pub(super) telepathy: Arc<RecordingTelepathyHandle<H>>,
     pub(super) is_active: Arc<AtomicBool>,
     pub(super) session_status_probe: SessionStatusProbe,
-    /// The recorder's manager lifecycle, checked when the harness is dropped.
     lifecycle: Option<Arc<ExactManagerLifecycle>>,
 }
 
@@ -78,8 +71,6 @@ impl<H> ClientHarness<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    /// Removes `contact`. Removal retires only that peer: its session and any
-    /// call with it end, while the runtime and every other session keep running.
     pub(super) async fn remove_contact(&self, contact: &Contact) {
         self.telepathy.stop_session(contact).await;
     }
@@ -135,7 +126,6 @@ impl SessionStatusProbe {
             .unwrap_or_default()
     }
 
-    /// How many outbound dials to `peer_id` have started.
     pub(super) fn connecting_count(&self, peer_id: &[u8]) -> usize {
         self.connecting_counts
             .lock()
@@ -145,9 +135,7 @@ impl SessionStatusProbe {
             .unwrap_or_default()
     }
 
-    /// Waits up to `within` for at least `expected` Connected statuses for
-    /// `peer_id` and returns the count observed. Connected is emitted by the
-    /// session's connection monitor on its first one-second tick, so it trails
+    /// `Connected` comes from the connection monitor's first one-second tick, so it trails
     /// the session being installed.
     pub(super) async fn wait_for_connected_count(
         &self,
@@ -198,9 +186,7 @@ impl SessionStatusProbe {
 
     pub(super) fn park_connecting(&self) {
         self.park_connecting.store(true, Relaxed);
-        // `send` drops the value when no receiver exists (the initial receiver
-        // is discarded at construction and callbacks subscribe only once they
-        // park); `send_replace` stores unconditionally.
+        // `send` would drop the value while no callback has subscribed.
         self.connecting_released.send_replace(true);
     }
 
@@ -338,7 +324,6 @@ impl StreamErrorProbe {
         self.ready.notified().await;
     }
 
-    /// Whether a stream has installed its error callback, that is, was opened.
     pub(super) fn captured(&self) -> bool {
         self.callback.lock().unwrap().is_some()
     }
@@ -361,8 +346,7 @@ impl StreamErrorProbe {
         callback(error);
     }
 
-    /// Delivers `error` while leaving the callback installed, matching a cpal
-    /// stream that keeps running and may report later errors.
+    /// Leaves the callback installed, as a cpal stream that keeps running does.
     pub(super) fn trigger_retained(&self, error: CpalError) {
         let mut callback = self.callback.lock().unwrap();
         let callback = callback
@@ -372,15 +356,13 @@ impl StreamErrorProbe {
     }
 }
 
-/// Blocks `input_sample_rate` after recording its device selection. Tests use
-/// this to close the control stream before a setup failure resumes.
+/// Blocks `input_sample_rate` after recording its device selection.
 #[derive(Clone, Default)]
 pub(super) struct InputSampleRateGate {
     state: Arc<(Mutex<InputSampleRateGateState>, Condvar)>,
 }
 
 impl InputSampleRateGate {
-    /// Holds the queries from now on, after an earlier release.
     pub(super) fn hold(&self) {
         self.state.0.lock().unwrap().released = false;
     }
@@ -415,9 +397,7 @@ struct InputSampleRateGateState {
     fail_next: bool,
 }
 
-/// Blocks `open_output` after recording its device selection. Tests use this
-/// to gate the production `setup_output` path through the host instead of
-/// locking `AudioControls::output_device`, which is `pub(crate)`.
+/// Blocks `open_output` after recording its device selection.
 #[derive(Clone, Default)]
 pub(super) struct OutputOpenGate {
     state: Arc<(Mutex<OutputOpenGateState>, Condvar)>,
@@ -430,12 +410,9 @@ impl OutputOpenGate {
         wake.notify_all();
     }
 
-    /// Blocks the calling thread until `open_output` is parked on the gate.
-    ///
-    /// Call this off the async workers (`spawn_blocking`). The parked
-    /// `open_output` holds a runtime worker, and a task woken from inside that
-    /// poll lands in the worker's LIFO slot, which other workers cannot steal,
-    /// so an async waiter there would never run to release the gate.
+    /// Call this off the async workers (`spawn_blocking`). The parked `open_output` holds a
+    /// worker, and a task it wakes lands in that worker's LIFO slot, which no other
+    /// worker can steal.
     pub(super) fn wait_until_entered(&self) {
         let (state, wake) = &*self.state;
         let (state, timeout) = wake
@@ -449,7 +426,6 @@ impl OutputOpenGate {
         );
     }
 
-    /// Parks the calling thread on the gate until it is released.
     pub(super) fn wait(&self) {
         let (state, wake) = &*self.state;
         let mut state = state.lock().unwrap();
@@ -488,9 +464,7 @@ pub(super) struct CallbackCapturingAudioHost {
     pub(super) input_error_probe: StreamErrorProbe,
     pub(super) output_error_probe: StreamErrorProbe,
     pub(super) device_selection_probe: DeviceSelectionProbe,
-    /// When set, `open_output` returns a synchronous `DeviceError`
-    /// (simulating an exclusively-held output device) without capturing
-    /// the stream error callback.
+    /// `open_output` fails at once, without capturing the error callback.
     pub(super) fail_output_synchronously: Arc<AtomicBool>,
     pub(super) fail_input_synchronously: Arc<AtomicBool>,
     pub(super) fail_input_immediately: Arc<AtomicBool>,
@@ -534,10 +508,8 @@ impl CallbackCapturingAudioHost {
         self
     }
 
-    /// Blocks every input stream close on `gate` until it is released, as a
-    /// platform device whose close is slow does. A call drops its streams in
-    /// teardown after the controller has exited and before it releases the call
-    /// slot, so this holds that window open.
+    /// A call drops its streams after the controller has exited and before it releases the
+    /// call slot, so this holds that window open.
     pub(super) fn with_input_close_gate(mut self, gate: OutputOpenGate) -> Self {
         self.input_close_gate = Some(gate);
         self
@@ -645,8 +617,6 @@ impl AudioHost for CallbackCapturingAudioHost {
     }
 }
 
-/// The input stream of a `CallbackCapturingAudioHost`. Dropping it closes the
-/// device, which waits on the close gate when one is set.
 pub(super) struct GatedInputStream {
     close_gate: Option<OutputOpenGate>,
 }
@@ -782,8 +752,6 @@ impl PendingAcceptProbe {
         .await;
     }
 
-    /// The core showed a prompt. An accept requested before any prompt was
-    /// open applies to it.
     fn opened(&self, prompt_id: u32) {
         self.latest.store(prompt_id, Relaxed);
         let deferred = self
@@ -813,9 +781,8 @@ impl PendingAcceptProbe {
         true
     }
 
-    /// Resolves the current prompt as accepted. An accept requested before any
-    /// prompt was open applies to the next one, so calling this before
-    /// `wait_opened` is safe.
+    /// An accept before any prompt is open applies to the next one, so calling this
+    /// before `wait_opened` is safe.
     pub(super) fn accept(&self) {
         if !self.answered(self.latest.load(Relaxed), true) {
             self.deferred.fetch_add(1, Relaxed);
@@ -833,14 +800,11 @@ impl PendingAcceptProbe {
     }
 }
 
-/// Answers the core's accept prompts for a test, through the handle's public
-/// `answer_call` once the handle exists.
 #[derive(Clone, Default)]
 pub(super) struct PromptAnswers(Arc<Mutex<Option<Answerer>>>);
 
 impl PromptAnswers {
-    /// Lets the answers reach `handle`. Call once the handle exists; until then
-    /// every answer is refused.
+    /// Until this is called, every answer is refused.
     pub(super) fn bind<H>(&self, handle: &Arc<RecordingTelepathyHandle<H>>)
     where
         H: AudioHost + Send + Sync + Clone + 'static,
@@ -862,10 +826,8 @@ impl PromptAnswers {
     }
 }
 
-/// How many manager lifecycle cycles the recorder holds `manager_state` to.
-/// `Single` pins to one activation; `RevisionCycles` pins manager retries caused
-/// by desired-runtime revision changes; `Restartable` accepts any number so
-/// `restart_manager()` tests are not held to an exact count.
+/// How many manager lifetimes the recorder accepts. `RevisionCycles` counts those that
+/// changes of the desired runtime cause.
 #[derive(Debug, Clone, Default)]
 pub(super) enum ManagerLifecycle {
     #[default]
@@ -876,8 +838,7 @@ pub(super) enum ManagerLifecycle {
     ActiveGate(Gate),
 }
 
-/// Tee writer: forwards formatted log lines to stdout and captures them for
-/// assertions on emitted events (e.g. race paths that produce no callback).
+/// Also captures the log lines, for assertions on events that reach no callback.
 struct LogTeeWriter;
 
 impl std::io::Write for LogTeeWriter {
@@ -926,38 +887,24 @@ pub(super) struct CallbackSpec {
     pub(super) statistics: Option<Observe<Statistics>>,
 }
 
-/// Hand-written event handler for the integration tests.
-///
-/// The core reports through one event handler, so a recording one is the
-/// tests' observation point. It lives here instead of as an `#[automock]`-generated
-/// mock in `src/`, which keeps test scaffolding out of the production crate.
-/// Every hook is optional: an unset observation completes at once, and prompts
-/// are accepted.
+/// Records what the core reports. An unset hook answers at once, and prompts are accepted.
 #[derive(Default)]
 pub(super) struct RecordingEvents {
     pub(super) session_status: Option<Observe<(SessionStatus, PublicKey)>>,
     pub(super) manager_state: Option<Observe<ManagerState>>,
     pub(super) call_state: Option<Observe<CallState>>,
-    /// Every call state with the id of the call it names, in the order they were reported.
     pub(super) call_events: EventLog<(u32, CallState)>,
     pub(super) video_lifecycle: Option<Observe<VideoLifecycleEvent>>,
     pub(super) message_received: Option<Observe<ReceivedChat>>,
-    /// Where a recorder without an `incoming_call` hook accepts its prompts,
-    /// and where the hook's probe answers them.
     pub(super) prompts: PromptAnswers,
-    /// The frontend fails to show every prompt, as one that cannot open its
-    /// dialog does.
     pub(super) fail_prompts: bool,
     pub(super) incoming_call: Option<Observe<IncomingCall>>,
     pub(super) incoming_call_closed: Option<Observe<u32>>,
     pub(super) statistics: Option<Observe<Statistics>>,
-    /// Exactly-`cycles` bookkeeping for [`ManagerLifecycle::Single`] and
-    /// [`ManagerLifecycle::RevisionCycles`], verified when the client's harness is dropped.
     pub(super) exact_lifecycle: Option<Arc<ExactManagerLifecycle>>,
 }
 
 impl RecordingEvents {
-    /// The core's handler for this recorder, which the handler then owns.
     pub(super) fn handler(self) -> EventHandler {
         Arc::new(move |event| self.on_event(event))
     }
@@ -1008,7 +955,6 @@ impl RecordingEvents {
         }
     }
 
-    /// Runs `observe` on `value` when set, then answers.
     fn observed<A: Send + 'static>(&self, observe: Option<Observe<A>>, value: A) -> EventAnswer {
         Box::pin(async move {
             if let Some(observe) = observe {
@@ -1019,16 +965,10 @@ impl RecordingEvents {
     }
 }
 
-/// Exactly `cycles` observations each of `Starting`, `Active`, and `Stopped`: the
-/// shape of a manager's lifetime under [`ManagerLifecycle::Single`] and
-/// [`ManagerLifecycle::RevisionCycles`]. A surplus fails at the observation, inside
-/// the callback, where the core's task boundary may absorb the panic (a manager that
-/// restarts under `Single` is therefore tolerated, as it was before); a shortfall of
-/// `Starting` or `Stopped` fails when the test drops the client's harness, unless the
-/// test has already failed. `Active` may fall short: it is emitted after readiness, and
-/// an iteration that a restart or shutdown ends before the callback is invoked
-/// abandons it.
-/// `Failed` is never part of an exact lifecycle and fails at the observation.
+/// A surplus state fails inside the callback, where the core's task boundary may absorb
+/// the panic. A missing `Starting` or `Stopped` fails when the test drops the harness.
+/// `Active` may be missing, because a restart or shutdown can end an iteration before its
+/// callback is invoked.
 pub(super) struct ExactManagerLifecycle {
     cycles: usize,
     counts: [AtomicUsize; 3],
@@ -1075,13 +1015,7 @@ impl ExactManagerLifecycle {
     }
 }
 
-/// Cleanup guard for two-client tests. On drop it schedules shutdowns for both
-/// clients so an aborted test reaches the same shutdown path as a successful one,
-/// preventing `client_b`'s recorder from being left with an unmet `Stopped` count
-/// that would surface as a misleading secondary panic after the real assertion
-/// failure. `Drop` runs on a multi-thread test worker that owns a tokio runtime
-/// handle; `block_in_place` + `block_on` drive the async shutdowns synchronously
-/// without cloning the `ClientHarness`.
+/// Shuts both clients down when a test fails before its own shutdown calls.
 pub(super) struct TwoClientShutdownGuard<
     'a,
     HA: AudioHost + Send + Sync + Clone + 'static,
@@ -1097,10 +1031,7 @@ where
     HA: AudioHost + Send + Sync + Clone + 'static,
     HB: AudioHost + Send + Sync + Clone + 'static,
 {
-    /// Marks the guard as already-handled so its `Drop` becomes a no-op. The
-    /// success path calls this immediately before `drop(shutdown_guard)` so the
-    /// explicit `shutdown` calls that follow are the only shutdowns that run;
-    /// without it `Drop` would fire a redundant `shutdown` after each explicit call.
+    /// Call this before the explicit shutdowns, which would otherwise run twice.
     pub(super) fn disarm(&self) {
         self.dropped.store(true, Relaxed);
     }
@@ -1112,9 +1043,6 @@ where
     HB: AudioHost + Send + Sync + Clone + 'static,
 {
     fn drop(&mut self) {
-        // Success path sets `dropped` so this is a no-op. On panic the
-        // guard's `Drop` best-effort shuts down both clients to avoid an
-        // unmet `Stopped` expectation surfacing as a misleading secondary panic.
         if self.dropped.swap(true, Relaxed) {
             return;
         }
@@ -1124,9 +1052,6 @@ where
             a.telepathy.shutdown().await;
             b.telepathy.shutdown().await;
         };
-        // `Handle::current()` panicking with no runtime is the desired
-        // failure mode: a silently-no-op `drop` would leave `client_b`'s recorder
-        // with an unmet `Stopped` count.
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(shutdown_both());
         });
@@ -1155,8 +1080,6 @@ pub(super) async fn start_ready_manager<H>(
         .expect("apply initial runtime");
 }
 
-/// Builds a harness handle on `callbacks`: starts its manager, then lets the
-/// recorder answer the core's prompts through the handle's public `answer_call`.
 pub(super) async fn started_handle<H>(
     network_config: &NetworkConfig,
     codec_config: &CodecConfig,
@@ -1231,8 +1154,6 @@ pub(super) fn init_test_tracing() {
 
 pub(super) fn shared_relay_map() -> &'static RelayMap {
     RELAY_INIT.call_once(|| {
-        // Initialise the shared address lookup eagerly so subsequent
-        // `shared_address_lookup` calls see a populated `MemoryLookup`.
         SHARED_ADDRESS_LOOKUP.get_or_init(MemoryLookup::new);
         tokio::spawn(async move {
             let server = iroh::test_utils::run_relay_server().await.unwrap();
@@ -1244,8 +1165,6 @@ pub(super) fn shared_relay_map() -> &'static RelayMap {
     RELAY_DETAILS.wait()
 }
 
-/// Returns the test-binary-wide `MemoryLookup`. Initialised via `shared_relay_map`
-/// (called below to guarantee ordering) and reused by every subsequent call.
 pub(super) fn shared_address_lookup() -> &'static MemoryLookup {
     let _ = shared_relay_map();
     SHARED_ADDRESS_LOOKUP
@@ -1253,15 +1172,10 @@ pub(super) fn shared_address_lookup() -> &'static MemoryLookup {
         .expect("shared_address_lookup called before shared_relay_map initialisation")
 }
 
-/// Network configuration shared by every in-process peer: the given relay map, the
-/// shared address lookup, and no DNS / PKARR discovery. Built through
-/// [`NetworkConfig::new`] like any production configuration, with the relay map passed
-/// as-is because it carries the relay's OS-assigned QUIC port. The test relay presents
-/// a self-signed certificate, so verification is turned off for it.
+/// The relay map is passed as it is, because it carries the relay's OS-assigned QUIC port.
 ///
-/// Peers bind loopback alone. On the wildcard addresses they would also advertise and
-/// use the host's other interfaces, which another program, such as the system tests,
-/// can remove in the middle of a call.
+/// Peers bind loopback alone. On the wildcard addresses they would also use the host's
+/// other interfaces, which the system tests can remove in the middle of a call.
 pub(super) fn in_process_network_config(listen_port: u16, relay_map: &RelayMap) -> NetworkConfig {
     let config = NetworkConfig::new(NetworkSettings {
         listen_port,
@@ -1325,7 +1239,6 @@ where
     .await
 }
 
-/// Builds a client whose frontend follows `spec` and starts its manager.
 pub(super) async fn build_client_with<H>(
     relay_map: &RelayMap,
     identity: SecretKey,
@@ -1365,7 +1278,6 @@ where
     }
 }
 
-/// A handle whose manager the test starts itself.
 pub(super) fn unstarted_handle(
     network_config: &NetworkConfig,
     spec: CallbackSpec,
@@ -1391,8 +1303,7 @@ pub(super) fn observe<A>(hook: impl Fn(A) -> Observed + Send + Sync + 'static) -
     Arc::new(hook)
 }
 
-/// The recorder for `spec`. It adds each call state to `call_states` once the
-/// frontend has answered it.
+/// A call state is added to `call_states` once the frontend has answered it.
 fn recording_callbacks(
     spec: CallbackSpec,
     is_active: Arc<AtomicBool>,
@@ -1479,8 +1390,6 @@ fn recording_callbacks(
         })
     });
 
-    // The probe answers through the recorder's `PromptAnswers`, which the
-    // harness binds to the handle once that exists.
     let prompts = accept_probe
         .as_ref()
         .map(|probe| probe.answers.clone())
@@ -1577,9 +1486,7 @@ pub(super) fn simulated_realtime_denied() -> CpalError {
 }
 
 /// Mirrors what cpal's WASAPI host sends when a capture packet is flagged
-/// `AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY`: a bare `Xrun` with no message,
-/// rendered as "A buffer underrun or overrun occurred.", while the stream keeps
-/// running.
+/// `AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY`. The stream keeps running.
 pub(super) fn simulated_xrun() -> CpalError {
     CpalError::from(CpalErrorKind::Xrun)
 }
@@ -1589,11 +1496,7 @@ pub(super) fn stream_error_scenario<'a>(
     input_error_probe: &'a StreamErrorProbe,
     output_error_probe: &'a StreamErrorProbe,
 ) -> (&'a StreamErrorProbe, &'static str, &'static str) {
-    // Local `CallEnded` copy is direction-specific (input -> "Microphone error",
-    // output -> "Speaker error" via `CallEndMessage::from_stream_error`). Remote
-    // wire reason stays generic (`GoodbyeReason::AudioDeviceError` ->
-    // "Audio device error" via `from_goodbye_reason`). Raw cpal/driver wording
-    // must NOT reach the frontend on either side.
+    // The simulated driver message must not reach the frontend on either side.
     if trigger_input {
         (
             input_error_probe,
@@ -1703,10 +1606,7 @@ pub(super) async fn wait_for_connected(call_states: &Arc<Mutex<Vec<CallState>>>,
     }
 }
 
-/// Wait until the underlying transport is actually live on the given client.
-/// `ClientHarness::is_active` is flipped to `true` on the first
-/// `SessionStatus::Connected` callback, so this confirms the QUIC/relay path is
-/// warm and not still doing first-packet setup.
+/// `is_active` is set by the first `Connected` status.
 pub(super) async fn wait_for_active_transport<H>(client: &ClientHarness<H>, label: &str)
 where
     H: AudioHost + Send + Sync + Clone + 'static,
@@ -1774,10 +1674,8 @@ pub(super) fn assert_room_event_sequence(
     );
 }
 
-/// Locks the end_call -> join_room rejoin sequence: exactly two Joins, with no
-/// Leave after the final one. A Leave sandwiched between the Joins is
-/// legitimate: the peer's teardown goodbye can reach the controller before the
-/// local end_call does, and observing that Leave is correct behavior.
+/// A Leave between the Joins is legitimate, because the peer's teardown goodbye can reach
+/// the controller before the local end_call does.
 pub(super) fn assert_room_rejoin_sequence(states: &[CallState], peer: &str) {
     let sequence = room_event_sequence(states, peer);
     let joins = sequence
@@ -1833,9 +1731,8 @@ pub(super) async fn wait_for_no_extra_room_leave(
     );
 }
 
-/// For fresh pairs, wait for an actual transport observation from each peer.
-/// Reconnect and replacement tests must distinguish successive sessions and
-/// cannot use a connection reported by an earlier incarnation.
+/// Only for fresh pairs. A reconnect or replacement test cannot use a connection that an
+/// earlier session reported.
 pub(super) async fn wait_for_initial_sessions<HA, HB>(
     a: &ClientHarness<HA>,
     a_peer: &Contact,
@@ -1867,10 +1764,8 @@ pub(super) async fn wait_for_sessions<HA, HB>(
     HA: AudioHost + Send + Sync + Clone + 'static,
     HB: AudioHost + Send + Sync + Clone + 'static,
 {
-    // Two-phase wait: confirm both sides have a session entry, then re-check after
-    // a poll interval that the SessionState::id is unchanged. Guards against
-    // returning during a session-collision replacement where the new owner has not
-    // yet stabilized.
+    // The ids must hold for a poll interval, because a collision can still replace the
+    // session.
     let mut poll = interval(Duration::from_millis(100));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let mut prev_a_id = None;
@@ -1903,7 +1798,6 @@ pub(super) async fn wait_for_sessions<HA, HB>(
         }
 
         if a_id != prev_a_id || b_id != prev_b_id {
-            // session entry swapped (collision replacement); restart the stability window
             both_present = a_id.is_some() && b_id.is_some();
             prev_a_id = a_id;
             prev_b_id = b_id;
@@ -1916,10 +1810,7 @@ pub(super) async fn wait_for_sessions<HA, HB>(
     }
 }
 
-/// Waits until both clients have a `SessionState` registered for the indicated
-/// peer AND session ids remain stable across at least one polling interval.
-/// Optionally asserts the resulting id differs from a previous id (e.g. to confirm
-/// `restart_manager` re-spawned the session).
+/// `require_a_id_change` is an earlier session id that client a must have replaced.
 pub(super) async fn wait_for_stable_session_pair<HA, HB>(
     a: &ClientHarness<HA>,
     a_peer: &PublicKey,
@@ -1949,9 +1840,7 @@ pub(super) async fn wait_for_stable_session_pair<HA, HB>(
         }
 
         if both_present && a_id == prev_a_id && b_id == prev_b_id {
-            // a required replacement that has not landed yet is not a stable end
-            // state; keep polling (the deadline below bounds the wait) instead of
-            // asserting on the pre-replacement id
+            // The required replacement has not landed yet.
             if require_a_id_change.is_some_and(|required| a_id == Some(required)) {
                 prev_a_id = a_id;
                 prev_b_id = b_id;
@@ -1966,8 +1855,6 @@ pub(super) async fn wait_for_stable_session_pair<HA, HB>(
         }
 
         if a_id != prev_a_id || b_id != prev_b_id {
-            // session entry swapped (collision replacement or restart);
-            // restart the stability window
             both_present = a_id.is_some() && b_id.is_some();
             prev_a_id = a_id;
             prev_b_id = b_id;
@@ -1999,10 +1886,7 @@ where
     }
 }
 
-/// Polls the call slot across a stability window and asserts it does NOT transition
-/// into `PendingOutgoing` or `ActiveDirect` for `peer`. Post-room-teardown guard for
-/// the stale-start race: a `start_call` permit latched on a session must be discarded
-/// by `room_handshake` before returning control to `session_inner`.
+/// A `start_call` latched on a session during a room must not start a call after it.
 pub(super) async fn assert_slot_remains_outside_direct_call_states<H>(
     client: &ClientHarness<H>,
     peer: &PublicKey,
@@ -2033,8 +1917,6 @@ pub(super) async fn assert_slot_remains_outside_direct_call_states<H>(
     }
 }
 
-/// Waits until the call slot is in `RoomCall` state, indicating `join_room` has
-/// installed a `RoomState` and acquired the slot for the room.
 pub(super) async fn wait_for_slot_room_call<H>(client: &ClientHarness<H>, label: &str)
 where
     H: AudioHost + Send + Sync + Clone + 'static,

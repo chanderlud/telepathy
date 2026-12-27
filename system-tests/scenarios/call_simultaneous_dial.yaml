@@ -63,7 +63,7 @@ steps:
         status: Connected
         peer: ${alice.peer_id}
 
-  # --- simultaneous call (DESIRED: both get Connected, no prompts, no deadlock) ---
+  # --- simultaneous call ---
   - concurrent:
       - actor: alice
         send:
@@ -80,9 +80,7 @@ steps:
         expect_ack:
           ok: true
 
-  # DESIRED: both actors receive call_state Connected without any accept_call_prompt.
-  # If a prompt were emitted, this expect_event would timeout waiting for call_state -> test fails.
-  # If the call failed, state would not be Connected -> test fails.
+  # Nobody answers a prompt here, so a call that waited for one would not connect.
   - actor: alice
     expect_event:
       type: call_state

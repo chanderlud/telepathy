@@ -52,10 +52,9 @@ pub struct Telepathy {
 }
 
 impl Telepathy {
-    /// `on_event` receives every event for the frontend, in emission order.
-    /// A handler that throws costs the event it was called for; a prompt it
-    /// could not show is declined. Network settings that cannot be read are replaced by
-    /// the default ones. [`Self::network_settings`] returns those in use.
+    /// `on_event` receives every event in emission order. A handler that throws costs
+    /// that event, and a prompt it could not show is declined. Invalid `network_settings`
+    /// are replaced by the default ones, see [`Self::network_settings`].
     #[frb(sync)]
     pub fn new(
         host: Arc<Host>,
@@ -81,16 +80,11 @@ impl Telepathy {
         }
     }
 
-    /// Non-blocking: spawns the manager task and returns. The Dart side observes
-    /// the eventual `Active` transition through `on_event`. The
-    /// non-blocking contract is validated by the CLI system test
-    /// `test_start_manager_ack_precedes_active_event`; the `()` return type
-    /// prevents silent reintroduction of blocking semantics.
+    /// Returns before the manager runs. `on_event` reports when it is `Active`.
     pub async fn start_manager(&self) {
         self.handle.start_manager().await;
     }
 
-    /// Tries to start a session for a contact
     pub async fn start_session(&self, contact: &Contact) -> Result<(), DartError> {
         self.handle
             .try_start_session(contact)
@@ -135,8 +129,7 @@ impl Telepathy {
         }
     }
 
-    /// The only entry point into participating in a room. Returns the id of the room call, or
-    /// nothing when `operation` was cancelled first.
+    /// Returns the id of the room call, or nothing when `operation` was cancelled first.
     pub async fn join_room(
         &self,
         member_strings: Vec<String>,
@@ -148,7 +141,6 @@ impl Telepathy {
             .map_err(DartError::from)
     }
 
-    /// Restarts the session manager
     pub async fn restart_manager(&self) -> Result<(), DartError> {
         self.handle.restart_manager().await.map_err(DartError::from)
     }
@@ -192,7 +184,6 @@ impl Telepathy {
             .map_err(DartError::from)
     }
 
-    /// shuts down the entire rust backend
     pub async fn shutdown(&self) {
         self.handle.shutdown().await;
     }
@@ -222,9 +213,8 @@ impl Telepathy {
         self.handle.update_contact(contact)
     }
 
-    /// Retires one contact (called when it is deleted): its session, dial and
-    /// pending call end. Other sessions, including a call with another contact,
-    /// keep running.
+    /// Ends the session, dial and pending call of a deleted contact. Other sessions keep
+    /// running.
     pub async fn stop_session(&self, contact: &Contact) {
         self.handle.stop_session(contact).await
     }
@@ -244,7 +234,6 @@ impl Telepathy {
         self.handle.build_chat(contact, text, attachments)
     }
 
-    /// Sends a chat message
     pub async fn send_chat(&self, message: &mut ChatMessage) -> Result<(), DartError> {
         self.handle
             .send_chat(message)
@@ -298,7 +287,7 @@ impl Telepathy {
         self.handle.set_muted(muted)
     }
 
-    /// Denoise is set on the processor; the current call is not reconfigured.
+    /// Takes effect with the next call.
     #[frb(sync)]
     pub fn set_denoise(&self, denoise: bool) {
         self.handle.set_denoise(denoise)
@@ -340,7 +329,6 @@ impl Telepathy {
         self.handle.set_output_device(device_id).await
     }
 
-    /// Lists the input and output devices
     pub fn list_devices(&self) -> Result<(Vec<AudioDevice>, Vec<AudioDevice>), DartError> {
         self.handle.list_devices().map_err(DartError::from)
     }

@@ -15,19 +15,16 @@ use tracing::debug;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::interval;
 
-/// Orders the statistics of successive calls on one handle, which share the
-/// overlay and the frontend's statistics callback. A call can start while the
-/// collector or the forwarder of an ended call still runs, or before that task
-/// has run at all.
+/// Orders the statistics of successive calls on one handle. A call can start while the
+/// collector or the forwarder of an ended call still runs, or before it has run at all.
 #[derive(Clone, Default)]
 pub(crate) struct StatisticsPosts {
     inner: Arc<StatisticsPostsInner>,
 }
 
 impl StatisticsPosts {
-    /// Takes the newest turn, which retires every earlier reporter, and clears
-    /// the overlay. Called before the collector is spawned, because its task may
-    /// first run after a later call has begun.
+    /// Retires every earlier reporter and clears the overlay. Call this before spawning
+    /// the collector, because its task may first run after a later call has begun.
     pub(crate) fn begin(&self) -> StatisticsReporter {
         let mut latest_turn = self.inner.latest_turn();
         *latest_turn += 1;
@@ -76,9 +73,9 @@ impl StatisticsReporter {
         }
     }
 
-    /// Posts `sample`, or returns false once a later call has begun. Posts go
-    /// out one at a time, so an ended call's final zeroed sample can never land
-    /// after the next call's samples and reset its meters.
+    /// Posts `sample`, or returns false once a later call has begun. Posts go out one at
+    /// a time, so an ended call's final zeroed sample cannot reset the next call's
+    /// meters.
     async fn post(&self, events: &FrontendEvents, sample: Statistics) -> bool {
         let _posting = self.posts.posting.lock().await;
         let is_latest = *self.posts.latest_turn() == self.turn;
@@ -96,12 +93,8 @@ fn clear_overlay() {
     CONNECTED.store(false, Relaxed);
 }
 
-/// Collects statistics from throughout the application, processes them, and provides them to the frontend
-///
-/// Statistics are a level, so the collector publishes each sample to a slot that
-/// one forwarder task posts to the frontend. A frontend that stops answering
-/// `post` makes the forwarder skip stale samples; it never holds the collector,
-/// which the call's teardown joins.
+/// Samples the call's statistics until `cancel`. A separate task forwards the latest
+/// sample, because the call's teardown joins this one and must not wait for the frontend.
 pub(crate) async fn statistics_collector(
     state: StatisticsCollectorState,
     events: FrontendEvents,
@@ -112,13 +105,10 @@ pub(crate) async fn statistics_collector(
 ) {
     let (samples, latest) = watch::channel(Statistics::default());
     spawn_task(forward_statistics(latest, events, reporter.clone()));
-    // the interval for statistics updates
     let mut update_interval = interval(Duration::from_millis(if efficient { 500 } else { 100 }));
     // the interval for the input_max and output_max to decrease
     let mut reset_interval = interval(Duration::from_secs(5));
-    // max input RMS
     let mut input_max = 0_f32;
-    // max output RMS
     let mut output_max = 0_f32;
 
     loop {
@@ -129,12 +119,10 @@ pub(crate) async fn statistics_collector(
             _ = update_interval.tick() => {
                 let latency = state.latency.load(Relaxed);
                 let loss = state.loss.swap(0, Relaxed);
-                // update overlay statistics
                 reporter.update_overlay(|| {
                     LATENCY.store(latency, Relaxed);
                     LOSS.store(loss, Relaxed);
                 });
-                // only post statistics if not paused
                 if !statistics_paused.load(Relaxed) {
                     samples.send_replace(Statistics {
                         input_level: level_from_window(state.input_rms.swap(0_f32, Relaxed), &mut input_max),
@@ -153,7 +141,6 @@ pub(crate) async fn statistics_collector(
         }
     }
 
-    // zero out the statistics when the collector ends
     samples.send_replace(Statistics::default());
     drop(samples);
     reporter.update_overlay(clear_overlay);
@@ -211,9 +198,8 @@ mod tests {
         NeverPolled,
     }
 
-    /// The frontend's statistics handler, shared by successive calls. It records
-    /// each posted latency. A held handler keeps its first post in flight until
-    /// `release` fires, like a frontend that is slow to answer.
+    /// Records each posted latency. `hold` keeps the first post in flight, like a
+    /// frontend that is slow to answer.
     fn frontend(posted: Arc<StdMutex<Vec<usize>>>, hold: Arc<StdMutex<Hold>>) -> FrontendEvents {
         FrontendEvents::new(Arc::new(move |event| {
             let CoreEvent::Statistics(stats) = event else {

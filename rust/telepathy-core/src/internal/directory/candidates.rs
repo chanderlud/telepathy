@@ -1,8 +1,5 @@
-//! Same-identity connections deferred behind a live predecessor.
-//!
-//! A candidate may bootstrap and buffer one message, but it negotiates only
-//! after promotion. Its predecessor waits for the candidate to resolve before
-//! deciding whether a pending call ends with it.
+//! Connections from a peer that wait behind its live session. A candidate may read ahead,
+//! but it negotiates only after promotion.
 use iroh::PublicKey;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -25,12 +22,10 @@ impl PendingSessionCandidateRegistry {
     ) -> PendingSessionCandidateLease {
         let mut candidates = self.inner.lock().unwrap();
         let terminal_pending = if let Some(candidate) = candidates.remove(&peer) {
-            // The newest connection supersedes a parked candidate. A peer only dials
-            // while it has no session of its own, so a fresh connection during parking
-            // means the parked one belongs to a previous incarnation of that peer (for
-            // example before a crash) and can never be used again. Cancelling the old
-            // lease closes its connection; completing its resolution lets predecessor
-            // waiters re-resolve against this replacement.
+            // The newest connection wins. A peer dials only while it has no session, so
+            // the parked connection belongs to a previous run of that peer. Completing
+            // its resolution lets a waiting predecessor look again and find this
+            // replacement.
             candidate.cancellation.cancel();
             candidate.resolution.completion.cancel();
             candidate.predecessor_id == predecessor_id
@@ -115,9 +110,9 @@ impl PendingSessionCandidateRegistry {
         }
     }
 
-    /// Cancels every candidate and completes its resolution, so a predecessor
-    /// waiting on one wakes without depending on the lease being dropped. A
-    /// failed directory calls this while unwinding, so it tolerates poisoning.
+    /// Cancels every candidate and completes its resolution, so that a waiting
+    /// predecessor wakes without the lease being dropped. A failed directory calls this
+    /// while unwinding, so it tolerates poisoning.
     pub(crate) fn cancel_all(&self) {
         let candidates = self
             .inner

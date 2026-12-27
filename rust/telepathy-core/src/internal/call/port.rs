@@ -1,7 +1,5 @@
-//! The command port of one direct call. Each call opens a fresh port with its
-//! own bounded chat and video queues, registered on its session under the call's
-//! exact slot owner. Public operations reach the call only through a port that
-//! is still open, so nothing queued for one call can reach the next.
+//! The command port of one direct call. Each call opens its own, so nothing queued for
+//! one call can reach the next.
 
 use crate::internal::call::slot::CallSlot;
 use crate::internal::call::slot::{CallId, CallSlotState};
@@ -78,7 +76,6 @@ pub(crate) struct CallPort {
 }
 
 impl CallPort {
-    /// Opens a port for the call that owns `owner`.
     pub(crate) fn open(owner: CallId) -> (Self, CallInbox) {
         let (chat, chat_receiver) = channel(CALL_CHAT_CAPACITY);
         let (video, video_receiver) = channel(CALL_VIDEO_CAPACITY);
@@ -123,9 +120,7 @@ pub(crate) struct CallInbox {
     pub(crate) video: Receiver<VideoCommand>,
 }
 
-/// How public chat and video requests reach the active direct call. It holds
-/// only the call slot and the live directory, and hands out a port only while
-/// the call it belongs to is running.
+/// How public chat and video requests reach the active direct call.
 #[derive(Clone)]
 pub(crate) struct CallPorts {
     pub(super) call_slot: CallSlot,
@@ -140,9 +135,8 @@ impl CallPorts {
         }
     }
 
-    /// The open port of the direct call with `peer`. The slot must hold that call
-    /// and the current session for `peer` must have registered a port for the
-    /// same owner that it has not closed.
+    /// The port of the direct call with `peer`, if the current session has it open for
+    /// the call that holds the slot.
     pub(crate) async fn open_port(&self, peer: PublicKey) -> Option<CallPort> {
         let call = self.call_slot.snapshot();
         if call.state != CallSlotState::ActiveDirect || call.direct_peer != Some(peer) {

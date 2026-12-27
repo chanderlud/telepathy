@@ -1,7 +1,4 @@
-//! Race-hunt reproductions: state_lifecycle scope.
-//!
-//! See docs/findings/2026-12-01-core-race-hunt/state_lifecycle.md for the findings
-//! these tests reproduce. Every test here FAILS on the current code.
+//! The findings are in docs/findings/2026-12-01-core-race-hunt/state_lifecycle.md.
 
 use crate::common::{
     CallbackSpec, DEFAULT_SAMPLE_RATE, MANAGER_BOUND, ManagerLifecycle, RecordingTelepathyHandle,
@@ -18,15 +15,13 @@ use tokio::time::{Duration, timeout};
 
 type RecordingHandle = RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>;
 
-/// Every `manager_state` invocation (the moment the callback is called, which is
-/// when the Flutter binding posts the message), in invocation order.
+/// Records when a callback is called, which is when the Flutter binding posts the message.
 type ManagerStateLog = EventLog<String>;
 
 fn runtime_config() -> NetworkConfig {
     in_process_network_config(0, shared_relay_map())
 }
 
-/// Waits (bounded) until at least `count` invocations were recorded.
 async fn wait_for_states(log: &ManagerStateLog, count: usize) -> Vec<String> {
     assert!(
         log.wait_for_len(count).await,
@@ -36,9 +31,6 @@ async fn wait_for_states(log: &ManagerStateLog, count: usize) -> Vec<String> {
     log.snapshot()
 }
 
-/// A handle whose `Stopped` observation is parked on `stopped` and, when given,
-/// whose `Starting` observation is parked on `starting`. Every other observation
-/// resolves immediately, so the only stall in the system is the one under test.
 fn gated_handle(starting: Option<&Gate>, stopped: &Gate, log: &ManagerStateLog) -> RecordingHandle {
     let (starting, stopped, log) = (starting.cloned(), stopped.clone(), log.clone());
     let manager_state = observe(move |state: ManagerState| {
@@ -75,8 +67,6 @@ async fn start_ready(handle: &mut RecordingHandle) {
     }
 }
 
-/// A second wait on a running handle must observe the requested revision.
-/// It must not launch another manager or replay the original Active callback.
 #[tokio::test(flavor = "multi_thread")]
 async fn repeated_readiness_waits_follow_identity_changes_without_duplicate_starts() {
     init_test_tracing();
@@ -121,32 +111,6 @@ async fn repeated_readiness_waits_follow_identity_changes_without_duplicate_star
     );
 }
 
-/// Finding `state_lifecycle-1` (docs/findings/2026-12-01-core-race-hunt/state_lifecycle.md#state_lifecycle-1).
-///
-/// Mechanism: `Manager::session_manager` tears the manager down in this order:
-/// `manager_state(Stopped).await` **first**, then `cancel_outbound_connections`,
-/// `outbound_attempts.clear()`, `reset_sessions()`, room teardown, session-handle
-/// joins and `endpoint.close()`. Unlike `Starting` (`setup_endpoint`) and `Active`
-/// (`session_manager` publish), the `Stopped` delivery is not raced against
-/// `stop_manager`, so a frontend that stops servicing callbacks holds the manager
-/// task inside the callback and every teardown step after it never runs.
-/// `TelepathyHandle::shutdown` then blocks forever awaiting the manager handle.
-///
-/// Interleaving forced by the test:
-/// 1. Manager reaches `Active`; the `Stopped` callback is parked on a gate.
-/// 2. `shutdown()` is called; `stop_manager` is cancelled and the manager loop
-///    breaks into teardown, entering the parked `Stopped` callback.
-/// 3. The test observes the manager parked (`wait_entered`) and then requires
-///    `shutdown()` to complete while the gate stays closed.
-///
-/// Fails on current code with:
-///   `shutdown waited on the stalled ManagerState::Stopped callback instead of
-///   completing teardown` (the 3s bounded wait elapses).
-///
-/// Fix direction: deliver `Stopped` (and `Failed`) the way `Active` is delivered —
-/// spawn the callback onto a task selected against `stop_manager`/the iteration
-/// token — or move it after `reset_sessions()`/handle joins and bound it with a
-/// timeout, so manager teardown never depends on the frontend answering.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_state_lifecycle_shutdown_does_not_wait_for_stalled_stopped_callback() {
     init_test_tracing();
@@ -158,7 +122,6 @@ async fn race_state_lifecycle_shutdown_does_not_wait_for_stalled_stopped_callbac
         handle.shutdown().await;
     });
 
-    // Precondition: the manager really is parked inside `Stopped`.
     if timeout(Duration::from_secs(10), gate.wait_entered())
         .await
         .is_err()
@@ -181,27 +144,6 @@ async fn race_state_lifecycle_shutdown_does_not_wait_for_stalled_stopped_callbac
     );
 }
 
-/// Finding `state_lifecycle-1` (second public surface of the same mechanism).
-///
-/// Mechanism: as above. `restart_manager` replaces the desired runtime and then
-/// waits for the new revision to be applied. The single manager task must first
-/// leave the superseded iteration, and that teardown awaits `manager_state(Stopped)`
-/// inline. A stalled `Stopped` callback therefore also pins the replacement
-/// runtime: the new endpoint is never built and `wait_for_runtime_applied` never
-/// returns (there is no timeout on that wait).
-///
-/// Interleaving forced by the test:
-/// 1. Manager reaches `Active`; `Stopped` is parked on a closed gate.
-/// 2. `restart_manager()` is called; the manager loop breaks `Continue` into
-///    teardown and parks inside `Stopped`.
-/// 3. The test requires `restart_manager()` to complete while the gate stays
-///    closed (either by applying the revision or by returning an error).
-///
-/// Fails on current code with:
-///   `restart_manager pinned behind the stalled ManagerState::Stopped callback`
-/// (the 3s bounded wait elapses).
-///
-/// Fix direction: same as the shutdown variant.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_state_lifecycle_restart_manager_is_not_pinned_by_stalled_stopped_callback() {
     init_test_tracing();
@@ -234,18 +176,8 @@ async fn race_state_lifecycle_restart_manager_is_not_pinned_by_stalled_stopped_c
     );
 }
 
-/// Regression for the state_lifecycle-1 fix: teardown no longer waits for
-/// `Stopped` to be *answered*, but the frontend treats the manager state as a
-/// level, so the callbacks must still be *invoked* in emission order. A
-/// `Stopped` from the superseded iteration that reached the frontend after the
-/// new iteration's `Starting`/`Active` would leave the UI showing a stopped
-/// manager that is actually running.
-///
-/// The old iteration's `Stopped` is parked for the whole test (the frontend
-/// never answers it). The restart must still complete, and the recorded
-/// invocation order must be the old iteration's `Starting`, `Active`, `Stopped`,
-/// then the new iteration's `Starting` and `Active`, with the stalled `Stopped`
-/// still unanswered when the new `Active` is invoked.
+/// The frontend treats the manager state as a level. An old `Stopped` that arrived after the
+/// new `Active` would show a running manager as stopped.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_state_lifecycle_restart_invokes_manager_states_in_order_past_stalled_stopped() {
     init_test_tracing();
@@ -290,12 +222,7 @@ async fn race_state_lifecycle_restart_invokes_manager_states_in_order_past_stall
     );
 }
 
-/// Same ordering contract on the path where a restart interrupts endpoint setup:
-/// `setup_endpoint` abandons the unanswered `Starting`, the iteration emits
-/// `Stopped` and returns, and the next iteration emits `Starting` again with no
-/// teardown in between. Both `Stopped` and the first `Starting` stay
-/// unanswered; the recorded invocation order must still be `Starting`,
-/// `Stopped`, `Starting`, `Active`.
+/// The restart interrupts endpoint setup, so `Starting` stays unanswered as well.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_state_lifecycle_restart_during_setup_invokes_stopped_before_next_starting() {
     init_test_tracing();
@@ -349,30 +276,6 @@ async fn race_state_lifecycle_restart_during_setup_invokes_stopped_before_next_s
     assert_eq!(states, ["Starting", "Stopped", "Starting", "Active"]);
 }
 
-/// Finding `state_lifecycle-1`, second site (`core.rs:382`, the
-/// `setup_endpoint -> Ok(None)` early return).
-///
-/// Mechanism: when `stop_manager` is cancelled while `setup_endpoint` is parked on
-/// the `Starting` callback, the biased `select!` picks the cancellation arm and
-/// returns `Ok(None)` — and the caller's next statement is
-/// `self.callbacks.manager_state(ManagerState::Stopped).await`, unbounded, before
-/// it returns `Shutdown`. The existing
-/// `restart_manager_returns_stopped_when_shutdown_interrupts_setup` proves the
-/// shutdown does not wait on the gated `Starting`, but its mock answers `Stopped`
-/// immediately, so the test passes while the very next line would park.
-///
-/// Interleaving forced by the test:
-/// 1. `start_manager()` (non-blocking) with `Starting` parked on a gate that is never
-///    released; the test observes the manager inside `Starting`.
-/// 2. `shutdown()` cancels `stop_manager`; the manager abandons `Starting` and parks
-///    inside `Stopped` (observed via the second gate).
-/// 3. The test requires `shutdown()` to complete while `Stopped` stays parked.
-///
-/// Fails on current code with:
-///   `shutdown interrupting a gated setup parked on the Stopped callback`
-/// (the 3s bounded wait elapses).
-///
-/// Fix direction: same as the teardown variant.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_state_lifecycle_shutdown_interrupting_setup_parks_on_stopped_callback() {
     init_test_tracing();
@@ -404,8 +307,6 @@ async fn race_state_lifecycle_shutdown_interrupting_setup_parks_on_stopped_callb
         handle.shutdown().await;
     });
 
-    // Precondition: shutdown interrupted the gated setup and the manager is now
-    // parked inside `Stopped` — the `Starting` gate is still closed.
     if timeout(Duration::from_secs(10), stopped_gate.wait_entered())
         .await
         .is_err()
@@ -431,9 +332,6 @@ async fn race_state_lifecycle_shutdown_interrupting_setup_parks_on_stopped_callb
     );
 }
 
-/// Polls the authoritative call-state transcript for a `CallEnded` recorded at or
-/// after `after`. Bounded so a missing terminal event fails loudly instead of
-/// letting the test pass vacuously.
 async fn call_ended_recorded_after(call_states: &Arc<Mutex<Vec<CallState>>>, after: usize) -> bool {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
@@ -451,43 +349,7 @@ async fn call_ended_recorded_after(call_states: &Arc<Mutex<Vec<CallState>>>, aft
     }
 }
 
-/// Finding `state_lifecycle-2` (docs/findings/2026-12-01-core-race-hunt/state_lifecycle.md#state_lifecycle-2).
-///
-/// Mechanism: `TelepathyHandle::stop_session` replaces the desired runtime, which
-/// cancels the current manager iteration; its teardown runs `reset_sessions`,
-/// which calls `SessionState::teardown()` on every session — `end_call.notify_one()`
-/// followed by `stop_session.cancel()`. For a session that is in an active call,
-/// `call_controller` observes that `end_call` (or the cancellation) and breaks with
-/// `CallControllerOutcome::Silent`, which `call` maps to `Ok(None)` and
-/// `call_handshake` maps to *no* `CallEnded` observation — the same silent path a
-/// local user hang-up takes, because the frontend supposedly already knows. But
-/// here the frontend did not hang up: it saw `Connected` and nothing else, while
-/// the backend released the slot and stopped the audio. `call_handshake`'s comment
-/// claims the session-stopped path is "handled upstream as
-/// `HandshakeDispatch::SessionStopped`", yet `Ok(None)` is dispatched as
-/// `HandshakeDispatch::Completed`, so no upstream path emits the terminal state.
-///
-/// Interleaving forced by the test:
-/// 1. A and B establish a session; A calls B; both reach `Connected`.
-/// 2. A calls `stop_session(contact_b)` (the "contact deleted" entry point) and the
-///    test waits for the runtime to be re-applied and the call slot to be Idle,
-///    i.e. teardown has fully converged.
-/// 3. The test then requires a `CallEnded` on A after its `Connected`.
-///
-/// Fails on current code with:
-///   `active call torn down by stop_session emitted no CallEnded: the frontend \
-///   stays in the call screen while the slot is Idle and audio is stopped`
-/// (the 3s bounded transcript poll finds no `CallEnded`).
-///
-/// Fix direction: distinguish "user hung up" from "session torn down under an
-/// active call": when `stop_session` is cancelled while the slot is still owned by
-/// this call's `expected_active` snapshot, `call_handshake` should emit
-/// `CallEnded` after `release_if_match` (as every non-stopped error path already
-/// does), e.g. by returning `Err(SessionStopped)` from `call_controller` on the
-/// `stop_session` arm and letting the `SessionStopped` dispatch emit the terminal
-/// state, or by having `call()` return `Ok(Some(..))` for a non-user-initiated
-/// teardown. `set_identity` (profile switch) drives the same `reset_sessions`
-/// path and is covered by the same fix.
+/// A local hang-up reports no `CallEnded`, but here the user did not hang up.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_state_lifecycle_stop_session_during_active_call_emits_no_call_ended() {
     init_test_tracing();
@@ -505,7 +367,6 @@ async fn race_state_lifecycle_stop_session_during_active_call_emits_no_call_ende
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
 
-    // `stop_session` restarts the manager, so client a needs the multi-lifecycle recorder.
     let client_a = build_client_with(
         relay_map,
         key_a,
@@ -553,9 +414,6 @@ async fn race_state_lifecycle_stop_session_during_active_call_emits_no_call_ende
         .position(|state| matches!(state, CallState::Connected))
         .expect("client a transcript must contain the Connected observation");
 
-    // Remove the peer client a is in a call with, then wait for the backend to
-    // release the call slot: by then teardown has fully converged and any terminal
-    // event must be visible.
     client_a.remove_contact(&contact_b).await;
     wait_for_slot_idle(&client_a, &peer_id_b.to_string()).await;
 

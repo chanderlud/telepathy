@@ -1,27 +1,4 @@
 //! Error types for audio operations.
-//!
-//! [`Error`] is the crate-level error boundary. Variants hold structured
-//! sub-errors so callers can match on the actual failure rather than parsing
-//! display text. Inner errors preserve their original source via
-//! [`std::error::Error::source`].
-//!
-//! ## Hierarchy
-//!
-//! ```text
-//! Error
-//! ├── Device(DeviceError)
-//! ├── Stream(StreamError)
-//! ├── Processing(ProcessingError)
-//! ├── Channel(ChannelError)
-//! ├── Config(ConfigError)
-//! ├── Task(TaskError)
-//! ├── AudioFile(AudioFileError)
-//! └── Wasm(WasmError)              // target_family = "wasm" only
-//! ```
-//!
-//! [`From`] conversions preserve the original error from external libraries
-//! without stringification. The crate does not depend on `thiserror`; all
-//! human-facing messages are produced by [`Display`] implementations only.
 
 use crate::devices::DeviceError;
 use crate::sea::codec::common::SeaError;
@@ -30,21 +7,13 @@ use cpal::{SampleFormat, SupportedStreamConfig};
 /// Comprehensive error type for audio operations.
 #[derive(Debug)]
 pub enum Error {
-    /// Device enumeration, selection, default-config, or stream-build failures.
     Device(DeviceError),
-    /// Audio stream lifecycle failures (build/play) outside of `DeviceError`.
     Stream(StreamError),
-    /// Resampling, codec, or in-memory buffer processing failures.
     Processing(ProcessingError),
-    /// Inter-thread ring buffer / channel operation failures.
     Channel(ChannelError),
-    /// Invalid builder configuration or missing required component.
     Config(ConfigError),
-    /// Spawned task lifecycle or join failures.
     Task(TaskError),
-    /// Audio file parsing or interpretation errors (WAV/SEA file headers, samples).
     AudioFile(AudioFileError),
-    /// WASM-only errors around threading or browser-side failures.
     #[cfg(target_family = "wasm")]
     Wasm(WasmError),
 }
@@ -154,22 +123,15 @@ impl From<wasm_bindgen::JsValue> for Error {
 
 // ---- Stream ----
 
-/// Failures raised by audio stream lifecycle operations outside of
-/// [`DeviceError`] (such as the standalone playback path in `player.rs`).
+/// Failures to build or start the player's output stream.
 #[derive(Debug)]
 pub enum StreamError {
-    /// CPAL's `build_output_stream` returned an error during playback setup.
     BuildOutputStream {
-        /// The output stream config that was attempted.
         config: Option<SupportedStreamConfig>,
-        /// The CPAL error.
         source: cpal::Error,
     },
-    /// `Stream::play()` returned an error.
     Play {
-        /// Whether the failing stream was an input or output stream.
         direction: StreamDirection,
-        /// The CPAL error.
         source: cpal::Error,
     },
 }
@@ -204,9 +166,7 @@ impl std::error::Error for StreamError {
 /// Whether a stream failure refers to an input or output stream.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum StreamDirection {
-    /// Input (microphone capture) stream.
     Input,
-    /// Output (playback) stream.
     Output,
 }
 
@@ -224,17 +184,11 @@ impl std::fmt::Display for StreamDirection {
 /// Failures raised by audio processing (resampling, decoding, conversion).
 #[derive(Debug)]
 pub enum ProcessingError {
-    /// `rubato::Fft::new` rejected the supplied parameters.
     ResamplerConstruction(rubato::ResamplerConstructionError),
-    /// `rubato::Resampler` failed during frame processing.
     Resample(rubato::ResampleError),
-    /// `audioadapter_buffers` rejected the supplied slice dimensions.
     Buffer(audioadapter_buffers::SizeError),
-    /// A slice could not be converted into a fixed-size array.
     Slice(std::array::TryFromSliceError),
-    /// The SEA codec returned an error during streaming encode/decode.
     Codec(SeaError),
-    /// Resampler factory rejected zero channels.
     ResamplerZeroChannels,
     /// A processor thread panicked.
     Panicked(String),
@@ -277,7 +231,6 @@ impl std::error::Error for ProcessingError {
 /// Failures raised by inter-thread channel/ring-buffer operations.
 #[derive(Debug)]
 pub enum ChannelError {
-    /// `rtrb::chunks::ChunkError` from a producer or consumer operation.
     Chunk(rtrb::chunks::ChunkError),
     /// Blocking ring-buffer write canceled via the cancellation flag.
     BlockingWriteCanceled,
@@ -353,7 +306,6 @@ impl std::error::Error for ConfigError {}
 /// Failures raised by spawned task lifecycles (join/init/teardown).
 #[derive(Debug)]
 pub enum TaskError {
-    /// `tokio::task::JoinError` returned when awaiting a spawned task.
     Join(tokio::task::JoinError),
     /// A playback task dropped its initialization oneshot without sending a result.
     PlaybackInitChannelClosed,
@@ -400,14 +352,12 @@ pub enum AudioFileError {
     TooLarge {
         /// Number of encoded SEA frames.
         actual: usize,
-        /// Maximum accepted encoded SEA frames.
         limit: usize,
     },
     /// The byte buffer is shorter than the minimum required for a valid header.
     TooShort {
         /// Actual byte length of the input buffer.
         actual: usize,
-        /// Minimum number of bytes required for a valid header.
         required: usize,
     },
     /// The WAV signature (RIFF/WAVE) is missing or invalid.
@@ -416,7 +366,6 @@ pub enum AudioFileError {
     UnsupportedSampleFormat {
         /// WAV `audio_format` value (1 = PCM, 3 = IEEE float).
         audio_format: u16,
-        /// Bits per sample from the WAV header.
         bits_per_sample: u16,
     },
     /// The WAV header advertises zero channels.
@@ -425,7 +374,6 @@ pub enum AudioFileError {
     ZeroSampleRate,
     /// The channel count or sample rate is outside the range playback supports.
     UnsupportedFormat {
-        /// Channel count from the file header.
         channels: u16,
         /// Sample rate in Hz from the file header.
         sample_rate: u32,
@@ -434,11 +382,8 @@ pub enum AudioFileError {
     NoAudio,
     /// A WAV sample is shorter than the bytes-per-sample for its declared format.
     InvalidSampleBytes {
-        /// The declared WAV sample format.
         sample_format: SampleFormat,
-        /// Expected number of bytes per sample.
         bytes_per_sample: usize,
-        /// Actual byte slice length.
         actual: usize,
     },
     /// The declared WAV sample format cannot be unpacked.
@@ -520,9 +465,7 @@ pub enum WasmError {
     MicrophoneRefused,
     /// `thread::spawn` panicked (typically because `SharedArrayBuffer` is unavailable).
     ThreadSpawnPanic {
-        /// Classified reason for the panic (e.g. missing COOP/COEP headers).
         reason: SpawnFailureReason,
-        /// The string payload of the panic, when one was extractable.
         message: Option<String>,
     },
 }
@@ -570,9 +513,8 @@ impl std::fmt::Display for SpawnFailureReason {
     }
 }
 
-/// Inspects the panic payload from a `thread::spawn` call and produces a typed
-/// [`WasmError`]. Returns `Some` when the failure is WASM-specific; native
-/// callers should treat `None` as "use the normal error path".
+/// Tells a missing `SharedArrayBuffer` from other spawn panics by the panic
+/// message.
 #[cfg(target_family = "wasm")]
 pub(crate) fn classify_panic_payload(panic_info: Box<dyn std::any::Any + Send>) -> WasmError {
     if let Some(s) = panic_info.downcast_ref::<&'static str>() {

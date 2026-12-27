@@ -1,6 +1,3 @@
-/// Overlay defaults.
-///
-/// Extracted from `lib/settings/controller.dart`.
 const bool defaultOverlayEnabled = false;
 const double defaultOverlayX = 0.0;
 const double defaultOverlayY = 0.0;

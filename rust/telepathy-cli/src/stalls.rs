@@ -1,11 +1,5 @@
-//! Frontend stalls for system tests.
-//!
-//! A real frontend can be slow to answer a core callback (a frozen UI thread, a
-//! paused Dart isolate) and an audio device can take seconds to open. The CLI
-//! models both on request: a stall parks every matching callback or audio host
-//! call until it is released, and announces each parked call with a
-//! callback_stalled event so a scenario can synchronize on it. Nothing is
-//! stalled unless a scenario arms a stall, so default behavior is unchanged.
+//! Frontend stalls for system tests, described in docs/CLI.md. An armed stall parks
+//! every matching callback or audio host call until it is released.
 
 use crate::events::Event;
 use serde::{Deserialize, Serialize};
@@ -20,24 +14,16 @@ use telepathy_core::types::Contact;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 
-/// The frontend calls a scenario can stall.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StallKind {
-    /// The manager_active(Stopped) callback.
     ManagerStopped,
-    /// The session_status(Connecting) callback, optionally for one contact.
     SessionConnecting,
-    /// The audio host's input_sample_rate query (call and room setup).
     AudioInputSampleRate,
-    /// The audio host's open_input (call and room controller setup).
     AudioInputOpen,
-    /// The terminal `call_state(CallEnded)` delivery. Every other call state
-    /// is delivered at once, so a call still connects while this is armed.
+    /// The terminal `CallEnded` only. A call still connects while this is armed.
     CallEnded,
-    /// The statistics `post`.
     Statistics,
-    /// The chat `message_received` delivery.
     MessageReceived,
 }
 
@@ -47,7 +33,6 @@ impl StallKind {
     }
 }
 
-/// Which peer a stalled call is about.
 pub enum StallTarget<'a> {
     Any,
     PeerId(&'a str),
@@ -102,7 +87,6 @@ impl Gate {
     }
 }
 
-/// Armed stalls, shared by the callbacks, the audio host and the command loop.
 #[derive(Clone)]
 pub struct Stalls {
     gates: Arc<Mutex<HashMap<StallKind, Arc<Gate>>>>,
@@ -125,8 +109,8 @@ impl Stalls {
         lock(&self.prompt_crashes).push(contact_id);
     }
 
-    /// Consumes an armed prompt crash matching contact_id and announces it.
-    /// The caller then panics inside the prompt callback.
+    /// Consumes an armed prompt crash matching contact_id and announces it. The caller
+    /// must then fail the event.
     pub fn take_prompt_crash(&self, contact_id: &str) -> bool {
         let mut crashes = lock(&self.prompt_crashes);
         let Some(position) = crashes
@@ -151,8 +135,6 @@ impl Stalls {
         }
     }
 
-    /// Disarms a stall and releases every call parked on it. Returns false if
-    /// the kind was not armed.
     pub fn release(&self, kind: StallKind) -> bool {
         let gate = lock(&self.gates).remove(&kind);
         gate.map(|gate| gate.release()).is_some()
@@ -165,7 +147,6 @@ impl Stalls {
         }
     }
 
-    /// Parks an async callback while kind is armed for target.
     pub async fn hold(&self, kind: StallKind, target: StallTarget<'_>) {
         if let Some(gate) = self.parked_gate(kind, &target) {
             gate.wait().await;
@@ -174,12 +155,9 @@ impl Stalls {
 
     /// Parks a synchronous audio host call while kind is armed.
     ///
-    /// The audio host is called on a runtime worker. Blocking that worker
-    /// outright would strand the tasks it already queued (tokio's LIFO slot
-    /// cannot be stolen), including the event forwarder woken by the
-    /// callback_stalled event, and with a one-worker runtime it would stop
-    /// the runtime altogether, so the wait hands the worker off first. The
-    /// replacement worker comes from the blocking pool, which main sizes for it.
+    /// The audio host is called on a runtime worker. The wait hands that worker off first,
+    /// because no other worker can steal the task in its LIFO slot, and a one-worker
+    /// runtime would stop altogether.
     pub fn hold_blocking(&self, kind: StallKind) {
         if let Some(gate) = self.parked_gate(kind, &StallTarget::Any) {
             match tokio::runtime::Handle::try_current() {
@@ -206,8 +184,6 @@ impl Stalls {
     }
 }
 
-/// Audio host wrapper that lets scenarios stall input setup, modelling an
-/// input device that takes a long time to report its format or to open.
 #[derive(Clone)]
 pub struct StallingAudioHost<H> {
     inner: H,
@@ -354,7 +330,6 @@ mod tests {
         assert_eq!(stalled(event), (StallKind::AudioInputOpen, None));
         assert!(!parked.is_finished());
 
-        // Re-arming releases the calls parked on the previous stall.
         stalls.arm(StallKind::AudioInputOpen, None);
         parked.join().expect("thread released");
         assert!(stalls.release(StallKind::AudioInputOpen));

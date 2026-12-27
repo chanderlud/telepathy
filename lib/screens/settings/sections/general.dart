@@ -60,7 +60,6 @@ class GeneralSettingsState extends State<GeneralSettings> {
       result.failed
           ? 'Could not check for updates. Please try again.'
           : 'Telepathy is up to date.',
-      // The SnackBar this replaced used Material's default 4 s duration.
       duration: const Duration(seconds: 4),
     );
   }

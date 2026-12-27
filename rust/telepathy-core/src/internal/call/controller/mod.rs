@@ -1,7 +1,4 @@
-//! The active direct call. A negotiated session hands its control stream to
-//! [`DirectCalls::call_handshake`], which activates the call slot, runs the
-//! controller, tears down video and audio, releases its exact slot and only
-//! then reports how the call ended.
+//! The active direct call of a session.
 
 use crate::internal::Result;
 use crate::internal::call::chat::chat_is_within_limits;
@@ -26,10 +23,7 @@ use tokio::select;
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver};
 use tracing::{debug, error, info, instrument, warn};
 
-/// What a direct call needs from outside its session: the call slot it
-/// activates and releases, the local identity for incoming chat, the audio
-/// devices, the overlay, the screenshare configuration for video and the
-/// frontend events. The session task that negotiated the call runs it.
+/// What a direct call needs from outside its session.
 pub(crate) struct DirectCalls<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
@@ -91,11 +85,8 @@ where
         Ok(EarlyCallState::new(peer, capture))
     }
 
-    /// Gets everything ready for the call
-    ///
-    /// `accepted_offer` is the peer's offer this side accepts, which it answers with
-    /// `HelloAck` once the call is active. A caller that hung up before the answer reached
-    /// it withdraws that offer, and the withdrawal ends this call.
+    /// Runs the call from its activation to its end. `accepted_offer` is the peer's offer
+    /// that this side answers with `HelloAck` once the call is active.
     #[instrument(
         name = "call.handshake",
         skip_all,
@@ -147,7 +138,6 @@ where
             _ = io.send.enqueue(&answer);
             return Ok(CallClose::Ended);
         }
-        // show the overlay
         self.overlay.show();
 
         let result = self
@@ -156,9 +146,8 @@ where
 
         info!(event = "call_handshake_ended");
         self.overlay.hide();
-        // The session-stopped path stays silent (handled upstream as
-        // `HandshakeDispatch::SessionStopped`); every other error path ends with the
-        // user-facing copy here.
+        // A stopped session stays silent here. `HandshakeDispatch::SessionStopped`
+        // handles it.
         let notice = match result.as_ref() {
             Ok(ending) => ending.notice.clone(),
             Err(error) if !error.is_session_stopped() => {
@@ -166,9 +155,9 @@ where
             }
             Err(_) => None,
         };
-        // I/O is joined by now, so the next call can start as soon as this one is over. If only
-        // the session was lost, the caller may send the offer this side accepted again on
-        // another one. Until then the frontend keeps showing the call.
+        // I/O is joined by now, so the next call can start as soon as this one is over.
+        // After a lost session the caller may still send the accepted offer again on
+        // another one.
         match notice {
             Some(notice) => {
                 let session_lost =
@@ -179,9 +168,7 @@ where
                 call_slot.end(call, None);
             }
         }
-        // send a goodbye message on errors and notify the frontend so the caller
-        // exits the connecting state. Session-stopped is intentionally silent
-        // (handled as `HandshakeDispatch::SessionStopped` upstream).
+        // The goodbye lets a peer that is still connecting leave that state.
         if let Err(error) = result.as_ref() {
             warn!(event = "call_handshake_sending_error_goodbye", ?error);
             let message = ProtocolMessage::error_goodbye(error);
@@ -191,8 +178,7 @@ where
         result.map(|ending| ending.close)
     }
 
-    /// Runs the call's audio and controller, then stops video and audio. Returns
-    /// the terminal callback to deliver once the slot is released.
+    /// Returns once the call's video and audio have stopped.
     #[instrument(
         name = "call.run",
         skip_all,
@@ -238,8 +224,8 @@ where
         }
         audio.connect(io.connection);
 
-        // A fresh port admits this call's chat and video. Opening it before the
-        // Connected callback lets the frontend send as soon as it learns of the call.
+        // Opened before the Connected callback, so that the frontend can send as soon as
+        // it learns of the call.
         let state = io.state;
         let CallInbox {
             chat: mut chat_queue,
@@ -313,7 +299,6 @@ where
         Ok(ending)
     }
 
-    /// Controller for normal calls
     #[instrument(name = "call.controller", skip_all)]
     async fn call_controller(
         &self,
@@ -334,11 +319,8 @@ where
         let mut stream_errors_open = true;
 
         let call_slot = &self.call_slot;
-        // A hang-up or session teardown that landed during device setup ends the
-        // call before the frontend hears of it, so it never sees a `Connected`
-        // that no `CallEnded` follows. Then emit the
-        // same best-effort goodbye the in-loop `end_call` branch does: a local
-        // hang-up ends silently, a session teardown reports the end of the call.
+        // A hang-up or teardown during device setup ends the call before the frontend
+        // hears of it, so that it never sees a `Connected` that no `CallEnded` follows.
         if state.stop_session.is_cancelled() || !call_slot.report_connected(owner) {
             info!(
                 event = "call_controller_teardown_during_connected",
@@ -367,7 +349,6 @@ where
                     }
                     stream_errors_open = false;
                 }
-                // ends the call
                 _ = call_slot.hang_up_requested(owner) => {
                     io.send.enqueue(&ProtocolMessage::goodbye())?;
                     state.expect_crossing_goodbye();
@@ -379,9 +360,8 @@ where
                     break Ok(CallControllerOutcome::remote_hang_up());
                 }
                 _ = state.stop_session.cancelled() => {
-                    // The backend tore the session down under the call (`stop_session`,
-                    // identity switch, manager restart or shutdown); the frontend did not
-                    // ask for this, so it must still learn that the call is over.
+                    // The frontend did not ask for this teardown, so it must learn that
+                    // the call is over.
                     info!(event = "call_controller_session_stopped", peer.id = %peer);
                     _ = io.send.enqueue(&ProtocolMessage::goodbye());
                     break Ok(session_teardown_outcome(directory, peer, state).await);
@@ -401,7 +381,6 @@ where
                         video.apply(action, peer, io.send).await?;
                     }
                 }
-                // receives and handles messages from the callee
                 result = io.recv.next() => {
                     let message: ProtocolMessage = result?;
 
@@ -444,20 +423,18 @@ where
                                 io.send.enqueue(&ProtocolMessage::video(reply))?;
                             }
                         }
-                        // The caller hung up while this side's HelloAck was in flight, so
-                        // it withdrew the offer this call answered and never joined. End
-                        // the call like a remote hang-up. The caller has already left, so
-                        // no goodbye follows.
+                        // The caller hung up while this side's HelloAck was in flight and
+                        // never joined the call. It has already left, so no goodbye
+                        // follows.
                         ProtocolMessage::Withdraw { offer_id } if Some(offer_id) == accepted_offer => {
                             info!(event = "call_offer_withdrawn", peer.id = %peer, offer.id = offer_id);
                             directory.withdraw_incoming(peer, offer_id);
                             break Ok(CallControllerOutcome::remote_hang_up());
                         }
-                        // The peer answered an offer of this side's that this call does
-                        // not run on. It does that only when it gave way to that offer,
-                        // which drops the offer of its own that this call answers, so the
-                        // peer is not in this call. That happens when the user withdrew
-                        // the offer and then accepted the peer's.
+                        // The peer answers this side's offer only after dropping its own,
+                        // which this call answers, so it is not in this call. That
+                        // happens when the user withdrew the offer and then accepted the
+                        // peer's.
                         ProtocolMessage::HelloAck { offer_id, .. } if accepted_offer.is_some() => {
                             info!(event = "call_answered_offer_was_dropped", peer.id = %peer, offer.id = offer_id);
                             state.expect_crossing_goodbye();
@@ -470,8 +447,8 @@ where
                         }
                     }
                 },
-                // Sends this call's chat to the peer, one message at a time. A hang-up then
-                // follows the message being written and drops the ones behind it.
+                // One message at a time, so that a hang-up follows the message being
+                // written and drops the ones behind it.
                 Some(chat) = async {
                     io.send.drained().await;
                     chat_queue.recv().await
@@ -558,8 +535,7 @@ impl CallEnding {
     }
 }
 
-/// The call a controller runs: the slot snapshot it owns, its peer and, when
-/// this side is the callee, the offer it answered.
+/// The call a controller runs. `accepted_offer` is set when this side is the callee.
 #[derive(Clone, Copy)]
 struct ControlledCall {
     owner: CallId,
@@ -567,11 +543,9 @@ struct ControlledCall {
     accepted_offer: Option<u64>,
 }
 
-/// How a direct call ends when a teardown signal won over the controller. A call whose
-/// session the backend removed (`stop_session` or the iteration's drain) reports `CallEnded`: the
-/// frontend did not ask for it. A local hang-up stays silent because the frontend
-/// initiated it. A session replaced by a collision winner reports only a call that the
-/// caller cannot re-drive on the replacement.
+/// How a call ends when a teardown signal won over the controller. The frontend hears of
+/// a session that the backend removed, but not of its own hang-up. A replaced session
+/// reports only a call that the caller cannot re-drive on the replacement.
 async fn session_teardown_outcome(
     directory: &DirectoryHandle,
     peer: PublicKey,

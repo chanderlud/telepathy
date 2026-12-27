@@ -3,9 +3,8 @@ import 'dart:async';
 import 'package:super_clipboard/super_clipboard.dart';
 
 extension ReadFileX on DataReader {
-  /// Hands the file in [format] to [read] and returns what that returns, or
-  /// null when the clipboard has no such file. The file can only be read
-  /// before [read] completes.
+  /// Returns null when the clipboard has no file in [format]. The file can only
+  /// be read before [read] completes.
   Future<T?> readFile<T>(
     FileFormat format,
     Future<T> Function(DataReaderFile file) read,

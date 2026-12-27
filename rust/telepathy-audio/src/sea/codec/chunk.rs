@@ -100,19 +100,16 @@ impl SeaChunk {
             0x5A,
         ]);
 
-        // Serialize LMS directly into output buffer
         for lms_item in lms {
             output.extend_from_slice(&lms_item.serialize());
         }
 
-        // Serialize scale factors using reusable packer
         packer.reset_writer();
         for scale_factor in scale_factors.iter() {
             packer.push_into(*scale_factor as u32, scale_factor_bits, output);
         }
         packer.finish_into(output);
 
-        // Serialize VBR residual sizes if VBR
         if matches!(chunk_type, SeaChunkType::Vbr) {
             packer.reset_writer();
             for vbr_residual_size in vbr_residual_sizes.iter() {
@@ -122,7 +119,6 @@ impl SeaChunk {
             packer.finish_into(output);
         }
 
-        // Serialize residuals using reusable packer
         packer.reset_writer();
         if matches!(chunk_type, SeaChunkType::Vbr) {
             let mut vbr_residual_index = 0;
@@ -190,7 +186,6 @@ impl SeaChunk {
 
         let mut encoded_index = 4;
 
-        // Parse LMS into scratch buffer
         lms.clear();
         for _ in 0..file_header.channels as usize {
             let needed = LMS_LEN * 4;
@@ -211,7 +206,6 @@ impl SeaChunk {
         let scale_factor_items = frames_in_this_chunk.div_ceil(scale_factor_frames as usize)
             * file_header.channels as usize;
 
-        // Parse scale factors into scratch buffer
         {
             let packed_scale_factor_bytes =
                 (scale_factor_items * scale_factor_bits as usize).div_ceil(8);
@@ -229,7 +223,6 @@ impl SeaChunk {
             scale_factors.resize(scale_factor_items, 0);
         }
 
-        // Parse VBR residual sizes if VBR
         if matches!(chunk_type, SeaChunkType::Vbr) {
             let packed_vbr_residual_sizes_bytes = (scale_factor_items * 2).div_ceil(8);
             if encoded_index + packed_vbr_residual_sizes_bytes > encoded.len() {
@@ -256,7 +249,6 @@ impl SeaChunk {
             vbr_residual_sizes.clear();
         }
 
-        // Parse residuals into scratch buffer
         {
             let packed_residuals_bytes = if matches!(chunk_type, SeaChunkType::Vbr) {
                 let mut residual_bits: u32 = vbr_residual_sizes
@@ -347,9 +339,7 @@ mod tests {
         };
 
         let mut encoded = Vec::new();
-        // VBR chunk with residual_size 8; the packed 2-bit relative sizes
-        // are chosen so a derived size (relative + residual_size - 1)
-        // exceeds 8.
+        // The packed 2-bit sizes make relative + residual_size - 1 exceed 8.
         encoded.extend_from_slice(&[
             SeaChunkType::Vbr as u8,
             (4 << 4) | SeaResidualSize::Eight as u8,

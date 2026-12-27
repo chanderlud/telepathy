@@ -1,13 +1,6 @@
 #![cfg(not(target_family = "wasm"))]
 
-//! Throughput benchmarks for telepathy-audio processing stacks.
-//!
-//! Measures throughput for both input and output processing stacks
-//! using simulated audio through mock implementations.
-//!
-//! Run with: `cargo bench --bench throughput_bench`
-//!
-//! Note: These benchmarks are native-only and do not run on WASM targets.
+//! Throughput of the input and output processors.
 
 mod common;
 
@@ -31,7 +24,6 @@ use telepathy_audio::sea::codec::file::SeaFileHeader;
 use telepathy_audio::sea::decoder::SeaDecoder;
 use telepathy_audio::sea::encoder::{EncoderSettings, SeaEncoder};
 
-/// Number of frames to process in each benchmark iteration.
 const BENCHMARK_FRAMES: usize = 1000;
 
 #[derive(Clone)]
@@ -66,7 +58,6 @@ struct OutputBenchConfig {
     resample: bool,
 }
 
-/// Benchmarks input stack throughput
 fn bench_input_throughput(c: &mut Criterion) {
     let mut group = c.benchmark_group("input_throughput");
     group.sample_size(40);
@@ -188,7 +179,6 @@ fn bench_input_throughput(c: &mut Criterion) {
     group.finish();
 }
 
-/// Benchmarks output stack throughput
 fn bench_output_throughput(c: &mut Criterion) {
     let mut group = c.benchmark_group("output_throughput");
     group.sample_size(40);
@@ -224,10 +214,8 @@ fn bench_output_throughput(c: &mut Criterion) {
             |b, config| {
                 let config = config.clone();
 
-                // Pre-generate raw audio frames based on noise type
                 let raw_frames = generate_cos_frames(BENCHMARK_FRAMES);
 
-                // Pre-encode frames based on codec setting
                 let pre_encoded_frames: Vec<Bytes> = if config.codec {
                     encode_frames_sea(&raw_frames).expect("Failed to encode frames")
                 } else {
@@ -265,7 +253,6 @@ fn bench_output_throughput(c: &mut Criterion) {
                         )
                     });
 
-                    // Send pre-generated frames to the output processor
                     for frame in &pre_encoded_frames {
                         if input_tx.send(frame.clone()).is_err() {
                             break;
@@ -283,9 +270,6 @@ fn bench_output_throughput(c: &mut Criterion) {
     group.finish();
 }
 
-/// Generates cosine wave frames at 440 Hz with 48kHz sample rate.
-///
-/// Pre-generates frames to avoid measuring generation overhead in benchmarks.
 fn generate_cos_frames(num_frames: usize) -> Vec<[i16; FRAME_SIZE]> {
     let sample_rate = 48_000.0_f64;
     let frequency = 440.0_f64;
@@ -299,7 +283,6 @@ fn generate_cos_frames(num_frames: usize) -> Vec<[i16; FRAME_SIZE]> {
         let mut frame = [0i16; FRAME_SIZE];
         for sample in frame.iter_mut() {
             let f32_sample = (phase.sin() as f32) * amplitude;
-            // Convert f32 [-1.0, 1.0] to i16 range
             *sample = (f32_sample * i16::MAX as f32) as i16;
             phase += phase_increment;
             if phase >= 2.0 * PI as f64 {
@@ -312,9 +295,6 @@ fn generate_cos_frames(num_frames: usize) -> Vec<[i16; FRAME_SIZE]> {
     frames
 }
 
-/// Converts i16 frames to raw Bytes for non-codec benchmarks.
-///
-/// Each frame is converted to NETWORK_FRAME (960) bytes.
 fn frames_to_bytes(frames: &[[i16; FRAME_SIZE]]) -> Vec<Bytes> {
     frames
         .iter()
@@ -327,9 +307,6 @@ fn frames_to_bytes(frames: &[[i16; FRAME_SIZE]]) -> Vec<Bytes> {
         .collect()
 }
 
-/// Encodes i16 frames using SEA codec for codec benchmarks.
-///
-/// Returns encoded Bytes ready to be sent to output processor.
 fn encode_frames_sea(frames: &[[i16; FRAME_SIZE]]) -> Result<Vec<Bytes>, SeaError> {
     let mut encoder = SeaEncoder::new(1, 48_000, EncoderSettings::default())?;
     let mut encoded_frames = Vec::with_capacity(frames.len());
@@ -344,11 +321,7 @@ fn encode_frames_sea(frames: &[[i16; FRAME_SIZE]]) -> Result<Vec<Bytes>, SeaErro
     Ok(encoded_frames)
 }
 
-/// Calculate samples needed for benchmark.
 fn benchmark_samples() -> usize {
-    // Input processor reads in_len samples per frame, where in_len = FRAME_SIZE / ratio
-    // For 48kHz (ratio=1), in_len = FRAME_SIZE = 480
-    // We need enough samples for BENCHMARK_FRAMES frames
     FRAME_SIZE * (BENCHMARK_FRAMES + 10) // Extra buffer for resampling
 }
 

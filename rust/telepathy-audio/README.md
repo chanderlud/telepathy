@@ -15,19 +15,15 @@ A standalone audio processing library for the Telepathy project, providing devic
 ### Device Enumeration
 
 ```rust
-use telepathy_audio::devices::{CpalAudioHost, list_all_devices, get_default_input_device};
+use telepathy_audio::devices::{AudioHost, CpalAudioHost};
 
 // Create an audio host
 let host = CpalAudioHost::new();
 
 // List all available devices
-let devices = list_all_devices(&host).unwrap();
+let devices = host.list_all_devices().unwrap();
 println!("Input devices: {:?}", devices.input_devices);
 println!("Output devices: {:?}", devices.output_devices);
-
-// Get the default input device
-let input_device = get_default_input_device(&host).unwrap();
-println!("Default input: {}", input_device.name().unwrap());
 ```
 
 ### Audio Input with Callback
@@ -43,7 +39,7 @@ let host = CpalAudioHost::new();
 let _input = AudioInputBuilder::new()
     .volume(1.0)
     .denoise(RnnModel::default()) // Enable noise suppression with default model
-    .rms_threshold(0.01)  // Silence detection threshold
+    .rms_threshold(100.0)  // Silence threshold, for samples in the i16 range
     .callback(|data| {
         // Process or transmit the audio data
         println!("Received {} bytes", data.len());

@@ -6,13 +6,9 @@ import 'package:telepathy/core/utils/io_shim.dart';
 import 'package:telepathy/core/utils/shell_runner.dart';
 import 'package:telepathy/ui/ui.dart';
 
-/// Opens the right-click menu of a chat attachment with its corner at
-/// [globalPosition].
-///
-/// Copy puts the saved file on the clipboard and View in Folder reveals it
-/// in the desktop file manager. Both need the saved [file]; attachments that
-/// only exist in memory get a disabled Copy row. On the web a saved file went to
-/// the browser's downloads, which the menu says instead.
+/// Both actions need the saved [file], so an attachment that exists only in
+/// memory gets a disabled Copy row. On the web the browser took the file, and
+/// the menu says so.
 Future<void> showChatAttachmentMenu(
   BuildContext context, {
   required Offset globalPosition,

@@ -1,17 +1,9 @@
 import 'package:flutter/widgets.dart';
 
-/// Nunito type scale.
-///
-/// [base] is the app-wide default text style. It reproduces the metrics the
-/// app rendered with under Material (14/400, 0.25 letter spacing, 1.43 line
-/// height), so inline styles that only set a size or weight keep their
-/// current layout.
-///
-/// The "complete" roles ([heading], [subheading], [strong], [small],
-/// [input]) carry their own spacing and line height. The "sized" roles
-/// ([title], [label], [large], [caption], [micro]) set only size and weight
-/// and inherit spacing from [base], which matches how inline styles behave
-/// today.
+/// [base] is the app-wide default text style. The roles [heading],
+/// [subheading], [strong], [small] and [input] set their own spacing and line
+/// height. The others set only size and weight, and inherit the rest from
+/// [base].
 @immutable
 class TpTypography {
   const TpTypography();

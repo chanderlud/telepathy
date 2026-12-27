@@ -3,11 +3,8 @@ import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/utils/asset_loader.dart';
 import 'package:telepathy/core/utils/console.dart';
 
-/// Shared sound handles used across bootstrap callbacks and UI widgets.
-///
-/// These are intentionally centralized so the rust callback handlers (wired in
-/// `main()`) and the UI (call controls) can coordinate cancelling / replacing
-/// sound effects without keeping duplicated logic in `main.dart`.
+/// Shared, so that the backend's events and the call controls can stop each
+/// other's sounds.
 FlutterSoundHandle? outgoingSoundHandle;
 FlutterSoundHandle? otherSoundHandle;
 
@@ -24,10 +21,8 @@ Future<FlutterSoundHandle?> playSoundEffect({
   }
 }
 
-/// Plays the ringtone the caller sent, or the default one when there is none.
-///
 /// The caller chose these bytes, so a file the player rejects falls back to the
-/// default sound. Otherwise a bad ringtone would make the call arrive silently.
+/// default ringtone. Otherwise the call would arrive silently.
 Future<FlutterSoundHandle?> playIncomingRingtone({
   required SoundPlayer player,
   required List<int>? customRingtone,

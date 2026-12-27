@@ -8,10 +8,9 @@ const SAMPLE_RATES: RangeInclusive<u32> = 8_000..=192_000;
 
 /// A channel count and sample rate that playback supports.
 ///
-/// Playback buffers grow with the channel count and with the ratio between the
-/// device rate and the file rate, and a contact chooses both when it sends a
-/// ringtone. Checking the two together here bounds every buffer sized from
-/// them. Local device rates are not limited by this type.
+/// A contact chooses both when it sends a ringtone, and playback buffers grow
+/// with them, so the limits bound those buffers. Local device rates are not
+/// limited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct AudioFormat {
     channels: u16,

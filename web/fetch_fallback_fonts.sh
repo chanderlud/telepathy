@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Downloads the fonts for text that Nunito and Roboto cannot show, such as emoji
-# and Chinese. Flutter would otherwise fetch them from Google while the app runs,
-# which tells Google who uses Telepathy. flutter_bootstrap.js points it here.
+# Downloads the fallback fonts that flutter_bootstrap.js points to. Flutter would
+# otherwise fetch them from Google, which tells Google who uses Telepathy.
 set -euo pipefail
 cd "$(dirname "$0")"
 

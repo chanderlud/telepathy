@@ -33,7 +33,6 @@ Future<void> main(List<String> args) async {
     rethrow;
   }
 
-  // get logs from rust
   rustSetUp();
   createLogStream().listen((message) {
     DebugConsole.log(message);
@@ -129,7 +128,6 @@ Future<void> main(List<String> args) async {
         outputDevices: audioDevices.outputDevices,
       ));
 
-  // apply options to the instance
   telepathy.setRmsThreshold(decimal: audioSettingsController.inputSensitivity);
   telepathy.setInputVolume(decibel: audioSettingsController.inputVolume);
   telepathy.setOutputVolume(decibel: audioSettingsController.outputVolume);

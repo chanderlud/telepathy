@@ -14,9 +14,7 @@ import '../../../../support/fake_contact.dart';
 import '../../../../support/test_page.dart';
 import '../../../../widgets/home/support/layout_harness.dart';
 
-/// The in-call overlay is a native Windows window owned by the Rust core,
-/// which tests cannot load; this stand-in records what the section asks of
-/// it.
+/// Stands in for the native Windows overlay, which tests cannot load.
 class _RecordingOverlay implements Overlay {
   final List<String> calls = <String>[];
 

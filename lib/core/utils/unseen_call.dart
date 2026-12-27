@@ -3,12 +3,9 @@ import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/utils/console.dart';
 
-/// Whether [state] belongs to a call the app does not show, so nothing should
-/// react to it.
-///
-/// A call that connects then would leave the microphone open with no way to see
-/// or end it, so it is ended here. The backend does not connect a call the app
-/// cannot show, which makes this a last resort.
+/// Whether [state] belongs to a call the app does not show. One that connects
+/// is also ended here, as a last resort, because the microphone would stay open
+/// with no way to end it.
 Future<bool> isForUnseenCall(
   int callId,
   CallState state, {

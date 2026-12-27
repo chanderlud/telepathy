@@ -16,12 +16,9 @@ const double contactsHeaderHeight = 36;
 const double addButtonSize = 36;
 const double addIconSize = 28;
 
-/// List-viewport height at which 3 contact rows fit comfortably
-/// (~53px each, matching the narrow non-compact layout). Below this the
-/// list shows 2 rows instead.
+/// Viewport height at which three rows fit. Below it the list shows two.
 const double minThreeItemListHeight = 160;
 
-/// A widget which displays a list of ContactWidgets.
 class ContactsList extends StatelessWidget {
   final List<Contact> contacts;
   final List<Room> rooms;
@@ -53,10 +50,8 @@ class ContactsList extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           LayoutBuilder(builder: (context, headerConstraints) {
-            // Width budget for the header. When the card is too narrow for
-            // the full "Session Manager" label plus the status icon (and the
-            // restart button in the failed state), drop the label and keep
-            // the icons — otherwise the row overflows (issue #58, case 1).
+            // A narrow card drops the "Session Manager" label and keeps the
+            // icons, because the whole row would overflow.
             const double contactsTitleWidth = 126;
             const double statusIconWidth = 44; // gap + icon + chip padding
             const double restartButtonWidth = 38;
@@ -174,25 +169,21 @@ class ContactsList extends StatelessWidget {
               tone: TpSurfaceTone.sunken,
               padding: const EdgeInsets.symmetric(vertical: 3),
               child: LayoutBuilder(builder: (context, constraints) {
-                // The viewport always fits a whole number of items: 3 when
-                // the height allows comfortable rows, otherwise 2. Driving
-                // this from the measured height (not the compact flag)
-                // keeps the wide compact layout — whose taller cap fits 3 —
-                // from stretching 2 fat items to fill the space.
+                // The viewport always fits a whole number of rows. The measured
+                // height decides, because the wide compact layout still fits
+                // three.
                 final itemHeight = constraints.maxHeight /
                     (constraints.maxHeight >= minThreeItemListHeight ? 3 : 2);
 
                 return ListView.builder(
                   itemCount: items.length,
-                  itemExtent: itemHeight, // every item = 1/3 of viewport
+                  itemExtent: itemHeight,
                   physics: SnapScrollPhysics(itemExtent: itemHeight),
                   itemBuilder: (BuildContext context, int index) {
                     final item = items[index];
 
-                    // Stable `ValueKey` per identity pins the widget
-                    // State to the contact/room across rebuilds, so an
-                    // in-flight `startCall`/`joinRoom` continuation is
-                    // not observed by a swapped-in sibling.
+                    // Keeps each State with its contact or room, so that
+                    // another row does not continue an in-flight call request.
                     if (item is Contact) {
                       return ContactWidget(
                         key: ValueKey<String>('contact:${item.id()}'),

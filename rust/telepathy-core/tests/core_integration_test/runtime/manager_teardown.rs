@@ -1,4 +1,3 @@
-//! Race-hunt reproductions: manager_dials scope.
 //! See docs/findings/2026-12-01-core-race-hunt/manager_dials.md
 
 use crate::common::{
@@ -18,8 +17,6 @@ use tokio::time::sleep;
 type Host = MockAudioHost<MockAudioInput, MockAudioOutput>;
 type RecordingHandle = crate::common::RecordingTelepathyHandle<Host>;
 
-/// A client whose manager is parked in its `Stopped` callback, which
-/// `session_manager` emits immediately before it cancels the outbound connections.
 async fn build_gated_client(
     relay_map: &RelayMap,
     identity: SecretKey,
@@ -53,8 +50,7 @@ async fn build_gated_client(
     .await
 }
 
-/// The harness probes compare variant discriminants only, so the fields of the
-/// Connected value are irrelevant; this is just a value of that variant.
+/// The probes compare variants only, so the fields are irrelevant.
 fn connected_status() -> SessionStatus {
     SessionStatus::Connected {
         relayed: false,
@@ -93,7 +89,6 @@ async fn build_peer_client(
     Arc::clone(&client.telepathy)
 }
 
-/// Polls the authoritative session map until `peer` has a session.
 async fn wait_until_session_installed(telepathy: &RecordingHandle, peer: &PublicKey) {
     loop {
         if telepathy.session(peer).await.is_some() {
@@ -114,19 +109,10 @@ fn spawn_restart(client: &Arc<ClientHarness<Host>>) -> JoinHandle<Result<(), Str
     })
 }
 
-/// Forces the manager_dials-1/-2 interleaving.
+/// The iteration cancels its scope before it drains its directory. Once the session with
+/// `drained_peer` is gone, the released task therefore resumes on a cancelled iteration.
 ///
-/// The gated client holds a live session with a helper peer before the dial or
-/// accept task under test is parked. The manager teardown is then run up to its
-/// manager_state(Stopped) delivery and released. The iteration cancels its
-/// scope before it drains its directory, so the disappearance of the
-/// pre-existing session for drained_peer is a positive, bounded signal that
-/// the cancellation has already happened. Only then does release let the
-/// parked task continue, so it resumes on a cancelled iteration.
-///
-/// Returns Ok(()) when restart completed before any session for peer
-/// appeared (the task observed the teardown), Err(()) when a session was
-/// installed while the restart was still pending.
+/// Returns Err(()) if a session for `peer` was installed while the restart was pending.
 async fn restart_with_parked_task_released_after_teardown(
     client: &Arc<ClientHarness<Host>>,
     peer: PublicKey,
@@ -157,8 +143,6 @@ async fn restart_with_parked_task_released_after_teardown(
     })
 }
 
-/// Polls the live directory (the same idiom as common::wait_for_sessions)
-/// until the iteration's drain has removed the pre-existing session for peer.
 async fn wait_until_session_drained(telepathy: &RecordingHandle, peer: &PublicKey) {
     let mut poll = tokio::time::interval(Duration::from_millis(20));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -190,42 +174,6 @@ fn assert_stale_task_rejected(
     }
 }
 
-/// Finding manager_dials-1 (confirmed).
-///
-/// Mechanism: Sessions::open_session awaits
-/// emit_outbound_status(peer, generation, Connecting) BEFORE its select!
-/// registers on cancel_outbound_connections. The manager's teardown cancels
-/// direct dials with cancel_outbound_connections.notify_waiters(), which
-/// stores no permit and only wakes tasks that are already parked on
-/// notified(). A dial task that is still inside its Connecting callback
-/// therefore misses the cancellation, and once the callback returns it runs
-/// connect() and initialize_session() without re-validating the attempt
-/// generation or the manager iteration (unlike open_room_session, which
-/// re-checks launch.cancel / is_current_room_dial after connect).
-///
-/// Interleaving forced by this test (every step is gated on an observed
-/// condition; no scheduling assumptions):
-///  1. A holds a live session with the helper peer C.
-///  2. A dials B; the dial task parks inside session_status(Connecting).
-///  3. restart_manager() cancels A's iteration; the teardown parks in
-///     manager_state(Stopped), right before notify_waiters().
-///  4. Stopped is released. The manager runs notify_waiters() (no waiter
-///     is registered, so nothing is woken), clears outbound_attempts, and
-///     starts reset_sessions(), which drains A's session with C.
-///  5. Once that session is gone from A's session map the dial is released.
-///     notified() stays pending forever; it connects to B and installs a
-///     session on the torn-down iteration.
-///
-/// What fails on current code: a session for B appears in A's session_states
-/// while restart_manager() is still pending, and the restart never completes
-/// because the old iteration is joining a dial task that now runs
-/// session_outer (assertion: "manager_dials-1: stale task installed a
-/// session ... after the manager teardown drained the session map").
-///
-/// Fix direction: give direct dials a per-iteration cancellation token (room
-/// dials already carry launch.cancel) and/or re-check
-/// is_current_direct_attempt plus stop_manager / iteration_cancellation
-/// after connect() resolves, before initialize_session.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_manager_dials_parked_connecting_dial_survives_manager_teardown() {
     init_test_tracing();
@@ -282,7 +230,6 @@ async fn race_manager_dials_parked_connecting_dial_survives_manager_teardown() {
     let client_b =
         build_peer_client(relay_map, key_b, vec![contact_a.clone()], &codec_config).await;
 
-    // 1. A holds a live session with C.
     client_a.telepathy.start_session(&contact_c).await;
     client_a
         .session_status_probe
@@ -293,8 +240,6 @@ async fn race_manager_dials_parked_connecting_dial_survives_manager_teardown() {
         .wait_for(peer_a.as_bytes(), connected_status())
         .await;
 
-    // 2. Park A's outbound dial to B inside its Connecting emission, before
-    //    the dial task has registered on cancel_outbound_connections.
     client_a.session_status_probe.park_connecting();
     client_a.telepathy.start_session(&contact_b).await;
     client_a
@@ -306,8 +251,6 @@ async fn race_manager_dials_parked_connecting_dial_survives_manager_teardown() {
         "precondition: the parked dial has not installed a session yet"
     );
 
-    // 3-5. Restart A, run the teardown past reset_sessions while the dial
-    //      stays parked, then release the dial.
     let restart = spawn_restart(&client_a);
     let outcome = restart_with_parked_task_released_after_teardown(
         &client_a,

@@ -74,12 +74,9 @@ impl EncoderBase {
         );
     }
 
-    /// Full scale-factor search scored by decoded-sample SSE alone, with the
-    /// overflow guards the beam search relies on.
-    ///
-    /// This is appropriate for VBR rate-distortion decisions (the beam search
-    /// compares its own SSE against this rank); CBR and the fast VBR path keep
-    /// the LMS-stability penalty through `get_residuals_for_chunk`.
+    /// Full scale-factor search scored by decoded-sample SSE alone, which the
+    /// beam search compares with its own. It has the overflow guards the beam
+    /// relies on.
     pub fn get_residuals_for_chunk_exact_sse(
         &mut self,
         samples: &[i16],
@@ -164,10 +161,8 @@ pub fn sea_div(v: i32, scalefactor_reciprocal: i64) -> i32 {
     (n + (v.signum() as i64 - n.signum())) as i32
 }
 
-/// Decoder-side LMS prediction is evaluated in `i32`, one product at a
-/// time. Rejects any state whose *running* sum would overflow there (even if
-/// the final sum would fit), so the encoder never emits a prediction the
-/// decoder would silently wrap.
+/// Returns `None` if a running sum would overflow the decoder's `i32` arithmetic,
+/// even if the final sum fits.
 #[inline]
 fn lms_prediction(lms: &SeaLMS) -> Option<i32> {
     lms.weights
@@ -195,9 +190,8 @@ fn lms_update_is_safe(lms: &SeaLMS, residual: i32) -> bool {
         })
 }
 
-/// `GUARD` enables the overflow checks shared with the beam search. The
-/// fast VBR and CBR paths run without them: their scalar quantizer never
-/// approaches the limits in practice and the checks cost ~10-25% there.
+/// `GUARD` enables the overflow checks for the beam search. The fast VBR and CBR
+/// paths skip them for speed, because their quantizer stays far from the limits.
 #[allow(clippy::too_many_arguments)]
 fn calculate_residuals<const GUARD: bool>(
     channels: usize,

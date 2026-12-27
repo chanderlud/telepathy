@@ -5,11 +5,8 @@ import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/utils/console.dart';
 
 /// Asks for the microphone on Android and iOS, which must allow it before the
-/// backend opens it. Returns at once when it is already allowed, and throws a
-/// [DartError] when it is refused or the system cannot ask.
-///
-/// A browser asks when the backend opens the microphone, so asking here would
-/// open it twice.
+/// backend opens it. Throws a [DartError] when it is refused. A browser asks on
+/// its own when the backend opens the microphone.
 Future<void> requireMicrophonePermission() async {
   final bool isMobileApp = !kIsWeb &&
       (defaultTargetPlatform == TargetPlatform.android ||

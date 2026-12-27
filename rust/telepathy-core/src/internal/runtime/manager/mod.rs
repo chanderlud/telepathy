@@ -116,9 +116,9 @@ impl ManagerHandle {
                 if let Ok(gate) = runtime.identity_session_gate.try_lock() {
                     break (gate, permit);
                 }
-                // Never hold capacity while waiting for a prepared switch.
-                // Once at the front of the gate queue, use available space
-                // immediately so concurrent waiters don't keep overtaking us.
+                // Never hold capacity while waiting for a prepared switch. At the front
+                // of the gate queue, use available space at once so that concurrent
+                // waiters don't keep overtaking.
                 drop(permit);
                 let gate = runtime.identity_session_gate.lock().await;
                 if let Ok(permit) = queue.clone().try_reserve_owned() {
@@ -245,9 +245,7 @@ where
                 }
             }
         }
-        // The manager's last state (normally the final `Stopped`) has been
-        // handed to the frontend before the manager handle completes. This
-        // does not wait for the frontend to answer it.
+        // Hands the last state to the frontend before the manager handle completes.
         self.states.flush_invocations().await;
     }
 

@@ -87,9 +87,6 @@ Future<void> _deliver(WidgetTester tester, _Rig rig, [int index = 0]) async {
   await tester.pump(const Duration(milliseconds: 300));
 }
 
-/// A message's delivery completes after an await. What it may touch
-/// belongs to the call and the draft that sent it, and one send is in
-/// flight at a time.
 void main() {
   testWidgets('a second Send while the first is in flight is ignored',
       (WidgetTester tester) async {

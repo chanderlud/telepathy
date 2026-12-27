@@ -108,9 +108,8 @@ impl RoomRegistry {
         if let Some(room) = self.active.read().await.as_ref()
             && self.slot.is_current(owner)
         {
-            // The room stops being live at the hang-up. Until its controller hears of
-            // it, a reconcile would otherwise still offer the room to a member that
-            // left, and that member's next room would take the offer.
+            // The room stops being live at the hang-up. Otherwise a reconcile could still
+            // offer it to a member that left, whose next room would take the offer.
             room.cancel.cancel();
             room.end_call.notify_one();
             return true;
@@ -172,9 +171,8 @@ impl RoomRegistry {
             .await
     }
 
-    /// The plan the `expected` room captures with, which every leg announces.
-    /// Waits for a join that has not read its settings yet. Returns `None` when
-    /// that room is gone or the session stops.
+    /// The plan the `expected` room captures with. Waits for a join that has not read its
+    /// settings yet. Returns `None` when that room is gone or the session stops.
     pub(crate) async fn await_capture_plan(
         &self,
         stop_session: &CancellationToken,
@@ -232,7 +230,6 @@ impl RoomRegistry {
     }
 
     async fn clear_generation(&self, room_generation: u64) {
-        // Clear `room_state` only if it's still the currently installed generation.
         {
             let mut room_guard = self.active.write().await;
             if room_guard
@@ -266,8 +263,6 @@ impl RoomRegistry {
         .await
     }
 
-    /// Returns the generation of the currently installed `RoomState`, or
-    /// `None` if no room is active.
     pub(crate) async fn current_generation(&self) -> Option<u64> {
         self.active
             .read()
@@ -685,9 +680,6 @@ mod tests {
         assert!(retry.cancellation().is_cancelled());
     }
 
-    /// A hang-up ends the room for new legs at once. The controller hears of it on its
-    /// next poll, and until then the room must not be dialed or offered to a member,
-    /// nor take a member's offer.
     #[tokio::test]
     async fn a_room_the_user_hung_up_on_is_not_offered_before_its_controller_hears_of_it() {
         let slot = CallSlot::default();
@@ -813,7 +805,6 @@ mod tests {
         assert!(member.as_mut().poll(&mut cx).is_ready());
     }
 
-    /// A join that is given up before it is published stops admitting its members.
     #[tokio::test]
     async fn an_abandoned_join_stops_admitting_its_members() {
         let slot = CallSlot::default();

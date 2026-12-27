@@ -207,8 +207,6 @@ impl AudioOutput for FullAudioOutput {
 }
 
 /// Output that always reports full and records any `write_samples` calls.
-///
-/// Used to verify the processor skips writes when the sink is full.
 #[derive(Clone)]
 pub struct RecordingFullOutput {
     recorded: Arc<Mutex<Vec<Vec<f32>>>>,
@@ -237,12 +235,7 @@ impl AudioOutput for RecordingFullOutput {
     }
 }
 
-/// Test double whose `is_full()` responses follow a pre-programmed schedule.
-///
-/// Each call to `is_full()` pops the next scheduled value (defaulting to `false`
-/// when the schedule is exhausted). When the popped value is `true`, the
-/// `dropped_frames` counter increments. `write_samples` always records and
-/// increments `written_frames` when invoked.
+/// Output whose `is_full` follows a schedule and returns false after it.
 #[derive(Clone)]
 pub struct PartiallyFullOutput {
     schedule: Arc<Mutex<VecDeque<bool>>>,
@@ -386,7 +379,6 @@ pub fn bytes_to_i16_samples(bytes: &[u8]) -> Vec<i16> {
         .collect()
 }
 
-/// Builds an [`InputProcessorState`] wired to caller-owned atomics.
 pub fn make_input_state(
     input_volume: &Arc<AtomicF32>,
     rms_threshold: &Arc<AtomicF32>,
@@ -396,7 +388,6 @@ pub fn make_input_state(
     InputProcessorState::new(input_volume, rms_threshold, muted, rms_sender)
 }
 
-/// Builds an [`OutputProcessorState`] wired to caller-owned atomics.
 pub fn make_output_state(
     output_volume: &Arc<AtomicF32>,
     rms_sender: Arc<AtomicF32>,

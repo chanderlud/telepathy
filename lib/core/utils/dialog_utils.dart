@@ -7,7 +7,6 @@ import 'package:telepathy/core/utils/update_checker.dart';
 import 'package:telepathy/ui/ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-/// Shows an error modal.
 void showErrorDialog(BuildContext context, String title, String errorMessage) {
   unawaited(showTpDialog<void>(
     context: context,
@@ -106,7 +105,6 @@ Future<void> showUpdateAvailableDialog(
   );
 }
 
-/// Prompts the user to accept an incoming call.
 Future<bool> acceptCallPrompt(
   BuildContext context,
   Contact contact,
@@ -172,7 +170,6 @@ Future<bool> acceptCallPrompt(
   }
 }
 
-/// Confirms leaving a page with unsaved changes.
 Future<bool> unsavedConfirmation(BuildContext context) async {
   bool? result = await showTpDialog<bool>(
     context: context,

@@ -1,28 +1,12 @@
-//! Audio player module for playing WAV and SEA codec files.
-//!
-//! This module provides a framework-agnostic audio player with support for:
-//! - WAV file playback with multiple sample formats (U8, I16, I32, F32, F64)
-//! - SEA codec file playback with automatic decoding
-//! - Automatic resampling to match output device sample rate
-//! - Volume control with decibel-based API
-//! - Smooth fade in/out to prevent audio clicks
-//! - Cancellation support with graceful fade-out
-//! - Platform support for both native and WebAssembly targets
-//!
-//! ## Usage
+//! Playback of WAV and SEA files.
 //!
 //! ```rust,no_run
-//! use telepathy_audio::player::{AudioPlayer, SoundHandle};
+//! use telepathy_audio::player::AudioPlayer;
 //!
 //! async fn play_sound() {
-//!     // Create a player with -6dB volume
 //!     let player = AudioPlayer::new(-6.0);
-//!
-//!     // Play a sound file (returns error if device unavailable or data invalid)
 //!     let bytes = std::fs::read("sound.wav").unwrap();
 //!     let handle = player.play(bytes).await.unwrap();
-//!
-//!     // Optionally cancel playback
 //!     handle.cancel();
 //! }
 //! ```
@@ -68,33 +52,24 @@ use wasm_sync::{Condvar, Mutex as SyncMutex};
 #[cfg(target_family = "wasm")]
 use wasmtimer::std::Instant;
 
-/// Bound accumulated decoded SEA data before offloading playback work.
+/// One minute of mono audio at 48 kHz, which bounds the memory a SEA file decodes
+/// to.
 const MAX_DECODED_SEA_FRAMES: usize = 60 * 48_000 / FRAME_SIZE;
-/// Number of frames to fade out when canceling playback.
-/// This prevents audio pops/clicks when stopping playback abruptly.
+/// Frames in the fade that hides the click when playback is canceled.
 const FADE_FRAMES: usize = 60;
 
 /// How long the writer waits before it looks at the ring again on its own.
 const WRITE_WAIT_BOUND: Duration = Duration::from_millis(50);
 
-/// Iterator-like source of interleaved `f32` audio frames.
-///
-/// Implementations encapsulate format-specific decoding (for example WAV
-/// unpacking or SEA frame conversion) and expose a unified "next frame"
-/// interface to the processor.
+/// The interleaved samples of a file.
 trait AudioFrameSource {
-    /// Fills `output` with the next chunk of interleaved `f32` samples.
-    ///
-    /// Returns:
-    /// - `Ok(Some(frame_count))` with samples per channel
-    /// - `Ok(None)` when no more frames are available
-    /// - `Err(_)` on processing errors
+    /// Fills `output` and returns the number of frames per channel, or `None` at
+    /// the end.
     fn next_frame(&mut self, output: &mut [f32]) -> Result<Option<usize>, Error>;
 
     /// Total number of sample frames per channel in the source.
     fn total_frame_count(&self) -> usize;
 
-    /// Channel count and sample rate of the frames.
     fn format(&self) -> AudioFormat;
 }
 
@@ -112,25 +87,7 @@ impl<T: AudioFrameSource + ?Sized> AudioFrameSource for Box<T> {
     }
 }
 
-/// Trait for converting audio samples from various formats to a target type.
-///
-/// This trait provides methods for converting from each WAV sample format
-/// (U8, I16, I32, F32, F64) to the target type. It handles the appropriate
-/// scaling and normalization for each format.
-///
-/// # Implementations
-///
-/// - `i16`: Converts samples to 16-bit signed integers with appropriate scaling.
-///   - U8: Bias adjustment and bit shifting
-///   - I16: Direct pass-through
-///   - I32: Downscaling from 32-bit to 16-bit range
-///   - F32/F64: Multiplication by i16::MAX with clamping
-///
-/// - `f32`: Normalizes samples to the [-1.0, 1.0] range.
-///   - U8: Normalizes [0, 255] to [-1.0, 1.0]
-///   - I16/I32: Divides by MAX value
-///   - F32: Direct pass-through
-///   - F64: Conversion to f32
+/// Scales samples of each WAV format to the range of the target type.
 trait SampleConversion: Sized {
     fn from_u8_sample(value: u8) -> Self;
     fn from_i16_sample(value: i16) -> Self;
@@ -141,7 +98,6 @@ trait SampleConversion: Sized {
 
 impl SampleConversion for i16 {
     fn from_u8_sample(value: u8) -> Self {
-        // Convert U8 [0, 255] to I16 [-32768, 32767] with bias adjustment
         ((value as i16) - 128) << 8
     }
 
@@ -150,34 +106,28 @@ impl SampleConversion for i16 {
     }
 
     fn from_i32_sample(value: i32) -> Self {
-        // Downscale from i32::MAX to i16::MAX (shift right by 16 bits)
         (value >> 16) as i16
     }
 
     fn from_f32_sample(value: f32) -> Self {
-        // Multiply by i16::MAX and clamp to valid range
         (value * i16::MAX as f32).clamp(i16::MIN as f32, i16::MAX as f32) as i16
     }
 
     fn from_f64_sample(value: f64) -> Self {
-        // Convert to f32 first, then apply f32 logic
         Self::from_f32_sample(value as f32)
     }
 }
 
 impl SampleConversion for f32 {
     fn from_u8_sample(value: u8) -> Self {
-        // Normalize [0, 255] to [-1.0, 1.0]
         (value as f32 / u8::MAX as f32) * 2.0 - 1.0
     }
 
     fn from_i16_sample(value: i16) -> Self {
-        // Normalize to [-1.0, 1.0]
         value as f32 / i16::MAX as f32
     }
 
     fn from_i32_sample(value: i32) -> Self {
-        // Normalize to [-1.0, 1.0]
         value as f32 / i32::MAX as f32
     }
 
@@ -285,21 +235,14 @@ impl AudioFrameSource for DecodedFrameSource {
 
 /// Audio file header information parsed from WAV format.
 struct AudioHeader {
-    /// Channel count and sample rate.
     format: AudioFormat,
-    /// Sample format (U8, I16, I32, F32, F64).
     sample_format: SampleFormat,
 }
 
 impl TryFrom<&[u8]> for AudioHeader {
     type Error = Error;
 
-    /// Parses a WAV file header from bytes.
-    ///
-    /// Expects at least 44 bytes (standard WAV header size).
-    /// Supports PCM (format 1) and IEEE float (format 3) formats.
-    /// Validates WAV signature (RIFF/WAVE) and ensures playback supports the
-    /// channel count and sample rate.
+    /// Reads a 44-byte header, which the samples must follow directly.
     fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
         if value.len() < 44 {
             return Err(Error::AudioFile(AudioFileError::TooShort {
@@ -308,7 +251,6 @@ impl TryFrom<&[u8]> for AudioHeader {
             }));
         }
 
-        // Validate WAV signature: must start with "RIFF" and contain "WAVE"
         if &value[0..4] != b"RIFF" || &value[8..12] != b"WAVE" {
             return Err(Error::AudioFile(AudioFileError::InvalidSignature));
         }
@@ -341,35 +283,15 @@ impl TryFrom<&[u8]> for AudioHeader {
     }
 }
 
-/// Framework-agnostic audio player for WAV and SEA codec files.
-///
-/// The player handles device selection, volume control, resampling,
-/// and provides cancellation support through `SoundHandle`.
+/// Plays WAV and SEA files.
 pub struct AudioPlayer {
-    /// Output volume as a linear multiplier (stored atomically for thread safety).
     output_volume: Arc<AtomicF32>,
-    /// Selected output device ID (None uses default device).
     output_device: Arc<Mutex<Option<DeviceId>>>,
-    /// The cpal audio host for device access.
     host: CpalAudioHost,
 }
 
 impl AudioPlayer {
-    /// Creates a new audio player with the specified output volume.
-    ///
-    /// # Arguments
-    ///
-    /// * `output_volume_db` - Output volume in decibels. 0 dB is unity gain,
-    ///   negative values attenuate, positive values amplify.
-    ///
-    /// # Example
-    ///
-    /// ```rust,no_run
-    /// use telepathy_audio::player::AudioPlayer;
-    ///
-    /// // Create player at half volume (-6 dB)
-    /// let player = AudioPlayer::new(-6.0);
-    /// ```
+    /// The volume is in decibels, and 0 leaves the samples unchanged.
     pub fn new(output_volume_db: f32) -> Self {
         Self {
             output_volume: Arc::new(AtomicF32::new(db_to_multiplier(output_volume_db))),
@@ -378,33 +300,15 @@ impl AudioPlayer {
         }
     }
 
-    /// Plays audio from the provided bytes.
+    /// Plays a WAV or SEA file with up to 8 channels at 8 to 192 kHz.
     ///
-    /// Supports both WAV files (with standard 44-byte header) and SEA codec files.
-    /// Files that start with a RIFF signature are read as WAV, others as SEA.
-    ///
-    /// # Arguments
-    ///
-    /// * `bytes` - The audio file bytes (WAV or SEA format).
-    ///
-    /// # Returns
-    ///
-    /// A `SoundHandle` that can be used to cancel playback.
-    ///
-    /// # Errors
-    ///
-    /// Returns `AudioError` if:
-    /// - The file is truncated, malformed or contains no audio
-    /// - The file has more than 8 channels or a sample rate outside 8 to 192 kHz
-    /// - No output device is available
-    /// - Stream configuration cannot be obtained
-    /// - Stream creation fails
+    /// Returns once playback has started, or an error if the file or the output
+    /// device cannot be used.
     pub async fn play(&self, bytes: Vec<u8>) -> Result<SoundHandle, Error> {
         // Parse the whole file first, so a file that cannot be played is
         // reported here instead of after the output stream has started.
         let source = spawn_cpu_task(move || open_frame_source(bytes)).await?;
 
-        // Get output device and config before spawning to catch device errors early
         let output_device = get_output_device(&self.output_device, self.host.inner()).await?;
         let output_config = output_device.default_output_config().map_err(|source| {
             Error::Device(DeviceError::DefaultConfig {
@@ -417,9 +321,6 @@ impl AudioPlayer {
         let cancel_clone = cancel.clone();
         let output_volume = self.output_volume.clone();
 
-        // Use a oneshot channel to receive the typed initialization result from
-        // the spawned task. The sending side gives up the error after it has
-        // crossed the channel; no stringification happens on the wire.
         let (init_tx, init_rx) = oneshot::channel::<Result<(), Error>>();
 
         #[cfg(not(target_family = "wasm"))]
@@ -434,8 +335,8 @@ impl AudioPlayer {
             )
             .await
             {
-                // Log any errors that occur after initialization
-                // (initialization errors are already sent via init_tx)
+                // The caller already got any initialization error through
+                // `init_tx`.
                 debug!("Playback error (after init): {:?}", e);
             }
         });
@@ -452,14 +353,10 @@ impl AudioPlayer {
             )
             .await
             {
-                // Log any errors that occur after initialization
-                // (initialization errors are already sent via init_tx)
                 debug!("Playback error (after init): {:?}", e);
             }
         });
 
-        // Wait for initialization result from the spawned task
-        // This returns as soon as the stream is built and playing, or on error
         match init_rx.await {
             Ok(Ok(())) => Ok(SoundHandle { cancel }),
             Ok(Err(e)) => Err(e),
@@ -467,81 +364,42 @@ impl AudioPlayer {
         }
     }
 
-    /// Updates the output volume.
-    ///
-    /// # Arguments
-    ///
-    /// * `volume_db` - New volume in decibels.
+    /// Sets the volume in decibels for sounds that start later.
     pub fn set_volume(&self, volume_db: f32) {
         self.output_volume
             .store(db_to_multiplier(volume_db), Relaxed);
     }
 
-    /// Sets the output device.
-    ///
-    /// # Arguments
-    ///
-    /// * `device_id` - The device ID to use, or `None` for the default device.
+    /// `None` selects the default device.
     pub async fn set_output_device(&self, device_id: Option<DeviceId>) {
         *self.output_device.lock().await = device_id;
     }
 
-    /// Returns a reference to the audio host.
-    ///
-    /// This can be used to enumerate devices or access other host functionality.
     pub fn host(&self) -> Arc<Host> {
         self.host.clone_inner()
     }
 }
 
-/// Handle for controlling active sound playback.
-///
-/// The handle allows canceling playback, which triggers a graceful
-/// fade-out to prevent audio pops. Playback goes on when the handle is dropped.
+/// Controls a playing sound, which goes on when the handle is dropped.
 pub struct SoundHandle {
-    /// Notification channel for cancellation.
     cancel: Arc<Notify>,
 }
 
 impl SoundHandle {
-    /// Cancels the sound playback.
-    ///
-    /// This triggers a graceful fade-out over `FADE_FRAMES` frames
-    /// to prevent audio pops/clicks.
+    /// Fades the sound out and ends it.
     pub fn cancel(&self) {
         self.cancel.notify_one();
     }
 }
 
-/// Blocking ring buffer audio output for native and WASM platforms.
-///
-/// ## Blocking Behavior
-///
-/// `write_samples_blocking` waits on a [`Condvar`] until the ring buffer has
-/// enough free slots to accept the full write. This prevents dropping samples
-/// at the cost of applying backpressure to the processor.
-///
-/// ## Cancellation
-///
-/// The shared `canceled` flag is checked before and after parking on the condvar
-/// so that the producer cannot remain blocked when playback is canceled and the
-/// stream callback stops draining the consumer during fade-out.
+/// Writes to a ring that the stream callback drains, and waits for room instead
+/// of dropping samples.
 struct BlockingRingBufferOutput {
-    /// The producer end of the ring buffer for audio samples.
     producer: rtrb::Producer<f32>,
-
-    /// Condvar for signaling when space becomes available.
     notify: Arc<Condvar>,
-
-    /// Mutex required for condvar wait protocol.
-    ///
-    /// This is a dummy mutex (contains no data) used solely to satisfy the
-    /// condvar API requirements. The actual synchronization is handled by the
-    /// lock-free ring buffer.
+    /// Holds no data. The condvar needs a mutex to wait on.
     mutex: SyncMutex<()>,
-
-    /// Shared cancellation flag – when set, `write_samples_blocking` returns
-    /// early instead of waiting for space that may never arrive.
+    /// Ends the wait for room, because a canceled stream stops draining the ring.
     canceled: Arc<AtomicBool>,
 }
 
@@ -555,11 +413,7 @@ impl BlockingRingBufferOutput {
         }
     }
 
-    /// Writes all samples to the ring buffer, blocking until enough space is available.
-    ///
-    /// Returns early with an error when the cancellation flag is set or the
-    /// consumer side has been dropped, ensuring the producer thread can never
-    /// remain parked on the condvar after cancellation is signaled.
+    /// Returns an error when playback is canceled or the stream is gone.
     fn write_samples_blocking(&mut self, samples: &[f32]) -> Result<(), Error> {
         let target = samples.len();
         loop {
@@ -577,7 +431,6 @@ impl BlockingRingBufferOutput {
 
             let guard = self.mutex.lock().unwrap();
 
-            // Re-check after acquiring the lock to avoid missed makeups.
             if self.canceled.load(Relaxed) {
                 drop(guard);
                 return Err(Error::Channel(ChannelError::BlockingWriteCanceled));
@@ -598,32 +451,13 @@ impl BlockingRingBufferOutput {
     }
 }
 
-/// Gain of the `frame`th frame of the cancel fade: a linear ramp from just
-/// below full scale down to silence on the last faded frame, so the switch to
-/// zero-filled frames afterwards is continuous.
+/// Reaches zero on the last faded frame, so that the silence after it starts
+/// without a click.
 fn fade_gain(frame: usize) -> f32 {
     (1_f32 - (frame + 1) as f32 / FADE_FRAMES as f32).max(0_f32)
 }
 
-/// Converts WAV bytes to SEA codec bytes.
-///
-/// This function encodes WAV audio data into the SEA codec format,
-/// which provides efficient compression for audio transmission.
-/// Multichannel audio is automatically downmixed to mono by averaging
-/// all channels.
-///
-/// # Arguments
-///
-/// * `bytes` - The WAV file bytes (must include 44-byte header).
-/// * `residual_bits` - Quality parameter for encoding (higher = better quality).
-///
-/// # Returns
-///
-/// The encoded SEA file bytes (mono, regardless of input channel count).
-///
-/// # Errors
-///
-/// Returns `AudioError` if the WAV data is invalid or encoding fails.
+/// Encodes a WAV file as SEA, with all channels averaged into one.
 pub async fn wav_to_sea(bytes: Vec<u8>, residual_bits: f32) -> Result<Vec<u8>, Error> {
     if bytes.len() < 44 {
         return Err(Error::AudioFile(AudioFileError::TooShort {
@@ -668,14 +502,11 @@ pub async fn wav_to_sea(bytes: Vec<u8>, residual_bits: f32) -> Result<Vec<u8>, E
         .serialize()
         .to_vec();
 
-        // Create an interleaved scratch buffer for channel-aware unpacking.
         let mut buf: Vec<i16> = vec![0; FRAME_SIZE * channels];
 
         for chunk in bytes[44..].chunks(FRAME_SIZE * sample_size * channels) {
-            // Unpack interleaved bytes into an interleaved sample buffer.
             let frames = unpack_wav_frame(chunk, sample_format, channels, &mut buf)?;
 
-            // Downmix all channels to mono by averaging
             downmix_interleaved_to_mono(&buf, channels, FRAME_SIZE.min(frames), &mut samples);
 
             if frames < FRAME_SIZE {
@@ -695,9 +526,7 @@ pub async fn wav_to_sea(bytes: Vec<u8>, residual_bits: f32) -> Result<Vec<u8>, E
     .await
 }
 
-/// Parses a whole WAV or SEA file into a source of playable frames.
-///
-/// SEA files are decoded here in full, so call this from a blocking context.
+/// Decodes a SEA file in full, so call this from a blocking context.
 fn open_frame_source(bytes: Vec<u8>) -> Result<Box<dyn AudioFrameSource + Send>, Error> {
     let source: Box<dyn AudioFrameSource + Send> = if bytes.starts_with(b"RIFF") {
         let header = AudioHeader::try_from(&bytes[..])?;
@@ -744,10 +573,7 @@ fn decode_sea(bytes: &[u8]) -> Result<DecodedFrameSource, Error> {
     Ok(DecodedFrameSource::new(decoded, format))
 }
 
-/// Gets the output device based on the configured device ID.
-///
-/// Falls back to the system default when the persisted device ID no longer
-/// resolves.
+/// Falls back to the default device when the configured one is gone.
 async fn get_output_device(
     output_device: &Arc<Mutex<Option<DeviceId>>>,
     host: &Host,
@@ -762,11 +588,8 @@ async fn get_output_device(
         .ok_or(Error::Device(DeviceError::NoOutputDevice))
 }
 
-/// Internal play sound function with pre-obtained device and config.
-///
-/// This function is called after parsing the file and device acquisition
-/// have been completed by the caller. It signals initialization success or failure
-/// via the `init_tx` channel before continuing with playback.
+/// Reports through `init_tx` whether playback started, then returns when it has
+/// ended.
 async fn play_sound_with_device(
     source: Box<dyn AudioFrameSource + Send>,
     cancel: Arc<Notify>,
@@ -775,17 +598,12 @@ async fn play_sound_with_device(
     output_volume: Arc<AtomicF32>,
     init_tx: oneshot::Sender<Result<(), Error>>,
 ) -> Result<(), Error> {
-    // Perform initialization and signal result to caller
-    // This inner async block allows us to use ? while still signaling errors
     let init_result: Result<_, Error> = async {
-        // sample rate used for resampling
         let output_rate = output_config.sample_rate() as usize;
 
-        // Shared cancellation/finish state between control flow, processor, and stream callback
         let processor_canceled = Arc::new(AtomicBool::new(false));
         let processor_finished = Arc::new(AtomicBool::new(false));
 
-        // Create unified ring buffer for processor -> stream communication
         let (processor_producer, stream_consumer) = RingBuffer::<f32>::new(CHANNEL_SIZE * 4);
         let space_available = Arc::new(Condvar::new());
         let processor_output = BlockingRingBufferOutput::new(
@@ -794,13 +612,9 @@ async fn play_sound_with_device(
             processor_canceled.clone(),
         );
 
-        // Notifies this thread when playback has finished
         let output_finished = Arc::new(Notify::new());
-        // Used inside the output stream to notify
         let output_finished_clone = output_finished.clone();
-        // Used to chunk the output buffer correctly
         let output_channels = output_config.channels() as usize;
-        // Keep track of the last samples played
         let mut last_samples = vec![0_f32; output_channels];
         // A counter used for fading out the last samples when the sound is canceled
         let mut i = 0;
@@ -818,21 +632,16 @@ async fn play_sound_with_device(
                     let mut made_space = false;
                     for frame in output.chunks_mut(output_channels) {
                         if canceled {
-                            // After full fade fill frames with 0
                             if i == FADE_FRAMES {
                                 frame.fill(0_f32);
                                 continue;
                             }
 
-                            // Play the last samples on a linear ramp that
-                            // reaches silence on the last faded frame
                             let gain = fade_gain(i);
                             for (out, sample) in frame.iter_mut().zip(&last_samples) {
                                 *out = sample * gain;
                             }
-                            // Advance the counter
                             i += 1;
-                            // Notify main thread once after the full fade has occurred
                             if i == FADE_FRAMES {
                                 output_finished_clone.notify_one();
                             }
@@ -895,7 +704,7 @@ async fn play_sound_with_device(
                 direction: StreamDirection::Output,
                 source,
             })
-        })?; // Play the stream
+        })?;
 
         Ok((
             output_stream,
@@ -907,7 +716,6 @@ async fn play_sound_with_device(
     }
     .await;
 
-    // Signal initialization result to the caller
     let (output_stream, output_finished, processor_canceled, processor_future, space_available) =
         match init_result {
             Ok(state) => {
@@ -927,23 +735,18 @@ async fn play_sound_with_device(
     select! {
         _ = cancel.notified() => {
             debug!("reached cancel sound branch");
-            // This causes the stream to begin fading out and asks the processor to stop.
-            // The condvar notification ensures the producer wakes up from any blocking
-            // wait inside write_samples_blocking so it can observe the flag and exit.
+            // Starts the fade and wakes the processor if it is waiting for room.
             processor_canceled.store(true, Relaxed);
             space_available.notify_one();
         }
         result = &mut processor_future => {
             debug!("processor finished: {:?}", result);
-            // Keep track of the return value
             processor_join = Some(result);
         }
     }
 
-    // Wait for playback to complete before tearing down
     output_finished.notified().await;
-    // we wait one second before dropping the stream.
-    // this ensures the effect playback cleanly fades to zero every time
+    // The device may still have the end of the fade in its buffer.
     cfg_if::cfg_if! {
         if #[cfg(target_family = "wasm")] {
             wasmtimer::tokio::sleep(Duration::from_secs(1)).await;
@@ -951,10 +754,8 @@ async fn play_sound_with_device(
              tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
-    // dropping the output stream ends playback
     drop(output_stream);
     debug!("starting to tear down player stack");
-    // Join the processor task
     match processor_join {
         Some(result) => result?,
         None => processor_future.await?,
@@ -981,13 +782,6 @@ fn downmix_interleaved_to_mono(
     }
 }
 
-/// Processes audio data from either WAV bytes or pre-decoded SEA samples.
-///
-/// # Arguments
-///
-/// * `source` - Audio input, which carries its channel count and sample rate
-/// * `output_channels` - Number of channels the output device plays
-/// * `output_rate` - Sample rate of the output device
 fn processor<S: AudioFrameSource>(
     mut source: S,
     output_volume: Arc<AtomicF32>,
@@ -1000,14 +794,12 @@ fn processor<S: AudioFrameSource>(
     let channels_usize = format.channels();
     let input_rate = format.sample_rate() as usize;
 
-    // The number of sample frames in the file (per channel)
     let sample_count = source.total_frame_count();
     let ratio = output_rate as f64 / input_rate as f64;
     // The number of audio samples which will be played
     let audio_len = (sample_count as f64 * ratio) as f32;
-    let mut position = 0_f32; // The playback position
+    let mut position = 0_f32;
 
-    // Constants used for fading in and out
     let fade_basis = sample_count as f32 / 100_f32;
     let fade_out = fade_basis;
     let fade_in = audio_len - fade_basis;
@@ -1019,7 +811,6 @@ fn processor<S: AudioFrameSource>(
         FRAME_SIZE / channels_usize,
         FixedSync::Input,
     )?;
-    // the maximum number of frames per resampler output
     let output_size = resampler
         .as_ref()
         .map(|r| r.output_frames_max() * channels_usize)
@@ -1029,7 +820,6 @@ fn processor<S: AudioFrameSource>(
     let mut pre_buf = vec![0_f32; FRAME_SIZE];
     // The output for the resampler
     let mut post_buf = vec![0_f32; output_size];
-    // Groups of samples ready to be sent to the output
     let mut out_buf = Vec::with_capacity(output_channels);
 
     let output_volume = output_volume.load(Relaxed);
@@ -1069,19 +859,17 @@ fn processor<S: AudioFrameSource>(
                 let delta = audio_len - position;
 
                 if delta < fade_out {
-                    // Calculate fade out multiplier
                     delta / fade_basis
                 } else if delta > fade_in {
-                    // Calculate fade in multiplier
                     position / fade_basis
                 } else {
-                    1_f32 // No fade in or out
+                    1_f32
                 }
             } else {
                 0_f32 // The calculated audio_len is too short
             };
 
-            position += 1_f32; // Advance the position
+            position += 1_f32;
 
             for j in 0..output_channels {
                 // This handles when there are more output channels than input channels
@@ -1090,7 +878,6 @@ fn processor<S: AudioFrameSource>(
                 out_buf.push(sample * multiplier);
             }
 
-            // Write interleaved samples to the unified output
             output.write_samples_blocking(&out_buf)?;
             out_buf.clear();
         }
@@ -1099,31 +886,8 @@ fn processor<S: AudioFrameSource>(
     Ok(())
 }
 
-/// Unpacks WAV audio data from interleaved bytes into an interleaved sample buffer.
-///
-/// This function properly handles multi-channel audio by:
-/// 1. Chunking input bytes based on `bytes_per_sample * channels` to extract complete sample frames
-/// 2. Converting each interleaved frame into interleaved typed samples in `output`
-/// 3. Using the `SampleConversion` trait to support both i16 and f32 output types
-///
-/// # Arguments
-///
-/// * `chunk` - The raw WAV byte data (excluding header)
-/// * `sample_format` - The sample format of the input data (U8, I16, I32, F32, F64)
-/// * `channels` - Number of audio channels
-/// * `output` - Pre-allocated interleaved output slice. Unused entries are zeroed.
-///
-/// # Returns
-///
-/// The number of sample frames successfully processed, or an error for unsupported formats.
-///
-/// # Example
-///
-/// ```rust,ignore
-/// let mut interleaved_buf = vec![0_f32; frame_count * channels];
-/// let frames = unpack_wav_frame(&chunk, SampleFormat::I16, 2, &mut interleaved_buf)?;
-/// // interleaved_buf contains [L0, R0, L1, R1, ...]
-/// ```
+/// Unpacks whole frames, zeroes the rest of `output` and returns the number of
+/// frames.
 fn unpack_wav_frame<T: SampleConversion + Clone>(
     chunk: &[u8],
     sample_format: SampleFormat,
@@ -1133,18 +897,16 @@ fn unpack_wav_frame<T: SampleConversion + Clone>(
     let bytes_per_sample = sample_format.sample_size();
     let bytes_per_frame = bytes_per_sample * channels;
 
-    // Clear output buffers
     output.fill(T::from_f32_sample(0.0));
 
     let mut frame_count = 0;
 
-    // Process complete frames only
     for (frame, output) in chunk
         .chunks(bytes_per_frame)
         .zip(output.chunks_mut(channels))
     {
         if frame.len() < bytes_per_frame {
-            break; // Skip incomplete frames at the end
+            break;
         }
 
         for (ch_idx, sample_bytes) in frame.chunks(bytes_per_sample).enumerate() {
@@ -1210,11 +972,8 @@ fn unpack_wav_frame<T: SampleConversion + Clone>(
     Ok(frame_count)
 }
 
-/// Runs a CPU-bound closure on a blocking context and returns its result.
-///
-/// On native targets uses `tokio::task::spawn_blocking` for optimal performance.
-/// On WASM uses the thread abstraction with a oneshot channel to bridge synchronous
-/// execution to an awaitable future (no multi-threaded runtime in browser).
+/// Runs `f` off the async thread. The web has no blocking pool, so `f` gets its
+/// own thread there.
 #[cfg(not(target_family = "wasm"))]
 async fn spawn_cpu_task<F, R>(f: F) -> Result<R, Error>
 where
@@ -1292,10 +1051,7 @@ mod tests {
         }
     }
 
-    /// audio-3 (network race audit, 2026-12-18): the cancel fade must end in
-    /// silence. The old ramp divided by the sample rate, so after
-    /// `FADE_FRAMES` frames the signal was still at about 95 % and the switch
-    /// to zero-filled frames was the click the fade exists to prevent.
+    /// See audio-3 in docs/findings/2026-12-18-network-race-audit/audio.md.
     #[test]
     fn cancel_fade_ramps_monotonically_to_silence_within_fade_frames() {
         let gains: Vec<f32> = (0..FADE_FRAMES).map(fade_gain).collect();
@@ -1309,7 +1065,6 @@ mod tests {
             0.0,
             "the last faded frame must be silent so the zero fill that follows is continuous"
         );
-        // The largest step between frames stays a small fraction of full scale.
         let max_step = gains
             .windows(2)
             .map(|pair| pair[0] - pair[1])
@@ -1403,13 +1158,10 @@ mod tests {
 
     #[test]
     fn test_db_to_multiplier() {
-        // 0 dB = unity gain
         assert!((db_to_multiplier(0.0) - 1.0).abs() < 0.001);
 
-        // -20 dB = 0.1
         assert!((db_to_multiplier(-20.0) - 0.1).abs() < 0.001);
 
-        // +20 dB = 10.0
         assert!((db_to_multiplier(20.0) - 10.0).abs() < 0.001);
     }
 
@@ -1551,15 +1303,10 @@ mod tests {
         assert_samples_close(&played, &expected);
     }
 
-    // Tests for SampleConversion trait
-
     #[test]
     fn test_sample_conversion_i16_from_u8() {
-        // U8 128 (center) should become I16 0
         assert_eq!(i16::from_u8_sample(128), 0);
-        // U8 0 should become I16 -32768
         assert_eq!(i16::from_u8_sample(0), -32768);
-        // U8 255 should become I16 32512 (close to max)
         assert_eq!(i16::from_u8_sample(255), 32512);
     }
 
@@ -1572,52 +1319,37 @@ mod tests {
 
     #[test]
     fn test_sample_conversion_i16_from_i32() {
-        // i32::MAX should become i16::MAX (approximately)
         assert_eq!(i16::from_i32_sample(i32::MAX), i16::MAX);
-        // i32::MIN should become i16::MIN
         assert_eq!(i16::from_i32_sample(i32::MIN), i16::MIN);
-        // 0 should remain 0
         assert_eq!(i16::from_i32_sample(0), 0);
     }
 
     #[test]
     fn test_sample_conversion_i16_from_f32() {
-        // 1.0 should clamp to i16::MAX
         assert_eq!(i16::from_f32_sample(1.0), i16::MAX);
-        // -1.0 should become -i16::MAX (clamped)
         assert_eq!(i16::from_f32_sample(-1.0), -i16::MAX);
-        // 0.0 should remain 0
         assert_eq!(i16::from_f32_sample(0.0), 0);
-        // Values beyond range should clamp
         assert_eq!(i16::from_f32_sample(2.0), i16::MAX);
         assert_eq!(i16::from_f32_sample(-2.0), i16::MIN);
     }
 
     #[test]
     fn test_sample_conversion_f32_from_u8() {
-        // U8 0 should become -1.0
         assert!((f32::from_u8_sample(0) - (-1.0)).abs() < 0.01);
-        // U8 255 should become 1.0
         assert!((f32::from_u8_sample(255) - 1.0).abs() < 0.01);
-        // U8 128 should become approximately 0.0
         assert!(f32::from_u8_sample(128).abs() < 0.01);
     }
 
     #[test]
     fn test_sample_conversion_f32_from_i16() {
-        // i16::MAX should become approximately 1.0
         assert!((f32::from_i16_sample(i16::MAX) - 1.0).abs() < 0.001);
-        // i16::MIN should become approximately -1.0
         assert!(f32::from_i16_sample(i16::MIN) < -0.99);
-        // 0 should remain 0
         assert!((f32::from_i16_sample(0)).abs() < 0.001);
     }
 
     #[test]
     fn test_sample_conversion_f32_from_i32() {
-        // i32::MAX should become approximately 1.0
         assert!((f32::from_i32_sample(i32::MAX) - 1.0).abs() < 0.001);
-        // 0 should remain 0
         assert!((f32::from_i32_sample(0)).abs() < 0.001);
     }
 
@@ -1634,8 +1366,6 @@ mod tests {
         assert!((f32::from_f64_sample(-0.5_f64) - (-0.5)).abs() < 0.001);
     }
 
-    // Tests for unpack_wav_frame function
-
     #[test]
     fn test_unpack_wav_frame_u8_mono() {
         let chunk = vec![64_u8, 128, 192];
@@ -1649,7 +1379,6 @@ mod tests {
 
     #[test]
     fn test_unpack_wav_frame_u8_stereo() {
-        // Stereo U8: [L1, R1, L2, R2] = [64, 192, 128, 255]
         let chunk = vec![64_u8, 192, 128, 255];
         let mut output = vec![0.0_f32; 4];
 
@@ -1661,7 +1390,6 @@ mod tests {
 
     #[test]
     fn test_unpack_wav_frame_i16_mono() {
-        // Mono I16 audio: 2 samples in little-endian
         let mut chunk = Vec::new();
         chunk.extend_from_slice(&1000_i16.to_le_bytes());
         chunk.extend_from_slice(&(-1000_i16).to_le_bytes());
@@ -1678,7 +1406,6 @@ mod tests {
 
     #[test]
     fn test_unpack_wav_frame_i16_stereo() {
-        // Stereo I16: [L1, R1, L2, R2]
         let mut chunk = Vec::new();
         chunk.extend_from_slice(&10000_i16.to_le_bytes()); // L1
         chunk.extend_from_slice(&(-10000_i16).to_le_bytes()); // R1
@@ -1743,7 +1470,6 @@ mod tests {
         // 5.1 surround (6 channels) with I16 samples
         let channels = 6;
         let mut chunk = Vec::new();
-        // One frame with 6 channel samples
         for i in 0..channels {
             chunk.extend_from_slice(&((i as i16 + 1) * 1000).to_le_bytes());
         }
@@ -1773,19 +1499,17 @@ mod tests {
     #[test]
     fn test_unpack_wav_frame_partial_frame() {
         // Stereo I16 requires 4 bytes per frame, provide only 3
-        let chunk = vec![0_u8, 0, 0]; // Incomplete frame
+        let chunk = vec![0_u8, 0, 0];
 
         let mut output = vec![1.0_f32, 1.0];
         let frames = unpack_wav_frame(&chunk, SampleFormat::I16, 2, &mut output).unwrap();
 
-        // Should skip incomplete frame
         assert_eq!(frames, 0);
         assert_eq!(output, vec![0.0, 0.0]);
     }
 
     #[test]
     fn test_unpack_wav_frame_to_i16() {
-        // Test unpacking to i16 output (used by wav_to_sea)
         let mut chunk = Vec::new();
         chunk.extend_from_slice(&i16::MAX.to_le_bytes()); // L1
         chunk.extend_from_slice(&i16::MIN.to_le_bytes()); // R1
@@ -1799,16 +1523,15 @@ mod tests {
 
     #[test]
     fn test_unpack_wav_frame_u8_to_i16() {
-        // U8 to i16 conversion
         let chunk = vec![0_u8, 128, 255]; // Min, center, max
 
         let mut output = vec![0_i16; 3];
         let frames = unpack_wav_frame(&chunk, SampleFormat::U8, 1, &mut output).unwrap();
 
         assert_eq!(frames, 3);
-        assert_eq!(output[0], -32768); // 0 -> -32768
-        assert_eq!(output[1], 0); // 128 -> 0
-        assert_eq!(output[2], 32512); // 255 -> 32512
+        assert_eq!(output[0], -32768);
+        assert_eq!(output[1], 0);
+        assert_eq!(output[2], 32512);
     }
 
     #[test]

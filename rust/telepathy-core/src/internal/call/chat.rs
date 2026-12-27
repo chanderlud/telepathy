@@ -1,7 +1,4 @@
-//! Chat admission for the active direct call. A message is checked against the
-//! chat limits and the session frame limit before its attachment bytes are taken,
-//! then queued on the call's port for its controller to write. The controller
-//! checks the chat limits again on what the peer sends.
+//! Chat admission for the active direct call.
 
 use crate::internal::SESSION_MAX_FRAME_LENGTH;
 use crate::internal::call::port::{CallPorts, OutgoingChat};
@@ -23,12 +20,8 @@ const MAX_CHAT_ATTACHMENTS: usize = 50;
 const MAX_ATTACHMENT_NAME_LENGTH: usize = 1024;
 
 impl CallPorts {
-    /// Sends a chat message to the peer of the active direct call.
-    ///
-    /// Chat only travels inside a direct call, on that call's own port. Without an
-    /// open port for the receiver this returns [`ErrorKind::NoActiveCall`] instead
-    /// of queueing the message for some later call, and a send waiting for
-    /// capacity fails the same way when the call ends underneath it.
+    /// Fails with [`ErrorKind::NoActiveCall`] when no call with the receiver has an open
+    /// port, also when the call ends while the send waits for capacity.
     pub(crate) async fn send_chat(&self, message: &mut ChatMessage) -> Result<(), Error> {
         if !chat_is_within_limits(&message.text, &message.attachments) {
             return Err(ErrorKind::ChatOverLimits.into());

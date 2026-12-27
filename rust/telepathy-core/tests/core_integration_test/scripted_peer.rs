@@ -1,16 +1,9 @@
-//! A scripted session peer: the control protocol is crate-private, so tests
-//! that need exact control over what a peer sends (and when) speak it directly
-//! over the same Iroh ALPN and length-delimited stream as a real peer.
+//! A session peer that speaks the crate-private control protocol. It reads only when a
+//! test tells it to, so what a real session writes meanwhile stalls once the stream's
+//! flow-control window is full.
 //!
-//! [ScriptedPeer] also reads only when a test tells it to. What a real session
-//! writes to it meanwhile stalls once the stream's flow-control window is full,
-//! the way it would behind a slow or stalled network.
-//!
-//! [ScriptedControl] mirrors the wire layout of `ProtocolMessage` for the
-//! control messages these tests exchange. Speedy encodes an enum as a `u32`
-//! tag followed by the variant's fields in order, and a nested struct such as
-//! `AudioHeader` as its fields in order, so the flattened variants below
-//! encode and decode exactly as the real ones do.
+//! [ScriptedControl] must keep the wire layout of `ProtocolMessage`. Speedy encodes a
+//! `u32` tag and then the fields in order, so nested structs can be flattened.
 
 use crate::common;
 use futures_util::{SinkExt, StreamExt};
@@ -28,7 +21,6 @@ use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 /// The session protocol identifier (`ALPN` in `internal.rs`).
 pub(super) const SESSION_ALPN: &[u8] = b"telepathy/session/3";
 
-/// The `KeepAlive` tag, which every reader below skips.
 const CONTROL_KEEP_ALIVE: u32 = 6;
 const CONTROL_HELLO: u32 = 0;
 const CONTROL_HELLO_ACK: u32 = 1;
@@ -100,7 +92,6 @@ pub(super) enum ScriptedControl {
 }
 
 impl ScriptedControl {
-    /// A valid direct-call offer with no ringtone.
     pub(super) fn hello(offer_id: u64) -> Self {
         Self::Hello {
             ringtone: None,
@@ -113,7 +104,6 @@ impl ScriptedControl {
         }
     }
 
-    /// A valid acceptance of `offer_id`.
     pub(super) fn hello_ack(offer_id: u64) -> Self {
         Self::HelloAck {
             sample_rate: 48_000,
@@ -125,7 +115,6 @@ impl ScriptedControl {
     }
 }
 
-/// One control frame a [ScriptedPeer] read, keep-alives skipped.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum ScriptedFrame {
     Hello,
@@ -135,7 +124,6 @@ pub(super) enum ScriptedFrame {
     Other(u32),
 }
 
-/// A dialing scripted peer that reads only when a test asks it to.
 pub(super) struct ScriptedPeer {
     _endpoint: Endpoint,
     connection: Connection,
@@ -146,8 +134,6 @@ pub(super) struct ScriptedPeer {
 }
 
 impl ScriptedPeer {
-    /// Dials `peer` as `key` and opens the session's control stream, which a
-    /// real dialer starts with a keep-alive.
     pub(super) async fn dial(relays: &RelayMap, key: SecretKey, peer: PublicKey) -> Self {
         let endpoint = bind_scripted_peer(relays, key).await;
         let (connection, send, recv) = open_scripted_session(&endpoint, peer).await;
@@ -199,7 +185,6 @@ impl ScriptedPeer {
         .expect("the real peer writes a control frame")
     }
 
-    /// Answers the next frame, which must be a call offer, by accepting it.
     pub(super) async fn accept_call(&mut self) {
         assert_eq!(
             self.next_frame().await,
@@ -243,7 +228,6 @@ impl ScriptedPeer {
             .expect("send an audio keep-alive");
     }
 
-    /// Hangs up the current call.
     pub(super) async fn hang_up(&mut self) {
         send_scripted_control(
             &mut self.send,
@@ -266,7 +250,6 @@ fn codec() -> LengthDelimitedCodec {
         .new_codec()
 }
 
-/// Binds a scripted peer endpoint that speaks `alpn`.
 pub(super) async fn bind_scripted_peer_with_alpn(
     relays: &RelayMap,
     key: SecretKey,
@@ -306,7 +289,6 @@ pub(super) async fn open_scripted_session(
     open_scripted_session_with(endpoint, peer, ScriptedControl::KeepAlive).await
 }
 
-/// Opens a control stream to `peer` as the dialer with `first` as its first message.
 pub(super) async fn open_scripted_session_with(
     endpoint: &Endpoint,
     peer: impl Into<EndpointAddr>,
@@ -349,8 +331,7 @@ async fn connect_scripted_session(
     .expect("open a scripted control stream")
 }
 
-/// Opens the control stream on a connection the test dialed, with `first` as its first
-/// message. A real session starts with a `KeepAlive`.
+/// A real session starts with a `KeepAlive`.
 pub(super) async fn open_scripted_stream(
     connection: &Connection,
     first: ScriptedControl,
@@ -361,7 +342,6 @@ pub(super) async fn open_scripted_stream(
     (send, FramedRead::new(recv, codec()))
 }
 
-/// Accepts the control stream a real dialer opens on `connection`.
 pub(super) async fn accept_scripted_stream(
     connection: &Connection,
 ) -> (ScriptedSend, ScriptedRecv) {

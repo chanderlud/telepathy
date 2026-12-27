@@ -117,13 +117,9 @@ void main() {
   }, variant: desktops);
 }
 
-/// Stands in for the native half of the clipboard plugin.
-///
-/// super_clipboard hands everything it writes to a native library over
-/// message channels. Under `flutter test` the plugin routes those channels to
-/// an in-process context instead of the library. This answers on that context
-/// the way the library does and keeps what was written, which is exactly what
-/// would reach the operating system's clipboard.
+/// Stands in for the native half of the clipboard plugin. Under `flutter test`
+/// the plugin routes its message channels to an in-process context, which this
+/// answers on.
 class _NativeClipboard {
   final Map<int, Map<String, Object?>> _registered =
       <int, Map<String, Object?>>{};

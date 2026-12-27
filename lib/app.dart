@@ -12,7 +12,6 @@ import 'package:window_manager/window_manager.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
-/// The main app
 class TelepathyApp extends StatefulWidget {
   const TelepathyApp({super.key});
 

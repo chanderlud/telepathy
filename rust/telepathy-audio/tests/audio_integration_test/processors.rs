@@ -1,7 +1,3 @@
-//! The input and output processor threads: SEA encoding and decoding, volume,
-//! silence detection, the denoiser, resampling, mute and deafen, and how
-//! source and sink failures propagate.
-
 use crate::common::{
     FailingAudioOutput, FailingSource, FullAudioOutput, PartialWriteOutput, PartiallyFullOutput,
     PatternAudioInput, QueueSource, RecordingAudioOutput, RecordingFullOutput, SineSource,
@@ -1113,9 +1109,9 @@ fn input_processor_continues_when_the_resampler_needs_no_input() {
     }
 }
 
-/// Mutes a 22.05 kHz stream after each of its first eight frames in turn, which
-/// covers a mute right before a request for no input, and returns the frames
-/// sent after the unmute for each position.
+/// Mutes a 22.05 kHz stream after each of its first eight frames in turn, so that
+/// one mute lands right before a request for no input. Returns the frames sent
+/// after each unmute.
 fn mute_at_each_frame(reads_after_unmute: usize) -> Vec<Vec<Vec<i16>>> {
     (1..=8)
         .map(|mute_at_frame| {

@@ -1,9 +1,7 @@
-//! The trace file outlives the call and the chat, so it describes a message the
-//! core did not expect without copying what the peer put in it.
+//! The trace file must describe an unexpected message without copying what the peer sent.
 //!
-//! These tests install the production subscriber and change the working
-//! directory. Both belong to the process, so they rely on nextest running each
-//! test in its own.
+//! These tests install the production subscriber and change the working directory. Both
+//! belong to the process, so they rely on nextest running each test in its own.
 
 use crate::common::{
     ClientHarness, DEFAULT_SAMPLE_RATE, build_client, shared_relay_map, wait_for_connected,
@@ -110,12 +108,10 @@ impl TracedClient {
         }
     }
 
-    /// Waits for a complete record of `event` and returns the whole trace.
     async fn trace_with(&self, event: &str) -> String {
         self.trace_with_count(event, 1).await
     }
 
-    /// Waits for `count` complete records of `event` and returns the whole trace.
     async fn trace_with_count(&self, event: &str, count: usize) -> String {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -138,7 +134,6 @@ impl TracedClient {
     }
 }
 
-/// Everything the trace files in `directory` hold.
 fn read_trace(directory: &Path) -> String {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return String::new();

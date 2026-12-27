@@ -1,11 +1,4 @@
-//! Removing a contact retires only that contact. A per-peer token keeps the
-//! protections a whole-runtime replacement used to give for free.
-//!
-//! Coverage rows C9 and C10 of phase 3 of
-//! docs/plans/2026-12-18-002-fix-network-race-audit-findings-plan.md. Each must
-//! fail against a version of the phase that only stops removal from replacing
-//! the runtime. A removal during an incoming handshake is covered in
-//! `session::admission`.
+//! Removing a contact retires only that contact, through a token per peer.
 use crate::common::*;
 use crate::signals::Gate;
 use iroh::SecretKey;
@@ -90,16 +83,13 @@ async fn assert_no_session_for<H>(
     }
 }
 
-/// Polls `future` once and reports whether it is still pending.
 async fn poll_once_pending<F: Future>(future: std::pin::Pin<&mut F>) -> bool {
     let mut future = future;
     poll_fn(|context| Poll::Ready(future.as_mut().poll(context).is_pending())).await
 }
 
-/// C9 (guard): a public start records the contact, then a removal of that
-/// contact lands while the start waits for the runtime, then the start submits.
-/// The start must be refused and nothing may dial the removed contact. Without
-/// the check of the peer token the submit sees an unchanged runtime revision and dials.
+/// A start that recorded the contact before its removal must be refused at submit. The
+/// removal leaves the runtime revision alone, so only the peer token can refuse it.
 #[tokio::test(flavor = "multi_thread")]
 async fn contact_removal_supersedes_a_start_recorded_before_it() {
     init_test_tracing();
@@ -153,10 +143,8 @@ async fn contact_removal_supersedes_a_start_recorded_before_it() {
     assert!(!dialed, "C9: bob was dialed after alice removed him");
 }
 
-/// C10 (guard): Alice removes Bob while her dial to him is in flight (waiting for
-/// the frontend to answer its Connecting status), then adds him back. The new
-/// start must connect. Without the peer token the old dial stays parked, the
-/// re-add coalesces into it and never connects.
+/// The removal must end the dial in flight. Otherwise the re-add coalesces into it and
+/// never connects.
 #[tokio::test(flavor = "multi_thread")]
 async fn contact_removal_with_a_dial_in_flight_then_re_add_connects() {
     init_test_tracing();
@@ -208,9 +196,7 @@ async fn contact_removal_with_a_dial_in_flight_then_re_add_connects() {
     bob.telepathy.shutdown().await;
 }
 
-/// Polls the call-state transcript for a `CallEnded` at or after `after`.
-/// Bounded, so a terminal event that the backend emits is found
-/// deterministically and a missing one costs only the poll window.
+/// Polls for a `CallEnded` at or after index `after`.
 async fn call_ended_after(
     call_states: &Arc<Mutex<Vec<CallState>>>,
     after: usize,
@@ -235,7 +221,6 @@ async fn call_ended_after(
     }
 }
 
-/// Index of the first `Connected` observation in the transcript.
 fn connected_index(call_states: &Arc<Mutex<Vec<CallState>>>, label: &str) -> usize {
     call_state_snapshot(call_states)
         .iter()
@@ -243,21 +228,9 @@ fn connected_index(call_states: &Arc<Mutex<Vec<CallState>>>, label: &str) -> usi
         .unwrap_or_else(|| panic!("{label} transcript must contain the Connected observation"))
 }
 
-/// Finding `facade-1`: removing a contact replaces the whole desired runtime
-/// (`RuntimeIntent::remove_desired_contact_infallible` advances the revision),
-/// which cancels the manager iteration and tears down every session, including
-/// the one carrying a call with a different peer.
-///
-/// The contact editor only locks deletion of the call target
-/// (`ContactWidgetState::_isCallTarget`), so deleting any other contact while a
-/// call is connected is a supported user action.
-///
-/// Interleaving forced by the test:
-/// 1. A saves the bystander C (offline) and is in a connected call with B.
-/// 2. A deletes C through the same entry point the editor uses:
-///    `stop_session(C)`, then waits for the replacement runtime to be applied.
-/// 3. The test requires no `CallEnded` on either side and the slot still
-///    `ActiveDirect`.
+/// Finding `facade-1` in `docs/findings/2026-12-18-network-race-audit/facade.md`. The app
+/// locks deletion of the call target only, so any other contact can be deleted during a
+/// call.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_audit_facade_removing_bystander_contact_ends_active_call() {
     init_test_tracing();
@@ -279,9 +252,7 @@ async fn race_audit_facade_removing_bystander_contact_ends_active_call() {
     let call_states_a = Arc::new(Mutex::new(Vec::new()));
     let call_states_b = Arc::new(Mutex::new(Vec::new()));
 
-    // Any number of manager cycles is accepted: today the removal replaces the
-    // runtime (two cycles); a fix that keeps the call must not depend on whether
-    // the manager restarts.
+    // Whether the removal restarts the manager does not matter here.
     let client_a = build_client_with(
         relay_map,
         key_a,
@@ -330,9 +301,6 @@ async fn race_audit_facade_removing_bystander_contact_ends_active_call() {
     let after_connected_a = connected_index(&call_states_a, "client a") + 1;
     let after_connected_b = connected_index(&call_states_b, "client b") + 1;
 
-    // Delete the bystander through the "contact deleted" entry point and wait
-    // for the replacement runtime to be applied: by then the superseded
-    // iteration has joined its workers, so a torn-down call is already terminal.
     client_a.remove_contact(&contact_c).await;
 
     let ended_a = call_ended_after(&call_states_a, after_connected_a).await;

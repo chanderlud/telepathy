@@ -21,15 +21,12 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # CI's pinned Rust toolchain. rustup, cargo and Cargokit all read it. Keep
-  # the copies in browser-tests.yml, build-flutter.yml, build-linux-arm64.yml,
-  # smoke.yml and system-tests.yml in sync.
+  # rustup, cargo and Cargokit all read this. Keep the copies in the other
+  # workflows in sync.
   RUSTUP_TOOLCHAIN: '1.99.1'
 
 jobs:
-  # Pull requests run only the jobs their changed files need, and none with the
-  # "skip ci" label. Pushes to master, tags and manual runs run every job.
-  # docs/CI.md explains the rules and how to add a job.
+  # docs/CI.md explains which jobs run and how to add one.
   select_jobs:
     if: github.event.action != 'unlabeled' || github.event.label.name == 'skip ci'
     runs-on: ubuntu-24.04

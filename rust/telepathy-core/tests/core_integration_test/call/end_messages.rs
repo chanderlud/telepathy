@@ -99,9 +99,7 @@ fn outgoing_call_did_not_respond_emits_localized_copy() {
         peer_no_response_message("Bob"),
         "Bob did not respond to the call"
     );
-    // Empty nickname: formatter still produces a user-facing sentence.
     assert_eq!(peer_no_response_message(""), " did not respond to the call");
-    // Unicode nickname: contract must round-trip without mangling.
     assert_eq!(
         peer_no_response_message("Élise Müller"),
         "Élise Müller did not respond to the call"
@@ -129,7 +127,6 @@ fn outgoing_call_goodbye_emits_localized_copy() {
         "Bob did not accept the call"
     );
 
-    // Each variant produces a "{nickname} did not accept the call" prefix.
     for reason in [
         GoodbyeReason::SessionStopped,
         GoodbyeReason::AudioDeviceError,
@@ -141,7 +138,6 @@ fn outgoing_call_goodbye_emits_localized_copy() {
             rendered.starts_with("Bob did not accept the call"),
             "goodbye reason {reason:?} did not start with the expected user-facing prefix; got {rendered:?}"
         );
-        // The snake-case wire name must never appear in the user-facing copy.
         let wire_name = format!("{reason:?}");
         assert!(
             !rendered.contains(&wire_name),
@@ -205,7 +201,6 @@ async fn normal_hangup_emits_silent_call_ended_for_remote_peer() {
     client_b.telepathy.start_session(&contact_a).await;
     wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    // Drive a connected direct call.
     client_a
         .telepathy
         .start_call(&contact_b)
@@ -214,13 +209,10 @@ async fn normal_hangup_emits_silent_call_ended_for_remote_peer() {
     wait_for_connected(&call_states_a, "alice").await;
     wait_for_connected(&call_states_b, "bob").await;
 
-    // Alice's controller writes `Goodbye { reason: GoodbyeReason::None }` and
-    // returns `Silent`; Bob's controller converts to an empty user-facing
-    // message via `from_goodbye_reason`.
+    // A normal hang-up arrives as `GoodbyeReason::None`, which renders as an empty
+    // message.
     client_a.telepathy.end_call().await;
 
-    // Exactly one remote silent `CallEnded` on Bob — frontend dialog guard
-    // suppresses and silent hangup tone plays.
     wait_for_call_ended_contains(&call_states_b, "", true, "bob's silent hangup").await;
 
     let states_b = call_state_snapshot(&call_states_b);
@@ -264,8 +256,6 @@ fn session_stopped_error_emits_localized_copy() {
         rendered, "The session was stopped",
         "exact wording must stay in sync with the user-facing template"
     );
-    // Legacy `Display` produces "Session stopped" (no "The" prefix); the helper
-    // must NOT pass that raw text through.
     assert_ne!(
         rendered,
         error.to_string(),
@@ -277,8 +267,6 @@ fn session_stopped_error_emits_localized_copy() {
 fn generic_controller_failure_emits_localized_copy() {
     use telepathy_core::internal::error::{CALL_END_GENERIC, CallEndMessage, Error, ErrorKind};
 
-    // Every internal error kind that maps to the generic copy must produce exactly
-    // the expected string and MUST NOT leak the raw `Display` wording.
     let error: Error = ErrorKind::TransportSend.into();
     let rendered = CallEndMessage::from_error(&error).into_string();
     assert_eq!(
@@ -305,9 +293,8 @@ fn generic_controller_failure_emits_localized_copy() {
 #[tokio::test(flavor = "multi_thread")]
 async fn raw_internal_error_strings_never_reach_call_ended() {
     let states = call_during_audio_test().await;
-    // Walk every captured `CallEnded` and assert no known internal Display
-    // string leaked through. Closed set: any new emission violating this contract
-    // must add a row here AND be routed through `CallEndMessage`.
+    // Add the wording of every new internal error here, and route it through
+    // `CallEndMessage`.
     let forbidden_substrings = [
         // `ErrorKind::Poison` wording
         "Poison",
@@ -339,9 +326,7 @@ async fn raw_internal_error_strings_never_reach_call_ended() {
         "Connection error",
         // `ErrorKind::Poison` from anywhere via session-error wording
         "poisoned",
-        // Wire-level GoodbyeReason strings that must NOT reach the
-        // frontend copy (the renderer does its own mapping via
-        // `CallEndMessage::from_goodbye_reason`).
+        // Wire names of `GoodbyeReason`.
         "an error occurred",
         "transport error",
         "session stopped",
@@ -366,8 +351,6 @@ async fn raw_internal_error_strings_never_reach_call_ended() {
         violations.join("\n  ")
     );
 
-    // Every observed `CallEnded` must match one of the closed user-facing copy
-    // templates — the dual of the forbidden-substring check.
     for state in &states {
         if let CallState::CallEnded(message, _) = state {
             let known = [

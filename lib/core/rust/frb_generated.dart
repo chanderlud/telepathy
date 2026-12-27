@@ -6579,9 +6579,7 @@ class FlutterSoundHandleImpl extends RustOpaque implements FlutterSoundHandle {
         .instance.api.rust_arc_decrement_strong_count_FlutterSoundHandlePtr,
   );
 
-  /// Cancels the sound playback.
-  ///
-  /// This triggers a graceful fade-out to prevent audio pops/clicks.
+  /// Fades the sound out, which prevents clicks.
   void cancel() => RustLib.instance.api.cratePlayerFlutterSoundHandleCancel(
         that: this,
       );
@@ -6606,22 +6604,18 @@ class OverlayImpl extends RustOpaque implements Overlay {
         RustLib.instance.api.rust_arc_decrement_strong_count_OverlayPtr,
   );
 
-  /// disable the overlay
   Future<void> disable() => RustLib.instance.api.crateOverlayOverlayDisable(
         that: this,
       );
 
-  /// enable the overlay
   Future<void> enable() => RustLib.instance.api.crateOverlayOverlayEnable(
         that: this,
       );
 
-  /// hide the overlay window irrespective of platform
   Future<void> hide_() => RustLib.instance.api.crateOverlayOverlayHide(
         that: this,
       );
 
-  /// move and resize the overlay window
   Future<void> moveOverlay(
           {required int x,
           required int y,
@@ -6636,20 +6630,16 @@ class OverlayImpl extends RustOpaque implements Overlay {
         that: this,
       );
 
-  /// change the background color of the overlay
   Future<void> setBackgroundColor({required int backgroundColor}) =>
       RustLib.instance.api.crateOverlayOverlaySetBackgroundColor(
           that: this, backgroundColor: backgroundColor);
 
-  /// change the font color of the overlay
   Future<void> setFontColor({required int fontColor}) => RustLib.instance.api
       .crateOverlayOverlaySetFontColor(that: this, fontColor: fontColor);
 
-  /// change the font height (size) of the overlay
   Future<void> setFontHeight({required int height}) => RustLib.instance.api
       .crateOverlayOverlaySetFontHeight(that: this, height: height);
 
-  /// show the overlay window irrespective of platform
   Future<void> show_() => RustLib.instance.api.crateOverlayOverlayShow(
         that: this,
       );
@@ -6792,49 +6782,19 @@ class SoundPlayerImpl extends RustOpaque implements SoundPlayer {
         RustLib.instance.api.rust_arc_decrement_strong_count_SoundPlayerPtr,
   );
 
-  /// Returns a reference to the audio host.
-  ///
-  /// This can be used to enumerate devices or access other host functionality.
   ArcHost host() => RustLib.instance.api.cratePlayerSoundPlayerHost(
         that: this,
       );
 
-  /// Plays audio from the provided bytes.
-  ///
-  /// Supports both WAV files (with standard 44-byte header) and SEA codec files.
-  /// The format is auto-detected based on header validation.
-  ///
-  /// # Arguments
-  ///
-  /// * `bytes` - The audio file bytes (WAV or SEA format).
-  ///
-  /// # Returns
-  ///
-  /// A `FlutterSoundHandle` that can be used to cancel playback.
-  ///
-  /// # Errors
-  ///
-  /// Returns `DartError` if:
-  /// - The file is too short (< 14 bytes)
-  /// - No output device is available
-  /// - Stream configuration cannot be obtained
-  /// - Stream creation fails
+  /// Plays a WAV or SEA file, whichever its header shows.
   Future<FlutterSoundHandle> play({required List<int> bytes}) =>
       RustLib.instance.api.cratePlayerSoundPlayerPlay(that: this, bytes: bytes);
 
-  /// Sets the output device.
-  ///
-  /// # Arguments
-  ///
-  /// * `device_id` - The device ID string to use, or `None` for the default device.
+  /// `None` or an ID that cannot be parsed selects the default device.
   Future<void> updateOutputDevice({String? deviceId}) => RustLib.instance.api
       .cratePlayerSoundPlayerUpdateOutputDevice(that: this, deviceId: deviceId);
 
-  /// Updates the output volume.
-  ///
-  /// # Arguments
-  ///
-  /// * `volume` - New volume in decibels.
+  /// `volume` is in decibels.
   void updateOutputVolume({required double volume}) => RustLib.instance.api
       .cratePlayerSoundPlayerUpdateOutputVolume(that: this, volume: volume);
 }
@@ -6914,15 +6874,13 @@ class TelepathyImpl extends RustOpaque implements Telepathy {
   Future<void> endCall({int? callId}) => RustLib.instance.api
       .crateFlutterTelepathyEndCall(that: this, callId: callId);
 
-  /// The only entry point into participating in a room. Returns the id of the room call, or
-  /// nothing when `operation` was cancelled first.
+  /// Returns the id of the room call, or nothing when `operation` was cancelled first.
   Future<int?> joinRoom(
           {required List<String> memberStrings,
           required StartOperation operation}) =>
       RustLib.instance.api.crateFlutterTelepathyJoinRoom(
           that: this, memberStrings: memberStrings, operation: operation);
 
-  /// Lists the input and output devices
   Future<(List<AudioDevice>, List<AudioDevice>)> listDevices() =>
       RustLib.instance.api.crateFlutterTelepathyListDevices(
         that: this,
@@ -6956,7 +6914,6 @@ class TelepathyImpl extends RustOpaque implements Telepathy {
       RustLib.instance.api.crateFlutterTelepathyRequestVideoSource(
           that: this, contact: contact, source: source);
 
-  /// Restarts the session manager
   Future<void> restartManager() =>
       RustLib.instance.api.crateFlutterTelepathyRestartManager(
         that: this,
@@ -6967,7 +6924,6 @@ class TelepathyImpl extends RustOpaque implements Telepathy {
         that: this,
       );
 
-  /// Sends a chat message
   Future<void> sendChat({required ChatMessage message}) => RustLib.instance.api
       .crateFlutterTelepathySendChat(that: this, message: message);
 
@@ -6986,7 +6942,7 @@ class TelepathyImpl extends RustOpaque implements Telepathy {
   void setDeafened({required bool deafened}) => RustLib.instance.api
       .crateFlutterTelepathySetDeafened(that: this, deafened: deafened);
 
-  /// Denoise is set on the processor; the current call is not reconfigured.
+  /// Takes effect with the next call.
   void setDenoise({required bool denoise}) => RustLib.instance.api
       .crateFlutterTelepathySetDenoise(that: this, denoise: denoise);
 
@@ -7024,7 +6980,6 @@ class TelepathyImpl extends RustOpaque implements Telepathy {
   void setRmsThreshold({required double decimal}) => RustLib.instance.api
       .crateFlutterTelepathySetRmsThreshold(that: this, decimal: decimal);
 
-  /// shuts down the entire rust backend
   Future<void> shutdown() => RustLib.instance.api.crateFlutterTelepathyShutdown(
         that: this,
       );
@@ -7036,23 +6991,17 @@ class TelepathyImpl extends RustOpaque implements Telepathy {
       RustLib.instance.api.crateFlutterTelepathyStartCall(
           that: this, contact: contact, operation: operation);
 
-  /// Non-blocking: spawns the manager task and returns. The Dart side observes
-  /// the eventual `Active` transition through `on_event`. The
-  /// non-blocking contract is validated by the CLI system test
-  /// `test_start_manager_ack_precedes_active_event`; the `()` return type
-  /// prevents silent reintroduction of blocking semantics.
+  /// Returns before the manager runs. `on_event` reports when it is `Active`.
   Future<void> startManager() =>
       RustLib.instance.api.crateFlutterTelepathyStartManager(
         that: this,
       );
 
-  /// Tries to start a session for a contact
   Future<void> startSession({required Contact contact}) => RustLib.instance.api
       .crateFlutterTelepathyStartSession(that: this, contact: contact);
 
-  /// Retires one contact (called when it is deleted): its session, dial and
-  /// pending call end. Other sessions, including a call with another contact,
-  /// keep running.
+  /// Ends the session, dial and pending call of a deleted contact. Other sessions keep
+  /// running.
   Future<void> stopSession({required Contact contact}) => RustLib.instance.api
       .crateFlutterTelepathyStopSession(that: this, contact: contact);
 

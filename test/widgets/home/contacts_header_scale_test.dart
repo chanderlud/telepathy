@@ -3,9 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'support/layout_harness.dart';
 
-/// The Contacts header holds its title and the add button in one row. With
-/// enlarged text the title must get the height it needs instead of being
-/// squeezed into the header's resting height.
+/// With enlarged text the title must get the height it needs.
 void main() {
   setUpAll(Harness.loadAppFont);
 

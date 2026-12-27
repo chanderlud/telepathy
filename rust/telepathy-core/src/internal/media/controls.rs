@@ -14,42 +14,31 @@ use telepathy_audio::player::check_sea_file;
 use tokio::sync::{Mutex, Notify, RwLock};
 use tracing::error;
 
-/// Shared by all streams and sessions on a handle. Open streams retain their
-/// atomic controls while new streams read the latest device preferences.
-///
-/// An audio test's registration lives in `end_audio_test` and is only locked
-/// synchronously, so a request registers before its future first runs.
+/// Shared by all streams and sessions on a handle. Open streams keep their atomic
+/// controls, while new streams read the latest device preferences.
 #[derive(Default)]
 pub(crate) struct AudioControls {
-    /// Enables rnnoise denoising
     pub(crate) denoise: AtomicBool,
 
-    /// The rnnoise model
     pub(crate) denoise_model: RwLock<RnnModel>,
 
-    /// Manually set the input device
     pub(crate) input_device: Mutex<Option<String>>,
 
-    /// Manually set the output device
     pub(crate) output_device: Mutex<Option<String>>,
 
     /// Ends the registered audio test, from its request until it has released
     /// the call slot.
     end_audio_test: StdMutex<Option<Arc<Notify>>>,
 
-    /// Disables the output stream
     pub(crate) deafened: Arc<AtomicBool>,
 
-    /// Disables the input stream
     pub(crate) muted: Arc<AtomicBool>,
 
-    /// Disables the playback of custom ringtones
     pub(crate) play_custom_ringtones: AtomicBool,
 
     /// The SEA file sent to a contact with each call, if any
     custom_ringtone: StdMutex<Option<Vec<u8>>>,
 
-    /// Decreases the statistics update rate
     pub(crate) efficiency_mode: AtomicBool,
 
     /// Pauses statistics callbacks when window is minimized
@@ -59,10 +48,8 @@ pub(crate) struct AudioControls {
     /// the call that followed it.
     pub(crate) statistics_posts: StatisticsPosts,
 
-    /// configuration for audio codec, or lack thereof
     codec_config: StdMutex<CodecConfig>,
 
-    /// Controls the threshold for silence detection
     rms_threshold: Arc<AtomicF32>,
 
     /// Every input sample is multiplied by this number
@@ -170,7 +157,6 @@ impl AudioControls {
         &self.rms_threshold
     }
 
-    /// returns the volume multiplier to share with the output processor
     pub(crate) fn output_volume_for_peer(&self, peer: PublicKey) -> Result<Arc<AtomicF32>> {
         Ok(self.get_peer_volume(peer)?.multiplier)
     }
@@ -196,7 +182,6 @@ impl AudioControls {
         Ok(())
     }
 
-    /// updates the peer output volume for a contact
     pub(crate) fn set_peer_output_volume(&self, contact: &Contact) -> Result<()> {
         let lock = self
             .output_lock

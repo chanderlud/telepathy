@@ -1,9 +1,9 @@
 use core::array;
 
-// scale_factors along with residuals should cover all potential values
-// we try to calculate an exponent for max scalefactor that is efficient given the range ot residuals
-// theoretically [12, 11, 10, 9, 8, 7] should be fine, but these numbers perform better over a diverse dataset
-pub static IDEAL_POW_FACTOR: [f32; 8] = [12.0, 11.65, 11.20, 10.58, 9.64, 8.75, 7.66, 6.63]; // were found experimentally
+// Exponents that let the scale factors cover the range of the residuals. In
+// theory [12, 11, 10, 9, 8, 7] is enough, but these did better on a diverse
+// dataset.
+pub static IDEAL_POW_FACTOR: [f32; 8] = [12.0, 11.65, 11.20, 10.58, 9.64, 8.75, 7.66, 6.63];
 
 #[derive(Debug, PartialEq)]
 pub struct SeaDequantTab {

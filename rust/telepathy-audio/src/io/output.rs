@@ -1,30 +1,18 @@
-//! Audio output API.
-//!
-//! This module provides a high-level API for playing back processed audio.
-//! It handles device selection, resampling, codec decoding, and volume control.
-//!
-//! # Example
+//! Audio playback.
 //!
 //! ```rust,no_run
-//! use telepathy_audio::devices::CpalAudioHost;
-//! use telepathy_audio::io::AudioOutputBuilder;
-//! use telepathy_audio::adapters::MpscSource;
 //! use bytes::Bytes;
 //! use std::sync::mpsc;
+//! use telepathy_audio::adapters::MpscSource;
+//! use telepathy_audio::devices::CpalAudioHost;
+//! use telepathy_audio::io::AudioOutputBuilder;
 //!
 //! let host = CpalAudioHost::new();
-//! let (tx, rx) = mpsc::channel::<Bytes>();
-//!
+//! let (_tx, rx) = mpsc::channel::<Bytes>();
 //! let output = AudioOutputBuilder::new()
-//!     .sample_rate(48000)
-//!     .volume(1.0)
 //!     .source(MpscSource::new(rx))
 //!     .build(&host)
 //!     .unwrap();
-//!
-//! // Feed audio frames via your chosen channel (here: std::sync::mpsc::Sender)
-//! // tx.send(Bytes::from_static(&[0u8; 960])).unwrap();
-//! let _ = tx;
 //! ```
 
 use crate::devices::AudioHost;
@@ -43,18 +31,11 @@ use nnnoiseless::FRAME_SIZE;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
-/// Configuration for an audio output stream. Prefer [`AudioOutputBuilder`].
 struct AudioOutputConfig {
-    /// Output device ID; `None` selects the system default.
     device_id: Option<String>,
-    /// Remote (source) sample rate. The processor resamples to the device's
-    /// native rate as needed.
     sample_rate: u32,
-    /// Output gain. 1.0 = unity; values < 1.0 attenuate, > 1.0 amplify.
     volume: f32,
-    /// When true, the SEA codec decodes incoming frames.
     codec_enabled: bool,
-    /// Stream-error callback; `None` falls back to a default log path.
     error_callback: Option<StreamErrorCallback>,
 }
 
@@ -70,19 +51,14 @@ impl Default for AudioOutputConfig {
     }
 }
 
-/// Builder for configuring and creating audio output streams.
-///
-/// Use this builder to configure audio output processing options before
-/// starting the stream.
+/// Configures and starts an output stream.
 pub struct AudioOutputBuilder<R>
 where
     R: AudioDataSource,
 {
     config: AudioOutputConfig,
     source: Option<R>,
-    /// Optional shared atomic for output volume (enables real-time synchronization)
     shared_output_volume: Option<Arc<AtomicF32>>,
-    /// Optional shared atomic for deafened state (enables real-time synchronization)
     shared_deafened: Option<Arc<AtomicBool>>,
     shared_rms: Option<Arc<AtomicF32>>,
     shared_loss: Option<Arc<AtomicUsize>>,
@@ -90,7 +66,6 @@ where
 }
 
 impl AudioOutputBuilder<Box<dyn AudioDataSource>> {
-    /// Creates a new audio output builder with default configuration.
     pub fn new() -> Self {
         Self {
             config: AudioOutputConfig::default(),
@@ -108,7 +83,7 @@ impl<R> AudioOutputBuilder<R>
 where
     R: AudioDataSource,
 {
-    /// Sets a custom source for receiving audio data.
+    /// Sets the source of the frames to play.
     pub fn source<T: AudioDataSource>(self, source: T) -> AudioOutputBuilder<T> {
         AudioOutputBuilder {
             config: self.config,
@@ -121,75 +96,46 @@ where
         }
     }
 
-    /// Sets the output device by ID.
-    ///
-    /// If not set or set to None, the default output device will be used.
+    /// `None` selects the default output device.
     pub fn device(mut self, device_id: Option<String>) -> Self {
         self.config.device_id = device_id;
         self
     }
 
-    /// Sets the remote (source) sample rate in Hz.
-    ///
-    /// This is the sample rate of the incoming audio data. The audio will
-    /// be resampled to the output device's native sample rate if needed.
+    /// Sets the sample rate of the source in Hz. The default is 48 kHz.
     pub fn sample_rate(mut self, rate: u32) -> Self {
         self.config.sample_rate = rate;
         self
     }
 
-    /// Sets the output volume multiplier.
-    ///
-    /// * 1.0 = unity gain (default)
-    /// * 0.5 = half volume
-    /// * 2.0 = double volume
+    /// Sets the volume as a linear gain. The default is 1.0.
     pub fn volume(mut self, volume: f32) -> Self {
         self.config.volume = volume;
         self
     }
 
-    /// Sets a shared atomic for output volume, enabling real-time synchronization.
-    ///
-    /// When provided, the builder will use this shared atomic instead of creating
-    /// a new one. This allows external code to modify the volume in real-time
-    /// and have the changes immediately affect audio playback.
-    ///
-    /// Use this when you need to share volume control with other components,
-    /// such as a core state manager. For simple cases where you only need to
-    /// set the initial volume, use [`volume`](Self::volume) instead.
+    /// Reads the volume from this atomic while the stream runs, and ignores
+    /// [`volume`](Self::volume).
     pub fn output_volume_shared(mut self, volume: &Arc<AtomicF32>) -> Self {
         self.shared_output_volume = Some(volume.clone());
         self
     }
 
-    /// Sets a shared atomic for deafened state, enabling real-time synchronization.
-    ///
-    /// When provided, the builder will use this shared atomic instead of creating
-    /// a new one. This allows external code to modify the deafened state in real-time
-    /// and have the changes immediately affect audio playback.
-    ///
-    /// Use this when you need to share deafen control with other components,
-    /// such as a core state manager.
+    /// Reads the deafened state from this atomic while the stream runs.
     pub fn deafened_shared(mut self, deafened: &Arc<AtomicBool>) -> Self {
         self.shared_deafened = Some(deafened.clone());
         self
     }
 
-    /// Sets a shared atomic for the current output RMS level, enabling real-time monitoring.
-    ///
-    /// When provided, the processor writes the computed RMS of each played frame
-    /// into this atomic, allowing external code to read the live output level without
-    /// additional synchronization.
+    /// Keeps the highest RMS level in this atomic until the reader resets it. The
+    /// level is for samples from -1.0 to 1.0.
     pub fn rms_shared(mut self, rms: &Arc<AtomicF32>) -> Self {
         self.shared_rms = Some(rms.clone());
         self
     }
 
-    /// Sets a shared atomic for tracking packet loss, enabling real-time monitoring.
-    ///
-    /// When provided, the processor increments this counter each time a frame
-    /// underrun occurs (i.e., the source had no data when the output device
-    /// requested samples). External code can poll this value to measure loss rate.
+    /// Adds the number of dropped samples to this atomic. Samples are dropped
+    /// when a frame is malformed or the device has no room.
     pub fn loss_shared(mut self, loss: &Arc<AtomicUsize>) -> Self {
         self.shared_loss = Some(loss.clone());
         self
@@ -201,9 +147,7 @@ where
         self
     }
 
-    /// Sets a callback to be triggered on stream errors.
-    ///
-    /// When set, the callback receives the underlying CPAL stream error.
+    /// Sets a callback for stream errors, which replaces the default error log.
     pub fn on_error<F>(mut self, callback: F) -> Self
     where
         F: FnMut(cpal::Error) + Send + 'static,
@@ -222,22 +166,8 @@ where
         self
     }
 
-    /// Builds and starts the audio output stream.
-    ///
-    /// Delegates device opening to the provided [`AudioHost`] implementation via
-    /// [`AudioHost::open_output`], then spawns the processor thread and returns a
-    /// handle for controlling the running stream.
-    ///
-    /// The type parameter `I` is the host's associated `OutputStream` type (e.g.,
-    /// `SendStream` for [`CpalAudioHost`]). It is inferred automatically.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    /// - No source was set via [`source`](Self::source)
-    /// - The host fails to open the output device (see [`AudioHost::open_output`])
-    /// - Codec initialization fails (invalid decoder settings)
-    /// - The processor thread cannot be spawned
+    /// Opens the output device and starts playback. This needs a
+    /// [`source`](Self::source).
     pub fn build<I>(
         mut self,
         host: &impl AudioHost<OutputStream = I>,
@@ -249,12 +179,10 @@ where
             return Err(Error::Config(ConfigError::MissingDataSource));
         }
 
-        // Open the output
         let error_callback = self.config.error_callback.take();
         let (processor_output, output_rate, stream) =
             host.open_output(self.config.device_id.as_deref(), error_callback)?;
 
-        // Create shared atomic state (use provided shared atomics or create new ones)
         let output_volume = self
             .shared_output_volume
             .clone()
@@ -306,10 +234,8 @@ impl Default for AudioOutputBuilder<Box<dyn AudioDataSource>> {
     }
 }
 
-/// Handle to a running audio output stream.
-///
-/// Dropping the handle closes the stream. The processor thread ends on its own
-/// once the source closes.
+/// A running output stream. Dropping it closes the stream, but the processor
+/// thread ends only once the source closes.
 pub struct AudioOutputHandle<S> {
     _stream: Option<S>,
     _processor_handle: Option<JoinHandle<()>>,

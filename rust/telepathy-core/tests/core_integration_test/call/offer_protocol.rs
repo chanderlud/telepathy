@@ -1,14 +1,5 @@
-//! Offer-scoped session protocol (`telepathy/session/3`): every answer and the
-//! caller's withdrawal name the offer they belong to, and each side keeps one
-//! deadline per offer. See phase 4 of
-//! `docs/plans/2026-12-18-002-fix-network-race-audit-findings-plan.md` and
-//! session-1 and session-2 in
-//! `docs/findings/2026-12-18-network-race-audit/session.md`; the
-//! `race_audit_session_*` tests recreate those two findings end to end.
-//!
-//! The peer under test is real; the other side is a scripted peer
-//! (`scripted_peer.rs`) so a test decides exactly which control message
-//! arrives, on which connection and when.
+//! Offer-scoped answers and withdrawals, and the one deadline each side keeps per offer.
+//! The peer under test is real and the other one is usually scripted.
 
 use crate::common::{
     CallbackSpec, ClientHarness, DEFAULT_SAMPLE_RATE, PendingAcceptProbe, assert_call_slot_idle,
@@ -37,18 +28,14 @@ use tokio::time::{Instant, sleep};
 /// `Hello` (`HELLO_TIMEOUT` in `internal.rs`).
 const CALLEE_OFFER_WINDOW: Duration = Duration::from_secs(10);
 
-/// The caller's negotiation deadline (`HELLO_TIMEOUT` in `internal.rs`). A
-/// caller that hears nothing by then reports `hello_ack_timeout` and writes
-/// nothing to the callee.
+/// `HELLO_TIMEOUT` in `internal.rs`.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How much longer than the callee the caller waits, so expiry is normally
 /// decided (and reported) by the callee (`OFFER_ANSWER_MARGIN`).
 const CALLER_OFFER_MARGIN: Duration = Duration::from_secs(2);
 
-/// Scheduling slack allowed on top of a deadline before a test calls it missed.
-/// Every deadline below is at least four seconds away from the value the bug
-/// produces, so this never hides a restarted timer.
+/// Scheduling slack allowed on top of a deadline.
 const DEADLINE_SLACK: Duration = Duration::from_millis(1500);
 
 /// `GoodbyeReason::SessionReplaced`.
@@ -95,10 +82,9 @@ impl ScriptedCallee {
     }
 }
 
-/// The callee side of a prompt glare: B (the real callee, lower key) has its
-/// own dial parked at `Connecting` while the scripted caller A dialed B and
-/// sent an offer, so B's prompt is open on A's connection. Releasing B's dial
-/// makes it win the collision and park the prompt for the replacement.
+/// B (the real callee, lower key) has its own dial parked at `Connecting` while the offer
+/// of the scripted caller A rings on A's connection. Releasing that dial makes it win the
+/// collision, which parks the prompt for the replacement.
 struct ScriptedCaller {
     callee: Harness,
     states: Arc<Mutex<Vec<CallState>>>,
@@ -262,10 +248,8 @@ impl ParkedWinningDial {
     }
 }
 
-/// A real callee with an idle session it accepted from a scripted caller, and
-/// optionally a second connection from the same caller parked behind it as a
-/// deferred collision candidate (the caller has the higher key, so its new
-/// dial loses the tiebreaker).
+/// A real callee with an idle session from a scripted caller. The caller has the higher
+/// key, so a second connection from it loses the tiebreaker and parks behind the first.
 struct ScriptedCallerSession {
     callee: Harness,
     accept_probe: PendingAcceptProbe,
@@ -442,10 +426,6 @@ async fn next_offer(recv: &mut ScriptedRecv) -> u64 {
     }
 }
 
-/// C14: answers for an earlier offer (a `Reject`, `Busy` or `HelloAck` the
-/// callee sent late, after the caller had moved on) must not end, or connect,
-/// the caller's current offer. Before offer-scoped answers the caller took any
-/// answer as the answer to its live offer.
 #[tokio::test(flavor = "multi_thread")]
 async fn offer_protocol_late_answers_for_an_earlier_offer_leave_the_current_offer_ringing() {
     init_test_tracing();
@@ -453,7 +433,6 @@ async fn offer_protocol_late_answers_for_an_earlier_offer_leave_the_current_offe
     let caller = &fixture.caller;
     let callee_peer = fixture.callee.get_peer_id();
 
-    // The first offer goes unanswered and the caller hangs up on it.
     caller
         .telepathy
         .start_call(&fixture.callee)
@@ -463,7 +442,6 @@ async fn offer_protocol_late_answers_for_an_earlier_offer_leave_the_current_offe
     caller.telepathy.end_call().await;
     wait_for_slot_idle(caller, &callee_peer.to_string()).await;
 
-    // The second offer is live.
     fixture.caller_states.lock().unwrap().clear();
     caller
         .telepathy
@@ -539,8 +517,6 @@ async fn offer_protocol_late_answers_for_an_earlier_offer_leave_the_current_offe
     );
 }
 
-/// C15: a caller that hangs up before an answer withdraws its offer by id, so
-/// the callee can close the prompt for exactly that offer on any session.
 #[tokio::test(flavor = "multi_thread")]
 async fn offer_protocol_caller_hang_up_withdraws_its_offer_by_id() {
     init_test_tracing();
@@ -567,15 +543,8 @@ async fn offer_protocol_caller_hang_up_withdraws_its_offer_by_id() {
     );
 }
 
-/// C13 (caller) and C15: an offer re-driven on a collision replacement keeps
-/// the caller's deadline from its first `Hello` write, and a caller that gives
-/// up withdraws the offer on the session that carries it.
-///
-/// A (lower key) calls the scripted B over B's first connection. B reconnects
-/// and the new connection parks as a deferred candidate behind the silent
-/// predecessor. Five seconds in, the predecessor closes, the candidate
-/// promotes and A re-drives the same offer on it. Before the fix the re-drive
-/// restarted the caller's whole window, so A rang for about fifteen seconds.
+/// B's second connection parks as a deferred candidate behind its silent first one. When
+/// the first one closes, the candidate is promoted and A re-drives the same offer on it.
 #[tokio::test(flavor = "multi_thread")]
 async fn offer_protocol_redriven_offer_keeps_the_callers_first_deadline() {
     init_test_tracing();
@@ -671,9 +640,8 @@ async fn offer_protocol_redriven_offer_keeps_the_callers_first_deadline() {
     );
 }
 
-/// The callee's own dial replaced the session that carried the offer, and the
-/// callee said so there, but its new connection takes longer to arrive than any
-/// short grace. The caller must keep its offer and re-drive it.
+/// The callee announces that its own dial replaced the session, but the new connection
+/// takes longer to arrive than any short grace.
 #[tokio::test(flavor = "multi_thread")]
 async fn offer_protocol_caller_keeps_its_offer_until_a_slow_replacement_arrives() {
     init_test_tracing();
@@ -703,10 +671,8 @@ async fn offer_protocol_caller_keeps_its_offer_until_a_slow_replacement_arrives(
     callee.endpoint.close().await;
 }
 
-/// The caller hangs up after the session that carried its offer is gone and
-/// before the replacement exists. The callee's prompt is parked for that
-/// replacement, so the withdrawal must be the first thing said on it. The
-/// caller is free at once, here to join a room with the same peer.
+/// The callee's prompt is parked for the replacement, so the withdrawal must be the first
+/// thing said on it. The caller is free at once, here to join a room with the same peer.
 #[tokio::test(flavor = "multi_thread")]
 async fn offer_protocol_hang_up_between_sessions_is_withdrawn_on_the_replacement() {
     init_test_tracing();
@@ -741,9 +707,8 @@ async fn offer_protocol_hang_up_between_sessions_is_withdrawn_on_the_replacement
     callee.endpoint.close().await;
 }
 
-/// The caller hangs up around the moment the replacement takes the call over. The callee's
-/// prompt is parked for the replacement, so the withdrawal has to reach it there, whether
-/// the hang-up came before the replacement started, before it sent the offer again or after.
+/// Each round hangs up a little later: before the replacement starts, before it sends the
+/// offer again, or after.
 #[tokio::test(flavor = "multi_thread")]
 async fn offer_protocol_hang_up_while_the_replacement_takes_over_is_always_withdrawn() {
     const ROUNDS: u32 = 40;
@@ -794,8 +759,6 @@ async fn offer_protocol_hang_up_while_the_replacement_takes_over_is_always_withd
     );
 }
 
-/// SESS-01, control: the caller does re-drive the offer the user accepted while it was
-/// parked, and the call connects.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_01_control_a_redrive_answers_a_prompt_accepted_while_parked() {
     init_test_tracing();
@@ -814,7 +777,6 @@ async fn sess_01_control_a_redrive_answers_a_prompt_accepted_while_parked() {
     fixture.shut_down().await;
 }
 
-/// SESS-01: the user accepts a parked prompt and the caller never re-drives the offer.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_01_a_prompt_accepted_while_parked_ends_when_no_offer_follows() {
     init_test_tracing();
@@ -839,7 +801,6 @@ async fn sess_01_a_prompt_accepted_while_parked_ends_when_no_offer_follows() {
     fixture.shut_down().await;
 }
 
-/// SESS-01: the user accepts a parked prompt and the caller then withdraws the offer.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_01_a_prompt_accepted_while_parked_ends_when_the_caller_withdraws() {
     init_test_tracing();
@@ -866,7 +827,6 @@ async fn sess_01_a_prompt_accepted_while_parked_ends_when_the_caller_withdraws()
     fixture.shut_down().await;
 }
 
-/// SESS-01: the user accepts a parked prompt and hangs up before the caller re-drives it.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_01_a_hang_up_after_accepting_a_parked_prompt_frees_the_slot() {
     init_test_tracing();
@@ -894,10 +854,6 @@ async fn sess_01_a_hang_up_after_accepting_a_parked_prompt_frees_the_slot() {
     fixture.shut_down().await;
 }
 
-/// C13 (callee, transferred prompt): a prompt adopted by a replacement session
-/// keeps the deadline the offer got when it first arrived, and its expiry
-/// tells the caller the offer went unanswered. Before the fix the adopting
-/// session restarted the prompt's ten seconds and said nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn offer_protocol_transferred_prompt_keeps_the_callees_first_deadline() {
     init_test_tracing();
@@ -947,9 +903,6 @@ async fn offer_protocol_transferred_prompt_keeps_the_callees_first_deadline() {
     );
 }
 
-/// C13 (callee, parked prompt): a prompt parked for a replacement that never
-/// re-drives the offer expires at the offer's deadline. Before the fix the
-/// reaper started a fresh ten seconds when the prompt parked.
 #[tokio::test(flavor = "multi_thread")]
 async fn offer_protocol_parked_prompt_expires_at_the_offers_first_deadline() {
     init_test_tracing();
@@ -989,10 +942,6 @@ async fn offer_protocol_parked_prompt_expires_at_the_offers_first_deadline() {
     );
 }
 
-/// C15 (buffered on a candidate): an offer buffered on a parked candidate and
-/// withdrawn behind it, on the same stream, must not prompt when the candidate
-/// takes over. Before `Withdraw` the candidate kept only the `Hello` and
-/// prompted for it on promotion.
 #[tokio::test(flavor = "multi_thread")]
 async fn offer_protocol_withdrawn_offer_buffered_on_a_candidate_never_prompts() {
     init_test_tracing();
@@ -1043,11 +992,8 @@ async fn offer_protocol_withdrawn_offer_buffered_on_a_candidate_never_prompts() 
     assert_eq!(slot, CallSlotState::Idle);
 }
 
-/// C15 (expired while buffered): an offer buffered on a parked candidate keeps
-/// the deadline it got when it arrived, even after the callee's offer registry
-/// forgot it during the wait. Before the fix the promoted candidate recorded the
-/// offer afresh, with a new window, and prompted for an offer the caller had
-/// already given up on.
+/// The wait can outlast the callee's record of the offer, so the promoted candidate must
+/// not take the offer for a new one with a new window.
 #[tokio::test(flavor = "multi_thread")]
 async fn offer_protocol_offer_that_expired_while_buffered_never_prompts() {
     init_test_tracing();
@@ -1065,10 +1011,8 @@ async fn offer_protocol_offer_that_expired_while_buffered_never_prompts() {
     .await;
     let buffered_at = Instant::now();
 
-    // The callee remembers four offers per peer. Withdrawing four later ones on the
-    // live session pushes the buffered one out of its registry, as a wait past the
-    // registry's 30-second retention would. Only the last is offered first, so its
-    // prompt shows that the callee handled them all.
+    // Only the last of these withdrawals has a `Hello` before it, so its log line shows
+    // that the callee handled them all.
     let last_offer = 0xb0ff_e2ed_0000_0005;
     for later_offer in 0xb0ff_e2ed_0000_0002..=last_offer {
         if later_offer == last_offer {
@@ -1125,10 +1069,6 @@ async fn offer_protocol_offer_that_expired_while_buffered_never_prompts() {
     assert_eq!(slot, CallSlotState::Idle);
 }
 
-/// C15 (delayed `Hello`) and offer-scoped withdrawal on the callee: a
-/// `Hello` that arrives late is still followed on the same stream by the
-/// caller's `Withdraw`, which closes the prompt as soon as it is read. A
-/// withdrawal for a different offer leaves a live prompt alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn offer_protocol_withdraw_closes_only_the_prompt_for_its_offer() {
     init_test_tracing();
@@ -1181,7 +1121,6 @@ async fn offer_protocol_withdraw_closes_only_the_prompt_for_its_offer() {
     .await;
     let slot_while_live = slot_state(&fixture.callee);
 
-    // Withdrawing the live offer closes its prompt at once.
     send_scripted_control(
         &mut fixture.send,
         ScriptedControl::Withdraw {
@@ -1217,28 +1156,15 @@ async fn offer_protocol_withdraw_closes_only_the_prompt_for_its_offer() {
     assert_eq!(accepted, 0);
 }
 
-/// Whether the callee has finished with `offer`: it either never prompted
-/// for it or closed the prompt because the caller withdrew it.
+/// Whether the callee has handled the withdrawal of `offer`.
 fn log_settled(peer: &str, offer: u64) -> bool {
     let offer = format!("{offer}");
     !crate::common::log_lines_containing(&["offer_withdrawn", peer, &offer]).is_empty()
 }
 
-/// C16: a peer still on `telepathy/session/2` cannot connect to this version in
-/// either direction, and both sides treat it as unreachable. The new peer
-/// refuses the old peer's handshake at once (no application protocol in
-/// common); the old dialer learns nothing more and gives up at its handshake
-/// timeout. The new peer's own dial ends the same way, with `TimedOut`, which
-/// the dialer treats as final: it reports the contact `Inactive` after a
-/// bounded number of attempts, publishes no session and does not retry.
-/// Both directions run at once so the two handshake timeouts overlap.
-///
-/// Dial attempts are counted on the dialer's side. The old peer refuses the
-/// new peer's handshake, but the dialer keeps retransmitting its Initial packet
-/// until its own timeout, and each retransmission that arrives after a refusal
-/// is a fresh incoming connection at the old peer. How many of those land in
-/// the 30-second window depends on scheduling, so the old peer's count only
-/// shows that the dial reached it.
+/// Both directions run at once so that their handshake timeouts overlap. The old peer's
+/// count of incoming connections only shows that the dial reached it, because every
+/// retransmission after a refusal counts as another one.
 #[tokio::test(flavor = "multi_thread")]
 async fn offer_protocol_session_2_peer_is_refused_in_both_directions() {
     init_test_tracing();
@@ -1250,7 +1176,6 @@ async fn offer_protocol_session_2_peer_is_refused_in_both_directions() {
     shared_address_lookup().add_endpoint_info(old.addr());
     let old_contact = Contact::new("Þórunn on an old build".into(), old_id.to_string()).unwrap();
 
-    // Count the connections the old peer sees from the new one.
     let incoming = Arc::new(AtomicUsize::new(0));
     let completed = Arc::new(AtomicUsize::new(0));
     let acceptor = {
@@ -1299,7 +1224,6 @@ async fn offer_protocol_session_2_peer_is_refused_in_both_directions() {
         })
     };
 
-    // The new peer dials the old one.
     client
         .telepathy
         .try_start_session(&old_contact)
@@ -1370,9 +1294,6 @@ async fn offer_protocol_session_2_peer_is_refused_in_both_directions() {
     );
 }
 
-/// C13/session-2 copy: when the callee's prompt expires, the caller hears it
-/// at once and reports the call as not answered (the callee window ends
-/// before the caller's own deadline).
 #[tokio::test(flavor = "multi_thread")]
 async fn offer_protocol_unanswered_prompt_ends_the_callers_offer_as_not_answered() {
     init_test_tracing();
@@ -1439,13 +1360,7 @@ async fn offer_protocol_unanswered_prompt_ends_the_callers_offer_as_not_answered
     );
 }
 
-/// session-1: A `Hello` that reaches a parked (deferred) collision candidate
-/// while the predecessor session is idle is buffered rather than answered. The
-/// candidate only promotes once the predecessor finishes, which can be long
-/// after the caller's own `HELLO_TIMEOUT` expired, and the buffered offer is
-/// then negotiated as if it were fresh: the user is prompted for a call the
-/// caller abandoned, and accepting it opens a one-sided call (the caller's idle
-/// session discards the `HelloAck` as unexpected).
+/// Finding `session-1` in `docs/findings/2026-12-18-network-race-audit/session.md`.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_audit_session_promoted_candidate_prompts_for_offer_abandoned_while_parked() {
     init_test_tracing();
@@ -1527,8 +1442,6 @@ async fn race_audit_session_promoted_candidate_prompts_for_offer_abandoned_while
     )
     .await;
 
-    // B places a call on the replacement connection while the predecessor is
-    // idle. The candidate buffers the offer instead of answering it.
     send_scripted_control(
         &mut candidate_send,
         ScriptedControl::hello(0x5a17_c0de_0001),
@@ -1549,13 +1462,9 @@ async fn race_audit_session_promoted_candidate_prompts_for_offer_abandoned_while
         "precondition: a parked candidate must not prompt before promotion"
     );
 
-    // The caller's own negotiation deadline elapses with no answer. A real
-    // caller logs `hello_ack_timeout`, reports `CallEnded` locally and writes
-    // nothing more, which is exactly what the scripted peer does: nothing.
+    // The caller's deadline passes, and no withdrawal tells A so.
     sleep(HELLO_TIMEOUT + Duration::from_secs(1)).await;
 
-    // Only now does the predecessor die (QUIC idle timeout on a path the peer
-    // left), which promotes the candidate and hands it the buffered offer.
     predecessor.close(0u32.into(), b"predecessor stopped");
     wait_for_log_line(
         &[
@@ -1566,9 +1475,6 @@ async fn race_audit_session_promoted_candidate_prompts_for_offer_abandoned_while
     )
     .await;
 
-    // Expected: the promoted session recognises the offer is older than the
-    // caller's deadline and discards it (no prompt). Observed: the stale offer
-    // is negotiated as fresh and the user is prompted.
     let prompted = holds_within(
         || accept_probe.opened.load(Relaxed) > 0,
         Duration::from_secs(3),
@@ -1604,9 +1510,6 @@ async fn next_ringtone(recv: &mut ScriptedRecv) -> Option<Vec<u8>> {
     }
 }
 
-/// An offer carries the custom ringtone to the contact unchanged, so the
-/// setter refuses everything that is not a sendable SEA file and keeps the
-/// ringtone it had.
 #[tokio::test(flavor = "multi_thread")]
 async fn offer_protocol_never_carries_a_ringtone_that_is_not_sea() {
     init_test_tracing();
@@ -1668,11 +1571,7 @@ async fn offer_protocol_never_carries_a_ringtone_that_is_not_sea() {
     assert_eq!(sent_after_removal, None);
 }
 
-/// session-2: The callee's accept prompt expires after a plain `HELLO_TIMEOUT`
-/// and tells the caller nothing. A caller that sent a custom ringtone waits
-/// `HELLO_TIMEOUT + 10 s` for the answer, so once the callee's prompt has closed
-/// the caller keeps ringing for another ten seconds into a prompt that no
-/// longer exists, then reports "did not respond".
+/// Finding `session-2` in `docs/findings/2026-12-18-network-race-audit/session.md`.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_audit_session_caller_keeps_ringing_after_callee_prompt_expired() {
     init_test_tracing();
@@ -1729,14 +1628,11 @@ async fn race_audit_session_caller_keeps_ringing_after_callee_prompt_expired() {
         .start_call(&contact_b)
         .await
         .expect("client_a starts the call");
-    // B's prompt opens; B never answers it.
     tokio::time::timeout(Duration::from_secs(5), accept_probe.wait_opened())
         .await
         .expect("precondition: the callee's accept prompt opens");
     let prompt_opened_at = started.elapsed();
 
-    // The callee's prompt runs out (`sleep(HELLO_TIMEOUT)` in the incoming
-    // negotiation) and is cancelled without a word to the caller.
     tokio::time::timeout(
         HELLO_TIMEOUT + Duration::from_secs(5),
         accept_probe.wait_cancelled(),
@@ -1749,13 +1645,9 @@ async fn race_audit_session_caller_keeps_ringing_after_callee_prompt_expired() {
         "the prompt closed by expiry",
     )
     .await;
-    // The prompt is cancelled before the pending slot is released, so wait for
-    // the release rather than sampling it.
+    // The prompt is cancelled before the pending slot is released.
     wait_for_slot_idle(&client_b, &contact_a.get_peer_id().to_string()).await;
 
-    // Expected: the caller is told the offer is dead as soon as the callee's
-    // prompt expires. Observed: the caller's negotiation keeps waiting for the
-    // rest of its ringtone-extended deadline.
     let caller_told = holds_within(
         || {
             call_state_snapshot(&call_states_a)

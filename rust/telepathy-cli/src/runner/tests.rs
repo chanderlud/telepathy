@@ -7,7 +7,6 @@ use telepathy_core::types::{CallState, ChatFile, CoreEvent, ReceivedChat};
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::time::timeout;
 
-/// `count` chat events from Ngozi, each with a photo, as the core delivers them.
 fn chat_messages(count: usize) -> Vec<ReceivedChat> {
     (0..count)
         .map(|number| ReceivedChat {
@@ -23,9 +22,8 @@ fn chat_messages(count: usize) -> Vec<ReceivedChat> {
         .collect()
 }
 
-/// The core counts a chat message until its handler answers. With nobody
-/// reading the output, only one message may leave that count, while everything
-/// else the CLI prints keeps moving.
+/// The core counts a chat message until its handler answers, so with nobody reading
+/// the output only one message may leave that count.
 #[tokio::test]
 async fn stalled_chat_output_holds_back_chat_and_nothing_else() {
     let (event_tx, event_rx) = unbounded_channel();
@@ -74,7 +72,6 @@ async fn stalled_chat_output_holds_back_chat_and_nothing_else() {
         "an acknowledgement must pass the waiting chat, got {ack:?}"
     );
 
-    // The reader returns: every message is printed, in the order it was sent.
     for number in 0..5 {
         if number > 0 {
             line = timeout(Duration::from_secs(5), output.recv())

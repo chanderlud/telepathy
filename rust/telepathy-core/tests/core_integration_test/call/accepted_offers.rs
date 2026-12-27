@@ -1,12 +1,7 @@
-//! What a user's acceptance of a call offer is good for. It answers that one offer,
-//! on the session it was given on or on one that replaced it, while the frontend
-//! still shows the call. Anything later asks the user again.
-//!
-//! Whoever releases the call reports its end, once, and never after the local user
-//! hung up, whether the user accepted the call or placed it.
-//!
-//! The caller is scripted, because the app never repeats an offer id or reports a
-//! lost session it still has.
+//! An acceptance answers one offer, on the session it was given on or on one that
+//! replaced it, while the frontend still shows the call. Whoever releases the call
+//! reports its end once, and never after the local user hung up. The caller is scripted,
+//! because the app never repeats an offer id or reports a lost session it still has.
 
 use crate::common::{
     CallbackCapturingAudioHost, CallbackSpec, ClientHarness, DeviceSelectionOperation,
@@ -346,7 +341,6 @@ impl ScriptedCall {
             .count()
     }
 
-    /// Waits for the frontend to hear exactly one end.
     async fn hears_one_end(&self) {
         let deadline = Instant::now() + PROMPTLY;
         while self.ends_heard() == 0 {
@@ -1160,7 +1154,6 @@ async fn promote_with_buffered_goodbye(
     (connection, send, recv)
 }
 
-/// SESS-04: the hang-up that followed the re-driven offer ends the call.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_04_a_hang_up_buffered_behind_a_redriven_offer_ends_the_call() {
     let mut call = ScriptedCall::connected_sorting_last().await;
@@ -1212,7 +1205,6 @@ async fn sess_04_a_replacement_goodbye_buffered_behind_an_offer_holds_the_call()
     call.shut_down().await;
 }
 
-/// SESS-04, control: the same hang-up read after promotion ends the call.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_04_control_a_hang_up_after_promotion_ends_the_call() {
     let mut call = ScriptedCall::connected_sorting_last().await;
@@ -1435,10 +1427,9 @@ async fn offer_room(call: &mut ScriptedCall) -> (u64, u64) {
     }
 }
 
-/// SESS-03: the user calls a contact that offers a room at the same moment. The room
-/// offer is refused like any offer for a room the user is not in. The contact is in that
-/// room, so the user's call ends as busy at once, whatever the contact answers and
-/// whether it answers at all.
+/// The room offer is refused like any offer for a room the user is not in. The contact is
+/// in that room, so the user's call ends as busy at once, whether or not the contact
+/// answers.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_03_a_direct_call_ends_as_busy_when_a_room_offer_crosses_it() {
     for mut call in [
@@ -1517,7 +1508,6 @@ async fn sess_03_a_room_does_not_accept_a_crossing_direct_call() {
     }
 }
 
-/// SESS-03: the user and a contact join two different rooms at the same moment.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_03_a_room_does_not_admit_a_member_offering_another_room() {
     for mut call in [
@@ -1563,7 +1553,6 @@ async fn sess_03_control_crossing_offers_for_the_same_room_join_it() {
     call.shut_down().await;
 }
 
-/// SESS-03, control: without a crossing the same room offer is declined.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_03_control_an_idle_session_declines_another_rooms_offer() {
     let mut call = ScriptedCall::connected_sorting_last().await;
@@ -1575,9 +1564,8 @@ async fn sess_03_control_an_idle_session_declines_another_rooms_offer() {
     call.shut_down().await;
 }
 
-/// SESS-03, an app from before the crossing decision: it gives way to any crossing offer
-/// and accepts it, then runs the call it meant itself. Here it is in a room and accepts
-/// the user's direct call, which has already ended. Its room leg must end too.
+/// An app from before the crossing decision gives way to any crossing offer and accepts
+/// it, then runs the call it meant itself. Here that is a room, whose leg must end too.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_03_an_older_app_in_a_room_cannot_accept_a_direct_call_into_it() {
     let mut call = ScriptedCall::connected().await;
@@ -1705,10 +1693,9 @@ async fn sess_03_a_direct_call_does_not_wait_for_an_older_app_that_ignores_it() 
     call.shut_down().await;
 }
 
-/// SESS-03: both users call at once and the user hangs up before reading the peer's
-/// offer. The peer sorts first, so it gave way to the user's offer and dropped its own.
-/// The user then accepts that dropped offer, and the peer's answer to the user's own
-/// offer shows that the peer is not in the call.
+/// The peer sorts first, so it gave way to the user's offer and dropped its own. The user
+/// then accepts that dropped offer, and the peer's answer to the user's offer shows that
+/// the peer is not in the call.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_03_a_call_ends_when_the_peer_gave_way_to_an_offer_the_user_withdrew() {
     let mut call = ScriptedCall::connected().await;
@@ -1740,9 +1727,9 @@ async fn sess_03_a_call_ends_when_the_peer_gave_way_to_an_offer_the_user_withdre
     call.shut_down().await;
 }
 
-/// SESS-03, the other side of the same crossing: the user sorts first, gives way to the
-/// peer's offer and drops its own. The peer withdrew that offer, and then accepts the
-/// user's dropped one. The peer is told that the call it now shows does not exist.
+/// The user sorts first, gave way to the peer's offer and dropped its own. The peer
+/// withdrew its offer and then accepts the dropped one, so it shows a call that does not
+/// exist.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_03_an_acceptance_of_an_offer_dropped_by_giving_way_is_answered_with_a_goodbye() {
     let mut call = ScriptedCall::connected_sorting_last().await;
@@ -1770,9 +1757,8 @@ async fn sess_03_an_acceptance_of_an_offer_dropped_by_giving_way_is_answered_wit
     call.shut_down().await;
 }
 
-/// The same crossing, but the user calls again before the peer's acceptance of the dropped
-/// offer arrives. The peer still has to leave the call it is alone in, and the new call
-/// keeps ringing.
+/// The same crossing, but the user calls again before the peer's acceptance of the
+/// dropped offer arrives. The new call keeps ringing.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_03_an_acceptance_of_a_dropped_offer_gets_its_goodbye_during_the_next_call() {
     let mut call = ScriptedCall::connected_sorting_last().await;
@@ -1843,7 +1829,6 @@ async fn sess_03_a_late_withdrawal_leaves_the_call_back_ringing() {
     call.shut_down().await;
 }
 
-/// SESS-03: a withdrawal that names no offer this side has seen changes nothing either.
 #[tokio::test(flavor = "multi_thread")]
 async fn sess_03_a_withdrawal_of_an_unknown_offer_leaves_the_users_own_call_ringing() {
     let mut call = ScriptedCall::connected().await;
@@ -1972,9 +1957,8 @@ async fn an_open_prompt_moves_to_the_callers_replacement_session() {
     call.shut_down().await;
 }
 
-/// The user declines while the caller is between two sessions, so nobody can tell the caller
-/// yet. The offer is refused without a prompt once it arrives, also after the pause that
-/// follows a decline.
+/// Nobody can tell the caller yet. The offer is refused without a prompt once it arrives,
+/// also after the pause that follows a decline.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_offer_declined_between_two_sessions_is_refused_when_it_arrives() {
     let mut call = ScriptedCall::connected().await;
@@ -2001,9 +1985,8 @@ async fn an_offer_declined_between_two_sessions_is_refused_when_it_arrives() {
     call.shut_down().await;
 }
 
-/// The user hangs up while the app still opens its devices, before it sent any offer. The
-/// peer must hear nothing of that call, because an older app that is dialing ends its own
-/// call on a withdrawal it does not know.
+/// The peer must hear nothing, because an older app that is dialing ends its own call on
+/// a withdrawal it does not know.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_ended_before_its_offer_was_sent_says_nothing_to_the_peer() {
     let (mut call, setup) = ScriptedCall::connected_with_setup_gate().await;
@@ -2023,9 +2006,8 @@ async fn a_call_ended_before_its_offer_was_sent_says_nothing_to_the_peer() {
     call.shut_down().await;
 }
 
-/// Both users call at once, and the peer hangs up on a second connection that waits behind
-/// the first. Its offer then arrives on the first. The user sorts first and would give way to
-/// it, and would be alone in that call.
+/// The user sorts first and would give way to the peer's offer, and would then be alone
+/// in that call.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crossing_offer_withdrawn_on_another_connection_is_not_answered() {
     let mut call = ScriptedCall::connected_sorting_last().await;
@@ -2110,9 +2092,8 @@ async fn a_crossing_offer_withdrawn_during_the_setup_is_not_answered() {
     panic!("no round took the peer's offer first");
 }
 
-/// The microphone disappears while the caller's session is replaced, so the replacement cannot
-/// place the call again. The peer has the offer from the first session and must hear that the
-/// call is over.
+/// The microphone disappears, so the replacement cannot place the call again. The peer
+/// still has the offer from the first session.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_the_replacement_cannot_place_again_is_withdrawn() {
     let mut call = ScriptedCall::connected().await;
@@ -2155,9 +2136,8 @@ async fn a_hang_up_while_the_replacement_loses_the_microphone_is_sent_once() {
     call.shut_down().await;
 }
 
-/// The user hangs up while the connections to the peer fail one after the other. No session
-/// learns whether the peer read the withdrawal, so each one sends it until the peer's prompt
-/// has expired.
+/// No session learns whether the peer read the withdrawal, so each one sends it until the
+/// peer's prompt has expired.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_new_session_withdraws_an_offer_the_peer_may_still_ring_for() {
     let mut call = ScriptedCall::connected().await;
@@ -2188,11 +2168,9 @@ async fn every_new_session_withdraws_an_offer_the_peer_may_still_ring_for() {
     call.shut_down().await;
 }
 
-/// The user hangs up in the moment the session's last read fails. The session never returns
-/// to its idle loop, so nothing else brings the withdrawal up: its last step must send it.
-///
-/// The hang-up must land after the negotiation left, which nothing observes directly, so a
-/// round in which the negotiation still sent the withdrawal itself is discarded.
+/// The session never returns to its idle loop, so its last step must send the withdrawal.
+/// Nothing observes when the negotiation ends, so a round in which it sent the withdrawal
+/// itself is discarded.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hang_up_during_the_sessions_last_read_error_is_still_sent() {
     for _ in 0..20 {
@@ -2202,9 +2180,8 @@ async fn a_hang_up_during_the_sessions_last_read_error_is_still_sent() {
         let mut call = ScriptedCall::connected().await;
         let offer_id = call.place_call().await;
 
-        // A frame whose length the app refuses ends the session with a critical error. It
-        // goes past the scripted writer, which would add a length of its own; everything the
-        // writer queued before is on the stream, because the app read it.
+        // The app refuses this frame's length, which ends the session with a critical
+        // error. The scripted writer would add a length of its own.
         call.send
             .get_mut()
             .write_all(&[0xff; 8])
@@ -2222,7 +2199,6 @@ async fn a_hang_up_during_the_sessions_last_read_error_is_still_sent() {
         if log_lines_containing(&["end_call_notified_waiting_hello_ack"]).len()
             > negotiation_sent_it
         {
-            // The user hung up before the app read the frame, so the negotiation said it.
             call.shut_down().await;
             continue;
         }

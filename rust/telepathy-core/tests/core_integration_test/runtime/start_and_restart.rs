@@ -1,6 +1,4 @@
-//! Reproductions for the 2026-12-18 network race audit, scope `runtime`
-//! (`internal/runtime/` and the `TelepathyHandle` facade). Each test fails on
-//! the code it was written against and names its finding ID in the assertion.
+//! The findings are in docs/findings/2026-12-18-network-race-audit/runtime.md.
 use crate::common::{
     CallbackSpec, ManagerLifecycle, RecordingTelepathyHandle, SessionStatusProbe,
     in_process_network_config, init_test_tracing, shared_relay_map, unstarted_handle,
@@ -54,10 +52,6 @@ async fn assert_pending(mut future: Pin<&mut impl Future>, reason: &str) {
     assert!(pending, "{reason}");
 }
 
-/// runtime-1: `restart_manager()` on a handle whose manager was never started
-/// waits for a revision nothing will ever apply. The plan's boundary rule is
-/// that a missing manager yields `RuntimeNotReady` (as `try_start_session`,
-/// `start_call` and `join_room` already do); the restart path checks nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_audit_runtime_restart_manager_never_returns_without_a_started_manager() {
     init_test_tracing();
@@ -68,8 +62,6 @@ async fn race_audit_runtime_restart_manager_never_returns_without_a_started_mana
         .expect("install identity without starting the manager");
 
     let mut restart = Box::pin(handle.restart_manager());
-    // Bounded negative poll: on the current code the future stays pending for
-    // the whole bound because no manager task exists to apply the revision.
     match timeout(HANG_BOUND, restart.as_mut()).await {
         Ok(Ok(())) => panic!(
             "runtime-1: restart_manager() reported success on a handle whose manager was never \
@@ -131,11 +123,8 @@ async fn race_audit_runtime_start_manager_and_wait_times_out_during_setup() {
     );
 }
 
-/// runtime-2: a room join whose operation is cancelled while it waits for the
-/// runtime to apply still proceeds into `begin_join`, which can fail with
-/// `CallAlreadyActive` if the call slot was claimed meanwhile. The facade's own
-/// contract (kept by `start_call_with_operation`) is that a start observing
-/// cancellation before handoff is a successful no-op.
+/// A start that observes its cancellation before the handoff is a successful no-op, even if
+/// the call slot was claimed meanwhile.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_audit_runtime_cancelled_join_reports_call_already_active_after_readiness_wait() {
     init_test_tracing();

@@ -32,12 +32,9 @@ pub enum Event {
         loss: usize,
     },
     MessageReceived {
-        /// The call it was sent in.
         call_id: u32,
         text: String,
-        /// The peer who sent it.
         peer: String,
-        /// The time shown beside the message.
         time: String,
         attachments: Vec<ChatFile>,
         /// Held until this line is written, so the next chat message waits for it.
@@ -55,12 +52,10 @@ pub enum Event {
     AcceptCallCanceled {
         request_id: String,
     },
-    /// A frontend callback or audio host call parked on an armed stall.
     CallbackStalled {
         callback: StallKind,
         contact_id: Option<String>,
     },
-    /// A frontend callback crashed on request (crash_accept_prompt).
     CallbackCrashed {
         callback: String,
         contact_id: String,

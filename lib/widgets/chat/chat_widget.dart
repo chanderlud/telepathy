@@ -35,8 +35,6 @@ class ChatWidgetState extends State<ChatWidget> {
       chatStateController: chatStateController,
       focusNode: _focusNode,
     )..init();
-
-    // NOTE: keyboard focus + paste handling are managed by [_chatInputController].
   }
 
   @override

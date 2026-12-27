@@ -1,13 +1,11 @@
-//! What a session does with an offer from the peer when it has a call of its own with
-//! that peer. The decision compares the kind of call and the room on both sides and
-//! touches no transport, slot or clock, so both negotiations take it the same way.
+//! What a session does with an offer from the peer while it has a call of its own with
+//! that peer.
 
 use crate::internal::messages::{ProtocolMessage, RejectReason};
 use std::collections::VecDeque;
 
-/// The call an offer asks for. Two sides mean the same call when both are direct or
-/// both name the same room hash. A room generation is local to its client and is never
-/// compared with the peer's.
+/// The call an offer asks for. A room generation is local to its client, so rooms are
+/// compared by their hash alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::internal::session) enum CallKind {
     Direct,
@@ -21,9 +19,8 @@ impl CallKind {
     }
 }
 
-/// How a session answers an offer for another kind of call or another room. It is the
-/// answer the same offer gets from a session with no negotiation running, so both users
-/// see one result whether or not the offers crossed.
+/// How a session answers an offer for another kind of call or another room, whether or
+/// not the offers crossed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::internal::session) enum Refusal {
     /// This side is in a room, so a direct caller hears that it is busy.
@@ -108,17 +105,14 @@ pub(super) enum OfferingStep {
     /// The peer's offer for the same call crossed this one, and the peer gives way.
     KeepWaiting,
     /// The peer's offer is for another call, so neither offer can start one. The peer's
-    /// gets the refusal, and this side's own ends now: a newer peer refuses it in the
-    /// same way, and an older one either never answers it or accepts it and runs the
-    /// call it meant itself ([`VoidOffers`]).
+    /// gets the refusal and this side's own ends. An older peer may still accept that
+    /// one, see [`VoidOffers`].
     DifferentCall { offer_id: u64, refusal: Refusal },
 }
 
 /// Offers of this side that can no longer start a call, although the peer may still
-/// accept them: one this side dropped when it gave way to the peer's crossing offer, and
-/// one it ended because the peer's crossing offer was for another call. The peer runs a
-/// call on such an acceptance that this side is not in, so the acceptance is answered
-/// with a goodbye.
+/// accept them. The peer would then run a call this side is not in, so such an acceptance
+/// is answered with a goodbye.
 #[derive(Debug, Default)]
 pub(in crate::internal::session) struct VoidOffers(VecDeque<u64>);
 

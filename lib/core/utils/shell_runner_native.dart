@@ -7,10 +7,8 @@ class TelepathyShellRunner {
     await _shell.run(command);
   }
 
-  /// Runs [executable] with [arguments] without shell script parsing.
-  ///
-  /// Peer-influenced values (e.g. saved attachment paths) must be passed
-  /// here so they can never introduce command separators or quotes.
+  /// Runs without shell parsing, so that a value a peer can influence, such as
+  /// a saved attachment path, cannot add a command.
   Future<void> runArguments(String executable, List<String> arguments) async {
     await _shell.runExecutableArguments(executable, arguments);
   }

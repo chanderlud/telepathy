@@ -7,19 +7,13 @@ import '../../support/control_finders.dart';
 import '../../support/fake_contact.dart';
 import 'support/layout_harness.dart';
 
-/// Call-controls layout regressions from
-/// https://github.com/chanderlud/telepathy/issues/58 (case 2).
-///
-/// Pins: the bottom control bar is never pushed out of the canvas, at any
-/// height, in either branch.
+/// The bottom control bar must stay inside the canvas at any height.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUpAll(Harness.loadAppFont);
 
   void expectBottomBarVisible(WidgetTester tester, Size canvas) {
-    // Every button in the CallControls bottom row must be inside the
-    // canvas. The bottom bar is the last row of buttons in CallControls.
     final buttons = find.descendant(
       of: find.byType(CallControls),
       matching: findSemanticsOwner(
@@ -69,9 +63,8 @@ void main() {
   testWidgets(
       'case 2c: short narrow layout at the width breakpoint does '
       'not overflow', (WidgetTester tester) async {
-    // 620x400: the padded/MediaQuery width mismatch applied the 250px
-    // contacts cap in a compact-height window, crushing the tab view and
-    // overflowing CallControls by 46px.
+    // The padded width picks the narrow layout here, while MediaQuery still
+    // reports a wide window.
     final harness = await Harness.create();
     final contact = FakeContact(id: 'c1', contactNickname: 'Profile 3');
     harness.addContact(contact);

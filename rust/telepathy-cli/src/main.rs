@@ -1,15 +1,5 @@
-//! telepathy-cli protocol (NDJSON over stdio):
-//!
-//! Input (stdin, one JSON object per line):
-//! `{"id":"<request-id>","cmd":"<command>","args":{...}}`
-//!
-//! Output (stdout, one JSON object per line):
-//! - `{"kind":"ack","id":"<request-id>","ok":true}`
-//! - `{"kind":"ack","id":"<request-id>","ok":false,"error":"..."}`
-//! - `{"kind":"result","id":"<request-id>","data":{...}}`
-//! - `{"kind":"event","type":"...","...":...}`
-//!
-//! All diagnostics are written to stderr so stdout remains machine-parseable.
+//! A frontend driven by NDJSON over stdio. docs/CLI.md describes the protocol.
+//! Diagnostics go to stderr, so that stdout stays machine-parseable.
 
 // Rust 1.99 overflows the default limit of 128 while computing the layout of
 // the deeply nested manager futures.
@@ -28,17 +18,11 @@ use runner::RunOptions;
 use serde_json::json;
 use tracing_subscriber::EnvFilter;
 
-/// Runtime worker threads unless --worker-threads or
-/// TELEPATHY_CLI_WORKER_THREADS says otherwise. One CLI drives one frontend's
-/// sessions and calls, which needs little parallelism, while system tests run
-/// dozens of CLIs side by side; a worker per core would spend the container's
-/// thread budget on idle workers.
+/// System tests run dozens of CLIs side by side, so a worker per core would use up the
+/// container's thread budget.
 const DEFAULT_WORKER_THREADS: usize = 2;
-/// Cap on the runtime's blocking pool on top of the workers. Blocking work here
-/// is short (stdout writes, DNS lookups, socket closes) apart from a parked
-/// audio stall, whose block_in_place hands its worker to a pool thread until
-/// the stall is released, so this leaves ample room for every stall kind at
-/// once while bounding a burst.
+/// A parked audio stall holds one of these threads until it is released, so leave room
+/// for every stall kind at once.
 const MAX_BLOCKING_THREADS: usize = 16;
 
 #[derive(Debug)]

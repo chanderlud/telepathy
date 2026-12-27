@@ -1,6 +1,4 @@
-/// Darkens a packed ARGB color by [amount] (0 to 1), preserving its alpha.
-///
-/// Each RGB channel is multiplied by `1 - amount` and truncated to a byte.
+/// Darkens a packed ARGB color by [amount], from 0 to 1, keeping its alpha.
 int darkenColor(int argb, double amount) {
   assert(amount >= 0 && amount <= 1, '"amount" should be between 0.0 and 1.0');
 

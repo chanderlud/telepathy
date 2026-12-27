@@ -23,18 +23,12 @@ use telepathy_core::types::{CallState, CodecConfig, Contact};
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
-/// Bound for every step of the room_controller-2 reproduction. Each step
-/// completes in milliseconds; the bound only exists so a wedged controller
-/// surfaces as the test's own assertion rather than nextest's 60 s slow
-/// timeout.
+/// Bound on steps that take milliseconds, so a wedged controller fails the test's own
+/// assertion before nextest's 60 s slow timeout.
 const ORPHAN_STEP_BOUND: Duration = Duration::from_secs(8);
 
-/// Thread-blocking gate in front of the room controller's `open_input`.
-///
-/// `AudioHost` is synchronous, so (like the harness `InputSampleRateGate` and
-/// `OutputOpenGate`) the gate parks the worker thread that polls the
-/// controller on a `Condvar`. Entering the gate is recorded so the test can
-/// wait on it as a positive condition instead of sleeping.
+/// Parks the room controller's `open_input`. `AudioHost` is synchronous, so this blocks
+/// the worker thread that polls the controller.
 #[derive(Clone, Default)]
 struct InputOpenGate {
     entered: Arc<AtomicBool>,
@@ -43,7 +37,6 @@ struct InputOpenGate {
 }
 
 impl InputOpenGate {
-    /// Parks the calling thread inside `open_input` until [`Self::release`].
     fn wait(&self) {
         if !self.entered.swap(true, Ordering::SeqCst) {
             self.entered_notify.notify_one();
@@ -61,14 +54,11 @@ impl InputOpenGate {
         wake.notify_all();
     }
 
-    /// Whether any controller has called `open_input` on this host.
     fn was_entered(&self) -> bool {
         self.entered.load(Ordering::SeqCst)
     }
 
-    /// Resolves once an orphaned controller has parked inside `open_input`, or
-    /// once the call slot is already idle, which is what a fixed build does:
-    /// it tears the orphan down before any input is opened.
+    /// Returns false if the slot became idle before any controller entered `open_input`.
     async fn wait_entered_or_slot_idle<H>(&self, client: &ClientHarness<H>) -> bool
     where
         H: AudioHost + Send + Sync + Clone + 'static,
@@ -96,13 +86,7 @@ impl InputOpenGate {
     }
 }
 
-/// Harness host whose `open_input` parks on [`InputOpenGate`].
-///
-/// Everything else is delegated unchanged to `CallbackCapturingAudioHost`, so
-/// its `InputSampleRateGate` still parks the join inside `plan_room_capture` and its
-/// `DeviceSelectionProbe` still records device selections. The controller's
-/// `setup_input` is the only caller of `open_input` before publication, so
-/// the gate holds exactly the orphaned controller.
+/// A `CallbackCapturingAudioHost` whose `open_input` parks on [`InputOpenGate`].
 #[derive(Clone)]
 struct InputOpenGatedHost {
     inner: CallbackCapturingAudioHost,
@@ -182,41 +166,8 @@ impl AudioHost for ListenerHost {
     }
 }
 
-/// Finding `room_controller-1`
-/// (docs/findings/2026-12-01-core-race-hunt/room_controller.md#room_controller-1).
-///
-/// Mechanism: `TelepathyHandle::end_call` resolves the owner snapshot to a teardown
-/// handle at observation time. For a `RoomCall` owner it only knows two handles:
-/// the published `room_state` (`end_call.notify_one()`) and, after publication, the
-/// controller's cleanup. `join_room_with_operation` acquires the `RoomCall` slot and
-/// installs the pending admission, then awaits `plan_room_capture`, the handle lock, and the
-/// controller's `ready` signal *before* `room_state` is published. Across that window
-/// `end_call` finds `owner.state == RoomCall` but `room_state == None` and
-/// `direct_peer == None`, so it logs `end_call failed to end anything` and returns
-/// without signalling the in-flight join. The join then publishes `RoomState` and the
-/// user is placed into the room they just hung up on. The only cancellation path for
-/// a pre-publication join is the private `operation` token, which the public API
-/// never wires to `end_call`.
-///
-/// Interleaving forced by this test:
-/// 1. `join_room` acquires the slot (`RoomCall`) and installs the admission, then
-///    parks inside `plan_room_capture` (pre-spawn) on `host.input_sample_rate`, which the
-///    `InputSampleRateGate` holds; the first hit is observed through
-///    `DeviceSelectionProbe`.
-/// 2. The user calls `end_call()`; the precondition asserts the slot is `RoomCall` and
-///    no `RoomState` exists, so this is exactly the unhandled window.
-/// 3. The gate is released and the join spawns its controller, publishes `RoomState`
-///    and delivers `Waiting`.
-///
-/// Fails on current code at `"end_call during the pre-publication join window must ..."`:
-/// `current_room_generation()` is `Some(..)`, the slot is still `RoomCall`, and the
-/// frontend received `Waiting` for a room the user already left.
-///
-/// Fix direction: give `end_call` a handle for an unpublished `RoomCall` owner — e.g.
-/// carry a per-join cancellation token in the `PendingRoomAdmission` (the registry
-/// already keys on the exact `CallSlotSnapshot`) that `join_room_with_operation`
-/// selects on at each pre-publication await, releasing the slot and finishing the
-/// admission the same way the `operation` branches do.
+/// Finding `room_controller-1`: the join owns the slot but has not published its
+/// `RoomState` yet. A hang-up in that window must still cancel it.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_room_controller_end_call_during_pre_publication_join_is_dropped() {
     init_test_tracing();
@@ -242,8 +193,7 @@ async fn race_room_controller_end_call_during_pre_publication_join_is_dropped() 
         .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
         .await;
 
-    // Step 1: join_room runs on its own task (the gate blocks inside its own poll)
-    // and parks in plan_room_capture after claiming the slot and installing the admission.
+    // The gate blocks inside the join's own poll, so the join needs a task of its own.
     let join_task = {
         let client = Arc::clone(&client);
         tokio::spawn(async move { client.telepathy.join_room(vec![]).await })
@@ -262,14 +212,12 @@ async fn race_room_controller_end_call_during_pre_publication_join_is_dropped() 
         "precondition: RoomState must not be published before the controller reports ready"
     );
 
-    // Step 2: the user hangs up on the still-unpublished join.
     timeout(Duration::from_secs(20), client.telepathy.end_call())
         .await
         .expect(
             "end_call must return while the join is parked before publication; a fix that tears the join down may wait for the bounded slot release",
         );
 
-    // Step 3: let the join continue; it spawns its controller and publishes.
     setup_gate.release();
     let join_result = join_task.await.expect("join task must not panic");
 
@@ -299,8 +247,6 @@ async fn race_room_controller_end_call_during_pre_publication_join_is_dropped() 
     );
 }
 
-/// Like `assert_call_slot_idle`, but checks an already-captured snapshot taken
-/// before shutdown (the shared helper reads the live slot).
 fn assert_slot_idle_after(snapshot: &CallSlotSnapshot) {
     assert_eq!(
         snapshot.state,
@@ -316,8 +262,6 @@ where
     client.telepathy.call_slot().snapshot()
 }
 
-/// Bounded poll for the call slot to become idle. Returns the idle snapshot, or
-/// `None` if the bound elapsed while the slot was still owned.
 async fn wait_for_slot_idle<H>(
     client: &ClientHarness<H>,
     bound: Duration,
@@ -338,53 +282,9 @@ where
     }
 }
 
-/// Finding `room_controller-2`
-/// (docs/findings/2026-12-01-core-race-hunt/room_controller.md#room_controller-2).
-///
-/// Mechanism: `join_room_with_operation` claims the `RoomCall` slot and installs
-/// the pending admission, then runs `plan_room_capture`, the handle lock and the controller
-/// spawn before it first yields at `ready_receiver`. A dropped future therefore
-/// always leaves an orphaned controller behind, and nothing tells that controller
-/// to stop: its only teardown signals are `end_sessions`, `operation` and
-/// `end_call`, none of which a dropped caller fires. The orphan only releases the
-/// slot after it finishes `setup_input` and observes `ready_sender.send` failing
-/// (the `publication_received == false` cleanup). Until then the slot is
-/// `RoomCall` with no `RoomState`: `end_call` has no handle (room_controller-1)
-/// and a retried `join_room` fails with `CallAlreadyActive`.
-///
-/// Interleaving forced by this test:
-/// 1. `join_room` runs on a spawned task; it acquires the slot, installs the
-///    admission, and blocks inside `plan_room_capture` -> `host.input_sample_rate` on the
-///    `InputSampleRateGate` (observed through `DeviceSelectionProbe`, first hit).
-/// 2. The task is aborted while parked; the gate is released. The same poll runs
-///    `plan_room_capture` to completion and spawns the controller before it first
-///    returns `Pending` at `ready_receiver`, where the runtime drops the future.
-/// 3. The orphaned controller runs `setup_input` and parks in `host.open_input` on
-///    the `InputOpenGate`. The test waits for that entry as a positive condition,
-///    so the orphan is deterministically inside its input setup and holding the
-///    slot while the user acts. Without this gate the mock input open finishes
-///    in microseconds and the assertions race the orphan's cleanup (the original
-///    flake: the test failed under load and passed on an idle machine).
-/// 4. The user calls `end_call()` and retries `join_room` while the orphan is
-///    parked.
-/// 5. The gate is released and the test bound-waits for the slot to become idle,
-///    showing the leak is bounded by the orphan's `setup_input`.
-///
-/// Fails on current code at `"a dropped pre-spawn join_room must release the
-/// RoomCall slot"`: the slot is still `RoomCall` after `end_call`, and the retry
-/// returns `CallAlreadyActive` (the second assertion). The window is bounded by
-/// the orphan's `setup_input` duration, which on a real device is the input
-/// open time. A permanent leak is not reachable through the public API because
-/// the pre-spawn window has no externally reachable yield point.
-///
-/// On a fixed build the dropped join tears the controller down before it opens
-/// the input: the slot is idle without any input open, the retry succeeds and
-/// the test passes.
-///
-/// Fix direction: run the controller with a cancellation token owned by a Drop
-/// guard in `join_room_with_operation` (or make the controller treat a dropped
-/// `ready_receiver`/`publication_sender` as teardown before `setup_input`), so a
-/// dropped join tears its orphan down immediately instead of after input setup.
+/// Finding `room_controller-2`: a join dropped while it plans its capture must release
+/// the slot before any input opens. Without the input gate the mock input opens in
+/// microseconds, and the assertions would race the cleanup of an orphaned controller.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot() {
     init_test_tracing();
@@ -414,7 +314,6 @@ async fn race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot() {
         .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
         .await;
 
-    // Step 1: join_room parks inside plan_room_capture (pre-spawn) on the gate.
     let join_task = {
         let client = Arc::clone(&client);
         tokio::spawn(async move { client.telepathy.join_room(vec![]).await })
@@ -433,19 +332,16 @@ async fn race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot() {
         "precondition: no RoomState may exist before the controller is spawned"
     );
 
-    // Step 2: abort the join while it is parked; releasing the gate lets the
-    // poll finish plan_room_capture, spawn the controller and then get dropped at
-    // ready_receiver, leaving the controller orphaned.
+    // The abort takes effect only once the poll yields, after it has spawned the
+    // controller.
     join_task.abort();
     setup_gate.release();
     let aborted = join_task
         .await
         .expect_err("aborted join task must not complete");
 
-    // Step 3: positive convergence. The orphan runs setup_input and parks in
-    // open_input on the input gate, still owning the slot. (A fixed build
-    // releases the slot without ever opening the input; the gate is then
-    // opened so the retry's own controller is not held.)
+    // If the slot is released without an input open, the retry's controller must not park
+    // on the gate.
     let orphan_parked_in_input_open = input_open_gate.wait_entered_or_slot_idle(&client).await;
     let slot_after_abort = call_slot(&client);
     let room_after_abort = client.telepathy.current_room_generation().await;
@@ -453,8 +349,6 @@ async fn race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot() {
         input_open_gate.release();
     }
 
-    // Step 4: the user hangs up (nothing visible to end) and retries the join
-    // while the orphan is parked.
     let end_call = timeout(ORPHAN_STEP_BOUND, client.telepathy.end_call()).await;
     let retry = match timeout(ORPHAN_STEP_BOUND, client.telepathy.join_room(vec![])).await {
         Ok(Ok(_)) => "ok".to_string(),
@@ -463,9 +357,7 @@ async fn race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot() {
     };
     let slot_after_retry = call_slot(&client);
 
-    // Step 5: release the orphan and bound-wait for the slot: the leak is
-    // bounded by the orphan's setup_input. Skipped when the retry succeeded,
-    // because then the retry's own controller legitimately owns the slot.
+    // A retry that succeeded owns the slot itself, so wait only after a failed one.
     let slot_after_orphan_released = if retry != "ok" {
         input_open_gate.release();
         wait_for_slot_idle(&client, ORPHAN_STEP_BOUND).await
@@ -500,41 +392,8 @@ async fn race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot() {
     );
 }
 
-/// Finding room_controller-3 (post-spawn variant): shutdown never returns while
-/// a room controller is parked inside setup_input.
-///
-/// Mechanism: TelepathyHandle::shutdown cancels the manager and resets the
-/// sessions, then awaits the manager and every room controller. The manager
-/// teardown takes room_state, which is still None because the join has not
-/// published yet. The controller's only teardown signals are end_sessions,
-/// operation and end_call; shutdown fires none of them for a controller that
-/// has not published, so nothing ever cancels it. Once its setup_input returns
-/// the ready send succeeds (the join is still waiting), the join publishes a
-/// RoomState after shutdown began, the controller delivers Waiting and runs
-/// until the user hangs up, and shutdown stays blocked on its handle.
-///
-/// Interleaving forced by this test (every step is gated on an observed
-/// condition):
-/// 1. join_room runs on a spawned task and parks inside plan_room_capture on the
-///    InputSampleRateGate (observed through DeviceSelectionProbe).
-/// 2. The gate is released; the same poll spawns the controller and parks the
-///    join at ready_receiver.
-/// 3. The controller runs setup_input and parks in host.open_input on the
-///    InputOpenGate. The test waits for that entry as a positive condition,
-///    with the slot owned and no RoomState published.
-/// 4. The user calls shutdown() on a second task while the controller is
-///    parked. The test waits until the manager task has exited, so teardown has
-///    taken room_state (None) and shutdown is blocked on the controller, and
-///    only then releases the input gate.
-///
-/// Fails on current code at "shutdown must return while a room controller is
-/// parked in setup_input": a RoomState is published although shutdown has
-/// begun, and shutdown is still pending when the bound elapses.
-///
-/// Fix direction: join_room_with_operation must select on stop_manager at
-/// every pre-publication await, and the controller must treat stop_manager as
-/// a teardown signal (cancel setup_input, fail the ready handshake, release
-/// the slot), so shutdown can join it promptly.
+/// Finding `room_controller-3`: the controller has not published a room yet, so the
+/// manager teardown finds none to stop. Shutdown must still end it.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_room_controller_shutdown_never_returns_while_join_controller_is_in_setup() {
     init_test_tracing();
@@ -564,7 +423,6 @@ async fn race_room_controller_shutdown_never_returns_while_join_controller_is_in
         .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
         .await;
 
-    // Step 1: the join parks inside plan_room_capture (pre-spawn) on the gate.
     let join_task = {
         let client = Arc::clone(&client);
         tokio::spawn(async move { client.telepathy.join_room(vec![]).await })
@@ -578,11 +436,8 @@ async fn race_room_controller_shutdown_never_returns_while_join_controller_is_in
         "precondition: join_room must own the RoomCall slot while parked in plan_room_capture"
     );
 
-    // Step 2: let the poll spawn the controller; the join parks at
-    // ready_receiver.
     setup_gate.release();
 
-    // Step 3: the controller parks inside setup_input -> open_input.
     let controller_parked = input_open_gate.wait_entered_or_slot_idle(&client).await;
     let slot_while_parked = call_slot(&client);
     let room_while_parked = client.telepathy.current_room_generation().await;
@@ -595,24 +450,18 @@ async fn race_room_controller_shutdown_never_returns_while_join_controller_is_in
         "precondition: no RoomState may be published while the controller is still in setup_input"
     );
 
-    // Step 4: the user shuts down while the controller is parked, then the
-    // input open completes.
     let shutdown_task = {
         let client = Arc::clone(&client);
         tokio::spawn(async move { client.telepathy.shutdown().await })
     };
-    // Positive signal that the manager part of the shutdown has finished:
-    // the manager task exits only after closing the endpoint, which
-    // is after the teardown took room_state (still None here). Only then may
-    // the input open complete; otherwise the controller can publish before
-    // the teardown runs and the result depends on scheduling.
+    // The manager exits after its teardown has looked for a published room. If the input
+    // opened earlier, the controller could publish first and the result would depend on
+    // scheduling.
     timeout(ORPHAN_STEP_BOUND, client.telepathy.wait_for_manager_exit())
         .await
         .expect("the manager must exit before the input gate opens");
     input_open_gate.release();
 
-    // Positive convergence first: the join either publishes a room and
-    // returns, or is torn down by the shutdown.
     let join_outcome = match timeout(ORPHAN_STEP_BOUND, join_task).await {
         Err(_) => "still pending".to_string(),
         Ok(Err(join_error)) => format!("join task failed: {join_error}"),
@@ -622,8 +471,7 @@ async fn race_room_controller_shutdown_never_returns_while_join_controller_is_in
     let room_after_shutdown = client.telepathy.current_room_generation().await;
     let shutdown_finished = timeout(ORPHAN_STEP_BOUND, shutdown_task).await.is_ok();
 
-    // Settle: on the current code a room was published after shutdown began;
-    // hang up so the controller exits and the blocked shutdown can finish.
+    // If a room was published after all, hang up so that the blocked shutdown can finish.
     let _ = timeout(ORPHAN_STEP_BOUND, client.telepathy.end_call()).await;
     let _ = timeout(ORPHAN_STEP_BOUND, client.telepathy.shutdown()).await;
 
@@ -635,27 +483,9 @@ async fn race_room_controller_shutdown_never_returns_while_join_controller_is_in
     );
 }
 
-/// Finding room_controller-3 (pre-spawn variant): a join still inside
-/// `plan_room_capture` when `shutdown()` runs must not spawn a controller or publish a
-/// room afterwards.
-///
-/// Mechanism: the join has claimed the `RoomCall` slot but has neither spawned
-/// its controller nor published `RoomState`, so the manager teardown finds no
-/// room and `shutdown()` finds no controller handle to wait for; it returns.
-/// Nothing tells the join that the backend stopped, so once `plan_room_capture` returns
-/// it spawns a controller, opens the input device and publishes a room that no
-/// manager will ever reconcile or tear down.
-///
-/// Interleaving forced by this test (every step is gated on an observed
-/// condition):
-/// 1. join_room runs on a spawned task and parks inside plan_room_capture on the
-///    InputSampleRateGate (observed through DeviceSelectionProbe), owning the
-///    slot with no RoomState.
-/// 2. shutdown() runs to completion while the join is parked.
-/// 3. Both gates are released and the join is awaited.
-///
-/// The join must then return without publishing a room, without opening the
-/// input device, and with the slot released.
+/// Finding `room_controller-3` before the controller exists: `shutdown()` has nothing to
+/// wait for and returns, so the join must notice the shutdown itself when its device
+/// query returns.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_room_controller_shutdown_during_pre_spawn_join_publishes_no_room() {
     init_test_tracing();
@@ -685,7 +515,6 @@ async fn race_room_controller_shutdown_during_pre_spawn_join_publishes_no_room()
         .set_input_device(Some(MOCK_DEVICE_ID.to_string()))
         .await;
 
-    // Step 1: the join parks inside plan_room_capture, before any controller exists.
     let join_task = {
         let client = Arc::clone(&client);
         tokio::spawn(async move { client.telepathy.join_room(vec![]).await })
@@ -699,14 +528,12 @@ async fn race_room_controller_shutdown_during_pre_spawn_join_publishes_no_room()
         "precondition: join_room must own the RoomCall slot while parked in plan_room_capture"
     );
 
-    // Step 2: shutdown has nothing to wait for yet and completes.
     let shutdown_task = {
         let client = Arc::clone(&client);
         tokio::spawn(async move { client.telepathy.shutdown().await })
     };
     let shutdown_finished = timeout(ORPHAN_STEP_BOUND, shutdown_task).await.is_ok();
 
-    // Step 3: the device query returns; the join resumes after shutdown.
     setup_gate.release();
     input_open_gate.release();
     let join_outcome = match timeout(ORPHAN_STEP_BOUND, join_task).await {
@@ -868,9 +695,8 @@ async fn manager_iteration_change_during_input_setup_preserves_hangup() {
     client.telepathy.shutdown().await;
 }
 
-/// ROOMX-03: a member's session is replaced while the speaker for it opens. The host
-/// parks `open_output` until then, as a device that is slow to open does. The new
-/// session has not joined, so the room must not show the member as present.
+/// ROOMX-03: the new session has not joined, so the room must not show the member as
+/// present.
 #[tokio::test(flavor = "multi_thread")]
 async fn roomx_03_a_session_replaced_while_its_speaker_opens_is_not_admitted() {
     init_test_tracing();
@@ -968,11 +794,9 @@ async fn roomx_03_a_session_replaced_while_its_speaker_opens_is_not_admitted() {
     assert_eq!(admitted, 0, "the replaced session was admitted");
 }
 
-/// A member that leaves the room and rejoins it on the same session gets a new leg on
-/// the same connection. The leg it left reports its end once the room has taken it
-/// out, and that report must not end the new leg. Here the listener's room is opening
-/// a speaker for a third member while the member leaves and rejoins, so the rejoin
-/// already waits when the room takes the old leg out.
+/// The leg that the member left reports its end once the room has taken it out, and that
+/// must not end the new leg on the same connection. Opening a speaker for a third member
+/// keeps the room busy until the rejoin waits.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_that_rejoins_on_its_session_is_heard_again() {
     init_test_tracing();

@@ -1,6 +1,3 @@
-//! The SEA codec on its own: encoder and decoder round trips, bit packing, and
-//! rejection of malformed headers, frames and settings.
-
 use bytes::BytesMut;
 use nnnoiseless::FRAME_SIZE;
 use telepathy_audio::sea::{

@@ -1,52 +1,5 @@
-//! Web Audio API integration for WASM targets.
-//!
-//! This module provides audio input support for web browsers using the
-//! Web Audio API and AudioWorklet. It enables microphone capture in web
-//! applications with low latency.
-//!
-//! ## Architecture
-//!
-//! ```text
-//! ┌───────────────┐    ┌──────────────────┐    ┌──────────────────┐
-//! │ Microphone    │───▶│ AudioWorklet     │───▶│ WebAudioWrapper  │
-//! │ (getUserMedia)│    │ (JS processor)   │    │ (Rust)           │
-//! └───────────────┘    └──────────────────┘    └──────────────────┘
-//!                              │
-//!                              │ postMessage (Float32Array)
-//!                              ▼
-//!                      ┌──────────────────┐    ┌──────────────────┐
-//!                      │ Shared Buffer    │───▶│ WebAudioInput    │
-//!                      │ (Mutex<Vec<f32>>)│    │ (AudioInput impl)│
-//!                      └──────────────────┘    └──────────────────┘
-//! ```
-//!
-//! ## Browser Compatibility
-//!
-//! - **Chrome 66+**: Full AudioWorklet support
-//! - **Firefox 76+**: Full AudioWorklet support
-//! - **Safari 14.1+**: Full AudioWorklet support
-//! - **Edge 79+**: Full AudioWorklet support (Chromium-based)
-//!
-//! Older browsers without AudioWorklet support will fail during initialization.
-//!
-//! ## Async Initialization Requirement
-//!
-//! Web Audio API requires async initialization because:
-//! 1. `getUserMedia()` requires user permission (async prompt)
-//! 2. `audioWorklet.addModule()` loads JavaScript module asynchronously
-//! 3. Audio context may start suspended and require user gesture to resume
-//!
-//! ## Implementation Notes
-//!
-//! Based on the workaround from [cpal issue #813](https://github.com/RustAudio/cpal/issues/813#issuecomment-2413007276).
-//! The AudioWorklet processor is embedded as inline JavaScript and loaded via Blob URL.
-//!
-//! ## Usage
-//!
-//! Create a [`WebAudioWrapper`] via [`WebAudioWrapper::new()`] (async, must be called on the
-//! main thread during a user interaction), then pass it to
-//! [`AudioInputBuilder::web_audio_wrapper()`](crate::AudioInputBuilder::web_audio_wrapper)
-//! before calling [`AudioInputBuilder::build()`](crate::AudioInputBuilder::build).
+//! Microphone capture through an AudioWorklet, which works around
+//! <https://github.com/RustAudio/cpal/issues/813#issuecomment-2413007276>.
 
 #![cfg(target_family = "wasm")]
 
@@ -60,49 +13,17 @@ use wasm_bindgen_futures::JsFuture;
 use wasm_sync::Condvar;
 use web_sys::BlobPropertyBag;
 
-/// Wrapper for Web Audio API input handling.
+/// An open microphone, which closes when dropped.
 ///
-/// This struct manages the audio context, media stream, and AudioWorklet
-/// for capturing audio input in a web browser. It handles all the JavaScript
-/// interop required for low-latency microphone capture.
-///
-/// ## Lifecycle
-///
-/// 1. **Creation** ([`new`](Self::new)): Async initialization
-///    - Creates AudioContext
-///    - Requests microphone permission via `getUserMedia`
-///    - Registers inline AudioWorklet processor
-///    - Connects audio graph
-///
-/// 2. **Running**: Audio flows through worklet to shared buffer
-///    - AudioWorklet receives audio in real-time
-///    - Posts Float32Array samples via `postMessage`
-///    - Rust closure pushes to shared buffer
-///    - [`WebAudioInput`] reads from buffer
-///
-/// 3. **Cleanup** ([`Drop`]): Disconnects and releases resources
-///    - Clears message handler
-///    - Disconnects audio graph
-///    - Stops microphone tracks
-///    - Closes AudioContext
-///
-/// ## Thread Safety
-///
-/// Implements `Send` and `Sync` despite containing JS objects. The JavaScript
-/// objects are only accessed from the browser's main thread through
-/// wasm-bindgen's safety guarantees.
-///
-/// ## Implementation Notes
-///
-/// Based on the workaround from [cpal issue #813](https://github.com/RustAudio/cpal/issues/813#issuecomment-2413007276).
+/// This is `Send` and `Sync`, but the JavaScript objects in it may be used only
+/// on the main thread.
 pub struct WebAudioWrapper {
     consumer: Option<rtrb::Consumer<f32>>,
     notify: Arc<Condvar>,
     sample_rate: f32,
     _source: web_sys::MediaStreamAudioSourceNode,
     _media_devices: web_sys::MediaDevices,
-    /// Owns the ring's producer; dropped in `Drop` before the reader is
-    /// notified, so the reader observes end-of-stream when it wakes.
+    /// Owns the ring's producer.
     js_closure: Option<Closure<dyn FnMut(JsValue)>>,
     _worklet_node: web_sys::AudioWorkletNode,
     _microphone: OpenMicrophone,
@@ -115,30 +36,10 @@ impl WebAudioWrapper {
         self.sample_rate as u32
     }
 
-    /// Creates a new WebAudioWrapper and initializes the audio input.
+    /// Opens the microphone, which shows the browser's permission prompt.
     ///
-    /// This async method performs the complete audio initialization sequence:
-    ///
-    /// 1. Requests microphone access via `navigator.mediaDevices.getUserMedia`
-    /// 2. Creates an AudioContext at 48 kHz, or at the browser's default sample rate
-    /// 3. Creates inline AudioWorklet processor (embedded JavaScript)
-    /// 4. Registers processor via Blob URL
-    /// 5. Connects: MediaStreamSource -> AudioWorkletNode
-    /// 6. Sets up message handler for receiving audio data
-    ///
-    /// # Errors
-    ///
-    /// Returns `JsValue` error if:
-    /// - Window or navigator not available
-    /// - Microphone permission denied by user
-    /// - AudioWorklet registration fails
-    /// - Audio graph connection fails
-    ///
-    /// # Browser Behavior
-    ///
-    /// - Will show browser permission prompt for microphone access
-    /// - AudioContext starts in suspended state in some browsers
-    /// - Call [`resume`](Self::resume) after user interaction if needed
+    /// Call this on the main thread during a user interaction. Some browsers
+    /// start the audio context suspended, and [`resume`](Self::resume) starts it.
     pub async fn new() -> Result<Self, Error> {
         // The microphone comes first: a prompt nobody answers keeps this waiting, and an
         // audio context opened before it would stay open too.
@@ -190,9 +91,6 @@ impl WebAudioWrapper {
         };
         let sample_rate = audio_ctx.0.sample_rate();
 
-        // Return about Float32Array
-        // return first input's first channel's samples
-        // https://developer.mozilla.org/ja/docs/Web/API/AudioWorkletProcessor/process
         let processor_js_code = r#"
             class TelepathyProcessor extends AudioWorkletProcessor {
                 process(inputs, outputs, parameters) {
@@ -229,7 +127,6 @@ impl WebAudioWrapper {
         let notify = Arc::new(Condvar::new());
         let notify_clone = notify.clone();
 
-        // Transferable ArrayBuffer
         let js_closure = Closure::wrap(Box::new(move |msg: JsValue| {
             let message_event = match msg.dyn_into::<web_sys::MessageEvent>() {
                 Ok(message_event) => message_event,
@@ -284,7 +181,6 @@ impl WebAudioWrapper {
         })
     }
 
-    /// Resumes the audio context if it was suspended.
     pub fn resume(&self) {
         _ = self.audio_ctx.0.resume();
     }
@@ -304,12 +200,10 @@ impl Drop for WebAudioWrapper {
             port.set_onmessage(None);
             port.close();
         }
-        // disconnect the audio graph
         let _ = self._source.disconnect();
         let _ = self._worklet_node.disconnect();
-        // Abandon the producer (owned by the closure, which JS can no longer
-        // call), then wake the reader so it observes end-of-stream (audio-1).
-        // The microphone and the context close as their fields drop.
+        // Drop the producer, which the closure owns, before waking the reader, so
+        // that it sees the end of the stream (audio-1).
         drop(self.js_closure.take());
         self.notify.notify_one();
     }

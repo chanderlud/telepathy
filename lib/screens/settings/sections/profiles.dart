@@ -68,9 +68,8 @@ class ProfileSettingsState extends State<ProfileSettings> {
       builder: (BuildContext dialogContext) {
         return StatefulBuilder(
             builder: (BuildContext dialogContext, StateSetter setDialogState) {
-          // The route this confirmation is on. Storage can answer after the
-          // confirmation was dismissed or covered by another route, so a
-          // finished delete closes exactly this route.
+          // Storage can answer after this confirmation was dismissed or
+          // covered, so a finished delete closes exactly this route.
           final ModalRoute<Object?>? route = ModalRoute.of(dialogContext);
 
           Future<void> delete() async {
@@ -104,8 +103,6 @@ class ProfileSettingsState extends State<ProfileSettings> {
                 TpToast.show(
                   this.context,
                   'Profile deleted. Cleanup will retry at next startup.',
-                  // The SnackBar this replaced used Material's
-                  // default 4 s duration.
                   duration: const Duration(seconds: 4),
                 );
               }
@@ -169,9 +166,8 @@ class ProfileSettingsState extends State<ProfileSettings> {
               },
               child: TpDialog(
                 title: const Text('Create Profile'),
-                // TpTextField cannot report an intrinsic width, so the
-                // dialog cannot size itself to its content; 336 px is the
-                // width it measured to before.
+                // TpTextField reports no intrinsic width, so the dialog cannot
+                // size itself to its content.
                 width: 336,
                 content: TpTextField(
                   label: 'Name',
@@ -335,9 +331,8 @@ class ProfileSettingsState extends State<ProfileSettings> {
   }
 }
 
-/// Closes [route] and no other route: a route on top is popped with its
-/// transition, a covered one is removed from underneath, and one that was
-/// already dismissed is left alone.
+/// Closes [route] even when another route covers it, and does nothing when it
+/// was already dismissed.
 void _closeRoute(ModalRoute<Object?>? route) {
   if (route == null || !route.isActive) {
     return;

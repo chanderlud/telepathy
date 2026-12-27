@@ -36,9 +36,8 @@ use wasmtimer::tokio::{sleep_until, timeout};
 /// can receive the larger `Hello` before its own window starts.
 const RINGTONE_TRANSFER_EXTENSION: Duration = Duration::from_secs(10);
 
-/// How long an outgoing room negotiation waits for an affirmative response after a
-/// goodbye arrives mid-negotiation; covers teardown goodbyes from a previous room
-/// generation crossing with an immediate rejoin.
+/// How long an outgoing room negotiation waits for an answer after a goodbye, which can
+/// come from the previous room generation and cross with an immediate rejoin.
 const ROOM_GOODBYE_NEGOTIATION_GRACE: Duration = Duration::from_millis(500);
 
 impl<H> Sessions<H>
@@ -71,10 +70,9 @@ where
                     )));
                 };
 
-                // Our own dial is about to replace this session through the collision
-                // tiebreaker. Starting the call here would end it with the session, so
-                // hold the answer until the dial lands (the offer is then re-driven on
-                // the replacement, where the callee's answer carries over) or fails.
+                // Our own dial is about to replace this session, and a call started here
+                // would end with it. Hold the answer until the dial fails, or lands and
+                // the offer is re-driven on the replacement.
                 if let Some(call) = call
                     && self
                         .winning_dial_in_flight(io.directory, args.contact.peer_id)
@@ -122,13 +120,11 @@ where
                 }
             }
             ProtocolMessage::Goodbye { reason } => {
-                // A session-stopped goodbye means the peer's session was torn down
-                // mid-negotiation; in a dial glare its replacement session is already
-                // on its way and re-drives the call, so give it the same brief window
-                // the transport-error path gets before treating this as terminal.
-                // A replaced peer has already established its replacement dial, which
-                // can take far longer than that window to finish on this side over a
-                // relay, so the offer waits for it until its own deadline.
+                // After a collision the replacement of a stopped session is usually on
+                // its way and re-drives the call, so give it a moment. A replaced peer
+                // has already established its dial, which can take far longer to finish
+                // on this side over a relay, so the offer waits for it until its own
+                // deadline.
                 let replacement_deadline = match reason {
                     GoodbyeReason::SessionReplaced => Some(hello_deadline),
                     GoodbyeReason::SessionStopped => {
@@ -204,10 +200,8 @@ where
                 )))
             }
             ProtocolMessage::KeepAlive => Ok(HelloResponse::Continue),
-            // Simultaneous dial: both sides sent a Hello for the same call before receiving
-            // the other's, and this side gives way ([`OfferingStep::AnswerTheirs`]). It accepts
-            // the incoming Hello as if it were the callee, mirroring
-            // negotiate_incoming_call's HelloAck path.
+            // Both sides sent a Hello for the same call, and this side gives way
+            // ([`OfferingStep::AnswerTheirs`]) by answering as the callee.
             ProtocolMessage::Hello {
                 audio_header,
                 offer_id: their_offer,
@@ -239,9 +233,8 @@ where
                     )));
                 }
                 call_state.remote_configuration = audio_header;
-                // This side's own offer is dropped here. The peer ignores it when it sees
-                // the answer to its own, and may still accept it when it withdrew its own
-                // in the meantime.
+                // The peer ignores this side's own offer once it sees the answer, but may
+                // still accept it if it withdrew its own in the meantime.
                 if !is_in_room {
                     io.void_offers.mark(offer.offer_id);
                 }
@@ -285,10 +278,6 @@ where
         }
     }
 
-    /// Negotiates an outgoing call when the local user starts a call via [`SessionState::start_call`].
-    ///
-    /// Sends `Hello`, awaits `HelloAck` under a (possibly ringtone-extended) timeout, and resolves
-    /// simultaneous-dial collisions using the peer-id tiebreaker in [`should_keep_new_session`].
     pub(in crate::internal::session) async fn negotiate_outgoing_call(
         &self,
         io: &mut SessionIo<'_>,
@@ -297,7 +286,6 @@ where
         let peer = args.contact.peer_id;
         let call_slot = &self.call_slot;
 
-        // Honor cancellation before acquiring any pending direct-call slot
         if io.state.stop_session.is_cancelled() {
             info!(event = "outgoing_call_cancelled_before_acquire");
             return Ok(OutgoingNegotiationOutcome::SessionStopped);
@@ -397,9 +385,9 @@ where
                 return Err(error);
             }
         };
-        // The caller waits strictly longer than the callee's window, so the callee
-        // normally decides expiry and says so. A ringtone extends it further: the
-        // callee's window starts only once the whole Hello, ringtone included, arrived.
+        // The caller waits longer than the callee's window, so the callee normally
+        // decides expiry. That window starts only once the whole Hello, ringtone
+        // included, has arrived.
         let hello_timeout = HELLO_TIMEOUT
             + OFFER_ANSWER_MARGIN
             + if other_ringtone.is_some() {
@@ -421,21 +409,16 @@ where
             offer_id,
         })?;
         info!(event = "outgoing_negotiation_waiting_hello_ack", peer.id = %peer, offer.id = offer_id);
-        // One deadline per offer, set once its first Hello is written, which a large
-        // ringtone or chat ahead of it can delay. A re-drive of the same offer on a
-        // collision replacement keeps it from the start, and messages that keep the
-        // negotiation going (KeepAlive in particular) never restart it.
+        // The deadline is set once the first Hello is written, which a large ringtone or
+        // chat ahead of it can delay. A re-drive of the same offer keeps it.
         let offering = Offering::new(
             CallKind::of_offer(room.map(|room| room.hash)),
             offer_id,
             self.runtime.peer_id().await < peer,
         );
 
-        // Set when a Goodbye arrives mid-negotiation: a room teardown goodbye from the
-        // previous generation can cross with a fresh join (end_call followed by an
-        // immediate rejoin), so goodbyes no longer terminate the negotiation outright.
-        // The peer's affirmative response (HelloAck/Hello) gets until this deadline to
-        // arrive; only an elapsed deadline ends the negotiation silently.
+        // Set by the first goodbye in a room negotiation, which can come from the
+        // previous room generation. The peer's answer has until this deadline to arrive.
         let mut room_goodbye_grace_deadline: Option<Instant> = None;
 
         loop {
@@ -455,9 +438,7 @@ where
                         None => std::future::pending::<()>().await,
                     }
                 } => {
-                    // No affirmative response followed the goodbye(s): the peer is
-                    // genuinely absent from this room, so end the leg silently exactly
-                    // as an immediate goodbye did before.
+                    // No answer followed the goodbye, so the peer is not in this room.
                     info!(event = "room_goodbye_grace_elapsed", peer.id = %peer);
                     return Ok(HelloResponse::EndedSilently);
                 }
@@ -508,11 +489,11 @@ where
                         }
                         Ok(Err(error)) => return Err(error),
                         Ok(Ok(message)) => {
-                            // In a double hang-up the peer's goodbye for the previous call
-                            // crosses ours and can land here, ahead of the peer's answer to
-                            // this Hello. A callee never answers a direct Hello with a plain
-                            // goodbye, and a dialing peer withdraws its own offer only after
-                            // its Hello, so a plain goodbye that comes first is that stale one.
+                            // After a double hang-up the peer's goodbye for the previous
+                            // call can arrive here. A callee never answers a direct Hello
+                            // with a plain goodbye, and a dialing peer withdraws its
+                            // offer only after its Hello, so one that comes first is
+                            // stale.
                             let crossing_goodbye = io.state.observe_peer_message(&message);
                             if crossing_goodbye
                                 && !is_in_room
@@ -526,10 +507,8 @@ where
                                 info!(event = "stale_call_goodbye_ignored", peer.id = %peer);
                                 continue;
                             }
-                            // Intercept room goodbyes before the handler: one may be a stale
-                            // teardown goodbye from the previous room generation, so the
-                            // negotiation waits out the grace deadline for an affirmative
-                            // response instead of ending on the first goodbye.
+                            // A goodbye may come from the previous room generation, so
+                            // wait for an answer until the grace deadline.
                             if is_in_room
                                 && matches!(message, ProtocolMessage::Goodbye { .. })
                             {
@@ -576,10 +555,8 @@ where
         }
     }
 
-    /// Applies what a message means to the offer this side is waiting on, when that is
-    /// decided without the call itself: a stale answer, the peer's withdrawal of its own
-    /// offer and an offer of the peer's that this side does not answer. Returns `None` for
-    /// a message [`Self::handle_outgoing_hello_response`] handles.
+    /// Handles a message whose meaning the offers alone decide. Returns `None` for one
+    /// that [`Self::handle_outgoing_hello_response`] handles.
     async fn step_offering(
         &self,
         io: &mut SessionIo<'_>,
@@ -619,9 +596,7 @@ where
                 HelloResponse::Continue
             }
             OfferingStep::DifferentCall { offer_id, refusal } => {
-                // A session that was replaced leaves a direct caller to its replacement,
-                // as it does outside a negotiation, where the directory checks the
-                // session before the slot answers Busy.
+                // A session that was replaced leaves a direct caller to its replacement.
                 if refusal == Refusal::Busy && !io.directory.is_current(peer, io.state.id).await {
                     info!(event = "incoming_call_skipped_stale_session", peer.id = %peer);
                     return Ok(Some(HelloResponse::SessionStopped));

@@ -7,11 +7,8 @@ import re
 from dataclasses import dataclass
 
 
-# Client veth subnets come from shared address space (RFC 6598) beside the
-# canonical relay identity. Cloud runners route parts of 10.0.0.0/8 elsewhere:
-# AWS-hosted GitHub runners get a DHCP host route to the VPC resolver at
-# 10.0.0.2, which captured replies to worker 0's first client. The 100.64.0.0/12
-# block below this range stays free for the relay loopback alias.
+# Shared address space (RFC 6598), because cloud runners route parts of 10.0.0.0/8
+# elsewhere. The 100.64.0.0/12 block below stays free for the relay loopback alias.
 CLIENT_NETWORK = ipaddress.ip_network("100.80.0.0/12")
 
 
@@ -100,12 +97,8 @@ class TopologyManager:
         return stdout.decode(errors="replace")
 
     async def _verify_client_routes(self, client_routes: list[tuple[str, str]]) -> None:
-        """Fails setup when a host route captures a client address.
-
-        A more specific route elsewhere in the outer namespace (for example a
-        DHCP host route to a cloud resolver) silently diverts forwarded traffic,
-        which otherwise surfaces only as an unexplained forwarding ping timeout.
-        """
+        """Fails setup when a more specific host route, such as a cloud runner's DHCP
+        route, captures a client address. The pings would only time out."""
         conflicts: list[str] = []
         for client_ip, gateway_iface in client_routes:
             route = " ".join((await self._run("ip", "route", "get", client_ip)).split())
@@ -119,7 +112,6 @@ class TopologyManager:
             )
 
     async def _iptables(self, *args: str, check: bool = True) -> int:
-        """Runs required outer-namespace forwarding command."""
         proc = await asyncio.create_subprocess_exec(
             "iptables",
             *args,
@@ -139,13 +131,7 @@ class TopologyManager:
         return returncode
 
     async def _allow_forwarding(self, iface: str) -> None:
-        """Inserts FORWARD ACCEPT rules so traffic to/from `iface` is routed.
-
-        Rules are inserted at the head of the FORWARD chain so they take
-        precedence over Docker's default DROP policy. Any stale duplicates from
-        a previous run are removed first to keep the chain from growing without
-        bound across repeated test sessions.
-        """
+        """Routes traffic to and from the interface, ahead of Docker's DROP policy."""
         for direction in ("-i", "-o"):
             await self._remove_forward_rule(iface, direction)
             await self._iptables(
@@ -226,11 +212,9 @@ class TopologyManager:
 
                 await self._delete_link_if_exists(gateway_iface)
                 await self._delete_link_if_exists(client_iface)
-                # udev's MACAddressPolicy=persistent replaces the random MAC of a new
-                # interface in the root namespace, under load seconds later. A client that
-                # resolved its gateway before then sends everything to the old address,
-                # which the gateway drops, until it resolves the gateway again. udev keeps
-                # an address that was set explicitly.
+                # udev's MACAddressPolicy=persistent replaces a generated MAC, under load
+                # seconds later. A client that already resolved its gateway then sends to
+                # an address that the gateway drops. udev keeps an explicitly set address.
                 await self._run(
                     "ip",
                     "link",
@@ -371,9 +355,8 @@ class TopologyManager:
         await self._netem(client_namespace, "del", "root")
 
     async def reset_tcp(self, client_namespace: str) -> None:
-        """Resets each TCP connection of the client, such as its relay connection, as soon
-        as it sends. During a `cut` alone, TCP keeps what the client sent and delivers it
-        after the `restore`."""
+        """Resets the client's TCP connections, such as the one to its relay, when it
+        sends. A cut alone only delays TCP, which sends again after the restore."""
         await self._client_tcp_reject(client_namespace, "-I")
 
     async def allow_tcp(self, client_namespace: str) -> None:

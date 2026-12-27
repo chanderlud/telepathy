@@ -30,10 +30,8 @@ impl SeaLMS {
         lms_vec
     }
 
-    /// Predicts the next sample.
-    ///
-    /// A received frame supplies the history and weights, so the arithmetic
-    /// here and in `update` wraps instead of panicking on extreme values.
+    /// A received frame supplies the history and weights, so the arithmetic here
+    /// and in `update` wraps instead of panicking on extreme values.
     pub fn predict(&self) -> i32 {
         let mut prediction: i32 = 0;
 

@@ -27,9 +27,8 @@ Future<void> _openTab(WidgetTester tester, String label) async {
   await tester.pumpAndSettle();
 }
 
-/// Narrow layout, in a call with Ada, with the chat tab open on a message
-/// from her and a reply drafted with a file attached; then the composer
-/// loses focus and the Call tab is opened, which unbuilds the chat tab.
+/// Drafts a reply with a file in a call with Ada, then opens the Call tab,
+/// which unbuilds the chat tab.
 Future<ChatStateController> _leaveDraftForAda(
     WidgetTester tester, Harness harness, FakeContact ada) async {
   setCanvasSize(tester, const Size(400, 800));

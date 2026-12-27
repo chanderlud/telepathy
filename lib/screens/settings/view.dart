@@ -110,10 +110,8 @@ class SettingsPageState extends State<SettingsPage>
     _setMenuVisibility(false);
   }
 
-  /// Leaves the Settings page, asking first when the Networking form has
-  /// unsaved changes. When the page is the app's only route there is
-  /// nothing to return to: the system back button keeps the platform's
-  /// behavior for the last route instead of emptying the navigator.
+  /// When the page is the app's only route, the system back button keeps the
+  /// platform's behavior instead of emptying the navigator.
   Future<void> _leave({bool fromSystemBack = false}) async {
     if (_section == SettingsSection.networking &&
         (_key.currentState?.unsavedChanges ?? false)) {
@@ -248,9 +246,7 @@ class SettingsPageState extends State<SettingsPage>
           ],
         ));
 
-    // The Networking form can hold unsaved changes, so while it is showing,
-    // the system back button does not pop the page on its own: it goes
-    // through [_leave], like the header's back button.
+    // Unsaved changes in the Networking form need a confirmation first.
     return PopScope<Object?>(
       canPop: _section != SettingsSection.networking,
       onPopInvokedWithResult: (bool didPop, Object? result) {

@@ -3,12 +3,9 @@ import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/utils/dialog_utils.dart';
 import 'package:telepathy/core/utils/microphone_permission.dart';
 
-/// Asks the user to accept [contact]'s call, then for the microphone if the app
-/// may not use it yet. Returns whether to answer the call.
-///
+/// Asks the user to accept [contact]'s call, then for the microphone if needed.
 /// [cancellation] completes when the offer ends, which can happen while the
-/// system still asks for the microphone. [stopRinging] runs once the user
-/// responds or the prompt closes.
+/// system still asks for the microphone.
 Future<bool> confirmIncomingCall(
   BuildContext context,
   Contact contact,

@@ -30,10 +30,6 @@ void main() {
   testWidgets(
       'a save with an invalid bind address shows the error and re-enables the '
       'Save button for retry', (WidgetTester tester) async {
-    // Start from a known good network config. The user is going to
-    // change the listen port AND introduce an invalid bind address.
-    // The save must fail (so we should see the error) and the Save
-    // button must be re-enabled so the user can retry.
     final controller = _controller();
     final stateController = StateController();
     final telepathy = _FakeTelepathy();
@@ -44,8 +40,6 @@ void main() {
       telepathy: telepathy,
     );
 
-    // The form must initially render the listen port and bind
-    // addresses in use.
     expect(
       _fieldShowing('40142'),
       findsOneWidget,
@@ -57,7 +51,6 @@ void main() {
       reason: 'bind addresses input must render the seeded values',
     );
 
-    // Modify the listen port and enter an invalid bind address.
     await tester.enterText(
       textFieldLabelled('Listen Port'),
       '40199',
@@ -68,12 +61,9 @@ void main() {
     );
     await tester.pump();
 
-    // The dirty check should mark the form as having unsaved changes,
-    // which surfaces the Save button.
     final saveButton = buttonOf(find.text('Save Changes'));
     expect(saveButton, findsOneWidget);
 
-    // No error visible yet -- we haven't tried to save.
     expect(
       find.text('Enter at least one bind address'),
       findsNothing,
@@ -81,25 +71,16 @@ void main() {
 
     // The form does not check the addresses themselves. The backend refuses them.
     await tester.tap(saveButton);
-    // Pump the future returned by saveChanges() and let the
-    // setState-driven rebuild settle.
     await tester.pump();
     await tester.pump();
 
-    // The error from the backend must be visible to the user.
     expect(
       find.text('invalid IP literal: not-an-ip'),
       findsOneWidget,
       reason: 'failed save must surface the backend error on the form',
     );
 
-    // The form is still dirty (the save did not stick), so the Save
-    // button is still rendered -- and crucially, it must be ENABLED
-    // so the user can retry. The previous bug left `_isSaving = true`
-    // on this branch, which disabled the button forever.
     expect(saveButton, findsOneWidget);
-    // Check the enabled state the button reports to assistive
-    // technology, which follows whether a click would be handled.
     expect(
       tester.getSemantics(saveButton),
       isEnabledControl(true),
@@ -126,13 +107,8 @@ void main() {
       telepathy: telepathy,
     );
 
-    // Enable custom DNS and enter a syntactically valid host:port
-    // endpoint, plus the trailing-dot origin domain.
-    // The switch for the DNS section is the one that shares a
-    // parent Row with the "Use Custom DNS" label. We locate it that
-    // way because the layout's right-aligned switches can land just
-    // past the hit-test boundary of the parent scroll view, so a
-    // blind positional switch tap misses.
+    // The right-aligned switch can land just past the hit-test boundary of the
+    // scroll view, where a tap by position misses it.
     final dnsSwitch = toggleIn(find.ancestor(
       of: find.text('Use Custom DNS'),
       matching: find.byType(Row),
@@ -142,10 +118,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(dnsSwitch, warnIfMissed: false);
     await tester.pumpAndSettle();
-    // Sanity check: the DNS fields only render when the custom-DNS
-    // toggle is ON. If the tap missed, the fields will not be in
-    // the tree and the subsequent `enterText` calls would target
-    // nothing.
+    // The DNS fields appear only if the tap reached the switch.
     expect(textFieldLabelled('DNS Endpoint'), findsOneWidget);
     await tester.enterText(
       textFieldLabelled('DNS Endpoint'),
@@ -178,8 +151,6 @@ void main() {
       reason: 'a field is to blame, so nothing shows above the form',
     );
 
-    // The Save button must be re-enabled for retry, exactly as for
-    // the bind-addresses failure above.
     expect(
       tester.getSemantics(saveButton),
       isEnabledControl(true),
@@ -490,9 +461,7 @@ void main() {
 }
 
 extension on WidgetTester {
-  // Wider than the 650px breakpoint so the inputs render in two
-  // columns; the breakpoint logic is only cosmetic, but the value is
-  // used by the build layout to keep the test stable.
+  // Wide enough for the two-column layout.
   static const BoxConstraints _testConstraints = BoxConstraints(
     maxWidth: 1200,
     maxHeight: 1000,

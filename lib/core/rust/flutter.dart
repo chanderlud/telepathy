@@ -46,21 +46,18 @@ abstract class Telepathy implements RustOpaqueInterface {
   /// ends the current audio test, room or call.
   Future<void> endCall({int? callId});
 
-  /// The only entry point into participating in a room. Returns the id of the room call, or
-  /// nothing when `operation` was cancelled first.
+  /// Returns the id of the room call, or nothing when `operation` was cancelled first.
   Future<int?> joinRoom(
       {required List<String> memberStrings, required StartOperation operation});
 
-  /// Lists the input and output devices
   Future<(List<AudioDevice>, List<AudioDevice>)> listDevices();
 
   /// The network settings in use.
   NetworkSettings networkSettings();
 
-  /// `on_event` receives every event for the frontend, in emission order.
-  /// A handler that throws costs the event it was called for; a prompt it
-  /// could not show is declined. Network settings that cannot be read are replaced by
-  /// the default ones. [`Self::network_settings`] returns those in use.
+  /// `on_event` receives every event in emission order. A handler that throws costs
+  /// that event, and a prompt it could not show is declined. Invalid `network_settings`
+  /// are replaced by the default ones, see [`Self::network_settings`].
   factory Telepathy(
           {required ArcHost host,
           required NetworkSettings networkSettings,
@@ -87,12 +84,10 @@ abstract class Telepathy implements RustOpaqueInterface {
   Future<VideoStartOutcome> requestVideoSource(
       {required Contact contact, required VideoSource source});
 
-  /// Restarts the session manager
   Future<void> restartManager();
 
   void resumeStatistics();
 
-  /// Sends a chat message
   Future<void> sendChat({required ChatMessage message});
 
   /// Takes effect when the next call or audio test starts.
@@ -105,7 +100,7 @@ abstract class Telepathy implements RustOpaqueInterface {
 
   void setDeafened({required bool deafened});
 
-  /// Denoise is set on the processor; the current call is not reconfigured.
+  /// Takes effect with the next call.
   void setDenoise({required bool denoise});
 
   void setEfficiencyMode({required bool enabled});
@@ -131,7 +126,6 @@ abstract class Telepathy implements RustOpaqueInterface {
 
   void setRmsThreshold({required double decimal});
 
-  /// shuts down the entire rust backend
   Future<void> shutdown();
 
   /// Attempts to start a call through an existing session. Returns the id of the call, or
@@ -139,19 +133,13 @@ abstract class Telepathy implements RustOpaqueInterface {
   Future<int?> startCall(
       {required Contact contact, required StartOperation operation});
 
-  /// Non-blocking: spawns the manager task and returns. The Dart side observes
-  /// the eventual `Active` transition through `on_event`. The
-  /// non-blocking contract is validated by the CLI system test
-  /// `test_start_manager_ack_precedes_active_event`; the `()` return type
-  /// prevents silent reintroduction of blocking semantics.
+  /// Returns before the manager runs. `on_event` reports when it is `Active`.
   Future<void> startManager();
 
-  /// Tries to start a session for a contact
   Future<void> startSession({required Contact contact});
 
-  /// Retires one contact (called when it is deleted): its session, dial and
-  /// pending call end. Other sessions, including a call with another contact,
-  /// keep running.
+  /// Ends the session, dial and pending call of a deleted contact. Other sessions keep
+  /// running.
   Future<void> stopSession({required Contact contact});
 
   Future<VideoStopOutcome> stopVideoSource(

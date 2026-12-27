@@ -31,10 +31,9 @@ impl<H> Sessions<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    /// Completes one incoming handshake and starts its session if the peer is a
-    /// contact or a room member. `handshake` is the peer's place among the
-    /// connections that have not finished their handshake, and `iteration_cancellation`
-    /// the manager iteration's scope.
+    /// Completes one incoming handshake and starts its session if the peer is a contact
+    /// or a room member. `handshake` is the peer's place among the connections that have
+    /// not finished theirs.
     pub(in crate::internal) async fn accept_incoming_session(
         &self,
         accepting: Accepting,
@@ -86,22 +85,19 @@ where
         }
     }
 
-    /// Finishes the handshake of a contact or room member, and closes anyone
-    /// else's connection before iroh tells them this device's addresses.
-    ///
-    /// Awaiting `accepting` registers the connection with iroh, which sends the
-    /// addresses at once, before the after-handshake hook. The 0-RTT handle is
-    /// not registered until `handshake_completed` is awaited, so the peer is
-    /// checked in between. No early data is read or written.
+    /// Closes a stranger's connection before iroh tells them this device's addresses.
+    /// Awaiting `accepting` would send the addresses at once, before the after-handshake
+    /// hook. The 0-RTT handle does not until `handshake_completed` is awaited, so the
+    /// peer is checked in between. No early data is read or written.
     async fn admit_incoming(
         &self,
         accepting: Accepting,
         iteration: &CancellationToken,
     ) -> Result<Option<(Connection, PeerScope)>, ConnectingError> {
         let pending = accepting.into_0rtt();
-        // The peer's ID can be readable before the peer has proved it owns the
-        // key. This side sends HANDSHAKE_DONE only after that proof, and iroh
-        // 1.6 offers no future for it.
+        // The peer's ID can be readable before the peer has proved it owns the key.
+        // HANDSHAKE_DONE is sent only after that proof, and iroh 1.6 offers no future for
+        // it.
         while pending.stats().frame_tx.handshake_done == 0 {
             select! {
                 error = pending.closed() => return Err(error.into()),
@@ -210,7 +206,6 @@ where
         }
     }
 
-    /// Called by the dialer to open a connection and initialize a session
     #[instrument(
         name = "session.open",
         skip_all,
@@ -227,9 +222,8 @@ where
         // Held until the dial fails or its session has resolved any collision.
         let in_flight = directory.dials().begin(peer);
         let generation = directory.begin_outbound_attempt(peer).await;
-        // The dial waits for the frontend to see Connecting before it connects, so
-        // the frontend never learns of a session before its attempt. The wait is
-        // abandoned with the iteration: it can delay a dial, never a drain.
+        // The frontend must hear Connecting before it learns of a session. The wait ends
+        // with the iteration, so it can delay a dial but never a drain.
         self.emit_outbound_status(
             &directory,
             peer,
@@ -314,9 +308,9 @@ where
         }
     }
 
-    /// Emits the session status for an outbound connection unless a newer
-    /// attempt superseded it or a live session makes `Inactive` stale. With
-    /// `answer_within`, waits for the frontend to answer until either scope ends.
+    /// Emits `status` unless a newer attempt superseded it or a live session makes
+    /// `Inactive` stale. With `answer_within`, waits for the frontend to answer until
+    /// either scope ends.
     async fn emit_outbound_status(
         &self,
         directory: &DirectoryHandle,

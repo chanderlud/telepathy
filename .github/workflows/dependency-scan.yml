@@ -1,9 +1,8 @@
 name: Dependency Scan
 
-# Checks the locked dependencies against the OSV database each day, because
-# an advisory can appear without a change to the repository. A finding fails
-# the run. To accept one, add it with a reason to an osv-scanner.toml beside
-# the lockfile.
+# Runs daily, because an advisory can appear without a change to the repository.
+# To accept a finding, add it with a reason to an osv-scanner.toml beside the
+# lockfile.
 
 on:
   schedule:

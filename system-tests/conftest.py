@@ -28,16 +28,12 @@ BINARY_PATHS = {
 }
 FAILED_PROFILES: dict[str, str] = {}
 FAILED_ORDER_SEEDS: dict[str, str] = {}
-# Per-test attempt history, gathered on the xdist controller from every report.
-# A test that fails and then passes on a rerun is flaky: it does not fail the
-# run, but it is written to TEST_OUTCOMES_FILE so CI can surface it.
+# Filled on the xdist controller. TEST_OUTCOMES_FILE lists the tests that passed only
+# on a rerun, which do not fail the run.
 RERUN_COUNTS: dict[str, int] = {}
 RERUN_REASONS: dict[str, list[str]] = {}
 FINAL_OUTCOMES: dict[str, str] = {}
 TEST_OUTCOMES_FILE = "test-outcomes.json"
-# Failed attempts are retried this many times before the test counts as a hard
-# failure. Attempt artifacts are saved for every failed attempt, including the
-# ones a rerun later recovers.
 SYSTEM_TEST_RERUNS = 2
 SYSTEM_TEST_ORDER_SEED_ENV = "SYSTEM_TEST_ORDER_SEED"
 SYSTEM_TEST_ORDER_SEED_PROPERTY = "system_test_order_seed"
@@ -46,10 +42,7 @@ DEFAULT_SYSTEM_TEST_WORKERS = 16
 
 
 def system_test_workers(environ: dict[str, str] | os._Environ[str] = os.environ) -> int:
-    """The xdist worker count: SYSTEM_TEST_WORKERS, else the default.
-
-    0 runs every test in the pytest process itself.
-    """
+    """The xdist worker count. 0 runs every test in the pytest process itself."""
     raw = environ.get(SYSTEM_TEST_WORKERS_ENV, "").strip()
     if not raw:
         return DEFAULT_SYSTEM_TEST_WORKERS
@@ -97,21 +90,6 @@ def pytest_configure(config: pytest.Config) -> None:
     if not hasattr(config, "workerinput"):
         FAILED_PROFILES.clear()
         FAILED_ORDER_SEEDS.clear()
-
-    # result = subprocess.run(
-    #     ["bash", str(BUILD_SCRIPT)],
-    #     cwd=str(REPO_ROOT),
-    #     capture_output=True,
-    #     text=True,
-    #     check=False,
-    # )
-    # if result.returncode != 0:
-    #     message = (
-    #         "system-test build failed.\n"
-    #         f"stdout:\n{result.stdout}\n"
-    #         f"stderr:\n{result.stderr}"
-    #     )
-    #     raise pytest.UsageError(message)
 
     config._system_test_binary_paths = BINARY_PATHS
     config._system_test_artifacts_dir = Path(config.getoption("artifacts_dir")).resolve()
@@ -376,11 +354,9 @@ def _resolve_order_seed(config: pytest.Config) -> str | None:
 
 @pytest.fixture(autouse=True)
 def no_cli_outlives_its_test() -> Any:
-    """Kills any CLI still running once the test's fixtures are torn down.
+    """Fails a test that left a CLI running, and kills that CLI.
 
-    Autouse fixtures set up before the fixtures a test requests, so this
-    teardown runs after theirs. A CLI found here is a harness bug: the fixture
-    or test that started it did not stop it, so the test errors in teardown.
+    Autouse fixtures set up first, so this teardown runs after the test's own fixtures.
     """
     yield
     leftovers = kill_leftover_cli_processes()

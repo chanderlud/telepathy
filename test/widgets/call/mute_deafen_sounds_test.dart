@@ -15,13 +15,7 @@ import 'package:telepathy/widgets/call/call_controls.dart';
 import '../../support/scripted_backend.dart';
 import '../../support/test_page.dart';
 
-// Mute and deafen take effect in the state and the backend when pressed,
-// before their optional sound has loaded. The tests recreate ux-4 from
-// docs/findings/2026-12-18-network-race-audit/flutter-ux.md, and each failure
-// message names its finding ID.
-//
-// The Rust bridge is faked at the `Telepathy` boundary only: the widgets and
-// controllers under test are the production ones.
+// Covers ux-4 in docs/findings/2026-12-18-network-race-audit/flutter-ux.md.
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

@@ -16,9 +16,8 @@ use telepathy_audio::sea::encoder::{
 const FRAMES: usize = 60;
 const RESIDUAL_BITS: f32 = 3.0;
 
-/// Half a second of voiced, speech-like audio: a 140 Hz glottal tone with
-/// formant-like harmonics, a syllable-rate envelope, a short pause, and a
-/// little deterministic breath noise so the encoder has real choices to make.
+/// Voiced audio with harmonics, a pause and noise, so that the encoder has real
+/// choices to make.
 fn speech_like_samples() -> Vec<f32> {
     let mut noise_state: u32 = 0x1234_5678;
     (0..FRAMES * FRAME_SIZE)

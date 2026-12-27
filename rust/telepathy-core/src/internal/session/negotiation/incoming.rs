@@ -53,9 +53,8 @@ where
             if let Some(over) = offer.over(args.offer_deadline) {
                 return refuse_over(io, args, over);
             }
-            // The same comparison a crossed offer gets. A direct offer is left to the slot,
-            // which answers Busy for a room as for any other call, once the directory has
-            // checked this session.
+            // A direct offer is left to the slot, which answers Busy for a room as for
+            // any other call, once the directory has checked this session.
             let own = args.room.map(|room| CallKind::Room { hash: room.hash });
             let Some(refusal) = refusal_for(own, CallKind::of_offer(args.peer_room_hash)) else {
                 return Ok(ClaimedOffer::Room);
@@ -78,9 +77,9 @@ where
                 .await
             {
                 IncomingReservation::Claimed(claim) => claim,
-                // A session that was replaced or drained must not act on anything it reads.
-                // The caller hears of it through the connection. The replacement closes this
-                // one, and without a replacement nothing else would.
+                // A session that was replaced or drained must not act on anything it
+                // reads. A replacement closes this connection. Without one nothing else
+                // would.
                 IncomingReservation::Stale { absent } => {
                     info!(event = "incoming_call_skipped_stale_session", peer.id = %peer);
                     if absent {
@@ -116,10 +115,9 @@ where
                     return Ok(ClaimedOffer::Refused);
                 }
                 IncomingClaim::Over(over) => return refuse_over(io, args, over),
-                // An active call with this same peer can only run on a session this one
-                // replaced, since this session is here negotiating. That call is ending with
-                // its session, so wait for it rather than answering the caller's re-driven
-                // offer with Busy.
+                // An active call with this same peer runs on a session that this one
+                // replaced, and ends with it. Wait for that instead of answering the
+                // re-driven offer with Busy.
                 IncomingClaim::Busy {
                     owner,
                     ringtone: unused,
@@ -221,15 +219,7 @@ where
         Ok(Some(IncomingNegotiationOutcome::ContinueSession))
     }
 
-    /// Negotiates an incoming call after `session_inner` has parsed and validated a peer `Hello`.
-    ///
-    /// Handles room vs direct routing, the accept prompt for direct calls, accept/reject/busy
-    /// responses, and on success transitions into [`room_handshake`] or [`call_handshake`].
-    ///
-    /// Pre-condition: the peer `Hello` is already validated by the caller.
-    /// Post-condition: on all returns except [`IncomingNegotiationOutcome::HandshakeComplete`],
-    /// the global call slot is idle, in [`CallSlotState::RoomCall`], or keeps the call for
-    /// a replacement session, ringing or in [`CallSlotState::AwaitingRedrive`].
+    /// Negotiates an offer from a peer's validated `Hello`.
     pub(in crate::internal::session) async fn negotiate_incoming_call(
         &self,
         io: &mut SessionIo<'_>,
@@ -237,7 +227,6 @@ where
     ) -> Result<IncomingNegotiationOutcome> {
         let peer = args.contact.peer_id;
 
-        // Honor cancellation before acquiring any pending direct-call slot
         if io.state.stop_session.is_cancelled() {
             info!(event = "incoming_call_cancelled_before_acquire");
             return Ok(IncomingNegotiationOutcome::SessionStopped);
@@ -265,9 +254,9 @@ where
             ClaimedOffer::Over => return Ok(IncomingNegotiationOutcome::OfferOver),
             ClaimedOffer::StaleSession => return Ok(IncomingNegotiationOutcome::SessionStopped),
         };
-        // A browser asks for the microphone during setup and waits for as long as its user
-        // takes, so the user can still hang up, and the offer can still expire. An offer
-        // answered without a prompt here may be older than its deadline already.
+        // A browser waits for the user to allow the microphone, so the user can still
+        // hang up and the offer can still expire. An offer answered without a prompt here
+        // may already be past its deadline.
         let setup_deadline = if prompted {
             args.offer_deadline
         } else {
@@ -365,21 +354,16 @@ where
         call: Option<CallId>,
     ) -> Result<IncomingNegotiationOutcome> {
         let peer = args.contact.peer_id;
-        // The accept prompt can span a session collision; answering on a
-        // replaced session strands the caller (its re-driven Hello lands on
-        // the replacement, which no longer owns this negotiation). Leave
-        // without a goodbye: the stale session's connection teardown already
-        // informs the caller through its critical-error path, and an
-        // explicit session-stopped goodbye is re-driven as "superseded"
-        // forever while collisions keep replacing sessions.
+        // An answer on a replaced session would strand the caller, whose re-driven Hello
+        // lands on the replacement. Send no goodbye either. The closing connection
+        // already tells the caller, and a session-stopped goodbye would be re-driven for
+        // as long as collisions go on.
         if !io.directory.is_current(peer, io.state.id).await {
             return Ok(IncomingNegotiationOutcome::SessionStopped);
         }
-        // Our own dial is about to replace this session through the
-        // collision tiebreaker. A HelloAck here would start the call on a
-        // session that ends with it, so hold it until the dial lands (the
-        // caller then re-drives the offer on the replacement, which applies
-        // the recorded answer) or fails.
+        // Our own dial is about to replace this session, and a call answered here would
+        // end with it. Hold the answer until the dial fails, or lands and the caller
+        // re-drives the offer on the replacement.
         if let Some(call) = call
             && self.winning_dial_in_flight(io.directory, peer).await
         {
@@ -423,7 +407,6 @@ pub(in crate::internal::session) struct IncomingCallArgs<'a> {
     pub(in crate::internal::session) peer_room_hash: Option<u64>,
     pub(in crate::internal::session) other_ringtone: Option<Vec<u8>>,
     pub(in crate::internal::session) room: Option<RoomIdentity>,
-    /// The offer id from the peer's `Hello`.
     pub(in crate::internal::session) offer_id: u64,
     /// When the offer expires: fixed when this side first received it.
     pub(in crate::internal::session) offer_deadline: Instant,
@@ -448,7 +431,6 @@ enum ClaimedOffer {
 
 /// Outcome of [`Sessions::negotiate_incoming_call`], mapped by [`Sessions::session_inner`].
 pub(in crate::internal::session) enum IncomingNegotiationOutcome {
-    /// Handshake finished.
     HandshakeComplete,
     /// The accepted call ran until its session went away; the session loop reads the
     /// transport's own ending.
@@ -498,9 +480,8 @@ fn refuse_over(
     Ok(ClaimedOffer::Over)
 }
 
-/// Reads the message that interrupts an open accept prompt for `offer_id`. A
-/// withdrawal of another offer and an answer the peer sent to one of this side's
-/// own earlier offers belong to other offers and leave the prompt open.
+/// Reads the message that interrupts an open accept prompt for `offer_id`. A withdrawal
+/// or an answer that names another offer leaves the prompt open.
 async fn read_prompt_interruption(
     recv: &mut ControlReader,
     offer_id: u64,

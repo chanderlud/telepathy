@@ -176,10 +176,7 @@ class ChatFile {
 /// How this side encodes its audio in the next call or audio test. Plain data that
 /// crosses to the frontend whole. The core limits it when it takes it over.
 class CodecConfig {
-  /// whether to use the codec
   final bool enabled;
-
-  /// whether to use variable bitrate
   final bool vbr;
 
   /// the compression level
@@ -296,14 +293,11 @@ class DnsSettings {
           originDomain == other.originDomain;
 }
 
-/// An offer the user may still accept. The frontend answers it with
-/// `answer_call(prompt_id, accept)`; an offer that ends first is reported as
-/// closed, after which `answer_call` refuses the answer.
+/// An offer the user may still accept, which the frontend answers with
+/// `answer_call(prompt_id, accept)`. One that ends first is reported as closed.
 class IncomingCall {
   /// Identifies this prompt. The call has the same id once the user accepts it.
   final int promptId;
-
-  /// The calling contact's peer id.
   final String peerId;
 
   /// The caller's custom ringtone, if it sent one.
@@ -328,9 +322,7 @@ class IncomingCall {
           ringtone == other.ringtone;
 }
 
-/// Lifecycle state of the session manager.
-///
-/// Leaving `Active` ends every session from that manager iteration.
+/// Lifecycle state of the session manager. Leaving `Active` ends every session.
 enum ManagerState {
   stopped,
   starting,

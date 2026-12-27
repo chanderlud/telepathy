@@ -1,6 +1,4 @@
-//! The idle session loop. Between calls a session reads the control stream,
-//! sends keepalives and dispatches peer offers, local starts and room
-//! reconciliation into negotiation.
+//! The idle session loop, which runs between calls.
 
 use super::bootstrap::SessionTransport;
 use super::negotiation::{
@@ -38,7 +36,6 @@ impl<H> Sessions<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    /// Runs session_inner as many times as needed, performs cleanup if needed
     #[instrument(
         name = "session.run",
         skip_all,
@@ -94,7 +91,6 @@ where
             }
         };
 
-        // controls keep alive messages
         let mut keep_alive = interval(KEEP_ALIVE);
         if uses_retained_transport {
             keep_alive.reset();
@@ -105,9 +101,8 @@ where
             buffered_offer_deadline,
         } = transport;
 
-        // The user hung up on an offer to this peer while a collision was replacing the
-        // session that carried it, so the hang-up may never have reached the peer, whose
-        // prompt is then parked waiting for a re-drive. Withdraw the offer first thing.
+        // A collision may have replaced the session that carried the hang-up on an offer,
+        // and the peer's prompt still waits for a re-drive. Withdraw such offers first.
         send_withdrawals(&mut send, directory, peer, state);
 
         // the dialer for room sessions always starts a call
@@ -116,9 +111,8 @@ where
         {
             state.notify_room_reconcile(room.generation);
         } else {
-            // Re-arm a pending outgoing call intent that may have been notified to a stale
-            // session for this peer. Without this, a session-collision replacement loses the
-            // user's start_call intent
+            // A collision may have replaced the session that was told to place the user's
+            // call.
             if directory.rearm_pending_outgoing(peer, state.id).await != Rearm::NotPending {
                 info!(
                     event = "session_rearmed_pending_outgoing",
@@ -156,14 +150,10 @@ where
                 (Err(error), room_only) => {
                     let peer = contact.peer_id;
                     let in_room = self.rooms.contains(&peer).await;
-                    // A critical transport error with a pending outgoing call is usually a
-                    // dial glare: the peer's collision winner tore down this session's
-                    // connection, and the replacement session is already on its way. Give it
-                    // a brief window to arrive — the still-current check below then skips
-                    // terminalization and the replacement re-drives the call — instead of
-                    // ending the call just before the replacement installs. When a deferred
-                    // candidate is already parked on this session, the existing candidate
-                    // resolution owns preservation, and the wait returns at once.
+                    // A critical transport error with a pending outgoing call usually
+                    // means that the peer's collision winner closed this connection. Give
+                    // its replacement a moment to arrive and take over the call, which
+                    // the still-current check below would otherwise end.
                     if error.is_session_critical()
                         && let Some(pending_call) = self.call_slot.own_call(peer)
                     {
@@ -264,9 +254,8 @@ where
                             return Ok(SessionStep::Stop);
                         }
 
-                        // One deadline per offer, from its first receipt on any session
-                        // of this peer: a re-drive, a prompt transfer or a Hello that
-                        // waited on a deferred candidate keeps it.
+                        // An offer keeps the deadline from its first receipt on any
+                        // session of this peer.
                         let offer = io.directory.incoming_offers().receive(peer, offered);
                         // An offer a deferred candidate buffered keeps the deadline it got
                         // on arrival, even if the registry forgot it during the wait.
@@ -396,9 +385,7 @@ where
 /// another event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SessionStep {
-    /// Routine traffic that neither started nor ended a call: a keepalive either way, a
-    /// withdrawal, an answer or a notification for something already over, or an offer
-    /// discarded before any negotiation.
+    /// Routine traffic that neither started nor ended a call.
     Continue,
     /// A negotiation ran to its end, with or without a call or a room leg.
     LegFinished,
@@ -408,9 +395,8 @@ pub(super) enum SessionStep {
 }
 
 impl SessionStep {
-    /// Whether the session waits for another event. A contact's session outlives its
-    /// calls. A session that exists only for a room member carries one leg and ends with
-    /// it, and routine traffic before that leg leaves it waiting.
+    /// A contact's session outlives its calls. One that exists only for a room member
+    /// carries one leg and ends with it.
     fn keeps_session(self, room_only: bool) -> bool {
         match self {
             Self::Continue => true,

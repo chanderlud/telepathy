@@ -34,13 +34,10 @@ pub const IDENTITY_KEY_LENGTH_MESSAGE: &str = "Key must be 32 bytes";
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(opaque))]
 pub struct Contact {
-    /// A random ID to identify the contact
     pub(crate) id: String,
 
-    /// The nickname of the contact
     pub(crate) nickname: String,
 
-    /// The public/verifying key for the contact
     /// flutter_rust_bridge:ignore
     pub peer_id: PublicKey,
 
@@ -128,22 +125,18 @@ pub enum CallState {
     CallEnded(String, bool),
 }
 
-/// An offer the user may still accept. The frontend answers it with
-/// `answer_call(prompt_id, accept)`; an offer that ends first is reported as
-/// closed, after which `answer_call` refuses the answer.
+/// An offer the user may still accept, which the frontend answers with
+/// `answer_call(prompt_id, accept)`. One that ends first is reported as closed.
 #[derive(Debug, Clone)]
 pub struct IncomingCall {
     /// Identifies this prompt. The call has the same id once the user accepts it.
     pub prompt_id: u32,
-    /// The calling contact's peer id.
     pub peer_id: String,
     /// The caller's custom ringtone, if it sent one.
     pub ringtone: Option<Vec<u8>>,
 }
 
-/// One observation for the frontend. Every observation reaches the frontend
-/// in emission order through one handler, whose answer the core waits for
-/// only where a bounded frontend matters (chat, video, statistics).
+/// One event for the frontend. All of them arrive in emission order through one handler.
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
     Manager(ManagerState),
@@ -582,9 +575,9 @@ impl NetworkConfig {
         NetworkSettings::from(&self.values().settings)
     }
 
-    /// Replaces the user's settings for every endpoint built afterwards, if `admit` succeeds.
-    /// They stay locked meanwhile, so no endpoint is built from refused settings, and one
-    /// that `admit` sets off is built from the new ones.
+    /// Replaces the user's settings if `admit` succeeds. They stay locked meanwhile, so
+    /// that no endpoint is built from refused settings, and one that `admit` sets off is
+    /// built from the new ones.
     pub(crate) fn replace_if_admitted<T, E>(
         &self,
         settings: ParsedNetworkSettings,
@@ -596,9 +589,9 @@ impl NetworkConfig {
         Ok(admitted)
     }
 
-    /// Replaces the relay map with `relays` as given, keeping per-relay settings a URL
-    /// alone cannot carry (the QUIC address-discovery port in particular); `None`
-    /// removes every relay. Applies to every endpoint built afterwards.
+    /// Replaces the relay map for every endpoint built afterwards. A map carries
+    /// per-relay settings that a URL cannot, such as the QUIC address-discovery port.
+    /// `None` uses the default relays.
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
     pub fn set_relay_map(&self, relays: Option<RelayMap>) {
         self.values().settings.relays = relays;
@@ -611,9 +604,8 @@ impl NetworkConfig {
         self.values().address_lookup = lookup;
     }
 
-    /// Sets the TLS configuration used for relay connections; `None` restores
-    /// verification against the platform roots. Applies to every endpoint built
-    /// afterwards.
+    /// Sets the TLS configuration of relay connections for every endpoint built
+    /// afterwards. `None` verifies against the platform roots.
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
     pub fn set_tls_config(&self, config: Option<CaTlsConfig>) {
         self.values().tls_config = config;
@@ -630,25 +622,19 @@ impl Default for NetworkConfig {
 pub(crate) struct NetworkValues {
     pub(crate) settings: ParsedNetworkSettings,
 
-    /// Replaces PKARR / DNS address discovery when set. `None` (the default) uses
-    /// the production lookups configured above. In-process multi-peer setups install
-    /// a shared [`MemoryLookup`] so peers resolve each other without touching DNS or
-    /// a PKARR relay.
+    /// Replaces PKARR and DNS address discovery when set, so that peers in one process
+    /// can resolve each other.
     pub(crate) address_lookup: Option<MemoryLookup>,
 
-    /// TLS configuration for relay connections. `None` (the default) verifies relay
-    /// certificates against the platform roots. Peers that reach their relay through
-    /// a private CA or a self-signed certificate pass a matching configuration here.
+    /// How relay certificates are verified. `None` uses the platform roots.
     pub(crate) tls_config: Option<CaTlsConfig>,
 }
 
 #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(opaque))]
 #[derive(Clone)]
 pub struct ScreenshareConfig {
-    /// the latest local FFmpeg capability probe
     capabilities: Arc<platform::CapabilityCache>,
 
-    /// a validated recording configuration
     pub(crate) recording_config: Arc<RwLock<Option<RecordingConfig>>>,
 
     /// the default width of the playback window
@@ -815,10 +801,8 @@ impl From<&ScreenshareConfig> for ScreenshareConfigDisk {
 /// crosses to the frontend whole. The core limits it when it takes it over.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct CodecConfig {
-    /// whether to use the codec
     pub enabled: bool,
 
-    /// whether to use variable bitrate
     pub vbr: bool,
 
     /// the compression level
@@ -872,7 +856,6 @@ impl Capabilities {
     }
 }
 
-/// recording config for screenshare
 #[derive(Debug, Clone, Readable, Writable)]
 #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(opaque))]
 pub struct RecordingConfig {
@@ -884,7 +867,6 @@ pub struct RecordingConfig {
 
     pub(crate) framerate: u32,
 
-    /// the height for the video output
     pub(crate) height: Option<u32>,
 }
 
@@ -943,9 +925,7 @@ impl From<String> for DartError {
     }
 }
 
-/// Lifecycle state of the session manager.
-///
-/// Leaving `Active` ends every session from that manager iteration.
+/// Lifecycle state of the session manager. Leaving `Active` ends every session.
 #[derive(Debug, Clone, Serialize)]
 pub enum ManagerState {
     Stopped,

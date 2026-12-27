@@ -108,10 +108,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  /// What the app does when [caller] rings and the user accepts (the
-  /// acceptCall callback in lib/main.dart): the prompt opens on the root
-  /// navigator, above whatever is showing, and the accepted call starts
-  /// connecting.
+  /// The prompt opens on the root navigator, above whatever is showing.
   Future<void> acceptIncomingCallFrom(
       WidgetTester tester, Contact caller) async {
     final NavigatorState navigator =

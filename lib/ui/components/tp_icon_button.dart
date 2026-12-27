@@ -7,12 +7,7 @@ import 'package:telepathy/ui/foundation/tp_pressable.dart';
 import 'package:telepathy/ui/foundation/tp_state_overlay.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
-/// A square button around an icon, with a rounded hover tint.
-///
-/// Sizing matches the icon buttons the app used before: [padding] around
-/// the icon, at least 40 x 40 (or [constraints]), adjusted by [density],
-/// and padded to a 48 px layout box on touch platforms unless
-/// [shrinkWrap] is set.
+/// A square button around an icon, padded to 48 px on touch platforms.
 class TpIconButton extends StatelessWidget {
   const TpIconButton({
     super.key,

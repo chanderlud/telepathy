@@ -36,8 +36,6 @@ impl Hub {
         &self.stalls
     }
 
-    /// The core's event handler: one ordered stream of CLI events, parking on
-    /// an armed stall before the event is printed.
     pub fn event_handler(&self) -> EventHandler {
         let contacts = Arc::clone(&self.contacts);
         let tx = self.event_tx.clone();

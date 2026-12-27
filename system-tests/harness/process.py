@@ -23,17 +23,15 @@ _SUBPROCESS_STREAM_LIMIT = 1024 * 1024
 # How long a CLI gets to exit after SIGKILL before cleanup reports it.
 _KILL_WAIT_SECONDS = 5.0
 
-# Every CLI this process started that has not been seen to exit, so a CLI that a
-# fixture or test failed to stop can still be killed before the next test.
+# Started CLIs that have not been seen to exit, so that a leftover can be killed.
 _RUNNING: set["CliProcess"] = set()
 
 
 def _build_exec_args(
     namespace: str | None, binary: str, args: list[str]
 ) -> list[str]:
-    # setpriv makes the kernel SIGKILL the CLI when the process that started it
-    # dies, so a crashed or killed pytest worker cannot orphan its CLIs. The
-    # signal survives the exec into ip netns exec and the CLI.
+    # setpriv makes the kernel kill the CLI with its parent, so a killed pytest worker
+    # cannot orphan it. The setting survives the exec through ip netns exec.
     setpriv = shutil.which("setpriv")
     prefix = [setpriv, "--pdeathsig", "KILL"] if setpriv else []
     if namespace:
@@ -42,22 +40,17 @@ def _build_exec_args(
 
 
 def kill_leftover_cli_processes() -> list[int]:
-    """SIGKILLs every CLI this process started that is still running.
+    """SIGKILLs every CLI that is still running and returns their pids.
 
-    Returns the pids killed. Synchronous, so it works after the event loop that
-    started the CLIs is closed.
+    Synchronous, so it works after the event loop that started the CLIs is closed.
     """
     killed = [cli.pid for cli in list(_RUNNING) if cli.kill_now()]
     return [pid for pid in killed if pid is not None]
 
 
 async def start_all(processes: Iterable["CliProcess"]) -> None:
-    """Starts every process, then raises the first start failure, if any.
-
-    Every start runs to completion before an error propagates, so the caller's
-    cleanup sees each process that did start; a plain gather would raise while
-    other starts were still spawning.
-    """
+    """Starts every process, then raises the first failure, so that the caller's
+    cleanup sees each process that did start."""
     results = await asyncio.gather(
         *(process.start() for process in processes), return_exceptions=True
     )
@@ -67,9 +60,7 @@ async def start_all(processes: Iterable["CliProcess"]) -> None:
 
 
 async def terminate_all(processes: Iterable["CliProcess"]) -> None:
-    """Terminates every process concurrently; one failing stop cannot leave
-    the others running. Anything still alive afterwards is SIGKILLed, then the
-    first stop error, if any, is raised."""
+    """Terminates every process, kills survivors, then raises the first error."""
     processes = list(processes)
     results = await asyncio.gather(
         *(process.terminate() for process in processes), return_exceptions=True
@@ -132,10 +123,9 @@ class CliProcess:
         return not readable
 
     def kill_now(self) -> bool:
-        """SIGKILLs the process if it is still running and waits for it to die.
+        """SIGKILLs a running process and waits for it. Returns whether it was running.
 
-        Returns whether it was running. Uses the pidfd taken at start, so a
-        reused pid is never signalled.
+        Uses the pidfd taken at start, so a reused pid is never signalled.
         """
         if self._pidfd is None:
             return False
@@ -169,13 +159,9 @@ class CliProcess:
         if self.capture_audio_frame_indices:
             args.append("--capture-audio-frame-indices")
         exec_args = _build_exec_args(self.namespace, self.binary_path, args)
-        # The harness makes the pipes itself. Given PIPE, CPython 3.12's
-        # create_subprocess_exec cannot finish if it is cancelled while
-        # connecting them: it kills the child, then waits forever for pipes
-        # that never connected. pytest-asyncio's loop teardown cancels every
-        # pending task and waits for all of them, outside pytest-timeout, so one
-        # such spawn hung a whole worker. With plain descriptors asyncio has no
-        # pipes to wait for.
+        # The harness makes the pipes itself. With PIPE, CPython 3.12 waits forever if
+        # the start is cancelled while it connects them, and pytest-asyncio's loop
+        # teardown cancels every pending task outside pytest-timeout.
         stdin_read, stdin_write = os.pipe()
         stdout_read, stdout_write = os.pipe()
         stderr_read, stderr_write = os.pipe()
@@ -291,10 +277,8 @@ class CliProcess:
         return RuntimeError(f"CLI stdout closed{status}")
 
     async def wait_exit(self, timeout: float) -> int:
-        """Waits for the CLI to exit and drains its output before returning.
-
-        On timeout, fixture teardown can still use the process and its readers.
-        """
+        """Waits for the exit and the remaining output. After a timeout, teardown can
+        still use the process and its readers."""
         if self._proc is None:
             raise RuntimeError("CLI process is not started")
         async with asyncio.timeout(timeout):

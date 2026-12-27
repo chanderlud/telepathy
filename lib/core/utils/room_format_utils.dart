@@ -1,12 +1,5 @@
 import 'dart:convert';
 
-/// Serializes room details into a shareable format (JSON).
-///
-/// Format:
-/// {
-///   "nickname": "Room Name",
-///   "peerIds": ["peer1", "peer2"]
-/// }
 String serializeRoomDetails(String nickname, List<String> peerIds) {
   return jsonEncode(<String, Object?>{
     'nickname': nickname,
@@ -18,10 +11,7 @@ String serializeRoomDetails(String nickname, List<String> peerIds) {
 /// needs.
 const int _maxRoomDetailsLength = 64 * 1024;
 
-/// Parses room details from clipboard text.
-///
-/// Returns `null` if the data is not in the expected JSON format, or is larger than
-/// any room.
+/// Returns null when [data] is malformed or larger than any room.
 ({String nickname, List<String> peerIds})? parseRoomDetails(String data) {
   if (data.length > _maxRoomDetailsLength) return null;
   try {

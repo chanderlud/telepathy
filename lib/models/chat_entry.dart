@@ -3,10 +3,8 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/core/utils/io_shim.dart';
 
-/// A message in the chat, with a record for each file attached to it. The
-/// records live and die with the message, so a peer that reuses a file name
-/// cannot change what another message shows. The row keeps its own copy of
-/// the text and time, so the backend's message object is not held on screen.
+/// A message in the chat. Its attachment records belong to it alone, so a peer
+/// that reuses a file name cannot change what another message shows.
 class ChatEntry {
   ChatEntry({
     required this.text,
@@ -17,10 +15,8 @@ class ChatEntry {
 
   final String text;
 
-  /// The time shown beside the message.
   final String time;
 
-  /// Whether the local user sent it.
   final bool sent;
 
   final List<ChatAttachment> attachments;

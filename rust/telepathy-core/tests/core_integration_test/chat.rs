@@ -1,4 +1,3 @@
-//! Race-hunt reproductions: protocol_transport scope (orchestrator).
 //! See docs/findings/2026-12-01-core-race-hunt/protocol_transport.md
 
 use crate::common::{
@@ -19,11 +18,9 @@ use telepathy_core::types::{ChatFile, Contact, ReceivedChat};
 /// Capacity of one call's chat queue (`call::port::CALL_CHAT_CAPACITY`).
 const SESSION_CHAT_CHANNEL_CAPACITY: usize = 8;
 
-/// User-facing text of `ErrorKind::NoActiveCall`, which reaches Flutter as
-/// `DartError.message` and the CLI as the `AckErr` text.
+/// User-facing text of `ErrorKind::NoActiveCall`.
 const NO_ACTIVE_CALL: &str = "No active call with this contact";
 
-/// Bound on any single `send_chat` that must not wait on a call controller.
 const SEND_CHAT_BOUND: Duration = Duration::from_secs(5);
 
 /// The largest text, attachment count and attachment name one message can have
@@ -142,16 +139,6 @@ impl ScriptedChat {
     }
 }
 
-/// protocol_transport-1: `send_chat` used to await the session's bounded (8)
-/// `message_channel` with no active-call gate. Only `call_controller` drains
-/// that channel, so with a connected session and no call the first eight
-/// messages queued silently and the ninth blocked forever.
-///
-/// Interleaving forced: A establishes a session to B (no call is ever placed),
-/// then calls `send_chat` one more time than the channel holds.
-///
-/// Contract: every send returns promptly with `NoActiveCall`; none is queued.
-/// Before the fix the first eight returned `Ok` and the ninth never returned.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_protocol_transport_send_chat_blocks_forever_without_active_call() {
     init_test_tracing();
@@ -199,8 +186,6 @@ async fn race_protocol_transport_send_chat_blocks_forever_without_active_call() 
     client_a.telepathy.start_session(&contact_b).await;
     wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    // Precondition: no call was ever placed, so no `call_controller` exists to
-    // drain the session's chat channel.
     assert!(
         call_states_a.lock().unwrap().is_empty(),
         "precondition: client a never entered a call"
@@ -240,7 +225,6 @@ async fn race_protocol_transport_send_chat_blocks_forever_without_active_call() 
     }
 }
 
-/// The attachments of a received message, by name and bytes.
 fn named<'a>(attachments: impl Iterator<Item = &'a ChatFile>) -> Vec<(String, Vec<u8>)> {
     attachments
         .map(|file| (file.name.clone(), file.data.clone()))
@@ -261,7 +245,6 @@ fn attachments(received: &EventLog<RecordedChat>) -> Vec<Vec<(String, Vec<u8>)>>
     received.map(|(_, attachments)| attachments).collect()
 }
 
-/// Client whose chat event handler is `on_message`.
 async fn build_chat_client(
     identity: SecretKey,
     contacts: Vec<Contact>,
@@ -291,7 +274,6 @@ async fn build_chat_client(
     .await
 }
 
-/// Client whose chat events are recorded into `probe`.
 async fn build_chat_probed_client(
     identity: SecretKey,
     contacts: Vec<Contact>,
@@ -312,18 +294,6 @@ async fn build_chat_probed_client(
     .await
 }
 
-/// protocol_transport-2: chat sent while no call was active used to be
-/// accepted, parked in the session's bounded `message_channel`, and flushed to
-/// the peer by the next call's `call_controller`, so a message typed outside any
-/// call surfaced inside a later, unrelated call (stamped with the new call's time).
-///
-/// Interleaving forced: A establishes a session to B and `send_chat`s once with
-/// no call active. A then calls B (B auto-accepts) and sends one message inside
-/// the call.
-///
-/// Contract: the pre-call send is rejected with `NoActiveCall`, the in-call send
-/// is accepted, and B receives exactly the in-call message. Before the fix B
-/// received the pre-call text first.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_protocol_transport_stale_chat_is_flushed_on_the_next_call() {
     init_test_tracing();
@@ -372,7 +342,6 @@ async fn race_protocol_transport_stale_chat_is_flushed_on_the_next_call() {
     client_a.telepathy.start_session(&contact_b).await;
     wait_for_initial_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    // Precondition: no call has been placed on either side.
     assert!(
         call_states_a.lock().unwrap().is_empty() && call_states_b.lock().unwrap().is_empty(),
         "precondition: neither client has entered a call"
@@ -431,22 +400,8 @@ async fn race_protocol_transport_stale_chat_is_flushed_on_the_next_call() {
     );
 }
 
-/// protocol_transport-2, hang-up variant: chat that `send_chat` accepted while a
-/// call was live, but that the call's controller had not written when the call
-/// ended, must not be flushed into the next call on the same session; a send
-/// still waiting for channel capacity must fail when the call ends.
-///
-/// Interleaving forced: B is a scripted peer that stops reading its control stream.
-/// A calls B and B accepts. A sends a chat carrying a large attachment; B reads
-/// nothing, so the attachment stalls once the stream's flow-control window is full,
-/// as it would behind a stalled network. The controller hands over one chat at a
-/// time, so A can fill the call's chat queue (eight accepted sends) and one more send
-/// waits for capacity. A hangs up, which ends the call at once and drops the eight
-/// messages. B then reads. A calls B again on the same session and sends one message.
-///
-/// Contract: the waiting send fails with `NoActiveCall` once the first call ends,
-/// and B reads the large message, A's hang-up, and then only the message sent during
-/// the second call.
+/// B stops reading, so the large attachment stalls and the call's chat queue fills behind
+/// it. What A's controller has not written at the hang-up must not reach the next call.
 #[tokio::test(flavor = "multi_thread")]
 async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_next_call() {
     init_test_tracing();
@@ -556,7 +511,6 @@ async fn race_protocol_transport_chat_queued_at_hang_up_is_not_flushed_into_the_
         "a's first call releases its slot"
     );
 
-    // B reads again: the large message, then A's hang-up, and none of the queued chat.
     assert_eq!(
         peer_b.next_frame().await,
         ScriptedFrame::Chat(large_text.to_string()),

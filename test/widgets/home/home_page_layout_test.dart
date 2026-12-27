@@ -7,12 +7,6 @@ import 'package:telepathy/widgets/home/home_tab_view.dart';
 import '../../support/fake_contact.dart';
 import 'support/layout_harness.dart';
 
-/// Home-page branch and breakpoint regressions.
-///
-/// Pins: the narrow/wide branch decision at the 600px padded-width
-/// breakpoint, and the compact-cap behavior around the 620–640px canvas
-/// window where the padded LayoutBuilder width and the unpadded MediaQuery
-/// width disagree.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -38,9 +32,8 @@ void main() {
   testWidgets(
       'narrow branch at the width mismatch applies the compact '
       'contacts cap', (WidgetTester tester) async {
-    // 620x400: narrow branch (580 padded) but MediaQuery reports a "wide"
-    // 620 — the mismatch previously applied the non-compact 250px cap and
-    // crushed the tab view below.
+    // The padded width of 580 picks the narrow layout, while MediaQuery still
+    // reports a wide 620.
     final harness = await Harness.create();
     harness
         .addContact(FakeContact(id: 'c1', contactNickname: 'Default Profile'));

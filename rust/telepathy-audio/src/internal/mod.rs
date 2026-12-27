@@ -1,16 +1,4 @@
-//! Internal implementation details.
-//!
-//! These modules contain internal implementation details used by the audio
-//! processing pipeline. They are not intended for external use and may change
-//! without notice between versions.
-//!
-//! ## Modules
-//!
-//! - `processing` - Sample conversions and level measurement
-//! - `processor` - Core audio processor functions for input/output
-//! - `state` - Processor state structures
-//! - `traits` - AudioInput/AudioOutput traits and implementations
-//! - `utils` - Internal utility functions (resampling, transitions)
+//! Implementation details that may change between versions without notice.
 
 pub mod processing;
 pub mod processor;

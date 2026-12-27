@@ -3,13 +3,9 @@ import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/foundation/tp_focus_ring.dart';
 import 'package:telepathy/ui/theme/tp_theme.dart';
 
-/// An HSV color picker: a saturation/brightness area, hue and alpha strips,
-/// a preview swatch, and a hex field.
-///
-/// Colors set from outside (through [pickerColor]) or typed as hex are
-/// emitted exactly; dragging emits the color for the dragged HSV value.
-/// Every control is keyboard operable: arrow keys move by 1%, or by 10%
-/// with Shift held.
+/// An HSV color picker. A color from [pickerColor] or typed as hex is emitted
+/// exactly, while dragging emits the color of the dragged HSV value. Arrow keys
+/// move by 1%, or by 10% with Shift held.
 class TpColorPicker extends StatefulWidget {
   const TpColorPicker({
     super.key,
@@ -37,9 +33,8 @@ class TpColorPicker extends StatefulWidget {
     return '#${withAlpha ? argb : argb.substring(2)}';
   }
 
-  /// Parses '#RGB', '#RRGGBB', or '#AARRGGBB' (the '#' is optional, case
-  /// does not matter, surrounding whitespace is ignored). Returns null for
-  /// anything else. Colors without an alpha component are opaque.
+  /// Accepts '#RGB', '#RRGGBB', or '#AARRGGBB', with the '#' optional. Returns
+  /// null for anything else.
   static Color? parseHex(String input) {
     String value = input.trim();
     if (value.startsWith('#')) value = value.substring(1);
@@ -311,9 +306,8 @@ class _TpColorPickerState extends State<TpColorPicker> {
             autocorrect: false,
             enableSuggestions: false,
             inputFormatters: <TextInputFormatter>[
-              // Invalid characters are kept and flagged rather than
-              // silently dropped, which could turn a typo into a different
-              // valid color.
+              // Invalid characters are kept and flagged. Dropping them could
+              // turn a typo into a different valid color.
               LengthLimitingTextInputFormatter(9),
             ],
             onChanged: _onHexChanged,
@@ -325,7 +319,6 @@ class _TpColorPickerState extends State<TpColorPicker> {
   }
 }
 
-/// Current, increased, and decreased values announced for a picker control.
 class _SemanticValues {
   const _SemanticValues(this.current, this.increased, this.decreased);
 

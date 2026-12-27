@@ -1,9 +1,4 @@
-"""Calls between the web build in Chromium and other peers, over the test relay.
-
-Each test drives the app the way a user would: it copies its peer ID from
-settings, adds the other side as a contact, places or answers a call, chats,
-and hangs up. Most native peers run telepathy-cli.
-"""
+"""Calls between the web build in Chromium and other peers, over the test relay."""
 
 from __future__ import annotations
 
@@ -99,7 +94,7 @@ async def test_native_cli_calls_browser(open_app, start_cli, discovery) -> None:
 async def test_a_call_whose_prompt_fails_to_open_is_declined(
     open_app, start_cli, discovery
 ) -> None:
-    """The prompt loads its sound first. An exception there used to end the core."""
+    """The prompt loads its sound first. An exception there must not end the core."""
     cli = await start_cli("tomas-cli")
     app = await open_app("ingrid-browser")
     await _pair_with_cli(app, cli, discovery)
@@ -249,9 +244,8 @@ async def test_failed_audio_worklet_releases_the_microphone(
 
 
 async def _pair_with_waiting_winning_dial(app: WebApp, start_cli, discovery) -> NativePeer:
-    """Pairs the browser with a CLI whose own dial wins against the browser's, but waits
-    while the browser's dial carries their session. Releasing `session_connecting` lets
-    the CLI's dial replace that session."""
+    """Pairs the browser with a CLI whose winning dial is parked. Releasing
+    session_connecting lets that dial replace the session that the browser dialed."""
     browser_peer_id = await app.own_peer_id()
     cli = await start_cli("tomas-cli", sorts_before=browser_peer_id)
     await cli.command(

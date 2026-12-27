@@ -8,9 +8,8 @@ use std::collections::VecDeque;
 use tokio_util::codec::{FramedRead, LengthDelimitedCodec};
 
 /// The receiving half of a session's control stream. A deferred candidate reads ahead
-/// while it waits for promotion, and what it read is held here. Every later reader, in
-/// the idle loop, a negotiation, a direct call or a room leg, gets its messages through
-/// [`Self::next`], so nothing held can be overtaken by a message that arrived after it.
+/// while it waits for promotion. [`Self::next`] returns what it held first, so no later
+/// message overtakes it.
 pub(crate) struct ControlReader {
     frames: FramedRead<RecvStream, LengthDelimitedCodec>,
     /// Messages read before promotion, oldest first: at most an offer and the message

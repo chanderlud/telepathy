@@ -139,9 +139,7 @@ async fn start_dropped_after_its_turn_ran_still_hands_the_call_to_the_session() 
         );
     }
 
-    // The reply was never read, but the session was notified inside the turn:
-    // there is nothing left for the requester to undo, so the call goes on and
-    // the user ends it with `end_call`.
+    // The session was notified inside the turn, so the requester has nothing to undo.
     assert_eq!(
         slot.current(),
         CallSlotState::PendingOutgoing,

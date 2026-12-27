@@ -11,9 +11,7 @@ import '../../support/fake_contact.dart';
 import '../home/support/layout_harness.dart';
 import 'support/received_chat.dart';
 
-/// The narrow layout builds its chat tab only when it is first opened. A
-/// conversation that arrives during a call whose chat tab was never opened
-/// must not come back when the tab opens during a later call.
+/// The narrow layout builds its chat tab only when it is first opened.
 void main() {
   setUpAll(Harness.loadAppFont);
 

@@ -13,10 +13,8 @@ enum TpSurfaceTone {
   raised,
 }
 
-/// A rounded card with a 1 px hairline edge.
-///
-/// The edge is painted over the content without taking layout space, so a
-/// surface lays out exactly like an undecorated box of the same padding.
+/// A rounded card with a 1 px edge, painted over the content without taking
+/// layout space.
 class TpSurface extends StatelessWidget {
   const TpSurface({
     super.key,

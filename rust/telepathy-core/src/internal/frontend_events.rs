@@ -1,9 +1,5 @@
-//! Ordered delivery of frontend events that never makes the emitter wait.
-//!
-//! Resource owners (session workers, call and room controllers, the manager)
-//! hand every event for the frontend to one dispatcher task instead of
-//! awaiting the handler themselves, so a frontend that stops answering delays
-//! neither later events nor any teardown that joins those owners.
+//! Ordered delivery of frontend events that never makes the emitter wait, so that a
+//! frontend that stops answering delays neither later events nor any teardown.
 use crate::internal::SESSION_MAX_FRAME_LENGTH;
 use crate::internal::call::slot::CallId;
 use crate::internal::callbacks::EventHandler;
@@ -28,9 +24,8 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, error};
 
-/// Unanswered chat deliveries one call may have outstanding before the
-/// frontend counts as unresponsive. A frontend that answers each delivery as it
-/// arrives never has more than a handful outstanding.
+/// Unanswered chat deliveries one call may have before the frontend counts as
+/// unresponsive.
 const MAX_UNANSWERED_CHAT_MESSAGES: usize = 100;
 /// Unanswered chat bytes (text and attachments) one call may have outstanding:
 /// four maximum-size frames.
@@ -73,27 +68,20 @@ impl From<Statistics> for Observation {
     }
 }
 
-/// Delivers frontend observations from one dispatcher task, owned by the handle.
+/// Delivers frontend observations from one dispatcher task. Each callback is called and
+/// polled once in emission order, which is when the Flutter binding posts the message to
+/// Dart. A callback the frontend never answers delays nothing else.
 ///
-/// The frontend treats call, session and manager states as levels, so they must
-/// reach it in emission order. Each observation is *invoked* in that order: the
-/// callback is called and its future polled once, which is when the Flutter
-/// binding posts the message to Dart. Completion is tracked separately, so a
-/// callback the frontend never answers delays neither later observations nor
-/// the task that emitted it. A peer's newer session status abandons its older
-/// unanswered one that nobody waits for, so a stalled frontend retains one such
-/// status per peer however often the connection monitor reports it. A status
-/// emitted with [`Self::emit_and_wait`] (a dial waiting for its `Connecting`
-/// to be answered) is bounded by its waiter and is never abandoned this way.
+/// A peer's newer session status abandons its older unanswered one, so a stalled frontend
+/// retains one per peer. A status emitted with [`Self::emit_and_wait`] is kept.
 #[derive(Clone)]
 pub(crate) struct FrontendEvents {
     inner: Arc<Inner>,
 }
 
 impl FrontendEvents {
-    /// Creates the dispatcher that delivers to `on_event`. It exits once every
-    /// `FrontendEvents` handle is dropped and every delivery it started has
-    /// been answered or abandoned.
+    /// The dispatcher exits once every handle is dropped and every delivery it started
+    /// has been answered or abandoned.
     pub(crate) fn new(on_event: EventHandler) -> Self {
         let (sender, receiver) = unbounded_channel();
         let dispatcher: Dispatcher = Box::pin(dispatch(on_event, receiver).in_current_span());
@@ -173,13 +161,10 @@ impl FrontendEvents {
         receiver
     }
 
-    /// Delivers a chat message received on the call that owns `backlog`. The
-    /// message counts against that call's backlog until the frontend answers;
-    /// a backlog past its bound reports the frontend unresponsive through
-    /// [`ChatBacklog::overflowed`], so the call ends instead of buffering
-    /// without limit what a remote peer sends. That also abandons the call's
-    /// unanswered messages. Any other end of the call leaves them to be
-    /// delivered, because a peer can hang up right after its last message.
+    /// Delivers a chat message, which counts against its call's `backlog` until the
+    /// frontend answers. The peer decides how much it sends, so a backlog past its bound
+    /// ends the call through [`ChatBacklog::overflowed`] and abandons the unanswered
+    /// messages. After any other end of the call they are still delivered.
     pub(crate) fn chat(
         &self,
         backlog: &ChatBacklog,
@@ -282,9 +267,8 @@ impl Default for FrontendEvents {
 
 struct Inner {
     sender: UnboundedSender<Dispatch>,
-    /// The dispatcher until its first use. The handle can be built on a thread
-    /// without an async runtime (the Flutter constructor is synchronous), so the
-    /// task is spawned by the first emission, which always runs on the runtime.
+    /// The dispatcher until its first use. The Flutter constructor is synchronous and can
+    /// run without an async runtime, so the first emission spawns the task.
     unstarted: Mutex<Option<Dispatcher>>,
 }
 
@@ -464,9 +448,9 @@ async fn dispatch(on_event: EventHandler, mut receiver: UnboundedReceiver<Dispat
             biased;
             next = receiver.recv() => match next {
                 Some(Dispatch::Deliver { observation, answered, failed, mut cancellation, charge }) => {
-                    // A session status's own token: a newer status for the peer
-                    // cancels it, and so does its end, so the entry can be forgotten.
-                    // A status someone waits for keeps its delivery.
+                    // A newer status for the peer cancels this token, and so does the
+                    // status's own end, so the entry can be forgotten. A status someone
+                    // waits for keeps its delivery.
                     let mut session_token = None;
                     if let Observation::Session(_, peer) = &observation
                         && answered.is_none()
@@ -487,19 +471,17 @@ async fn dispatch(on_event: EventHandler, mut receiver: UnboundedReceiver<Dispat
                         cancellation,
                         charge,
                     );
-                    // Exempt from the task's cooperative budget: an exhausted budget
-                    // would make the first poll below return before invoking the
-                    // callback, invoking it out of order later, or never once a newer
-                    // session status supersedes it.
+                    // Exempt from the task's cooperative budget. An exhausted budget
+                    // would make the first poll below return before it invokes the
+                    // callback, which then runs out of order or never.
                     let mut delivery: Delivery<'_> = Box::pin(tokio::task::unconstrained(async move {
                         delivery.await;
                         if let Some(session_token) = session_token {
                             session_token.cancel();
                         }
                     }));
-                    // Poll once before taking the next observation, so invocations
-                    // happen in emission order even when an earlier callback is
-                    // still waiting for the frontend.
+                    // Poll once before taking the next observation, so that callbacks are
+                    // invoked in emission order.
                     if poll_fn(|cx| Poll::Ready(delivery.as_mut().poll(cx)))
                         .await
                         .is_pending()
@@ -515,9 +497,8 @@ async fn dispatch(on_event: EventHandler, mut receiver: UnboundedReceiver<Dispat
             Some(()) = in_flight.next(), if !in_flight.is_empty() => {}
         }
     }
-    // Let deliveries that are already invoked (such as the final `Stopped` or a
-    // terminal `CallEnded`) run until the frontend answers; abandonable ones end
-    // with their cancellation.
+    // Deliveries already invoked, such as the final `Stopped` or `CallEnded`, run until
+    // the frontend answers.
     while in_flight.next().await.is_some() {}
 }
 
@@ -652,9 +633,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// Video events go through the dispatcher, so they keep order with the
-    /// call states of their call, and a frontend that has not answered one
-    /// holds the next.
+    /// Video events go through the dispatcher, so they also keep order with the call
+    /// states of their call.
     #[tokio::test]
     async fn a_video_event_waits_for_the_frontend_to_answer_the_one_before() {
         let states = Arc::new(Mutex::new(Vec::new()));

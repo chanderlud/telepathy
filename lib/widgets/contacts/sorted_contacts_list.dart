@@ -4,20 +4,8 @@ import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/widgets/contacts/contacts_list.dart';
 
-/// A contacts list wrapper that memoizes contact sorting.
-///
-/// ## Why this exists
-/// `HomePage` needs to rebuild when either `SettingsController` (contacts/rooms)
-/// or `StateController` (session statuses) changes. Re-sorting contacts on every
-/// rebuild is wasteful because sorting is \(O(n log n)\).
-///
-/// This widget:
-/// - Listens to `ProfilesController` and `StateController` via provider
-/// - Caches a sorted `List<Contact>`
-/// - Only re-sorts when contacts are added/removed or session status types change
-///
-/// ## Sorting priority
-/// Connected > Connecting > Others, then alphabetical by nickname within group.
+/// Caches the sorted contacts, because [StateController] notifies far more
+/// often than their order changes.
 class SortedContactsList extends StatefulWidget {
   const SortedContactsList({super.key});
 
@@ -34,7 +22,6 @@ class _SortedContactsListState extends State<SortedContactsList> {
       ProfilesController profilesController, StateController stateController) {
     final List<Contact> contacts = profilesController.contacts.values.toList();
 
-    // sort contacts by session status then nickname
     contacts.sort((a, b) {
       final SessionStatus aStatus = stateController.sessionStatus(a);
       final SessionStatus bStatus = stateController.sessionStatus(b);
@@ -94,7 +81,6 @@ class _SortedContactsListState extends State<SortedContactsList> {
     final profilesController = context.watch<ProfilesController>();
     final stateController = context.watch<StateController>();
 
-    // Cheap change detection; only sort when inputs to ordering change
     _refreshCacheIfNeeded(profilesController, stateController, force: false);
 
     return ContactsList(

@@ -30,15 +30,6 @@ import '../../support/fake_contact.dart';
 import '../../support/microphone_permission.dart';
 import '../../support/test_page.dart';
 
-/// Fakes of the rust bridge types used by the contact/room widgets.
-///
-/// `Contact`, `Telepathy`, `SoundPlayer`, `FlutterSoundHandle`, and
-/// `ArcHost` are `RustOpaqueInterface` markers — they only require
-/// `dispose()`/`isDisposed` at runtime, the rest are abstract. The widget test
-/// exercises only the contact/room call icon's `onPressed` closure, so the fakes
-/// return no-op values for surfaces the closure does not touch. `Contact`
-/// lives in `test/support/fake_contact.dart` for reuse.
-
 class _FakeArcHost implements ArcHost {
   @override
   void dispose() {}
@@ -174,17 +165,14 @@ class _FakeStartOperation implements StartOperation {
 class _RecordingTelepathy implements Telepathy {
   final List<_FakeStartOperation> startOperations = [];
 
-  /// Completer for each prepared identity switch.
   final List<Completer<PreparedIdentitySwitch>> prepareIdentitySwitchCallers =
       [];
   final Completer<void> prepareIdentitySwitchEntered = Completer<void>();
 
-  /// Completer for the most recent `startCall`. The test owns the
-  /// completion timing so it can drive the race against a rebuild.
+  /// The test completes these, so that it can race them against a rebuild.
   final List<Completer<int?>> startCallCallers = [];
   final List<Contact> startCallContacts = [];
 
-  /// Completer for the most recent `joinRoom`.
   final List<Completer<int?>> joinRoomCallers = [];
   final List<List<String>> joinRoomMemberStrings = [];
   int endCallCalls = 0;
@@ -223,7 +211,6 @@ class _RecordingTelepathy implements Telepathy {
     return completer.future;
   }
 
-  // Remaining members satisfy the abstract bridge surface.
   @override
   Future<void> audioTest() async {}
   @override
@@ -369,9 +356,7 @@ class _PreparedIdentitySwitch implements PreparedIdentitySwitch {
   bool get isDisposed => false;
 }
 
-/// Stub the `flutter/assets` channel so `readSeaBytes` resolves to an empty
-/// payload. The fake SoundPlayer ignores its input, and `rootBundle.clear()` in
-/// `tearDown` drops the cache before the next case.
+/// Resolves the outgoing ringtone to an empty payload.
 void _stubOutgoingRingtone(WidgetTester tester) {
   TestWidgetsFlutterBinding.ensureInitialized();
   tester.binding.defaultBinaryMessenger.setMockMessageHandler(
@@ -382,9 +367,8 @@ void _stubOutgoingRingtone(WidgetTester tester) {
   );
 }
 
-/// AssetBundle that resolves `.svg` requests to the minimal well-formed SVG; the
-/// binary messenger stub returns empty ByteData for the ringtone. Without this
-/// fallback the SVG parser throws "Invalid SVG data" while the widgets build.
+/// The SVG parser throws on the empty payload of [_stubOutgoingRingtone], so
+/// `.svg` requests get a minimal SVG.
 class _SvgAwareAssetBundle extends CachingAssetBundle {
   @override
   Future<ByteData> load(String key) async {
@@ -438,17 +422,12 @@ void _markContactConnected(StateController controller, Contact contact) {
 }
 
 Future<void> _flushAsync(WidgetTester tester) async {
-  // Drain pending microtasks/futures so post-rebuild assertions observe the
-  // resumed state.
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 16));
 }
 
-/// Seeds a minimal profile and returns an initialized controller.
-///
-/// `RoomWidget` reads `profilesController` while building, which throws
-/// unless `init()` has run.
-/// Must be called after the mock storage/preferred platforms are installed.
+/// `RoomWidget` reads the controller while building, which throws before
+/// `init()` has run. Call this after the mock storage is installed.
 Future<ProfilesController> _seededProfilesController() async {
   const String profileId = 'call-target-test-profile';
   const FlutterSecureStorage storage = FlutterSecureStorage();
@@ -877,7 +856,6 @@ void main() {
           reason: 'connecting call must be observed by the callback gate');
       expect(find.bySemanticsLabel('End call icon'), findsOneWidget);
 
-      // main.dart invokes this existing controller cleanup for remote CallEnded.
       stateController.endOfCall();
       expect(stateController.callLifecycle, CallLifecycle.ending,
           reason: 'pending start request owns cleanup until it settles');
@@ -931,8 +909,6 @@ void main() {
         ),
       );
 
-      // Tap Alice's phone icon. The closure captures `target = alice`, registers
-      // pending, and suspends on `await telepathy.startCall(contact: target)`.
       await tester.tap(_callButton);
       await tester.pump();
 
@@ -941,8 +917,7 @@ void main() {
       expect(telepathy.startCallContacts, hasLength(1));
       expect(telepathy.startCallContacts.single, same(alice));
 
-      // Mid-flight swap: stable key so Flutter reuses the same State object;
-      // the closure still references the captured `target = alice`.
+      // The same key, so Flutter reuses the State object.
       await tester.pumpWidget(
         _harness(
           stateController: stateController,
@@ -987,9 +962,7 @@ void main() {
       const aliceKey = ValueKey<String>('call-target-row-alice');
       const bobKey = ValueKey<String>('call-target-row-bob');
 
-      // Render both fixtures so each has its own State object — exercises the
-      // production tree where captured-target semantics prevent a second tap
-      // from hijacking the first.
+      // Each row has its own State object, as in the production list.
       await tester.pumpWidget(
         _harness(
           stateController: stateController,
@@ -1280,7 +1253,6 @@ void main() {
         ),
       );
 
-      // Tap Alpha's phone icon.
       await tester.tap(_callButton);
       await tester.pump();
 
@@ -1293,8 +1265,6 @@ void main() {
           ],
           reason: 'captured room\'s peer ids must be used for joinRoom');
 
-      // Mid-flight swap: stable key so Flutter reuses the same State object;
-      // the in-flight closure still references the captured `target = alpha`.
       await tester.pumpWidget(
         _harness(
           stateController: stateController,
@@ -1623,7 +1593,6 @@ void main() {
         ),
       );
 
-      // The mute button exposes no semantics label; find it by its icon.
       await tester.tap(buttonOf(svgIcon('Microphone')));
       await tester.pump();
 
@@ -1659,7 +1628,6 @@ void main() {
         ),
       );
 
-      // The deafen button exposes no semantics label; find it by its icon.
       await tester.tap(buttonOf(svgIcon('Speaker')));
       await tester.pump();
 
@@ -1680,10 +1648,7 @@ void main() {
     testWidgets(
         'distinct contact / room identities produce distinct '
         '`ValueKey` strings', (WidgetTester tester) async {
-      // `lib/widgets/contacts/contacts_list.dart` keys entries by
-      // `'contact:${contact.id()}'` and `'room:${room.id}'`. Distinct
-      // fixtures must produce distinct keys so Flutter does not reuse
-      // a State object for a different list item.
+      // Must match the keys in `lib/widgets/contacts/contacts_list.dart`.
       const aliceKey = ValueKey<String>('contact:contact-alice-id');
       const bobKey = ValueKey<String>('contact:contact-bob-id');
       const alphaKey = ValueKey<String>('room:room-alpha');
@@ -1746,9 +1711,6 @@ void main() {
         ),
       );
 
-      // Mark alice as pending so the lifecycle-lock engages. The deferred
-      // `startCall` future is left un-settled; the target must remain
-      // editable-rejecting until the lifecycle returns to idle.
       final StartOperation operation = telepathy.newStartOperation();
       stateController.setPendingContact(alice, operation);
       await tester.pump();
@@ -1883,9 +1845,8 @@ void main() {
       await tester.tap(find.text('Alpha Room'));
       await tester.pumpAndSettle();
 
-      // The TextInput itself is disabled, but Save is also gated so a stale
-      // controller value (or a third-party input event) cannot rename the
-      // room out from under the in-flight join.
+      // Save is gated too, because a stale controller value could otherwise
+      // rename the room.
       await tester.tap(find.text('Save'));
       await tester.pumpAndSettle();
 

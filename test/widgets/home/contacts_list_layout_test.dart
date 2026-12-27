@@ -10,11 +10,6 @@ import '../../support/control_finders.dart';
 import '../../support/fake_contact.dart';
 import 'support/layout_harness.dart';
 
-/// Contacts-list layout regressions from
-/// https://github.com/chanderlud/telepathy/issues/58 and review follow-ups.
-///
-/// Pins: whole-number item counts per geometry (no fat/clipped rows),
-/// spinner size, header/pill behavior, and flush-right row buttons.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -34,9 +29,7 @@ void main() {
   testWidgets(
       'wide compact height shows 3 rows that exactly fill the '
       'viewport (no fat rows)', (WidgetTester tester) async {
-    // Regression: the wide + compact-height layout dropped to 2 items via
-    // the compact flag even though its taller cap fits 3, stretching each
-    // row to fill the space.
+    // The compact flag alone would pick two rows here, although three fit.
     final harness = await Harness.create();
     harness.addContact(FakeContact(id: 'c1', contactNickname: 'Profile 3'));
     harness
@@ -77,7 +70,7 @@ void main() {
 
   testWidgets('tall narrow layout shows 3 rows with no clipping',
       (WidgetTester tester) async {
-    // Regression: the third row was clipped when itemExtent was floored.
+    // A floored itemExtent would clip the third row.
     final harness = await Harness.create();
     harness.addContact(FakeContact(id: 'c1', contactNickname: 'Profile 3'));
     harness
@@ -98,9 +91,8 @@ void main() {
   testWidgets(
       'connecting spinner keeps its size at the narrow layout '
       'breakpoint', (WidgetTester tester) async {
-    // Issue #58 case 3: 620px canvas picks the narrow branch from the
-    // padded width while MediaQuery still reports "wide" — a mismatch that
-    // used to leave the spinner row only 34px tall.
+    // At 620 px the padded width picks the narrow layout, while MediaQuery
+    // still reports a wide window.
     final harness = await Harness.create();
     final contact = FakeContact(id: 'c1', contactNickname: 'Profile 3');
     harness.addContact(contact);
@@ -125,7 +117,6 @@ void main() {
   testWidgets(
       'semi-narrow two-column layout with an active call does not '
       'overflow and keeps buttons flush right', (WidgetTester tester) async {
-    // Issue #58 case 1: the contact row and header overflowed on the right.
     final harness = await Harness.create();
     final contact = FakeContact(id: 'contact-1', contactNickname: 'Profile 2');
     harness.addContact(contact);
@@ -198,9 +189,7 @@ void main() {
   });
 }
 
-/// Asserts every end-call button in the contacts list sits flush against
-/// its row's right padding (card padding 12 + item margin 6 + item
-/// padding 10 = 28).
+/// The expected gap is card padding 12 + item margin 6 + item padding 10 = 28.
 void expectRowButtonsFlushRight(WidgetTester tester) {
   final cardRight = tester.getRect(find.byType(ContactsList)).right;
   final buttons = buttonOf(find.bySemanticsLabel('End call icon'));

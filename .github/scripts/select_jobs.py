@@ -1,16 +1,7 @@
 #!/usr/bin/env python3
-"""Selects the CI jobs a change needs. docs/CI.md explains the rules.
+"""Selects the CI jobs a change needs, or every job when no branch is given.
 
-Usage:
-  select_jobs.py          select every job
-  select_jobs.py BRANCH   select the jobs for the files HEAD changes since it left
-                          BRANCH
-  select_jobs.py BRANCH --pull-request NUMBER
-                          the same, or no job if the pull request is labelled
-                          "skip ci"
-
-Prints the selection. In GitHub Actions it also writes the job summary and the
-"jobs" and "flutter_builds" outputs that ci.yml reads.
+docs/CI.md explains the rules. ci.yml reads the "jobs" and "flutter_builds" outputs.
 """
 
 from __future__ import annotations
@@ -62,10 +53,9 @@ ALL_TARGETS = frozenset(build["target"] for build in FLUTTER_BUILDS)
 
 @dataclass(frozen=True)
 class Rule:
-    """The checks for paths matching any pattern. A "*" also matches "/".
+    """The checks for paths matching any pattern, in which "*" also matches "/".
 
-    flutter_targets implies the build_flutter and smoke jobs, and browser_tests
-    implies the web build it downloads, so rules leave those out.
+    Rules leave out the jobs and the web build that Selection.add derives.
     """
 
     patterns: tuple[str, ...]
@@ -204,10 +194,8 @@ def select_everything() -> Selection:
 
 
 def changed_files(branch: str) -> list[str]:
-    # Three dots compare with the commit where HEAD left the branch, so later
-    # commits on the branch do not count as changes.
-    # --no-renames lists a moved file under its old path as well as its new one,
-    # so the area it left is still checked.
+    # Three dots leave out later commits on the branch. --no-renames also lists a
+    # moved file under its old path, so the area it left is still checked.
     diff = subprocess.run(
         ["git", "diff", "--name-only", "--no-renames", "-z", f"{branch}...HEAD"],
         check=True,
@@ -220,8 +208,7 @@ def changed_files(branch: str) -> list[str]:
 def pull_request_labels(number: str) -> list[str]:
     """Reads the current labels from the GitHub API.
 
-    The event payload misses labels added right after the pull request was
-    opened, and a re-run replays the payload of the first run.
+    The event payload misses later labels, and a re-run replays the first payload.
     """
     api = os.environ["GITHUB_API_URL"]
     repository = os.environ["GITHUB_REPOSITORY"]

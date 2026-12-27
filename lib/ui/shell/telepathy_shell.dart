@@ -1,13 +1,8 @@
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/ui/ui.dart';
 
-/// The app root without window or backend lifecycle: navigator, theme, text
-/// defaults, scrolling, and the toast host. Widget tests pump this directly,
-/// because TelepathyApp talks to the native window manager.
-///
-/// Built on [WidgetsApp]: every page is a [TpPageRoute] on the app
-/// background, text defaults to the theme's base style, and the accent
-/// animates when the user changes it.
+/// The app root without window or backend lifecycle. Widget tests pump it
+/// directly, because TelepathyApp talks to the native window manager.
 class TelepathyShell extends StatelessWidget {
   const TelepathyShell({
     super.key,

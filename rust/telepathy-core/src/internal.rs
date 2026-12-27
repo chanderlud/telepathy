@@ -1,5 +1,4 @@
 pub mod call;
-/// callback traits shared by FRB and native frontends
 pub mod callbacks;
 mod directory;
 pub mod error;
@@ -55,27 +54,20 @@ use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::timeout;
 
-/// Upper bound on how long `TelepathyHandle::end_call` will wait for the call
-/// slot to be released before returning. Long enough to absorb controller
-/// teardown latency under load, short enough that a controller stuck on a
-/// parked frontend callback cannot hang the public API.
+/// Bounds how long `TelepathyHandle::end_call` waits for the call slot, so that a stuck
+/// controller cannot hang the public API.
 const END_CALL_SLOT_RELEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long a callee keeps an offer open, from when it first receives the
 /// `Hello`. The callee decides expiry and tells the caller.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How much longer than the callee a caller waits for an answer, measured from
-/// its first `Hello` write. It covers the `Hello`'s transit to the callee and the
-/// expiry `Reject`'s way back, so expiry is normally decided by the callee.
+/// How much longer than the callee a caller waits, from its first `Hello` write. It
+/// covers the transit both ways, so that the callee normally decides expiry.
 const OFFER_ANSWER_MARGIN: Duration = Duration::from_secs(2);
 
 /// How often to keep-alive iroh session streams
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
-/// the protocol identifier for Telepathy sessions
-/// Version 2 replaced the screenshare header with versioned video envelopes.
-/// Version 3 names the offer in every answer (`HelloAck`, `Reject`, `Busy`) and
-/// adds the caller's `Withdraw`.
 const ALPN: &[u8] = b"telepathy/session/3";
 /// Maximum allowed size for a single length-delimited control/message frame on the session stream.
 /// Attachments larger than this require a separately bounded or streamed transport.
@@ -91,7 +83,6 @@ pub struct TelepathyHandle<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    /// Desired identity and contacts, revision and stop signal.
     runtime: Arc<RuntimeIntent>,
     /// Authoritative global call-slot guard covering negotiation and active calls.
     call_slot: CallSlot,
@@ -178,8 +169,7 @@ where
         self.manager.join().await;
     }
 
-    /// The call slot, for observing which call owns it. Acquisition and release
-    /// stay with the owners inside the crate.
+    /// The call slot, for observing which call owns it.
     pub fn call_slot(&self) -> &CallSlot {
         &self.call_slot
     }
@@ -200,17 +190,13 @@ where
         self.rooms.current_generation().await
     }
 
-    /// Spawns the manager (if needed) and blocks until the runtime revision is
-    /// applied. Production bindings call the non-blocking `start_manager` and
-    /// observe `ManagerState::Active` via callbacks; this is retained for
-    /// callers that need the synchronous readiness guarantee.
+    /// Starts the manager if needed and waits until the runtime revision is applied.
     pub async fn start_manager_and_wait(&self) -> Result<()> {
         self.manager
             .start_and_wait(&self.sessions, &self.directories)
             .await
     }
 
-    /// Tries to start a session for a contact
     pub async fn start_session(&self, contact: &Contact) {
         if let Err(error) = self.try_start_session(contact).await {
             warn!(event = "start_session_identity_switch_blocked", error = %error);
@@ -227,19 +213,14 @@ where
         self.call_slot.answer(CallId(prompt_id), accept)
     }
 
-    /// Attempts to start a call through an existing session.
-    ///
-    /// [operation] is scoped to this request: a cancellation observed before
-    /// the directory turn that starts the call is a successful no-op. After
-    /// that turn the session owns the call, and the user ends it with
-    /// [`Self::end_call`].
+    /// Starts a call through an existing session and returns its id.
     pub async fn start_call(&self, contact: &Contact) -> Result<Option<u32>> {
         self.start_call_with_operation(contact, &CancellationToken::new())
             .await
     }
 
-    /// Attempts to start a call and observes cancellation for this operation. Returns the id
-    /// of the call, or nothing when the operation was cancelled first.
+    /// Starts a call unless `operation` is cancelled first, which returns `None`. Once
+    /// the directory turn that starts the call has run, `operation` no longer ends it.
     pub async fn start_call_with_operation(
         &self,
         contact: &Contact,
@@ -248,9 +229,8 @@ where
         if operation.is_cancelled() {
             return Ok(None);
         }
-        // After shutdown no session or pending attempt can still become
-        // callable. A readiness wait interrupted in progress retains its
-        // distinct RuntimeManagerStopped outcome.
+        // After shutdown nothing can become callable. A readiness wait that shutdown
+        // interrupts reports RuntimeManagerStopped instead.
         if self.runtime.stop_manager.is_cancelled() {
             return Err(ErrorKind::NoSessionForContact.into());
         }
@@ -265,9 +245,8 @@ where
             return Ok(None);
         }
 
-        // The web build opens the microphone before the turn, which installs it,
-        // so the session never sets up a call without it. A start the slot
-        // obviously refuses never opens it.
+        // The web build opens the microphone before the directory turn, so a start that
+        // the slot obviously refuses must not open it.
         #[cfg(target_family = "wasm")]
         {
             let snapshot = self.call_slot.snapshot();
@@ -287,8 +266,6 @@ where
             input = self.devices.stage_call_input() => input?,
         };
 
-        // One directory turn validates the current session, acquires or matches
-        // the slot and notifies the session with that slot generation.
         loop {
             match directory
                 .start_call(contact.peer_id, operation.clone(), input.clone())
@@ -330,7 +307,7 @@ where
         }
     }
 
-    /// Ends the current audio test, room, or call in that order
+    /// Ends the current audio test, room or call.
     pub async fn end_call(&self) {
         self.end_owner(self.call_slot.snapshot()).await;
     }
@@ -360,14 +337,8 @@ where
             return;
         }
 
-        // Bounded fallback: a controller parked on a stalled frontend callback
-        // (or any other path that cannot observe `end_call`/`stop_session`)
-        // would otherwise keep the slot non-idle forever. `wait_for_release`
-        // itself is generation-safe — it returns once the slot is Idle OR a
-        // newer generation replaces `owner` — so a timeout elapsed here means
-        // the slot is genuinely stuck on the same owner. Return anyway so the
-        // public API stays responsive; the controller will finish teardown
-        // asynchronously once its callback is abandoned.
+        // A stuck controller would keep the slot busy forever. Return anyway, and let it
+        // finish its teardown in the background.
         if timeout(
             END_CALL_SLOT_RELEASE_TIMEOUT,
             self.call_slot.wait_for_release(owner),
@@ -385,7 +356,6 @@ where
         }
     }
 
-    /// The only entry point into participating in a room.
     pub async fn join_room(&self, member_strings: Vec<String>) -> Result<Option<u32>> {
         self.join_room_with_operation(member_strings, &CancellationToken::new())
             .await
@@ -414,7 +384,6 @@ where
         self.room_joins.join(member_strings, operation).await
     }
 
-    /// Restarts the session manager
     pub async fn restart_manager(&self) -> Result<()> {
         self.begin_manager_restart()?.applied().await
     }
@@ -473,7 +442,6 @@ where
             .await
     }
 
-    /// shuts down the entire rust backend
     pub async fn shutdown(&self) {
         // Seal room registration before draining the controllers. The manager
         // owns the session drain and must signal Stopped before starting it.
@@ -481,9 +449,7 @@ where
         self.rooms.cancel_unpublished();
         self.wait_for_manager_exit().await;
         self.room_joins.join_controllers().await;
-        // Room controllers emit their terminal state after cleanup, so this runs
-        // last. It proves every observation was handed to the frontend, never that
-        // the frontend answered one.
+        // Room controllers emit their terminal state after cleanup, so this runs last.
         self.events.flush_invocations().await;
         info!("shutdown complete");
     }
@@ -496,19 +462,16 @@ where
         Ok(())
     }
 
-    /// Records a contact that was added or changed: it is admitted when it
-    /// connects, and messages use its current name. [`Self::stop_session`] is the
-    /// way back.
+    /// Records an added or changed contact without dialing it. [`Self::stop_session`] is
+    /// the way back.
     pub fn update_contact(&self, contact: &Contact) {
         self.runtime.update_contact(contact.clone());
     }
 
-    /// Retires one contact (called when it is deleted). Its session, dial,
-    /// accept and pending call end; every other session, including a call with
-    /// another peer, keeps running, and the runtime is not replaced.
+    /// Ends the session, dial, accept and pending call of a deleted contact. Every other
+    /// session keeps running and the runtime is not replaced.
     pub async fn stop_session(&self, contact: &Contact) {
         self.runtime.retire_contact(contact.peer_id);
-        // clear volume cache entry for contact
         if let Err(error) = self.audio.reset_peer_output_volume(&contact.peer_id) {
             error!("reset_peer_output_volume failed: {}", error);
         }
@@ -523,11 +486,8 @@ where
         self.rooms.request_reconcile();
     }
 
-    /// Runs an audio test until `end_call` ends it.
-    ///
-    /// The test is registered when this is called, before the returned future
-    /// first runs, so an `end_call` that follows the request stops it even
-    /// while the test is still waiting for the runtime or has not been polled.
+    /// Runs an audio test until `end_call` ends it. The test is registered before the
+    /// returned future first runs, so `end_call` also stops one that has not been polled.
     pub fn audio_test(&self) -> impl Future<Output = Result<()>> + use<H> {
         let registration = self.audio.register_audio_test();
         let runtime = Arc::clone(&self.runtime);
@@ -619,11 +579,9 @@ where
         }
     }
 
-    /// Sends a chat message to the peer of the active direct call.
-    ///
-    /// Without a live call with the receiver this returns
-    /// [`ErrorKind::NoActiveCall`] instead of queueing the message for a later
-    /// call, and a send waiting for capacity fails the same way when the call ends.
+    /// Sends a chat message to the peer of the active direct call. Fails with
+    /// [`ErrorKind::NoActiveCall`] without a live call with the receiver, also when the
+    /// call ends while the send waits for capacity.
     pub async fn send_chat(&self, message: &mut ChatMessage) -> Result<()> {
         self.call_ports.send_chat(message).await
     }
@@ -709,7 +667,6 @@ where
         *self.audio.output_device.lock().await = device_id;
     }
 
-    /// Lists the input and output devices
     pub fn list_devices(&self) -> Result<(Vec<AudioDevice>, Vec<AudioDevice>)> {
         let device_list = self.devices.list()?;
         Ok((

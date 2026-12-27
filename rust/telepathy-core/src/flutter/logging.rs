@@ -46,10 +46,9 @@ pub enum FrontendLogLevel {
     Error,
 }
 
-/// Appends to the current day's trace file until it reaches
-/// [MAX_TRACE_FILE_LENGTH], then drops records until the next day. The appender
-/// limits only how many files it keeps, and a peer decides how many records its
-/// messages cause.
+/// Appends to the day's trace file until it reaches [MAX_TRACE_FILE_LENGTH], then drops
+/// records until the next day. A peer decides how many records its messages cause, and
+/// the appender limits only the number of files.
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 struct DailyTraceFile {
     appender: RollingFileAppender,
@@ -143,10 +142,8 @@ pub fn log_frontend(level: FrontendLogLevel, mut message: String) {
     }
 }
 
-/// The daily trace file below [dir], or [`None`] when no file can be created
-/// there. An iOS app's working directory is read-only, and so is the one an
-/// app started from the dock has; logging then stays on the Dart stream
-/// instead of failing the start-up.
+/// The daily trace file below `dir`, or [`None`] when it cannot be created. An iOS app
+/// and an app started from the dock have a read-only working directory.
 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
 fn rolling_file_appender(dir: impl AsRef<Path>) -> Option<DailyTraceFile> {
     let directory = dir.as_ref().join(TRACE_DIRECTORY);

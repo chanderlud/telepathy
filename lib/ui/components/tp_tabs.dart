@@ -13,11 +13,8 @@ class TpTab {
   final String label;
 }
 
-/// Icon tabs over swipeable pages.
-///
-/// The header is 48 px tall: equal-width tabs with a 3 px accent bar that
-/// slides under the selected icon as the pages move. Left and Right arrow
-/// keys move between tabs while one is focused.
+/// Icon tabs over swipeable pages. Left and Right arrow keys move between tabs
+/// while one is focused.
 class TpTabs extends StatefulWidget {
   const TpTabs({
     super.key,

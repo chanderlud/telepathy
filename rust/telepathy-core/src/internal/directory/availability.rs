@@ -3,16 +3,14 @@ use iroh::PublicKey;
 use std::collections::HashMap;
 use tokio::sync::oneshot;
 
-/// Counts one inbound connection against a peer's direct attempt until
-/// dropped. The directory registered a completion when it issued the lease and
-/// observes the drop there, without the lease sending anything.
+/// Counts one inbound connection against a peer's direct attempt until dropped. The
+/// directory observes the drop, so the lease sends nothing.
 pub(crate) struct IncomingCandidateLease {
     pub(super) _held: oneshot::Sender<()>,
 }
 
-/// Per-peer attempt bookkeeping. A call waits for a session only while the
-/// peer's current direct attempt, or an inbound candidate handed off from it,
-/// can still publish one.
+/// A call waits for a session only while the peer's direct attempt, or an inbound
+/// candidate handed off from it, can still publish one.
 #[derive(Default)]
 pub(crate) struct Availability {
     peers: HashMap<PublicKey, PeerAvailability>,

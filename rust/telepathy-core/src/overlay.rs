@@ -57,16 +57,12 @@ pub struct Overlay {
     #[cfg(windows)]
     _window: Arc<AtomicUsize>,
 
-    /// whether the overlay is enabled
     enabled: Arc<AtomicBool>,
 
-    /// whether the overlay is visible
     visible: Arc<AtomicBool>,
 
-    /// the x position of the overlay
     x: Arc<AtomicI32>,
 
-    /// the y position of the overlay
     y: Arc<AtomicI32>,
 
     /// the overlay window's width in pixels
@@ -75,10 +71,8 @@ pub struct Overlay {
     /// the overlay window's height in pixels
     height: Arc<AtomicI32>,
 
-    /// notifies when the window moves or resizes
     window_changed: Arc<Notify>,
 
-    /// notifies when the overlay needs to be redrawn
     redraw_overlay: Arc<Notify>,
 }
 
@@ -178,7 +172,6 @@ impl Overlay {
     }
 
     #[cfg(windows)]
-    /// controls the overlay window
     async fn controller(&self) {
         // redraw the window every second if visible & enabled
         let mut redraw = interval(Duration::from_secs(1));
@@ -192,7 +185,6 @@ impl Overlay {
             };
 
             if !self.enabled.load(Relaxed) || !self.visible.load(Relaxed) {
-                // don't do anything while the overlay is disabled or hidden
                 continue;
             }
 
@@ -202,12 +194,10 @@ impl Overlay {
                 self.redraw();
             }
 
-            // prevents anything from happening too fast
             ratelimit.tick().await;
         }
     }
 
-    /// show the overlay window irrespective of platform
     pub fn show(&self) {
         let visible = self.visible.swap(true, Relaxed);
 
@@ -215,14 +205,11 @@ impl Overlay {
             return;
         }
 
-        // show the overlay
         self._show();
-        // update the overlay
         self.redraw_overlay.notify_one();
         self.window_changed.notify_one();
     }
 
-    /// show the overlay on windows
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
     #[cfg(windows)]
     fn _show(&self) {
@@ -233,12 +220,10 @@ impl Overlay {
         }
     }
 
-    /// non-windows platforms don't have an overlay
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
     #[cfg(not(windows))]
     fn _show(&self) {}
 
-    /// hide the overlay window irrespective of platform
     pub fn hide(&self) {
         let visible = self.visible.swap(false, Relaxed);
 
@@ -249,7 +234,6 @@ impl Overlay {
         self._hide();
     }
 
-    /// hide the overlay on windows
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
     #[cfg(windows)]
     fn _hide(&self) {
@@ -260,12 +244,10 @@ impl Overlay {
         }
     }
 
-    /// non-windows platforms don't have an overlay
     #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
     #[cfg(not(windows))]
     fn _hide(&self) {}
 
-    /// move and resize the overlay window
     pub fn move_overlay(&self, x: i32, y: i32, width: i32, height: i32) {
         let old_x = self.x.swap(x, Relaxed);
         let old_y = self.y.swap(y, Relaxed);
@@ -277,10 +259,8 @@ impl Overlay {
         }
     }
 
-    /// internal function to move and resize the relay on windows
     #[cfg(windows)]
     fn _move_overlay(&self) {
-        // get the HWND of the overlay window
         let hwnd = HWND(self._window.load(Relaxed) as *mut _);
 
         unsafe {
@@ -295,11 +275,9 @@ impl Overlay {
         }
     }
 
-    /// non-windows platforms don't have an overlay
     #[cfg(not(windows))]
     fn _move_overlay(&self) {}
 
-    /// change the font height (size) of the overlay
     pub fn set_font_height(&self, height: i32) {
         let old_height = FONT_HEIGHT.swap(height, Relaxed);
 
@@ -308,7 +286,6 @@ impl Overlay {
         }
     }
 
-    /// change the background color of the overlay
     pub fn set_background_color(&self, background_color: u32) {
         let old_color = BACKGROUND_COLOR.swap(background_color, Relaxed);
 
@@ -317,7 +294,6 @@ impl Overlay {
         }
     }
 
-    /// change the font color of the overlay
     pub fn set_font_color(&self, font_color: u32) {
         let old_color = FONT_COLOR.swap(font_color, Relaxed);
 
@@ -326,19 +302,15 @@ impl Overlay {
         }
     }
 
-    /// redraw the overlay on windows
     #[cfg(windows)]
     fn redraw(&self) {
-        // get the HWND of the overlay window
         let hwnd = HWND(self._window.load(Relaxed) as *mut _);
 
-        // redraw the window
         unsafe {
             _ = InvalidateRect(Some(hwnd), None, true);
         }
     }
 
-    /// enable the overlay
     pub async fn enable(&self) {
         let enabled = self.enabled.swap(true, Relaxed);
 
@@ -347,7 +319,6 @@ impl Overlay {
         }
     }
 
-    /// enables the overlay on windows
     #[cfg(windows)]
     async fn _enable(&self) {
         let (rx, tx) = kanal::bounded_async(1);
@@ -364,11 +335,9 @@ impl Overlay {
         self._window.store(tx.recv().await.unwrap_or(0), Relaxed);
     }
 
-    /// non-windows platforms don't have an overlay
     #[cfg(not(windows))]
     async fn _enable(&self) {}
 
-    /// disable the overlay
     pub fn disable(&self) {
         let disabled = self.enabled.swap(false, Relaxed);
 
@@ -380,7 +349,6 @@ impl Overlay {
         self.visible.store(false, Relaxed);
     }
 
-    /// disables the overlay on windows
     #[cfg(windows)]
     fn _disable(&self) {
         let hwnd = HWND(self._window.load(Relaxed) as *mut _);
@@ -390,7 +358,6 @@ impl Overlay {
         }
     }
 
-    /// non-windows platforms don't have an overlay
     #[cfg(not(windows))]
     fn _disable(&self) {}
 

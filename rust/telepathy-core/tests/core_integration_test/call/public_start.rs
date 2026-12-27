@@ -1,10 +1,5 @@
-//! Network race audit, directory scope: the public start's directory turn.
-//!
-//! directory-1 and directory-2 were found in the provisional window of a
-//! two-turn start, which no longer exists: a start now acquires the slot and
-//! notifies the session in one turn. They stay as end-to-end guards of that
-//! turn, and C7 and C8 cover the generation tag on the start permit.
-//! See docs/findings/2026-12-18-network-race-audit/directory.md
+//! Races between a public start and the peer's offer. See
+//! docs/findings/2026-12-18-network-race-audit/directory.md
 
 use crate::common::{
     CallbackCapturingAudioHost, DEFAULT_SAMPLE_RATE, DeviceSelectionOperation,
@@ -24,12 +19,10 @@ use telepathy_core::internal::call::slot::{CallSlotSnapshot, CallSlotState};
 use telepathy_core::types::{CallState, CodecConfig, Contact};
 use tokio_util::sync::CancellationToken;
 
-/// How long a symptom the current code produces within milliseconds may take
-/// before the test accepts that it does not happen at all.
+/// How long to watch for a symptom that would appear within milliseconds.
 const SYMPTOM_WINDOW: Duration = Duration::from_secs(4);
 
-/// The negotiation deadline (`HELLO_TIMEOUT` in `internal.rs`), after which
-/// an offer nobody answered resolves on its own.
+/// `HELLO_TIMEOUT` in `internal.rs`.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Runtime workers these tests create. Every one of them is blocked while a
@@ -104,20 +97,9 @@ async fn finish_polled<F: Future>(mut future: Pin<&mut F>) -> F::Output {
     }
 }
 
-/// Coverage C8 (replaces directory-3): A taps call on B while B's own call to
-/// A is arriving, then backs out the way the app does: it cancels the start
-/// operation and then hangs up (contact_widget.dart calls endCall() after
-/// cancelCurrentStartOperation()). Whatever the interleaving of the two
-/// offers, at most one call connects on each side, B is told that its connected
-/// call ended (a local hang-up is silent on A), both slots return to idle, and
-/// neither side keeps an accept prompt open once its slot is idle.
-///
-/// directory-3 showed the failure when a start took two directory turns: B's
-/// offer matched the start's provisional generation and opened A's prompt, and
-/// the cancellation then released that generation, so the prompt stayed open
-/// on an idle slot that end_call could no longer reach. With one turn the
-/// provisional window is gone: A's start has reached A's session before B
-/// calls, so B's offer either crosses A's dial or matches it.
+/// A backs out while B's offer arrives, as the app does: it cancels the start and then
+/// hangs up. Whether B's offer crosses A's dial or matches it, no prompt may stay open on
+/// an idle slot, where `end_call` cannot reach it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn race_audit_directory_start_cancelled_while_the_peer_calls_leaves_no_prompt_on_an_idle_slot()
  {
@@ -158,9 +140,6 @@ async fn race_audit_directory_start_cancelled_while_the_peer_calls_leaves_no_pro
     client_a.telepathy.start_session(&contact_b).await;
     wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    // 1. A taps call. The start is polled once while the runtime is parked, so
-    //    it sits on its directory reply; the turn then runs and the slot names
-    //    B: pending while A dials, or already active once B's side accepted.
     let operation = CancellationToken::new();
     let mut first = Box::pin(
         client_a
@@ -185,12 +164,9 @@ async fn race_audit_directory_start_cancelled_while_the_peer_calls_leaves_no_pro
     }
     let after_start = slot(&client_a).await;
 
-    // 2. B calls A while A's start is outstanding. B's offer crosses A's dial
-    //    or matches it; any answer is acceptable here.
+    // B's offer crosses A's dial or matches it, so any answer is acceptable here.
     let b_start = client_b.telepathy.start_call(&contact_a).await;
 
-    // 3. Wait until the two offers have produced a call on A (or its end), or
-    //    A's prompt for B's offer.
     let reacted = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let states = call_state_snapshot(&states_a);
@@ -213,18 +189,14 @@ async fn race_audit_directory_start_cancelled_while_the_peer_calls_leaves_no_pro
         slot(&client_b).await
     );
 
-    // 4. A backs out: the start operation is cancelled, then the user hangs up.
     operation.cancel();
     finish_polled(first.as_mut())
         .await
         .expect("C8: a start the user cancelled reports success");
     client_a.telepathy.end_call().await;
 
-    // 5. Both sides must settle, and a prompt may stay open only while its
-    //    slot is pending for that peer. The orphan of directory-3 is a prompt
-    //    open on an idle slot, which is visible at once. B's own offer may
-    //    legitimately take its HELLO_TIMEOUT to resolve when the two offers
-    //    crossed and the transport stalls, so settling gets that long.
+    // B's own offer may take its whole `HELLO_TIMEOUT` to resolve when the two offers
+    // crossed.
     let open_prompts = |probe: &PendingAcceptProbe| {
         probe.opened.load(Relaxed) - probe.cancelled.load(Relaxed) - probe.accepted.load(Relaxed)
     };
@@ -261,7 +233,7 @@ async fn race_audit_directory_start_cancelled_while_the_peer_calls_leaves_no_pro
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    // 6. Once settled, nothing may start again on its own.
+    // Once settled, nothing may start again on its own.
     if failure.is_none() {
         let prompts_before = (
             accept_probe_a.opened.load(Relaxed),
@@ -314,8 +286,7 @@ async fn race_audit_directory_start_cancelled_while_the_peer_calls_leaves_no_pro
         connected_a, connected_b,
         "C8: a direct call connects on both sides or neither: A={calls_a:?}, B={calls_b:?}"
     );
-    // A hung up itself, which is silent on the hanging-up side; the peer must
-    // learn that its connected call ended.
+    // A hang-up is silent on the side that hangs up.
     if connected_b == 1 {
         assert!(
             matches!(calls_b.last(), Some(CallState::CallEnded(..))),
@@ -331,14 +302,9 @@ async fn race_audit_directory_start_cancelled_while_the_peer_calls_leaves_no_pro
     }
 }
 
-/// Coverage C7: a public start that matches the peer's offer after the user
-/// already answered its prompt must not leave a start permit behind. A's
-/// accepted negotiation is held in call setup by the InputSampleRateGate,
-/// where the slot is still pending for B but no prompt consumes a start any
-/// more. A permit stored there outlives the call, and A's idle loop places a
-/// new call to B once B hangs up.
-///
-/// Expected: after B hangs up, A stays idle and B is not prompted again.
+/// The gate holds A's accepted negotiation in call setup, where the slot is still pending
+/// for B but no prompt consumes a start any more. A start permit stored there would place
+/// a new call once B hangs up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn race_audit_directory_start_matching_an_answered_prompt_places_no_call_after_hang_up() {
     init_test_tracing();
@@ -394,8 +360,6 @@ async fn race_audit_directory_start_matching_an_answered_prompt_places_no_call_a
     client_a.telepathy.start_session(&contact_b).await;
     wait_for_sessions(&client_a, &contact_b, &client_b, &contact_a).await;
 
-    // 1. B calls A and A answers. A's accepted negotiation parks in call setup
-    //    with the slot still pending for B.
     client_b
         .telepathy
         .start_call(&contact_a)
@@ -418,22 +382,18 @@ async fn race_audit_directory_start_matching_an_answered_prompt_places_no_call_a
         "C7 precondition: the answered offer is still pending while A sets up the call"
     );
 
-    // 2. A taps call on B while the answer is being set up. The start matches
-    //    the pending offer, which is already on its way to a call.
     client_a
         .telepathy
         .start_call(&contact_b)
         .await
         .expect("C7: a start that matches B's answered offer must not fail");
 
-    // 3. Setup completes and the call connects.
     setup_gate_a.release();
     wait_for_connected(&states_a, "C7 A (callee)").await;
     wait_for_connected(&states_b, "C7 B (caller)").await;
 
-    // 4. B hangs up. A's call must end, then A must stay idle and B must not be
-    //    prompted again. A stale permit fires as soon as A's idle loop resumes,
-    //    so B's prompt count is checked on every poll.
+    // A stale permit fires as soon as A's idle loop resumes, so every poll checks B's
+    // prompts.
     let prompts_before = accept_probe_b.opened.load(Relaxed);
     client_b.telepathy.end_call().await;
     let mut symptom = None;

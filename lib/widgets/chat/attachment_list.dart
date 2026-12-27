@@ -3,7 +3,6 @@ import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
 
-/// Renders the attachments of a message.
 class AttachmentList extends StatelessWidget {
   final List<ChatAttachment> attachments;
   final void Function(Offset position, File? file) onShowAttachmentMenu;

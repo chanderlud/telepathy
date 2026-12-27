@@ -15,9 +15,8 @@ import '../home/support/layout_harness.dart';
 
 const int _mebibyte = 1024 * 1024;
 
-/// Another application fills the clipboard, so neither the number of images
-/// nor their size is Telepathy's to choose. A paste must leave no more in the
-/// composer than one message can carry.
+/// Another application fills the clipboard, so a paste can hold any number of
+/// images of any size.
 void main() {
   late ChatStateController chat;
   late ChatInputController input;
