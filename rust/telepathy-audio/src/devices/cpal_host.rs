@@ -5,9 +5,9 @@ use crate::devices::{AudioDeviceList, AudioHost, DeviceError, device_to_info};
 use crate::internal::traits::{AudioInput, RingBufferInput};
 use crate::internal::traits::{AudioOutput, RingBufferOutput, ring_frames};
 use crate::internal::utils::{hann_fade_in, hann_fade_out};
+use crate::io::StreamErrorCallback;
 #[cfg(not(target_family = "wasm"))]
 use crate::io::input::RingBufferSender;
-use crate::io::{SendStream, StreamErrorCallback};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, DeviceId, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
 use rtrb::chunks::ChunkError;
@@ -61,7 +61,7 @@ impl fmt::Debug for CpalAudioHost {
 
 impl AudioHost for CpalAudioHost {
     type InputStream = Stream;
-    type OutputStream = SendStream;
+    type OutputStream = Stream;
 
     fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
         let input_devices = self
@@ -301,7 +301,7 @@ impl AudioHost for CpalAudioHost {
             }
         };
 
-        stream.0.play().map_err(|source| DeviceError::StreamPlay {
+        stream.play().map_err(|source| DeviceError::StreamPlay {
             direction: DeviceDirection::Output,
             source,
         })?;
@@ -461,7 +461,7 @@ fn build_output_stream_with_format<T>(
     mut output_consumer: Consumer<f32>,
     output_channels: usize,
     mut error_callback: Option<StreamErrorCallback>,
-) -> Result<SendStream, DeviceError>
+) -> Result<Stream, DeviceError>
 where
     T: Sample + SizedSample + FromSample<f32> + Send + 'static,
 {
@@ -572,7 +572,7 @@ where
             source,
         })?;
 
-    Ok(SendStream(stream))
+    Ok(stream)
 }
 
 #[cfg(test)]
@@ -755,7 +755,7 @@ mod tests {
     }
     /// Plays `samples` through a stereo device until the source closes, so all of them
     /// are in the ring when this returns.
-    fn open_playback(device: &ScriptedDevice, samples: &[i16]) -> AudioOutputHandle<SendStream> {
+    fn open_playback(device: &ScriptedDevice, samples: &[i16]) -> AudioOutputHandle<Stream> {
         let (sender, receiver) = mpsc::channel();
         let (ended, processor_end) = mpsc::channel();
         let output = AudioOutputBuilder::new()
