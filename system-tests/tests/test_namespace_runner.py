@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import os
 import subprocess
 from pathlib import Path
@@ -526,3 +527,46 @@ def test_given_direct_runner_execution_when_no_launcher_identity_then_imports_an
 
     assert result.returncode == 2
     assert "TELEPATHY_HOST_UID is missing" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "launcher", ["run-in-user-namespace.sh", "run-privileged.sh", "browser/run.sh"]
+)
+def test_launcher_that_finds_the_lock_held_creates_nothing(tmp_path: Path, launcher: str) -> None:
+    """A caller waits for the lock by starting the launcher again and again."""
+    if launcher == "run-privileged.sh" and os.geteuid() == 0:
+        pytest.skip("the privileged launcher refuses to start as root")
+
+    commands = tmp_path / "commands"
+    commands.mkdir()
+    for command in ("cargo", "docker", "python3", "sudo", "slirp4netns", "unshare"):
+        _write_fake_command(commands / command, "exit 0")
+    _write_fake_command(commands / "sysctl", "echo 0")
+    home = tmp_path / "home"
+    (home / ".cache").mkdir(parents=True)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    with (home / ".cache" / "telepathy-system-tests.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = subprocess.run(
+            [str(Path(__file__).parents[1] / launcher), "python3", "-m", "pytest"],
+            env=os.environ
+            | {
+                "PATH": f"{commands}:{os.environ['PATH']}",
+                "HOME": str(home),
+                "TMPDIR": str(scratch),
+                "SYSTEM_TEST_ARTIFACTS_DIR": str(tmp_path / "artifacts"),
+                "BROWSER_TEST_ARTIFACTS_DIR": str(tmp_path / "artifacts"),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+
+    assert result.returncode == 2, result.stderr
+    assert "another discovery Compose run holds" in result.stderr
+    assert list(scratch.iterdir()) == []
+    assert list((tmp_path / "artifacts").glob("run-*")) == []
+

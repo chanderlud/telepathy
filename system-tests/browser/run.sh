@@ -12,11 +12,6 @@ if [[ "$#" -eq 0 ]]; then
   exit 2
 fi
 
-ARTIFACTS_PARENT="${BROWSER_TEST_ARTIFACTS_DIR:-${SCRIPT_DIR}/artifacts}"
-mkdir -p "${ARTIFACTS_PARENT}"
-RUN_ROOT="$(mktemp -d "${ARTIFACTS_PARENT}/run-XXXXXX")"
-STATE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/telepathy-browser-tests-XXXXXX")"
-
 # Under the home directory, where another account cannot create the file first.
 LOCK_FILE="${HOME}/.cache/telepathy-system-tests.lock"
 mkdir -p "${HOME}/.cache"
@@ -25,6 +20,11 @@ if ! flock -n 9; then
   printf 'browser tests failed: another discovery Compose run holds %s.\n' "${LOCK_FILE}" >&2
   exit 2
 fi
+
+ARTIFACTS_PARENT="${BROWSER_TEST_ARTIFACTS_DIR:-${SCRIPT_DIR}/artifacts}"
+mkdir -p "${ARTIFACTS_PARENT}"
+RUN_ROOT="$(mktemp -d "${ARTIFACTS_PARENT}/run-XXXXXX")"
+STATE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/telepathy-browser-tests-XXXXXX")"
 
 cleanup() {
   local final_status="$1"

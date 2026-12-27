@@ -25,14 +25,6 @@ if ! sudo -n true; then
   exit 2
 fi
 
-ARTIFACTS_PARENT="${SYSTEM_TEST_ARTIFACTS_DIR:-${SCRIPT_DIR}/artifacts}"
-mkdir -p "${ARTIFACTS_PARENT}"
-chmod 700 "${ARTIFACTS_PARENT}"
-RUN_ROOT="$(mktemp -d "${ARTIFACTS_PARENT}/run-XXXXXX")"
-chmod 700 "${RUN_ROOT}"
-STATE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/telepathy-system-tests-XXXXXX")"
-OLD_IP_FORWARD="$(sysctl -n net.ipv4.ip_forward)"
-
 # Under the home directory, where another account cannot create the file first.
 LOCK_FILE="${HOME}/.cache/telepathy-system-tests.lock"
 mkdir -p "${HOME}/.cache"
@@ -41,6 +33,14 @@ if ! flock -n 9; then
   printf 'system tests failed: another discovery Compose run holds %s.\n' "${LOCK_FILE}" >&2
   exit 2
 fi
+
+ARTIFACTS_PARENT="${SYSTEM_TEST_ARTIFACTS_DIR:-${SCRIPT_DIR}/artifacts}"
+mkdir -p "${ARTIFACTS_PARENT}"
+chmod 700 "${ARTIFACTS_PARENT}"
+RUN_ROOT="$(mktemp -d "${ARTIFACTS_PARENT}/run-XXXXXX")"
+chmod 700 "${RUN_ROOT}"
+STATE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/telepathy-system-tests-XXXXXX")"
+OLD_IP_FORWARD="$(sysctl -n net.ipv4.ip_forward)"
 
 cleanup() {
   local final_status="$1"

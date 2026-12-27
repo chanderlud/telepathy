@@ -22,6 +22,15 @@ if ! docker compose version >/dev/null 2>&1; then
   exit 2
 fi
 
+# Under the home directory, where another account cannot create the file first.
+LOCK_FILE="${HOME}/.cache/telepathy-system-tests.lock"
+mkdir -p "${HOME}/.cache"
+exec 9>"${LOCK_FILE}"
+if ! flock -n 9; then
+  printf 'system tests failed: another discovery Compose run holds %s.\n' "${LOCK_FILE}" >&2
+  exit 2
+fi
+
 ARTIFACTS_PARENT="${SYSTEM_TEST_ARTIFACTS_DIR:-${SCRIPT_DIR}/artifacts}"
 mkdir -p "${ARTIFACTS_PARENT}"
 chmod 700 "${ARTIFACTS_PARENT}"
@@ -34,15 +43,6 @@ SLIRP_READY="${STATE_ROOT}/slirp-ready"
 SLIRP_LOG="${RUN_ROOT}/slirp.log"
 CHILD_PID=""
 SLIRP_PID=""
-
-# Under the home directory, where another account cannot create the file first.
-LOCK_FILE="${HOME}/.cache/telepathy-system-tests.lock"
-mkdir -p "${HOME}/.cache"
-exec 9>"${LOCK_FILE}"
-if ! flock -n 9; then
-  printf 'system tests failed: another discovery Compose run holds %s.\n' "${LOCK_FILE}" >&2
-  exit 2
-fi
 
 cleanup() {
   local final_status="$1"
