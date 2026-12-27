@@ -489,8 +489,133 @@ pub(crate) async fn read_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::internal::call::slot::StartedCall;
+    use crate::internal::video::VideoControl;
+    use crate::types::VideoSessionId;
+    use futures_util::poll;
     use iroh::RelayUrl;
+    use iroh::SecretKey;
+    use std::pin::pin;
     use tokio::sync::mpsc::unbounded_channel;
+
+    fn session() -> SessionState {
+        SessionState::new(crate::internal::video::VideoSessions::new(
+            String::new(),
+            unbounded_channel().0,
+        ))
+    }
+
+    /// The goodbye that crossed ours is the first one after it, with only chat and video
+    /// of the same call ahead of it.
+    #[test]
+    fn a_goodbye_crosses_ours_only_once_and_only_right_after_it() {
+        let state = session();
+        let goodbye = ProtocolMessage::goodbye();
+        let chat = ProtocolMessage::Chat {
+            text: "Bis später".into(),
+            attachments: Vec::new(),
+        };
+        let video = ProtocolMessage::video(VideoControl::ready(VideoSessionId([0x5c; 16])));
+        assert!(!state.observe_peer_message(&goodbye), "none was expected");
+
+        state.expect_crossing_goodbye();
+        assert!(!state.observe_peer_message(&chat));
+        assert!(!state.observe_peer_message(&video));
+        assert!(state.observe_peer_message(&goodbye));
+        assert!(!state.observe_peer_message(&goodbye), "one goodbye crosses");
+
+        state.expect_crossing_goodbye();
+        assert!(!state.observe_peer_message(&ProtocolMessage::KeepAlive));
+        assert!(
+            !state.observe_peer_message(&goodbye),
+            "the peer wrote something else first, so its goodbye is not the crossing one"
+        );
+    }
+
+    /// A request reaches a call's port only while that call has it open on a live session.
+    #[test]
+    fn a_call_port_is_handed_out_for_its_own_call_while_it_is_open() {
+        let state = session();
+        let (call, later_call) = (CallId(3), CallId(4));
+        assert!(state.call_port(call).is_none());
+
+        let mut inbox = state.open_call_port(call);
+        assert_eq!(state.call_port(call).map(|port| port.owner()), Some(call));
+        assert!(state.call_port(later_call).is_none());
+        state.close_call_port(later_call);
+        assert!(state.call_port(call).is_some(), "another call's close");
+
+        inbox.chat.close();
+        assert!(
+            state.call_port(call).is_none(),
+            "the controller stopped reading"
+        );
+        let _inbox = state.open_call_port(call);
+        state.close_call_port(call);
+        assert!(state.call_port(call).is_none());
+
+        let _inbox = state.open_call_port(later_call);
+        state.stop_session.cancel();
+        assert!(state.call_port(later_call).is_none(), "the session stopped");
+    }
+
+    #[tokio::test]
+    async fn a_session_reports_when_it_finished_and_who_replaced_it() {
+        let state = session();
+        let mut finished = pin!(state.finished());
+        assert!(poll!(&mut finished).is_pending());
+        assert!(!state.is_finished());
+        state.mark_finished();
+        assert!(poll!(&mut finished).is_ready());
+        assert!(state.is_finished());
+
+        assert!(!state.was_replaced_by_outbound());
+        state.mark_replaced_by_outbound();
+        assert!(state.was_replaced_by_outbound());
+    }
+
+    /// A start permit places only the call it was issued for, and only while that call
+    /// still dials.
+    #[tokio::test]
+    async fn a_start_permit_places_only_its_own_dialing_call() {
+        let state = session();
+        let slot = CallSlot::default();
+        let peer = SecretKey::generate().public();
+        let StartedCall::Placed(call) = slot.start(peer) else {
+            panic!("an idle slot takes the call");
+        };
+
+        state.request_start_call(CallId(call.0 + 1));
+        {
+            let mut requested = pin!(state.start_call_requested(&slot));
+            assert!(poll!(&mut requested).is_pending(), "a permit for no call");
+        }
+        state.request_start_call(call);
+        assert_eq!(state.start_call_requested(&slot).await, call);
+
+        slot.hang_up(call, |_, _| {});
+        state.request_start_call(call);
+        let mut requested = pin!(state.start_call_requested(&slot));
+        assert!(poll!(&mut requested).is_pending(), "the call is over");
+    }
+
+    #[test]
+    fn room_admission_and_reconcile_requests_name_their_generation() {
+        let state = session();
+        assert!(!state.is_admitted_to_room(7));
+        state.admit_to_room(7);
+        assert!(state.is_admitted_to_room(7));
+        assert!(!state.is_admitted_to_room(8));
+        state.leave_room(8);
+        assert!(state.is_admitted_to_room(7), "leaving another generation");
+        state.leave_room(7);
+        assert!(!state.is_admitted_to_room(7));
+
+        assert_eq!(state.take_room_reconcile_generation(), None);
+        state.notify_room_reconcile(7);
+        assert_eq!(state.take_room_reconcile_generation(), Some(7));
+        assert_eq!(state.take_room_reconcile_generation(), None);
+    }
 
     #[test]
     fn relay_identifier_uses_short_distinct_part_of_domain() {
@@ -516,12 +641,6 @@ mod tests {
 
     #[tokio::test]
     async fn finished_room_predecessor_cannot_be_restored_after_replacement_aborts() {
-        let session = || {
-            SessionState::new(crate::internal::video::VideoSessions::new(
-                String::new(),
-                unbounded_channel().0,
-            ))
-        };
         let predecessor = Arc::new(session());
         let replacement = session();
 
