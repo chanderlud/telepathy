@@ -119,6 +119,7 @@ Future<void> main(List<String> args) async {
     contacts: profilesController.contacts.values
         .map((Contact contact) => contact.pubClone())
         .toList(),
+    blocked: profilesController.blocked.keys.toList(),
   );
   await telepathy.startManager();
 

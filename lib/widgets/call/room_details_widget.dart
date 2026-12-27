@@ -1,13 +1,12 @@
-import 'package:collection/collection.dart';
 import 'package:flutter/widgets.dart';
 import 'package:provider/provider.dart';
 import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/player.dart';
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/models/index.dart';
 import 'package:telepathy/ui/ui.dart';
+import 'package:telepathy/widgets/contacts/peer_menu.dart';
 
 class RoomDetailsWidget extends StatelessWidget {
   const RoomDetailsWidget({super.key});
@@ -21,18 +20,6 @@ class RoomDetailsWidget extends StatelessWidget {
 
     final Room? room = stateController.activeRoom;
     if (room == null) return const SizedBox.shrink();
-
-    String nicknameOf(String peerId) {
-      final Contact? contact = profilesController.contacts.values
-          .firstWhereOrNull((c) => c.peerId() == peerId);
-      if (contact != null) {
-        return contact.nickname();
-      } else if (peerId == profilesController.peerId) {
-        return 'You';
-      } else {
-        return 'Anonymous';
-      }
-    }
 
     final List<String> online = [...room.online, profilesController.peerId];
     final List<String> offline =
@@ -99,13 +86,13 @@ class RoomDetailsWidget extends StatelessWidget {
                   _MemberSection(
                     label: 'Online',
                     color: context.tp.colors.success,
-                    names: online.map(nicknameOf).toList(),
+                    peerIds: online,
                   ),
                   if (offline.isNotEmpty)
                     _MemberSection(
                       label: 'Offline',
                       color: context.tp.colors.offline,
-                      names: offline.map(nicknameOf).toList(),
+                      peerIds: offline,
                     ),
                 ],
               ),
@@ -120,17 +107,17 @@ class RoomDetailsWidget extends StatelessWidget {
 class _MemberSection extends StatelessWidget {
   final String label;
   final Color color;
-  final List<String> names;
+  final List<String> peerIds;
 
   const _MemberSection({
     required this.label,
     required this.color,
-    required this.names,
+    required this.peerIds,
   });
 
   @override
   Widget build(BuildContext context) {
-    if (names.isEmpty) return const SizedBox.shrink();
+    if (peerIds.isEmpty) return const SizedBox.shrink();
 
     return Padding(
       padding: const EdgeInsets.only(left: 8, right: 8, top: 4, bottom: 4),
@@ -140,7 +127,7 @@ class _MemberSection extends StatelessWidget {
         children: [
           Text(
             // Count-first phrasing matches the header's "N/M online" counter.
-            '${names.length} ${label.toLowerCase()}',
+            '${peerIds.length} ${label.toLowerCase()}',
             style: TextStyle(fontSize: 12, color: context.tp.colors.textMuted),
           ),
           const SizedBox(height: 6),
@@ -148,8 +135,8 @@ class _MemberSection extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              for (final String name in names)
-                MemberStatusChip(name: name, dotColor: color),
+              for (final String peerId in peerIds)
+                MemberStatusChip(peerId: peerId, dotColor: color),
             ],
           ),
         ],
@@ -158,16 +145,22 @@ class _MemberSection extends StatelessWidget {
   }
 }
 
-/// Pass [dotColor] only where the online state is authoritative.
+/// A member of a room, with the [PeerMenu] of anyone but the user. Pass
+/// [dotColor] only where the online state is authoritative.
 class MemberStatusChip extends StatelessWidget {
-  final String name;
+  final String peerId;
   final Color? dotColor;
 
-  const MemberStatusChip({super.key, required this.name, this.dotColor});
+  const MemberStatusChip({super.key, required this.peerId, this.dotColor});
 
   @override
   Widget build(BuildContext context) {
-    return TpChip(
+    final profilesController = context.watch<ProfilesController>();
+    final bool isUser = peerId == profilesController.peerId;
+    final String name =
+        isUser ? 'You' : profilesController.nicknameOf(peerId) ?? 'Anonymous';
+
+    final Widget chip = TpChip(
       // The chip fill matches some dialog surfaces, so the outline keeps it
       // legible in every context.
       outlined: true,
@@ -192,6 +185,16 @@ class MemberStatusChip extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+    if (isUser) return chip;
+
+    return PeerMenu(
+      peerId: peerId,
+      builder: (BuildContext context, VoidCallback toggle) => TpPressable(
+        onPressed: toggle,
+        borderRadius: BorderRadius.circular(context.tp.radii.chip),
+        child: chip,
       ),
     );
   }

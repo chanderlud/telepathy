@@ -22,6 +22,7 @@ abstract final class TpIcons {
   static const String latency = 'assets/icons/Latency.svg';
   static const String microphone = 'assets/icons/Microphone.svg';
   static const String microphoneOff = 'assets/icons/MicrophoneOff.svg';
+  static const String more = 'assets/icons/More.svg';
   static const String offline = 'assets/icons/Offline.svg';
   static const String phone = 'assets/icons/Phone.svg';
   static const String phoneOff = 'assets/icons/PhoneOff.svg';
