@@ -11,9 +11,6 @@ use wasmtimer::std::Instant;
 const ROOM_DIAL_CONCURRENCY: usize = 4;
 const ROOM_DIAL_BACKOFF_BASE_MS: u64 = 100;
 const ROOM_DIAL_BACKOFF_MAX_MS: u64 = 30_000;
-/// failed attempts before a room dial is exhausted; the backoff curve reaches
-/// the 30s cap at retry 10, so exhaustion follows ~80s of active retrying
-const ROOM_DIAL_MAX_RETRIES: u32 = 10;
 const ROOM_DIAL_EXISTING_SESSION_BACKOFF: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
@@ -111,7 +108,6 @@ impl RoomDialScheduler {
                 !dial.in_flight
                     && !dial.has_session
                     && !dial.has_live_session
-                    && dial.retries < ROOM_DIAL_MAX_RETRIES
                     && dial.next_attempt_at <= now
             })
             .filter(|(peer, _)| !has_direct_dial(peer))
@@ -456,12 +452,13 @@ mod tests {
         }
     }
 
+    /// Only the member with the lower key dials, so one that gave up would leave a member
+    /// that comes online later out of the room.
     #[test]
-    fn stops_redialing_a_peer_after_the_retry_bound() {
+    fn an_absent_member_is_dialed_at_the_longest_backoff_until_it_comes() {
         let peer = peers(1)[0];
         let mut scheduler = RoomDialScheduler::default();
         let mut now = Instant::now();
-
         scheduler.reconcile(
             Some((1, HashSet::from([peer]))),
             &HashSet::new(),
@@ -469,7 +466,8 @@ mod tests {
             now,
         );
 
-        for _ in 0..ROOM_DIAL_MAX_RETRIES {
+        let growing = [100, 200, 400, 800, 1_600, 3_200, 6_400, 12_800, 25_600];
+        for wait in growing.into_iter().chain([ROOM_DIAL_BACKOFF_MAX_MS; 50]) {
             let launch = scheduler.take_ready(now, |_| false).pop().unwrap();
             scheduler.complete(
                 RoomDialEvent {
@@ -479,13 +477,13 @@ mod tests {
                 },
                 now,
             );
-            now += room_dial_backoff(ROOM_DIAL_MAX_RETRIES);
+            now += Duration::from_millis(wait - 1);
+            assert!(scheduler.take_ready(now, |_| false).is_empty());
+            now += Duration::from_millis(1);
         }
-
-        assert!(scheduler.take_ready(now, |_| false).is_empty());
     }
 
-    /// A dial that published a session must not count against the retry budget, however
+    /// A dial that published a session must not lengthen the wait for the next one, however
     /// often that session drops. See `runtime-3` in
     /// docs/findings/2026-12-18-network-race-audit/runtime.md.
     #[test]
@@ -497,13 +495,13 @@ mod tests {
 
         scheduler.reconcile(desired.clone(), &HashSet::new(), &HashSet::new(), now);
 
-        for drops in 0..ROOM_DIAL_MAX_RETRIES {
+        for drops in 0..10 {
             let launch = scheduler
                 .take_ready(now, |_| false)
                 .pop()
                 .unwrap_or_else(|| {
                     panic!(
-                        "BUG runtime-3: the scheduler stopped dialing after {drops} dials that each published an hour-long session"
+                        "BUG runtime-3: the redial is late after {drops} dials that each published an hour-long session"
                     )
                 });
             // The dial publishes a session and the member stays connected.
@@ -522,14 +520,10 @@ mod tests {
                 },
                 now,
             );
-            now += room_dial_backoff(ROOM_DIAL_MAX_RETRIES);
+            now += ROOM_DIAL_EXISTING_SESSION_BACKOFF;
         }
 
-        assert_eq!(
-            scheduler.take_ready(now, |_| false).len(),
-            1,
-            "BUG runtime-3: the scheduler stopped dialing after {ROOM_DIAL_MAX_RETRIES} dials that each published an hour-long session"
-        );
+        assert_eq!(scheduler.take_ready(now, |_| false).len(), 1);
     }
 
     #[test]
@@ -566,8 +560,9 @@ mod tests {
 
         scheduler.reconcile(desired.clone(), &nobody, &nobody, now);
         assert_eq!(scheduler.dials[&peer].retries, 0);
-        assert!(scheduler.take_ready(now, |_| false).is_empty());
         let now = now + ROOM_DIAL_EXISTING_SESSION_BACKOFF;
+        let too_early = now - Duration::from_millis(1);
+        assert!(scheduler.take_ready(too_early, |_| false).is_empty());
         let redial = scheduler.take_ready(now, |_| false).pop().unwrap();
         scheduler.complete(
             RoomDialEvent {
