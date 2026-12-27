@@ -267,19 +267,20 @@ impl TryFrom<&[u8]> for AudioHeader {
             let size = u32::from_le_bytes([size[0], size[1], size[2], size[3]]) as usize;
             let body_start = chunk_start + 8;
             let body_end = body_start.saturating_add(size);
+            let body = &value[body_start..body_end.min(value.len())];
             match id {
-                b"fmt " => format = Some(read_wav_format(&value[body_start..], size)?),
+                b"fmt " => format = Some(read_wav_format(body)?),
                 b"data" => {
                     let (format, sample_format) =
                         format.ok_or(Error::AudioFile(AudioFileError::MissingChunk {
                             id: "fmt ",
                         }))?;
                     // A writer that cannot seek leaves the length at zero or at its
-                    // maximum.
+                    // maximum. Like ffmpeg, take the rest of the file for samples.
                     let data_end = if size == 0 {
                         value.len()
                     } else {
-                        body_end.min(value.len())
+                        body_start + body.len()
                     };
                     return Ok(Self {
                         format,
@@ -472,15 +473,22 @@ fn fade_gain(frame: usize) -> f32 {
     (1_f32 - (frame + 1) as f32 / FADE_FRAMES as f32).max(0_f32)
 }
 
-/// Reads the body of a `fmt ` chunk that declares `size` bytes.
-fn read_wav_format(body: &[u8], size: usize) -> Result<(AudioFormat, SampleFormat), Error> {
-    if size < 16 || body.len() < 16 {
+/// Reads the body of a `fmt ` chunk.
+fn read_wav_format(body: &[u8]) -> Result<(AudioFormat, SampleFormat), Error> {
+    /// The format code is in the first bytes of the subformat instead. Writers use this
+    /// for more than two channels.
+    const EXTENSIBLE: u16 = 0xFFFE;
+
+    if body.len() < 16 {
         return Err(Error::AudioFile(AudioFileError::MissingChunk {
             id: "fmt ",
         }));
     }
 
-    let audio_format = u16::from_le_bytes([body[0], body[1]]);
+    let audio_format = match (u16::from_le_bytes([body[0], body[1]]), body.get(24..26)) {
+        (EXTENSIBLE, Some(subformat)) => u16::from_le_bytes([subformat[0], subformat[1]]),
+        (audio_format, _) => audio_format,
+    };
     let channels = u16::from_le_bytes([body[2], body[3]]);
     let sample_rate = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
     let bits_per_sample = u16::from_le_bytes([body[14], body[15]]);
@@ -1846,8 +1854,17 @@ mod tests {
             let format = riff_chunk(b"fmt ", &header[20..36]);
             let long_format = riff_chunk(b"fmt ", &[&header[20..36], &[0, 0]].concat());
             let samples = riff_chunk(b"data", &data);
-            let mut streamed = samples.clone();
-            streamed[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+            let with_length = |length: u32| {
+                let mut samples = samples.clone();
+                samples[4..8].copy_from_slice(&length.to_le_bytes());
+                samples
+            };
+            // The subformat is the format code and the rest of a fixed GUID.
+            let mut extensible = [&0xFFFE_u16.to_le_bytes(), &header[22..36]].concat();
+            extensible.extend_from_slice(&[22, 0, bits as u8, 0, 4, 0, 0, 0]);
+            extensible.extend_from_slice(&audio_format.to_le_bytes());
+            extensible.extend([0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71]);
+            let extensible = riff_chunk(b"fmt ", &extensible);
 
             let plain = riff_file(&[format.clone(), samples.clone()]);
             let expected = played(plain.clone());
@@ -1888,7 +1905,12 @@ mod tests {
                         samples.clone(),
                     ],
                 ),
-                ("an unknown length", vec![format.clone(), streamed]),
+                (
+                    "an unknown length",
+                    vec![format.clone(), with_length(u32::MAX)],
+                ),
+                ("no length", vec![format.clone(), with_length(0)]),
+                ("an extensible format", vec![extensible, samples.clone()]),
             ] {
                 let file = riff_file(&chunks);
                 assert!(
@@ -1924,6 +1946,13 @@ mod tests {
             (
                 "a short format",
                 vec![riff_chunk(b"fmt ", &header[20..34]), samples.clone()],
+            ),
+            (
+                "an extensible format without a subformat",
+                vec![
+                    riff_chunk(b"fmt ", &[&[0xFE, 0xFF], &header[22..36]].concat()),
+                    samples.clone(),
+                ],
             ),
             ("a chunk past the end", vec![format, endless, samples]),
         ] {
