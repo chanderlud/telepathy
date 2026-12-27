@@ -565,6 +565,62 @@ fn invalid_encoder_settings_are_rejected() {
     ));
 }
 
+/// Every accepted period length, including the short ones whose side data takes
+/// most of the VBR bit budget.
+#[test]
+fn vbr_chunks_decode_for_every_accepted_period_and_channel_count() {
+    let mut failures = Vec::new();
+    for channels in [1_u8, 2, 3, 4, 5, 6, 8] {
+        let frames_per_chunk = (FRAME_SIZE / channels as usize) as u16;
+        let frame = sine_frame(frames_per_chunk as usize, channels as usize, 440.0);
+        let periods =
+            (1..=u8::MAX).filter(|&period| frames_per_chunk.is_multiple_of(period as u16));
+        for scale_factor_frames in periods {
+            for (residual_bits, vbr_residual_beam_width) in
+                [(1.0, 0), (3.0, 0), (5.0, 0), (5.0, 2), (8.0, 0), (8.0, 2)]
+            {
+                let settings = EncoderSettings {
+                    frames_per_chunk,
+                    scale_factor_frames,
+                    residual_bits,
+                    vbr: true,
+                    vbr_residual_beam_width,
+                    ..EncoderSettings::default()
+                };
+                let round_trip = std::panic::catch_unwind(|| {
+                    let mut encoder = SeaEncoder::new(channels, SAMPLE_RATE, settings).unwrap();
+                    let mut encoded = BytesMut::new();
+                    encoder.encode_frame(frame, &mut encoded).unwrap();
+                    let header = header_from_encoder(
+                        channels,
+                        frames_per_chunk,
+                        SAMPLE_RATE,
+                        encoder.chunk_size(),
+                    );
+                    let mut decoded = [0_i16; FRAME_SIZE];
+                    SeaDecoder::new(header)
+                        .unwrap()
+                        .decode_frame(&encoded, &mut decoded)
+                        .map(|()| rms(&decoded))
+                });
+                if !matches!(round_trip, Ok(Ok(level)) if level > rms(&frame) * 0.5) {
+                    failures.push((
+                        channels,
+                        scale_factor_frames,
+                        residual_bits,
+                        vbr_residual_beam_width,
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} settings (channels, period, bits, effort) do not round trip: {failures:?}",
+        failures.len()
+    );
+}
+
 #[test]
 fn round_trip_fidelity_improves_with_residual_bits_cbr_and_vbr() {
     let residual_bits_values = [2.0_f32, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];

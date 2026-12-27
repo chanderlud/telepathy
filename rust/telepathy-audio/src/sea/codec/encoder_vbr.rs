@@ -145,7 +145,8 @@ impl VbrEncoder {
             + distribution[4] * (base_residuals + 2.0);
         vbr_bitrate -= new_bitrate - base_residuals;
 
-        vbr_bitrate
+        // With short periods the side data can cost more than the whole budget.
+        vbr_bitrate.max(0.0)
     }
 
     // Returns item counts for [target-1, target, target+1, target+2].

@@ -48,8 +48,12 @@ impl SeaChunk {
         } else {
             SeaChunkType::Cbr
         };
-        let residual_size =
-            SeaResidualSize::from(libm::floorf(encoder_settings.residual_bits) as u8);
+        // A VBR width is stored as its offset from `residual_size - 1`, which cannot be
+        // negative, so narrower periods lower the base.
+        let narrowest = vbr_residual_sizes.iter().copied().min().unwrap_or(u8::MAX);
+        let residual_size = SeaResidualSize::from(
+            (libm::floorf(encoder_settings.residual_bits) as u8).min(narrowest.saturating_add(1)),
+        );
         let scale_factor_bits = encoder_settings.scale_factor_bits;
         let scale_factor_frames = encoder_settings.scale_factor_frames;
         if file_header.frames_per_chunk != encoder_settings.frames_per_chunk {
