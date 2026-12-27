@@ -261,6 +261,7 @@ pub(crate) enum RoomJoinAdmission {
 #[cfg(test)]
 mod tests {
     use super::{Attachment, AudioHeader, GoodbyeReason, ProtocolMessage, RejectReason};
+    use crate::internal::error::{Error, ErrorKind};
     use crate::internal::video::{
         VideoCodec, VideoControl, VideoEnvelope, VideoMediaDescriptor, VideoMessage,
         VideoRejectReason, VideoSessionId, VideoTerminalReason,
@@ -644,6 +645,26 @@ mod tests {
                 assert!(!printed.contains(payload), "{printed}");
             }
         }
+        let chat = ProtocolMessage::Chat {
+            text: "Grüße".into(),
+            attachments: vec![fixed_attachment(), fixed_attachment()],
+        };
+        assert_eq!(
+            format!("{chat:?}"),
+            "Chat { text_bytes: 7, attachments: 2 }"
+        );
+        let offer = ProtocolMessage::Hello {
+            ringtone: Some(vec![0x52; 3]),
+            audio_header: fixed_audio_header(),
+            room_hash: None,
+            offer_id: 7,
+        };
+        assert_eq!(
+            format!("{offer:?}"),
+            "Hello { ringtone_bytes: Some(3), audio_header: AudioHeader { sample_rate: 48000, \
+             codec_enabled: true, vbr: false, residual_bits: 5.0 }, room_hash: None, offer_id: 7 }"
+        );
+        assert_eq!(format!("{:?}", ProtocolMessage::KeepAlive), "KeepAlive");
         let attachment = Attachment {
             name: "Gehaltsabrechnung März.pdf".into(),
             data: b"%PDF".to_vec(),
@@ -674,5 +695,122 @@ mod tests {
             };
             assert_eq!(envelope.open(), Ok(control));
         }
+    }
+
+    /// A peer sends the header, so each limit is checked at its last valid value and
+    /// the first one past it.
+    #[test]
+    fn an_audio_header_is_valid_only_inside_its_limits() {
+        let cases = [
+            (8_000, 5.0, false),
+            (8_001, 5.0, true),
+            (127_999, 5.0, true),
+            (128_000, 5.0, false),
+            (0, 5.0, false),
+            (u32::MAX, 5.0, false),
+            (48_000, 2.0, true),
+            (48_000, 8.0, true),
+            (48_000, 1.999, false),
+            (48_000, 8.001, false),
+            (48_000, -5.0, false),
+            (48_000, f64::NAN, false),
+            (48_000, f64::INFINITY, false),
+        ];
+        for (sample_rate, residual_bits, valid) in cases {
+            let header = AudioHeader {
+                sample_rate,
+                codec_enabled: true,
+                vbr: true,
+                residual_bits,
+            };
+            assert_eq!(header.is_valid(), valid, "{header:?}");
+        }
+        assert!(AudioHeader::accepts_sample_rate(44_100));
+        assert!(!AudioHeader::accepts_sample_rate(8_000));
+        assert!(!AudioHeader::accepts_sample_rate(128_000));
+    }
+
+    /// Only these two reasons let a callee hold its call for the caller's next session.
+    #[test]
+    fn a_goodbye_reports_a_lost_session_only_for_a_stopped_or_replaced_one() {
+        let cases = [
+            (GoodbyeReason::SessionStopped, true),
+            (GoodbyeReason::SessionReplaced, true),
+            (GoodbyeReason::None, false),
+            (GoodbyeReason::Error, false),
+            (GoodbyeReason::AudioDeviceError, false),
+            (GoodbyeReason::FrontendUnresponsive, false),
+        ];
+        for (reason, session_loss) in cases {
+            assert_eq!(reason.is_session_loss(), session_loss, "{reason}");
+        }
+        assert_eq!(
+            GoodbyeReason::SessionReplaced.to_string(),
+            "SessionReplaced"
+        );
+    }
+
+    #[test]
+    fn an_error_goodbye_names_the_kind_of_failure() {
+        let cases = [
+            (ErrorKind::SessionStopped, GoodbyeReason::SessionStopped),
+            (
+                ErrorKind::AudioOutputStream("device unplugged".to_string()),
+                GoodbyeReason::AudioDeviceError,
+            ),
+            (
+                ErrorKind::FrontendUnresponsive,
+                GoodbyeReason::FrontendUnresponsive,
+            ),
+            (ErrorKind::TransportRecv, GoodbyeReason::Error),
+        ];
+        for (kind, expected) in cases {
+            let error = Error::from(kind);
+            let ProtocolMessage::Goodbye { reason } = ProtocolMessage::error_goodbye(&error) else {
+                panic!("an error goodbye is a goodbye");
+            };
+            assert_eq!(reason, expected, "{error:?}");
+        }
+        assert!(matches!(
+            ProtocolMessage::goodbye(),
+            ProtocolMessage::Goodbye {
+                reason: GoodbyeReason::None
+            }
+        ));
+    }
+
+    /// A peer chooses every byte of a frame. Whatever decodes has to encode again, and
+    /// nothing else may happen than an error.
+    #[test]
+    fn truncated_and_corrupted_frames_decode_or_fail_without_a_panic() {
+        let mut decoded = 0;
+        let mut refused = 0;
+        for message in messages_with_payloads_of(3) {
+            let bytes = message.write_to_vec().unwrap();
+            let mut frames: Vec<Vec<u8>> = (0..bytes.len())
+                .map(|length| bytes[..length].to_vec())
+                .collect();
+            // Lengths, counts, tags and flags all take these values badly.
+            for position in 0..bytes.len() {
+                for value in [0x00, 0x01, 0x7f, 0x80, 0xff] {
+                    let mut frame = bytes.clone();
+                    frame[position] = value;
+                    frames.push(frame);
+                }
+            }
+            for frame in frames {
+                match ProtocolMessage::read_from_buffer(&frame) {
+                    Ok(message) => {
+                        message.write_to_vec().unwrap();
+                        decoded += 1;
+                    }
+                    Err(_) => refused += 1,
+                }
+            }
+        }
+        assert!(
+            decoded > 0 && refused > 0,
+            "{decoded} decoded, {refused} refused"
+        );
     }
 }
