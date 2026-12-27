@@ -86,6 +86,33 @@ def discovery() -> Discovery:
     return Discovery(os.environ.get("TELEPATHY_DISCOVERY_HOST", "127.0.0.1"))
 
 
+@pytest.fixture
+async def disconnecting_caller(
+    discovery: Discovery,
+) -> AsyncIterator[tuple[asyncio.subprocess.Process, str]]:
+    binary = REPO_ROOT / "rust" / "target" / "debug" / "examples" / "disconnecting_caller"
+    if not binary.is_file():
+        raise pytest.UsageError(f"{binary} not found; run system-tests/build.sh --browser")
+    process = await asyncio.create_subprocess_exec(
+        binary,
+        discovery.relay_url,
+        discovery.pkarr_relay,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+    )
+    try:
+        assert process.stdout is not None
+        identity = await asyncio.wait_for(process.stdout.readline(), CLI_STARTUP_TIMEOUT)
+        peer_id = identity.decode().strip()
+        assert peer_id, "scripted caller exited before publishing its peer ID"
+        await discovery.wait_for_pkarr_record(peer_id)
+        yield process, peer_id
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
 @pytest.fixture(scope="session")
 def web_url(pytestconfig: pytest.Config, discovery: Discovery) -> Iterator[str]:
     """Serves the web build with its production (Cloudflare Pages) headers.

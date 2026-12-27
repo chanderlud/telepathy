@@ -15,9 +15,8 @@ use crate::common::{
 use iroh::SecretKey;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex, mpsc};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 use telepathy_audio::devices::{AudioHost, MockAudioHost, MockAudioInput, MockAudioOutput};
@@ -46,53 +45,36 @@ fn mock_host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
 /// start is polled by hand (see park_workers), so the count is kept small.
 const WORKERS: usize = 2;
 
-/// Blocks every runtime worker in a sleeping task, so no other task (in
-/// particular the directory task) can run until the returned counter reaches
-/// WORKERS. A test polls a public start by hand in that window; this is how it
-/// holds the caller between two directory turns, exactly where a preempted
-/// caller (or the web build's init_web_audio().await) would sit.
-async fn park_workers() -> Arc<AtomicUsize> {
-    let finished = Arc::new(AtomicUsize::new(0));
+/// Parks every runtime worker until the returned senders are dropped. The
+/// hand-poll must be the only work that can make progress in that interval.
+fn park_workers() -> Vec<mpsc::Sender<()>> {
+    let (entered, arrivals) = mpsc::channel();
+    let mut parked = Vec::with_capacity(WORKERS);
     for _ in 0..WORKERS {
-        let started = Arc::new(AtomicBool::new(false));
-        let finished = Arc::clone(&finished);
-        let started_in_task = Arc::clone(&started);
+        let (release, released) = mpsc::channel();
+        let entered = entered.clone();
+        parked.push(release);
         tokio::spawn(async move {
-            started_in_task.store(true, Release);
-            std::thread::sleep(Duration::from_millis(300));
-            finished.fetch_add(1, Release);
+            let _ = entered.send(());
+            let _ = released.recv();
         });
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !started.load(Acquire) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "a runtime worker never picked up the parking task"
-            );
-            std::hint::spin_loop();
-        }
     }
-    finished
+    for _ in 0..WORKERS {
+        arrivals
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a runtime worker never entered the parking task");
+    }
+    parked
 }
 
-async fn wait_for_workers(finished: &Arc<AtomicUsize>) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while finished.load(Acquire) < WORKERS {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the runtime workers never came back"
-        );
-        tokio::task::yield_now().await;
-    }
-}
-
-/// Polls future once with a no-op waker while every worker is blocked, so it
-/// stays parked wherever its first suspension point is.
-async fn poll_once_parked<F: Future>(future: Pin<&mut F>) -> bool {
-    let finished = park_workers().await;
+/// Polls the future once while every worker is blocked, leaving it at its
+/// first suspension point until the workers are released.
+fn poll_once_parked<F: Future>(future: Pin<&mut F>) -> bool {
+    let parked = park_workers();
     let pending = future
         .poll(&mut Context::from_waker(Waker::noop()))
         .is_pending();
-    wait_for_workers(&finished).await;
+    drop(parked);
     pending
 }
 
@@ -186,7 +168,7 @@ async fn race_audit_directory_start_cancelled_while_the_peer_calls_leaves_no_pro
             .start_call_with_operation(&contact_b, &operation),
     );
     assert!(
-        poll_once_parked(first.as_mut()).await,
+        poll_once_parked(first.as_mut()),
         "C8: the public start must wait on its directory reply"
     );
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);

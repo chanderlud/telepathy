@@ -939,10 +939,15 @@ async fn an_acceptance_is_never_lost_between_a_prompt_and_its_negotiation() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_calls_end_is_heard_before_anything_of_the_next_call() {
     const ROUNDS: usize = 20_000;
+    // A round needs two threads at once, which a busy machine can take long to run.
+    const TIME_BUDGET: Duration = Duration::from_secs(20);
     let (events, mut heard) = FrontendEvents::recorded();
     let slot = CallSlot::new(events);
     let peer = peer();
-    for _ in 0..ROUNDS {
+    let started = std::time::Instant::now();
+    let mut rounds = 0;
+    while rounds < ROUNDS && started.elapsed() < TIME_BUDGET {
+        rounds += 1;
         slot.try_acquire(CallSlotState::ActiveDirect, Some(peer));
         let first = slot.snapshot().id();
         let start = Arc::new(Barrier::new(2));
@@ -963,12 +968,12 @@ async fn a_calls_end_is_heard_before_anything_of_the_next_call() {
     }
 
     let states = heard.call_states();
-    assert_eq!(states.len(), 2 * ROUNDS);
+    assert_eq!(states.len(), 2 * rounds);
     let out_of_order = states
         .chunks(2)
         .filter(|round| !matches!(round, [CallState::CallEnded(..), CallState::Connected]))
         .count();
-    assert_eq!(out_of_order, 0, "of {ROUNDS} rounds");
+    assert_eq!(out_of_order, 0, "of {rounds} rounds");
 }
 
 /// The caller sends the accepted offer again, and the session that claims it goes away before

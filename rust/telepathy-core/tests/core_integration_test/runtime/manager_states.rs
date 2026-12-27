@@ -4,7 +4,7 @@
 //! these tests reproduce. Every test here FAILS on the current code.
 
 use crate::common::{
-    CallbackSpec, DEFAULT_SAMPLE_RATE, ManagerLifecycle, RecordingTelepathyHandle,
+    CallbackSpec, DEFAULT_SAMPLE_RATE, MANAGER_BOUND, ManagerLifecycle, RecordingTelepathyHandle,
     SessionStatusProbe, build_client, build_client_with, call_state_snapshot,
     in_process_network_config, init_test_tracing, observe, shared_address_lookup, shared_relay_map,
     unstarted_handle, wait_for_connected, wait_for_sessions, wait_for_slot_idle,
@@ -68,7 +68,7 @@ async fn start_ready(handle: &mut RecordingHandle) {
         .set_identity(&identity.to_bytes(), Vec::new())
         .await
         .expect("failed to install test identity");
-    match timeout(Duration::from_secs(10), handle.start_manager_and_wait()).await {
+    match timeout(MANAGER_BOUND, handle.start_manager_and_wait()).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => panic!("manager runtime did not apply: {error}"),
         Err(_) => panic!("manager runtime did not become ready"),
@@ -105,6 +105,12 @@ async fn repeated_readiness_waits_follow_identity_changes_without_duplicate_star
         shared_address_lookup()
             .get_endpoint_info(replacement.public())
             .is_some()
+    );
+    // The replacement's Active is emitted after readiness and abandoned if
+    // shutdown ends its iteration before the callback is invoked.
+    assert_eq!(
+        wait_for_states(&log, 5).await,
+        ["Starting", "Active", "Stopped", "Starting", "Active"]
     );
     handle.shutdown().await;
     assert_eq!(
@@ -161,8 +167,12 @@ async fn race_state_lifecycle_shutdown_does_not_wait_for_stalled_stopped_callbac
         panic!("manager never reached the Stopped callback");
     }
 
-    let completed_while_parked = timeout(Duration::from_secs(3), shutdown).await.is_ok();
+    // Teardown with the manager already running builds no endpoint.
+    let finished = timeout(Duration::from_secs(3), shutdown).await;
     gate.release();
+    let completed_while_parked = finished
+        .map(|joined| joined.expect("the shutdown task panicked"))
+        .is_ok();
     assert!(
         completed_while_parked,
         "shutdown waited on the stalled ManagerState::Stopped callback instead of \
@@ -211,8 +221,11 @@ async fn race_state_lifecycle_restart_manager_is_not_pinned_by_stalled_stopped_c
         panic!("manager never reached the Stopped callback");
     }
 
-    let completed_while_parked = timeout(Duration::from_secs(3), restart).await.is_ok();
+    let finished = timeout(MANAGER_BOUND, restart).await;
     gate.release();
+    let completed_while_parked = finished
+        .map(|joined| joined.expect("the restart task panicked"))
+        .is_ok();
     assert!(
         completed_while_parked,
         "restart_manager pinned behind the stalled ManagerState::Stopped callback: \
@@ -240,6 +253,8 @@ async fn race_state_lifecycle_restart_invokes_manager_states_in_order_past_stall
     let log = ManagerStateLog::default();
     let mut handle = gated_handle(None, &gate, &log);
     start_ready(&mut handle).await;
+    // The restart would abandon an Active that the dispatcher has not invoked yet.
+    assert_eq!(wait_for_states(&log, 2).await, ["Starting", "Active"]);
     let handle = Arc::new(handle);
 
     let restart = {
@@ -400,9 +415,13 @@ async fn race_state_lifecycle_shutdown_interrupting_setup_parks_on_stopped_callb
         panic!("shutdown did not move the manager past the gated Starting callback");
     }
 
-    let completed_while_parked = timeout(Duration::from_secs(3), shutdown).await.is_ok();
+    // The setup that shutdown interrupts is parked before it builds the endpoint.
+    let finished = timeout(Duration::from_secs(3), shutdown).await;
     starting_gate.release();
     stopped_gate.release();
+    let completed_while_parked = finished
+        .map(|joined| joined.expect("the shutdown task panicked"))
+        .is_ok();
     assert!(
         completed_while_parked,
         "shutdown interrupting a gated setup parked on the Stopped callback: the \

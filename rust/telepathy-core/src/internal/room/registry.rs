@@ -172,6 +172,10 @@ impl RoomRegistry {
         if let Some(room) = self.active.read().await.as_ref()
             && self.slot.is_current(owner)
         {
+            // The room stops being live at the hang-up. Until its controller hears of
+            // it, a reconcile would otherwise still offer the room to a member that
+            // left, and that member's next room would take the offer.
+            room.cancel.cancel();
             room.end_call.notify_one();
             return true;
         }
@@ -523,6 +527,7 @@ mod tests {
     use super::*;
     use crate::internal::call::slot::CallSlotState;
     use crate::internal::messages::AudioHeader;
+    use futures_util::FutureExt;
     use iroh::SecretKey;
     use std::pin::pin;
     use std::task::{Context, Waker};
@@ -678,6 +683,43 @@ mod tests {
         assert!(!retry.cancellation().is_cancelled());
         assert!(rooms.end_call(retry.owner()).await);
         assert!(retry.cancellation().is_cancelled());
+    }
+
+    /// A hang-up ends the room for new legs at once. The controller hears of it on its
+    /// next poll, and until then the room must not be dialed or offered to a member,
+    /// nor take a member's offer.
+    #[tokio::test]
+    async fn a_room_the_user_hung_up_on_is_not_offered_before_its_controller_hears_of_it() {
+        let slot = CallSlot::default();
+        let rooms = RoomRegistry::new(&slot);
+        let peers = members();
+        let operation = CancellationToken::new();
+        let mut join = rooms.begin_join(&peers, &operation).unwrap();
+        let owner = join.owner();
+        let identity = join.identity();
+        let (sender, _receiver) = mpsc::channel(32);
+        let end_call = Arc::new(Notify::new());
+        join.controller_spawned();
+        join.publish(
+            sender,
+            CancellationToken::new(),
+            end_call.clone(),
+            capture_plan(),
+        )
+        .await
+        .unwrap()
+        .stop_previous();
+        assert_eq!(rooms.active_for(&peers[1]).await, Some(identity));
+
+        assert!(rooms.end_call(owner).await);
+
+        assert_eq!(rooms.active_for(&peers[1]).await, None);
+        assert_eq!(rooms.incoming_for(&peers[1]).await.unwrap(), None);
+        assert!(rooms.dial_targets(&peers[0]).await.is_none());
+        assert!(
+            end_call.notified().now_or_never().is_some(),
+            "the controller is told to end the room"
+        );
     }
 
     #[tokio::test]

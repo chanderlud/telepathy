@@ -2,10 +2,12 @@
 
 Each test drives the app the way a user would: it copies its peer ID from
 settings, adds the other side as a contact, places or answers a call, chats,
-and hangs up. The native peer is telepathy-cli.
+and hangs up. Most native peers run telepathy-cli.
 """
 
 from __future__ import annotations
+
+import asyncio
 
 from playwright.async_api import expect
 
@@ -120,9 +122,12 @@ async def test_browser_calls_browser(open_app, discovery) -> None:
     kenji_peer_id = await kenji.own_peer_id()
     assert ingrid_peer_id != kenji_peer_id
 
-    await ingrid.add_contact("Kenji Watanabe", kenji_peer_id)
     await discovery.wait_for_pkarr_record(ingrid_peer_id)
+    await discovery.wait_for_pkarr_record(kenji_peer_id)
+    # Adding a contact starts a dial. Kenji must already admit Ingrid when
+    # her first dial reaches him.
     await kenji.add_contact("Ingrid Sørensen", ingrid_peer_id)
+    await ingrid.add_contact("Kenji Watanabe", kenji_peer_id)
     await ingrid.wait_until_online()
     await kenji.wait_until_online()
 
@@ -188,6 +193,42 @@ async def test_caller_leaving_during_setup_releases_the_microphone(
     await app.release_microphone()
 
     await app.expect_microphone_tracks("ended")
+
+
+async def test_held_incoming_call_releases_the_microphone(open_app, disconnecting_caller) -> None:
+    caller, peer_id = disconnecting_caller
+    assert caller.stdin is not None
+    app = await open_app("ingrid-browser")
+    await app.add_contact("Tomás Ortega", peer_id)
+    await app.wait_until_online()
+    await app.hold_microphone()
+
+    # The offer expires ten seconds after it arrives. Complete the check within
+    # ten seconds of sending it, while the browser still offers to end the call.
+    async with asyncio.timeout(10):
+        caller.stdin.write(b"call\n")
+        await caller.stdin.drain()
+        await app.accept_call_from("Tomás Ortega")
+        await app.expect_microphone_tracks("live")
+
+        # Close QUIC without withdrawing the call, then let getUserMedia return.
+        caller.stdin.write(b"disconnect\n")
+        await caller.stdin.drain()
+        assert await caller.wait() == 0
+        async with app.page.expect_event(
+            "console",
+            predicate=lambda message: "call_answer_failed" in message.text
+            and "Transport failed on send" in message.text,
+        ):
+            await app.release_microphone()
+
+        retry_session = app.page.get_by_role("button", name="Retry the session initiation")
+        await expect(retry_session).to_be_visible()
+        assert await app.end_call_button().is_visible(), "the accepted call must still be held"
+        states = await app.page.evaluate(
+            "() => microphoneWatch.tracks.map(track => track.readyState)"
+        )
+        assert states == ["ended"], f"microphone track states while the call was held: {states}"
 
 
 async def test_failed_audio_worklet_releases_the_microphone(

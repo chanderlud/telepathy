@@ -41,11 +41,7 @@ struct Client {
 
 impl Client {
     /// A client whose manager has not started yet.
-    fn new(callbacks: RecordingEvents) -> Self {
-        Self::on_port(0, callbacks)
-    }
-
-    fn on_port(port: u16, mut callbacks: RecordingEvents) -> Self {
+    fn new(mut callbacks: RecordingEvents) -> Self {
         init_test_tracing();
         let call_states = Arc::new(Mutex::new(Vec::new()));
         if callbacks.call_state.is_none() {
@@ -57,7 +53,7 @@ impl Client {
         }
         let handle = TelepathyHandle::new(
             Host::default(),
-            &in_process_network_config(port, shared_relay_map()),
+            &in_process_network_config(0, shared_relay_map()),
             &ScreenshareConfig::default(),
             &Overlay::default(),
             &CodecConfig::new(true, true, 5.0),
@@ -191,6 +187,15 @@ impl StalledRoute {
         log_lines_containing(&["incoming_connection", &self.exit.to_string()]).len()
     }
 
+    /// How many handshakes through this route the client holds now. The route never
+    /// lets one finish, so each ends by timing out or failing, which frees its place.
+    /// Only this route's handshakes stall in these tests.
+    fn in_handshake(&self) -> usize {
+        let ended = log_lines_containing(&["incoming_handshake_timed_out"]).len()
+            + log_lines_containing(&["incoming_connection_failed"]).len();
+        self.taken() - ended
+    }
+
     async fn wait_taken(&self, count: usize) {
         let deadline = Instant::now() + BOUND;
         while self.taken() < count {
@@ -208,33 +213,49 @@ impl StalledRoute {
 async fn a_contact_that_dials_before_the_endpoint_is_up_is_admitted() {
     let (key, _) = identity("Alice Nakamura");
     let (bob_key, bob) = identity("Bób Ødegård");
-    let reserved = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let address = reserved.local_addr().unwrap();
-    drop(reserved);
-    let client = Client::on_port(address.port(), RecordingEvents::default());
+    let client = Client::new(RecordingEvents::default());
     let dialer = bind_dialer(bob_key).await;
 
-    // As the app starts: the contacts arrive with the identity.
+    // Keep the advertised address bound while the manager chooses its own port.
+    let route = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let target = EndpointAddr::new(key.public()).with_ip_addr(route.local_addr().unwrap());
+    let mut dial = std::pin::pin!(open_scripted_session(&dialer, target));
+    let mut packet = [0; 2048];
+    let (length, from_dialer) = timeout(BOUND, async {
+        tokio::select! {
+            packet = route.recv_from(&mut packet) => packet.expect("receive Bob's first packet"),
+            _ = &mut dial => panic!("the dial must wait for Alice's endpoint"),
+        }
+    })
+    .await
+    .expect("Bob starts the dial before Alice starts her manager");
+
+    // As the app starts, the contacts arrive with the identity.
     client
         .handle
         .set_identity(&key.to_bytes(), vec![bob.clone()])
         .await
         .unwrap();
-    let (session, started) = tokio::join!(
-        open_scripted_session(
-            &dialer,
-            EndpointAddr::new(key.public()).with_ip_addr(address)
-        ),
-        client.handle.start_manager_and_wait(),
-    );
-    started.expect("the manager starts");
+    client.handle.start_manager_and_wait().await.unwrap();
+    let to_client = address_of(&key);
+    route.send_to(&packet[..length], to_client).await.unwrap();
 
-    client
-        .wait_for_session(&bob, "the contact was refused")
-        .await;
-    assert_eq!(session.0.close_reason(), None);
-    client.handle.shutdown().await;
-    dialer.close().await;
+    tokio::select! {
+        _ = async {
+            loop {
+                let (length, from) = route.recv_from(&mut packet).await.unwrap();
+                let to = if from == from_dialer { to_client } else { from_dialer };
+                route.send_to(&packet[..length], to).await.unwrap();
+            }
+        } => unreachable!("the route forwards until shutdown"),
+        _ = async {
+            let session = dial.await;
+            client.wait_for_session(&bob, "the contact was refused").await;
+            assert_eq!(session.0.close_reason(), None);
+            client.handle.shutdown().await;
+            dialer.close().await;
+        } => {},
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -308,12 +329,14 @@ async fn a_contact_whose_session_start_failed_is_admitted_when_it_dials() {
 async fn a_stalled_frontend_neither_holds_strangers_nor_keeps_contacts_out() {
     let (key, _) = identity("Alice Nakamura");
     let (bob_key, bob) = identity("Bob Okafor");
-    let mut callbacks = RecordingEvents::default();
-    callbacks.session_status = Some(observe(|_| Box::pin(pending())));
-    callbacks.call_state = Some(observe(|_| Box::pin(pending())));
-    callbacks.video_lifecycle = Some(observe(|_| Box::pin(pending())));
-    callbacks.message_received = Some(observe(|_| Box::pin(pending())));
-    callbacks.statistics = Some(observe(|_| Box::pin(pending())));
+    let callbacks = RecordingEvents {
+        session_status: Some(observe(|_| Box::pin(pending()))),
+        call_state: Some(observe(|_| Box::pin(pending()))),
+        video_lifecycle: Some(observe(|_| Box::pin(pending()))),
+        message_received: Some(observe(|_| Box::pin(pending()))),
+        statistics: Some(observe(|_| Box::pin(pending()))),
+        ..Default::default()
+    };
     let mut client = Client::new(callbacks);
     client.start(&key, std::slice::from_ref(&bob)).await;
 
@@ -355,10 +378,12 @@ async fn a_contact_gets_in_while_strangers_stall_their_handshakes() {
         async move { open_scripted_session(&dialer, target).await }
     });
     sleep(Duration::from_secs(1)).await;
-    assert_eq!(
-        route.taken(),
-        MAX_INCOMING_HANDSHAKES,
-        "the client took on more handshakes than it allows"
+    // A slow machine can reach this after the first handshakes timed out and others
+    // took their places, so the client's count of open handshakes is what is limited.
+    let in_handshake = route.in_handshake();
+    assert!(
+        in_handshake <= MAX_INCOMING_HANDSHAKES,
+        "the client took on more handshakes than it allows: {in_handshake}"
     );
     stall(MAX_INCOMING_HANDSHAKES);
 

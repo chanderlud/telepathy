@@ -35,6 +35,9 @@ use tracing::{debug, error, info, instrument, warn};
 
 struct RoomConnection<O> {
     connection: Connection,
+    /// Tells this leg from an earlier one on the same connection, which a member that
+    /// left the room and rejoined on its session had.
+    leg: u64,
     _output: OutputHelper<O>,
     handle: JoinHandle<Result<()>>,
     cancel: CancellationToken,
@@ -158,16 +161,18 @@ where
         let statistics_state = StatisticsCollectorState::new(None);
         // tracks connection state for peers keyed by transport stable id
         let connections = &mut workers.connections;
+        // Numbers the legs, so an output task's completion retires only its own leg.
+        let mut next_leg: u64 = 0;
         let mut peer_connections: HashMap<PublicKey, usize> = HashMap::new();
         let (stream_error_sender, mut stream_error_receiver) = unbounded_channel();
         let mut stream_errors_open = true;
         let terminal_error = &mut workers.terminal_error;
         // Completion channel for per-peer output tasks. Each spawned
-        // `audio_output` signals its `connection_id` here on return so the
-        // controller can remove the entry promptly instead of leaving the
+        // `audio_output` signals its `connection_id` and leg here on return so
+        // the controller can remove the entry promptly instead of leaving the
         // handle dormant in the map.
         let (output_completion_tx, mut output_completion_rx) =
-            unbounded_channel::<(usize, Result<()>)>();
+            unbounded_channel::<(usize, u64, Result<()>)>();
         // Input task completion channel. The spawned input wrapper reports its
         // outcome here; a dropped sender (task panic before send) surfaces as
         // `RecvError`, letting the controller react to panics as well as clean
@@ -405,6 +410,8 @@ where
                                 self.observe(CallState::Connected, stop_io);
                             }
                             connection_sender.push(connection.clone());
+                            let leg = next_leg;
+                            next_leg += 1;
                             // begin sending. The wrapper reports completion to
                             // `output_completion_rx` so the controller can
                             // retire the entry instead of leaving the handle
@@ -427,7 +434,7 @@ where
                                     output_sample_rate,
                                 )
                                 .await;
-                                let _ = completion_tx.send((connection_id, result));
+                                let _ = completion_tx.send((connection_id, leg, result));
                                 Ok(())
                             });
 
@@ -435,6 +442,7 @@ where
                                 connection_id,
                                 RoomConnection {
                                     connection,
+                                    leg,
                                     _output: helper,
                                     handle,
                                     cancel: output_cancel,
@@ -563,7 +571,15 @@ where
                     break;
                 }
                 completion = output_completion_rx.recv() => {
-                    if let Some((connection_id, result)) = completion {
+                    if let Some((connection_id, leg, result)) = completion {
+                        // A leg that was taken out reports its end later, by which time
+                        // its member may have rejoined on the same connection.
+                        if connections
+                            .get(&connection_id)
+                            .is_none_or(|current| current.leg != leg)
+                        {
+                            continue;
+                        }
                         match retire_leg(
                             connections,
                             &connection_sender,
