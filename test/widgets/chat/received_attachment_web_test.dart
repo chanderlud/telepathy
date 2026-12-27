@@ -44,15 +44,18 @@ void main() {
     calls.handleConnectedEvent();
   });
 
+  /// Receives a file and accepts it, which hands it to the browser.
   Future<ChatAttachment> receive(WidgetTester tester, String name) async {
-    await chat.messageReceived(receivedChat(
+    chat.messageReceived(receivedChat(
       text: 'The notes',
       time: '09:41',
       attachments: [
         (name, Uint8List.fromList(const [1, 2, 3]))
       ],
     ));
-    return chat.messages.last.attachments.single;
+    final ChatAttachment attachment = chat.messages.last.attachments.single;
+    await chat.saveFile(attachment);
+    return attachment;
   }
 
   Future<void> openMenu(WidgetTester tester, ChatAttachment attachment) async {
@@ -60,7 +63,7 @@ void main() {
     unawaited(showChatAttachmentMenu(
       tester.element(find.byType(TestPage)),
       globalPosition: const Offset(240, 180),
-      file: attachment.file,
+      file: attachment.file!,
     ));
     await tester.pumpAndSettle();
   }
@@ -71,12 +74,12 @@ void main() {
       (WidgetTester tester) async {
     final ChatAttachment attachment = await receive(tester, 'notes.txt');
 
-    expect(attachment.notSaved, isFalse);
+    expect(attachment.state, AttachmentState.ready);
     await openMenu(tester, attachment);
     expect(downloaded, findsOneWidget);
   });
 
-  testWidgets('a download the browser refused is not saved',
+  testWidgets('a download the browser refused waits for another try',
       (WidgetTester tester) async {
     final JSObject urls = web.window['URL'];
     final JSAny? createObjectURL = urls['createObjectURL'];
@@ -86,9 +89,7 @@ void main() {
 
     final ChatAttachment attachment = await receive(tester, 'notes.txt');
 
-    expect(attachment.notSaved, isTrue);
-    await openMenu(tester, attachment);
-    expect(find.text('Copy'), findsOneWidget);
-    expect(downloaded, findsNothing);
+    expect(attachment.state, AttachmentState.waiting);
+    expect(attachment.file, isNull);
   });
 }

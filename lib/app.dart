@@ -7,7 +7,7 @@ import 'package:telepathy/controllers/index.dart';
 import 'package:telepathy/screens/home/home_page.dart';
 
 import 'package:telepathy/core/rust/flutter.dart';
-import 'package:telepathy/ui/shell/telepathy_shell.dart';
+import 'package:telepathy/ui/ui.dart';
 import 'package:window_manager/window_manager.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -21,10 +21,15 @@ class TelepathyApp extends StatefulWidget {
 
 class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
   bool _isClosing = false;
+  late final ChatStateController _chat;
+  late bool _chatActive;
 
   @override
   void initState() {
     super.initState();
+    _chat = context.read<ChatStateController>();
+    _chatActive = _chat.active;
+    _chat.addListener(_remindOfWaitingFiles);
     if (isDesktopPlatform) {
       windowManager.addListener(this);
       unawaited(_initWindow());
@@ -81,8 +86,26 @@ class _TelepathyAppState extends State<TelepathyApp> with WindowListener {
     await windowManager.setPreventClose(true);
   }
 
+  /// The end of a call clears the chat, and with it the way to save its files.
+  void _remindOfWaitingFiles() {
+    final bool ended = _chatActive && !_chat.active;
+    _chatActive = _chat.active;
+    final int waiting = _chat.waitingFiles.length;
+    final BuildContext? context = navigatorKey.currentContext;
+    if (!ended || waiting == 0 || context == null) return;
+
+    TpToast.show(
+      context,
+      waiting == 1
+          ? '1 file is waiting in Settings, under Received Files.'
+          : '$waiting files are waiting in Settings, under Received Files.',
+      duration: const Duration(seconds: 6),
+    );
+  }
+
   @override
   void dispose() {
+    _chat.removeListener(_remindOfWaitingFiles);
     if (isDesktopPlatform) {
       windowManager.removeListener(this);
     }

@@ -21,6 +21,7 @@ void main() {
       ('Audio & Video', find.text('Audio Options')),
       ('Profiles', find.bySemanticsLabel('Create Profile')),
       ('Networking', find.text('Use Custom Relays')),
+      ('Received Files', find.text('Saved')),
       ('View Log', find.text('Search')),
     ]) {
       await tester.tap(find.text(menuItem));

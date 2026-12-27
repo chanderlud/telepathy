@@ -22,10 +22,9 @@ final Uint8List _png = base64Decode(
 const String _photo = 'harbour-sunset-2026-12-04.png';
 const String _notes = 'design-review-notes-ü.pdf';
 
-/// Pumps a direct call with Ada whose chat holds a photo and a document. The
-/// document exists only in memory unless [savedNotes] is given.
+/// Pumps a direct call with Ada whose chat holds a saved photo and document.
 Future<ChatStateController> _pumpChat(WidgetTester tester,
-    {Harness? harness, File? savedNotes}) async {
+    {Harness? harness}) async {
   harness ??= await Harness.create();
   final ada = FakeContact(id: 'ada-lovelace', contactNickname: 'Ada Lovelace');
   harness.addContact(ada);
@@ -39,9 +38,11 @@ Future<ChatStateController> _pumpChat(WidgetTester tester,
     time: '18:42',
     sent: false,
     attachments: [
-      ChatAttachment(_photo)
+      ChatAttachment(_photo,
+          file: File('/home/ada/Downloads/Telepathy/$_photo'))
         ..preview = Image.memory(_png, width: 320, height: 180),
-      ChatAttachment(_notes, file: savedNotes),
+      ChatAttachment(_notes,
+          file: File('/home/ada/Downloads/Telepathy/$_notes')),
     ],
   ));
   // Starting the call activates the chat, which rebuilds the message list.
@@ -113,26 +114,12 @@ void main() {
     expect(find.text('Copy'), findsOneWidget);
     expect(find.bySemanticsLabel('Attachment preview'), findsNothing,
         reason: 'a right-click opens the menu, not the preview');
-  });
-
-  testWidgets(
-      'an attachment held only in memory offers no copy or folder action',
-      (WidgetTester tester) async {
-    await _pumpChat(tester);
-
-    await tester.tap(find.text('Attachment: $_notes'),
-        buttons: kSecondaryMouseButton);
-    await tester.pumpAndSettle();
-
-    expect(tester.widget<TpMenuItem>(_menuRow('Copy')).onPressed, isNull);
-    expect(find.text('View in Folder'), findsNothing);
-  });
+  }, variant: TargetPlatformVariant.desktop());
 
   testWidgets(
       'a saved attachment can be copied or shown in its folder, and Copy '
       'hands the file to the clipboard', (WidgetTester tester) async {
-    await _pumpChat(tester,
-        savedNotes: File('/home/ada/Downloads/Telepathy/$_notes'));
+    await _pumpChat(tester);
 
     await tester.tap(find.text('Attachment: $_notes'),
         buttons: kSecondaryMouseButton);
@@ -155,7 +142,7 @@ void main() {
             .map((Log log) => log.message)
             .where((String m) => m.startsWith('Copying attachment')),
         hasLength(1));
-  });
+  }, variant: TargetPlatformVariant.desktop());
 
   testWidgets('typing a message and pressing Enter sends it to the contact',
       (WidgetTester tester) async {

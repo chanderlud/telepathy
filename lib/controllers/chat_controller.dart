@@ -32,14 +32,16 @@ class ChatStateController extends ChangeNotifier {
   static const int maxDraftFiles = 50;
   static const int maxDraftBytes = (8 * 1024 - 128) * 1024;
 
-  /// What one contact can have saved without the user asking, for as long as
-  /// the app runs.
-  static const int maxAutoSavedFiles = 200;
-  static const int maxAutoSavedBytes = 512 * 1024 * 1024;
+  /// How much one contact can have waiting in memory for the user to save.
+  static const int maxWaitingFiles = 200;
+  static const int maxWaitingBytes = 128 * 1024 * 1024;
 
-  /// What each contact has used of that, by peer id. It outlasts the call,
-  /// or a contact could call again to start over.
-  final Map<String, ({int files, int bytes})> _autoSaved = {};
+  /// Received files the user has neither saved nor discarded, oldest first.
+  /// They outlast their call, because the other side can end it at any time.
+  List<ChatAttachment> get waitingFiles => List.unmodifiable(_waitingFiles);
+  final List<ChatAttachment> _waitingFiles = [];
+
+  bool _disposed = false;
 
   List<ChatEntry> messages = [];
 
@@ -113,48 +115,86 @@ class ChatStateController extends ChangeNotifier {
     return true;
   }
 
-  /// Completes once every attachment is saved. Until then the backend counts
-  /// the message against the call's backlog, and a full backlog ends the call.
-  Future<void> messageReceived(ReceivedChat message) async {
-    final List<(String, Uint8List)> received = <(String, Uint8List)>[
-      for (final ChatFile attachment in message.attachments)
-        (attachment.name, attachment.data),
-    ];
+  void messageReceived(ReceivedChat message) {
     final ChatEntry entry = ChatEntry(
         text: message.text,
         time: message.time,
         sent: false,
         attachments: [
-          // Counted before the first save starts, because messages overlap.
-          for (final (String name, Uint8List data) in received)
-            ChatAttachment(
-              sanitizeFileName(name),
-              notSaved: !_reserveAutoSave(message.peerId, data.length),
-            ),
+          for (final ChatFile file in message.attachments)
+            _holdFile(message.peerId, file),
         ]);
-    // A message can arrive after its call ended. Its files are saved, but it is
+    // A message can arrive after its call ended. Its files wait, but it is
     // not shown in the conversation of a later call.
-    if (message.callId == _calls.callId) _addEntry(entry);
-
-    // A save can outlast the call. By then the entry has left the chat, so
-    // what is recorded on it reaches nobody.
-    for (final (int index, (String name, Uint8List data)) in received.indexed) {
-      final ChatAttachment attachment = entry.attachments[index];
-      if (attachment.notSaved) continue;
-      final File? file = await saveToDownloads(data, name);
-      if (file != null) {
-        attachment.file = file;
-        attachment.name = p.basename(file.path);
-        _showPreview(attachment, data);
-      } else {
-        attachment.notSaved = true;
-        _countAutoSave(message.peerId, files: -1, bytes: -data.length);
+    if (message.callId == _calls.callId) {
+      _addEntry(entry);
+      for (final ChatAttachment attachment in entry.attachments) {
+        final Uint8List? data = attachment.data;
+        if (data != null) _showPreview(attachment, data);
       }
     }
 
     notifyListeners();
 
     // TODO there is no message received sound asset
+  }
+
+  /// Keeps [file] in memory for the user to accept, if [peerId] has room left.
+  ChatAttachment _holdFile(String peerId, ChatFile file) {
+    final Iterable<ChatAttachment> held = _waitingFiles
+        .where((ChatAttachment waiting) => waiting.senderId == peerId);
+    final int heldBytes = held.fold(
+        0, (int sum, ChatAttachment waiting) => sum + waiting.data!.length);
+    final bool fits = held.length < maxWaitingFiles &&
+        heldBytes + file.data.length <= maxWaitingBytes;
+
+    final ChatAttachment attachment = ChatAttachment(
+      sanitizeFileName(file.name),
+      size: file.data.length,
+      data: fits ? file.data : null,
+      senderId: peerId,
+      state: fits ? AttachmentState.waiting : AttachmentState.refused,
+    );
+    if (fits) _waitingFiles.add(attachment);
+    return attachment;
+  }
+
+  /// Saves a waiting file. Returns false when that failed, and the file then
+  /// waits again.
+  Future<bool> saveFile(ChatAttachment attachment) async {
+    if (attachment.state != AttachmentState.waiting) return true;
+    attachment.state = AttachmentState.saving;
+    notifyListeners();
+
+    final File? file = await saveToDownloads(attachment.data!, attachment.name);
+    if (file == null) {
+      attachment.state = AttachmentState.waiting;
+    } else {
+      attachment
+        ..state = AttachmentState.ready
+        ..file = file
+        ..name = p.basename(file.path)
+        ..data = null;
+      _waitingFiles.remove(attachment);
+    }
+    if (!_disposed) notifyListeners();
+    return file != null;
+  }
+
+  void discardFile(ChatAttachment attachment) {
+    if (attachment.state != AttachmentState.waiting) return;
+    _waitingFiles.remove(attachment);
+    fileDeleted(attachment);
+  }
+
+  /// Shows that the file of [attachment] is gone from this device.
+  void fileDeleted(ChatAttachment attachment) {
+    attachment
+      ..state = AttachmentState.deleted
+      ..file = null
+      ..data = null
+      ..dropPreview();
+    notifyListeners();
   }
 
   /// Reads a file into the composer, unless [size] already rules it out.
@@ -198,23 +238,6 @@ class ChatStateController extends ChangeNotifier {
   String _uniqueName(String name) =>
       '${p.withoutExtension(name)}-${DateTime.now().millisecondsSinceEpoch}'
       '${p.extension(name)}';
-
-  /// Counts a file of [size] bytes against what the contact [peerId] can have
-  /// saved. Returns false when it does not fit.
-  bool _reserveAutoSave(String peerId, int size) {
-    final (:int files, :int bytes) = _autoSaved[peerId] ?? (files: 0, bytes: 0);
-    if (files >= maxAutoSavedFiles || bytes + size > maxAutoSavedBytes) {
-      return false;
-    }
-    _countAutoSave(peerId, files: 1, bytes: size);
-    return true;
-  }
-
-  void _countAutoSave(String peerId, {required int files, required int bytes}) {
-    final ({int files, int bytes}) used =
-        _autoSaved[peerId] ?? (files: 0, bytes: 0);
-    _autoSaved[peerId] = (files: used.files + files, bytes: used.bytes + bytes);
-  }
 
   void _addEntry(ChatEntry entry) {
     messages.add(entry);
@@ -332,6 +355,7 @@ class ChatStateController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _calls.removeListener(_followCalls);
     super.dispose();
   }

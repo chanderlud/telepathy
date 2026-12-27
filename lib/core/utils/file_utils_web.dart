@@ -1,6 +1,7 @@
 import 'dart:js_interop';
 import 'dart:typed_data';
 
+import 'package:flutter/painting.dart' show Rect;
 import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/core/utils/file_name.dart';
 import 'package:telepathy/core/utils/io_shim.dart';
@@ -49,3 +50,18 @@ Future<File?> saveToDownloads(Uint8List fileBytes, String fileName) async {
     return null;
   }
 }
+
+/// The browser owns the files it downloaded, so there are none to list.
+Future<List<({File file, int size})>> listSavedFiles() async => const [];
+
+Future<void> deleteSavedFile(File file) => throw _outOfReach();
+
+Future<bool> openSavedFile(File file) => throw _outOfReach();
+
+Future<void> shareSavedFile(File file, {required Rect origin}) =>
+    throw _outOfReach();
+
+Future<void> saveCopyOf(File file) => throw _outOfReach();
+
+UnsupportedError _outOfReach() =>
+    UnsupportedError('Downloaded files belong to the browser');

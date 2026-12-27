@@ -40,8 +40,8 @@ Future<ChatStateController> _leaveDraftForAda(
   await tester.pump(const Duration(milliseconds: 300));
   await _openTab(tester, 'Chat');
 
-  unawaited(chat.messageReceived(
-      receivedChat(text: _fromAda, peerId: ada.peerId(), time: '10:14')));
+  chat.messageReceived(
+      receivedChat(text: _fromAda, peerId: ada.peerId(), time: '10:14'));
   await tester.enterText(_composer(), _draft);
   await chat.addAttachment('q3-budget-draft-ü.pdf', () => Stream.value(_pdf),
       generation: chat.callGeneration);
@@ -140,8 +140,8 @@ void main() {
         tester.element(find.byType(ChatWidget)).read<ChatStateController>();
     harness.startCallWith(ada);
     await tester.pump(const Duration(milliseconds: 300));
-    unawaited(chat.messageReceived(
-        receivedChat(text: _fromAda, peerId: ada.peerId(), time: '10:14')));
+    chat.messageReceived(
+        receivedChat(text: _fromAda, peerId: ada.peerId(), time: '10:14'));
     await tester.enterText(_composer(), _draft);
     await chat.addAttachment('q3-budget-draft-ü.pdf', () => Stream.value(_pdf),
         generation: chat.callGeneration);

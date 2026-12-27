@@ -22,6 +22,9 @@ String formatBandwidth(int? bytes) {
   }
 }
 
+String formatFileSize(int bytes) =>
+    bytes < 1000 ? '$bytes bytes' : formatBandwidth(bytes);
+
 String roundToTotalDigits(double number) {
   int integerDigits = number.abs().toInt().toString().length;
 

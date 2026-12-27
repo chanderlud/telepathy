@@ -25,6 +25,8 @@ Widget _message(String text, {required bool isSender}) {
     isSender: isSender,
     onShowAttachmentMenu: (_, __) {},
     onShowImagePreview: (_) {},
+    onSaveFile: (_) {},
+    onDiscardFile: (_) {},
   );
 }
 

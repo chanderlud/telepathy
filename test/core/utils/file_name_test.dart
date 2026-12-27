@@ -111,4 +111,29 @@ void main() {
       '${'c' * 199} ${'d' * 50}': 'c' * 199,
     });
   });
+
+  test('programs, scripts, installers and web pages can run code', () {
+    for (final String name in [
+      'telepathy.apk',
+      'Setup.EXE',
+      'invoice.pdf.scr',
+      'install.sh',
+      'work.mobileconfig',
+      'login.html',
+      'budget.xlsm',
+    ]) {
+      expect(canRunCode(name), isTrue, reason: name);
+    }
+    for (final String name in [
+      'minutes.pdf',
+      'pier.png',
+      'budget.xlsx',
+      'apk',
+      'README',
+      'お知らせ.txt',
+      '',
+    ]) {
+      expect(canRunCode(name), isFalse, reason: name);
+    }
+  });
 }

@@ -163,7 +163,7 @@ class CoreEventHandler {
       case CoreEvent_Statistics(:final field0):
         statisticsController.setStatistics(field0);
       case CoreEvent_Chat(:final field0):
-        await chatStateController.messageReceived(field0);
+        chatStateController.messageReceived(field0);
       case CoreEvent_Manager(:final field0):
         stateController.setSessionManager(field0);
       case CoreEvent_Video(:final field0):

@@ -24,6 +24,35 @@ final RegExp _windowsDevice = RegExp(
 /// Windows drops dots and spaces at the end of a name.
 final RegExp _trailingDotsAndSpaces = RegExp(r'[. ]+$');
 
+/// Extensions of programs, scripts, installers, configuration profiles,
+/// shortcuts, disk images, web pages and documents with macros.
+const Set<String> _runnableExtensions = <String>{
+  // Android and iOS
+  'aab', 'apk', 'apkm', 'apks', 'ipa', 'mobileconfig', 'xapk',
+  // Windows
+  'appinstaller', 'appx', 'appxbundle', 'bat', 'chm', 'cmd', 'com', 'cpl',
+  'exe', 'hta', 'inf', 'js', 'jse', 'lnk', 'msc', 'msi', 'msix', 'msixbundle',
+  'msp', 'pif', 'ps1', 'psm1', 'reg', 'scf', 'scr', 'url', 'vbe', 'vbs',
+  'vhd', 'vhdx', 'wsf', 'wsh',
+  // macOS
+  'app', 'command', 'dmg', 'mpkg', 'pkg', 'scpt', 'terminal', 'tool',
+  'webloc', 'workflow',
+  // Linux
+  'appimage', 'bash', 'csh', 'deb', 'desktop', 'flatpakref', 'ksh', 'rpm',
+  'run', 'sh', 'snap', 'zsh',
+  // Anywhere
+  'htm', 'html', 'iso', 'jar', 'jnlp', 'mht', 'mhtml', 'php', 'pl', 'py',
+  'pyw', 'rb', 'svg', 'xht', 'xhtml',
+  'docm', 'dotm', 'potm', 'ppam', 'ppsm', 'pptm', 'xlam', 'xlsm', 'xltm',
+};
+
+/// Whether opening a file called [fileName] can run code or change settings.
+bool canRunCode(String fileName) {
+  final String extension = p.extension(fileName);
+  return extension.isNotEmpty &&
+      _runnableExtensions.contains(extension.substring(1).toLowerCase());
+}
+
 /// Turns the name a peer gave an attachment into one that is safe to save under
 /// and to show on every platform. The extension survives shortening, and a name
 /// with nothing left becomes "attachment".

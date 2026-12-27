@@ -26,6 +26,7 @@ class TpButton extends StatelessWidget {
     super.key,
     required this.label,
     required this.onPressed,
+    this.semanticLabel,
     this.variant = TpButtonVariant.primary,
     this.width,
     this.height,
@@ -37,6 +38,10 @@ class TpButton extends StatelessWidget {
   });
 
   final String label;
+
+  /// Read by assistive technology in place of [label], when the text alone does
+  /// not say what the button acts on.
+  final String? semanticLabel;
 
   /// Null disables the button.
   final VoidCallback? onPressed;
@@ -86,6 +91,7 @@ class TpButton extends StatelessWidget {
 
     Widget label = Text(
       this.label,
+      semanticsLabel: semanticLabel,
       textAlign: TextAlign.center,
       style: theme.type.strong.copyWith(color: foreground),
     );

@@ -1,4 +1,3 @@
-import 'package:telepathy/core/utils/io_shim.dart';
 import 'package:flutter/widgets.dart';
 import 'package:telepathy/widgets/chat/attachment_list.dart';
 import 'package:telepathy/models/index.dart';
@@ -7,8 +6,11 @@ import 'package:telepathy/ui/ui.dart';
 class MessageItem extends StatelessWidget {
   final ChatEntry entry;
   final bool isSender;
-  final void Function(Offset position, File? file) onShowAttachmentMenu;
+  final void Function(Offset position, ChatAttachment attachment)
+      onShowAttachmentMenu;
   final void Function(Image image) onShowImagePreview;
+  final void Function(ChatAttachment attachment) onSaveFile;
+  final void Function(ChatAttachment attachment) onDiscardFile;
 
   const MessageItem({
     super.key,
@@ -16,6 +18,8 @@ class MessageItem extends StatelessWidget {
     required this.isSender,
     required this.onShowAttachmentMenu,
     required this.onShowImagePreview,
+    required this.onSaveFile,
+    required this.onDiscardFile,
   });
 
   @override
@@ -69,8 +73,11 @@ class MessageItem extends StatelessWidget {
       if (entry.attachments.isNotEmpty)
         AttachmentList(
           attachments: entry.attachments,
+          received: !isSender,
           onShowAttachmentMenu: onShowAttachmentMenu,
           onShowImagePreview: onShowImagePreview,
+          onSaveFile: onSaveFile,
+          onDiscardFile: onDiscardFile,
         ),
     ];
 

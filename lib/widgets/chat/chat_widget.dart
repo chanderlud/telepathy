@@ -7,6 +7,7 @@ import 'package:telepathy/core/utils/index.dart';
 import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/rust/flutter.dart';
 import 'package:telepathy/models/index.dart';
+import 'package:telepathy/widgets/chat/attachment_list.dart';
 import 'package:telepathy/widgets/chat/attachment_menu.dart';
 import 'package:telepathy/widgets/chat/message_item.dart';
 import 'package:telepathy/widgets/chat/selected_attachments.dart';
@@ -124,6 +125,10 @@ class ChatWidgetState extends State<ChatWidget> {
                     isSender: entry.sent,
                     onShowAttachmentMenu: showAttachmentMenu,
                     onShowImagePreview: showImagePreview,
+                    onSaveFile: (ChatAttachment attachment) => unawaited(
+                        saveReceivedFile(
+                            context, chatStateController, attachment)),
+                    onDiscardFile: chatStateController.discardFile,
                   );
                 })),
         Consumer<StateController>(builder:
@@ -202,9 +207,16 @@ class ChatWidgetState extends State<ChatWidget> {
     );
   }
 
-  void showAttachmentMenu(Offset position, File? file) {
-    unawaited(
-        showChatAttachmentMenu(context, globalPosition: position, file: file));
+  void showAttachmentMenu(Offset position, ChatAttachment attachment) {
+    final ChatStateController chat = context.read<ChatStateController>();
+    unawaited(showChatAttachmentMenu(
+      context,
+      globalPosition: position,
+      file: attachment.file!,
+      onDeleted: attachment.senderId == null
+          ? null
+          : () => chat.fileDeleted(attachment),
+    ));
   }
 
   void showImagePreview(Image image) {

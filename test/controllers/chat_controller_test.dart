@@ -69,10 +69,11 @@ void main() {
         attachments: attachments,
       );
 
-  /// Hands [messages] to the chat together, and returns once the backend would
-  /// count every delivery as answered.
-  Future<void> receive(List<ReceivedChat> messages) =>
-      Future.wait(messages.map(chat.messageReceived));
+  void receive(List<ReceivedChat> messages) =>
+      messages.forEach(chat.messageReceived);
+
+  /// Accepts the file of the message at [index].
+  Future<bool> save(int index) => chat.saveFile(_attachment(chat, index));
 
   setUp(() {
     downloads = TemporaryDownloads.install();
@@ -84,6 +85,60 @@ void main() {
     startCall(_ada);
   });
 
+  test('a received file is written only once the user saves it', () async {
+    receive([
+      message('The notes', attachments: [('notes.txt', _bytes('monday'))]),
+    ]);
+    await pumpEventQueue();
+
+    expect(_attachment(chat, 0).state, AttachmentState.waiting);
+    expect(downloads.savedNames, isEmpty);
+
+    expect(await save(0), isTrue);
+    expect(_attachment(chat, 0).state, AttachmentState.ready);
+    expect(await _savedContent(chat, 0), 'monday');
+    expect(chat.waitingFiles, isEmpty);
+  });
+
+  test('a discarded file is never written', () async {
+    receive([
+      message('Holiday', attachments: [('pier.png', _png)]),
+    ]);
+    chat.discardFile(_attachment(chat, 0));
+    await save(0);
+
+    expect(_attachment(chat, 0).state, AttachmentState.deleted);
+    expect(_attachment(chat, 0).preview, isNull);
+    expect(chat.waitingFiles, isEmpty);
+    expect(downloads.savedNames, isEmpty);
+  });
+
+  test('saving twice at once writes one file', () async {
+    receive([
+      message('The notes', attachments: [('notes.txt', _bytes('monday'))]),
+    ]);
+
+    await Future.wait([save(0), save(0)]);
+
+    expect(downloads.savedNames, ['notes.txt']);
+  });
+
+  test('a file that could not be saved waits for another try', () async {
+    receive([
+      message('The notes', attachments: [('notes.txt', _bytes('monday'))]),
+    ]);
+    downloads.available =
+        Future<void>.error(const io.FileSystemException('unplugged'))..ignore();
+
+    expect(await save(0), isFalse);
+    expect(_attachment(chat, 0).state, AttachmentState.waiting);
+    expect(chat.waitingFiles, hasLength(1));
+
+    downloads.available = Future<void>.value();
+    expect(await save(0), isTrue);
+    expect(await _savedContent(chat, 0), 'monday');
+  });
+
   test('a peer attachment leaves the row of a sent file with its name alone',
       () async {
     final File sent = File('/home/ada/Documents/budget.pdf');
@@ -93,19 +148,21 @@ void main() {
       sentAttachments: [('budget.pdf', _bytes('mine'), file: sent)],
     );
 
-    await receive([
+    receive([
       message('And mine', attachments: [('budget.pdf', _bytes('theirs'))]),
     ]);
+    await save(1);
 
     expect(_attachment(chat, 0).file?.path, sent.path);
     expect(await _savedContent(chat, 1), 'theirs');
   });
 
   test('two messages with one attachment name get a file each', () async {
-    await receive([
+    receive([
       message('Monday', attachments: [('notes.txt', _bytes('monday'))]),
       message('Tuesday', attachments: [('notes.txt', _bytes('tuesday'))]),
     ]);
+    await Future.wait([save(0), save(1)]);
 
     expect(downloads.savedNames, ['notes (1).txt', 'notes.txt']);
     expect(await _savedContent(chat, 0), 'monday');
@@ -123,17 +180,19 @@ void main() {
       () async {
     final Completer<void> available = Completer<void>();
     downloads.available = available.future;
-    final Future<void> late = receive([
+    receive([
       message('From Ada', attachments: [('notes.txt', _bytes('ada'))]),
     ]);
+    final Future<bool> late = save(0);
 
     calls.endOfCall();
     startCall(_grace);
     downloads.available = Future<void>.value();
-    await receive([
+    receive([
       message('From Grace',
           from: _grace, attachments: [('notes.txt', _bytes('grace'))]),
     ]);
+    await save(0);
     available.complete();
     await late;
 
@@ -143,70 +202,72 @@ void main() {
     expect(await _savedContent(chat, 0), 'grace');
   });
 
-  test(
-      'a message from a call that ended is saved but not shown in the next one',
-      () async {
+  test('files still waiting can be saved after their call', () async {
+    receive([
+      message('The notes', attachments: [('notes.txt', _bytes('ada'))]),
+    ]);
     final int adasCall = calls.callId!;
     calls.endOfCall();
     startCall(_grace);
-
-    await receive([
+    // The core can deliver a message after the call it belongs to.
+    receive([
       message('one last thing',
-          callId: adasCall, attachments: [('notes.txt', _bytes('ada'))]),
+          callId: adasCall, attachments: [('agenda.txt', _bytes('late'))]),
       message('Hello', from: _grace),
     ]);
 
     expect(chat.messages.single.text, 'Hello');
-    expect(downloads.savedNames, ['notes.txt']);
+    expect(chat.waitingFiles.map((ChatAttachment file) => file.name),
+        ['notes.txt', 'agenda.txt']);
+    expect(
+        chat.waitingFiles.map((ChatAttachment file) => file.senderId).toSet(),
+        {_ada.peerId()});
+
+    await Future.wait(chat.waitingFiles.map(chat.saveFile));
+    expect(downloads.savedNames, ['agenda.txt', 'notes.txt']);
   });
 
-  test('a contact past the file limit saves nothing more, also in a new call',
+  test('a contact past the file limit is refused, also in a new call',
       () async {
-    await receive([
+    receive([
       for (int i = 0; i < 4; i++)
         message('batch $i', attachments: [
-          for (int j = 0; j < ChatStateController.maxAutoSavedFiles ~/ 4; j++)
+          for (int j = 0; j < ChatStateController.maxWaitingFiles ~/ 4; j++)
             ('scan-$i-$j.txt', _bytes('scan')),
         ]),
     ]);
-    expect(
-        downloads.savedNames, hasLength(ChatStateController.maxAutoSavedFiles));
-    expect(
-        chat.messages
-            .expand((ChatEntry entry) => entry.attachments)
-            .any((ChatAttachment attachment) => attachment.notSaved),
-        isFalse);
+    expect(chat.waitingFiles, hasLength(ChatStateController.maxWaitingFiles));
 
-    Future<void> receiveOneMore(FakeContact from) => receive([
-          message('one more',
-              from: from, attachments: [('extra.txt', _bytes('extra'))]),
-        ]);
+    AttachmentState receiveOneMore(FakeContact from) {
+      receive([
+        message('one more',
+            from: from, attachments: [('extra.txt', _bytes('extra'))]),
+      ]);
+      return chat.messages.last.attachments.single.state;
+    }
 
-    await receiveOneMore(_ada);
-    expect(chat.messages.last.attachments.single.notSaved, isTrue);
-
+    expect(receiveOneMore(_ada), AttachmentState.refused);
     calls.endOfCall();
     startCall(_ada);
-    await receiveOneMore(_ada);
-    expect(_attachment(chat, 0).notSaved, isTrue);
-    expect(downloads.savedNames, isNot(contains('extra.txt')));
+    expect(receiveOneMore(_ada), AttachmentState.refused);
 
     calls.endOfCall();
     startCall(_grace);
-    await receiveOneMore(_grace);
-    expect(_attachment(chat, 0).notSaved, isFalse);
-    expect(await _savedContent(chat, 0), 'extra');
+    expect(receiveOneMore(_grace), AttachmentState.waiting);
+
+    calls.endOfCall();
+    startCall(_ada);
+    chat.discardFile(chat.waitingFiles.first);
+    expect(receiveOneMore(_ada), AttachmentState.waiting,
+        reason: 'the discarded file made room');
   });
 
-  test('files still being saved count towards the size limit', () async {
-    // The saves are held and then fail, so nothing this large is written.
-    final Completer<void> available = Completer<void>();
-    downloads.available = available.future;
+  test('a file past the size limit is refused and not kept', () {
     final Uint8List chunk = Uint8List(8 * 1024 * 1024);
-    final Future<void> handled = receive([
+    receive([
       message('disk image', attachments: [
         for (int i = 0;
-            i < ChatStateController.maxAutoSavedBytes ~/ chunk.length;
+            i < ChatStateController.maxWaitingBytes ~/ chunk.length;
             i++)
           ('part-$i.bin', chunk),
       ]),
@@ -215,91 +276,45 @@ void main() {
 
     expect(
         chat.messages.first.attachments
-            .any((ChatAttachment attachment) => attachment.notSaved),
-        isFalse);
-    expect(_attachment(chat, 1).notSaved, isTrue);
-
-    available.completeError(const io.FileSystemException('unplugged'));
-    await handled;
-    expect(
-        chat.messages.first.attachments
-            .every((ChatAttachment attachment) => attachment.notSaved),
-        isTrue,
-        reason: 'a file that could not be written is not saved either');
-
-    downloads.available = Future<void>.value();
-    await receive([
-      message('checksum again', attachments: [('sum.txt', _bytes('1'))]),
-    ]);
-    expect(_attachment(chat, 2).notSaved, isFalse,
-        reason: 'the failed files no longer count');
-  });
-
-  test('a failed save returns its share to the contact it was for', () async {
-    final Completer<void> available = Completer<void>();
-    downloads.available = available.future;
-    final Future<void> failed = receive([
-      message('scans', attachments: [
-        for (int i = 0; i < ChatStateController.maxAutoSavedFiles; i++)
-          ('scan-$i.txt', _bytes('scan')),
-      ]),
-    ]);
-    // The saves fail during a call with someone else, who has used nothing.
-    calls.endOfCall();
-    startCall(_grace);
-    available.completeError(const io.FileSystemException('unplugged'));
-    await failed;
-    downloads.available = Future<void>.value();
-
-    calls.endOfCall();
-    startCall(_ada);
-    await receive([
-      message('the scans again', attachments: [
-        for (int i = 0; i <= ChatStateController.maxAutoSavedFiles; i++)
-          ('scan-$i.txt', _bytes('scan')),
-      ]),
-    ]);
-
-    expect(
-        chat.messages.single.attachments
-            .map((ChatAttachment attachment) => attachment.notSaved),
-        [
-          for (int i = 0; i < ChatStateController.maxAutoSavedFiles; i++) false,
-          true,
-        ]);
+            .map((ChatAttachment attachment) => attachment.state)
+            .toSet(),
+        {AttachmentState.waiting});
+    expect(_attachment(chat, 1).state, AttachmentState.refused);
+    expect(_attachment(chat, 1).data, isNull);
   });
 
   test(
       'the oldest message goes with its attachment, and later rows keep theirs',
       () async {
-    await receive([
+    receive([
       message('first', attachments: [('first.txt', _bytes('one'))]),
       message('second', attachments: [('second.txt', _bytes('two'))]),
     ]);
     for (int i = 2; i < 500; i++) {
-      unawaited(chat.messageReceived(message('message $i')));
+      chat.messageReceived(message('message $i'));
     }
     expect(chat.messages, hasLength(500));
 
-    await receive([
+    receive([
       message('last', attachments: [('last.txt', _bytes('three'))]),
     ]);
 
     expect(chat.messages, hasLength(500));
     expect(chat.messages.first.text, 'second');
+    await Future.wait([save(0), save(499)]);
     expect(await _savedContent(chat, 0), 'two');
     expect(await _savedContent(chat, 499), 'three');
   });
 
   test('an image past the preview limit drops only the oldest preview',
       () async {
-    await receive([
+    receive([
       for (int i = 0; i <= 50; i++)
         message('photo $i', attachments: [('photo-$i.png', _png)]),
     ]);
 
     expect(_attachment(chat, 0).preview, isNull);
-    expect(await io.File(_attachment(chat, 0).file!.path).readAsBytes(), _png);
+    expect(_attachment(chat, 0).data, _png);
     expect(_attachment(chat, 1).preview, isNotNull);
     expect(_attachment(chat, 50).preview, isNotNull);
   });
@@ -307,7 +322,7 @@ void main() {
   test('previews past the memory limit drop the oldest ones', () async {
     // An image keeps the bytes it was decoded from, here 8 MiB each.
     final Uint8List photo = Uint8List(8 * 1024 * 1024)..setAll(0, _png);
-    await receive([
+    receive([
       for (int i = 0; i < 10; i++)
         message('photo $i', attachments: [('photo-$i.png', photo)]),
     ]);
@@ -323,7 +338,7 @@ void main() {
       final List<Object> keys = <Object>[];
       await tester.runAsync(() async {
         for (int i = 0; i < count; i++) {
-          await receive([
+          receive([
             message('photo $i',
                 attachments: [('photo-$i.png', Uint8List.fromList(_png))]),
           ]);
@@ -360,7 +375,7 @@ void main() {
       expect(cached(keys), [true]);
 
       for (int i = 0; i < 500; i++) {
-        unawaited(chat.messageReceived(message('message $i')));
+        chat.messageReceived(message('message $i'));
       }
       await tester.pump();
 
