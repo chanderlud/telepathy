@@ -101,6 +101,7 @@ where
             {
                 Ok(CallClose::Ended) => Ok(HandshakeDispatch::Completed),
                 Ok(CallClose::SessionLost) => Ok(HandshakeDispatch::SessionLost),
+                Ok(CallClose::OfferWithdrawn) => Ok(HandshakeDispatch::OfferWithdrawn),
                 Err(error) if error.is_session_stopped() => Ok(HandshakeDispatch::SessionStopped),
                 Err(error) => Err(error),
             }
@@ -190,6 +191,8 @@ pub(super) enum HandshakeDispatch {
     Completed,
     /// The call ran and ended because its session went away.
     SessionLost,
+    /// The peer withdrew the crossing offer. The user's own call goes on.
+    OfferWithdrawn,
     SessionStopped,
 }
 

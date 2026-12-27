@@ -25,7 +25,7 @@ pub(crate) use state::{
 };
 
 use crate::internal::Result;
-use crate::internal::call::slot::{CallId, CallSlot, EndNotice, PromptOffer};
+use crate::internal::call::slot::{Activation, CallId, CallSlot, EndNotice, PromptOffer};
 use crate::internal::frontend_events::{FrontendEvents, Observation};
 use crate::internal::media::AudioControls;
 use crate::internal::media::audio::StagedCallInput;
@@ -458,10 +458,10 @@ impl DirectoryHandle {
         session_id: Uuid,
         id: CallId,
         answered: Option<u64>,
-    ) -> bool {
+    ) -> Activation {
         self.turn(move |state| state.activate_call(peer, session_id, id, answered))
             .await
-            .unwrap_or(false)
+            .unwrap_or(Activation::CallOver)
     }
 
     /// Settles the call `id` that a negotiation gives up (see [`DirectoryState::settle`]). A
@@ -573,31 +573,51 @@ impl DirectoryTask {
 /// to an iteration. It is installed before preload and withdrawn only after
 /// the directory closes, so cleanup requests reach it throughout the drain.
 #[derive(Default)]
-pub(crate) struct CurrentDirectory(StdMutex<Option<DirectoryHandle>>);
+pub(crate) struct CurrentDirectory(StdMutex<Directories>);
+
+#[derive(Default)]
+struct Directories {
+    live: Option<DirectoryHandle>,
+    /// The hang-ups of the latest iteration, and the identity they belong to.
+    withdrawn: Option<(PublicKey, WithdrawnOffers)>,
+}
 
 impl CurrentDirectory {
-    pub(crate) fn get(&self) -> Option<DirectoryHandle> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Directories> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
     }
 
-    pub(crate) fn install(&self, directory: &DirectoryHandle) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(directory.clone());
+    pub(crate) fn get(&self) -> Option<DirectoryHandle> {
+        self.lock().live.clone()
+    }
+
+    /// Makes `directory` the live one, for an iteration that runs as `identity`. It goes on
+    /// telling the peers of an earlier iteration that the user hung up. Another identity must
+    /// not, because that would tell them who else the user is.
+    pub(crate) fn install(&self, directory: &DirectoryHandle, identity: PublicKey) {
+        let mut directories = self.lock();
+        directories.live = Some(directory.clone());
+        let withdrawn = directory.withdrawn().clone();
+        match directories.withdrawn.replace((identity, withdrawn)) {
+            Some((earlier, withdrawn)) if earlier == identity => {
+                directory.withdrawn().continue_from(&withdrawn);
+            }
+            _ => {}
+        }
+    }
+
+    /// Forgets the hang-ups to a deleted contact, which the next iteration would repeat. Between
+    /// two iterations no directory is there to do it.
+    pub(crate) fn forget_hang_ups(&self, peer: PublicKey) {
+        if let Some((_, withdrawn)) = &self.lock().withdrawn {
+            withdrawn.clear_peer(peer);
+        }
     }
 
     pub(crate) fn withdraw(&self, directory: &DirectoryHandle) {
-        let mut current = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if current.as_ref().is_some_and(|live| live.is_same(directory)) {
-            *current = None;
-        }
+        self.lock().live.take_if(|live| live.is_same(directory));
     }
 
     /// The current session with `peer` in the live iteration. The handle

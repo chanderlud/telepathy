@@ -497,3 +497,27 @@ async fn a_replacement_that_arrives_after_the_look_wakes_the_waiting_call() {
             .is_none()
     );
 }
+
+/// The manager restarts with the same identity, and later with another one.
+#[tokio::test]
+async fn a_restart_keeps_the_hang_ups_of_its_identity_only() {
+    const OFFER: u64 = 0x5f3a_9c1e_d2b4_8e07;
+    let key = || SecretKey::generate().public();
+    let (ines, work_profile, peer) = (key(), key(), key());
+    let directories = CurrentDirectory::default();
+    let restart_as = |identity| {
+        let (directory, _task) = DirectoryHandle::new(CallSlot::default(), Default::default());
+        directories.install(&directory, identity);
+        directory
+    };
+    restart_as(ines);
+    directories.record_withdrawn_offer(peer, OFFER);
+
+    let restarted = restart_as(ines);
+    let session = uuid::Uuid::new_v4();
+    assert_eq!(restarted.withdrawn().take_unsent(peer, session), [OFFER]);
+
+    let switched = restart_as(work_profile);
+    let session = uuid::Uuid::new_v4();
+    assert!(switched.withdrawn().take_unsent(peer, session).is_empty());
+}

@@ -52,7 +52,7 @@ impl CallSlot {
     /// Starts the call `id` on `session`, for a caller whose offer the peer answered or a
     /// callee whose user accepted.
     fn activate_on(&self, id: CallId, session: Uuid) -> bool {
-        self.activate(id, session, None, &IncomingOffers::default())
+        self.activate(id, session, None, &IncomingOffers::default()) == Activation::Started
     }
 
     /// Releases the slot whoever owns it.
@@ -763,8 +763,11 @@ async fn the_users_own_call_accepts_a_crossing_offer_without_asking() {
 
     let id = own_call.id();
     let session = Uuid::new_v4();
+    let claim = callee.offer(OFFER + 2, session);
+    assert!(matches!(claim, IncomingClaim::Crossed(_)));
     let answered = Some(OFFER + 2);
-    assert!(callee.slot.activate(id, session, answered, &callee.offers));
+    let activation = callee.slot.activate(id, session, answered, &callee.offers);
+    assert_eq!(activation, Activation::Started);
     callee.slot.settle(id, session, true, notice());
     assert!(
         callee.continues_on(OFFER + 2, Uuid::new_v4()),
@@ -775,32 +778,41 @@ async fn the_users_own_call_accepts_a_crossing_offer_without_asking() {
     assert_eq!(callee.ends_heard(), 0);
 }
 
-/// The peer hung up on a crossing offer just before the call that answers it starts. Nobody
-/// will send that offer again, so the call is not held when it loses its session.
+/// The peer hangs up on the offer that crosses the user's own call. Before the app answers it,
+/// the user's own call goes on. After that, the peer has left the call that runs, which is not
+/// held when it loses its session because nobody will send the offer again.
 #[tokio::test(start_paused = true)]
-async fn a_call_that_answers_a_withdrawn_offer_ends_with_its_session() {
-    for (withdrawn, after) in [
-        (true, CallSlotState::Idle),
-        (false, CallSlotState::AwaitingRedrive),
-    ] {
+async fn a_withdrawal_decides_a_crossed_call_by_whether_it_was_answered() {
+    for answered_first in [false, true] {
         let callee = Callee::new();
         callee.slot.start(callee.peer);
-        let (id, session) = (callee.slot.snapshot().id(), Uuid::new_v4());
-        let claim = callee.offer(OFFER, session);
-        assert!(matches!(claim, IncomingClaim::Crossed(_)));
-        if withdrawn {
-            callee.slot.withdraw(callee.peer, OFFER, &callee.offers);
-        }
-
-        assert!(
+        let own_call = callee.slot.snapshot();
+        let (id, session) = (own_call.id(), Uuid::new_v4());
+        let own_offer = callee.slot.own_offer(id).unwrap().id;
+        assert!(matches!(
+            callee.offer(OFFER, session),
+            IncomingClaim::Crossed(_)
+        ));
+        let answer = || {
             callee
                 .slot
                 .activate(id, session, Some(OFFER), &callee.offers)
-        );
-        assert_eq!(callee.slot.is_withdrawn(id), withdrawn);
-        callee.slot.settle(id, session, true, notice());
+        };
+        let withdraw = || callee.slot.withdraw(callee.peer, OFFER, &callee.offers);
 
-        assert_eq!(callee.slot.current(), after, "withdrawn: {withdrawn}");
+        if answered_first {
+            assert_eq!(answer(), Activation::Started);
+            withdraw();
+            assert!(callee.slot.is_withdrawn(id));
+            callee.slot.settle(id, session, true, notice());
+            assert_eq!(callee.slot.current(), CallSlotState::Idle);
+        } else {
+            withdraw();
+            assert_eq!(answer(), Activation::OfferWithdrawn);
+            assert_eq!(callee.slot.snapshot(), own_call);
+            assert_eq!(callee.slot.own_offer(id).unwrap().id, own_offer);
+            assert!(callee.slot.activate_on(id, session), "the peer answers it");
+        }
     }
 }
 

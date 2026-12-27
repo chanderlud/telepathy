@@ -64,6 +64,17 @@ impl CallSlotSnapshot {
     }
 }
 
+/// What became of a call that a controller wanted to run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Activation {
+    Started,
+    /// The call is over, or another session has it.
+    CallOver,
+    /// The peer withdrew the crossing offer that would have started the user's own call. That
+    /// call still waits for the answer to its own offer.
+    OfferWithdrawn,
+}
+
 /// What the user hears when a call ends: the message, and whether the remote side caused it.
 pub(crate) type EndNotice = (String, bool);
 
@@ -105,13 +116,11 @@ struct Acceptance {
 impl Acceptance {
     fn new(peer: PublicKey, offer_id: u64, session: Option<Uuid>, offers: &IncomingOffers) -> Self {
         offers.accepted(peer);
-        // A withdrawal that arrived first stands.
-        let withdrawn = offers.receive(peer, offer_id).is_withdrawn();
         Self {
             offer_id,
             session,
-            until: (!withdrawn).then(|| Instant::now() + REDRIVE_WINDOW),
-            withdrawn,
+            until: Some(Instant::now() + REDRIVE_WINDOW),
+            withdrawn: false,
         }
     }
 
@@ -1075,30 +1084,41 @@ impl CallSlot {
     /// user hung up on.
     ///
     /// `answered` is the peer's offer the controller answers, if it does. One that crossed the
-    /// user's own call is accepted here, because calling the peer is the consent to it.
+    /// user's own call is accepted here, because calling the peer is the consent to it. A peer
+    /// that has withdrawn it by now is not in that call, and the user's own call goes on.
     pub(crate) fn activate(
         &self,
         id: CallId,
         session: Uuid,
         answered: Option<u64>,
         offers: &IncomingOffers,
-    ) -> bool {
+    ) -> Activation {
         let mut current = self.lock();
         let Some(direct) = current.direct_call(id) else {
-            return false;
+            return Activation::CallOver;
         };
         let acceptance = match &direct.phase {
-            Phase::Dialing { .. } => answered
-                .map(|offer_id| Acceptance::new(direct.peer, offer_id, Some(session), offers)),
+            Phase::Dialing { .. } => match answered {
+                Some(offer_id) if !offers.still_stands(direct.peer, offer_id) => {
+                    return Activation::OfferWithdrawn;
+                }
+                Some(offer_id) => Some(Acceptance::new(
+                    direct.peer,
+                    offer_id,
+                    Some(session),
+                    offers,
+                )),
+                None => None,
+            },
             Phase::Accepted(acceptance) if acceptance.session == Some(session) => Some(*acceptance),
-            _ => return false,
+            _ => return Activation::CallOver,
         };
         direct.phase = Phase::Active {
             session,
             acceptance,
             hung_up: false,
         };
-        true
+        Activation::Started
     }
 
     /// Tells the frontend that the active call `id` connected, unless it already shows it as
