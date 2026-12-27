@@ -85,6 +85,30 @@ void main() {
     expect(profilesController.createdNames, isEmpty);
   });
 
+  testWidgets('a profile that cannot be saved is reported',
+      (WidgetTester tester) async {
+    final profilesController = FakeProfilesController()
+      ..addProfile('Alpha')
+      ..createError = StateError('the keyring is locked');
+
+    await tester.pumpProfileSettings(profilesController: profilesController);
+    await tester.openCreateProfileDialog();
+    await tester.enterText(find.byType(EditableText), 'Zoë’s Laptop');
+    await tester.tap(buttonOf(find.text('Create')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('Could not create profile. Please try again.'),
+        findsOneWidget);
+    expect(find.text('Zoë’s Laptop'), findsNothing);
+    expect(profilesController.profiles, hasLength(1));
+
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(
+        find.text('Could not create profile. Please try again.'), findsNothing);
+  });
+
   testWidgets('a long profile name leaves the buttons of its row in reach',
       (WidgetTester tester) async {
     const String name = 'Æthelred the Unready of Wessex · 二台目のノートパソコン · '
@@ -791,6 +815,7 @@ class FakeProfilesController extends ProfilesController {
   bool _pending = false;
   int _nextProfileId = 0;
   Object? removeError;
+  Object? createError;
   bool removeCommitsBeforeFailure = false;
 
   @override
@@ -821,6 +846,7 @@ class FakeProfilesController extends ProfilesController {
   @override
   Future<String> createProfile(String nickname) async {
     createdNames.add(nickname);
+    if (createError case final Object error) throw error;
     addProfile(nickname);
     return 'profile-${_nextProfileId - 1}';
   }

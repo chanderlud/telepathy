@@ -20,6 +20,24 @@ class ProfileSettingsState extends State<ProfileSettings> {
   final TextEditingController _profileNameInput = TextEditingController();
   String? _profileNameError;
 
+  /// The dialog has closed by the time storage answers, so a failure is
+  /// reported on the page.
+  Future<void> _create(
+      ProfilesController profilesController, String profileName) async {
+    try {
+      await profilesController.createProfile(profileName);
+    } catch (error) {
+      DebugConsole.warn('create of profile "$profileName" failed: $error');
+      if (mounted) {
+        TpToast.show(
+          context,
+          'Could not create profile. Please try again.',
+          duration: const Duration(seconds: 4),
+        );
+      }
+    }
+  }
+
   void _createProfile(
     BuildContext dialogContext,
     ProfilesController profilesController,
@@ -46,7 +64,7 @@ class ProfileSettingsState extends State<ProfileSettings> {
       return;
     }
 
-    unawaited(profilesController.createProfile(profileName));
+    unawaited(_create(profilesController, profileName));
     _profileNameInput.clear();
     _profileNameError = null;
     Navigator.of(dialogContext).pop();
