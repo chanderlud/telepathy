@@ -40,6 +40,7 @@ void main() {
   late StateController state;
   late _AnsweringTelepathy telepathy;
   late RecordingSoundPlayer player;
+  late RecordingSoundHandle sound;
   late CoreEventHandler events;
 
   setUp(() {
@@ -51,13 +52,15 @@ void main() {
   });
   tearDown(() => SharedPreferencesAsyncPlatform.instance = null);
 
-  Future<void> open(WidgetTester tester) async {
+  /// Without a [window], the app has no navigator to open a prompt on.
+  Future<void> open(WidgetTester tester, {bool window = true}) async {
     telepathy = _AnsweringTelepathy();
     final ProfilesController profiles = await seededProfilesController();
     profiles.addContact('Inês Álvarez', _caller, telepathy: telepathy);
     state = StateController();
     addTearDown(state.dispose);
-    player = RecordingSoundPlayer(RecordingSoundHandle());
+    sound = RecordingSoundHandle();
+    player = RecordingSoundPlayer(sound);
     events = CoreEventHandler(
       profilesController: profiles,
       stateController: state,
@@ -65,8 +68,12 @@ void main() {
       chatStateController: ChatStateController(player, state),
       soundPlayer: player,
     )..telepathy = telepathy;
-    await pumpInShell(tester, const TestPage(child: Text('Telepathy home')),
-        navigatorKey: navigatorKey);
+    await pumpInShell(
+        tester,
+        window
+            ? const TestPage(child: Text('Telepathy home'))
+            : const SizedBox.shrink(),
+        navigatorKey: window ? navigatorKey : null);
   }
 
   /// Delivers [event] without waiting for a prompt that it opens.
@@ -103,6 +110,33 @@ void main() {
     await deliver(tester, call(7, const CallState.connected()));
     expect(state.callLifecycle, CallLifecycle.active);
     expect(state.activeContact?.peerId(), _caller);
+  });
+
+  testWidgets('a call rings until it is answered, and then says it connected',
+      (WidgetTester tester) async {
+    await open(tester);
+    await ring(tester, 7);
+    expect(player.playCalls, 1, reason: 'the ringtone');
+    expect(sound.cancelCalls, 0);
+
+    await press(tester, 'Accept');
+    expect(sound.cancelCalls, greaterThan(0), reason: 'the ringing stops');
+
+    await deliver(tester, call(7, const CallState.connected()));
+    expect(player.playCalls, 2, reason: 'the connected sound');
+  });
+
+  testWidgets('a call that rings while the app has no window is declined',
+      (WidgetTester tester) async {
+    await open(tester, window: false);
+
+    await ring(tester, 7);
+
+    expect(telepathy.answers, <(int, bool)>[(7, false)]);
+    expect(player.playCalls, 1);
+    expect(sound.cancelCalls, greaterThan(0),
+        reason: 'a ringtone nobody can answer is stopped');
+    expect(state.callLifecycle, CallLifecycle.idle);
   });
 
   testWidgets('an offer that ends closes its prompt and shows no call',

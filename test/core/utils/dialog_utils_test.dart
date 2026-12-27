@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/utils/dialog_utils.dart';
 import 'package:telepathy/core/utils/update_checker.dart';
 import 'package:telepathy/ui/ui.dart';
@@ -307,5 +308,86 @@ void main() {
     await tester.pumpAndSettle();
     await newerDialog;
     expect(find.byKey(homeKey), findsOneWidget);
+  });
+
+  testWidgets(
+      'an incoming-call prompt that something else closed is a decline, and '
+      'its timeout does nothing more', (WidgetTester tester) async {
+    final context = await _pumpHome(tester);
+    final caller =
+        FakeContact(id: 'incoming-peer-ines', contactNickname: 'Inês Álvarez');
+
+    final answer = acceptCallPrompt(context, caller, Completer<void>().future);
+    await tester.pumpAndSettle();
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pumpAndSettle();
+
+    expect(await answer, isFalse);
+    // Ten seconds on, the timeout would close a route that is already gone.
+    await tester.pump(const Duration(seconds: 11));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Telepathy home'), findsOneWidget);
+  });
+
+  testWidgets('an offer that ends after its answer leaves the answer alone',
+      (WidgetTester tester) async {
+    final context = await _pumpHome(tester);
+    final caller =
+        FakeContact(id: 'incoming-peer-ines', contactNickname: 'Inês Álvarez');
+    final ended = Completer<void>();
+
+    final answer = acceptCallPrompt(context, caller, ended.future);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TpButton, 'Accept'));
+    await tester.pump();
+    // The prompt is still fading out when the offer ends.
+    ended.complete();
+    await tester.pumpAndSettle();
+
+    expect(await answer, isTrue);
+    await tester.pump(const Duration(seconds: 11));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a prompt asked for by a page that is gone is a decline',
+      (WidgetTester tester) async {
+    final context = await _pumpHome(tester);
+    final caller =
+        FakeContact(id: 'incoming-peer-ines', contactNickname: 'Inês Álvarez');
+    await tester.pumpWidget(const SizedBox.shrink());
+
+    expect(await acceptCallPrompt(context, caller, Completer<void>().future),
+        isFalse);
+  });
+
+  testWidgets('a backend error is shown, unless the page that asked is gone',
+      (WidgetTester tester) async {
+    final context = await _pumpHome(tester);
+    Future<void> refused() async =>
+        throw const DartError(message: 'Łukasz cannot be reached');
+
+    await reportBackendError(context, 'Session failed', refused);
+    await tester.pumpAndSettle();
+    expect(find.text('Session failed'), findsOneWidget);
+    expect(find.text('Łukasz cannot be reached'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TpButton, 'Close'));
+    await tester.pumpAndSettle();
+
+    int calls = 0;
+    await reportBackendError(context, 'Session failed', () async => calls++);
+    await tester.pumpAndSettle();
+    expect(calls, 1);
+    expect(find.text('Session failed'), findsNothing,
+        reason: 'a call that worked shows nothing');
+
+    final answer = Completer<void>();
+    final Future<void> late =
+        reportBackendError(context, 'Session failed', () => answer.future);
+    await tester.pumpWidget(const SizedBox.shrink());
+    answer.completeError(const DartError(message: 'Łukasz cannot be reached'));
+    await late;
+    await tester.pumpAndSettle();
+    expect(find.text('Session failed'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }
