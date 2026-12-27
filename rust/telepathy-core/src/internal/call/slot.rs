@@ -1,6 +1,8 @@
-use crate::internal::{Result, error::ErrorKind};
+use crate::internal::call::session_stopped_notice;
+use crate::internal::frontend_events::FrontendEvents;
+use crate::types::CallState;
 use iroh::PublicKey;
-use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 #[cfg(target_family = "wasm")]
 use telepathy_audio::WebAudioWrapper;
 use tokio::sync::Notify;
@@ -78,12 +80,21 @@ struct Acceptance {
     until: Option<Instant>,
 }
 
+/// The peer's offer behind a pending incoming call, for as long as that call rings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RingingOffer {
+    generation: u64,
+    offer_id: u64,
+}
+
 struct CallSlotInner {
     state: CallSlotState,
     direct_peer: Option<PublicKey>,
     /// Monotonic ownership token; bumped on every transition from idle to a non-idle state
     /// and preserved across simultaneous-dial match.
     generation: u64,
+    /// The offer the last incoming call rang for.
+    ringing: Option<RingingOffer>,
     /// The last acceptance the user gave.
     acceptance: Option<Acceptance>,
     /// The generation of the last direct call the user hung up on.
@@ -134,20 +145,29 @@ impl CallSlotInner {
     }
 }
 
+/// What the user hears when a call ends: the message, and whether the remote side caused it.
+pub(crate) type EndNotice = (String, bool);
+
 #[derive(Clone)]
 pub struct CallSlot {
     inner: Arc<StdMutex<CallSlotInner>>,
     /// Notified on every release, transition and hang-up.
     released: Arc<Notify>,
+    /// Call states are emitted while the slot is locked. The frontend cannot tell which call
+    /// one belongs to, so it has to hear a call's last one before the next call's first.
+    /// Emitting queues the state and never waits or calls back into the slot.
+    events: FrontendEvents,
 }
 
-impl Default for CallSlot {
-    fn default() -> Self {
+impl CallSlot {
+    pub(crate) fn new(events: FrontendEvents) -> Self {
         Self {
+            events,
             inner: Arc::new(StdMutex::new(CallSlotInner {
                 state: CallSlotState::Idle,
                 direct_peer: None,
                 generation: 0,
+                ringing: None,
                 acceptance: None,
                 hung_up: None,
                 connected: None,
@@ -160,11 +180,14 @@ impl Default for CallSlot {
 }
 
 impl CallSlot {
+    /// No method can leave the slot half changed, so a panic elsewhere while it was locked
+    /// does not make its contents wrong.
+    fn lock(&self) -> MutexGuard<'_, CallSlotInner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn current(&self) -> CallSlotState {
-        self.inner
-            .lock()
-            .map(|inner| inner.state)
-            .unwrap_or_else(|poisoned| poisoned.into_inner().state)
+        self.lock().state
     }
 
     /// Returns a consistent snapshot of the slot's state, owning peer, and ownership generation
@@ -175,68 +198,55 @@ impl CallSlot {
     /// released and the slot re-acquired by a different call between the two reads. The
     /// `generation` token additionally distinguishes release/reacquire cycles that would
     /// otherwise appear identical (same state, same peer).
-    pub fn snapshot(&self) -> Result<CallSlotSnapshot> {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
-        Ok(inner.snapshot())
+    pub fn snapshot(&self) -> CallSlotSnapshot {
+        let inner = self.lock();
+        inner.snapshot()
     }
 
     /// Gives `owner` the microphone it opened. The input is closed instead when
     /// `owner` lost the slot while it was opening, or already has one.
     #[cfg(target_family = "wasm")]
-    pub(crate) fn install_web_input(
-        &self,
-        owner: CallSlotSnapshot,
-        input: WebAudioWrapper,
-    ) -> Result<()> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+    pub(crate) fn install_web_input(&self, owner: CallSlotSnapshot, input: WebAudioWrapper) {
+        let mut inner = self.lock();
         if inner.snapshot() == owner && inner.web_input.is_none() {
             inner.web_input = Some(input);
-            return Ok(());
+            return;
         }
         // Closing the input calls into the browser, so the lock goes first.
         drop(inner);
         drop(input);
-        Ok(())
     }
 
     /// Takes the microphone for `owner`'s audio, if `owner` still holds the slot.
     #[cfg(target_family = "wasm")]
-    pub(crate) fn take_web_input(
-        &self,
-        owner: CallSlotSnapshot,
-    ) -> Result<Option<WebAudioWrapper>> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+    pub(crate) fn take_web_input(&self, owner: CallSlotSnapshot) -> Option<WebAudioWrapper> {
+        let mut inner = self.lock();
         if inner.snapshot() != owner {
-            return Ok(None);
+            return None;
         }
-        Ok(inner.web_input.take())
+        inner.web_input.take()
     }
 
     #[cfg(target_family = "wasm")]
-    pub(crate) fn web_input_sample_rate(&self) -> Result<Option<u32>> {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
-        Ok(inner
+    pub(crate) fn web_input_sample_rate(&self) -> Option<u32> {
+        let inner = self.lock();
+        inner
             .web_input
             .as_ref()
-            .map(|input| input.sample_rate as u32))
+            .map(|input| input.sample_rate as u32)
     }
 
-    /// Returns the slot to idle, closes a microphone no audio took, and wakes the waiters.
-    fn return_to_idle(&self, mut inner: MutexGuard<'_, CallSlotInner>) {
+    /// Ends the call that holds the slot: frees it, tells the frontend unless the user hung
+    /// up or there is no `notice`, closes a microphone no audio took, and wakes the waiters.
+    fn finish(&self, mut inner: MutexGuard<'_, CallSlotInner>, notice: Option<EndNotice>) {
         inner.state = CallSlotState::Idle;
         inner.direct_peer = None;
+        if let Some((message, remote)) = notice
+            && inner.hung_up != Some(inner.generation)
+        {
+            self.events
+                .call_state(CallState::CallEnded(message, remote));
+        }
         #[cfg(target_family = "wasm")]
         let input = inner.web_input.take();
         // Closing the input calls into the browser, so the lock goes first.
@@ -274,28 +284,41 @@ impl CallSlot {
         &self,
         state: CallSlotState,
         peer: PublicKey,
-    ) -> Result<(CallSlotAcquireResult, Option<CallSlotSnapshot>)> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+    ) -> (CallSlotAcquireResult, Option<CallSlotSnapshot>) {
+        self.acquire_or_match(state, peer, None)
+    }
+
+    /// As [`Self::try_acquire_or_match_with_snapshot`]. A newly acquired incoming call
+    /// also records the `offer_id` it rings for.
+    fn acquire_or_match(
+        &self,
+        state: CallSlotState,
+        peer: PublicKey,
+        offer_id: Option<u64>,
+    ) -> (CallSlotAcquireResult, Option<CallSlotSnapshot>) {
+        let mut inner = self.lock();
         if let Some(matched) =
             Self::matched_pending_for_peer(state, inner.state, peer, inner.direct_peer)
         {
-            return Ok((
+            return (
                 matched,
                 Some(CallSlotSnapshot {
                     state: inner.state,
                     direct_peer: inner.direct_peer,
                     generation: inner.generation,
                 }),
-            ));
+            );
         }
 
         if inner.state == CallSlotState::Idle {
             inner.state = state;
             inner.direct_peer = Some(peer);
             inner.generation = inner.generation.wrapping_add(1);
+            let generation = inner.generation;
+            inner.ringing = offer_id.map(|offer_id| RingingOffer {
+                generation,
+                offer_id,
+            });
             // Capture the ownership snapshot under the same lock that performed the
             // acquisition. A release keyed on this snapshot can never match a state
             // that a concurrent caller transitioned to after this method returned.
@@ -304,10 +327,10 @@ impl CallSlot {
                 direct_peer: inner.direct_peer,
                 generation: inner.generation,
             };
-            return Ok((CallSlotAcquireResult::Acquired, Some(snapshot)));
+            return (CallSlotAcquireResult::Acquired, Some(snapshot));
         }
 
-        Ok((CallSlotAcquireResult::Failed, None))
+        (CallSlotAcquireResult::Failed, None)
     }
 
     /// Returns the [`CallSlotAcquireResult::Matched*`] variant for the held pending state when
@@ -351,11 +374,8 @@ impl CallSlot {
 
     /// Makes the pending call with `peer` the active one. A call the user hung up on stays
     /// pending, because only its end is left.
-    pub(crate) fn activate_direct_call(&self, peer: PublicKey) -> Result<Option<CallSlotSnapshot>> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+    pub(crate) fn activate_direct_call(&self, peer: PublicKey) -> Option<CallSlotSnapshot> {
+        let mut inner = self.lock();
         if matches!(
             inner.state,
             CallSlotState::PendingIncoming | CallSlotState::PendingOutgoing
@@ -363,20 +383,20 @@ impl CallSlot {
             && inner.hung_up != Some(inner.generation)
         {
             inner.state = CallSlotState::ActiveDirect;
-            Ok(Some(CallSlotSnapshot {
+            Some(CallSlotSnapshot {
                 state: inner.state,
                 direct_peer: inner.direct_peer,
                 generation: inner.generation,
-            }))
+            })
         } else {
-            Ok(None)
+            None
         }
     }
 
     /// Records that the user accepted `peer`'s `offer_id` on `session`, which the call
     /// `owner` answers. The frontend shows an accepted incoming call from here on, so only
-    /// the negotiation that answers it may release the slot, and reports the end. Returns
-    /// `false` when `owner` had already lost the slot.
+    /// the negotiation that answers it may end it. Returns `false` when `owner` had already
+    /// lost the slot.
     pub(crate) fn accept(
         &self,
         owner: CallSlotSnapshot,
@@ -384,13 +404,10 @@ impl CallSlot {
         offer_id: u64,
         session: Uuid,
         until: Option<Instant>,
-    ) -> Result<bool> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+    ) -> bool {
+        let mut inner = self.lock();
         if !inner.is_owned_by(owner) || inner.direct_peer != Some(peer) {
-            return Ok(false);
+            return false;
         }
         inner.acceptance = Some(Acceptance {
             generation: owner.generation,
@@ -398,18 +415,26 @@ impl CallSlot {
             session,
             until,
         });
-        Ok(true)
+        true
+    }
+
+    /// Tells the frontend that the call `owner`, which the user accepted just after it ended,
+    /// is over. Whoever ended it stayed silent, because the user had not answered it then.
+    pub(crate) fn report_accepted_too_late(&self, owner: CallSlotSnapshot) {
+        let inner = self.lock();
+        if inner.hung_up != Some(owner.generation) {
+            let (message, remote) = session_stopped_notice();
+            self.events
+                .call_state(CallState::CallEnded(message, remote));
+        }
     }
 
     /// Whether the slot is pending for an offer from `peer` that the user accepted.
-    pub(crate) fn is_accepted_from(&self, peer: PublicKey) -> Result<bool> {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
-        Ok(inner.state == CallSlotState::PendingIncoming
+    pub(crate) fn is_accepted_from(&self, peer: PublicKey) -> bool {
+        let inner = self.lock();
+        inner.state == CallSlotState::PendingIncoming
             && inner.direct_peer == Some(peer)
-            && inner.is_accepted())
+            && inner.is_accepted()
     }
 
     /// The session that answers `offer_id` with the user's acceptance now, and until when
@@ -418,14 +443,11 @@ impl CallSlot {
         &self,
         peer: PublicKey,
         offer_id: u64,
-    ) -> Result<Option<(Uuid, Option<Instant>)>> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
-        Ok(inner
+    ) -> Option<(Uuid, Option<Instant>)> {
+        let mut inner = self.lock();
+        inner
             .acceptance_of(peer, offer_id)
-            .map(|acceptance| (acceptance.session, acceptance.until)))
+            .map(|acceptance| (acceptance.session, acceptance.until))
     }
 
     /// Whether `session` may answer `peer`'s `offer_id` with the acceptance the user gave
@@ -436,43 +458,32 @@ impl CallSlot {
         peer: PublicKey,
         offer_id: u64,
         session: Uuid,
-    ) -> Result<bool> {
+    ) -> bool {
         let carriable = matches!(
-            self.acceptance(peer, offer_id)?,
+            self.acceptance(peer, offer_id),
             Some((held, Some(until))) if held != session && Instant::now() < until
         );
-        Ok(carriable && !self.is_hung_up(self.snapshot()?))
+        carriable && !self.is_hung_up(self.snapshot())
     }
 
     /// Hands the acceptance of `offer_id` to `session`, on which the caller re-drove it.
     /// Returns whether there was one it may use.
-    pub(crate) fn carry_acceptance(
-        &self,
-        peer: PublicKey,
-        offer_id: u64,
-        session: Uuid,
-    ) -> Result<bool> {
-        if !self.can_carry_acceptance(peer, offer_id, session)? {
-            return Ok(false);
+    pub(crate) fn carry_acceptance(&self, peer: PublicKey, offer_id: u64, session: Uuid) -> bool {
+        if !self.can_carry_acceptance(peer, offer_id, session) {
+            return false;
         }
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+        let mut inner = self.lock();
         let Some(acceptance) = inner.acceptance_of(peer, offer_id) else {
-            return Ok(false);
+            return false;
         };
         acceptance.session = session;
-        Ok(true)
+        true
     }
 
     /// Keeps every other session from answering `offer_id`, or any offer of `peer` without
     /// one: the caller withdrew it, or the contact is gone.
     pub(crate) fn withdraw_acceptance(&self, peer: PublicKey, offer_id: Option<u64>) {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut inner = self.lock();
         if inner.direct_peer == Some(peer)
             && let Some(acceptance) = inner.acceptance.as_mut()
             && offer_id.is_none_or(|offer_id| offer_id == acceptance.offer_id)
@@ -481,41 +492,35 @@ impl CallSlot {
         }
     }
 
-    /// Records that the call `owner` connected. Returns `false` for a call that resumed on
-    /// another session, which the frontend already shows as connected.
-    pub(crate) fn mark_connected(&self, owner: CallSlotSnapshot) -> bool {
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        inner.connected.replace(owner.generation) != Some(owner.generation)
+    /// Tells the frontend that the call `owner` connected, unless it already shows it as
+    /// connected because the call resumed on another session.
+    pub(crate) fn report_connected(&self, owner: CallSlotSnapshot) {
+        let mut inner = self.lock();
+        if inner.is_owned_by(owner)
+            && inner.connected.replace(owner.generation) != Some(owner.generation)
+        {
+            self.events.call_state(CallState::Connected);
+        }
     }
 
     /// Records that the user hung up on the call `owner`, in whatever state it is now,
     /// and returns that state. The hang-up belongs to the call, so it reaches whichever
     /// session carries it. Returns `None` when the call is already over.
-    pub(crate) fn hang_up(&self, owner: CallSlotSnapshot) -> Result<Option<CallSlotSnapshot>> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+    pub(crate) fn hang_up(&self, owner: CallSlotSnapshot) -> Option<CallSlotSnapshot> {
+        let mut inner = self.lock();
         if !inner.is_owned_by(owner) {
-            return Ok(None);
+            return None;
         }
         inner.hung_up = Some(owner.generation);
         let current = inner.snapshot();
         drop(inner);
         self.released.notify_waiters();
-        Ok(Some(current))
+        Some(current)
     }
 
     /// Whether the user hung up on the call `owner`, which may be over by now.
     pub(crate) fn is_hung_up(&self, owner: CallSlotSnapshot) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .hung_up
-            == Some(owner.generation)
+        self.lock().hung_up == Some(owner.generation)
     }
 
     /// Resolves once the user hung up on the call with `peer` that owns the slot, and
@@ -526,10 +531,7 @@ impl CallSlot {
             tokio::pin!(changed);
             changed.as_mut().enable();
             let current = {
-                let inner = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let inner = self.lock();
                 inner.snapshot()
             };
             if current.state != CallSlotState::Idle
@@ -549,87 +551,62 @@ impl CallSlot {
         &self,
         expected: CallSlotSnapshot,
         state: CallSlotState,
-    ) -> Result<Option<CallSlotSnapshot>> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+    ) -> Option<CallSlotSnapshot> {
+        let mut inner = self.lock();
         if inner.snapshot() != expected || inner.hung_up == Some(expected.generation) {
-            return Ok(None);
+            return None;
         }
         inner.state = state;
         drop(inner);
         self.released.notify_waiters();
-        Ok(Some(CallSlotSnapshot { state, ..expected }))
+        Some(CallSlotSnapshot { state, ..expected })
     }
 
     /// Waits until the slot is no longer exactly `expected`, whether it was
     /// released or moved to another state.
-    pub(crate) async fn wait_for_change(&self, expected: CallSlotSnapshot) -> Result<()> {
+    pub(crate) async fn wait_for_change(&self, expected: CallSlotSnapshot) {
         loop {
             let changed = self.released.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if self.snapshot()? != expected {
-                return Ok(());
+            if self.snapshot() != expected {
+                return;
             }
             changed.await;
         }
     }
 
-    pub(crate) fn release(&self) -> Result<()> {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
-        self.return_to_idle(inner);
-        Ok(())
-    }
-
     /// Waits until the owner represented by [expected] has released the slot.
     /// A newer generation also proves that this owner released before replacement.
-    pub async fn wait_for_release(&self, expected: CallSlotSnapshot) -> Result<()> {
+    pub async fn wait_for_release(&self, expected: CallSlotSnapshot) {
         loop {
             let released = self.released.notified();
             tokio::pin!(released);
             released.as_mut().enable();
-            let current = self.snapshot()?;
+            let current = self.snapshot();
             if current.state == CallSlotState::Idle || current.generation != expected.generation {
-                return Ok(());
+                return;
             }
             released.await;
         }
     }
 
-    /// Releases the slot only if the current state, peer, and generation still match `expected`.
+    /// Ends the call `owner`, only if the state, peer and generation it names still hold the
+    /// slot, so a stale owner cannot end a newer call or one that has moved on. The frontend
+    /// hears the `notice`, once and never after a hang-up. `None` is for an end the frontend
+    /// already knows or never has to. Returns whether this ended the call.
     ///
-    /// Use this after observing a [`CallSlotSnapshot`] for `expected` to avoid the classic
-    /// "release a newer call's slot" race: between snapshotting and releasing, another path
-    /// may have already released and re-acquired the slot for a different call. The
-    /// generation check additionally guards against release/reacquire cycles that reuse the
-    /// same `(state, peer)` pair — a stale snapshot from the prior owner will not match the
-    /// post-reacquire slot.
-    pub(crate) fn release_if_match(&self, expected: CallSlotSnapshot) -> Result<bool> {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
-        if inner.state == expected.state
-            && inner.direct_peer == expected.direct_peer
-            && inner.generation == expected.generation
-        {
-            self.return_to_idle(inner);
-            Ok(true)
+    /// Call this last, once the call's audio and video have stopped: a frontend reacting to
+    /// the notice can place the next call at once.
+    pub(crate) fn end(&self, owner: CallSlotSnapshot, notice: Option<EndNotice>) -> bool {
+        let inner = self.lock();
+        let owned = inner.snapshot() == owner;
+        if owned {
+            self.finish(inner, notice);
         } else {
-            warn!(
-                event = "call_slot_release_skipped_snapshot_mismatch",
-                ?expected,
-                actual.state = ?inner.state,
-                actual.direct_peer = ?inner.direct_peer,
-                actual.generation = inner.generation
-            );
-            Ok(false)
+            warn!(event = "call_end_skipped_not_owner", ?owner, current = ?inner.snapshot());
         }
+        owned
     }
 
     /// Atomically claims the call slot from idle, capturing the ownership
@@ -638,54 +615,93 @@ impl CallSlot {
     /// `try_acquire` + `snapshot()` pair.
     ///
     /// Used by identity-switch begin to acquire the `IdentitySwitch` gate and
-    /// capture the snapshot in one operation. Returns `Ok(Some(snapshot))`
-    /// when the slot moved from idle to `state`, `Ok(None)` when the slot was
+    /// capture the snapshot in one operation. Returns `Some(snapshot)`
+    /// when the slot moved from idle to `state`, `None` when the slot was
     /// not idle so begin can surface `ManagerRestartDuringCall`.
     pub(crate) fn try_acquire_with_snapshot(
         &self,
         state: CallSlotState,
-    ) -> Result<Option<CallSlotSnapshot>> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
+    ) -> Option<CallSlotSnapshot> {
+        let mut inner = self.lock();
         if inner.state == CallSlotState::Idle {
             inner.state = state;
             inner.direct_peer = None;
             inner.generation = inner.generation.wrapping_add(1);
-            Ok(Some(CallSlotSnapshot {
+            Some(CallSlotSnapshot {
                 state: inner.state,
                 direct_peer: None,
                 generation: inner.generation,
-            }))
+            })
         } else {
-            Ok(None)
+            None
         }
-    }
-
-    /// Ends the call `owner` if it still holds the slot. Returns whether the caller has to
-    /// tell the frontend: whoever releases a call reports its end, so it is reported once,
-    /// and a user who hung up needs no notice of it.
-    pub(crate) fn end(&self, owner: CallSlotSnapshot) -> Result<bool> {
-        Ok(self.release_if_match(owner)? && !self.is_hung_up(owner))
     }
 
     /// Ends a pending call nobody has answered, only the one with `peer` if given. An
     /// accepted call (see [`Self::accept`]), an active one and every other owner keep the
-    /// slot. Returns whether the caller has to tell the frontend, as [`Self::end`] does. An
-    /// unanswered prompt closes by itself, so that is only for the user's own call.
-    pub(crate) fn end_unanswered(&self, peer: Option<PublicKey>) -> Result<bool> {
-        let pending = {
-            let inner = self
-                .inner
-                .lock()
-                .map_err(|_| ErrorKind::Poison("call slot mutex poisoned"))?;
-            if !inner.is_unanswered() || (peer.is_some() && inner.direct_peer != peer) {
-                return Ok(false);
-            }
-            inner.snapshot()
+    /// slot. The `notice` is only for the user's own call, because an unanswered prompt
+    /// closes by itself.
+    pub(crate) fn end_unanswered(&self, peer: Option<PublicKey>, notice: EndNotice) {
+        let inner = self.lock();
+        if inner.is_unanswered() && (peer.is_none() || inner.direct_peer == peer) {
+            let own_call = inner.state == CallSlotState::PendingOutgoing;
+            self.finish(inner, own_call.then_some(notice));
+        }
+    }
+
+    /// Releases the incoming call `owner` if the user has still not answered it. Returns
+    /// whether this did. The user never saw it as a call, so nobody has to hear of it.
+    pub(crate) fn release_ringing(&self, owner: CallSlotSnapshot) -> bool {
+        let inner = self.lock();
+        let ringing = inner.snapshot() == owner && inner.is_unanswered();
+        if ringing {
+            self.finish(inner, None);
+        }
+        ringing
+    }
+
+    /// Releases the call that rings for `peer`'s `offer_id`, which the caller withdrew,
+    /// whichever session still handles its prompt.
+    pub(crate) fn withdraw_ringing(&self, peer: PublicKey, offer_id: u64) {
+        let inner = self.lock();
+        let ringing = RingingOffer {
+            generation: inner.generation,
+            offer_id,
         };
-        Ok(self.end(pending)? && pending.state == CallSlotState::PendingOutgoing)
+        if inner.state == CallSlotState::PendingIncoming
+            && inner.direct_peer == Some(peer)
+            && inner.ringing == Some(ringing)
+            && inner.is_unanswered()
+        {
+            self.finish(inner, None);
+        }
+    }
+}
+
+/// Holds the slot in a state no peer is part of until it is dropped, and never releases a
+/// later owner's slot.
+pub(crate) struct CallSlotLease {
+    slot: CallSlot,
+    owner: CallSlotSnapshot,
+}
+
+impl CallSlotLease {
+    /// Takes an idle slot. Returns `None` when a call or another lease holds it.
+    pub(crate) fn acquire(slot: &CallSlot, state: CallSlotState) -> Option<Self> {
+        Some(Self {
+            slot: slot.clone(),
+            owner: slot.try_acquire_with_snapshot(state)?,
+        })
+    }
+
+    pub(crate) fn owner(&self) -> CallSlotSnapshot {
+        self.owner
+    }
+}
+
+impl Drop for CallSlotLease {
+    fn drop(&mut self) {
+        self.slot.end(self.owner, None);
     }
 }
 
@@ -736,24 +752,25 @@ impl PendingDirectCallSlot {
     pub(crate) fn try_acquire_incoming(
         call_slot: &CallSlot,
         peer: PublicKey,
-    ) -> Result<Option<Self>> {
+        offer_id: u64,
+    ) -> Option<Self> {
         let (result, snapshot) =
-            call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)?;
+            call_slot.acquire_or_match(CallSlotState::PendingIncoming, peer, Some(offer_id));
         match result {
             CallSlotAcquireResult::Acquired | CallSlotAcquireResult::MatchedPendingIncoming => {
-                Ok(Some(Self {
+                Some(Self {
                     call_slot: call_slot.clone(),
                     release_snapshot: snapshot,
                     release_if_session_absent: true,
-                }))
+                })
             }
             // In simultaneous dial, outgoing negotiation still owns the matching generation.
-            CallSlotAcquireResult::MatchedPendingOutgoing => Ok(Some(Self {
+            CallSlotAcquireResult::MatchedPendingOutgoing => Some(Self {
                 call_slot: call_slot.clone(),
                 release_snapshot: None,
                 release_if_session_absent: false,
-            })),
-            CallSlotAcquireResult::Failed => Ok(None),
+            }),
+            CallSlotAcquireResult::Failed => None,
         }
     }
 
@@ -767,21 +784,18 @@ impl PendingDirectCallSlot {
     }
 
     /// Acquires or matches an outgoing direct-call pending slot for `peer`.
-    pub(crate) fn try_acquire_outgoing(
-        call_slot: &CallSlot,
-        peer: PublicKey,
-    ) -> Result<Option<Self>> {
+    pub(crate) fn try_acquire_outgoing(call_slot: &CallSlot, peer: PublicKey) -> Option<Self> {
         let (result, snapshot) =
-            call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)?;
+            call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer);
         match result {
             CallSlotAcquireResult::Acquired
             | CallSlotAcquireResult::MatchedPendingIncoming
-            | CallSlotAcquireResult::MatchedPendingOutgoing => Ok(Some(Self {
+            | CallSlotAcquireResult::MatchedPendingOutgoing => Some(Self {
                 call_slot: call_slot.clone(),
                 release_snapshot: snapshot,
                 release_if_session_absent: false,
-            })),
-            CallSlotAcquireResult::Failed => Ok(None),
+            }),
+            CallSlotAcquireResult::Failed => None,
         }
     }
 
@@ -793,12 +807,10 @@ impl PendingDirectCallSlot {
         self.release_if_session_absent
     }
 
-    /// Releases the pending slot when negotiation fails before handshake. Returns whether
-    /// that ended a call the frontend has to hear about (see [`CallSlot::end`]).
-    pub(crate) fn release(self) -> Result<bool> {
-        match self.release_snapshot {
-            Some(owner) => self.call_slot.end(owner),
-            None => Ok(false),
+    /// Ends the pending call when its negotiation fails before the handshake.
+    pub(crate) fn release(self, notice: Option<EndNotice>) {
+        if let Some(owner) = self.release_snapshot {
+            self.call_slot.end(owner, notice);
         }
     }
 }
@@ -806,9 +818,10 @@ impl PendingDirectCallSlot {
 #[cfg(test)]
 mod tests {
     use super::{
-        CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState, PendingDirectCallSlot,
+        CallSlot, CallSlotAcquireResult, CallSlotSnapshot, CallSlotState, EndNotice,
+        PendingDirectCallSlot,
     };
-    use crate::internal::Result;
+    use crate::internal::frontend_events::FrontendEvents;
     use iroh::{PublicKey, SecretKey};
     use std::time::Duration;
     use tokio::time::Instant;
@@ -817,28 +830,37 @@ mod tests {
     const OFFER: u64 = 0x5f3a_9c1e_d2b4_8e07;
     const ACCEPTANCE_WINDOW: Duration = Duration::from_secs(10);
 
+    impl Default for CallSlot {
+        fn default() -> Self {
+            Self::new(FrontendEvents::default())
+        }
+    }
+
+    fn notice() -> EndNotice {
+        ("Session was stopped".into(), false)
+    }
+
     impl CallSlot {
+        /// Releases the slot whoever owns it.
+        pub(crate) fn release(&self) {
+            let inner = self.lock();
+            self.finish(inner, None);
+        }
+
         /// Puts an idle slot straight into `state`, for tests that start from it.
-        pub(crate) fn try_acquire(
-            &self,
-            state: CallSlotState,
-            peer: Option<PublicKey>,
-        ) -> Result<bool> {
-            let mut inner = self.inner.lock().unwrap();
+        pub(crate) fn try_acquire(&self, state: CallSlotState, peer: Option<PublicKey>) -> bool {
+            let mut inner = self.lock();
             if inner.state != CallSlotState::Idle {
-                return Ok(false);
+                return false;
             }
             inner.state = state;
             inner.direct_peer = peer;
             inner.generation = inner.generation.wrapping_add(1);
-            Ok(true)
+            true
         }
 
         fn try_transition(&self, from: CallSlotState, to: CallSlotState) -> bool {
-            let mut inner = self
-                .inner
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut inner = self.lock();
             if inner.state == from {
                 inner.state = to;
                 true
@@ -853,21 +875,14 @@ mod tests {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
 
-        assert!(
-            slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer))
-                .unwrap()
-        );
+        assert!(slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer)));
         assert_eq!(slot.current(), CallSlotState::PendingOutgoing);
-        assert_eq!(slot.snapshot().unwrap().direct_peer, Some(peer));
-        assert!(
-            !slot
-                .try_acquire(CallSlotState::PendingIncoming, Some(peer))
-                .unwrap()
-        );
+        assert_eq!(slot.snapshot().direct_peer, Some(peer));
+        assert!(!slot.try_acquire(CallSlotState::PendingIncoming, Some(peer)));
 
-        slot.release().unwrap();
+        slot.release();
         assert_eq!(slot.current(), CallSlotState::Idle);
-        assert_eq!(slot.snapshot().unwrap().direct_peer, None);
+        assert_eq!(slot.snapshot().direct_peer, None);
     }
 
     #[test]
@@ -875,13 +890,10 @@ mod tests {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
 
-        assert!(
-            slot.try_acquire(CallSlotState::PendingIncoming, Some(peer))
-                .unwrap()
-        );
+        assert!(slot.try_acquire(CallSlotState::PendingIncoming, Some(peer)));
         assert!(slot.try_transition(CallSlotState::PendingIncoming, CallSlotState::ActiveDirect));
         assert_eq!(slot.current(), CallSlotState::ActiveDirect);
-        assert_eq!(slot.snapshot().unwrap().direct_peer, Some(peer));
+        assert_eq!(slot.snapshot().direct_peer, Some(peer));
     }
 
     #[test]
@@ -890,14 +902,11 @@ mod tests {
         let peer = SecretKey::generate().public();
         let other = SecretKey::generate().public();
 
-        assert!(
-            slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer))
-                .unwrap()
-        );
-        assert!(!slot.end_unanswered(Some(other)).unwrap());
+        assert!(slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer)));
+        slot.end_unanswered(Some(other), notice());
         assert_eq!(slot.current(), CallSlotState::PendingOutgoing);
 
-        assert!(slot.end_unanswered(Some(peer)).unwrap());
+        slot.end_unanswered(Some(peer), notice());
         assert_eq!(slot.current(), CallSlotState::Idle);
     }
 
@@ -905,20 +914,17 @@ mod tests {
     async fn call_slot_wait_for_release_confirms_owner_release() {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
-        assert!(
-            slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer))
-                .unwrap()
-        );
-        let owner = slot.snapshot().unwrap();
+        assert!(slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer)));
+        let owner = slot.snapshot();
         let waiter = {
             let slot = slot.clone();
             tokio::spawn(async move { slot.wait_for_release(owner).await })
         };
 
         tokio::task::yield_now().await;
-        slot.release().unwrap();
+        slot.release();
 
-        waiter.await.unwrap().unwrap();
+        waiter.await.unwrap();
     }
 
     /// The frontend hears the end of the user's own call. An unanswered prompt closes by
@@ -930,16 +936,19 @@ mod tests {
             (CallSlotState::PendingOutgoing, false, true),
             (CallSlotState::PendingOutgoing, true, false),
         ] {
-            let slot = CallSlot::default();
+            let (events, mut heard) = FrontendEvents::recorded();
+            let slot = CallSlot::new(events);
             let peer = SecretKey::generate().public();
-            assert!(slot.try_acquire(state, Some(peer)).unwrap());
+            assert!(slot.try_acquire(state, Some(peer)));
             if hung_up {
-                slot.hang_up(slot.snapshot().unwrap()).unwrap();
+                slot.hang_up(slot.snapshot()).unwrap();
             }
 
-            assert_eq!(slot.end_unanswered(None).unwrap(), reported);
+            slot.end_unanswered(None, notice());
+
+            assert_eq!(!heard.call_states().is_empty(), reported);
             assert_eq!(slot.current(), CallSlotState::Idle);
-            assert_eq!(slot.snapshot().unwrap().direct_peer, None);
+            assert_eq!(slot.snapshot().direct_peer, None);
         }
     }
 
@@ -948,39 +957,36 @@ mod tests {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
 
-        assert!(
-            slot.try_acquire(CallSlotState::ActiveDirect, Some(peer))
-                .unwrap()
-        );
-        assert!(!slot.end_unanswered(None).unwrap());
+        assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer)));
+        slot.end_unanswered(None, notice());
         assert_eq!(slot.current(), CallSlotState::ActiveDirect);
-        assert_eq!(slot.snapshot().unwrap().direct_peer, Some(peer));
+        assert_eq!(slot.snapshot().direct_peer, Some(peer));
     }
 
     #[test]
     fn call_slot_end_unanswered_leaves_room_call_untouched() {
         let slot = CallSlot::default();
 
-        assert!(slot.try_acquire(CallSlotState::RoomCall, None).unwrap());
-        assert!(!slot.end_unanswered(None).unwrap());
+        assert!(slot.try_acquire(CallSlotState::RoomCall, None));
+        slot.end_unanswered(None, notice());
         assert_eq!(slot.current(), CallSlotState::RoomCall);
-        assert_eq!(slot.snapshot().unwrap().direct_peer, None);
+        assert_eq!(slot.snapshot().direct_peer, None);
     }
 
     #[test]
     fn call_slot_end_unanswered_leaves_audio_test_untouched() {
         let slot = CallSlot::default();
 
-        assert!(slot.try_acquire(CallSlotState::AudioTest, None).unwrap());
-        assert!(!slot.end_unanswered(None).unwrap());
+        assert!(slot.try_acquire(CallSlotState::AudioTest, None));
+        slot.end_unanswered(None, notice());
         assert_eq!(slot.current(), CallSlotState::AudioTest);
-        assert_eq!(slot.snapshot().unwrap().direct_peer, None);
+        assert_eq!(slot.snapshot().direct_peer, None);
     }
 
     #[test]
     fn call_slot_end_unanswered_on_idle_is_noop() {
         let slot = CallSlot::default();
-        assert!(!slot.end_unanswered(None).unwrap());
+        slot.end_unanswered(None, notice());
         assert_eq!(slot.current(), CallSlotState::Idle);
     }
 
@@ -991,7 +997,6 @@ mod tests {
 
         assert_eq!(
             slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
-                .unwrap()
                 .0,
             CallSlotAcquireResult::Acquired
         );
@@ -1003,26 +1008,18 @@ mod tests {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
 
-        assert!(
-            slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer))
-                .unwrap()
-        );
+        assert!(slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer)));
         assert_eq!(
             slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
-                .unwrap()
                 .0,
             CallSlotAcquireResult::MatchedPendingOutgoing
         );
 
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
-        assert!(
-            slot.try_acquire(CallSlotState::PendingIncoming, Some(peer))
-                .unwrap()
-        );
+        assert!(slot.try_acquire(CallSlotState::PendingIncoming, Some(peer)));
         assert_eq!(
             slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)
-                .unwrap()
                 .0,
             CallSlotAcquireResult::MatchedPendingIncoming
         );
@@ -1033,20 +1030,16 @@ mod tests {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
 
-        assert!(
-            slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer))
-                .unwrap()
-        );
-        let before = slot.snapshot().unwrap();
+        assert!(slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer)));
+        let before = slot.snapshot();
         // held state is reported by the matched variant so the caller can decide whether to
         // notify on top of an already-pending outgoing request.
         assert_eq!(
             slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)
-                .unwrap()
                 .0,
             CallSlotAcquireResult::MatchedPendingOutgoing
         );
-        let after = slot.snapshot().unwrap();
+        let after = slot.snapshot();
         assert_eq!(after, before);
         assert_eq!(after.state, CallSlotState::PendingOutgoing);
         assert_eq!(after.direct_peer, Some(peer));
@@ -1057,20 +1050,16 @@ mod tests {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
 
-        assert!(
-            slot.try_acquire(CallSlotState::PendingIncoming, Some(peer))
-                .unwrap()
-        );
-        let before = slot.snapshot().unwrap();
+        assert!(slot.try_acquire(CallSlotState::PendingIncoming, Some(peer)));
+        let before = slot.snapshot();
         // held state is reported by the matched variant so the caller can distinguish
         // "accept the incoming prompt" (MatchedPendingIncoming) from a same-direction retry.
         assert_eq!(
             slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
-                .unwrap()
                 .0,
             CallSlotAcquireResult::MatchedPendingIncoming
         );
-        let after = slot.snapshot().unwrap();
+        let after = slot.snapshot();
         assert_eq!(after, before);
         assert_eq!(after.state, CallSlotState::PendingIncoming);
         assert_eq!(after.direct_peer, Some(peer));
@@ -1082,13 +1071,9 @@ mod tests {
         let peer = SecretKey::generate().public();
         let other = SecretKey::generate().public();
 
-        assert!(
-            slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer))
-                .unwrap()
-        );
+        assert!(slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer)));
         assert_eq!(
             slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, other)
-                .unwrap()
                 .0,
             CallSlotAcquireResult::Failed
         );
@@ -1100,18 +1085,14 @@ mod tests {
         let peer = SecretKey::generate().public();
         let other = SecretKey::generate().public();
 
-        assert!(
-            slot.try_acquire(CallSlotState::PendingIncoming, Some(peer))
-                .unwrap()
-        );
-        let before = slot.snapshot().unwrap();
+        assert!(slot.try_acquire(CallSlotState::PendingIncoming, Some(peer)));
+        let before = slot.snapshot();
         assert_eq!(
             slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, other)
-                .unwrap()
                 .0,
             CallSlotAcquireResult::Failed
         );
-        assert_eq!(slot.snapshot().unwrap(), before);
+        assert_eq!(slot.snapshot(), before);
     }
 
     #[test]
@@ -1124,17 +1105,16 @@ mod tests {
             CallSlotState::AudioTest,
         ] {
             let slot = CallSlot::default();
-            assert!(slot.try_acquire(state, Some(peer)).unwrap());
-            let before = slot.snapshot().unwrap();
+            assert!(slot.try_acquire(state, Some(peer)));
+            let before = slot.snapshot();
 
             assert_eq!(
                 slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
-                    .unwrap()
                     .0,
                 CallSlotAcquireResult::Failed,
                 "{state:?} must not match a pending outgoing request"
             );
-            assert_eq!(slot.snapshot().unwrap(), before);
+            assert_eq!(slot.snapshot(), before);
         }
     }
 
@@ -1142,16 +1122,10 @@ mod tests {
     fn accepted_call(session: Uuid) -> (CallSlot, PublicKey, CallSlotSnapshot) {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
-        assert!(
-            slot.try_acquire(CallSlotState::PendingIncoming, Some(peer))
-                .unwrap()
-        );
-        let owner = slot.snapshot().unwrap();
+        assert!(slot.try_acquire(CallSlotState::PendingIncoming, Some(peer)));
+        let owner = slot.snapshot();
         let until = Instant::now() + ACCEPTANCE_WINDOW;
-        assert!(
-            slot.accept(owner, peer, OFFER, session, Some(until))
-                .unwrap()
-        );
+        assert!(slot.accept(owner, peer, OFFER, session, Some(until)));
         (slot, peer, owner)
     }
 
@@ -1161,46 +1135,40 @@ mod tests {
         let (slot, peer, _) = accepted_call(accepted_on);
 
         assert!(
-            !slot.carry_acceptance(peer, OFFER, accepted_on).unwrap(),
+            !slot.carry_acceptance(peer, OFFER, accepted_on),
             "the session the user accepted on has already used the acceptance"
         );
-        assert!(slot.carry_acceptance(peer, OFFER, replacement).unwrap());
+        assert!(slot.carry_acceptance(peer, OFFER, replacement));
         assert!(
-            !slot.carry_acceptance(peer, OFFER, replacement).unwrap(),
+            !slot.carry_acceptance(peer, OFFER, replacement),
             "a replay on the replacement must ask the user"
         );
-        assert!(slot.carry_acceptance(peer, OFFER, next).unwrap());
+        assert!(slot.carry_acceptance(peer, OFFER, next));
         let another = Uuid::new_v4();
-        assert!(!slot.carry_acceptance(peer, OFFER + 1, another).unwrap());
+        assert!(!slot.carry_acceptance(peer, OFFER + 1, another));
         let other = SecretKey::generate().public();
-        assert!(!slot.carry_acceptance(other, OFFER, another).unwrap());
+        assert!(!slot.carry_acceptance(other, OFFER, another));
     }
 
     #[test]
     fn an_acceptance_ends_with_its_call_a_hang_up_or_a_withdrawal() {
         let end: [fn(&CallSlot, PublicKey, CallSlotSnapshot); 5] = [
-            |slot, _, owner| assert!(slot.end(owner).unwrap()),
+            |slot, _, owner| assert!(slot.end(owner, None)),
             |slot, peer, owner| {
-                assert!(slot.end(owner).unwrap());
-                assert!(
-                    slot.try_acquire(CallSlotState::PendingIncoming, Some(peer))
-                        .unwrap()
-                );
+                assert!(slot.end(owner, None));
+                assert!(slot.try_acquire(CallSlotState::PendingIncoming, Some(peer)));
             },
-            |slot, _, owner| assert!(slot.hang_up(owner).unwrap().is_some()),
+            |slot, _, owner| assert!(slot.hang_up(owner).is_some()),
             |slot, peer, _| slot.withdraw_acceptance(peer, Some(OFFER)),
             |slot, peer, _| slot.withdraw_acceptance(peer, None),
         ];
         for end in end {
             let (slot, peer, owner) = accepted_call(Uuid::new_v4());
-            assert!(
-                slot.can_carry_acceptance(peer, OFFER, Uuid::new_v4())
-                    .unwrap()
-            );
+            assert!(slot.can_carry_acceptance(peer, OFFER, Uuid::new_v4()));
 
             end(&slot, peer, owner);
 
-            assert!(!slot.carry_acceptance(peer, OFFER, Uuid::new_v4()).unwrap());
+            assert!(!slot.carry_acceptance(peer, OFFER, Uuid::new_v4()));
         }
     }
 
@@ -1209,10 +1177,49 @@ mod tests {
         let (slot, peer, _) = accepted_call(Uuid::new_v4());
 
         tokio::time::advance(ACCEPTANCE_WINDOW / 2).await;
-        assert!(slot.carry_acceptance(peer, OFFER, Uuid::new_v4()).unwrap());
+        assert!(slot.carry_acceptance(peer, OFFER, Uuid::new_v4()));
         tokio::time::advance(ACCEPTANCE_WINDOW / 2).await;
 
-        assert!(!slot.carry_acceptance(peer, OFFER, Uuid::new_v4()).unwrap());
+        assert!(!slot.carry_acceptance(peer, OFFER, Uuid::new_v4()));
+    }
+
+    /// The frontend cannot tell which call a state belongs to. A call that waits for the slot
+    /// connects as soon as it is free, and the end of the call before it must come first.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_calls_end_is_heard_before_anything_of_the_next_call() {
+        use crate::types::CallState;
+
+        const ROUNDS: usize = 20_000;
+        let (events, mut heard) = FrontendEvents::recorded();
+        let slot = CallSlot::new(events);
+        let peer = SecretKey::generate().public();
+        for _ in 0..ROUNDS {
+            slot.try_acquire(CallSlotState::ActiveDirect, Some(peer));
+            let first = slot.snapshot();
+            let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let next = {
+                let (slot, start) = (slot.clone(), start.clone());
+                tokio::task::spawn_blocking(move || {
+                    start.wait();
+                    while !slot.try_acquire(CallSlotState::ActiveDirect, Some(peer)) {
+                        std::hint::spin_loop();
+                    }
+                    slot.report_connected(slot.snapshot());
+                })
+            };
+            start.wait();
+            assert!(slot.end(first, Some(notice())));
+            next.await.unwrap();
+            slot.release();
+        }
+
+        let states = heard.call_states();
+        assert_eq!(states.len(), 2 * ROUNDS);
+        let out_of_order = states
+            .chunks(2)
+            .filter(|round| !matches!(round, [CallState::CallEnded(..), CallState::Connected]))
+            .count();
+        assert_eq!(out_of_order, 0, "of {ROUNDS} rounds");
     }
 
     /// Every path into a call activates the slot, so none can start one the user hung up on.
@@ -1224,15 +1231,15 @@ mod tests {
         ] {
             let slot = CallSlot::default();
             let peer = SecretKey::generate().public();
-            assert!(slot.try_acquire(state, Some(peer)).unwrap());
-            slot.hang_up(slot.snapshot().unwrap()).unwrap();
+            assert!(slot.try_acquire(state, Some(peer)));
+            slot.hang_up(slot.snapshot()).unwrap();
 
-            assert_eq!(slot.activate_direct_call(peer).unwrap(), None);
+            assert_eq!(slot.activate_direct_call(peer), None);
             assert_eq!(slot.current(), state);
 
-            slot.release().unwrap();
-            assert!(slot.try_acquire(state, Some(peer)).unwrap());
-            assert!(slot.activate_direct_call(peer).unwrap().is_some());
+            slot.release();
+            assert!(slot.try_acquire(state, Some(peer)));
+            assert!(slot.activate_direct_call(peer).is_some());
         }
     }
 
@@ -1241,11 +1248,8 @@ mod tests {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
 
-        assert!(
-            slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer))
-                .unwrap()
-        );
-        assert!(slot.activate_direct_call(peer).unwrap().is_some());
+        assert!(slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer)));
+        assert!(slot.activate_direct_call(peer).is_some());
         assert_eq!(slot.current(), CallSlotState::ActiveDirect);
     }
 
@@ -1287,12 +1291,9 @@ mod tests {
             // is the only owner, otherwise we cannot attribute a `Matched*` to a lost
             // ownership transition.
             assert_eq!(slot.current(), CallSlotState::Idle);
-            assert_eq!(slot.snapshot().unwrap().direct_peer, None);
+            assert_eq!(slot.snapshot().direct_peer, None);
 
-            assert!(
-                slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer_a))
-                    .unwrap()
-            );
+            assert!(slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer_a)));
 
             let start_barrier = Arc::new(Barrier::new(2));
             let observer_matched = Arc::new(AtomicBool::new(false));
@@ -1312,10 +1313,9 @@ mod tests {
                 if jitter_nanos > 0 {
                     thread::sleep(Duration::from_nanos(jitter_nanos));
                 }
-                releaser_slot.release().unwrap();
-                let reacquired = releaser_slot
-                    .try_acquire(CallSlotState::PendingOutgoing, Some(peer_b))
-                    .unwrap();
+                releaser_slot.release();
+                let reacquired =
+                    releaser_slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer_b));
                 assert!(
                     reacquired,
                     "iteration {iteration}: releaser failed to reclaim the slot for peer_b \
@@ -1344,7 +1344,6 @@ mod tests {
                 peer_b_rx.recv().unwrap();
                 let result = observer_slot
                     .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer_a)
-                    .unwrap()
                     .0;
                 if matches!(
                     result,
@@ -1368,10 +1367,10 @@ mod tests {
             // the releaser's reacquire succeeded and the observer's
             // `try_acquire_or_match_with_snapshot` did not change ownership.
             assert_eq!(slot.current(), CallSlotState::PendingOutgoing);
-            assert_eq!(slot.snapshot().unwrap().direct_peer, Some(peer_b));
+            assert_eq!(slot.snapshot().direct_peer, Some(peer_b));
 
             // Clean up so the next iteration starts from a known idle state.
-            slot.release().unwrap();
+            slot.release();
         }
     }
 
@@ -1380,9 +1379,8 @@ mod tests {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
 
-        let (result, owner) = slot
-            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
-            .unwrap();
+        let (result, owner) =
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer);
         assert_eq!(result, CallSlotAcquireResult::Acquired);
         let owner = owner.expect("Acquired must carry the ownership it established");
         assert_eq!(
@@ -1400,14 +1398,12 @@ mod tests {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
 
-        let (_, acquired) = slot
-            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
-            .unwrap();
+        let (_, acquired) =
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer);
         let acquired = acquired.expect("Acquired must carry the ownership it established");
 
-        let (result, matched) = slot
-            .try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)
-            .unwrap();
+        let (result, matched) =
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer);
         assert_eq!(result, CallSlotAcquireResult::MatchedPendingOutgoing);
         assert_eq!(
             matched,
@@ -1415,16 +1411,13 @@ mod tests {
             "a match names the held generation so the caller can tag what it issues for it"
         );
 
-        let (result, matched) = slot
-            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
-            .unwrap();
+        let (result, matched) =
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer);
         assert_eq!(result, CallSlotAcquireResult::MatchedPendingOutgoing);
         assert_eq!(matched, Some(acquired));
         // Whether a match may release the slot is the caller's protocol rule:
         // an incoming match against pending outgoing owns no release.
-        let incoming = PendingDirectCallSlot::try_acquire_incoming(&slot, peer)
-            .unwrap()
-            .expect("the incoming match must be acquired");
+        let incoming = PendingDirectCallSlot::try_acquire_incoming(&slot, peer, OFFER).unwrap();
         assert!(
             incoming.release_snapshot().is_none(),
             "an incoming match against pending outgoing must carry no release right"
@@ -1437,14 +1430,10 @@ mod tests {
         let peer = SecretKey::generate().public();
         let other = SecretKey::generate().public();
 
-        assert!(
-            slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer))
-                .unwrap()
-        );
+        assert!(slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer)));
 
-        let (result, owner) = slot
-            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, other)
-            .unwrap();
+        let (result, owner) =
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, other);
         assert_eq!(result, CallSlotAcquireResult::Failed);
         assert!(owner.is_none());
     }
@@ -1465,9 +1454,8 @@ mod tests {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
 
-        let (result, owner) = slot
-            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
-            .unwrap();
+        let (result, owner) =
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer);
         assert_eq!(result, CallSlotAcquireResult::Acquired);
         let acquisition_snapshot = owner.expect("Acquired must carry an ownership snapshot");
         assert_eq!(acquisition_snapshot.state, CallSlotState::PendingOutgoing);
@@ -1475,10 +1463,10 @@ mod tests {
         let acquisition_generation = acquisition_snapshot.generation;
 
         assert!(
-            slot.activate_direct_call(peer).unwrap().is_some(),
+            slot.activate_direct_call(peer).is_some(),
             "pending slot must transition to ActiveDirect for the acquiring peer"
         );
-        let after_transition = slot.snapshot().unwrap();
+        let after_transition = slot.snapshot();
         assert_eq!(after_transition.state, CallSlotState::ActiveDirect);
         assert_eq!(after_transition.direct_peer, Some(peer));
         assert_eq!(
@@ -1486,19 +1474,19 @@ mod tests {
             "activate_direct_call must preserve the acquisition generation"
         );
 
-        let released = slot.release_if_match(acquisition_snapshot).unwrap();
+        let released = slot.end(acquisition_snapshot, None);
         assert!(
             !released,
             "cancelling the original operation must not release the active slot a \
              concurrent handshake transitioned to after acquisition"
         );
 
-        let final_snapshot = slot.snapshot().unwrap();
+        let final_snapshot = slot.snapshot();
         assert_eq!(final_snapshot.state, CallSlotState::ActiveDirect);
         assert_eq!(final_snapshot.direct_peer, Some(peer));
         assert_eq!(final_snapshot.generation, acquisition_generation);
 
-        slot.release().unwrap();
+        slot.release();
     }
 
     #[test]
@@ -1511,33 +1499,31 @@ mod tests {
         let peer_a = SecretKey::generate().public();
         let peer_b = SecretKey::generate().public();
 
-        let (result, owner_a) = slot
-            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer_a)
-            .unwrap();
+        let (result, owner_a) =
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer_a);
         assert_eq!(result, CallSlotAcquireResult::Acquired);
         let acquisition_snapshot = owner_a.expect("Acquired must carry an ownership snapshot");
 
-        slot.release().unwrap();
-        let (result, owner_b) = slot
-            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer_b)
-            .unwrap();
+        slot.release();
+        let (result, owner_b) =
+            slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer_b);
         assert_eq!(result, CallSlotAcquireResult::Acquired);
         let replacement = owner_b.expect("replacement must carry an ownership snapshot");
         assert_ne!(replacement.generation, acquisition_snapshot.generation);
 
-        let released = slot.release_if_match(acquisition_snapshot).unwrap();
+        let released = slot.end(acquisition_snapshot, None);
         assert!(
             !released,
             "cancelling the original operation must not release a replacement \
              acquisition's slot (different generation)"
         );
 
-        let final_snapshot = slot.snapshot().unwrap();
+        let final_snapshot = slot.snapshot();
         assert_eq!(final_snapshot.state, CallSlotState::PendingOutgoing);
         assert_eq!(final_snapshot.direct_peer, Some(peer_b));
         assert_eq!(final_snapshot, replacement);
 
-        slot.release().unwrap();
+        slot.release();
     }
 
     #[test]
@@ -1546,15 +1532,12 @@ mod tests {
         let slot = CallSlot::default();
         let peer = SecretKey::generate().public();
 
-        let idle = slot.snapshot().unwrap();
+        let idle = slot.snapshot();
         assert_eq!(idle.state, CallSlotState::Idle);
         assert_eq!(idle.direct_peer, None);
 
-        assert!(
-            slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer))
-                .unwrap()
-        );
-        let acquired = slot.snapshot().unwrap();
+        assert!(slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer)));
+        let acquired = slot.snapshot();
         assert_eq!(
             acquired,
             CallSlotSnapshot {
@@ -1572,29 +1555,23 @@ mod tests {
         let peer_a = SecretKey::generate().public();
         let peer_b = SecretKey::generate().public();
 
-        assert!(
-            slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer_a))
-                .unwrap()
-        );
-        let snapshot = slot.snapshot().unwrap();
+        assert!(slot.try_acquire(CallSlotState::PendingOutgoing, Some(peer_a)));
+        let snapshot = slot.snapshot();
         assert_eq!(snapshot.state, CallSlotState::PendingOutgoing);
         assert_eq!(snapshot.direct_peer, Some(peer_a));
 
-        assert!(slot.release_if_match(snapshot).unwrap());
+        assert!(slot.end(snapshot, None));
         assert_eq!(slot.current(), CallSlotState::Idle);
 
-        assert!(
-            slot.try_acquire(CallSlotState::ActiveDirect, Some(peer_b))
-                .unwrap()
-        );
+        assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer_b)));
         let stale = CallSlotSnapshot {
             state: CallSlotState::PendingOutgoing,
             direct_peer: Some(peer_a),
             generation: 1,
         };
-        assert!(!slot.release_if_match(stale).unwrap());
+        assert!(!slot.end(stale, None));
         assert_eq!(slot.current(), CallSlotState::ActiveDirect);
-        assert_eq!(slot.snapshot().unwrap().direct_peer, Some(peer_b));
+        assert_eq!(slot.snapshot().direct_peer, Some(peer_b));
     }
 
     #[test]
@@ -1607,29 +1584,23 @@ mod tests {
         let peer_a = SecretKey::generate().public();
         let peer_b = SecretKey::generate().public();
 
-        assert!(
-            slot.try_acquire(CallSlotState::ActiveDirect, Some(peer_a))
-                .unwrap()
-        );
-        let failing_snapshot = slot.snapshot().unwrap();
+        assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer_a)));
+        let failing_snapshot = slot.snapshot();
 
         let (ready, wait) = mpsc::channel();
         let releaser = {
             let slot = Arc::clone(&slot);
             thread::spawn(move || {
-                slot.release().unwrap();
-                assert!(
-                    slot.try_acquire(CallSlotState::ActiveDirect, Some(peer_b))
-                        .unwrap()
-                );
+                slot.release();
+                assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer_b)));
                 ready.send(()).unwrap();
             })
         };
         wait.recv().unwrap();
 
-        assert!(!slot.release_if_match(failing_snapshot).unwrap());
+        assert!(!slot.end(failing_snapshot, None));
         assert_eq!(slot.current(), CallSlotState::ActiveDirect);
-        assert_eq!(slot.snapshot().unwrap().direct_peer, Some(peer_b));
+        assert_eq!(slot.snapshot().direct_peer, Some(peer_b));
         releaser.join().unwrap();
     }
 
@@ -1652,15 +1623,12 @@ mod tests {
         let peer_b = SecretKey::generate().public();
 
         // Simulate the post-handshake state: peer_a is in an active direct call.
-        assert!(
-            slot.try_acquire(CallSlotState::ActiveDirect, Some(peer_a))
-                .unwrap()
-        );
+        assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer_a)));
 
         // Snapshot the expected owner *before* the long-running call path, mirroring
         // the fixed expectation now captured in `call_handshake` immediately after
         // `activate_direct_call` succeeds.
-        let expected_active = slot.snapshot().unwrap();
+        let expected_active = slot.snapshot();
         assert_eq!(expected_active.state, CallSlotState::ActiveDirect);
         assert_eq!(expected_active.direct_peer, Some(peer_a));
 
@@ -1673,11 +1641,8 @@ mod tests {
         let releaser = {
             let slot = Arc::clone(&slot);
             thread::spawn(move || {
-                slot.release().unwrap();
-                assert!(
-                    slot.try_acquire(CallSlotState::ActiveDirect, Some(peer_b))
-                        .unwrap()
-                );
+                slot.release();
+                assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer_b)));
                 ready.send(()).unwrap();
             })
         };
@@ -1685,9 +1650,9 @@ mod tests {
 
         // The fixed expectation from before must NOT match the new owner, so the
         // teardown's `release_if_match` returns false and the slot is preserved.
-        assert!(!slot.release_if_match(expected_active).unwrap());
+        assert!(!slot.end(expected_active, None));
         assert_eq!(slot.current(), CallSlotState::ActiveDirect);
-        assert_eq!(slot.snapshot().unwrap().direct_peer, Some(peer_b));
+        assert_eq!(slot.snapshot().direct_peer, Some(peer_b));
         releaser.join().unwrap();
     }
 
@@ -1710,7 +1675,7 @@ mod tests {
         let peer = SecretKey::generate().public();
 
         // Simulate the post-`join_room` state: the room owns the slot as `RoomCall`.
-        assert!(slot.try_acquire(CallSlotState::RoomCall, None).unwrap());
+        assert!(slot.try_acquire(CallSlotState::RoomCall, None));
 
         // Capture the fixed expectation up front, mirroring the snapshot now built in
         // `room_controller` before the long-running loop.
@@ -1728,19 +1693,16 @@ mod tests {
         let releaser = {
             let slot = Arc::clone(&slot);
             thread::spawn(move || {
-                slot.release().unwrap();
-                assert!(
-                    slot.try_acquire(CallSlotState::ActiveDirect, Some(peer))
-                        .unwrap()
-                );
+                slot.release();
+                assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer)));
                 ready.send(()).unwrap();
             })
         };
         wait.recv().unwrap();
 
-        assert!(!slot.release_if_match(expected_room).unwrap());
+        assert!(!slot.end(expected_room, None));
         assert_eq!(slot.current(), CallSlotState::ActiveDirect);
-        assert_eq!(slot.snapshot().unwrap().direct_peer, Some(peer));
+        assert_eq!(slot.snapshot().direct_peer, Some(peer));
         releaser.join().unwrap();
     }
 
@@ -1759,11 +1721,8 @@ mod tests {
         let peer = SecretKey::generate().public();
 
         // First acquisition for peer in `ActiveDirect`.
-        assert!(
-            slot.try_acquire(CallSlotState::ActiveDirect, Some(peer))
-                .unwrap()
-        );
-        let first = slot.snapshot().unwrap();
+        assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer)));
+        let first = slot.snapshot();
         assert_eq!(first.state, CallSlotState::ActiveDirect);
         assert_eq!(first.direct_peer, Some(peer));
         let first_generation = first.generation;
@@ -1772,14 +1731,11 @@ mod tests {
         // Simulate the teardown path: release the slot, then a *newer* call from the same
         // peer acquires it again in the same state. The newer acquisition MUST bump the
         // generation so a stale snapshot from the first call cannot release the new one.
-        slot.release().unwrap();
-        assert_eq!(slot.snapshot().unwrap().state, CallSlotState::Idle);
+        slot.release();
+        assert_eq!(slot.snapshot().state, CallSlotState::Idle);
 
-        assert!(
-            slot.try_acquire(CallSlotState::ActiveDirect, Some(peer))
-                .unwrap()
-        );
-        let second = slot.snapshot().unwrap();
+        assert!(slot.try_acquire(CallSlotState::ActiveDirect, Some(peer)));
+        let second = slot.snapshot();
         assert_eq!(
             second,
             CallSlotSnapshot {
@@ -1792,13 +1748,13 @@ mod tests {
 
         // The stale teardown snapshot from the first call MUST NOT release the slot now
         // owned by the second call.
-        assert!(!slot.release_if_match(first).unwrap());
+        assert!(!slot.end(first, None));
         assert_eq!(slot.current(), CallSlotState::ActiveDirect);
-        assert_eq!(slot.snapshot().unwrap().direct_peer, Some(peer));
-        assert_eq!(slot.snapshot().unwrap().generation, first_generation + 1);
+        assert_eq!(slot.snapshot().direct_peer, Some(peer));
+        assert_eq!(slot.snapshot().generation, first_generation + 1);
 
         // The matching snapshot from the second call MUST still release correctly.
-        assert!(slot.release_if_match(second).unwrap());
+        assert!(slot.end(second, None));
         assert_eq!(slot.current(), CallSlotState::Idle);
     }
 
@@ -1816,11 +1772,10 @@ mod tests {
         // Outgoing call acquires the slot first.
         assert_eq!(
             slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
-                .unwrap()
                 .0,
             CallSlotAcquireResult::Acquired
         );
-        let outgoing_snapshot = slot.snapshot().unwrap();
+        let outgoing_snapshot = slot.snapshot();
         let outgoing_generation = outgoing_snapshot.generation;
         assert!(outgoing_generation > 0);
 
@@ -1830,11 +1785,10 @@ mod tests {
         // request rather than a same-direction retry.
         assert_eq!(
             slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)
-                .unwrap()
                 .0,
             CallSlotAcquireResult::MatchedPendingOutgoing
         );
-        let matched = slot.snapshot().unwrap();
+        let matched = slot.snapshot();
         assert_eq!(matched.generation, outgoing_generation);
         assert_eq!(matched.state, CallSlotState::PendingOutgoing);
         assert_eq!(matched.direct_peer, Some(peer));
@@ -1842,20 +1796,19 @@ mod tests {
         // Release the slot, then re-acquire via `try_acquire_or_match_with_snapshot` for the same peer.
         // The generation MUST bump so a stale matched snapshot from the prior owner does
         // not match the new acquisition.
-        slot.release().unwrap();
+        slot.release();
         assert_eq!(
             slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
-                .unwrap()
                 .0,
             CallSlotAcquireResult::Acquired
         );
-        let reacquired = slot.snapshot().unwrap();
+        let reacquired = slot.snapshot();
         assert_eq!(reacquired.generation, outgoing_generation + 1);
         assert_ne!(matched, reacquired);
 
-        assert!(!slot.release_if_match(matched).unwrap());
+        assert!(!slot.end(matched, None));
         assert_eq!(slot.current(), CallSlotState::PendingOutgoing);
-        assert_eq!(slot.snapshot().unwrap().direct_peer, Some(peer));
+        assert_eq!(slot.snapshot().direct_peer, Some(peer));
     }
 
     /// Regression test for the slot-generation token on `RoomCall`.
@@ -1871,8 +1824,8 @@ mod tests {
         let slot = CallSlot::default();
 
         // First room acquires the slot.
-        assert!(slot.try_acquire(CallSlotState::RoomCall, None).unwrap());
-        let first_room = slot.snapshot().unwrap();
+        assert!(slot.try_acquire(CallSlotState::RoomCall, None));
+        let first_room = slot.snapshot();
         assert_eq!(first_room.state, CallSlotState::RoomCall);
         assert_eq!(first_room.direct_peer, None);
         let first_generation = first_room.generation;
@@ -1881,9 +1834,9 @@ mod tests {
         // Simulate the older room's teardown: it releases the slot, then a newer room
         // acquires the same state with the same (None) peer. The newer acquisition MUST
         // bump the generation.
-        slot.release().unwrap();
-        assert!(slot.try_acquire(CallSlotState::RoomCall, None).unwrap());
-        let second_room = slot.snapshot().unwrap();
+        slot.release();
+        assert!(slot.try_acquire(CallSlotState::RoomCall, None));
+        let second_room = slot.snapshot();
         assert_eq!(
             second_room,
             CallSlotSnapshot {
@@ -1896,12 +1849,12 @@ mod tests {
 
         // The older room's teardown snapshot MUST NOT release the slot now owned by the
         // newer room.
-        assert!(!slot.release_if_match(first_room).unwrap());
+        assert!(!slot.end(first_room, None));
         assert_eq!(slot.current(), CallSlotState::RoomCall);
-        assert_eq!(slot.snapshot().unwrap().generation, first_generation + 1);
+        assert_eq!(slot.snapshot().generation, first_generation + 1);
 
         // The newer room's teardown snapshot MUST still release correctly.
-        assert!(slot.release_if_match(second_room).unwrap());
+        assert!(slot.end(second_room, None));
         assert_eq!(slot.current(), CallSlotState::Idle);
     }
 }

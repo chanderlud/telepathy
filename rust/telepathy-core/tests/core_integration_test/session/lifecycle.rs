@@ -1089,11 +1089,7 @@ async fn call_on_deferred_same_identity_candidate_starves_without_reader() {
     accept_probe_b.accept();
     wait_for_connected(&call_states_a, "alice original call").await;
     wait_for_connected(&call_states_b, "bob original call").await;
-    let active_predecessor_slot = client_b
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("bob active predecessor slot snapshot should succeed");
+    let active_predecessor_slot = client_b.telepathy.call_slot().snapshot();
     assert_eq!(active_predecessor_slot.state, CallSlotState::ActiveDirect);
     assert_eq!(active_predecessor_slot.direct_peer, Some(peer_a));
 
@@ -1128,11 +1124,7 @@ async fn call_on_deferred_same_identity_candidate_starves_without_reader() {
         )
         .await;
     let replacement_predecessor_id = client_b.telepathy.session_id(&peer_a).await;
-    let replacement_slot = client_b
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("bob replacement slot snapshot should succeed");
+    let replacement_slot = client_b.telepathy.call_slot().snapshot();
     assert_eq!(
         replacement_predecessor_id,
         Some(predecessor_id),
@@ -1269,12 +1261,7 @@ async fn shutdown_cancels_deferred_listener_candidate_before_stream_bootstrap() 
     );
     assert_eq!(client_a.telepathy.session_id(&peer_b).await, None);
     assert_eq!(
-        client_a
-            .telepathy
-            .call_slot()
-            .snapshot()
-            .expect("target call slot snapshot should succeed")
-            .state,
+        client_a.telepathy.call_slot().snapshot().state,
         CallSlotState::Idle,
         "shutdown must not create an active direct-call state"
     );

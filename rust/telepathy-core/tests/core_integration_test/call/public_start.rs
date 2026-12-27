@@ -100,11 +100,7 @@ async fn slot<H>(client: &crate::common::ClientHarness<H>) -> CallSlotSnapshot
 where
     H: AudioHost + Send + Sync + Clone + 'static,
 {
-    client
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot should succeed")
+    client.telepathy.call_slot().snapshot()
 }
 
 async fn wait_for_slot_state<H>(client: &crate::common::ClientHarness<H>, state: CallSlotState)

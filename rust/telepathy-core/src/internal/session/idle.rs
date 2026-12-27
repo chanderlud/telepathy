@@ -8,15 +8,15 @@ use super::negotiation::{
 };
 use crate::internal::call::slot::CallSlotState;
 use crate::internal::callbacks::CoreCallbacks;
-use crate::internal::directory::{DirectoryHandle, Rearm, SessionErrorEnd};
-use crate::internal::error::{CallEndMessage, Error, peer_goodbye_reason_message};
+use crate::internal::directory::{DirectoryHandle, Rearm};
+use crate::internal::error::peer_goodbye_reason_message;
 use crate::internal::messages::{GoodbyeReason, ProtocolMessage, RejectReason};
 use crate::internal::session::Sessions;
 use crate::internal::session::{ControlReader, ControlWriter, SessionState, StartPermitUse};
 use crate::internal::{
     HELLO_TIMEOUT, KEEP_ALIVE, MAX_RINGTONE_LENGTH, OFFER_ANSWER_MARGIN, Result,
 };
-use crate::types::{CallState, Contact};
+use crate::types::Contact;
 use iroh::PublicKey;
 use iroh::endpoint::Connection;
 use std::sync::Arc;
@@ -81,7 +81,7 @@ where
                 let stream_result = select! {
                     biased;
                     _ = state.stop_session.cancelled() => return Ok(()),
-                    error = self.end_unplaced_calls(peer) => return Err(error),
+                    never = self.end_unplaced_calls(peer) => match never {},
                     result = opened => result,
                     _ = sleep(STREAM_OPEN_TIMEOUT) => {
                         warn!(event = "session_stream_never_opened", peer.id = %peer);
@@ -129,7 +129,7 @@ where
             // Re-arm a pending outgoing call intent that may have been notified to a stale
             // session for this peer. Without this, a session-collision replacement loses the
             // user's start_call intent
-            if directory.rearm_pending_outgoing(peer, state.id).await? != Rearm::NotPending {
+            if directory.rearm_pending_outgoing(peer, state.id).await != Rearm::NotPending {
                 info!(
                     event = "session_rearmed_pending_outgoing",
                     peer.id = %peer,
@@ -175,10 +175,10 @@ where
                     // ending the call just before the replacement installs. When a deferred
                     // candidate is already parked on this session, the existing candidate
                     // resolution owns preservation, and the wait returns at once.
-                    let pending_call = call_slot.snapshot().ok().filter(|call| {
-                        call.state == CallSlotState::PendingOutgoing
-                            && call.direct_peer == Some(peer)
-                    });
+                    let call = call_slot.snapshot();
+                    let pending_call = (call.state == CallSlotState::PendingOutgoing
+                        && call.direct_peer == Some(peer))
+                    .then_some(call);
                     if error.is_session_critical()
                         && let Some(pending_call) = pending_call
                     {
@@ -192,37 +192,14 @@ where
                         )
                         .await;
                     }
-                    // The directory reads the slot owner and the current session in one
-                    // turn; a split read could observe a newer call's slot between the two
-                    // checks and release it.
-                    let call_ended = match directory
-                        .end_call_on_session_error(
-                            peer,
-                            state.id,
-                            error.is_session_critical(),
-                            room_only || in_room,
-                        )
-                        .await?
-                    {
-                        Some(SessionErrorEnd::Active) => Some((
-                            CallEndMessage::from_error(&error),
-                            false,
-                            "session_error_while_call_active",
-                        )),
-                        Some(SessionErrorEnd::PendingOutgoing) => Some((
-                            CallEndMessage::from_text(peer_goodbye_reason_message(
-                                &self.current_contact(contact).nickname,
-                                GoodbyeReason::SessionStopped,
-                            )),
-                            true,
-                            "session_error_while_call_pending",
-                        )),
-                        None => None,
-                    };
-                    if let Some((message, remote, event)) = call_ended {
-                        warn!(event, ?error);
-                        self.events
-                            .call_state(CallState::CallEnded(message.into_string(), remote));
+                    if error.is_session_critical() && !room_only && !in_room {
+                        let message = peer_goodbye_reason_message(
+                            &self.current_contact(contact).nickname,
+                            GoodbyeReason::SessionStopped,
+                        );
+                        directory
+                            .end_call_on_session_error(peer, state.id, (message, true))
+                            .await;
                     }
 
                     if room_only || error.is_session_critical() {
@@ -245,18 +222,15 @@ where
     }
 
     /// Ends each outgoing call to `peer` that the user hangs up on while this session has
-    /// no control stream to place it on. Returns only when the call slot fails.
-    async fn end_unplaced_calls(&self, peer: PublicKey) -> Error {
+    /// no control stream to place it on. Never returns.
+    async fn end_unplaced_calls(&self, peer: PublicKey) -> std::convert::Infallible {
         loop {
             let call = self.call_slot.hang_up_requested(peer).await;
-            let ended = if call.state == CallSlotState::PendingOutgoing {
-                self.call_slot.release_if_match(call).map(|_| ())
+            if call.state == CallSlotState::PendingOutgoing {
+                self.call_slot.end(call, None);
             } else {
                 // The call runs on a session that this one replaced, which ends it.
-                self.call_slot.wait_for_change(call).await
-            };
-            if let Err(error) = ended {
-                return error;
+                self.call_slot.wait_for_change(call).await;
             }
         }
     }
@@ -334,7 +308,7 @@ where
                         if Instant::now() >= offer_deadline_on_arrival
                             && !self
                                 .call_slot
-                                .can_carry_acceptance(peer, offered, io.state.id)?
+                                .can_carry_acceptance(peer, offered, io.state.id)
                         {
                             info!(event = "incoming_offer_expired_discarded", peer.id = %peer, offer.id = offered);
                             _ = io.send.enqueue(&ProtocolMessage::Reject {

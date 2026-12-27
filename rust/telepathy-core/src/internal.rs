@@ -12,8 +12,8 @@ pub mod session;
 pub(crate) mod video;
 
 use crate::AudioDevice;
-use crate::internal::call::slot::{CallSlot, CallSlotSnapshot, CallSlotState};
-use crate::internal::call::{CallPorts, DirectCalls, session_stopped_notice};
+use crate::internal::call::slot::{CallSlot, CallSlotLease, CallSlotSnapshot, CallSlotState};
+use crate::internal::call::{CallPorts, DirectCalls};
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::directory::{CallStart, CurrentDirectory, RoomSessions};
 use crate::internal::error::{Error, ErrorKind};
@@ -30,8 +30,8 @@ use crate::internal::runtime::{
 use crate::internal::session::{SessionState, Sessions};
 use crate::overlay::Overlay;
 use crate::types::{
-    CallState, ChatMessage, CodecConfig, Contact, NetworkConfig, ScreenshareConfig,
-    VideoCapabilities, VideoSessionIdentity, VideoSource, VideoStartOutcome, VideoStopOutcome,
+    ChatMessage, CodecConfig, Contact, NetworkConfig, ScreenshareConfig, VideoCapabilities,
+    VideoSessionIdentity, VideoSource, VideoStartOutcome, VideoStopOutcome,
 };
 use chrono::Local;
 use futures_util::FutureExt;
@@ -123,13 +123,13 @@ where
         callbacks: C,
     ) -> Self {
         let runtime = Arc::new(RuntimeIntent::new(network_config));
-        let call_slot = CallSlot::default();
+        let callbacks = Arc::new(callbacks);
+        let events = FrontendEvents::new(Arc::clone(&callbacks));
+        let call_slot = CallSlot::new(events.clone());
         let audio = Arc::new(AudioControls::new(codec_config));
         let devices = AudioDevices::new(host, Arc::clone(&audio), &call_slot);
         let rooms = Arc::new(RoomRegistry::new(&call_slot));
         let directories = Arc::new(CurrentDirectory::default());
-        let callbacks = Arc::new(callbacks);
-        let events = FrontendEvents::new(Arc::clone(&callbacks));
         let direct_calls = DirectCalls::new(
             call_slot.clone(),
             Arc::clone(&runtime),
@@ -265,7 +265,7 @@ where
         // obviously refuses never opens it.
         #[cfg(target_family = "wasm")]
         {
-            let snapshot = self.call_slot.snapshot()?;
+            let snapshot = self.call_slot.snapshot();
             let compatible = snapshot.state == CallSlotState::Idle
                 || (matches!(
                     snapshot.state,
@@ -287,7 +287,7 @@ where
         loop {
             match directory
                 .start_call(contact.peer_id, operation.clone(), input.clone())
-                .await?
+                .await
             {
                 CallStart::Cancelled => return Ok(()),
                 CallStart::NoSession => {
@@ -314,13 +314,7 @@ where
 
     /// Ends the current audio test, room, or call in that order
     pub async fn end_call(&self) {
-        let owner = match self.call_slot.snapshot() {
-            Ok(owner) => owner,
-            Err(error) => {
-                error!("end_call could not snapshot call slot: {error}");
-                return;
-            }
-        };
+        let owner = self.call_slot.snapshot();
 
         // An audio test can be ended from its request on, including while it
         // waits for the runtime and has not taken the slot yet.
@@ -347,15 +341,10 @@ where
             debug!("ending call");
             // The call can lose its session at any moment. A hang-up recorded first keeps
             // it from being held, and one that comes second finds it held.
-            match self.call_slot.hang_up(owner) {
-                Ok(Some(current)) if current.state == CallSlotState::AwaitingRedrive => {
-                    self.directories.hang_up_held_call(current);
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    error!("end_call could not hang up: {error}");
-                    return;
-                }
+            if let Some(current) = self.call_slot.hang_up(owner)
+                && current.state == CallSlotState::AwaitingRedrive
+            {
+                self.directories.hang_up_held_call(current);
             }
         } else {
             warn!("end_call failed to end anything");
@@ -370,26 +359,20 @@ where
         // the slot is genuinely stuck on the same owner. Return anyway so the
         // public API stays responsive; the controller will finish teardown
         // asynchronously once its callback is abandoned.
-        match timeout(
+        if timeout(
             END_CALL_SLOT_RELEASE_TIMEOUT,
             self.call_slot.wait_for_release(owner),
         )
         .await
+        .is_err()
         {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                error!("end_call could not confirm call slot release: {error}");
-            }
-            Err(_elapsed) => {
-                let current = self.call_slot.snapshot();
-                error!(
-                    event = "end_call_slot_release_timeout",
-                    owner = ?owner,
-                    current = ?current,
-                    "end_call timed out waiting for call slot release; \
-                     returning without confirmation",
-                );
-            }
+            error!(
+                event = "end_call_slot_release_timeout",
+                owner = ?owner,
+                current = ?self.call_slot.snapshot(),
+                "end_call timed out waiting for call slot release; \
+                 returning without confirmation",
+            );
         }
     }
 
@@ -485,16 +468,10 @@ where
         }
         // The directory removes the entry and releases its pending call in one turn,
         // so a replacement that has already been published keeps its slot.
-        if let Some(directory) = self.directories.get() {
-            let detached = directory.stop_peer(contact.peer_id).await;
-            for session in detached.sessions {
-                session.teardown().await;
-            }
-            if detached.call_ended {
-                let (message, remote) = session_stopped_notice();
-                self.events
-                    .call_state(CallState::CallEnded(message, remote));
-            }
+        if let Some(directory) = self.directories.get()
+            && let Some(session) = directory.stop_peer(contact.peer_id).await
+        {
+            session.teardown().await;
         }
         self.rooms.request_reconcile();
     }
@@ -524,12 +501,14 @@ where
                     ready?;
                 }
             }
-            let Some(owner) = call_slot.try_acquire_with_snapshot(CallSlotState::AudioTest)? else {
+            let Some(lease) = CallSlotLease::acquire(&call_slot, CallSlotState::AudioTest) else {
                 return Err(ErrorKind::CallAlreadyActive.into());
             };
+            let owner = lease.owner();
+            // Dropped in this order however the test ends, also when its caller drops it: a
+            // test requested once the slot is free must not find this one registered.
+            let _running = (registration, lease);
             if end_call.notified().now_or_never().is_some() {
-                drop(registration);
-                call_slot.release()?;
                 return Ok(());
             }
 
@@ -537,10 +516,7 @@ where
             let result =
                 Self::run_audio_test(&devices, &callbacks, owner, peer_id, &end_call).await;
 
-            let reset = audio.reset_peer_output_volume(&peer_id);
-            drop(registration);
-            call_slot.release()?;
-            reset?;
+            audio.reset_peer_output_volume(&peer_id)?;
             result
         }
     }

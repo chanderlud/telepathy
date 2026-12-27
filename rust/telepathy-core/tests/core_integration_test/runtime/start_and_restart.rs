@@ -185,7 +185,7 @@ async fn race_audit_runtime_cancelled_join_reports_call_already_active_after_rea
              cancellation before handoff is a no-op"
         ),
     }
-    let slot = handle.call_slot().snapshot().expect("call slot snapshot");
+    let slot = handle.call_slot().snapshot();
     assert_eq!(
         slot.state,
         telepathy_core::internal::call::slot::CallSlotState::Idle,

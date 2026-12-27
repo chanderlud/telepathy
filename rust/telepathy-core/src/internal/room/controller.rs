@@ -4,6 +4,7 @@ use super::{
     join_room_io_tasks_bounded, join_room_task_bounded, record_room_terminal_error, timeout,
 };
 use crate::internal::Result;
+use crate::internal::call::slot::EndNotice;
 use crate::internal::callbacks::CoreCallbacks;
 use crate::internal::error::{CALL_END_GENERIC, CallEndMessage, Error};
 #[cfg(target_os = "ios")]
@@ -52,9 +53,8 @@ struct RoomWorkers<O> {
 #[derive(Clone, PartialEq, Eq)]
 enum RoomControllerOutcome {
     Silent,
-    /// Terminal room observation. The `message` is emitted from the outer
-    /// controller task AFTER `cleanup_room_controller` has released
-    /// `room_state` and the call slot.
+    /// Terminal room observation. `cleanup_room_controller` reports the `message` as it
+    /// releases the call slot, after `room_state`.
     Notify {
         message: String,
     },
@@ -67,10 +67,10 @@ impl RoomControllerOutcome {
         }
     }
 
-    fn into_message(self) -> Option<String> {
+    fn into_notice(self) -> Option<EndNotice> {
         match self {
             RoomControllerOutcome::Silent => None,
-            RoomControllerOutcome::Notify { message } => Some(message),
+            RoomControllerOutcome::Notify { message } => Some((message, false)),
         }
     }
 }
@@ -105,12 +105,9 @@ where
                 &mut workers,
             )
             .await;
-        self.cleanup_room_controller(&stop_io, workers).await;
+        self.cleanup_room_controller(&stop_io, workers, outcome)
+            .await;
         let _ = completion.send(());
-        // Emitted, never awaited: shutdown joins this task.
-        if let Some(message) = outcome.into_message() {
-            self.events.call_state(CallState::CallEnded(message, false));
-        }
     }
 
     async fn drive(
@@ -610,6 +607,7 @@ where
         &self,
         stop_io: &CancellationToken,
         workers: RoomWorkers<H::OutputStream>,
+        outcome: RoomControllerOutcome,
     ) {
         let RoomWorkers {
             input_handle,
@@ -640,14 +638,6 @@ where
             record_room_terminal_error(&mut terminal_error, error);
         }
         debug!(event = "room_processing_teardown_done");
-        if let Err(error) = self
-            .rooms
-            .finish(self.identity.generation, self.room_owner)
-            .await
-        {
-            warn!(event = "room_call_slot_release_failed_on_teardown", ?error);
-            record_room_terminal_error(&mut terminal_error, error);
-        }
         if let Some(mut statistics_handle) = statistics_handle {
             match timeout(ROOM_TASK_JOIN_TIMEOUT, &mut statistics_handle).await {
                 Ok(Ok(())) => {}
@@ -662,6 +652,13 @@ where
                 }
             }
         }
+        self.rooms
+            .finish(
+                self.identity.generation,
+                self.room_owner,
+                outcome.into_notice(),
+            )
+            .await;
         if let Some(error) = terminal_error {
             error!(event = "room_controller_terminated_with_error", ?error);
         }

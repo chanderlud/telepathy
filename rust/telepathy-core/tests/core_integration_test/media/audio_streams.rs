@@ -143,6 +143,39 @@ async fn audio_test_input_stream_error_propagates_and_clears_state() {
     client.telepathy.shutdown().await;
 }
 
+/// CALL-07: the caller of a running test goes away without ending it.
+#[tokio::test(flavor = "multi_thread")]
+async fn call_07_a_dropped_audio_test_frees_the_call_slot() {
+    init_test_tracing();
+    let key = SecretKey::generate();
+    let contact = Contact::new("Zoë Kravitz".to_string(), key.public().to_string()).unwrap();
+    let input_probe = StreamErrorProbe::new();
+    let client = build_client_with_options(
+        shared_relay_map(),
+        key,
+        vec![contact],
+        &CodecConfig::new(false, false, 5.0),
+        CallbackCapturingAudioHost::new(input_probe.clone(), StreamErrorProbe::new()),
+        Arc::new(Mutex::new(Vec::new())),
+        None,
+        ManagerLifecycle::Restartable,
+    )
+    .await;
+
+    tokio::select! {
+        result = client.telepathy.audio_test() => panic!("nothing ended the test: {result:?}"),
+        _ = input_probe.wait_captured() => {}
+    }
+
+    assert_call_slot_idle(&client, "the dropped test releases its slot");
+    client
+        .telepathy
+        .restart_manager()
+        .await
+        .expect("nothing holds the call slot any more");
+    client.telepathy.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn audio_test_output_stream_error_propagates_and_clears_state() {
     init_test_tracing();

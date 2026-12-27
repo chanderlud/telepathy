@@ -102,12 +102,7 @@ fn call_ended(states: &Arc<Mutex<Vec<CallState>>>) -> Option<(String, bool)> {
 }
 
 fn slot_state(client: &Harness) -> CallSlotState {
-    client
-        .telepathy
-        .call_slot()
-        .snapshot()
-        .expect("call slot snapshot")
-        .state
+    client.telepathy.call_slot().snapshot().state
 }
 
 async fn wait_connected_to(client: &Harness, peer: &PublicKey) {

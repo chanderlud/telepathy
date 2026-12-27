@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::Notify;
 #[cfg(not(target_family = "wasm"))]
 use tokio::time::{Instant, sleep_until};
-use tracing::{info, warn};
+use tracing::info;
 use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::{std::Instant, tokio::sleep_until};
@@ -46,10 +46,8 @@ impl PendingAcceptTransfer {
 
     /// Cancels the prompt and releases the pending generation it retained.
     pub(crate) fn close(self, call_slot: &CallSlot) {
-        if let Some(generation) = self.generation
-            && let Err(error) = call_slot.release_if_match(generation)
-        {
-            warn!(event = "parked_accept_transfer_release_failed", ?error);
+        if let Some(generation) = self.generation {
+            call_slot.end(generation, None);
         }
         self.cancel.notify_one();
     }
@@ -212,6 +210,37 @@ impl PendingAcceptTransferRegistry {
         });
     }
 
+    /// Ends the call `owner` at `offer`'s deadline if it still rings, whichever session
+    /// handles its prompt then, and also when none does.
+    pub(crate) fn expire_at_deadline(
+        &self,
+        peer: PublicKey,
+        offer: PromptOffer,
+        owner: CallSlotSnapshot,
+        call_slot: &CallSlot,
+    ) {
+        let registry = self.clone();
+        let call_slot = call_slot.clone();
+        spawn_task(async move {
+            sleep_until(offer.deadline).await;
+            registry.expire(peer, owner, &call_slot);
+        });
+    }
+
+    /// Ends the call `owner` whose offer ran out unanswered. The first to get here counts
+    /// it for the prompt pause.
+    pub(crate) fn expire(&self, peer: PublicKey, owner: CallSlotSnapshot, call_slot: &CallSlot) {
+        if !call_slot.release_ringing(owner) {
+            return;
+        }
+        self.declined(peer);
+        let parked = self.inner.lock().unwrap().remove(&peer);
+        if let Some(parked) = parked {
+            info!(event = "parked_accept_transfer_expired", peer.id = %peer);
+            parked.cancel.notify_one();
+        }
+    }
+
     /// Closes the parked prompt for `peer` when it answers `offer_id`, because the
     /// caller withdrew that offer, releasing the pending generation it retained.
     /// Returns whether one was parked.
@@ -349,10 +378,8 @@ mod tests {
         let registry = PendingAcceptTransferRegistry::default();
         let call_slot = CallSlot::default();
         let peer = SecretKey::generate().public();
-        call_slot
-            .try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)
-            .unwrap();
-        let owner = call_slot.snapshot().unwrap();
+        call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer);
+        let owner = call_slot.snapshot();
         let (handle, _cancel) = parked_prompt();
 
         registry.park(
@@ -364,7 +391,7 @@ mod tests {
             &call_slot,
         );
 
-        let adopted = registry.take_valid(peer, OFFER, call_slot.snapshot().ok());
+        let adopted = registry.take_valid(peer, OFFER, Some(call_slot.snapshot()));
         assert!(
             adopted.is_some(),
             "a matching pending incoming generation must adopt the parked prompt"
@@ -376,10 +403,8 @@ mod tests {
         let registry = PendingAcceptTransferRegistry::default();
         let call_slot = CallSlot::default();
         let peer = SecretKey::generate().public();
-        call_slot
-            .try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)
-            .unwrap();
-        let stale = call_slot.snapshot().unwrap();
+        call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer);
+        let stale = call_slot.snapshot();
         let (handle, cancel) = parked_prompt();
         registry.park(
             peer,
@@ -390,12 +415,10 @@ mod tests {
             &call_slot,
         );
 
-        call_slot.release_if_match(stale).unwrap();
-        call_slot
-            .try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)
-            .unwrap();
+        call_slot.end(stale, None);
+        call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer);
 
-        let adopted = registry.take_valid(peer, OFFER, call_slot.snapshot().ok());
+        let adopted = registry.take_valid(peer, OFFER, Some(call_slot.snapshot()));
         assert!(
             adopted.is_none(),
             "a re-acquired slot owns a different generation; the stale prompt must not transfer"
@@ -410,10 +433,8 @@ mod tests {
         let registry = PendingAcceptTransferRegistry::default();
         let call_slot = CallSlot::default();
         let peer = SecretKey::generate().public();
-        call_slot
-            .try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)
-            .unwrap();
-        let released = call_slot.snapshot().unwrap();
+        call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer);
+        let released = call_slot.snapshot();
         let (handle, cancel) = parked_prompt();
         registry.park(
             peer,
@@ -424,9 +445,9 @@ mod tests {
             &call_slot,
         );
 
-        call_slot.release_if_match(released).unwrap();
+        call_slot.end(released, None);
 
-        let adopted = registry.take_valid(peer, OFFER, call_slot.snapshot().ok());
+        let adopted = registry.take_valid(peer, OFFER, Some(call_slot.snapshot()));
         assert!(
             adopted.is_none(),
             "an idle slot cannot back the parked prompt's generation"
@@ -445,10 +466,8 @@ mod tests {
         let (handle, cancel) = parked_prompt();
         registry.park(peer, offer(OFFER), None, handle, cancel, &call_slot);
 
-        call_slot
-            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, other)
-            .unwrap();
-        let adopted = registry.take_valid(peer, OFFER, call_slot.snapshot().ok());
+        call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, other);
+        let adopted = registry.take_valid(peer, OFFER, Some(call_slot.snapshot()));
         assert!(
             adopted.is_none(),
             "a slot pending for a different peer must not adopt the parked prompt"
@@ -463,13 +482,9 @@ mod tests {
             Arc::new(Notify::new()),
             &call_slot,
         );
-        call_slot
-            .release_if_match(call_slot.snapshot().unwrap())
-            .unwrap();
-        call_slot
-            .try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer)
-            .unwrap();
-        let adopted = registry.take_valid(peer, OFFER, call_slot.snapshot().ok());
+        call_slot.end(call_slot.snapshot(), None);
+        call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingOutgoing, peer);
+        let adopted = registry.take_valid(peer, OFFER, Some(call_slot.snapshot()));
         assert!(
             adopted.is_some(),
             "a simultaneous-dial pending slot for the peer must adopt the parked prompt"
@@ -492,9 +507,7 @@ mod offer_scope_tests {
         call_slot: &CallSlot,
         peer: PublicKey,
     ) -> Arc<Notify> {
-        call_slot
-            .try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer)
-            .unwrap();
+        call_slot.try_acquire_or_match_with_snapshot(CallSlotState::PendingIncoming, peer);
         let cancel = Arc::new(Notify::new());
         let waiter = Arc::clone(&cancel);
         let handle = tokio::spawn(async move {
@@ -507,7 +520,7 @@ mod offer_scope_tests {
                 offer_id: PARKED_OFFER,
                 deadline: Instant::now() + HELLO_TIMEOUT,
             },
-            call_slot.snapshot().ok(),
+            Some(call_slot.snapshot()),
             handle,
             Arc::clone(&cancel),
             call_slot,
@@ -543,7 +556,7 @@ mod offer_scope_tests {
         let peer = SecretKey::generate().public();
         let cancel = park_pending_incoming(&registry, &call_slot, peer);
 
-        let adopted = registry.take_valid(peer, OTHER_OFFER, call_slot.snapshot().ok());
+        let adopted = registry.take_valid(peer, OTHER_OFFER, Some(call_slot.snapshot()));
         assert!(
             adopted.is_none(),
             "a different offer is a new call and prompts"

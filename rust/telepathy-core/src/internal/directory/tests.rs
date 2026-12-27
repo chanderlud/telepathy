@@ -12,6 +12,10 @@ use tokio::sync::mpsc::unbounded_channel;
 
 const OFFER: u64 = 0x0ff3_0000_0000_0001;
 
+fn notice() -> EndNotice {
+    ("Björk is not available".into(), true)
+}
+
 fn session() -> Arc<SessionState> {
     Arc::new(SessionState::new(VideoSessions::new(
         String::new(),
@@ -48,7 +52,6 @@ async fn start(directory: &DirectoryHandle, peer: PublicKey) -> CallStart {
     directory
         .start_call(peer, CancellationToken::new(), StagedCallInput::default())
         .await
-        .unwrap()
 }
 
 /// Whether `session` holds a start permit the idle loop would act on. A stale
@@ -168,10 +171,8 @@ async fn closed_directory_answers_as_if_every_session_were_absent() {
     let directory = spawn_directory(&slot);
     let peer = SecretKey::generate().public();
     let accepted = publish(&directory, peer).await;
-    let IncomingReservation::Acquired { slot: incoming, .. } = directory
-        .reserve_incoming(peer, accepted.id, OFFER)
-        .await
-        .unwrap()
+    let IncomingReservation::Acquired { slot: incoming, .. } =
+        directory.reserve_incoming(peer, accepted.id, OFFER).await
     else {
         panic!("the current session must acquire the idle slot");
     };
@@ -193,9 +194,8 @@ async fn closed_directory_answers_as_if_every_session_were_absent() {
     ));
     let mut pending = Some(incoming);
     directory
-        .release_pending(peer, accepted.id, &mut pending)
-        .await
-        .unwrap();
+        .release_pending(peer, accepted.id, &mut pending, None)
+        .await;
     assert!(pending.is_none());
     assert_eq!(
         slot.current(),
@@ -245,15 +245,13 @@ async fn drain_rejects_new_work_and_keeps_serving_cleanup() {
     let directory = spawn_directory(&slot);
     let peer = SecretKey::generate().public();
     let drained = publish(&directory, peer).await;
-    let IncomingReservation::Acquired { slot: incoming, .. } = directory
-        .reserve_incoming(peer, drained.id, OFFER)
-        .await
-        .unwrap()
+    let IncomingReservation::Acquired { slot: incoming, .. } =
+        directory.reserve_incoming(peer, drained.id, OFFER).await
     else {
         panic!("the current session must acquire the idle slot");
     };
 
-    let sessions = directory.drain(|| {}).await.sessions;
+    let sessions = directory.drain(|| {}).await;
     assert_eq!(sessions.len(), 1);
     assert!(drained.stop_session.is_cancelled());
     assert_eq!(slot.current(), CallSlotState::Idle);
@@ -271,17 +269,18 @@ async fn drain_rejects_new_work_and_keeps_serving_cleanup() {
 
     // Cleanup from a drained session still gets an answer.
     assert!(matches!(
-        directory.retire(peer, drained.id, None).await.unwrap(),
+        directory
+            .retire(peer, drained.id, None, notice())
+            .await
+            .unwrap(),
         Retirement::Done {
-            still_current: false,
-            pending_call_ended: false
+            still_current: false
         }
     ));
     let mut pending = Some(incoming);
     directory
-        .release_pending(peer, drained.id, &mut pending)
-        .await
-        .unwrap();
+        .release_pending(peer, drained.id, &mut pending, None)
+        .await;
     assert!(pending.is_none());
 }
 
@@ -297,8 +296,10 @@ async fn shutdown_wakes_a_predecessor_waiting_on_a_parked_candidate() {
     else {
         panic!("a losing connection waits behind the live predecessor");
     };
-    let Retirement::WaitForCandidate(resolution) =
-        directory.retire(peer, predecessor.id, None).await.unwrap()
+    let Retirement::WaitForCandidate(resolution) = directory
+        .retire(peer, predecessor.id, None, notice())
+        .await
+        .unwrap()
     else {
         panic!("the predecessor waits for its candidate");
     };
@@ -311,7 +312,7 @@ async fn shutdown_wakes_a_predecessor_waiting_on_a_parked_candidate() {
         .expect("drain must wake the predecessor while the candidate lease is still held");
     assert!(matches!(
         directory
-            .retire(peer, predecessor.id, Some(resolution.id()))
+            .retire(peer, predecessor.id, Some(resolution.id()), notice())
             .await
             .unwrap(),
         Retirement::Done {
@@ -378,7 +379,7 @@ async fn failed_directory_signals_the_sessions_and_candidates_it_held() {
         .expect("a failed turn must end the task");
 
     assert!(
-        directory.drain(|| {}).await.sessions.is_empty(),
+        directory.drain(|| {}).await.is_empty(),
         "the iteration's drain can no longer reach these sessions"
     );
     assert!(
@@ -431,8 +432,10 @@ async fn a_replacement_that_arrives_after_the_look_wakes_the_waiting_call() {
         Some(Replacement::Candidate)
     ));
     drop(lease);
-    let Retirement::WaitForCandidate(resolution) =
-        directory.retire(amara, calling.id, None).await.unwrap()
+    let Retirement::WaitForCandidate(resolution) = directory
+        .retire(amara, calling.id, None, notice())
+        .await
+        .unwrap()
     else {
         panic!("a candidate that owes the call's end stays until the session retires");
     };
