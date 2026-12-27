@@ -45,8 +45,8 @@ impl RoomRegistry {
         members: &'a [PublicKey],
         operation: &CancellationToken,
     ) -> Result<PendingRoomJoin<'a>> {
-        let hash = room_hash_for_peers(members);
-        let authorized = members.iter().copied().collect();
+        let authorized: HashSet<_> = members.iter().copied().collect();
+        let hash = room_hash_for_peers(&authorized);
         let cancel = operation.child_token();
         // Lock before taking the slot. Observers that see RoomCall must also
         // find the exact admission and cancellation handle in this same turn.
@@ -505,7 +505,8 @@ impl RoomPublication {
     }
 }
 
-fn room_hash_for_peers(peers: &[PublicKey]) -> u64 {
+/// Takes a set, because a member listed twice would cancel itself out.
+fn room_hash_for_peers(peers: &HashSet<PublicKey>) -> u64 {
     peers.iter().fold(0u64, |acc, peer| {
         let mut hasher = DefaultHasher::new();
         peer.hash(&mut hasher);
@@ -558,7 +559,7 @@ mod tests {
         let operation = CancellationToken::new();
         let join = rooms.begin_join(&peers, &operation).unwrap();
         let identity = join.identity();
-        assert_eq!(identity.hash, room_hash_for_peers(&[peers[1], peers[0]]));
+        assert_eq!(identity.hash, room_hash_for_peers(&HashSet::from(peers)));
         assert_eq!(slot.snapshot().id(), join.owner());
         assert_eq!(rooms.pending_identity(&peers[0]).unwrap(), Some(identity));
         assert!(rooms.admits(&peers[1]).await.unwrap());
@@ -598,6 +599,22 @@ mod tests {
         assert!(!rooms.cancel_if_match(owner));
         assert!(!rooms.admits(&peers[1]).await.unwrap());
         assert_eq!(slot.current(), CallSlotState::Idle);
+    }
+
+    /// The other members compute the hash from their own copy of the list.
+    #[test]
+    fn a_member_listed_twice_does_not_change_the_room() {
+        let rooms = RoomRegistry::new(&CallSlot::default());
+        let [amara, bjorn] = members();
+        let operation = CancellationToken::new();
+        let hash_of =
+            |list: &[PublicKey]| rooms.begin_join(list, &operation).unwrap().identity().hash;
+
+        let once = hash_of(&[amara, bjorn]);
+
+        assert_eq!(hash_of(&[amara, bjorn, bjorn]), once);
+        assert_eq!(hash_of(&[bjorn, amara, bjorn, bjorn]), once);
+        assert_ne!(hash_of(&[amara]), once);
     }
 
     #[tokio::test]
