@@ -24,26 +24,33 @@ ARTIFACTS = {
     "telepathy_ubuntu24.04_aarch64": LINUX_FILES,
     "telepathy_ubuntu-24.04_web": ("telepathy/",),
 }
-RELEASE_SUFFIXES = (
-    "android.apk",
-    "windows-installer-x86_64.exe",
-    "windows-standalone-x86_64.zip",
-    "macos-universal-unsigned.dmg",
-    "ios-arm64-unsigned-app.zip",
-    "noble-x86_64.deb",
-    "noble-x86_64.rpm",
-    "noble-x86_64.zip",
-    "jammy-x86_64.deb",
-    "jammy-x86_64.rpm",
-    "jammy-x86_64.zip",
-    "jammy-aarch64.deb",
-    "jammy-aarch64.rpm",
-    "jammy-aarch64.zip",
-    "noble-aarch64.deb",
-    "noble-aarch64.rpm",
-    "noble-aarch64.zip",
-    "web.zip",
-)
+# Each package that is one file of a build, with the artifact and the file.
+RELEASE_FILES = {
+    "android.apk": ("telepathy_ubuntu-24.04_apk", "telepathy.apk"),
+    "windows-installer-x86_64.exe": ("telepathy_windows-2022_windows", "telepathy-windows-x64.exe"),
+    "macos-universal-unsigned.dmg": (
+        "telepathy_macos-15_macos",
+        "telepathy-macos-universal-unsigned.dmg",
+    ),
+    "ios-arm64-unsigned-app.zip": ("telepathy_macos-15_ios", "telepathy-ios-unsigned-app.zip"),
+    "noble-x86_64.deb": ("telepathy_ubuntu-24.04_linux", "telepathy.deb"),
+    "noble-x86_64.rpm": ("telepathy_ubuntu-24.04_linux", "telepathy.rpm"),
+    "jammy-x86_64.deb": ("telepathy_ubuntu-22.04_linux", "telepathy.deb"),
+    "jammy-x86_64.rpm": ("telepathy_ubuntu-22.04_linux", "telepathy.rpm"),
+    "jammy-aarch64.deb": ("telepathy_ubuntu22.04_aarch64", "telepathy.deb"),
+    "jammy-aarch64.rpm": ("telepathy_ubuntu22.04_aarch64", "telepathy.rpm"),
+    "noble-aarch64.deb": ("telepathy_ubuntu24.04_aarch64", "telepathy.deb"),
+    "noble-aarch64.rpm": ("telepathy_ubuntu24.04_aarch64", "telepathy.rpm"),
+}
+# Each package that zips the app folder of a build, with the artifact and a file in it.
+RELEASE_ZIPS = {
+    "windows-standalone-x86_64.zip": ("telepathy_windows-2022_windows", "telepathy/build.txt"),
+    "noble-x86_64.zip": ("telepathy_ubuntu-24.04_linux", "telepathy/telepathy"),
+    "jammy-x86_64.zip": ("telepathy_ubuntu-22.04_linux", "telepathy/telepathy"),
+    "jammy-aarch64.zip": ("telepathy_ubuntu22.04_aarch64", "telepathy/telepathy"),
+    "noble-aarch64.zip": ("telepathy_ubuntu24.04_aarch64", "telepathy/telepathy"),
+    "web.zip": ("telepathy_ubuntu-24.04_web", "telepathy/build.txt"),
+}
 LINUX_ZIP_SUFFIXES = (
     "noble-x86_64.zip",
     "jammy-x86_64.zip",
@@ -63,7 +70,11 @@ class PackageReleaseTest(unittest.TestCase):
                 if name.endswith("/"):
                     path /= "build.txt"
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(f"{artifact} {name}", encoding="utf-8")
+                path.write_text(self.build_content(artifact, path), encoding="utf-8")
+
+    def build_content(self, artifact: str, path: Path) -> str:
+        """Names the artifact, so that a package made from another build shows."""
+        return f"{artifact} {path.name}"
 
     def package(self, *arguments: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -80,21 +91,21 @@ class PackageReleaseTest(unittest.TestCase):
         dist = self.directory / "dist"
         self.assertCountEqual(
             [path.name for path in dist.iterdir()],
-            [f"telepathy-{version}-{suffix}" for suffix in RELEASE_SUFFIXES],
+            [f"telepathy-{version}-{suffix}" for suffix in (*RELEASE_FILES, *RELEASE_ZIPS)],
         )
-        self.assertEqual(
-            (dist / f"telepathy-{version}-android.apk").read_text(encoding="utf-8"),
-            "telepathy_ubuntu-24.04_apk telepathy.apk",
-        )
-        # The two Linux releases and architectures differ only by their folder.
-        self.assertEqual(
-            (dist / f"telepathy-{version}-jammy-aarch64.deb").read_text(encoding="utf-8"),
-            "telepathy_ubuntu22.04_aarch64 telepathy.deb",
-        )
-        with zipfile.ZipFile(dist / f"telepathy-{version}-web.zip") as web:
-            self.assertEqual(
-                web.read("telepathy/build.txt"), b"telepathy_ubuntu-24.04_web telepathy/"
-            )
+        for suffix, (artifact, name) in RELEASE_FILES.items():
+            with self.subTest(suffix):
+                self.assertEqual(
+                    (dist / f"telepathy-{version}-{suffix}").read_text(encoding="utf-8"),
+                    self.build_content(artifact, Path(name)),
+                )
+        for suffix, (artifact, name) in RELEASE_ZIPS.items():
+            with self.subTest(suffix), zipfile.ZipFile(dist / f"telepathy-{version}-{suffix}") as package:
+                files = [entry for entry in package.namelist() if not entry.endswith("/")]
+                self.assertEqual(files, [name])
+                self.assertEqual(
+                    package.read(name).decode(), self.build_content(artifact, Path(name))
+                )
 
     def test_release_tag_names_the_packages(self) -> None:
         self.assert_packages("v2.10.0", "2.10.0")
