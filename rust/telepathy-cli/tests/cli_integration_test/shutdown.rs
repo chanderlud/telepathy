@@ -3,8 +3,9 @@
 
 use crate::harness::{COMMAND_BOUND, Cli, ack_ok, acks};
 use serde_json::json;
-use std::process::ExitStatus;
-use std::time::Duration;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 #[test]
 fn exits_after_shutdown_ack_while_stdin_stays_open() {
@@ -83,5 +84,51 @@ fn sigint_interrupts_shutdown_while_audio_input_is_parked() {
         "BUG C21: SIGINT did not interrupt shutdown with audio input parked; \
          exit={status:?} acks={:?}",
         acks(&lines)
+    );
+}
+
+/// Nobody can read a reply any more, so a CLI that kept running would hold its calls
+/// and the microphone with no way to see them.
+#[test]
+fn closed_stdout_ends_the_cli_while_stdin_stays_open() {
+    let mut child = Cli::command()
+        .args(["--bind-address", "127.0.0.1", "--listen-port", "0"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn telepathy-cli");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let mut ready = String::new();
+    stdout.read_line(&mut ready).expect("read the ready event");
+    assert!(
+        ready.contains("\"ready\""),
+        "unexpected first line: {ready}"
+    );
+    drop(stdout);
+
+    // The reply to this command is the first line that cannot be written.
+    writeln!(
+        stdin,
+        "{}",
+        json!({"id": "devices-unread", "cmd": "list_devices"})
+    )
+    .expect("write command");
+    let deadline = Instant::now() + COMMAND_BOUND;
+    let status = loop {
+        match child.try_wait().expect("poll telepathy-cli") {
+            Some(status) => break Some(status),
+            None if Instant::now() >= deadline => break None,
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    drop(stdin);
+    assert_eq!(
+        status.and_then(|status| status.code()),
+        Some(1),
+        "the CLI must stop and report the lost output; exit={status:?}"
     );
 }

@@ -69,7 +69,7 @@ where
 {
     let (event_tx, event_rx) = unbounded_channel();
     let (output_tx, output_rx) = unbounded_channel();
-    let writer = spawn_writer(output_rx);
+    let mut writer = spawn_writer(output_rx);
     let hub = Hub::new(event_tx);
 
     let network_settings = NetworkSettings {
@@ -127,9 +127,16 @@ where
 
     let (mut commands, dispatcher) = spawn_command_dispatcher(hub.clone(), output_tx.clone());
     let mut audio_tests = JoinSet::new();
-    let interrupted = tokio::select! {
+    let mut closed_output = None;
+    let stopped_early = tokio::select! {
         // Keep polling SIGINT through command execution and shutdown.
         sig = tokio::signal::ctrl_c() => sig.is_ok(),
+        // The writer only ends this early when stdout is closed. Nobody can read a
+        // reply then, so stop as for SIGINT.
+        written = &mut writer => {
+            closed_output = Some(written);
+            true
+        }
         _ = async {
             loop {
                 let envelope = tokio::select! {
@@ -180,9 +187,9 @@ where
             }
         } => false,
     };
-    if interrupted {
-        // SIGINT dropped the running command, which can be a shutdown that a stall pinned.
-        // Shutdown is cancel-safe, so run it again to send peers a goodbye. A second
+    if stopped_early {
+        // The running command was dropped, and it can be a shutdown that a stall pinned.
+        // Shutdown is cancel-safe, so run it again to send peers a goodbye. Another
         // SIGINT exits without waiting for it.
         hub.stalls().release_all();
         audio_tests.abort_all();
@@ -206,8 +213,14 @@ where
     drop(telepathy);
     drop(hub);
     drop(output_tx);
-    let _ = writer.await;
-    Ok(())
+    let written = match closed_output {
+        Some(written) => written,
+        None => writer.await,
+    };
+    match written {
+        Ok(Err(error)) => Err(error).context("failed to write to stdout"),
+        _ => Ok(()),
+    }
 }
 
 fn spawn_event_forwarder(

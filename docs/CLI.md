@@ -349,6 +349,10 @@ goodbye; that includes a shutdown SIGINT interrupted, which the core's cancel-sa
 `shutdown()` resumes. A second SIGINT exits without waiting for it.
 An interrupted command may have no reply.
 
+When a write to stdout fails, for example because its reader closed the pipe, the
+CLI stops reading commands, shuts the manager down as it does for SIGINT and exits
+with status 1. Lines that were not written are dropped.
+
 ```mermaid
 sequenceDiagram
     participant Host
