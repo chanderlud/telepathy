@@ -58,6 +58,7 @@ telepathy-traces/
 .omo
 /web/build_web.cmd
 /web/bench.cmd
+/web/fallback_fonts/
 # System-test run output (artifact dirs and test-outcomes.json)
 system-tests/artifacts/
 system-tests/browser/artifacts/

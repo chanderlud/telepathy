@@ -1,3 +1,4 @@
+./web/fetch_fallback_fonts.sh || exit 1
 export RUSTUP_TOOLCHAIN=nightly-2026-11-29
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-src
 export RUSTFLAGS="-Ctarget-feature=+atomics -Ctarget-feature=+bulk-memory -Ctarget-feature=+simd128 -Clink-args=--shared-memory -Clink-args=--max-memory=1073741824 -Clink-args=--import-memory -Clink-args=--export=__heap_base -Clink-args=--export=__wasm_init_tls -Clink-args=--export=__tls_size -Clink-args=--export=__tls_align -Clink-args=--export=__tls_base"

@@ -8,6 +8,7 @@ and hangs up. Most native peers run telepathy-cli.
 from __future__ import annotations
 
 import asyncio
+import re
 
 from playwright.async_api import expect
 
@@ -349,6 +350,26 @@ async def test_opening_the_app_leaves_the_microphone_closed(open_app) -> None:
 
     # The browser asks its user whenever the page requests the microphone.
     await app.expect_microphone_requests(0)
+
+
+async def test_fonts_the_app_does_not_bundle_come_from_its_own_server(open_app, web_url) -> None:
+    app = await open_app("ingrid-browser")
+    fonts: list[str] = []
+    app.page.on(
+        "request",
+        lambda request: fonts.append(request.url) if request.url.endswith(".woff2") else None,
+    )
+
+    _, peer_id = new_identity()
+    async with (
+        app.page.expect_response(re.compile("/notosansarabic/")) as arabic,
+        app.page.expect_response(re.compile("/notocoloremoji/")) as emoji,
+    ):
+        await app.add_contact("أميرة 😀", peer_id)
+
+    assert (await arabic.value).ok
+    assert (await emoji.value).ok
+    assert [url for url in fonts if not url.startswith(web_url)] == []
 
 
 async def test_declining_a_call_never_requests_the_microphone(
