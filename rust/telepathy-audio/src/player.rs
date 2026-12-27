@@ -74,12 +74,8 @@ const MAX_DECODED_SEA_FRAMES: usize = 60 * 48_000 / FRAME_SIZE;
 /// This prevents audio pops/clicks when stopping playback abruptly.
 const FADE_FRAMES: usize = 60;
 
-/// Gain of the `frame`th frame of the cancel fade: a linear ramp from just
-/// below full scale down to silence on the last faded frame, so the switch to
-/// zero-filled frames afterwards is continuous.
-fn fade_gain(frame: usize) -> f32 {
-    (1_f32 - (frame + 1) as f32 / FADE_FRAMES as f32).max(0_f32)
-}
+/// How long the writer waits before it looks at the ring again on its own.
+const WRITE_WAIT_BOUND: Duration = Duration::from_millis(50);
 
 /// Iterator-like source of interleaved `f32` audio frames.
 ///
@@ -517,9 +513,6 @@ impl SoundHandle {
     }
 }
 
-/// How long the writer waits before it looks at the ring again on its own.
-const WRITE_WAIT_BOUND: Duration = Duration::from_millis(50);
-
 /// Blocking ring buffer audio output for native and WASM platforms.
 ///
 /// ## Blocking Behavior
@@ -603,6 +596,13 @@ impl BlockingRingBufferOutput {
         chunk.fill_from_iter(samples.iter().copied());
         Ok(())
     }
+}
+
+/// Gain of the `frame`th frame of the cancel fade: a linear ramp from just
+/// below full scale down to silence on the last faded frame, so the switch to
+/// zero-filled frames afterwards is continuous.
+fn fade_gain(frame: usize) -> f32 {
+    (1_f32 - (frame + 1) as f32 / FADE_FRAMES as f32).max(0_f32)
 }
 
 /// Converts WAV bytes to SEA codec bytes.
@@ -1254,6 +1254,34 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
+    struct TestFrameSource {
+        format: AudioFormat,
+        total_frames: usize,
+        data: Vec<f32>,
+        yielded: bool,
+    }
+
+    impl AudioFrameSource for TestFrameSource {
+        fn next_frame(&mut self, output: &mut [f32]) -> Result<Option<usize>, Error> {
+            if self.yielded {
+                return Ok(None);
+            }
+
+            output.fill(0.0);
+            output[..self.data.len()].copy_from_slice(&self.data);
+            self.yielded = true;
+            Ok(Some(self.total_frames))
+        }
+
+        fn total_frame_count(&self) -> usize {
+            self.total_frames
+        }
+
+        fn format(&self) -> AudioFormat {
+            self.format
+        }
+    }
+
     fn assert_samples_close(actual: &[f32], expected: &[f32]) {
         assert_eq!(actual.len(), expected.len());
         for (idx, (actual, expected)) in actual.iter().zip(expected.iter()).enumerate() {
@@ -1371,34 +1399,6 @@ mod tests {
             diff <= tolerance as i32,
             "expected {expected}, got {actual}, diff {diff}"
         );
-    }
-
-    struct TestFrameSource {
-        format: AudioFormat,
-        total_frames: usize,
-        data: Vec<f32>,
-        yielded: bool,
-    }
-
-    impl AudioFrameSource for TestFrameSource {
-        fn next_frame(&mut self, output: &mut [f32]) -> Result<Option<usize>, Error> {
-            if self.yielded {
-                return Ok(None);
-            }
-
-            output.fill(0.0);
-            output[..self.data.len()].copy_from_slice(&self.data);
-            self.yielded = true;
-            Ok(Some(self.total_frames))
-        }
-
-        fn total_frame_count(&self) -> usize {
-            self.total_frames
-        }
-
-        fn format(&self) -> AudioFormat {
-            self.format
-        }
     }
 
     #[test]

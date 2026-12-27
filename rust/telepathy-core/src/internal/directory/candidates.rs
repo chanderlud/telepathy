@@ -15,44 +15,6 @@ pub(crate) struct PendingSessionCandidateRegistry {
     inner: Arc<StdMutex<HashMap<PublicKey, PendingSessionCandidate>>>,
 }
 
-pub(crate) struct PendingSessionCandidate {
-    id: Uuid,
-    predecessor_id: Uuid,
-    cancellation: CancellationToken,
-    resolution: PendingSessionCandidateResolution,
-}
-
-#[derive(Clone)]
-pub(crate) struct PendingSessionCandidateResolution {
-    id: Uuid,
-    completion: CancellationToken,
-    promoted: Arc<AtomicBool>,
-    terminal_pending: Arc<AtomicBool>,
-}
-
-pub(crate) enum PendingSessionCandidateResolutionOutcome {
-    Final { aborted_with_terminal: bool },
-    Superseded(PendingSessionCandidateResolution),
-}
-
-impl PendingSessionCandidateResolution {
-    pub(crate) fn id(&self) -> Uuid {
-        self.id
-    }
-
-    pub(crate) async fn completed(&self) {
-        self.completion.cancelled().await;
-    }
-
-    pub(crate) fn aborted(&self) -> bool {
-        self.completion.is_cancelled() && !self.promoted.load(Relaxed)
-    }
-
-    pub(crate) fn aborted_with_terminal(&self) -> bool {
-        self.aborted() && self.terminal_pending.load(Relaxed)
-    }
-}
-
 impl PendingSessionCandidateRegistry {
     /// Parks a connection behind the session `_predecessor_id`. It always gets a place: an
     /// older candidate for the peer gives way to it.
@@ -194,6 +156,44 @@ impl PendingSessionCandidateRegistry {
             candidates.remove(&peer);
         }
     }
+}
+
+pub(crate) struct PendingSessionCandidate {
+    id: Uuid,
+    predecessor_id: Uuid,
+    cancellation: CancellationToken,
+    resolution: PendingSessionCandidateResolution,
+}
+
+#[derive(Clone)]
+pub(crate) struct PendingSessionCandidateResolution {
+    id: Uuid,
+    completion: CancellationToken,
+    promoted: Arc<AtomicBool>,
+    terminal_pending: Arc<AtomicBool>,
+}
+
+impl PendingSessionCandidateResolution {
+    pub(crate) fn id(&self) -> Uuid {
+        self.id
+    }
+
+    pub(crate) async fn completed(&self) {
+        self.completion.cancelled().await;
+    }
+
+    pub(crate) fn aborted(&self) -> bool {
+        self.completion.is_cancelled() && !self.promoted.load(Relaxed)
+    }
+
+    pub(crate) fn aborted_with_terminal(&self) -> bool {
+        self.aborted() && self.terminal_pending.load(Relaxed)
+    }
+}
+
+pub(crate) enum PendingSessionCandidateResolutionOutcome {
+    Final { aborted_with_terminal: bool },
+    Superseded(PendingSessionCandidateResolution),
 }
 
 pub(crate) struct PendingSessionCandidateLease {

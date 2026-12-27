@@ -34,24 +34,6 @@ use tracing::{debug, instrument};
 #[cfg(target_family = "wasm")]
 use wasmtimer::{std::Instant, tokio::sleep_until};
 
-/// The video sessions of one peer session, with a task that hands their
-/// lifecycle events to the dispatcher one at a time, so they reach the frontend
-/// in their own order and a stalled frontend holds one. The last ones of a call can
-/// reach it after the call's end.
-pub(in crate::internal) fn session_video(
-    frontend: &FrontendEvents,
-    peer: PublicKey,
-) -> VideoSessions {
-    let (events, mut video_events) = unbounded_channel();
-    let dispatcher = frontend.clone();
-    spawn_task(async move {
-        while let Some(event) = video_events.recv().await {
-            dispatcher.video(event).await;
-        }
-    });
-    VideoSessions::new(peer.to_string(), events)
-}
-
 impl CallPorts {
     async fn direct_video_commands(&self, peer: PublicKey) -> Option<Sender<VideoCommand>> {
         Some(self.open_port(peer).await?.video())
@@ -88,39 +70,6 @@ impl CallPorts {
         }
         outcome.await.unwrap_or(VideoStopOutcome::NotFound)
     }
-}
-
-pub(in crate::internal) async fn prepare_video_start(
-    commands: Sender<VideoCommand>,
-    preparation: impl Future<
-        Output = std::result::Result<(RecordingConfig, VideoMediaDescriptor), VideoUnavailable>,
-    >,
-) -> VideoStartOutcome {
-    let prepared = select! {
-        biased;
-        _ = commands.closed() => return VideoStartOutcome::NoSession,
-        prepared = preparation => prepared,
-    };
-    let (config, descriptor) = match prepared {
-        Ok((config, descriptor)) if descriptor.is_valid() => (config, descriptor),
-        Ok(_) => {
-            return VideoStartOutcome::Unavailable(VideoUnavailable::ConfigurationUnavailable);
-        }
-        Err(reason) => return VideoStartOutcome::Unavailable(reason),
-    };
-    let (result, outcome) = oneshot::channel();
-    if commands
-        .send(VideoCommand::Start {
-            config,
-            descriptor,
-            result,
-        })
-        .await
-        .is_err()
-    {
-        return VideoStartOutcome::NoSession;
-    }
-    outcome.await.unwrap_or(VideoStartOutcome::NoSession)
 }
 
 /// A local offer waiting for the peer's Ready.
@@ -600,6 +549,57 @@ impl<'a> CallVideo<'a> {
             })
             .await
     }
+}
+
+/// The video sessions of one peer session, with a task that hands their
+/// lifecycle events to the dispatcher one at a time, so they reach the frontend
+/// in their own order and a stalled frontend holds one. The last ones of a call can
+/// reach it after the call's end.
+pub(in crate::internal) fn session_video(
+    frontend: &FrontendEvents,
+    peer: PublicKey,
+) -> VideoSessions {
+    let (events, mut video_events) = unbounded_channel();
+    let dispatcher = frontend.clone();
+    spawn_task(async move {
+        while let Some(event) = video_events.recv().await {
+            dispatcher.video(event).await;
+        }
+    });
+    VideoSessions::new(peer.to_string(), events)
+}
+
+pub(in crate::internal) async fn prepare_video_start(
+    commands: Sender<VideoCommand>,
+    preparation: impl Future<
+        Output = std::result::Result<(RecordingConfig, VideoMediaDescriptor), VideoUnavailable>,
+    >,
+) -> VideoStartOutcome {
+    let prepared = select! {
+        biased;
+        _ = commands.closed() => return VideoStartOutcome::NoSession,
+        prepared = preparation => prepared,
+    };
+    let (config, descriptor) = match prepared {
+        Ok((config, descriptor)) if descriptor.is_valid() => (config, descriptor),
+        Ok(_) => {
+            return VideoStartOutcome::Unavailable(VideoUnavailable::ConfigurationUnavailable);
+        }
+        Err(reason) => return VideoStartOutcome::Unavailable(reason),
+    };
+    let (result, outcome) = oneshot::channel();
+    if commands
+        .send(VideoCommand::Start {
+            config,
+            descriptor,
+            result,
+        })
+        .await
+        .is_err()
+    {
+        return VideoStartOutcome::NoSession;
+    }
+    outcome.await.unwrap_or(VideoStartOutcome::NoSession)
 }
 
 #[cfg(test)]

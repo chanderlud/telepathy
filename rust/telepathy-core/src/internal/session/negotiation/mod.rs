@@ -34,6 +34,12 @@ use wasmtimer::std::Instant;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::{sleep_until, timeout};
 
+pub(in crate::internal::session) const PENDING_OUTGOING_REPLACEMENT_GRACE: Duration =
+    Duration::from_millis(500);
+
+/// How long a HelloAck is held for our own collision-winning dial to land or fail.
+const WINNING_DIAL_WAIT: Duration = Duration::from_secs(5);
+
 impl<H> Sessions<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
@@ -195,12 +201,6 @@ pub(super) enum HandshakeDispatch {
     OfferWithdrawn,
     SessionStopped,
 }
-
-pub(in crate::internal::session) const PENDING_OUTGOING_REPLACEMENT_GRACE: Duration =
-    Duration::from_millis(500);
-
-/// How long a HelloAck is held for our own collision-winning dial to land or fail.
-const WINNING_DIAL_WAIT: Duration = Duration::from_secs(5);
 
 /// Outcome of waiting for a pending outgoing call's replacement to materialize.
 pub(in crate::internal::session) enum PendingOutgoingWait {

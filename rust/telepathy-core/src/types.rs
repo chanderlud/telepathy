@@ -24,26 +24,12 @@ use uuid::Uuid;
 const MIN_CONTACT_OUTPUT_VOLUME_DB: f32 = -15.0;
 const MAX_CONTACT_OUTPUT_VOLUME_DB: f32 = 15.0;
 
-fn contact_output_volume_in_range(decibel: f32) -> bool {
-    decibel.is_finite()
-        && (MIN_CONTACT_OUTPUT_VOLUME_DB..=MAX_CONTACT_OUTPUT_VOLUME_DB).contains(&decibel)
-}
+/// The bits per second a screen share can use. The slider in the settings has the same ends.
+const VIDEO_BITRATES: RangeInclusive<u32> = 500_000..=10_000_000;
 
-fn contact_output_volume_from_parts(decibel: f32) -> f32 {
-    if contact_output_volume_in_range(decibel) {
-        decibel
-    } else {
-        0.0
-    }
-}
-
-fn clamp_contact_output_volume(decibel: f32) -> f32 {
-    if !decibel.is_finite() {
-        0.0
-    } else {
-        decibel.clamp(MIN_CONTACT_OUTPUT_VOLUME_DB, MAX_CONTACT_OUTPUT_VOLUME_DB)
-    }
-}
+/// The error message returned when a caller supplies a non-32-byte identity key.
+/// Shared by the Flutter binding and the CLI so the user-facing wording stays in sync.
+pub const IDENTITY_KEY_LENGTH_MESSAGE: &str = "Key must be 32 bytes";
 
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(opaque))]
@@ -413,14 +399,6 @@ pub struct NetworkSettings {
     pub pkarr_relay: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DnsSettings {
-    /// The address and port of the DNS server.
-    pub endpoint: String,
-    /// The domain that peers are looked up under.
-    pub origin_domain: String,
-}
-
 impl Default for NetworkSettings {
     fn default() -> Self {
         Self {
@@ -434,6 +412,36 @@ impl Default for NetworkSettings {
             pkarr_relay: None,
         }
     }
+}
+
+impl From<&ParsedNetworkSettings> for NetworkSettings {
+    fn from(parsed: &ParsedNetworkSettings) -> Self {
+        Self {
+            listen_port: parsed.listen_port,
+            bind_addresses: parsed
+                .bind_addresses
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            relays: parsed.relays.as_ref().map(|relays| {
+                let urls: Vec<RelayUrl> = relays.urls();
+                urls.iter().map(ToString::to_string).collect()
+            }),
+            dns: parsed.dns.as_ref().map(|(server, domain)| DnsSettings {
+                endpoint: server.to_string(),
+                origin_domain: domain.clone(),
+            }),
+            pkarr_relay: parsed.pkarr_relay.as_ref().map(ToString::to_string),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsSettings {
+    /// The address and port of the DNS server.
+    pub endpoint: String,
+    /// The domain that peers are looked up under.
+    pub origin_domain: String,
 }
 
 /// Settings the session manager has taken over.
@@ -539,49 +547,11 @@ impl TryFrom<NetworkSettings> for ParsedNetworkSettings {
     }
 }
 
-impl From<&ParsedNetworkSettings> for NetworkSettings {
-    fn from(parsed: &ParsedNetworkSettings) -> Self {
-        Self {
-            listen_port: parsed.listen_port,
-            bind_addresses: parsed
-                .bind_addresses
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-            relays: parsed.relays.as_ref().map(|relays| {
-                let urls: Vec<RelayUrl> = relays.urls();
-                urls.iter().map(ToString::to_string).collect()
-            }),
-            dns: parsed.dns.as_ref().map(|(server, domain)| DnsSettings {
-                endpoint: server.to_string(),
-                origin_domain: domain.clone(),
-            }),
-            pkarr_relay: parsed.pkarr_relay.as_ref().map(ToString::to_string),
-        }
-    }
-}
-
 /// How the endpoints of one handle are built. Clones share it.
 #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(ignore))]
 #[derive(Clone, Debug)]
 pub struct NetworkConfig {
     values: Arc<StdMutex<NetworkValues>>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct NetworkValues {
-    pub(crate) settings: ParsedNetworkSettings,
-
-    /// Replaces PKARR / DNS address discovery when set. `None` (the default) uses
-    /// the production lookups configured above. In-process multi-peer setups install
-    /// a shared [`MemoryLookup`] so peers resolve each other without touching DNS or
-    /// a PKARR relay.
-    pub(crate) address_lookup: Option<MemoryLookup>,
-
-    /// TLS configuration for relay connections. `None` (the default) verifies relay
-    /// certificates against the platform roots. Peers that reach their relay through
-    /// a private CA or a self-signed certificate pass a matching configuration here.
-    pub(crate) tls_config: Option<CaTlsConfig>,
 }
 
 impl NetworkConfig {
@@ -656,6 +626,22 @@ impl Default for NetworkConfig {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct NetworkValues {
+    pub(crate) settings: ParsedNetworkSettings,
+
+    /// Replaces PKARR / DNS address discovery when set. `None` (the default) uses
+    /// the production lookups configured above. In-process multi-peer setups install
+    /// a shared [`MemoryLookup`] so peers resolve each other without touching DNS or
+    /// a PKARR relay.
+    pub(crate) address_lookup: Option<MemoryLookup>,
+
+    /// TLS configuration for relay connections. `None` (the default) verifies relay
+    /// certificates against the platform roots. Peers that reach their relay through
+    /// a private CA or a self-signed certificate pass a matching configuration here.
+    pub(crate) tls_config: Option<CaTlsConfig>,
+}
+
 #[cfg_attr(feature = "flutter", flutter_rust_bridge::frb(opaque))]
 #[derive(Clone)]
 pub struct ScreenshareConfig {
@@ -670,23 +656,6 @@ pub struct ScreenshareConfig {
 
     /// the default height of the playback window
     pub(crate) height: u32,
-}
-
-#[derive(Readable, Writable)]
-pub(crate) struct ScreenshareConfigDisk {
-    pub(crate) recording_config: Option<RecordingConfig>,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-}
-
-impl From<&ScreenshareConfig> for ScreenshareConfigDisk {
-    fn from(config: &ScreenshareConfig) -> Self {
-        Self {
-            recording_config: config.recording_config.blocking_read().clone(),
-            width: config.width,
-            height: config.height,
-        }
-    }
 }
 
 impl Default for ScreenshareConfig {
@@ -825,6 +794,23 @@ impl From<ScreenshareConfigDisk> for ScreenshareConfig {
     }
 }
 
+#[derive(Readable, Writable)]
+pub(crate) struct ScreenshareConfigDisk {
+    pub(crate) recording_config: Option<RecordingConfig>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+impl From<&ScreenshareConfig> for ScreenshareConfigDisk {
+    fn from(config: &ScreenshareConfig) -> Self {
+        Self {
+            recording_config: config.recording_config.blocking_read().clone(),
+            width: config.width,
+            height: config.height,
+        }
+    }
+}
+
 /// How this side encodes its audio in the next call or audio test. Plain data that
 /// crosses to the frontend whole. The core limits it when it takes it over.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -885,9 +871,6 @@ impl Capabilities {
         self.devices.iter().map(|d| d.to_string()).collect()
     }
 }
-
-/// The bits per second a screen share can use. The slider in the settings has the same ends.
-const VIDEO_BITRATES: RangeInclusive<u32> = 500_000..=10_000_000;
 
 /// recording config for screenshare
 #[derive(Debug, Clone, Readable, Writable)]
@@ -960,10 +943,6 @@ impl From<String> for DartError {
     }
 }
 
-/// The error message returned when a caller supplies a non-32-byte identity key.
-/// Shared by the Flutter binding and the CLI so the user-facing wording stays in sync.
-pub const IDENTITY_KEY_LENGTH_MESSAGE: &str = "Key must be 32 bytes";
-
 /// Lifecycle state of the session manager.
 ///
 /// Leaving `Active` ends every session from that manager iteration.
@@ -973,6 +952,27 @@ pub enum ManagerState {
     Starting,
     Active,
     Failed,
+}
+
+fn contact_output_volume_in_range(decibel: f32) -> bool {
+    decibel.is_finite()
+        && (MIN_CONTACT_OUTPUT_VOLUME_DB..=MAX_CONTACT_OUTPUT_VOLUME_DB).contains(&decibel)
+}
+
+fn contact_output_volume_from_parts(decibel: f32) -> f32 {
+    if contact_output_volume_in_range(decibel) {
+        decibel
+    } else {
+        0.0
+    }
+}
+
+fn clamp_contact_output_volume(decibel: f32) -> f32 {
+    if !decibel.is_finite() {
+        0.0
+    } else {
+        decibel.clamp(MIN_CONTACT_OUTPUT_VOLUME_DB, MAX_CONTACT_OUTPUT_VOLUME_DB)
+    }
 }
 
 fn serialize_timestamp_rfc3339_utc<S>(

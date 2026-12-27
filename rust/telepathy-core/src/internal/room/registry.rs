@@ -25,70 +25,6 @@ pub(crate) struct RoomRegistry {
     reconcile: Notify,
 }
 
-struct UnpublishedJoin {
-    owner: CallId,
-    cancel: CancellationToken,
-    // A manager restart can revoke admission without ending the caller's join.
-    admission: Option<Admission>,
-}
-
-struct Admission {
-    members: HashSet<PublicKey>,
-    identity: RoomIdentity,
-    completion: CancellationToken,
-    /// What the room captures with, once the join has read the settings. A leg
-    /// that negotiates before publication waits for it.
-    capture: watch::Sender<Option<Arc<CapturePlan>>>,
-}
-
-impl Drop for Admission {
-    fn drop(&mut self) {
-        // Both publication and revocation wake handshakes to recheck membership.
-        self.completion.cancel();
-    }
-}
-
-fn room_hash_for_peers(peers: &[PublicKey]) -> u64 {
-    peers.iter().fold(0u64, |acc, peer| {
-        let mut hasher = DefaultHasher::new();
-        peer.hash(&mut hasher);
-        acc ^ hasher.finish()
-    })
-}
-
-fn live_room(active: &Option<RoomState>) -> Option<&RoomState> {
-    active.as_ref().filter(|room| !room.cancel.is_cancelled())
-}
-
-struct RoomState {
-    peers: Vec<PublicKey>,
-
-    sender: Sender<RoomMessage>,
-
-    cancel: CancellationToken,
-
-    end_call: Arc<Notify>,
-
-    capture: Arc<CapturePlan>,
-
-    identity: RoomIdentity,
-}
-
-impl RoomState {
-    /// Whether this is the room `expected` names and `peer` is in it.
-    fn serves(&self, peer: &PublicKey, expected: RoomIdentity) -> bool {
-        self.identity == expected && self.peers.contains(peer)
-    }
-}
-
-/// Only the member hash travels on the wire. The generation pins local
-/// negotiation to one join even when the same members immediately rejoin.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RoomIdentity {
-    pub(crate) hash: u64,
-    pub(crate) generation: u64,
-}
-
 impl RoomRegistry {
     pub(crate) fn new(slot: &CallSlot) -> Self {
         Self {
@@ -414,6 +350,58 @@ impl RoomRegistry {
     }
 }
 
+struct UnpublishedJoin {
+    owner: CallId,
+    cancel: CancellationToken,
+    // A manager restart can revoke admission without ending the caller's join.
+    admission: Option<Admission>,
+}
+
+struct Admission {
+    members: HashSet<PublicKey>,
+    identity: RoomIdentity,
+    completion: CancellationToken,
+    /// What the room captures with, once the join has read the settings. A leg
+    /// that negotiates before publication waits for it.
+    capture: watch::Sender<Option<Arc<CapturePlan>>>,
+}
+
+impl Drop for Admission {
+    fn drop(&mut self) {
+        // Both publication and revocation wake handshakes to recheck membership.
+        self.completion.cancel();
+    }
+}
+
+struct RoomState {
+    peers: Vec<PublicKey>,
+
+    sender: Sender<RoomMessage>,
+
+    cancel: CancellationToken,
+
+    end_call: Arc<Notify>,
+
+    capture: Arc<CapturePlan>,
+
+    identity: RoomIdentity,
+}
+
+impl RoomState {
+    /// Whether this is the room `expected` names and `peer` is in it.
+    fn serves(&self, peer: &PublicKey, expected: RoomIdentity) -> bool {
+        self.identity == expected && self.peers.contains(peer)
+    }
+}
+
+/// Only the member hash travels on the wire. The generation pins local
+/// negotiation to one join even when the same members immediately rejoin.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct RoomIdentity {
+    pub(crate) hash: u64,
+    pub(crate) generation: u64,
+}
+
 /// The caller owns the slot until the controller has been registered. After
 /// handoff, dropping the join signals the controller and leaves release to it.
 pub(crate) struct PendingRoomJoin<'a> {
@@ -520,6 +508,18 @@ impl RoomPublication {
             previous.end_call.notify_one();
         }
     }
+}
+
+fn room_hash_for_peers(peers: &[PublicKey]) -> u64 {
+    peers.iter().fold(0u64, |acc, peer| {
+        let mut hasher = DefaultHasher::new();
+        peer.hash(&mut hasher);
+        acc ^ hasher.finish()
+    })
+}
+
+fn live_room(active: &Option<RoomState>) -> Option<&RoomState> {
+    active.as_ref().filter(|room| !room.cancel.is_cancelled())
 }
 
 #[cfg(test)]

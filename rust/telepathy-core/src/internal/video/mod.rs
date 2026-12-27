@@ -647,23 +647,6 @@ impl fmt::Debug for VideoEnvelope {
     }
 }
 
-/// A control this build cannot read, scoped to the session it names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct UnreadableVideoControl {
-    session_id: VideoSessionId,
-    opens_session: bool,
-}
-
-impl UnreadableVideoControl {
-    pub(crate) const fn session_id(self) -> VideoSessionId {
-        self.session_id
-    }
-
-    pub(crate) const fn opens_session(self) -> bool {
-        self.opens_session
-    }
-}
-
 impl VideoEnvelope {
     pub(crate) fn seal(control: VideoControl) -> Self {
         Self {
@@ -692,6 +675,23 @@ impl VideoEnvelope {
             }),
             _ => Err(unreadable),
         }
+    }
+}
+
+/// A control this build cannot read, scoped to the session it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UnreadableVideoControl {
+    session_id: VideoSessionId,
+    opens_session: bool,
+}
+
+impl UnreadableVideoControl {
+    pub(crate) const fn session_id(self) -> VideoSessionId {
+        self.session_id
+    }
+
+    pub(crate) const fn opens_session(self) -> bool {
+        self.opens_session
     }
 }
 

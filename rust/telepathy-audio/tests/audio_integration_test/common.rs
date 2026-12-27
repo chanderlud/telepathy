@@ -14,62 +14,41 @@ use telepathy_audio::io::traits::{AudioDataSource, ClosedOrFailed};
 
 pub const TEST_SAMPLE_RATE: usize = 48_000;
 
-pub fn patterned_samples(total_samples: usize) -> Vec<f32> {
-    (0..total_samples)
-        .map(|idx| {
-            let value = ((idx as i32 * 173) % 32_000) - 16_000;
-            value as f32 / i16::MAX as f32
-        })
-        .collect()
-}
-
-pub fn raw_frame_from_i16(samples: &[i16]) -> Bytes {
-    let mut frame = Vec::with_capacity(samples.len() * 2);
-    for sample in samples {
-        frame.extend_from_slice(&sample.to_ne_bytes());
-    }
-    Bytes::from(frame)
-}
-
-pub fn raw_frame_with_start(start: i16) -> Bytes {
-    let samples: Vec<i16> = (0..FRAME_SIZE).map(|idx| start + idx as i16).collect();
-    raw_frame_from_i16(&samples)
-}
-
-pub fn bytes_to_i16_samples(bytes: &[u8]) -> Vec<i16> {
-    bytes
-        .chunks_exact(2)
-        .map(|chunk| i16::from_ne_bytes([chunk[0], chunk[1]]))
-        .collect()
-}
-
 /// Generates a 440 Hz sine wave at half amplitude for a fixed number of samples.
 pub struct TestAudioInput {
     samples_remaining: usize,
     phase: f64,
 }
 
+impl TestAudioInput {
+    pub fn new(total_samples: usize) -> Self {
+        Self {
+            samples_remaining: total_samples,
+            phase: 0.0,
+        }
+    }
+}
+
+impl AudioInput for TestAudioInput {
+    fn read_into(&mut self, dst: &mut [f32]) -> Result<usize, Error> {
+        if self.samples_remaining == 0 {
+            return Ok(0);
+        }
+
+        let to_read = dst.len().min(self.samples_remaining);
+        for sample in dst.iter_mut().take(to_read) {
+            *sample = (self.phase.sin() as f32) * 0.5;
+            self.phase += 2.0 * std::f64::consts::PI * 440.0 / TEST_SAMPLE_RATE as f64;
+        }
+        self.samples_remaining -= to_read;
+        Ok(to_read)
+    }
+}
+
 #[derive(Clone)]
 pub struct PatternAudioInput {
     samples: Vec<f32>,
     position: usize,
-}
-
-pub struct SineSource {
-    state: Mutex<SineSourceState>,
-}
-
-impl SineSource {
-    pub fn new(frames: usize, sample_rate: usize, frequency_hz: f64, amplitude: f32) -> Self {
-        Self {
-            state: Mutex::new(SineSourceState {
-                frames_remaining: frames,
-                phase: 0.0,
-                phase_step: 2.0 * std::f64::consts::PI * frequency_hz / sample_rate as f64,
-                amplitude,
-            }),
-        }
-    }
 }
 
 impl PatternAudioInput {
@@ -91,6 +70,23 @@ impl AudioInput for PatternAudioInput {
         dst[..to_read].copy_from_slice(&self.samples[self.position..self.position + to_read]);
         self.position += to_read;
         Ok(to_read)
+    }
+}
+
+pub struct SineSource {
+    state: Mutex<SineSourceState>,
+}
+
+impl SineSource {
+    pub fn new(frames: usize, sample_rate: usize, frequency_hz: f64, amplitude: f32) -> Self {
+        Self {
+            state: Mutex::new(SineSourceState {
+                frames_remaining: frames,
+                phase: 0.0,
+                phase_step: 2.0 * std::f64::consts::PI * frequency_hz / sample_rate as f64,
+                amplitude,
+            }),
+        }
     }
 }
 
@@ -119,31 +115,6 @@ struct SineSourceState {
     phase: f64,
     phase_step: f64,
     amplitude: f32,
-}
-
-impl TestAudioInput {
-    pub fn new(total_samples: usize) -> Self {
-        Self {
-            samples_remaining: total_samples,
-            phase: 0.0,
-        }
-    }
-}
-
-impl AudioInput for TestAudioInput {
-    fn read_into(&mut self, dst: &mut [f32]) -> Result<usize, Error> {
-        if self.samples_remaining == 0 {
-            return Ok(0);
-        }
-
-        let to_read = dst.len().min(self.samples_remaining);
-        for sample in dst.iter_mut().take(to_read) {
-            *sample = (self.phase.sin() as f32) * 0.5;
-            self.phase += 2.0 * std::f64::consts::PI * 440.0 / TEST_SAMPLE_RATE as f64;
-        }
-        self.samples_remaining -= to_read;
-        Ok(to_read)
-    }
 }
 
 /// Counting output that records the number of samples and frames written.
@@ -384,6 +355,35 @@ impl AudioDataSource for FailingSource {
             "intentional source failure",
         )))
     }
+}
+
+pub fn patterned_samples(total_samples: usize) -> Vec<f32> {
+    (0..total_samples)
+        .map(|idx| {
+            let value = ((idx as i32 * 173) % 32_000) - 16_000;
+            value as f32 / i16::MAX as f32
+        })
+        .collect()
+}
+
+pub fn raw_frame_from_i16(samples: &[i16]) -> Bytes {
+    let mut frame = Vec::with_capacity(samples.len() * 2);
+    for sample in samples {
+        frame.extend_from_slice(&sample.to_ne_bytes());
+    }
+    Bytes::from(frame)
+}
+
+pub fn raw_frame_with_start(start: i16) -> Bytes {
+    let samples: Vec<i16> = (0..FRAME_SIZE).map(|idx| start + idx as i16).collect();
+    raw_frame_from_i16(&samples)
+}
+
+pub fn bytes_to_i16_samples(bytes: &[u8]) -> Vec<i16> {
+    bytes
+        .chunks_exact(2)
+        .map(|chunk| i16::from_ne_bytes([chunk[0], chunk[1]]))
+        .collect()
 }
 
 /// Builds an [`InputProcessorState`] wired to caller-owned atomics.

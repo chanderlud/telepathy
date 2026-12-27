@@ -11,6 +11,8 @@ use telepathy_audio::io::StreamErrorCallback;
 use telepathy_audio::{ChannelError, Error};
 use telepathy_core::types::{CallState, CodecConfig, Contact};
 
+type States = Arc<Mutex<Vec<CallState>>>;
+
 /// How a device misbehaves once its test says so.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Fault {
@@ -34,20 +36,56 @@ struct FaultyHost {
     parked_speaker: Arc<ParkedSpeaker>,
 }
 
+impl AudioHost for FaultyHost {
+    type InputStream = MicrophoneStream;
+    type OutputStream = ();
+
+    fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
+        Ok(AudioDeviceList {
+            input_devices: Vec::new(),
+            output_devices: Vec::new(),
+        })
+    }
+
+    fn input_sample_rate(&self, _: Option<&str>) -> Result<u32, DeviceError> {
+        Ok(DEFAULT_SAMPLE_RATE)
+    }
+
+    fn open_input(
+        &self,
+        _: Option<&str>,
+        _: Option<StreamErrorCallback>,
+    ) -> Result<(impl AudioInput + Send + 'static, u32, MicrophoneStream), DeviceError> {
+        let closed = Arc::new(AtomicBool::new(false));
+        let microphone = Microphone {
+            inner: SequencedInput::new(DEFAULT_SAMPLE_RATE),
+            fault: self.microphone.clone(),
+            closed: closed.clone(),
+            reads: self.microphone_reads.clone(),
+            ended: self.microphones_ended.clone(),
+        };
+        Ok((microphone, DEFAULT_SAMPLE_RATE, MicrophoneStream(closed)))
+    }
+
+    fn open_output(
+        &self,
+        _: Option<&str>,
+        _: Option<StreamErrorCallback>,
+    ) -> Result<(impl AudioOutput + Send + 'static, u32, ()), DeviceError> {
+        let speaker = Speaker {
+            fault: self.speaker.clone(),
+            writes: self.speaker_writes.clone(),
+            parked: self.parked_speaker.clone(),
+        };
+        Ok((speaker, DEFAULT_SAMPLE_RATE, ()))
+    }
+}
+
 /// Holds the first write after `park` until `release`, and then fails it.
 #[derive(Default)]
 struct ParkedSpeaker {
     state: Mutex<ParkedWrite>,
     changed: Condvar,
-}
-
-#[derive(Default, PartialEq)]
-enum ParkedWrite {
-    #[default]
-    Off,
-    Armed,
-    Parked,
-    Released,
 }
 
 impl ParkedSpeaker {
@@ -67,6 +105,15 @@ impl ParkedSpeaker {
             .unwrap();
         assert!(!timeout.timed_out(), "the parked write never got there");
     }
+}
+
+#[derive(Default, PartialEq)]
+enum ParkedWrite {
+    #[default]
+    Off,
+    Armed,
+    Parked,
+    Released,
 }
 
 struct Microphone {
@@ -129,53 +176,6 @@ impl AudioOutput for Speaker {
         }
     }
 }
-
-impl AudioHost for FaultyHost {
-    type InputStream = MicrophoneStream;
-    type OutputStream = ();
-
-    fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
-        Ok(AudioDeviceList {
-            input_devices: Vec::new(),
-            output_devices: Vec::new(),
-        })
-    }
-
-    fn input_sample_rate(&self, _: Option<&str>) -> Result<u32, DeviceError> {
-        Ok(DEFAULT_SAMPLE_RATE)
-    }
-
-    fn open_input(
-        &self,
-        _: Option<&str>,
-        _: Option<StreamErrorCallback>,
-    ) -> Result<(impl AudioInput + Send + 'static, u32, MicrophoneStream), DeviceError> {
-        let closed = Arc::new(AtomicBool::new(false));
-        let microphone = Microphone {
-            inner: SequencedInput::new(DEFAULT_SAMPLE_RATE),
-            fault: self.microphone.clone(),
-            closed: closed.clone(),
-            reads: self.microphone_reads.clone(),
-            ended: self.microphones_ended.clone(),
-        };
-        Ok((microphone, DEFAULT_SAMPLE_RATE, MicrophoneStream(closed)))
-    }
-
-    fn open_output(
-        &self,
-        _: Option<&str>,
-        _: Option<StreamErrorCallback>,
-    ) -> Result<(impl AudioOutput + Send + 'static, u32, ()), DeviceError> {
-        let speaker = Speaker {
-            fault: self.speaker.clone(),
-            writes: self.speaker_writes.clone(),
-            parked: self.parked_speaker.clone(),
-        };
-        Ok((speaker, DEFAULT_SAMPLE_RATE, ()))
-    }
-}
-
-type States = Arc<Mutex<Vec<CallState>>>;
 
 struct Pair {
     alice: ClientHarness<FaultyHost>,

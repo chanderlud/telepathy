@@ -449,6 +449,12 @@ impl SessionState {
     }
 }
 
+impl Drop for SessionState {
+    fn drop(&mut self) {
+        self.stop_session.cancel();
+    }
+}
+
 /// What the frontend shows of a session's connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PrimaryPath {
@@ -462,12 +468,6 @@ impl PrimaryPath {
             relayed: self.relayed,
             remote_address: self.remote_address.clone(),
         }
-    }
-}
-
-impl Drop for SessionState {
-    fn drop(&mut self) {
-        self.stop_session.cancel();
     }
 }
 
@@ -512,9 +512,11 @@ pub(crate) async fn read_message(
 }
 
 #[cfg(test)]
-mod relay_tests {
-    use super::relay_identifier;
+mod tests {
+    use super::*;
     use iroh::RelayUrl;
+    use tokio::sync::mpsc::unbounded_channel;
+
     #[test]
     fn relay_identifier_uses_short_distinct_part_of_domain() {
         let production: RelayUrl = "https://use1-1.relay.n0.iroh.link."
@@ -536,12 +538,6 @@ mod relay_tests {
 
         assert_eq!(relay_identifier(&local), "127.0.0.1:3340");
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::sync::mpsc::unbounded_channel;
 
     #[tokio::test]
     async fn finished_room_predecessor_cannot_be_restored_after_replacement_aborts() {

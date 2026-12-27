@@ -11,6 +11,8 @@ pub struct BitUnpacker {
 }
 
 impl BitUnpacker {
+    const MASKS: [u64; 9] = [0, 1, 3, 7, 15, 31, 63, 127, 255];
+
     pub fn new_const_bits(bitlength: u8) -> Self {
         Self {
             bits_stored: 0,
@@ -41,8 +43,6 @@ impl BitUnpacker {
         let expected_items = bitlengths.len().max(MAX_PACKED_BYTES);
         self.output.reserve(expected_items);
     }
-
-    const MASKS: [u64; 9] = [0, 1, 3, 7, 15, 31, 63, 127, 255];
 
     fn process_bytes_const(&mut self, input: &[u8]) {
         let bits = self.bitlengths[0] as u32;

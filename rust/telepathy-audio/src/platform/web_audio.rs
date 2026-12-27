@@ -109,51 +109,6 @@ pub struct WebAudioWrapper {
     audio_ctx: OpenAudioContext,
 }
 
-/// A microphone stream that stops when dropped. The browser keeps recording
-/// until every track is stopped, even once nothing refers to the stream.
-struct OpenMicrophone(web_sys::MediaStream);
-
-impl Drop for OpenMicrophone {
-    fn drop(&mut self) {
-        let tracks = self.0.get_tracks();
-        for i in 0..tracks.length() {
-            if let Ok(track) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
-                track.stop();
-            }
-        }
-    }
-}
-
-/// An audio context that closes when dropped.
-struct OpenAudioContext(web_sys::AudioContext);
-
-impl Drop for OpenAudioContext {
-    fn drop(&mut self) {
-        let _ = self.0.close();
-    }
-}
-
-/// The URL of a blob, which the page keeps in memory until it is revoked.
-struct ObjectUrl(String);
-
-impl Drop for ObjectUrl {
-    fn drop(&mut self) {
-        _ = web_sys::Url::revoke_object_url(&self.0);
-    }
-}
-
-/// Tells a refused microphone from the other reasons `getUserMedia` fails.
-fn microphone_error(error: JsValue) -> Error {
-    let refused = error
-        .dyn_ref::<js_sys::Error>()
-        .is_some_and(|error| error.name() == "NotAllowedError");
-    if refused {
-        WasmError::MicrophoneRefused.into()
-    } else {
-        error.into()
-    }
-}
-
 impl WebAudioWrapper {
     /// The rate the browser captures at.
     pub fn sample_rate(&self) -> u32 {
@@ -363,3 +318,48 @@ impl Drop for WebAudioWrapper {
 unsafe impl Send for WebAudioWrapper {}
 
 unsafe impl Sync for WebAudioWrapper {}
+
+/// A microphone stream that stops when dropped. The browser keeps recording
+/// until every track is stopped, even once nothing refers to the stream.
+struct OpenMicrophone(web_sys::MediaStream);
+
+impl Drop for OpenMicrophone {
+    fn drop(&mut self) {
+        let tracks = self.0.get_tracks();
+        for i in 0..tracks.length() {
+            if let Ok(track) = tracks.get(i).dyn_into::<web_sys::MediaStreamTrack>() {
+                track.stop();
+            }
+        }
+    }
+}
+
+/// An audio context that closes when dropped.
+struct OpenAudioContext(web_sys::AudioContext);
+
+impl Drop for OpenAudioContext {
+    fn drop(&mut self) {
+        let _ = self.0.close();
+    }
+}
+
+/// The URL of a blob, which the page keeps in memory until it is revoked.
+struct ObjectUrl(String);
+
+impl Drop for ObjectUrl {
+    fn drop(&mut self) {
+        _ = web_sys::Url::revoke_object_url(&self.0);
+    }
+}
+
+/// Tells a refused microphone from the other reasons `getUserMedia` fails.
+fn microphone_error(error: JsValue) -> Error {
+    let refused = error
+        .dyn_ref::<js_sys::Error>()
+        .is_some_and(|error| error.name() == "NotAllowedError");
+    if refused {
+        WasmError::MicrophoneRefused.into()
+    } else {
+        error.into()
+    }
+}

@@ -197,7 +197,8 @@ impl AudioOutput for RingBufferOutput {
     }
 }
 
-#[cfg(all(test, not(target_family = "wasm")))]
+#[cfg(test)]
+#[cfg(not(target_family = "wasm"))]
 mod tests {
     use super::*;
     use rtrb::RingBuffer;

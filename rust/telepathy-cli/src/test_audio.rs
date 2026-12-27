@@ -13,17 +13,6 @@ const CAPTURE_CAPACITY: usize = 512;
 
 pub(super) type TestAudioHost = MockAudioHost<SequencedInput, CapturingOutput>;
 
-pub(super) fn host() -> (TestAudioHost, FrameCapture) {
-    let capture = FrameCapture::default();
-    let host = MockAudioHost::new(
-        SequencedInput::new(),
-        SAMPLE_RATE,
-        CapturingOutput::new(capture.clone()),
-        SAMPLE_RATE,
-    );
-    (host, capture)
-}
-
 #[derive(Debug, Clone)]
 pub(super) struct FrameCapture {
     indices: Arc<Mutex<VecDeque<usize>>>,
@@ -97,6 +86,17 @@ impl AudioOutput for CapturingOutput {
         self.capture.record(index);
         Ok(0)
     }
+}
+
+pub(super) fn host() -> (TestAudioHost, FrameCapture) {
+    let capture = FrameCapture::default();
+    let host = MockAudioHost::new(
+        SequencedInput::new(),
+        SAMPLE_RATE,
+        CapturingOutput::new(capture.clone()),
+        SAMPLE_RATE,
+    );
+    (host, capture)
 }
 
 #[cfg(test)]

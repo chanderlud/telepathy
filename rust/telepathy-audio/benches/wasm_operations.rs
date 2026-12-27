@@ -19,6 +19,10 @@
 #[cfg(target_family = "wasm")]
 mod wasm_benches {
 
+    mod common {
+        include!("common.rs");
+    }
+
     use audioadapter_buffers::direct::InterleavedSlice;
     use std::hint::black_box;
 
@@ -33,10 +37,6 @@ mod wasm_benches {
     use telepathy_audio::sea::encoder::{EncoderSettings, SeaEncoder};
 
     use self::common::{dummy_float_frame, dummy_int_frame};
-
-    mod common {
-        include!("common.rs");
-    }
 
     /// Benchmarks SEA encoding of a single 48kHz mono frame (480 i16 samples).
     #[wasm_bindgen_bench]

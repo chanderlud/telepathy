@@ -62,14 +62,6 @@ impl CallSlot {
     }
 }
 
-fn notice() -> EndNotice {
-    ("Session was stopped".into(), false)
-}
-
-fn peer() -> PublicKey {
-    SecretKey::generate().public()
-}
-
 /// A callee, its slot and one peer that offers it calls on numbered sessions.
 struct Callee {
     slot: CallSlot,
@@ -163,6 +155,14 @@ struct Ringing {
     session: Uuid,
     call: CallId,
     outcome: PendingAnswer,
+}
+
+fn notice() -> EndNotice {
+    ("Session was stopped".into(), false)
+}
+
+fn peer() -> PublicKey {
+    SecretKey::generate().public()
 }
 
 /// Lets the prompt's task and the timers run, on the paused clock.

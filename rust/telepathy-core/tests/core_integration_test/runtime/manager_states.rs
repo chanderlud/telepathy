@@ -18,13 +18,13 @@ use tokio::time::{Duration, timeout};
 
 type RecordingHandle = RecordingTelepathyHandle<MockAudioHost<MockAudioInput, MockAudioOutput>>;
 
-fn runtime_config() -> NetworkConfig {
-    in_process_network_config(0, shared_relay_map())
-}
-
 /// Every `manager_state` invocation (the moment the callback is called, which is
 /// when the Flutter binding posts the message), in invocation order.
 type ManagerStateLog = EventLog<String>;
+
+fn runtime_config() -> NetworkConfig {
+    in_process_network_config(0, shared_relay_map())
+}
 
 /// Waits (bounded) until at least `count` invocations were recorded.
 async fn wait_for_states(log: &ManagerStateLog, count: usize) -> Vec<String> {

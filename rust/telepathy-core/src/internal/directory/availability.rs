@@ -18,22 +18,6 @@ pub(crate) struct Availability {
     peers: HashMap<PublicKey, PeerAvailability>,
 }
 
-#[derive(Default)]
-struct PeerAvailability {
-    next_attempt_id: u64,
-    active_attempt: Option<DirectAttempt>,
-}
-
-struct DirectAttempt {
-    id: u64,
-    direct_completed: bool,
-    candidates: usize,
-}
-
-/// Whether a transition changed what a waiting call can observe.
-#[must_use]
-pub(crate) struct Changed(pub(crate) bool);
-
 impl Availability {
     /// Returns the live attempt or starts a new one.
     pub(crate) fn begin_direct_attempt(&mut self, peer: PublicKey) -> (u64, Changed) {
@@ -124,6 +108,22 @@ impl Availability {
         self.peers.get(&peer)?.active_attempt.as_ref()
     }
 }
+
+#[derive(Default)]
+struct PeerAvailability {
+    next_attempt_id: u64,
+    active_attempt: Option<DirectAttempt>,
+}
+
+struct DirectAttempt {
+    id: u64,
+    direct_completed: bool,
+    candidates: usize,
+}
+
+/// Whether a transition changed what a waiting call can observe.
+#[must_use]
+pub(crate) struct Changed(pub(crate) bool);
 
 #[cfg(test)]
 mod tests {

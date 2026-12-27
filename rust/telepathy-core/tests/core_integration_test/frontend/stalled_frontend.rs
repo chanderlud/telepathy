@@ -26,53 +26,6 @@ type Peer = ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>;
 type StalledHandle = Arc<RecordingTelepathyHandle<CallbackCapturingAudioHost>>;
 type States = Arc<Mutex<Vec<CallState>>>;
 
-fn identity(nickname: &str) -> (SecretKey, Contact) {
-    let key = SecretKey::generate();
-    let contact = Contact::new(nickname.to_owned(), key.public().to_string()).unwrap();
-    (key, contact)
-}
-
-fn codec() -> CodecConfig {
-    CodecConfig::new(true, true, 5.0)
-}
-
-/// A regular test client that knows `contact` but dials nobody on its own.
-async fn peer(key: SecretKey, contact: &Contact, states: States) -> Peer {
-    build_client(
-        shared_relay_map(),
-        key,
-        vec![contact.clone()],
-        &codec(),
-        MockAudioHost::default(),
-        states,
-    )
-    .await
-}
-
-/// Polls `condition` until it holds, failing with `describe()` after [`BOUND`].
-async fn eventually(mut condition: impl FnMut() -> bool, describe: impl Fn() -> String) {
-    let deadline = Instant::now() + BOUND;
-    while !condition() {
-        assert!(Instant::now() < deadline, "{}", describe());
-        sleep(Duration::from_millis(20)).await;
-    }
-}
-
-async fn wait_for_session<H>(handle: &RecordingTelepathyHandle<H>, contact: &Contact, label: &str)
-where
-    H: telepathy_audio::devices::AudioHost + Send + Sync + Clone + 'static,
-{
-    let deadline = Instant::now() + BOUND;
-    while handle.session_id(&contact.get_peer_id()).await.is_none() {
-        assert!(
-            Instant::now() < deadline,
-            "{label} never admitted a session with {}",
-            contact.get_peer_id()
-        );
-        sleep(Duration::from_millis(20)).await;
-    }
-}
-
 /// A frontend that records every observation when it is invoked and, once
 /// parked, stops answering: every later observation and statistics post waits
 /// until the test releases it.
@@ -90,22 +43,6 @@ struct StalledFrontend {
     chats: AtomicUsize,
     /// Chat deliveries the core still holds. Each owns its message.
     unanswered_chats: Arc<AtomicUsize>,
-}
-
-/// Counts one chat delivery until the core drops it.
-struct UnansweredChat(Arc<AtomicUsize>);
-
-impl UnansweredChat {
-    fn new(count: &Arc<AtomicUsize>) -> Self {
-        count.fetch_add(1, Relaxed);
-        Self(Arc::clone(count))
-    }
-}
-
-impl Drop for UnansweredChat {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Relaxed);
-    }
 }
 
 impl StalledFrontend {
@@ -210,6 +147,69 @@ impl StalledFrontend {
             video_lifecycle: None,
             exact_lifecycle: None,
         }
+    }
+}
+
+/// Counts one chat delivery until the core drops it.
+struct UnansweredChat(Arc<AtomicUsize>);
+
+impl UnansweredChat {
+    fn new(count: &Arc<AtomicUsize>) -> Self {
+        count.fetch_add(1, Relaxed);
+        Self(Arc::clone(count))
+    }
+}
+
+impl Drop for UnansweredChat {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
+}
+
+fn identity(nickname: &str) -> (SecretKey, Contact) {
+    let key = SecretKey::generate();
+    let contact = Contact::new(nickname.to_owned(), key.public().to_string()).unwrap();
+    (key, contact)
+}
+
+fn codec() -> CodecConfig {
+    CodecConfig::new(true, true, 5.0)
+}
+
+/// A regular test client that knows `contact` but dials nobody on its own.
+async fn peer(key: SecretKey, contact: &Contact, states: States) -> Peer {
+    build_client(
+        shared_relay_map(),
+        key,
+        vec![contact.clone()],
+        &codec(),
+        MockAudioHost::default(),
+        states,
+    )
+    .await
+}
+
+/// Polls `condition` until it holds, failing with `describe()` after [`BOUND`].
+async fn eventually(mut condition: impl FnMut() -> bool, describe: impl Fn() -> String) {
+    let deadline = Instant::now() + BOUND;
+    while !condition() {
+        assert!(Instant::now() < deadline, "{}", describe());
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn wait_for_session<H>(handle: &RecordingTelepathyHandle<H>, contact: &Contact, label: &str)
+where
+    H: telepathy_audio::devices::AudioHost + Send + Sync + Clone + 'static,
+{
+    let deadline = Instant::now() + BOUND;
+    while handle.session_id(&contact.get_peer_id()).await.is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "{label} never admitted a session with {}",
+            contact.get_peer_id()
+        );
+        sleep(Duration::from_millis(20)).await;
     }
 }
 

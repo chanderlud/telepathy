@@ -44,31 +44,6 @@ struct RoomConnection<O> {
     terminal_sender: UnboundedSender<RoomControl>,
 }
 
-/// Takes the leg `connection_id` out of the room and waits for its output task. With
-/// a `close_reason` its connection is closed, which ends the member's session. Without
-/// one the session stays, so the member can rejoin on it. Returns whether the room had
-/// the leg, or the error of a task whose failure ends the room.
-async fn retire_leg<O>(
-    connections: &mut HashMap<usize, RoomConnection<O>>,
-    senders: &SharedConnections,
-    connection_id: usize,
-    event_kind: &'static str,
-    close_reason: Option<&'static [u8]>,
-) -> Result<bool> {
-    let Some(mut leg) = connections.remove(&connection_id) else {
-        return Ok(false);
-    };
-    senders.remove(&leg.connection);
-    leg.cancel.cancel();
-    if let Some(reason) = close_reason {
-        leg.connection.close(VarInt::from_u32(0), reason);
-    }
-    match join_room_task_bounded(&mut leg.handle, "room_output", event_kind).await {
-        RoomTaskOutcome::PeerLocal => Ok(true),
-        RoomTaskOutcome::Terminal(error) => Err(error),
-    }
-}
-
 /// Resource-owning tasks registered before each cancellable wait.
 struct RoomWorkers<O> {
     input_handle: Option<JoinHandle<Result<()>>>,
@@ -700,17 +675,6 @@ where
     }
 }
 
-fn abort_pending_room_joins(receiver: &mut Receiver<RoomMessage>) {
-    while let Ok(message) = receiver.try_recv() {
-        if let RoomMessage::Join {
-            admission_sender, ..
-        } = message
-        {
-            let _ = admission_sender.send(RoomJoinAdmission::Aborted);
-        }
-    }
-}
-
 struct PendingRoomJoinGuard(Receiver<RoomMessage>);
 
 impl PendingRoomJoinGuard {
@@ -736,5 +700,41 @@ impl Deref for PendingRoomJoinGuard {
 impl DerefMut for PendingRoomJoinGuard {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
+    }
+}
+
+/// Takes the leg `connection_id` out of the room and waits for its output task. With
+/// a `close_reason` its connection is closed, which ends the member's session. Without
+/// one the session stays, so the member can rejoin on it. Returns whether the room had
+/// the leg, or the error of a task whose failure ends the room.
+async fn retire_leg<O>(
+    connections: &mut HashMap<usize, RoomConnection<O>>,
+    senders: &SharedConnections,
+    connection_id: usize,
+    event_kind: &'static str,
+    close_reason: Option<&'static [u8]>,
+) -> Result<bool> {
+    let Some(mut leg) = connections.remove(&connection_id) else {
+        return Ok(false);
+    };
+    senders.remove(&leg.connection);
+    leg.cancel.cancel();
+    if let Some(reason) = close_reason {
+        leg.connection.close(VarInt::from_u32(0), reason);
+    }
+    match join_room_task_bounded(&mut leg.handle, "room_output", event_kind).await {
+        RoomTaskOutcome::PeerLocal => Ok(true),
+        RoomTaskOutcome::Terminal(error) => Err(error),
+    }
+}
+
+fn abort_pending_room_joins(receiver: &mut Receiver<RoomMessage>) {
+    while let Ok(message) = receiver.try_recv() {
+        if let RoomMessage::Join {
+            admission_sender, ..
+        } = message
+        {
+            let _ = admission_sender.send(RoomJoinAdmission::Aborted);
+        }
     }
 }

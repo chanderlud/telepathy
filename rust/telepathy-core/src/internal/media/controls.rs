@@ -241,21 +241,6 @@ impl AudioControls {
     }
 }
 
-/// Checks that a ringtone is a SEA file that is small enough to send and that the
-/// contact's player accepts.
-pub(crate) fn check_ringtone(ringtone: &[u8]) -> Result<()> {
-    if ringtone.len() > MAX_RINGTONE_LENGTH {
-        return Err(ErrorKind::RingtoneTooLarge.into());
-    }
-    match check_sea_file(ringtone) {
-        Ok(()) => Ok(()),
-        Err(telepathy_audio::Error::AudioFile(AudioFileError::TooLarge { .. })) => {
-            Err(ErrorKind::RingtoneTooLong.into())
-        }
-        Err(error) => Err(error.into()),
-    }
-}
-
 #[derive(Clone, Default)]
 struct PeerVolume {
     /// the volume is stored for updating the multiplier
@@ -301,6 +286,21 @@ impl Drop for AudioTestRegistration {
         if let Err(error) = self.controls.reset_peer_output_volume(&self.peer) {
             error!(event = "audio_test_volume_reset_failed", %error);
         }
+    }
+}
+
+/// Checks that a ringtone is a SEA file that is small enough to send and that the
+/// contact's player accepts.
+pub(crate) fn check_ringtone(ringtone: &[u8]) -> Result<()> {
+    if ringtone.len() > MAX_RINGTONE_LENGTH {
+        return Err(ErrorKind::RingtoneTooLarge.into());
+    }
+    match check_sea_file(ringtone) {
+        Ok(()) => Ok(()),
+        Err(telepathy_audio::Error::AudioFile(AudioFileError::TooLarge { .. })) => {
+            Err(ErrorKind::RingtoneTooLong.into())
+        }
+        Err(error) => Err(error.into()),
     }
 }
 

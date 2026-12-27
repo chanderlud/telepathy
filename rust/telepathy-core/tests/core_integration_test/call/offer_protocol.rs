@@ -57,7 +57,286 @@ const SESSION_REPLACED: u32 = 4;
 /// The protocol before offer-scoped answers.
 const SESSION_2_ALPN: &[u8] = b"telepathy/session/2";
 
+/// A real SEA file, small enough to compare in full.
+const RINGTONE: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../assets/sounds/mute.sea"
+));
+
 type Harness = ClientHarness<MockAudioHost<MockAudioInput, MockAudioOutput>>;
+
+/// A real caller with an idle session that a scripted callee dialed.
+struct ScriptedCallee {
+    caller: Harness,
+    caller_id: PublicKey,
+    caller_states: Arc<Mutex<Vec<CallState>>>,
+    callee: Contact,
+    endpoint: Endpoint,
+    connection: Connection,
+    send: ScriptedSend,
+    recv: ScriptedRecv,
+}
+
+impl ScriptedCallee {
+    /// Ends the first session as a callee does whose own dial replaced it.
+    async fn lose_session(&mut self) {
+        send_scripted_control(
+            &mut self.send,
+            ScriptedControl::Goodbye {
+                reason: SESSION_REPLACED,
+            },
+        )
+        .await;
+        // Closing the connection would drop a goodbye that is still on its way.
+        let stream = self.send.get_mut();
+        stream.finish().unwrap();
+        stream.stopped().await.unwrap();
+        self.connection.close(0u32.into(), b"session replaced");
+    }
+}
+
+/// The callee side of a prompt glare: B (the real callee, lower key) has its
+/// own dial parked at `Connecting` while the scripted caller A dialed B and
+/// sent an offer, so B's prompt is open on A's connection. Releasing B's dial
+/// makes it win the collision and park the prompt for the replacement.
+struct ScriptedCaller {
+    callee: Harness,
+    states: Arc<Mutex<Vec<CallState>>>,
+    accept_probe: PendingAcceptProbe,
+    caller: Contact,
+    endpoint: Endpoint,
+    offer: ScriptedControl,
+    offer_id: u64,
+    /// When the callee first received the offer.
+    received: Instant,
+    _predecessor: Connection,
+    _predecessor_send: ScriptedSend,
+    _predecessor_recv: ScriptedRecv,
+}
+
+impl ScriptedCaller {
+    async fn new() -> Self {
+        let ParkedWinningDial {
+            callee,
+            states,
+            accept_probe,
+            caller,
+            endpoint,
+            connection: predecessor,
+            mut send,
+            recv,
+            ..
+        } = ParkedWinningDial::new().await;
+        let offer_id = 0x0ff3_5c0d_e000_0001_u64;
+        let offer = ScriptedControl::hello(offer_id);
+        let received = Instant::now();
+        send_scripted_control(&mut send, offer.clone()).await;
+        accept_probe.wait_opened().await;
+        Self {
+            callee,
+            states,
+            accept_probe,
+            caller,
+            endpoint,
+            offer,
+            offer_id,
+            received,
+            _predecessor: predecessor,
+            _predecessor_send: send,
+            _predecessor_recv: recv,
+        }
+    }
+
+    /// Lets B's dial land and win, which parks the open prompt, and returns
+    /// the winning connection.
+    async fn park_prompt_on_winning_dial(&self) -> Connection {
+        self.callee.session_status_probe.release_connecting();
+        let winner = tokio::time::timeout(Duration::from_secs(5), async {
+            self.endpoint.accept().await.unwrap().await.unwrap()
+        })
+        .await
+        .expect("accept the callee's winning dial");
+        let peer = self.caller.get_peer_id().to_string();
+        wait_for_log_line(
+            &["session_stopped_during_accept_prompt", &peer],
+            "B's listener session was replaced during the prompt",
+        )
+        .await;
+        wait_for_log_line(
+            &["session_cleaned_up", &peer],
+            "B's old listener parked the prompt",
+        )
+        .await;
+        winner
+    }
+
+    /// The user accepts the prompt while it is parked between two sessions.
+    async fn accept_parked_prompt(&self) {
+        self.accept_probe.accept();
+        self.accept_probe.wait_accepted().await;
+        let held = holds_within(
+            || slot_state(&self.callee) == CallSlotState::AwaitingRedrive,
+            Duration::from_secs(3),
+        )
+        .await;
+        assert!(
+            held,
+            "the accepted call waits for the caller's next session"
+        );
+    }
+
+    /// The frontend shows a call from the moment the user accepts, so it must hear
+    /// exactly one end when that call can no longer happen.
+    fn assert_one_end_heard(&self, waited: bool) {
+        let states = call_state_snapshot(&self.states);
+        assert!(
+            waited && matches!(states.as_slice(), [CallState::CallEnded(..)]),
+            "the user accepted the call and must hear one end; slot {:?}, prompts accepted {}, \
+             prompts cancelled {}, call states {states:?}",
+            slot_state(&self.callee),
+            self.accept_probe.accepted.load(Relaxed),
+            self.accept_probe.cancelled.load(Relaxed),
+        );
+    }
+
+    async fn shut_down(self) {
+        self.callee.telepathy.shutdown().await;
+        self.endpoint.close().await;
+    }
+}
+
+/// The session under a [`ScriptedCaller`], before the caller offers anything.
+struct ParkedWinningDial {
+    callee: Harness,
+    callee_id: PublicKey,
+    states: Arc<Mutex<Vec<CallState>>>,
+    accept_probe: PendingAcceptProbe,
+    caller: Contact,
+    endpoint: Endpoint,
+    connection: Connection,
+    send: ScriptedSend,
+    recv: ScriptedRecv,
+}
+
+impl ParkedWinningDial {
+    async fn new() -> Self {
+        let relay_map = shared_relay_map();
+        let (key_b, key_a) = ordered_keys();
+        let peer_b = key_b.public();
+        let caller = Contact::new("Aleksander Wójcik".into(), key_a.public().to_string()).unwrap();
+        let endpoint = bind_scripted_peer(relay_map, key_a).await;
+        shared_address_lookup().add_endpoint_info(endpoint.addr());
+        let accept_probe = PendingAcceptProbe::default();
+        let states = Arc::new(Mutex::new(Vec::new()));
+        let callee = build_client_with(
+            relay_map,
+            key_b,
+            vec![caller.clone()],
+            &CodecConfig::new(true, true, 5.0),
+            mock_host(),
+            states.clone(),
+            CallbackSpec {
+                accept_probe: Some(accept_probe.clone()),
+                ..Default::default()
+            },
+        )
+        .await;
+        callee.session_status_probe.park_connecting();
+        callee.telepathy.start_session(&caller).await;
+        callee
+            .session_status_probe
+            .wait_for(caller.get_peer_id().as_bytes(), SessionStatus::Connecting)
+            .await;
+        let (connection, send, recv) = open_scripted_session(&endpoint, peer_b).await;
+        Self {
+            callee,
+            callee_id: peer_b,
+            states,
+            accept_probe,
+            caller,
+            endpoint,
+            connection,
+            send,
+            recv,
+        }
+    }
+}
+
+/// A real callee with an idle session it accepted from a scripted caller, and
+/// optionally a second connection from the same caller parked behind it as a
+/// deferred collision candidate (the caller has the higher key, so its new
+/// dial loses the tiebreaker).
+struct ScriptedCallerSession {
+    callee: Harness,
+    accept_probe: PendingAcceptProbe,
+    caller: Contact,
+    callee_peer: PublicKey,
+    endpoint: Endpoint,
+    predecessor: Connection,
+    predecessor_id: uuid::Uuid,
+    send: ScriptedSend,
+    _recv: ScriptedRecv,
+}
+
+impl ScriptedCallerSession {
+    async fn new() -> Self {
+        let relay_map = shared_relay_map();
+        let (key_callee, key_caller) = ordered_keys();
+        let callee_peer = key_callee.public();
+        let caller =
+            Contact::new("Søren Kierkegård".into(), key_caller.public().to_string()).unwrap();
+        let accept_probe = PendingAcceptProbe::default();
+        let callee = build_client_with_accept_probe(
+            relay_map,
+            key_callee,
+            vec![caller.clone()],
+            &CodecConfig::new(true, true, 5.0),
+            mock_host(),
+            Arc::new(Mutex::new(Vec::new())),
+            accept_probe.clone(),
+        )
+        .await;
+        let endpoint = bind_scripted_peer(relay_map, key_caller).await;
+        let (predecessor, send, recv) = open_scripted_session(&endpoint, callee_peer).await;
+        wait_connected_to(&callee, &caller.get_peer_id()).await;
+        let predecessor_id = callee
+            .telepathy
+            .session_id(&caller.get_peer_id())
+            .await
+            .expect("the predecessor is published");
+        Self {
+            callee,
+            accept_probe,
+            caller,
+            callee_peer,
+            endpoint,
+            predecessor,
+            predecessor_id,
+            send,
+            _recv: recv,
+        }
+    }
+
+    async fn open_candidate(&self) -> (Connection, ScriptedSend, ScriptedRecv) {
+        let candidate = open_scripted_session(&self.endpoint, self.callee_peer).await;
+        let peer = self.caller.get_peer_id().to_string();
+        wait_for_log_line(
+            &[
+                "session_collision_deferred_candidate",
+                &peer,
+                &self.predecessor_id.to_string(),
+            ],
+            "the reconnection parks behind the live predecessor",
+        )
+        .await;
+        wait_for_log_line(
+            &["session_candidate_keepalive_received", &peer],
+            "the candidate reaches its deferred read loop",
+        )
+        .await;
+        candidate
+    }
+}
 
 fn mock_host() -> MockAudioHost<MockAudioInput, MockAudioOutput> {
     MockAudioHost::new(
@@ -117,36 +396,6 @@ async fn wait_connected_to(client: &Harness, peer: &PublicKey) {
             },
         )
         .await;
-}
-
-/// A real caller with an idle session that a scripted callee dialed.
-struct ScriptedCallee {
-    caller: Harness,
-    caller_id: PublicKey,
-    caller_states: Arc<Mutex<Vec<CallState>>>,
-    callee: Contact,
-    endpoint: Endpoint,
-    connection: Connection,
-    send: ScriptedSend,
-    recv: ScriptedRecv,
-}
-
-impl ScriptedCallee {
-    /// Ends the first session as a callee does whose own dial replaced it.
-    async fn lose_session(&mut self) {
-        send_scripted_control(
-            &mut self.send,
-            ScriptedControl::Goodbye {
-                reason: SESSION_REPLACED,
-            },
-        )
-        .await;
-        // Closing the connection would drop a goodbye that is still on its way.
-        let stream = self.send.get_mut();
-        stream.finish().unwrap();
-        stream.stopped().await.unwrap();
-        self.connection.close(0u32.into(), b"session replaced");
-    }
 }
 
 async fn scripted_callee(caller_name: &str, callee_name: &str) -> ScriptedCallee {
@@ -545,173 +794,6 @@ async fn offer_protocol_hang_up_while_the_replacement_takes_over_is_always_withd
     );
 }
 
-/// The callee side of a prompt glare: B (the real callee, lower key) has its
-/// own dial parked at `Connecting` while the scripted caller A dialed B and
-/// sent an offer, so B's prompt is open on A's connection. Releasing B's dial
-/// makes it win the collision and park the prompt for the replacement.
-struct ScriptedCaller {
-    callee: Harness,
-    states: Arc<Mutex<Vec<CallState>>>,
-    accept_probe: PendingAcceptProbe,
-    caller: Contact,
-    endpoint: Endpoint,
-    offer: ScriptedControl,
-    offer_id: u64,
-    /// When the callee first received the offer.
-    received: Instant,
-    _predecessor: Connection,
-    _predecessor_send: ScriptedSend,
-    _predecessor_recv: ScriptedRecv,
-}
-
-/// The session under a [`ScriptedCaller`], before the caller offers anything.
-struct ParkedWinningDial {
-    callee: Harness,
-    callee_id: PublicKey,
-    states: Arc<Mutex<Vec<CallState>>>,
-    accept_probe: PendingAcceptProbe,
-    caller: Contact,
-    endpoint: Endpoint,
-    connection: Connection,
-    send: ScriptedSend,
-    recv: ScriptedRecv,
-}
-
-impl ParkedWinningDial {
-    async fn new() -> Self {
-        let relay_map = shared_relay_map();
-        let (key_b, key_a) = ordered_keys();
-        let peer_b = key_b.public();
-        let caller = Contact::new("Aleksander Wójcik".into(), key_a.public().to_string()).unwrap();
-        let endpoint = bind_scripted_peer(relay_map, key_a).await;
-        shared_address_lookup().add_endpoint_info(endpoint.addr());
-        let accept_probe = PendingAcceptProbe::default();
-        let states = Arc::new(Mutex::new(Vec::new()));
-        let callee = build_client_with(
-            relay_map,
-            key_b,
-            vec![caller.clone()],
-            &CodecConfig::new(true, true, 5.0),
-            mock_host(),
-            states.clone(),
-            CallbackSpec {
-                accept_probe: Some(accept_probe.clone()),
-                ..Default::default()
-            },
-        )
-        .await;
-        callee.session_status_probe.park_connecting();
-        callee.telepathy.start_session(&caller).await;
-        callee
-            .session_status_probe
-            .wait_for(caller.get_peer_id().as_bytes(), SessionStatus::Connecting)
-            .await;
-        let (connection, send, recv) = open_scripted_session(&endpoint, peer_b).await;
-        Self {
-            callee,
-            callee_id: peer_b,
-            states,
-            accept_probe,
-            caller,
-            endpoint,
-            connection,
-            send,
-            recv,
-        }
-    }
-}
-
-impl ScriptedCaller {
-    async fn new() -> Self {
-        let ParkedWinningDial {
-            callee,
-            states,
-            accept_probe,
-            caller,
-            endpoint,
-            connection: predecessor,
-            mut send,
-            recv,
-            ..
-        } = ParkedWinningDial::new().await;
-        let offer_id = 0x0ff3_5c0d_e000_0001_u64;
-        let offer = ScriptedControl::hello(offer_id);
-        let received = Instant::now();
-        send_scripted_control(&mut send, offer.clone()).await;
-        accept_probe.wait_opened().await;
-        Self {
-            callee,
-            states,
-            accept_probe,
-            caller,
-            endpoint,
-            offer,
-            offer_id,
-            received,
-            _predecessor: predecessor,
-            _predecessor_send: send,
-            _predecessor_recv: recv,
-        }
-    }
-
-    /// Lets B's dial land and win, which parks the open prompt, and returns
-    /// the winning connection.
-    async fn park_prompt_on_winning_dial(&self) -> Connection {
-        self.callee.session_status_probe.release_connecting();
-        let winner = tokio::time::timeout(Duration::from_secs(5), async {
-            self.endpoint.accept().await.unwrap().await.unwrap()
-        })
-        .await
-        .expect("accept the callee's winning dial");
-        let peer = self.caller.get_peer_id().to_string();
-        wait_for_log_line(
-            &["session_stopped_during_accept_prompt", &peer],
-            "B's listener session was replaced during the prompt",
-        )
-        .await;
-        wait_for_log_line(
-            &["session_cleaned_up", &peer],
-            "B's old listener parked the prompt",
-        )
-        .await;
-        winner
-    }
-
-    /// The user accepts the prompt while it is parked between two sessions.
-    async fn accept_parked_prompt(&self) {
-        self.accept_probe.accept();
-        self.accept_probe.wait_accepted().await;
-        let held = holds_within(
-            || slot_state(&self.callee) == CallSlotState::AwaitingRedrive,
-            Duration::from_secs(3),
-        )
-        .await;
-        assert!(
-            held,
-            "the accepted call waits for the caller's next session"
-        );
-    }
-
-    /// The frontend shows a call from the moment the user accepts, so it must hear
-    /// exactly one end when that call can no longer happen.
-    fn assert_one_end_heard(&self, waited: bool) {
-        let states = call_state_snapshot(&self.states);
-        assert!(
-            waited && matches!(states.as_slice(), [CallState::CallEnded(..)]),
-            "the user accepted the call and must hear one end; slot {:?}, prompts accepted {}, \
-             prompts cancelled {}, call states {states:?}",
-            slot_state(&self.callee),
-            self.accept_probe.accepted.load(Relaxed),
-            self.accept_probe.cancelled.load(Relaxed),
-        );
-    }
-
-    async fn shut_down(self) {
-        self.callee.telepathy.shutdown().await;
-        self.endpoint.close().await;
-    }
-}
-
 /// SESS-01, control: the caller does re-drive the offer the user accepted while it was
 /// parked, and the call connects.
 #[tokio::test(flavor = "multi_thread")]
@@ -905,82 +987,6 @@ async fn offer_protocol_parked_prompt_expires_at_the_offers_first_deadline() {
         "the parked prompt must close {CALLEE_OFFER_WINDOW:?} after the offer first arrived, \
          not {CALLEE_OFFER_WINDOW:?} after it parked at {parked_at:?}; it closed at {closed_at:?}"
     );
-}
-
-/// A real callee with an idle session it accepted from a scripted caller, and
-/// optionally a second connection from the same caller parked behind it as a
-/// deferred collision candidate (the caller has the higher key, so its new
-/// dial loses the tiebreaker).
-struct ScriptedCallerSession {
-    callee: Harness,
-    accept_probe: PendingAcceptProbe,
-    caller: Contact,
-    callee_peer: PublicKey,
-    endpoint: Endpoint,
-    predecessor: Connection,
-    predecessor_id: uuid::Uuid,
-    send: ScriptedSend,
-    _recv: ScriptedRecv,
-}
-
-impl ScriptedCallerSession {
-    async fn new() -> Self {
-        let relay_map = shared_relay_map();
-        let (key_callee, key_caller) = ordered_keys();
-        let callee_peer = key_callee.public();
-        let caller =
-            Contact::new("Søren Kierkegård".into(), key_caller.public().to_string()).unwrap();
-        let accept_probe = PendingAcceptProbe::default();
-        let callee = build_client_with_accept_probe(
-            relay_map,
-            key_callee,
-            vec![caller.clone()],
-            &CodecConfig::new(true, true, 5.0),
-            mock_host(),
-            Arc::new(Mutex::new(Vec::new())),
-            accept_probe.clone(),
-        )
-        .await;
-        let endpoint = bind_scripted_peer(relay_map, key_caller).await;
-        let (predecessor, send, recv) = open_scripted_session(&endpoint, callee_peer).await;
-        wait_connected_to(&callee, &caller.get_peer_id()).await;
-        let predecessor_id = callee
-            .telepathy
-            .session_id(&caller.get_peer_id())
-            .await
-            .expect("the predecessor is published");
-        Self {
-            callee,
-            accept_probe,
-            caller,
-            callee_peer,
-            endpoint,
-            predecessor,
-            predecessor_id,
-            send,
-            _recv: recv,
-        }
-    }
-
-    async fn open_candidate(&self) -> (Connection, ScriptedSend, ScriptedRecv) {
-        let candidate = open_scripted_session(&self.endpoint, self.callee_peer).await;
-        let peer = self.caller.get_peer_id().to_string();
-        wait_for_log_line(
-            &[
-                "session_collision_deferred_candidate",
-                &peer,
-                &self.predecessor_id.to_string(),
-            ],
-            "the reconnection parks behind the live predecessor",
-        )
-        .await;
-        wait_for_log_line(
-            &["session_candidate_keepalive_received", &peer],
-            "the candidate reaches its deferred read loop",
-        )
-        .await;
-        candidate
-    }
 }
 
 /// C15 (buffered on a candidate): an offer buffered on a parked candidate and
@@ -1587,12 +1593,6 @@ async fn race_audit_session_promoted_candidate_prompts_for_offer_abandoned_while
          (accepting it opens a one-sided call); call states recorded: {states:?}"
     );
 }
-
-/// A real SEA file, small enough to compare in full.
-const RINGTONE: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/sounds/mute.sea"
-));
 
 /// Reads control messages until the next `Hello` and returns its ringtone.
 async fn next_ringtone(recv: &mut ScriptedRecv) -> Option<Vec<u8>> {

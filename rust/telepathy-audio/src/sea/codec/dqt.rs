@@ -1,5 +1,10 @@
 use core::array;
 
+// scale_factors along with residuals should cover all potential values
+// we try to calculate an exponent for max scalefactor that is efficient given the range ot residuals
+// theoretically [12, 11, 10, 9, 8, 7] should be fine, but these numbers perform better over a diverse dataset
+pub static IDEAL_POW_FACTOR: [f32; 8] = [12.0, 11.65, 11.20, 10.58, 9.64, 8.75, 7.66, 6.63]; // were found experimentally
+
 #[derive(Debug, PartialEq)]
 pub struct SeaDequantTab {
     scale_factor_bits: usize,
@@ -7,11 +12,6 @@ pub struct SeaDequantTab {
     cached_reciprocals: [Vec<i32>; 9],
     cached_dqt: [Vec<i32>; 9],
 }
-
-// scale_factors along with residuals should cover all potential values
-// we try to calculate an exponent for max scalefactor that is efficient given the range ot residuals
-// theoretically [12, 11, 10, 9, 8, 7] should be fine, but these numbers perform better over a diverse dataset
-pub static IDEAL_POW_FACTOR: [f32; 8] = [12.0, 11.65, 11.20, 10.58, 9.64, 8.75, 7.66, 6.63]; // were found experimentally
 
 impl SeaDequantTab {
     pub fn init(scale_factor_bits: usize) -> Self {

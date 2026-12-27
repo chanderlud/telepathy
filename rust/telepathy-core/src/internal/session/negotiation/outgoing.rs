@@ -32,6 +32,15 @@ use wasmtimer::std::Instant;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::{sleep_until, timeout};
 
+/// How much longer a caller that sent a custom ringtone waits, so the callee
+/// can receive the larger `Hello` before its own window starts.
+const RINGTONE_TRANSFER_EXTENSION: Duration = Duration::from_secs(10);
+
+/// How long an outgoing room negotiation waits for an affirmative response after a
+/// goodbye arrives mid-negotiation; covers teardown goodbyes from a previous room
+/// generation crossing with an immediate rejoin.
+const ROOM_GOODBYE_NEGOTIATION_GRACE: Duration = Duration::from_millis(500);
+
 impl<H> Sessions<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
@@ -668,10 +677,6 @@ struct LiveOffer {
     deadline: Instant,
 }
 
-/// How much longer a caller that sent a custom ringtone waits, so the callee
-/// can receive the larger `Hello` before its own window starts.
-const RINGTONE_TRANSFER_EXTENSION: Duration = Duration::from_secs(10);
-
 /// Result of handling one message while awaiting `HelloAck` on an outgoing call.
 enum HelloResponse {
     Completed,
@@ -704,8 +709,3 @@ impl OutgoingNegotiationOutcome {
         }
     }
 }
-
-/// How long an outgoing room negotiation waits for an affirmative response after a
-/// goodbye arrives mid-negotiation; covers teardown goodbyes from a previous room
-/// generation crossing with an immediate rejoin.
-const ROOM_GOODBYE_NEGOTIATION_GRACE: Duration = Duration::from_millis(500);

@@ -9,14 +9,6 @@ pub(crate) struct Error {
     kind: ErrorKind,
 }
 
-#[derive(Debug)]
-enum ErrorKind {
-    #[cfg(windows)]
-    Windows(windows::core::Error),
-    #[cfg(windows)]
-    ContainsNul,
-}
-
 impl Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.kind {
@@ -46,4 +38,12 @@ impl From<windows::core::Error> for Error {
             kind: ErrorKind::Windows(error),
         }
     }
+}
+
+#[derive(Debug)]
+enum ErrorKind {
+    #[cfg(windows)]
+    Windows(windows::core::Error),
+    #[cfg(windows)]
+    ContainsNul,
 }

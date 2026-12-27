@@ -19,14 +19,14 @@ use tracing::{debug, error, info, warn};
 #[cfg(target_family = "wasm")]
 use wasmtimer::{std::Instant, tokio::timeout};
 
-pub(crate) type SharedConnections = Arc<RoomConnectionRegistry>;
-
 /// 4 bytes for sequence number
 const HEADER_SIZE: usize = 4;
 const JITTER_LATENCY_FRAMES: u32 = 5;
 const MAX_BUFFERED_FRAMES: u32 = 32;
 const KEEP_ALIVE_TAG: u8 = 1;
 const KEEP_ALIVE_PACKET_SIZE: usize = HEADER_SIZE + 1;
+
+pub(crate) type SharedConnections = Arc<RoomConnectionRegistry>;
 
 /// Tracks room audio transport connections for the shared uplink path.
 ///
@@ -42,11 +42,6 @@ pub(crate) struct RoomConnectionRegistry {
     /// Changes the uplink has not applied yet, oldest first. A member can leave and rejoin
     /// on one connection before the uplink sends again, so the order decides.
     changes: Mutex<Vec<LegChange>>,
-}
-
-enum LegChange {
-    Added(Connection),
-    Removed(Connection),
 }
 
 impl RoomConnectionRegistry {
@@ -71,6 +66,11 @@ impl RoomConnectionRegistry {
     fn take_changes(&self) -> Vec<LegChange> {
         mem::take(&mut *self.changes.lock().unwrap())
     }
+}
+
+enum LegChange {
+    Added(Connection),
+    Removed(Connection),
 }
 
 pub(crate) trait TelepathyConnection {

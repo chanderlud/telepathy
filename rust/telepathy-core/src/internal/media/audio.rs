@@ -41,58 +41,6 @@ pub(crate) struct AudioDevices<H> {
     call_slot: CallSlot,
 }
 
-/// The error a call gets when the web build has no microphone input to use.
-#[cfg(target_family = "wasm")]
-fn web_input_missing() -> crate::internal::error::Error {
-    crate::internal::error::ErrorKind::AudioInputStream("no microphone input is open".to_string())
-        .into()
-}
-
-/// Opens the microphone, which waits for as long as the browser's prompt stays open.
-/// If the caller stops waiting, a microphone that opens later closes at once.
-///
-/// The browser calls behind `WebAudioWrapper::new` are not `Send`, and the session
-/// that sets up an incoming call runs on a `Send` task, so the wrapper is opened on
-/// a local task and handed back over a channel.
-#[cfg(target_family = "wasm")]
-async fn open_web_input() -> Result<WebAudioWrapper> {
-    let (opened, receiver) = tokio::sync::oneshot::channel();
-    crate::internal::runtime::spawn_local_task(async move {
-        let _ = opened.send(WebAudioWrapper::new().await);
-    });
-    Ok(receiver.await.map_err(|_| web_input_missing())??)
-}
-
-/// Audio input a public start opened before its directory turn. The turn
-/// that acquires the call slot also installs it there, before it notifies the
-/// session, so the session never sets up a call without it. An input that was
-/// never installed closes when the start drops it. Native builds open their
-/// input during call setup and stage nothing.
-#[derive(Clone, Default)]
-pub(crate) struct StagedCallInput {
-    #[cfg(target_family = "wasm")]
-    staged: Arc<std::sync::Mutex<Option<WebAudioWrapper>>>,
-}
-
-impl StagedCallInput {
-    /// Moves the staged input into the call slot `owner` just acquired. Runs
-    /// inside a directory turn, so it never waits.
-    #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
-    pub(crate) fn install(&self, call_slot: &CallSlot, owner: CallId) {
-        #[cfg(target_family = "wasm")]
-        {
-            let staged = self
-                .staged
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .take();
-            if let Some(input) = staged {
-                call_slot.install_web_input(owner, input);
-            }
-        }
-    }
-}
-
 impl<H: AudioHost> AudioDevices<H> {
     #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
     pub(crate) fn new(host: H, controls: Arc<AudioControls>, call_slot: &CallSlot) -> Self {
@@ -319,17 +267,34 @@ impl<H: AudioHost> AudioDevices<H> {
     }
 }
 
-/// cpal delivers some conditions through the stream error callback while the
-/// stream keeps running, so they are logged instead of ending the call or audio
-/// test. `RealtimeDenied` means the audio thread could not get real-time
-/// scheduling and continues at normal priority. `Xrun` means the stream missed
-/// a buffer deadline (for example a WASAPI capture packet flagged as a data
-/// discontinuity) and dropped or repeated some samples before carrying on.
-fn is_stream_diagnostic(error: &CpalError) -> bool {
-    matches!(
-        error.kind(),
-        CpalErrorKind::RealtimeDenied | CpalErrorKind::Xrun
-    )
+/// Audio input a public start opened before its directory turn. The turn
+/// that acquires the call slot also installs it there, before it notifies the
+/// session, so the session never sets up a call without it. An input that was
+/// never installed closes when the start drops it. Native builds open their
+/// input during call setup and stage nothing.
+#[derive(Clone, Default)]
+pub(crate) struct StagedCallInput {
+    #[cfg(target_family = "wasm")]
+    staged: Arc<std::sync::Mutex<Option<WebAudioWrapper>>>,
+}
+
+impl StagedCallInput {
+    /// Moves the staged input into the call slot `owner` just acquired. Runs
+    /// inside a directory turn, so it never waits.
+    #[cfg_attr(not(target_family = "wasm"), expect(unused_variables))]
+    pub(crate) fn install(&self, call_slot: &CallSlot, owner: CallId) {
+        #[cfg(target_family = "wasm")]
+        {
+            let staged = self
+                .staged
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(input) = staged {
+                call_slot.install_web_input(owner, input);
+            }
+        }
+    }
 }
 
 /// Reports the failure of one stream, in its device or in its processor thread,
@@ -452,12 +417,6 @@ impl<I> InputHelper<I> {
     }
 }
 
-/// How many frames can wait between an audio processor and the network: a second of audio.
-/// Older audio is not worth playing, so new frames are dropped until the reader catches up.
-fn live_queue_frames(sample_rate: u32) -> usize {
-    (sample_rate as usize / FRAME_SIZE).max(1)
-}
-
 /// An `AudioDataSink` backed by a `kanal` channel.
 struct KanalSink {
     sender: kanal::Sender<Bytes>,
@@ -496,6 +455,66 @@ impl AudioDataSource for KanalSource {
     fn recv(&self) -> std::result::Result<Bytes, ClosedOrFailed> {
         self.receiver.recv().map_err(|_| ClosedOrFailed::Closed)
     }
+}
+
+/// The device's audio session, which is active until this is dropped. Only iOS has
+/// one. Take it before the streams open, so a failed setup gives it back.
+pub(crate) struct AudioSession(());
+
+impl AudioSession {
+    pub(crate) fn activate() -> Self {
+        #[cfg(target_os = "ios")]
+        configure_audio_session();
+        Self(())
+    }
+}
+
+impl Drop for AudioSession {
+    fn drop(&mut self) {
+        #[cfg(target_os = "ios")]
+        deactivate_audio_session();
+    }
+}
+
+/// The error a call gets when the web build has no microphone input to use.
+#[cfg(target_family = "wasm")]
+fn web_input_missing() -> crate::internal::error::Error {
+    crate::internal::error::ErrorKind::AudioInputStream("no microphone input is open".to_string())
+        .into()
+}
+
+/// Opens the microphone, which waits for as long as the browser's prompt stays open.
+/// If the caller stops waiting, a microphone that opens later closes at once.
+///
+/// The browser calls behind `WebAudioWrapper::new` are not `Send`, and the session
+/// that sets up an incoming call runs on a `Send` task, so the wrapper is opened on
+/// a local task and handed back over a channel.
+#[cfg(target_family = "wasm")]
+async fn open_web_input() -> Result<WebAudioWrapper> {
+    let (opened, receiver) = tokio::sync::oneshot::channel();
+    crate::internal::runtime::spawn_local_task(async move {
+        let _ = opened.send(WebAudioWrapper::new().await);
+    });
+    Ok(receiver.await.map_err(|_| web_input_missing())??)
+}
+
+/// cpal delivers some conditions through the stream error callback while the
+/// stream keeps running, so they are logged instead of ending the call or audio
+/// test. `RealtimeDenied` means the audio thread could not get real-time
+/// scheduling and continues at normal priority. `Xrun` means the stream missed
+/// a buffer deadline (for example a WASAPI capture packet flagged as a data
+/// discontinuity) and dropped or repeated some samples before carrying on.
+fn is_stream_diagnostic(error: &CpalError) -> bool {
+    matches!(
+        error.kind(),
+        CpalErrorKind::RealtimeDenied | CpalErrorKind::Xrun
+    )
+}
+
+/// How many frames can wait between an audio processor and the network: a second of audio.
+/// Older audio is not worth playing, so new frames are dropped until the reader catches up.
+fn live_queue_frames(sample_rate: u32) -> usize {
+    (sample_rate as usize / FRAME_SIZE).max(1)
 }
 
 /// Used for audio tests, plays the input into the output
@@ -539,25 +558,6 @@ pub(crate) async fn loopback(
     match stream_errors.try_recv() {
         Ok(error) => Err(error.into_error_kind().into()),
         Err(TryRecvError::Empty | TryRecvError::Disconnected) => Ok(()),
-    }
-}
-
-/// The device's audio session, which is active until this is dropped. Only iOS has
-/// one. Take it before the streams open, so a failed setup gives it back.
-pub(crate) struct AudioSession(());
-
-impl AudioSession {
-    pub(crate) fn activate() -> Self {
-        #[cfg(target_os = "ios")]
-        configure_audio_session();
-        Self(())
-    }
-}
-
-impl Drop for AudioSession {
-    fn drop(&mut self) {
-        #[cfg(target_os = "ios")]
-        deactivate_audio_session();
     }
 }
 

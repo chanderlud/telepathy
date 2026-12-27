@@ -35,6 +35,125 @@ const H264_PROBE: &[u8] = include_bytes!("samples/probe.h264");
 const HEVC_PROBE: &[u8] = include_bytes!("samples/probe.hevc");
 const AV1_PROBE: &[u8] = include_bytes!("samples/probe.ivf");
 
+type Startup = tokio::sync::oneshot::Sender<VideoWorkerStartup>;
+
+impl RecordingConfig {
+    fn fixed_input_size(&self) -> bool {
+        matches!(self.encoder, Encoder::H264Nvenc | Encoder::H264Qsv)
+    }
+
+    fn media_dimensions(&self) -> (u32, u32) {
+        if self.fixed_input_size() {
+            let height = self.height.unwrap_or(1080);
+            // The scale filter rounds the width down to the nearest even pixel.
+            let width = u64::from(height) * 1920 / 1080 / 2 * 2;
+            (u32::try_from(width).unwrap_or(u32::MAX), height)
+        } else {
+            (0, 0)
+        }
+    }
+
+    fn capture_input(&self, command: &mut Command) -> Result<()> {
+        match self.device {
+            Device::DesktopDuplication => {
+                let mut filter = format!("ddagrab=framerate={}", self.framerate);
+                if self.fixed_input_size() {
+                    filter.push_str(":video_size=1920x1080");
+                }
+                let hardware_frames = matches!(
+                    self.encoder,
+                    Encoder::H264Nvenc | Encoder::H264Qsv | Encoder::HevcNvenc | Encoder::Av1Nvenc
+                );
+                if !hardware_frames || self.height.is_some() {
+                    filter.push_str(",hwdownload,format=bgra");
+                }
+                if let Some(height) = self.height {
+                    filter.push_str(&format!(",scale=trunc(oh*a/2)*2:{height}"));
+                }
+                command.args(["-init_hw_device", "d3d11va", "-filter_complex", &filter]);
+            }
+            Device::GdiGrab => {
+                command.args(["-f", "gdigrab", "-framerate", &self.framerate.to_string()]);
+                if self.fixed_input_size() {
+                    command.args(["-video_size", "1920x1080"]);
+                }
+                command.args(["-i", "desktop"]);
+                if let Some(height) = self.height {
+                    command.args(["-vf", &format!("scale=trunc(oh*a/2)*2:{height}")]);
+                }
+            }
+            _ => return Err(ErrorKind::PlatformUnavailable.into()),
+        }
+        Ok(())
+    }
+}
+
+impl RecordingConfig {
+    fn make_command(&self, test: bool) -> Result<Command> {
+        let mut command = command("ffmpeg");
+        self.capture_input(&mut command)?;
+        if test {
+            command.args(["-frames:v", "1"]);
+        }
+
+        command.args([
+            "-c:v",
+            self.encoder.into(),
+            "-delay",
+            "0",
+            "-b:v",
+            self.bitrate.to_string().as_str(),
+            "-bufsize",
+            "1M",
+            "-f",
+            "mpegts",
+            "-",
+        ]);
+
+        Ok(command)
+    }
+
+    pub(crate) async fn test_config(&self) -> Result<ExitStatus> {
+        let mut command = self.make_command(true)?;
+        command.stdout(Stdio::null());
+
+        let mut child = command.spawn()?;
+        match timeout(VIDEO_NEGOTIATION_TIMEOUT, child.wait()).await {
+            Ok(status) => Ok(status?),
+            Err(error) => {
+                child.kill().await?;
+                Err(error.into())
+            }
+        }
+    }
+}
+
+impl PlaybackConfig {
+    fn make_command(&self) -> Command {
+        let mut command = command("ffplay");
+        command.args([
+            "-vcodec",
+            self.decoder.into(),
+            "-f",
+            "mpegts",
+            "-i",
+            "-",
+            "-autoexit",
+            "-x",
+            &self.width.to_string(),
+            "-y",
+            &self.height.to_string(),
+            "-flags",
+            "low_delay",
+            "-analyzeduration",
+            "1",
+            "-window_title",
+            "Telepathy Screenshare",
+        ]);
+        command
+    }
+}
+
 fn command(program: &str) -> Command {
     let mut command = Command::new(program);
     command
@@ -226,57 +345,6 @@ fn video_capabilities(
     }
 }
 
-impl RecordingConfig {
-    fn fixed_input_size(&self) -> bool {
-        matches!(self.encoder, Encoder::H264Nvenc | Encoder::H264Qsv)
-    }
-
-    fn media_dimensions(&self) -> (u32, u32) {
-        if self.fixed_input_size() {
-            let height = self.height.unwrap_or(1080);
-            // The scale filter rounds the width down to the nearest even pixel.
-            let width = u64::from(height) * 1920 / 1080 / 2 * 2;
-            (u32::try_from(width).unwrap_or(u32::MAX), height)
-        } else {
-            (0, 0)
-        }
-    }
-
-    fn capture_input(&self, command: &mut Command) -> Result<()> {
-        match self.device {
-            Device::DesktopDuplication => {
-                let mut filter = format!("ddagrab=framerate={}", self.framerate);
-                if self.fixed_input_size() {
-                    filter.push_str(":video_size=1920x1080");
-                }
-                let hardware_frames = matches!(
-                    self.encoder,
-                    Encoder::H264Nvenc | Encoder::H264Qsv | Encoder::HevcNvenc | Encoder::Av1Nvenc
-                );
-                if !hardware_frames || self.height.is_some() {
-                    filter.push_str(",hwdownload,format=bgra");
-                }
-                if let Some(height) = self.height {
-                    filter.push_str(&format!(",scale=trunc(oh*a/2)*2:{height}"));
-                }
-                command.args(["-init_hw_device", "d3d11va", "-filter_complex", &filter]);
-            }
-            Device::GdiGrab => {
-                command.args(["-f", "gdigrab", "-framerate", &self.framerate.to_string()]);
-                if self.fixed_input_size() {
-                    command.args(["-video_size", "1920x1080"]);
-                }
-                command.args(["-i", "desktop"]);
-                if let Some(height) = self.height {
-                    command.args(["-vf", &format!("scale=trunc(oh*a/2)*2:{height}")]);
-                }
-            }
-            _ => return Err(ErrorKind::PlatformUnavailable.into()),
-        }
-        Ok(())
-    }
-}
-
 pub(crate) fn encoder_from_str(value: &str) -> std::result::Result<Encoder, ()> {
     Encoder::from_str(value)
 }
@@ -307,74 +375,6 @@ pub(crate) fn prepare_sender(
     }
     Ok(descriptor)
 }
-
-impl RecordingConfig {
-    fn make_command(&self, test: bool) -> Result<Command> {
-        let mut command = command("ffmpeg");
-        self.capture_input(&mut command)?;
-        if test {
-            command.args(["-frames:v", "1"]);
-        }
-
-        command.args([
-            "-c:v",
-            self.encoder.into(),
-            "-delay",
-            "0",
-            "-b:v",
-            self.bitrate.to_string().as_str(),
-            "-bufsize",
-            "1M",
-            "-f",
-            "mpegts",
-            "-",
-        ]);
-
-        Ok(command)
-    }
-
-    pub(crate) async fn test_config(&self) -> Result<ExitStatus> {
-        let mut command = self.make_command(true)?;
-        command.stdout(Stdio::null());
-
-        let mut child = command.spawn()?;
-        match timeout(VIDEO_NEGOTIATION_TIMEOUT, child.wait()).await {
-            Ok(status) => Ok(status?),
-            Err(error) => {
-                child.kill().await?;
-                Err(error.into())
-            }
-        }
-    }
-}
-
-impl PlaybackConfig {
-    fn make_command(&self) -> Command {
-        let mut command = command("ffplay");
-        command.args([
-            "-vcodec",
-            self.decoder.into(),
-            "-f",
-            "mpegts",
-            "-i",
-            "-",
-            "-autoexit",
-            "-x",
-            &self.width.to_string(),
-            "-y",
-            &self.height.to_string(),
-            "-flags",
-            "low_delay",
-            "-analyzeduration",
-            "1",
-            "-window_title",
-            "Telepathy Screenshare",
-        ]);
-        command
-    }
-}
-
-type Startup = tokio::sync::oneshot::Sender<VideoWorkerStartup>;
 
 fn report_startup(startup: &mut Option<Startup>, event: VideoWorkerStartup) {
     if let Some(startup) = startup.take() {

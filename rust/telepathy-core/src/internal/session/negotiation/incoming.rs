@@ -27,6 +27,10 @@ use wasmtimer::std::Instant;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::{sleep_until, timeout};
 
+/// How long a call offer waits for the active call with the same peer on a replaced
+/// session to end before answering Busy.
+const SUPERSEDED_CALL_RELEASE_TIMEOUT: Duration = Duration::from_secs(2);
+
 impl<H> Sessions<H>
 where
     H: AudioHost + Send + Sync + Clone + 'static,
@@ -425,6 +429,48 @@ pub(in crate::internal::session) struct IncomingCallArgs<'a> {
     pub(in crate::internal::session) offer_deadline: Instant,
 }
 
+/// What a peer's `Hello` got.
+enum ClaimedOffer {
+    /// The peer offers the room the user is in, which needs no answer from the user.
+    Room,
+    Prompting(CallId, PendingAnswer),
+    /// The user already accepted this offer on another session.
+    Accepted(CallId),
+    /// The user called this peer, which accepts its offer.
+    Crossed(CallId),
+    /// The caller has its answer.
+    Refused,
+    /// The offer was over before this session read it, so there was nothing to negotiate.
+    Over,
+    /// This session is no longer the current one for the peer.
+    StaleSession,
+}
+
+/// Outcome of [`Sessions::negotiate_incoming_call`], mapped by [`Sessions::session_inner`].
+pub(in crate::internal::session) enum IncomingNegotiationOutcome {
+    /// Handshake finished.
+    HandshakeComplete,
+    /// The accepted call ran until its session went away; the session loop reads the
+    /// transport's own ending.
+    SessionLost,
+    /// Negotiation ended without handshake.
+    ContinueSession,
+    /// The offer was discarded before any negotiation, or withdrawn before its answer.
+    OfferOver,
+    /// Session was stopped during negotiation; exit session loop.
+    SessionStopped,
+}
+
+impl IncomingNegotiationOutcome {
+    pub(in crate::internal::session) fn to_step(&self) -> SessionStep {
+        match self {
+            Self::SessionStopped => SessionStep::Stop,
+            Self::OfferOver => SessionStep::Continue,
+            _ => SessionStep::LegFinished,
+        }
+    }
+}
+
 /// Answers an offer that is over already, unless the caller itself withdrew it.
 fn refuse_over(
     io: &mut SessionIo<'_>,
@@ -480,49 +526,3 @@ async fn read_prompt_interruption(
         }
     }
 }
-
-/// What a peer's `Hello` got.
-enum ClaimedOffer {
-    /// The peer offers the room the user is in, which needs no answer from the user.
-    Room,
-    Prompting(CallId, PendingAnswer),
-    /// The user already accepted this offer on another session.
-    Accepted(CallId),
-    /// The user called this peer, which accepts its offer.
-    Crossed(CallId),
-    /// The caller has its answer.
-    Refused,
-    /// The offer was over before this session read it, so there was nothing to negotiate.
-    Over,
-    /// This session is no longer the current one for the peer.
-    StaleSession,
-}
-
-/// Outcome of [`Sessions::negotiate_incoming_call`], mapped by [`Sessions::session_inner`].
-pub(in crate::internal::session) enum IncomingNegotiationOutcome {
-    /// Handshake finished.
-    HandshakeComplete,
-    /// The accepted call ran until its session went away; the session loop reads the
-    /// transport's own ending.
-    SessionLost,
-    /// Negotiation ended without handshake.
-    ContinueSession,
-    /// The offer was discarded before any negotiation, or withdrawn before its answer.
-    OfferOver,
-    /// Session was stopped during negotiation; exit session loop.
-    SessionStopped,
-}
-
-impl IncomingNegotiationOutcome {
-    pub(in crate::internal::session) fn to_step(&self) -> SessionStep {
-        match self {
-            Self::SessionStopped => SessionStep::Stop,
-            Self::OfferOver => SessionStep::Continue,
-            _ => SessionStep::LegFinished,
-        }
-    }
-}
-
-/// How long a call offer waits for the active call with the same peer on a replaced
-/// session to end before answering Busy.
-const SUPERSEDED_CALL_RELEASE_TIMEOUT: Duration = Duration::from_secs(2);

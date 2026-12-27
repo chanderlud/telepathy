@@ -38,6 +38,12 @@ pub struct RunOptions {
     pub capture_audio_frame_indices: bool,
 }
 
+enum CommandOutcome {
+    AckOk,
+    AckErr(String),
+    Result(Value),
+}
+
 pub async fn run(opts: RunOptions) -> Result<()> {
     if opts.capture_audio_frame_indices {
         let (host, capture) = crate::test_audio::host();
@@ -341,12 +347,6 @@ async fn handle_control(hub: &Hub, command: Command) -> std::result::Result<(), 
         }
         _ => Err("not a control command".to_string()),
     }
-}
-
-enum CommandOutcome {
-    AckOk,
-    AckErr(String),
-    Result(Value),
 }
 
 async fn handle_command<H>(

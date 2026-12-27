@@ -55,8 +55,6 @@ use uuid::Uuid;
 #[cfg(target_family = "wasm")]
 use wasmtimer::tokio::timeout;
 
-type Result<T> = std::result::Result<T, Error>;
-
 /// Upper bound on how long `TelepathyHandle::end_call` will wait for the call
 /// slot to be released before returning. Long enough to absorb controller
 /// teardown latency under load, short enough that a controller stuck on a
@@ -84,6 +82,8 @@ const ALPN: &[u8] = b"telepathy/session/3";
 pub(crate) const SESSION_MAX_FRAME_LENGTH: usize = 8 * 1024 * 1024;
 /// Maximum encoded custom ringtone size sent to or accepted from a peer.
 pub(crate) const MAX_RINGTONE_LENGTH: usize = 4 * 1024 * 1024;
+
+type Result<T> = std::result::Result<T, Error>;
 
 /// The public facade. It composes the owners of each lifecycle and forwards
 /// operations to them; none of those owners receives the facade.

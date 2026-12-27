@@ -23,6 +23,165 @@ use telepathy_core::types::{CallState, CodecConfig, Contact};
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
+/// Bound for every step of the room_controller-2 reproduction. Each step
+/// completes in milliseconds; the bound only exists so a wedged controller
+/// surfaces as the test's own assertion rather than nextest's 60 s slow
+/// timeout.
+const ORPHAN_STEP_BOUND: Duration = Duration::from_secs(8);
+
+/// Thread-blocking gate in front of the room controller's `open_input`.
+///
+/// `AudioHost` is synchronous, so (like the harness `InputSampleRateGate` and
+/// `OutputOpenGate`) the gate parks the worker thread that polls the
+/// controller on a `Condvar`. Entering the gate is recorded so the test can
+/// wait on it as a positive condition instead of sleeping.
+#[derive(Clone, Default)]
+struct InputOpenGate {
+    entered: Arc<AtomicBool>,
+    entered_notify: Arc<Notify>,
+    released: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl InputOpenGate {
+    /// Parks the calling thread inside `open_input` until [`Self::release`].
+    fn wait(&self) {
+        if !self.entered.swap(true, Ordering::SeqCst) {
+            self.entered_notify.notify_one();
+        }
+        let (released, wake) = &*self.released;
+        let mut released = released.lock().unwrap();
+        while !*released {
+            released = wake.wait(released).unwrap();
+        }
+    }
+
+    fn release(&self) {
+        let (released, wake) = &*self.released;
+        *released.lock().unwrap() = true;
+        wake.notify_all();
+    }
+
+    /// Whether any controller has called `open_input` on this host.
+    fn was_entered(&self) -> bool {
+        self.entered.load(Ordering::SeqCst)
+    }
+
+    /// Resolves once an orphaned controller has parked inside `open_input`, or
+    /// once the call slot is already idle, which is what a fixed build does:
+    /// it tears the orphan down before any input is opened.
+    async fn wait_entered_or_slot_idle<H>(&self, client: &ClientHarness<H>) -> bool
+    where
+        H: AudioHost + Send + Sync + Clone + 'static,
+    {
+        let wait = async {
+            loop {
+                let entered = self.entered_notify.notified();
+                tokio::pin!(entered);
+                entered.as_mut().enable();
+                if self.entered.load(Ordering::SeqCst) {
+                    return true;
+                }
+                if call_slot(client).state == CallSlotState::Idle {
+                    return false;
+                }
+                entered.await;
+            }
+        };
+        timeout(ORPHAN_STEP_BOUND, wait).await.unwrap_or_else(|_| {
+            panic!(
+                "the orphaned controller must either enter open_input or release the slot; slot={:?}",
+                call_slot(client)
+            )
+        })
+    }
+}
+
+/// Harness host whose `open_input` parks on [`InputOpenGate`].
+///
+/// Everything else is delegated unchanged to `CallbackCapturingAudioHost`, so
+/// its `InputSampleRateGate` still parks the join inside `plan_room_capture` and its
+/// `DeviceSelectionProbe` still records device selections. The controller's
+/// `setup_input` is the only caller of `open_input` before publication, so
+/// the gate holds exactly the orphaned controller.
+#[derive(Clone)]
+struct InputOpenGatedHost {
+    inner: CallbackCapturingAudioHost,
+    input_open_gate: InputOpenGate,
+}
+
+impl AudioHost for InputOpenGatedHost {
+    type InputStream = <CallbackCapturingAudioHost as AudioHost>::InputStream;
+    type OutputStream = <CallbackCapturingAudioHost as AudioHost>::OutputStream;
+
+    fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
+        self.inner.list_all_devices()
+    }
+
+    fn input_sample_rate(&self, device_id: Option<&str>) -> Result<u32, DeviceError> {
+        self.inner.input_sample_rate(device_id)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn open_input(
+        &self,
+        device_id: Option<&str>,
+        error_callback: Option<StreamErrorCallback>,
+    ) -> Result<(impl AudioInput + Send + 'static, u32, Self::InputStream), DeviceError> {
+        self.input_open_gate.wait();
+        self.inner.open_input(device_id, error_callback)
+    }
+
+    fn open_output(
+        &self,
+        device_id: Option<&str>,
+        error_callback: Option<StreamErrorCallback>,
+    ) -> Result<(impl AudioOutput + Send + 'static, u32, Self::OutputStream), DeviceError> {
+        self.inner.open_output(device_id, error_callback)
+    }
+}
+
+/// A listener's host: every leg plays into one recording, and `open_output` parks on
+/// a gate once the test installs one.
+#[derive(Clone)]
+struct ListenerHost {
+    inner: MockAudioHost<MockAudioInput, RecordingOutput>,
+    output_gate: Arc<Mutex<Option<OutputOpenGate>>>,
+}
+
+impl AudioHost for ListenerHost {
+    type InputStream = <MockAudioHost<MockAudioInput, RecordingOutput> as AudioHost>::InputStream;
+    type OutputStream = <MockAudioHost<MockAudioInput, RecordingOutput> as AudioHost>::OutputStream;
+
+    fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
+        self.inner.list_all_devices()
+    }
+
+    fn input_sample_rate(&self, device_id: Option<&str>) -> Result<u32, DeviceError> {
+        self.inner.input_sample_rate(device_id)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn open_input(
+        &self,
+        device_id: Option<&str>,
+        error_callback: Option<StreamErrorCallback>,
+    ) -> Result<(impl AudioInput + Send + 'static, u32, Self::InputStream), DeviceError> {
+        self.inner.open_input(device_id, error_callback)
+    }
+
+    fn open_output(
+        &self,
+        device_id: Option<&str>,
+        error_callback: Option<StreamErrorCallback>,
+    ) -> Result<(impl AudioOutput + Send + 'static, u32, Self::OutputStream), DeviceError> {
+        let gate = self.output_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.wait();
+        }
+        self.inner.open_output(device_id, error_callback)
+    }
+}
+
 /// Finding `room_controller-1`
 /// (docs/findings/2026-12-01-core-race-hunt/room_controller.md#room_controller-1).
 ///
@@ -148,123 +307,6 @@ fn assert_slot_idle_after(snapshot: &CallSlotSnapshot) {
         CallSlotState::Idle,
         "the RoomCall slot must be released once the hung-up join is torn down; slot={snapshot:?}"
     );
-}
-
-/// Bound for every step of the room_controller-2 reproduction. Each step
-/// completes in milliseconds; the bound only exists so a wedged controller
-/// surfaces as the test's own assertion rather than nextest's 60 s slow
-/// timeout.
-const ORPHAN_STEP_BOUND: Duration = Duration::from_secs(8);
-
-/// Thread-blocking gate in front of the room controller's `open_input`.
-///
-/// `AudioHost` is synchronous, so (like the harness `InputSampleRateGate` and
-/// `OutputOpenGate`) the gate parks the worker thread that polls the
-/// controller on a `Condvar`. Entering the gate is recorded so the test can
-/// wait on it as a positive condition instead of sleeping.
-#[derive(Clone, Default)]
-struct InputOpenGate {
-    entered: Arc<AtomicBool>,
-    entered_notify: Arc<Notify>,
-    released: Arc<(Mutex<bool>, Condvar)>,
-}
-
-impl InputOpenGate {
-    /// Parks the calling thread inside `open_input` until [`Self::release`].
-    fn wait(&self) {
-        if !self.entered.swap(true, Ordering::SeqCst) {
-            self.entered_notify.notify_one();
-        }
-        let (released, wake) = &*self.released;
-        let mut released = released.lock().unwrap();
-        while !*released {
-            released = wake.wait(released).unwrap();
-        }
-    }
-
-    fn release(&self) {
-        let (released, wake) = &*self.released;
-        *released.lock().unwrap() = true;
-        wake.notify_all();
-    }
-
-    /// Whether any controller has called `open_input` on this host.
-    fn was_entered(&self) -> bool {
-        self.entered.load(Ordering::SeqCst)
-    }
-
-    /// Resolves once an orphaned controller has parked inside `open_input`, or
-    /// once the call slot is already idle, which is what a fixed build does:
-    /// it tears the orphan down before any input is opened.
-    async fn wait_entered_or_slot_idle<H>(&self, client: &ClientHarness<H>) -> bool
-    where
-        H: AudioHost + Send + Sync + Clone + 'static,
-    {
-        let wait = async {
-            loop {
-                let entered = self.entered_notify.notified();
-                tokio::pin!(entered);
-                entered.as_mut().enable();
-                if self.entered.load(Ordering::SeqCst) {
-                    return true;
-                }
-                if call_slot(client).state == CallSlotState::Idle {
-                    return false;
-                }
-                entered.await;
-            }
-        };
-        timeout(ORPHAN_STEP_BOUND, wait).await.unwrap_or_else(|_| {
-            panic!(
-                "the orphaned controller must either enter open_input or release the slot; slot={:?}",
-                call_slot(client)
-            )
-        })
-    }
-}
-
-/// Harness host whose `open_input` parks on [`InputOpenGate`].
-///
-/// Everything else is delegated unchanged to `CallbackCapturingAudioHost`, so
-/// its `InputSampleRateGate` still parks the join inside `plan_room_capture` and its
-/// `DeviceSelectionProbe` still records device selections. The controller's
-/// `setup_input` is the only caller of `open_input` before publication, so
-/// the gate holds exactly the orphaned controller.
-#[derive(Clone)]
-struct InputOpenGatedHost {
-    inner: CallbackCapturingAudioHost,
-    input_open_gate: InputOpenGate,
-}
-
-impl AudioHost for InputOpenGatedHost {
-    type InputStream = <CallbackCapturingAudioHost as AudioHost>::InputStream;
-    type OutputStream = <CallbackCapturingAudioHost as AudioHost>::OutputStream;
-
-    fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
-        self.inner.list_all_devices()
-    }
-
-    fn input_sample_rate(&self, device_id: Option<&str>) -> Result<u32, DeviceError> {
-        self.inner.input_sample_rate(device_id)
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    fn open_input(
-        &self,
-        device_id: Option<&str>,
-        error_callback: Option<StreamErrorCallback>,
-    ) -> Result<(impl AudioInput + Send + 'static, u32, Self::InputStream), DeviceError> {
-        self.input_open_gate.wait();
-        self.inner.open_input(device_id, error_callback)
-    }
-
-    fn open_output(
-        &self,
-        device_id: Option<&str>,
-        error_callback: Option<StreamErrorCallback>,
-    ) -> Result<(impl AudioOutput + Send + 'static, u32, Self::OutputStream), DeviceError> {
-        self.inner.open_output(device_id, error_callback)
-    }
 }
 
 fn call_slot<H>(client: &ClientHarness<H>) -> CallSlotSnapshot
@@ -457,6 +499,7 @@ async fn race_room_controller_dropped_pre_spawn_join_leaks_room_call_slot() {
         "a retry after the dropped join must acquire the slot (CallAlreadyActive means the slot leaked); slot_after_retry={slot_after_retry:?}"
     );
 }
+
 /// Finding room_controller-3 (post-spawn variant): shutdown never returns while
 /// a room controller is parked inside setup_input.
 ///
@@ -923,48 +966,6 @@ async fn roomx_03_a_session_replaced_while_its_speaker_opens_is_not_admitted() {
     member.telepathy.shutdown().await;
     local.telepathy.shutdown().await;
     assert_eq!(admitted, 0, "the replaced session was admitted");
-}
-
-/// A listener's host: every leg plays into one recording, and `open_output` parks on
-/// a gate once the test installs one.
-#[derive(Clone)]
-struct ListenerHost {
-    inner: MockAudioHost<MockAudioInput, RecordingOutput>,
-    output_gate: Arc<Mutex<Option<OutputOpenGate>>>,
-}
-
-impl AudioHost for ListenerHost {
-    type InputStream = <MockAudioHost<MockAudioInput, RecordingOutput> as AudioHost>::InputStream;
-    type OutputStream = <MockAudioHost<MockAudioInput, RecordingOutput> as AudioHost>::OutputStream;
-
-    fn list_all_devices(&self) -> Result<AudioDeviceList, DeviceError> {
-        self.inner.list_all_devices()
-    }
-
-    fn input_sample_rate(&self, device_id: Option<&str>) -> Result<u32, DeviceError> {
-        self.inner.input_sample_rate(device_id)
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    fn open_input(
-        &self,
-        device_id: Option<&str>,
-        error_callback: Option<StreamErrorCallback>,
-    ) -> Result<(impl AudioInput + Send + 'static, u32, Self::InputStream), DeviceError> {
-        self.inner.open_input(device_id, error_callback)
-    }
-
-    fn open_output(
-        &self,
-        device_id: Option<&str>,
-        error_callback: Option<StreamErrorCallback>,
-    ) -> Result<(impl AudioOutput + Send + 'static, u32, Self::OutputStream), DeviceError> {
-        let gate = self.output_gate.lock().unwrap().clone();
-        if let Some(gate) = gate {
-            gate.wait();
-        }
-        self.inner.open_output(device_id, error_callback)
-    }
 }
 
 /// A member that leaves the room and rejoins it on the same session gets a new leg on

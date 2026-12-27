@@ -46,18 +46,6 @@ enum WorkerExit {
     Room(RoomDialEvent),
 }
 
-/// The next incoming connection, taken once there is room for its handshake.
-async fn next_incoming(
-    endpoint: &Endpoint,
-    handshakes: &Arc<Semaphore>,
-) -> (OwnedSemaphorePermit, Option<Incoming>) {
-    let handshake = Arc::clone(handshakes)
-        .acquire_owned()
-        .await
-        .expect("nothing closes the semaphore");
-    (handshake, endpoint.accept().await)
-}
-
 /// A direct dial whose worker has not exited.
 struct RunningDial {
     /// The attempt the worker completes when it exits.
@@ -385,4 +373,16 @@ where
         debug!(event = "endpoint_closed");
         result
     }
+}
+
+/// The next incoming connection, taken once there is room for its handshake.
+async fn next_incoming(
+    endpoint: &Endpoint,
+    handshakes: &Arc<Semaphore>,
+) -> (OwnedSemaphorePermit, Option<Incoming>) {
+    let handshake = Arc::clone(handshakes)
+        .acquire_owned()
+        .await
+        .expect("nothing closes the semaphore");
+    (handshake, endpoint.accept().await)
 }

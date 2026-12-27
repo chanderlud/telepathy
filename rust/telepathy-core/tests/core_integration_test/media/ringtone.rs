@@ -6,6 +6,10 @@ use std::path::PathBuf;
 use telepathy_audio::FRAME_SIZE;
 use telepathy_core::player::load_ringtone;
 
+/// The chunks the player accepts (`MAX_DECODED_SEA_FRAMES` in `player.rs`). A chunk of a
+/// mono file holds `FRAME_SIZE` samples.
+const LONGEST_PLAYABLE: usize = 6_000;
+
 struct ScratchDir(PathBuf);
 
 impl ScratchDir {
@@ -78,10 +82,6 @@ async fn converting_a_ringtone_leaves_the_working_directory_alone() {
         "the conversion added a file to the working directory"
     );
 }
-
-/// The chunks the player accepts (`MAX_DECODED_SEA_FRAMES` in `player.rs`). A chunk of a
-/// mono file holds `FRAME_SIZE` samples.
-const LONGEST_PLAYABLE: usize = 6_000;
 
 /// A contact that cannot play the ringtone rings with the default sound, and the user who
 /// chose it would never know.

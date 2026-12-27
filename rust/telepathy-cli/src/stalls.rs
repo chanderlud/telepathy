@@ -102,12 +102,6 @@ impl Gate {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 /// Armed stalls, shared by the callbacks, the audio host and the command loop.
 #[derive(Clone)]
 pub struct Stalls {
@@ -256,6 +250,12 @@ impl<H: AudioHost> AudioHost for StallingAudioHost<H> {
     ) -> Result<(impl AudioOutput + Send + 'static, u32, Self::OutputStream), DeviceError> {
         self.inner.open_output(device_id, error_callback)
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(test)]
