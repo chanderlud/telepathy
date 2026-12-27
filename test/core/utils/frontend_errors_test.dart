@@ -116,4 +116,31 @@ void main() {
     expect(recorded, isEmpty);
     expect(previousFlutterErrors, hasLength(1));
   });
+
+  test('restoring puts back the handler of uncaught errors too', () {
+    restore();
+    restore = () {};
+
+    final bool handled = PlatformDispatcher.instance.onError!(
+        StateError('late'), StackTrace.empty);
+
+    expect(handled, isTrue, reason: 'the stand-in handles every error');
+    expect(previousPlatformErrors, hasLength(1));
+    expect(recorded, isEmpty);
+  });
+
+  test('an uncaught error that nothing handled before stays unhandled', () {
+    restore();
+    PlatformDispatcher.instance.onError = null;
+    restore = reportFrontendErrorsTo(
+        (level, message) => recorded.add((level, message)));
+
+    final bool handled = PlatformDispatcher.instance.onError!(
+        StateError('device lost'), StackTrace.empty);
+
+    expect(handled, isFalse,
+        reason: 'the platform still treats the error as fatal');
+    expect(recorded.single.$1, FrontendLogLevel.error);
+    expect(recorded.single.$2, contains('device lost'));
+  });
 }

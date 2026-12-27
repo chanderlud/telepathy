@@ -1,6 +1,7 @@
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:telepathy/core/utils/console.dart';
 import 'package:telepathy/core/utils/update_checker.dart';
 
 void main() {
@@ -64,6 +65,57 @@ void main() {
       expect(result.failed, isTrue);
       expect(result.availableVersion, isNull);
     });
+
+    test('says what went wrong, and logs it', () async {
+      Future<String?> errorFor(http.Client client) async {
+        final result = await UpdateChecker(
+          client: client,
+          installedVersion: () async => '2.8.1',
+        ).check();
+        expect(result.availableVersion, isNull);
+        return result.error;
+      }
+
+      expect(
+          await errorFor(
+              MockClient((_) async => http.Response('rate limited', 403))),
+          'GitHub API returned HTTP 403');
+      expect(
+          await errorFor(MockClient(
+              (_) async => http.Response('{"tag_name":"v9.0.0"}', 500))),
+          'GitHub API returned HTTP 500',
+          reason: 'the body of an error is not read as a release');
+      expect(
+          await errorFor(
+              MockClient((_) async => http.Response('["v9.0.0"]', 200))),
+          'GitHub API returned an unexpected response');
+      expect(
+          await errorFor(
+              MockClient((_) async => http.Response('{"tag_name":9}', 200))),
+          'GitHub release data has no version');
+      expect(
+          await errorFor(MockClient(
+              (_) async => throw http.ClientException('no route to host'))),
+          startsWith('Update check failed: '));
+
+      expect(
+          console.logs.where((Log log) =>
+              log.type == 'warning' &&
+              log.message == 'GitHub release data has no version'),
+          isNotEmpty);
+    });
+
+    test('leaves a client it was given open', () async {
+      final _ClosingClient client = _ClosingClient();
+
+      final result = await UpdateChecker(
+        client: client,
+        installedVersion: () async => '2.8.1',
+      ).check();
+
+      expect(result.availableVersion, 'v2.9.0');
+      expect(client.closed, isFalse);
+    });
   });
 
   group('UpdateChecker.isNewerVersion', () {
@@ -85,5 +137,25 @@ void main() {
       expect(UpdateChecker.isNewerVersion('v2.8.2-beta.1', '2.8.1'), isTrue);
       expect(UpdateChecker.isNewerVersion('release', '0.0.0'), isFalse);
     });
+
+    test('reads a version with or without its v, in either case', () {
+      expect(UpdateChecker.isNewerVersion('V2.9.0', '2.8.1'), isTrue);
+      expect(UpdateChecker.isNewerVersion('2.9.0', 'v2.8.1'), isTrue);
+      expect(UpdateChecker.isNewerVersion('v2.8.1', 'V2.9.0'), isFalse);
+      expect(UpdateChecker.isNewerVersion('2.10.0', '2.9.9'), isTrue,
+          reason: 'segments compare as numbers');
+    });
   });
+}
+
+class _ClosingClient extends http.BaseClient {
+  bool closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async =>
+      http.StreamedResponse(
+          Stream<List<int>>.value('{"tag_name":"v2.9.0"}'.codeUnits), 200);
+
+  @override
+  void close() => closed = true;
 }
