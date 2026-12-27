@@ -1,10 +1,10 @@
 # Privacy Policy
 
-**Effective [DATE]**
+**Effective December 27, 2026**
 
 Telepathy is an app for calling, messaging and sharing files directly with people you choose. It is made by Chander Luderman Miller, an independent developer in the United States ("we" in this policy).
 
-This policy covers the Telepathy apps we publish from version [VERSION], the web app at [app.telepathy.nexus](https://app.telepathy.nexus/) and the website at [telepathy.nexus](https://telepathy.nexus/). Someone else's copy of Telepathy may work differently.
+This policy covers the Telepathy apps we publish, the web app at [app.telepathy.nexus](https://app.telepathy.nexus/) and the website at [telepathy.nexus](https://telepathy.nexus/). It describes the versions after 2.10.0. Version 2.10.0 and earlier [work differently in a few ways](#older-versions), and so may someone else's copy of Telepathy.
 
 ## The short version
 
@@ -119,6 +119,17 @@ Telepathy is for people aged 13 or older. If the law where you live sets a highe
 Encryption protects what you send while it travels. It doesn't protect you from a stolen or infected device, or from someone pretending to be a person you know. Check a new contact's Peer ID with them in another way before you trust it.
 
 To report a security problem, follow the [security policy](https://github.com/chanderlud/telepathy/blob/master/SECURITY.md).
+
+## Older versions
+
+In version 2.10.0 and earlier:
+
+- Someone who has your Peer ID may be able to learn your IP address by trying to connect, even if you never added them. This doesn't affect the web app.
+- Files people send you are saved without a limit.
+- Log files on a computer stay until you delete them.
+- The web app also asks GitHub whether a new version is out. It loads fonts for emoji and some alphabets from Google, which can see your IP address, that you use Telepathy and which fonts you need.
+
+Update Telepathy to change this. We update the web app for you.
 
 ## Changes
 

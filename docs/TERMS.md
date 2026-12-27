@@ -1,6 +1,6 @@
 # Terms of Service
 
-**Effective [DATE]**
+**Effective December 27, 2026**
 
 These terms are an agreement between you and Chander Luderman Miller ("we"), who makes Telepathy. They cover the Telepathy apps we publish, including the [web app](https://app.telepathy.nexus/).
 
@@ -114,7 +114,7 @@ We'll post changes here and update the date at the top. Before an important chan
 
 ## Law
 
-The laws of [STATE], United States, apply to these terms. If you are a consumer, you also keep the protections of the law where you live. If a court can't enforce part of these terms, the rest still applies.
+The laws of the State of Washington, United States, apply to these terms. If you are a consumer, you also keep the protections of the law where you live. If a court can't enforce part of these terms, the rest still applies.
 
 ## Contact
 
