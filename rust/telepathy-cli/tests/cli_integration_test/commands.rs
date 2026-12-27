@@ -2,7 +2,7 @@
 //! docs/findings/2026-12-18-network-race-audit/ (cli-system.md and cli-system-2.md).
 
 use crate::harness::{COMMAND_BOUND, Cli, STARTUP_BOUND, ack_ok, acks};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::process::ExitStatus;
 use std::time::Duration;
 
@@ -207,4 +207,30 @@ fn a_command_without_arguments_takes_an_empty_args_object() {
     assert_eq!(ack["ok"], true, "shutdown was refused: {ack}");
     let (status, _) = cli.collect_until_exit(COMMAND_BOUND);
     assert!(status.as_ref().is_some_and(ExitStatus::success));
+}
+
+#[test]
+fn a_line_that_is_not_utf8_is_refused_and_the_next_command_runs() {
+    let mut cli = Cli::spawn();
+    cli.wait_for_ready();
+
+    // A Latin-1 "é" inside an otherwise valid command.
+    cli.send_bytes(b"{\"id\":\"caf\xe9\",\"cmd\":\"list_devices\"}\n");
+    cli.send(json!({"id": "devices-after-bad-line", "cmd": "list_devices"}));
+
+    let refused = cli.wait_for("the error for the bad line", REPLY_BOUND, |value| {
+        value["type"] == "error"
+    });
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("UTF-8")),
+        "the error names the encoding: {refused}"
+    );
+    assert_eq!(refused["id"], Value::Null);
+    let reply = cli.wait_for("the reply after the bad line", REPLY_BOUND, |value| {
+        value["id"] == "devices-after-bad-line"
+    });
+    assert_eq!(reply["kind"], "result", "the next command failed: {reply}");
+    cli.shutdown();
 }

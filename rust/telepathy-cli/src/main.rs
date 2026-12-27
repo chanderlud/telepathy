@@ -8,6 +8,7 @@
 mod callbacks;
 mod commands;
 mod events;
+mod input;
 mod output;
 mod runner;
 mod stalls;

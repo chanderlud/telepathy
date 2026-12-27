@@ -1,13 +1,13 @@
 use crate::callbacks::Hub;
 use crate::commands::{Command, Envelope};
 use crate::events::Event;
+use crate::input::{InputLine, read_line};
 use crate::output::{OutputLine, spawn_writer};
 use crate::stalls::StallingAudioHost;
 use crate::test_audio::FrameCapture;
 use anyhow::{Context, Result};
 use base64::Engine;
 use serde_json::{Value, json};
-use std::io::BufRead;
 use std::sync::Arc;
 use telepathy_audio::devices::{
     AudioHost, CpalAudioHost, MockAudioHost, MockAudioInput, MockAudioOutput,
@@ -241,9 +241,10 @@ fn spawn_command_dispatcher(
     hub: Hub,
     output_tx: UnboundedSender<OutputLine>,
 ) -> (UnboundedReceiver<Envelope>, JoinHandle<()>) {
-    let (line_tx, mut line_rx) = unbounded_channel::<std::io::Result<String>>();
+    let (line_tx, mut line_rx) = unbounded_channel::<std::io::Result<InputLine>>();
     std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
+        let mut stdin = std::io::stdin().lock();
+        while let Some(line) = read_line(&mut stdin).transpose() {
             let failed = line.is_err();
             if line_tx.send(line).is_err() || failed {
                 break;
@@ -255,7 +256,17 @@ fn spawn_command_dispatcher(
     let dispatcher = tokio::spawn(async move {
         while let Some(line) = line_rx.recv().await {
             let line = match line {
-                Ok(line) => line,
+                Ok(InputLine::Text(line)) => line,
+                Ok(InputLine::NotUtf8) => {
+                    send_event(
+                        &output_tx,
+                        Event::Error {
+                            id: None,
+                            message: "invalid command: the line is not valid UTF-8".to_string(),
+                        },
+                    );
+                    continue;
+                }
                 Err(err) => {
                     send_event(
                         &output_tx,

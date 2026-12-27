@@ -323,8 +323,10 @@ when the CLI exits is aborted and may have no completion event.
 
 #### `error`
 
-Emitted for invalid JSON, invalid envelopes without a string request id,
-stdin errors, and startup failures. These events carry `id: null`.
+Emitted for invalid JSON, lines that are not valid UTF-8, invalid envelopes
+without a string request id, stdin errors, and startup failures. These events
+carry `id: null`. The CLI keeps reading commands after a line it refused. A
+stdin error ends the input, as closing stdin does.
 
 ```json
 {"kind":"event","type":"error","id":null,"message":"<string>"}

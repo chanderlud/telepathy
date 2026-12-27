@@ -89,6 +89,12 @@ impl Cli {
         self.stdin.flush().expect("flush command");
     }
 
+    /// Writes `bytes` as they are, without a line ending.
+    pub(crate) fn send_bytes(&mut self, bytes: &[u8]) {
+        self.stdin.write_all(bytes).expect("write bytes");
+        self.stdin.flush().expect("flush bytes");
+    }
+
     fn parse(line: &str) -> Value {
         serde_json::from_str(line)
             .unwrap_or_else(|error| panic!("CLI printed non-JSON output {line:?}: {error}"))
