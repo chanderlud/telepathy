@@ -229,20 +229,21 @@ class _ScreenshareSettingsState extends State<ScreenshareSettings> {
                               framerate: _temporaryConfig!.framerate,
                               height: _temporaryConfig!.height);
                     } on DartError catch (e) {
+                      // The check can outlast the page.
+                      if (!context.mounted) return;
                       setState(() {
                         _loading = false;
                       });
 
-                      if (context.mounted) {
-                        showErrorDialog(
-                            context, 'Error in Encoder Selection', e.message);
-                      }
+                      showErrorDialog(
+                          context, 'Error in Encoder Selection', e.message);
 
                       return;
                     }
 
                     unawaited(
                         networkSettingsController.saveScreenshareConfig());
+                    if (!context.mounted) return;
                     setState(() {
                       _temporaryConfig = null;
                       _loading = false;

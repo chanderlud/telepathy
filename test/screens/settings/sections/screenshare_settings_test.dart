@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -33,6 +37,33 @@ class _Config extends Fake implements ScreenshareConfig {
 
   @override
   Future<RecordingConfig?> recordingConfig() async => null;
+}
+
+/// A configuration the backend checks slowly, and can refuse.
+class _SavingConfig extends _Config {
+  _SavingConfig() : super(<String>['gdigrab', 'ddagrab']);
+
+  /// The values of each save: encoder, device, bitrate, framerate, height.
+  final List<(String, String, int, int, int?)> saved =
+      <(String, String, int, int, int?)>[];
+  Completer<void>? verifying;
+  DartError? refusal;
+
+  @override
+  Future<void> updateRecordingConfig({
+    required String encoder,
+    required String device,
+    required int bitrate,
+    required int framerate,
+    int? height,
+  }) async {
+    saved.add((encoder, device, bitrate, framerate, height));
+    await verifying?.future;
+    if (refusal case final DartError error) throw error;
+  }
+
+  @override
+  Uint8List toBytes() => Uint8List.fromList(<int>[saved.length, 60]);
 }
 
 void main() {
@@ -107,5 +138,113 @@ void main() {
     expect(semanticsLabelled('Capture Device'), isSemantics(value: 'ddagrab'));
     expect(semanticsLabelled('Framerate (FPS)'), isSemantics(value: '60 FPS'),
         reason: 'changing the device keeps the chosen framerate');
+  });
+
+  group('Save', () {
+    late _SavingConfig config;
+    final Finder save = buttonOf(find.text('Save'));
+
+    Future<void> open(WidgetTester tester) async {
+      SharedPreferencesAsyncPlatform.instance =
+          InMemorySharedPreferencesAsync.empty();
+      addTearDown(() => SharedPreferencesAsyncPlatform.instance = null);
+      config = _SavingConfig();
+      final settings =
+          NetworkSettingsController(options: SharedPreferencesAsync())
+            ..screenshareConfig = config;
+      await pumpPageInShell(
+        tester,
+        const ScreenshareSettings(constraints: BoxConstraints(maxWidth: 650)),
+        providers: [ChangeNotifierProvider.value(value: settings)],
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(buttonOf(find.text('30 FPS')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('60 FPS').hitTestable());
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('hands the chosen values to the backend and stores them',
+        (tester) async {
+      await open(tester);
+      config.verifying = Completer<void>();
+
+      await tester.tap(save);
+      await tester.pump();
+      expect(find.text('Verifying'), findsOneWidget);
+      expect(tester.getSemantics(buttonOf(find.text('Verifying'))),
+          isEnabledControl(false),
+          reason: 'one check at a time');
+      expect(config.saved, [('h264', 'gdigrab', 2000000, 60, null)]);
+      expect(
+          await SharedPreferencesAsync().getString('screenshareConfigBuffer'),
+          isNull,
+          reason: 'nothing is stored before the backend took the values');
+
+      config.verifying!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('Verifying'), findsNothing);
+      expect(tester.getSemantics(save), isEnabledControl(false),
+          reason: 'nothing is left to save');
+      expect(
+          await SharedPreferencesAsync().getString('screenshareConfigBuffer'),
+          base64Encode(<int>[1, 60]));
+      expect(semanticsLabelled('Framerate (FPS)'), isSemantics(value: '30 FPS'),
+          reason: 'the form shows what the backend reports again');
+    });
+
+    testWidgets('says why the backend refused, and can be pressed again',
+        (tester) async {
+      await open(tester);
+      config.refusal =
+          const DartError(message: 'h264 cannot encode 60 FPS on this GPU');
+
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Error in Encoder Selection'), findsOneWidget);
+      expect(
+          find.text('h264 cannot encode 60 FPS on this GPU'), findsOneWidget);
+      expect(
+          await SharedPreferencesAsync().getString('screenshareConfigBuffer'),
+          isNull);
+      await tester.tap(buttonOf(find.text('Close')));
+      await tester.pumpAndSettle();
+      expect(tester.getSemantics(save), isEnabledControl(true));
+      expect(semanticsLabelled('Framerate (FPS)'), isSemantics(value: '60 FPS'),
+          reason: 'the choice is kept for another try');
+
+      config.refusal = null;
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(config.saved, hasLength(2));
+      expect(
+          await SharedPreferencesAsync().getString('screenshareConfigBuffer'),
+          base64Encode(<int>[2, 60]));
+    });
+
+    for (final bool refused in <bool>[false, true]) {
+      testWidgets(
+          'that is ${refused ? 'refused' : 'taken'} after the page closed '
+          'leaves the next page alone', (tester) async {
+        await open(tester);
+        config.verifying = Completer<void>();
+        await tester.tap(save);
+        await tester.pump();
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        if (refused) {
+          config.refusal = const DartError(message: 'no such encoder');
+        }
+        config.verifying!.complete();
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(
+            await SharedPreferencesAsync().getString('screenshareConfigBuffer'),
+            refused ? isNull : base64Encode(<int>[1, 60]),
+            reason: 'what the backend took is stored, page or no page');
+      });
+    }
   });
 }
