@@ -175,10 +175,10 @@ void main() {
         ..writeAsBytesSync(silentWav(samples: 4800));
     });
 
-    /// Lets the pending operations get as far as the slow disk allows.
-    Future<void> settle() async {
-      for (int i = 0; i < 20; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
+    /// Returns once the first change waits for the slow disk.
+    Future<void> firstChangeWaits() async {
+      while (platform.waiting == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
       }
     }
 
@@ -204,11 +204,16 @@ void main() {
       platform.hold();
       final Future<void> first =
           preferences.selectCustomRingtone(wav.path, telepathy);
-      await settle();
-      expect(platform.waiting, 1);
+      await firstChangeWaits();
       final Future<void> second =
           preferences.selectCustomRingtone(longer.path, telepathy);
-      await settle();
+      // Long enough for the second selection to convert its file and reach
+      // the disk, if nothing held it back.
+      for (int i = 0; i < 300 && platform.waiting == 1; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      expect(platform.waiting, 1,
+          reason: 'the second selection waits for the first');
 
       platform.release();
       await Future.wait(<Future<void>>[first, second]);
@@ -223,9 +228,9 @@ void main() {
       platform.hold();
       final Future<void> selection =
           preferences.selectCustomRingtone(wav.path, telepathy);
-      await settle();
+      await firstChangeWaits();
       final Future<void> removal = preferences.clearCustomRingtone(telepathy);
-      await settle();
+      await pumpEventQueue();
 
       platform.release();
       await Future.wait(<Future<void>>[selection, removal]);
