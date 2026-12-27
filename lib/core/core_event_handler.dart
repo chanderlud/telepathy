@@ -83,7 +83,10 @@ class CoreEventHandler {
 
   /// Closes the prompt of an offer that ended.
   void _incomingCallClosed(int promptId) {
-    _promptClosed[promptId]?.complete();
+    final Completer<void>? closed = _promptClosed[promptId];
+    // The offer stays listed until its prompt has closed, so the backend can
+    // report its end again meanwhile.
+    if (closed != null && !closed.isCompleted) closed.complete();
   }
 
   Future<void> _callState(int callId, CallState state) async {

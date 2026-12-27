@@ -244,6 +244,25 @@ void main() {
     expect(state.callLifecycle, CallLifecycle.active);
   });
 
+  testWidgets('an offer that is reported as ended twice is declined once',
+      (WidgetTester tester) async {
+    await open(tester);
+    final ringtone = Completer<ByteData?>();
+    stubRootBundle((String key) =>
+        key.contains('incoming') ? ringtone.future : emptyAsset(key));
+    await ring(tester, 7);
+
+    // The prompt still waits for its ringtone, so the offer is still listed.
+    await events.handle(const CoreEvent.incomingCallClosed(promptId: 7));
+    await events.handle(const CoreEvent.incomingCallClosed(promptId: 7));
+
+    ringtone.complete(ByteData(0));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TpButton, 'Accept'), findsNothing);
+    expect(telepathy.answers, <(int, bool)>[(7, false)]);
+    expect(state.callLifecycle, CallLifecycle.idle);
+  });
+
   testWidgets('a room shows who is there', (WidgetTester tester) async {
     await open(tester);
     state.setPendingRoom(
