@@ -402,10 +402,9 @@ pub(crate) async fn audio_output(
                     short_datagrams += 1;
                 } else {
                     let sequence_number = message.get_u32();
-                    let inserted = jitter.insert_audio(sequence_number, message, Instant::now());
-                    if !inserted {
-                        loss.fetch_add(FRAME_SIZE, Relaxed);
-                    }
+                    // A refused packet is no further loss. It was played already, or its
+                    // gap was counted when its turn came.
+                    jitter.insert_audio(sequence_number, message, Instant::now());
                 }
             }
             Err(error) => {
@@ -456,6 +455,7 @@ fn seq_before(a: u32, b: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::internal::video::call::tests::iroh_pair;
 
     /// Older versions of the app read these bytes.
     #[test]
@@ -496,5 +496,63 @@ mod tests {
         jitter.reset_after_keepalive(80);
 
         assert!(jitter.insert_audio(81, Bytes::from_static(b"fresh call"), Instant::now()));
+    }
+
+    fn audio(seq: u32) -> Bytes {
+        Bytes::copy_from_slice(&seq.to_be_bytes())
+    }
+
+    #[tokio::test]
+    async fn packets_that_are_not_played_count_as_lost_once() {
+        // At this rate a frame takes 100 ms and playout starts after 500 ms, so that the
+        // packets of one burst arrive together on a busy machine.
+        const SAMPLE_RATE: u32 = 4_800;
+        let (_client, _server, connection, peer) = iroh_pair().await;
+        let (sender, played) = kanal::unbounded();
+        let played = played.to_async();
+        let cancel = CancellationToken::new();
+        let loss = Arc::new(AtomicUsize::new(0));
+        let output = tokio::spawn(audio_output(
+            sender,
+            connection,
+            cancel.clone(),
+            loss.clone(),
+            SAMPLE_RATE,
+        ));
+        let send = |datagram: &[u8]| {
+            peer.send_datagram(Bytes::copy_from_slice(datagram))
+                .unwrap()
+        };
+        let send_audio = |seq: u32| {
+            send(&prepare_packet(&audio(seq), seq, false));
+        };
+
+        // Packet 11 is missing. Packet 12 arrives twice, and neither are the two short
+        // datagrams audio.
+        send(&[]);
+        send(&[0; HEADER_SIZE - 1]);
+        for seq in [10, 12, 12] {
+            send_audio(seq);
+        }
+        assert_eq!(played.recv().await.unwrap(), audio(10));
+        assert_eq!(played.recv().await.unwrap(), audio(12));
+        assert_eq!(loss.load(Relaxed), FRAME_SIZE);
+
+        // Packet 11 comes too late, and the others were played.
+        for seq in [11, 10, 12, 13] {
+            send_audio(seq);
+        }
+        assert_eq!(played.recv().await.unwrap(), audio(13));
+        assert_eq!(loss.load(Relaxed), FRAME_SIZE);
+
+        // A keepalive for 20 makes what came before it obsolete.
+        send(&prepare_packet(&[KEEP_ALIVE_TAG], 20, true));
+        for seq in [19, 20] {
+            send_audio(seq);
+        }
+        assert_eq!(played.recv().await.unwrap(), audio(20));
+
+        cancel.cancel();
+        output.await.unwrap().unwrap();
     }
 }
