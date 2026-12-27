@@ -443,6 +443,78 @@ mod tests {
     }
 
     #[test]
+    fn from_error_maps_an_unresponsive_frontend() {
+        let error: Error = ErrorKind::FrontendUnresponsive.into();
+        assert_eq!(
+            CallEndMessage::from_error(&error).into_string(),
+            CALL_END_FRONTEND_UNRESPONSIVE
+        );
+    }
+
+    /// What the session loop, the goodbye reason and the end of a call decide on.
+    #[test]
+    fn an_error_is_classified_by_its_kind() {
+        let stream_error = |direction| {
+            AudioStreamError::new(direction, "xrun".to_string(), Arc::default()).into_error_kind()
+        };
+        // (kind, ends the session, a stopped session, an audio failure)
+        let cases = [
+            (ErrorKind::TransportSend, true, false, false),
+            (ErrorKind::TransportRecv, true, false, false),
+            (ErrorKind::SessionStopped, false, true, false),
+            (
+                stream_error(AudioStreamDirection::Input),
+                false,
+                false,
+                true,
+            ),
+            (
+                stream_error(AudioStreamDirection::Output),
+                false,
+                false,
+                true,
+            ),
+            (ErrorKind::FrontendUnresponsive, false, false, false),
+            (ErrorKind::NoActiveCall, false, false, false),
+        ];
+        for (kind, critical, stopped, audio) in cases {
+            let error: Error = kind.into();
+            assert_eq!(error.is_session_critical(), critical, "{error:?}");
+            assert_eq!(error.is_session_stopped(), stopped, "{error:?}");
+            assert_eq!(error.is_audio_error(), audio, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn an_error_prints_what_went_wrong() {
+        let cases = [
+            (ErrorKind::SessionStopped, "Session stopped"),
+            (ErrorKind::NoActiveCall, "No active call with this contact"),
+            (
+                ErrorKind::AudioInputStream("xrun".to_string()),
+                "Input stream error: xrun",
+            ),
+            (ErrorKind::TransportSend, "Transport failed on send"),
+        ];
+        for (kind, text) in cases {
+            assert_eq!(Error::from(kind).to_string(), text);
+        }
+    }
+
+    #[test]
+    fn a_stream_error_is_retired_with_its_stream() {
+        let retired = Arc::new(AtomicBool::new(false));
+        let error = AudioStreamError::new(
+            AudioStreamDirection::Output,
+            "device unplugged".to_string(),
+            Arc::clone(&retired),
+        );
+        assert!(!error.is_retired());
+        retired.store(true, Relaxed);
+        assert!(error.is_retired());
+    }
+
+    #[test]
     fn from_error_maps_call_already_active() {
         let error: Error = ErrorKind::CallAlreadyActive.into();
         assert_eq!(
