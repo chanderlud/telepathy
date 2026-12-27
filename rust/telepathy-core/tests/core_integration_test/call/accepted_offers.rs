@@ -1057,6 +1057,24 @@ async fn a_hang_up_during_setup_declines_the_accepted_offer() {
     call.shut_down().await;
 }
 
+/// The caller moved on to another offer without withdrawing the first one, as a caller
+/// does whose negotiation failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn ms_calls_03_an_offer_that_follows_an_open_prompt_asks_the_user() {
+    let mut call = ScriptedCall::connected().await;
+    call.send(ScriptedControl::hello(OFFER)).await;
+    call.prompts.wait_opened().await;
+
+    let next_offer = OFFER + 1;
+    call.send(ScriptedControl::hello(next_offer)).await;
+
+    call.prompts.wait_cancelled().await;
+    call.prompts.wait_opened_count(2).await;
+    call.accept_offer(next_offer).await;
+    assert_eq!(call.ends_heard(), 0);
+    call.shut_down().await;
+}
+
 /// The new session has taken the accepted offer over when the user hangs up.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hang_up_during_setup_declines_the_offer_a_new_session_took_over() {

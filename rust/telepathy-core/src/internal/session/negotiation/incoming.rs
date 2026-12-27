@@ -189,6 +189,12 @@ where
                 };
                 outcome.leave(session_lost);
                 let message = message?;
+                // The caller moved on to another offer without withdrawing this one. The
+                // session negotiates that offer next.
+                if matches!(message, ProtocolMessage::Hello { .. }) {
+                    io.recv.put_back(message);
+                    return Ok(Some(IncomingNegotiationOutcome::ContinueSession));
+                }
                 if !matches!(message, ProtocolMessage::Withdraw { .. })
                     && io.state.unexpected_messages.may_log()
                 {
