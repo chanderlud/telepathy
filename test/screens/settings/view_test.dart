@@ -94,6 +94,25 @@ void main() {
     expect(find.byType(SettingsMenu), findsOneWidget);
   });
 
+  testWidgets('a page exactly 600 px wide has the narrow menu',
+      (WidgetTester tester) async {
+    await _pumpSettingsPage(tester, maxWidth: 600);
+    expect(find.byType(SettingsMenu), findsNothing);
+    expect(tester.getTopLeft(find.text('Primary Color')).dx, lessThan(200),
+        reason: 'no room is kept for a menu that is closed');
+
+    await _openMenu(tester);
+    expect(find.byType(SettingsMenu), findsOneWidget);
+
+    await tester.tap(find.text('Audio & Video'));
+    await tester.pumpAndSettle();
+    expect(find.text('Audio Options'), findsOneWidget);
+
+    await tester.tapAt(const Offset(850, 800));
+    await tester.pump();
+    expect(find.byType(SettingsMenu), findsNothing);
+  });
+
   testWidgets('menu items report selection and switch sections by keyboard',
       (WidgetTester tester) async {
     await _pumpSettingsPage(tester, maxWidth: 700);
