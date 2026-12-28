@@ -45,7 +45,13 @@ fn main() -> Result<()> {
         .init();
 
     let args = parse_args(std::env::args().collect())?;
-    build_runtime(args.worker_threads)?.block_on(runner::run(args.run))
+    let runtime = build_runtime(args.worker_threads)?;
+    let result = runtime.block_on(runner::run(args.run));
+    if result.is_err() {
+        // Dropping the runtime would wait for a write to stdout that nobody reads.
+        runtime.shutdown_background();
+    }
+    result
 }
 
 fn build_runtime(worker_threads: usize) -> Result<tokio::runtime::Runtime> {

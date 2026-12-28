@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use base64::Engine;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::time::Duration;
 use telepathy_audio::devices::{
     AudioHost, CpalAudioHost, MockAudioHost, MockAudioInput, MockAudioOutput,
 };
@@ -22,6 +23,8 @@ use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, JoinSet};
 
 const MAX_PARSE_LINE_LEN: usize = 240;
+/// How long the remaining output gets after a second SIGINT.
+const INTERRUPTED_OUTPUT_GRACE: Duration = Duration::from_secs(1);
 
 type SharedTelepathy<H> = Arc<TelepathyHandle<StallingAudioHost<H>>>;
 
@@ -128,9 +131,15 @@ where
     let (mut commands, dispatcher) = spawn_command_dispatcher(hub.clone(), output_tx.clone());
     let mut audio_tests = JoinSet::new();
     let mut closed_output = None;
+    // Kept across the waits below, so that a SIGINT between two of them is not lost.
+    let mut interrupted = std::pin::pin!(tokio::signal::ctrl_c());
+    let mut interrupted_twice = false;
     let stopped_early = tokio::select! {
         // Keep polling SIGINT through command execution and shutdown.
-        sig = tokio::signal::ctrl_c() => sig.is_ok(),
+        sig = &mut interrupted => {
+            interrupted.set(tokio::signal::ctrl_c());
+            sig.is_ok()
+        }
         // The writer only ends this early when stdout is closed. Nobody can read a
         // reply then, so stop as for SIGINT.
         written = &mut writer => {
@@ -195,7 +204,7 @@ where
         audio_tests.abort_all();
         tokio::select! {
             _ = async { telepathy.shutdown().await } => {}
-            _ = tokio::signal::ctrl_c() => {}
+            _ = &mut interrupted => interrupted_twice = true,
         }
     }
 
@@ -213,9 +222,22 @@ where
     drop(telepathy);
     drop(hub);
     drop(output_tx);
+    // A slow reader gets every line, however long it takes. Only the user can tell that
+    // nobody is reading.
+    let give_up = async {
+        if interrupted_twice {
+            tokio::time::sleep(INTERRUPTED_OUTPUT_GRACE).await;
+        } else if interrupted.await.is_err() {
+            // SIGINT cannot be received.
+            std::future::pending::<()>().await;
+        }
+    };
     let written = match closed_output {
         Some(written) => written,
-        None => writer.await,
+        None => tokio::select! {
+            written = &mut writer => written,
+            _ = give_up => anyhow::bail!("interrupted before all output was written"),
+        },
     };
     match written {
         Ok(Err(error)) => Err(error).context("failed to write to stdout"),
