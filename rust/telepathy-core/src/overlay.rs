@@ -286,9 +286,6 @@ impl Overlay {
         }
     }
 
-    #[cfg(not(windows))]
-    fn _move_overlay(&self) {}
-
     pub fn set_font_height(&self, height: i32) {
         let old_height = FONT_HEIGHT.swap(height, Relaxed);
 
