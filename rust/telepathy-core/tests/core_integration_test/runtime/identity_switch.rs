@@ -74,13 +74,14 @@ async fn preparation_rejects_duplicate_contacts_without_mutating_runtime_or_slot
         .prepare_identity_switch(
             SecretKey::generate().to_bytes(),
             vec![contact.clone(), contact.clone()],
+            Vec::new(),
         )
         .await;
 
     assert!(outcome.is_err());
     let prepared = match client
         .telepathy
-        .prepare_identity_switch(initial_identity.to_bytes(), Vec::new())
+        .prepare_identity_switch(initial_identity.to_bytes(), Vec::new(), Vec::new())
         .await
     {
         Ok(prepared) => prepared,
@@ -100,7 +101,7 @@ async fn preparation_rejects_duplicate_contacts_without_mutating_runtime_or_slot
     }
     let released = client
         .telepathy
-        .prepare_identity_switch(initial_identity.to_bytes(), Vec::new())
+        .prepare_identity_switch(initial_identity.to_bytes(), Vec::new(), Vec::new())
         .await;
     match released {
         Ok(token) => drop(token),
@@ -119,7 +120,7 @@ async fn occupied_preparation_preserves_existing_slot_and_runtime() {
 
     let outcome = client
         .telepathy
-        .prepare_identity_switch(SecretKey::generate().to_bytes(), Vec::new())
+        .prepare_identity_switch(SecretKey::generate().to_bytes(), Vec::new(), Vec::new())
         .await;
 
     assert!(outcome.is_err());
@@ -135,7 +136,7 @@ async fn latest_committed_revision_supersedes_stale_manager_generation() {
 
     let first_prepared = match client
         .telepathy
-        .prepare_identity_switch(first.to_bytes(), Vec::new())
+        .prepare_identity_switch(first.to_bytes(), Vec::new(), Vec::new())
         .await
     {
         Ok(prepared) => prepared,
@@ -146,7 +147,7 @@ async fn latest_committed_revision_supersedes_stale_manager_generation() {
     }
     let second_prepared = match client
         .telepathy
-        .prepare_identity_switch(second.to_bytes(), Vec::new())
+        .prepare_identity_switch(second.to_bytes(), Vec::new(), Vec::new())
         .await
     {
         Ok(prepared) => prepared,
@@ -183,7 +184,7 @@ async fn commit_returns_after_committed_revision_is_applied() {
     let contact = contacts[0].clone();
     let prepared = match client
         .telepathy
-        .prepare_identity_switch(target.to_bytes(), contacts)
+        .prepare_identity_switch(target.to_bytes(), contacts, Vec::new())
         .await
     {
         Ok(prepared) => prepared,
@@ -218,7 +219,9 @@ async fn manager_retries_after_missing_identity_until_latest_runtime_arrives() {
     handle.start_manager().await;
     sleep(Duration::from_millis(20)).await;
     let latest = SecretKey::generate();
-    let outcome = handle.set_identity(&latest.to_bytes(), Vec::new()).await;
+    let outcome = handle
+        .set_identity(&latest.to_bytes(), Vec::new(), Vec::new())
+        .await;
     if let Err(error) = outcome {
         panic!("identity update failed: {error}");
     }
@@ -265,11 +268,11 @@ async fn race_audit_facade_identity_switch_commit_before_first_start_never_retur
             RecordingEvents::default().handler(),
         );
     handle
-        .set_identity(&SecretKey::generate().to_bytes(), Vec::new())
+        .set_identity(&SecretKey::generate().to_bytes(), Vec::new(), Vec::new())
         .await
         .expect("configure identity");
     let prepared = handle
-        .prepare_identity_switch(SecretKey::generate().to_bytes(), Vec::new())
+        .prepare_identity_switch(SecretKey::generate().to_bytes(), Vec::new(), Vec::new())
         .await
         .expect("prepare the identity switch");
 
@@ -295,7 +298,7 @@ async fn race_audit_facade_identity_switch_commit_before_first_start_never_retur
     // Preparing again acquires the same session gate and slot.
     let prepared = timeout(
         Duration::from_secs(2),
-        handle.prepare_identity_switch(SecretKey::generate().to_bytes(), vec![contact]),
+        handle.prepare_identity_switch(SecretKey::generate().to_bytes(), vec![contact], Vec::new()),
     )
     .await
     .expect("the refused switch must release the session gate")

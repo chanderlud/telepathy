@@ -142,6 +142,9 @@ The string-encoded public key that identifies a user on the network. Every Conta
 ### Contact
 A saved peer — nickname plus Peer ID — for direct one-to-one calls. Adding a contact also establishes its Session. The core admits an incoming connection only from a contact of the identity it runs or a member of the current room. Contacts double as the nickname source anywhere a peer ID is displayed, including room member lists.
 
+### Blocked Peer
+A Peer ID the user refuses, kept per profile. It is never a contact, and neither a session nor a room can include it until the user unblocks it. The core answers its connections as it answers an unknown peer's. Blocking ends the call, room or join the peer is in as a hang-up does.
+
 ## Sharing
 
 ### Room Details

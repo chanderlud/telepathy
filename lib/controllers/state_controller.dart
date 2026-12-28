@@ -67,6 +67,17 @@ class StateController extends ChangeNotifier {
 
   bool get isCallActive => _activeContact != null || _activeRoom != null;
 
+  /// The Peer IDs in the call or room on screen, connected or not.
+  Iterable<String> get callPeerIds => <String>[
+        for (final Contact? contact in <Contact?>[
+          _activeContact,
+          _pendingContact,
+        ])
+          if (contact != null) contact.peerId(),
+        ...?_activeRoom?.peerIds,
+        ...?_pendingRoom?.peerIds,
+      ];
+
   /// True from the request for a call until the call has ended. It covers
   /// connecting, so that an early `CallEnded` from the backend is not dropped.
   bool get hasLiveCall =>

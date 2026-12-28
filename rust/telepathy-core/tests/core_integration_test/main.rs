@@ -5,6 +5,7 @@
 // the deeply nested call and session futures.
 #![recursion_limit = "256"]
 
+mod blocking;
 mod call;
 mod chat;
 mod common;

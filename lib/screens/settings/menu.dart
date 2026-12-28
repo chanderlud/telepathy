@@ -26,6 +26,8 @@ class SettingsMenu extends StatelessWidget {
         const SizedBox(height: 12),
         _buildItem(context, SettingsSection.profiles, 'Profiles'),
         const SizedBox(height: 12),
+        _buildItem(context, SettingsSection.blockedPeers, 'Blocked Peers'),
+        const SizedBox(height: 12),
         _buildItem(context, SettingsSection.networking, 'Networking'),
         const SizedBox(height: 12),
         _buildItem(context, SettingsSection.receivedFiles, 'Received Files'),

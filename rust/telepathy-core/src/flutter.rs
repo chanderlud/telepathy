@@ -4,6 +4,7 @@ pub mod utils;
 use crate::AudioDevice;
 use crate::internal::TelepathyHandle;
 use crate::internal::callbacks::EventHandler;
+use crate::internal::error::ErrorKind;
 use crate::internal::runtime::PreparedIdentitySwitch as InternalPreparedIdentitySwitch;
 use crate::overlay::Overlay;
 pub use crate::types::*;
@@ -171,12 +172,13 @@ impl Telepathy {
         &self,
         target_key: Vec<u8>,
         target_contacts: Vec<Contact>,
+        target_blocked: Vec<String>,
     ) -> Result<PreparedIdentitySwitch, DartError> {
         let target_key: [u8; 32] = target_key
             .try_into()
             .map_err(|_| DartError::from(IDENTITY_KEY_LENGTH_MESSAGE.to_string()))?;
         self.handle
-            .prepare_identity_switch(target_key, target_contacts)
+            .prepare_identity_switch(target_key, target_contacts, parse_blocked(target_blocked))
             .await
             .map(|prepared| PreparedIdentitySwitch {
                 prepared: Some(prepared),
@@ -188,12 +190,13 @@ impl Telepathy {
         self.handle.shutdown().await;
     }
 
-    /// Sets the signing key and the contacts that belong to it. The manager dials
-    /// all of them when it starts.
+    /// Sets the signing key, and the contacts and blocked Peer IDs that belong to it. The
+    /// manager dials all contacts when it starts, except the blocked ones.
     pub async fn set_identity(
         &self,
         key: Vec<u8>,
         contacts: Vec<Contact>,
+        blocked: Vec<String>,
     ) -> Result<(), DartError> {
         self.handle
             .set_identity(
@@ -201,6 +204,7 @@ impl Telepathy {
                     .try_into()
                     .map_err(|_| DartError::from(IDENTITY_KEY_LENGTH_MESSAGE.to_string()))?),
                 contacts,
+                parse_blocked(blocked),
             )
             .await
             .map_err(DartError::from)
@@ -217,6 +221,21 @@ impl Telepathy {
     /// running.
     pub async fn stop_session(&self, contact: &Contact) {
         self.handle.stop_session(contact).await
+    }
+
+    /// Removes the contact and refuses the peer until `unblock_peer`, directly and in
+    /// rooms. The call, room or join it is in ends as if the user hung up, without an
+    /// event, and is over when this returns.
+    pub async fn block_peer(&self, peer_id: String) -> Result<(), DartError> {
+        self.handle.block_peer(parse_peer_id(&peer_id)?).await;
+        Ok(())
+    }
+
+    /// Lets the peer be added again. This does not make it a contact.
+    #[frb(sync)]
+    pub fn unblock_peer(&self, peer_id: String) -> Result<(), DartError> {
+        self.handle.unblock_peer(parse_peer_id(&peer_id)?);
+        Ok(())
     }
 
     /// Blocks while an audio test is running
@@ -346,4 +365,23 @@ pub(crate) fn frontend_handler(on_event: DartEventHandler) -> EventHandler {
         let on_event = Arc::clone(&on_event);
         Box::pin(async move { on_event(event).await.map_err(Into::into) })
     })
+}
+
+fn parse_peer_id(peer_id: &str) -> Result<PublicKey, DartError> {
+    peer_id
+        .parse()
+        .map_err(|_| ErrorKind::InvalidContactFormat.into())
+}
+
+/// Skips entries that are not Peer IDs. No peer can connect under one of those, and an
+/// error would keep the whole profile offline.
+fn parse_blocked(peer_ids: Vec<String>) -> Vec<PublicKey> {
+    peer_ids
+        .iter()
+        .filter_map(|peer_id| {
+            parse_peer_id(peer_id)
+                .inspect_err(|_| warn!(event = "blocked_peer_id_invalid"))
+                .ok()
+        })
+        .collect()
 }

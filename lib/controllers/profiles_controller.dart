@@ -100,6 +100,9 @@ class ProfilesController with ChangeNotifier {
 
   Map<String, Room> get rooms => _currentProfile().rooms;
 
+  /// Nicknames of the blocked peers by Peer ID, see [Profile.blocked].
+  Map<String, String?> get blocked => _currentProfile().blocked;
+
   List<int> get keypair => _currentProfile().keypair;
 
   String get peerId => _currentProfile().peerId;
@@ -238,6 +241,61 @@ class ProfilesController with ChangeNotifier {
       .where((Contact contact) => contact.peerId() == peerId)
       .firstOrNull;
 
+  /// The nickname of a contact or blocked peer.
+  String? nicknameOf(String peerId) =>
+      contactWithPeerId(peerId)?.nickname() ?? blocked[canonicalPeerId(peerId)];
+
+  /// The form the backend writes [peerId] in. It also reads others, so an ID the
+  /// user typed or pasted can differ from a saved one of the same peer.
+  String canonicalPeerId(String peerId) {
+    try {
+      return _contactFactory(nickname: '', peerId: peerId).peerId();
+    } catch (_) {
+      return peerId;
+    }
+  }
+
+  /// The blocked ones of [peerIds], as they are written in [blocked].
+  List<String> blockedAmong(Iterable<String> peerIds) {
+    if (blocked.isEmpty) return const <String>[];
+    return peerIds.map(canonicalPeerId).where(blocked.containsKey).toList();
+  }
+
+  /// Removes the contact with [peerId] and has the backend refuse the peer. Saved
+  /// rooms keep it. The block is in effect even when saving it fails.
+  Future<void> blockPeer(String peerId, {required Telepathy telepathy}) async {
+    final Profile profile = _currentProfile();
+    final String blockedId = canonicalPeerId(peerId);
+    if (blockedId == profile.peerId) return;
+
+    profile.blocked[blockedId] = nicknameOf(blockedId);
+    profile.contacts
+        .removeWhere((_, Contact contact) => contact.peerId() == blockedId);
+    _safeNotifyListeners();
+    await _enqueue(() async {
+      if (profile.id == _activeProfile) {
+        await telepathy.blockPeer(peerId: blockedId);
+      }
+      // Loading drops a contact that is also blocked, so the block goes first.
+      await _saveBlockedFor(profile.id);
+      await _saveContactsFor(profile.id, notify: false);
+    });
+  }
+
+  /// Lets [peerId] be added again. It does not become a contact.
+  Future<void> unblockPeer(String peerId, {required Telepathy telepathy}) {
+    final Profile profile = _currentProfile();
+    final String blockedId = canonicalPeerId(peerId);
+    profile.blocked.remove(blockedId);
+    _safeNotifyListeners();
+    return _enqueue(() async {
+      if (profile.id == _activeProfile) {
+        telepathy.unblockPeer(peerId: blockedId);
+      }
+      await _saveBlockedFor(profile.id);
+    });
+  }
+
   void removeContact(Contact contact) {
     final Profile profile = _currentProfile();
 
@@ -365,6 +423,7 @@ class ProfilesController with ChangeNotifier {
         keypair: keypair,
         contacts: <String, Contact>{},
         rooms: <String, Room>{},
+        blocked: <String, String?>{},
       );
 
       profiles[id] = profile;
@@ -458,6 +517,7 @@ class ProfilesController with ChangeNotifier {
           await telepathy.prepareIdentitySwitch(
         targetKey: target.keypair,
         targetContacts: snapshot,
+        targetBlocked: target.blocked.keys.toList(),
       );
       try {
         await _setStringOption(_activeProfileKey, id);
@@ -577,6 +637,20 @@ class ProfilesController with ChangeNotifier {
     return rooms;
   }
 
+  Future<Map<String, String?>> _loadBlocked(String id) async {
+    final String? encoded = await _readStorage('$id-blocked');
+    if (encoded == null || encoded.trim().isEmpty) {
+      return <String, String?>{};
+    }
+
+    return _decodeJsonMap(encoded, '$id-blocked')
+        .map((String peerId, dynamic record) {
+      final Object? nickname = _asMap(record)?['nickname'];
+      return MapEntry<String, String?>(
+          peerId, nickname is String ? nickname : null);
+    });
+  }
+
   Future<Profile?> _loadProfile(String id) async {
     if (id.trim().isEmpty) {
       DebugConsole.warn('ignoring empty profile id');
@@ -610,13 +684,35 @@ class ProfilesController with ChangeNotifier {
     final String nickname =
         await _readStorage('$id-nickname') ?? _unnamedProfileNickname;
 
+    final Map<String, String?> blocked = await _loadBlocked(id);
+    final Map<String, Contact> contacts = await loadContacts(id)
+      ..removeWhere(
+          (_, Contact contact) => blocked.containsKey(contact.peerId()));
+
     return Profile(
       id: id,
       nickname: nickname.trim().isEmpty ? _unnamedProfileNickname : nickname,
       peerId: _peerIdDeriver(key: keyBytes),
       keypair: keyBytes,
-      contacts: await loadContacts(id),
+      contacts: contacts,
       rooms: await loadRooms(id),
+      blocked: blocked,
+    );
+  }
+
+  Future<void> _saveBlockedFor(String profileId) async {
+    final Profile? profile = profiles[profileId];
+    if (profile == null) {
+      DebugConsole.warn('cannot save blocks for missing profile: $profileId');
+      return;
+    }
+
+    await _writeStorage(
+      key: '$profileId-blocked',
+      value: jsonEncode(<String, Map<String, String?>>{
+        for (final MapEntry<String, String?> entry in profile.blocked.entries)
+          entry.key: <String, String?>{'nickname': entry.value},
+      }),
     );
   }
 
@@ -732,6 +828,7 @@ class ProfilesController with ChangeNotifier {
       '$id-peerId',
       '$id-contacts',
       '$id-rooms',
+      '$id-blocked',
       '$id-nickname',
     ];
     Object? firstError;

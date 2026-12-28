@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use telepathy_audio::devices::{MockAudioHost, MockAudioInput, MockAudioOutput};
 use telepathy_core::internal::TelepathyHandle;
+use telepathy_core::internal::call::slot::CallSlotState;
 use telepathy_core::overlay::Overlay;
 use telepathy_core::types::{CallState, CodecConfig, Contact, ScreenshareConfig};
 use tokio::net::UdpSocket;
@@ -278,7 +279,7 @@ async fn a_contact_that_dials_before_the_endpoint_is_up_is_admitted() {
     // As the app starts, the contacts arrive with the identity.
     client
         .handle
-        .set_identity(&key.to_bytes(), vec![bob.clone()])
+        .set_identity(&key.to_bytes(), vec![bob.clone()], Vec::new())
         .await
         .unwrap();
     client.handle.start_manager_and_wait().await.unwrap();
@@ -349,7 +350,7 @@ async fn a_contact_whose_session_start_failed_is_admitted_when_it_dials() {
     let client = Client::new(RecordingEvents::default());
     client
         .handle
-        .set_identity(&key.to_bytes(), Vec::new())
+        .set_identity(&key.to_bytes(), Vec::new(), Vec::new())
         .await
         .unwrap();
     client.handle.update_contact(&bob);
@@ -481,7 +482,7 @@ async fn a_contact_of_the_next_profile_is_refused_until_the_switch_commits() {
 
     let switch = client
         .handle
-        .prepare_identity_switch(home_key.to_bytes(), vec![sister.clone()])
+        .prepare_identity_switch(home_key.to_bytes(), vec![sister.clone()], Vec::new())
         .await
         .expect("prepare the switch");
     let work = target(&work_key);
@@ -498,4 +499,126 @@ async fn a_contact_of_the_next_profile_is_refused_until_the_switch_commits() {
     client.handle.shutdown().await;
     sister_dialer.close().await;
     colleague_dialer.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_peer_is_refused_as_a_stranger_until_it_is_unblocked() {
+    let (key, alice) = identity("Alice Nakamura");
+    let (bob_key, bob) = identity("Bób Ødegård");
+    let mut client = Client::new(RecordingEvents::default());
+    client.start(&key, std::slice::from_ref(&bob)).await;
+    let dialer = bind_dialer(bob_key).await;
+    let (connection, _send, _recv) = open_scripted_session(&dialer, target(&key)).await;
+    client.wait_for_session(&bob, "bob was refused").await;
+
+    client.handle.block_peer(bob.get_peer_id()).await;
+    timeout(BOUND, connection.closed())
+        .await
+        .expect("the block closes the open connection");
+    assert_refused(&dialer, target(&key), "a blocked contact").await;
+
+    // The frontend can still hold the contact, or a room that lists the peer.
+    client.handle.update_contact(&bob);
+    assert_refused(&dialer, target(&key), "a blocked peer saved as a contact").await;
+    let start = client.handle.try_start_session(&bob).await;
+    let join = client
+        .handle
+        .join_room(vec![alice.peer_id(), bob.peer_id()])
+        .await;
+    for refused in [
+        start.expect_err("dialed a blocked peer").to_string(),
+        join.expect_err("joined a blocked peer's room").to_string(),
+    ] {
+        assert!(
+            refused.contains(&bob.peer_id()),
+            "names the peer: {refused}"
+        );
+    }
+    let slot = client.handle.call_slot().current();
+    assert_eq!(slot, CallSlotState::Idle, "the refused join frees the slot");
+
+    client.handle.unblock_peer(bob.get_peer_id());
+    assert_refused(&dialer, target(&key), "an unblocked peer nobody added").await;
+    client.handle.update_contact(&bob);
+    let _session = open_scripted_session(&dialer, target(&key)).await;
+    client
+        .wait_for_session(&bob, "refused after it was unblocked and added")
+        .await;
+    client.handle.shutdown().await;
+    dialer.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contact_blocked_during_its_handshake_is_refused() {
+    let (key, _) = identity("Alice Nakamura");
+    let (bob_key, bob) = identity("Bob Okafor");
+    let mut client = Client::new(RecordingEvents::default());
+    client.start(&key, std::slice::from_ref(&bob)).await;
+    let route = StalledRoute::to(address_of(&key)).await;
+    let dialer = bind_dialer(bob_key).await;
+    let refused = tokio::spawn({
+        let (dialer, target) = (dialer.clone(), route.target(&key));
+        async move { assert_refused(&dialer, target, "the blocked contact").await }
+    });
+    route.wait_taken(1).await;
+
+    client.handle.block_peer(bob.get_peer_id()).await;
+    route.open();
+
+    refused.await.expect("the blocked contact's dial");
+    client.handle.shutdown().await;
+    dialer.close().await;
+}
+
+/// The stored contacts can still have the peer when saving them failed after a block.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_identity_brings_its_own_block_list() {
+    let (work_key, _) = identity("Work");
+    let (home_key, _) = identity("Home");
+    let (bob_key, bob) = identity("Bob Okafor");
+    let client = Client::new(RecordingEvents::default());
+    client
+        .handle
+        .set_identity(
+            &work_key.to_bytes(),
+            vec![bob.clone()],
+            vec![bob.get_peer_id()],
+        )
+        .await
+        .unwrap();
+    client.handle.start_manager_and_wait().await.unwrap();
+    // Each start adds its address to the lookup, which would keep the closed ones first.
+    let forget_address = || shared_address_lookup().remove_endpoint_info(work_key.public());
+    let dialer = bind_dialer(bob_key).await;
+    assert_refused(&dialer, target(&work_key), "blocked from the start").await;
+    forget_address();
+    client.handle.restart_manager().await.unwrap();
+    assert_refused(&dialer, target(&work_key), "blocked after a restart").await;
+
+    let switch = client
+        .handle
+        .prepare_identity_switch(home_key.to_bytes(), Vec::new(), Vec::new())
+        .await
+        .unwrap();
+    switch.commit().await.unwrap();
+    client.handle.update_contact(&bob);
+    let _session = open_scripted_session(&dialer, target(&home_key)).await;
+    client
+        .wait_for_session(&bob, "refused by a profile that did not block it")
+        .await;
+
+    let switch = client
+        .handle
+        .prepare_identity_switch(
+            work_key.to_bytes(),
+            vec![bob.clone()],
+            vec![bob.get_peer_id()],
+        )
+        .await
+        .unwrap();
+    forget_address();
+    switch.commit().await.unwrap();
+    assert_refused(&dialer, target(&work_key), "blocked after switching back").await;
+    client.handle.shutdown().await;
+    dialer.close().await;
 }
