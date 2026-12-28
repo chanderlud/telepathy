@@ -31,6 +31,11 @@ Base: `origin/master` a485f97b. Branch: `codex/msc-rooms`. Scope: `internal/room
 | MS-ROOMS-12 | Flaky test | Low | Fixed | A room leg test waited for one of two events that race |
 | MS-ROOMS-13 | Flaky test | Low | Open | A relay test gives the relay ten seconds, which a starved machine can exceed |
 | MS-ROOMS-14 | Growth | Low | Suspected | Room joins and leaves pile up while the frontend answers nothing |
+| MS-ROOMS-15 | Bug | Low | Fixed | A contact that is started right after its session ended is never dialed |
+| MS-ROOMS-16 | Bug | Low | Fixed | A room keeps a member whose session stops at the moment of its admission |
+| MS-ROOMS-17 | Bug | Medium | Fixed | A room that ends because its manager lifetime does is not reported |
+| MS-ROOMS-18 | Bug | Low | Fixed | A room member that is saved as a contact shows as online after it has gone |
+| MS-ROOMS-19 | Flaky test | Low | Open | A session test takes a log line for the end of a session |
 
 ### MS-ROOMS-01: a room published between two manager lifetimes holds shutdown forever
 
@@ -198,6 +203,8 @@ Added or changed, with what each now notices:
 - `a_cancelled_join_returns_once_its_room_has_released_the_slot`, `only_a_task_that_panicked_ends_the_room`, `a_task_that_does_not_stop_is_given_up_and_aborted`.
 - `a_manager_that_cannot_start_waits_longer_after_each_failure`: without the waits a manager that cannot
   start reports `Failed` without a pause.
+- `a_member_that_refuses_the_room_is_offered_it_again_with_a_growing_pause`: both conditions on admitted
+  sessions in `reconcile_room_dials`.
 - `an_unanswered_prompt_pauses_the_peer_until_the_user_accepts_or_calls_it`, and a check that a retired
   iteration stops counting as ready.
 
@@ -222,6 +229,80 @@ Read, not reproduced. A `RoomJoin` or `RoomLeave` that the frontend has not answ
 room ends (`emit_until` in `frontend_events.rs`). A member can join and leave as fast as one
 negotiation takes. It needs a frontend that has stopped, so the app is unusable by then, and leaving the
 room frees everything.
+### MS-ROOMS-15: a start right after a session ended is dropped
+
+**Location.** `Iteration::dial` in `runtime/manager/iteration.rs`, `begin_direct_attempt` in
+`directory/availability.rs`.
+
+**Mechanism.** The worker of a direct dial also runs its session. The dial's attempt ended when the
+manager handled the worker's exit, which is after the frontend has heard `Inactive`. A start in between
+got the ID of the old attempt. The manager dropped it as stale, or as part of a dial that was over.
+
+**Trigger.** A script or another program that reconnects as soon as it hears `Inactive`. The gap is well
+below a millisecond, so a user who presses the retry button hardly meets it.
+
+**Reproduction.** `a_start_right_after_a_session_ended_dials_again` failed 5 of 5 times, at the first or
+second retry. The debug log shows `dial_ignored_stale_attempt`.
+
+**Fix.** ee3e9be8. [Write-up](../../solutions/runtime-errors/start-after-a-session-ended-is-dropped-2026-12-28.md).
+
+### MS-ROOMS-16: a room keeps a member whose session stopped at its admission
+
+**Location.** `room_handshake` in `session/room_handshake.rs`.
+
+**Mechanism.** The handshake looks for a stopped session before it looks at the admission. With both
+ready it returned without a `Leave`, and the controller kept the member and its audio task.
+
+**Trigger.** Deleting a contact in the moment in which it joins the room. The connection ends once the
+other side closes it, and the member stays in the list until it joins again.
+
+**Reproduction.** `a_member_whose_session_stops_at_its_admission_leaves_the_room`, a unit test that plays
+the controller. The race was not met with two real clients.
+
+**Fix.** 6e427024. [Write-up](../../solutions/runtime-errors/room-keeps-a-member-whose-session-stopped-2026-12-28.md).
+
+### MS-ROOMS-17: a room that ends with its manager lifetime is not reported
+
+**Location.** `RoomRegistry::reset_active` in `room/registry.rs`.
+
+**Mechanism.** The drain of a manager lifetime gave the room's controller the signals of a hang-up, after
+which it reports nothing. The frontend shows the room until it hears `CallEnded`, while the microphone is
+closed.
+
+**Trigger.** A worker that panics during a room, or `set_identity` during a room. The app calls
+`set_identity` only at its start and is refused a restart during a room, so there it takes an internal
+fault. `telepathy-cli` can do it at any time.
+
+**Reproduction.** `a_room_that_ends_with_its_manager_lifetime_is_reported` counted no `CallEnded`.
+
+**Fix.** 3222f4f4. [Write-up](../../solutions/runtime-errors/room-that-ends-with-its-manager-is-not-reported-2026-12-28.md).
+A shutdown during a room now reports the end of the room as well.
+
+### MS-ROOMS-18: a room member saved as a contact stays online
+
+**Location.** `session_outer` and `session_inner` in `session/idle.rs`, the end of `initialize_session` in
+`session/bootstrap.rs`.
+
+**Mechanism.** A session with a member that is no contact starts with a placeholder contact. Whether it
+ends with the room, and whether its end is reported, was read from that placeholder for good.
+
+**Trigger.** Saving a member as a contact while its session runs. The app covers its contacts list during
+a room, so it takes the CLI or another frontend.
+
+**Reproduction.** `a_member_saved_during_the_room_keeps_its_session_and_shows_its_end`. An earlier form of
+it waited 20 seconds in vain for `Inactive`.
+
+**Fix.** 2359d8ca. [Write-up](../../solutions/runtime-errors/room-member-saved-as-a-contact-stays-online-2026-12-28.md).
+
+### MS-ROOMS-19: a test that takes a log line for the end of a session
+
+`a_start_is_refused_while_the_contacts_only_session_finishes` in `session/stalled_peer.rs` waits for
+`invalid_audio_header_rejected` and then expects a call to be refused. The session writes that line just
+before it marks itself as finished, and a call that starts in between is accepted and ended with a notice.
+The test failed once in a run of the whole suite and passed 20 of 20 alone. A pause of 5 ms before
+`mark_finished` made it fail 3 of 3 times, without the change of MS-ROOMS-18. No public event marks the end
+that the test needs, and accepting both outcomes would weaken it. The file belongs to the area of the
+sessions.
 
 ## Older findings assessed again
 
@@ -278,7 +359,6 @@ Survivors of the base code that the new tests do not address, judged by reading:
 | `\|\|` to `&&` in the first two cancellation checks of `RoomController::drive` | Equivalent. The next step checks both tokens |
 | `teardown_pending` always false or weakened | Open. It needs a hang-up between two steps of the controller |
 | `\|\|` to `&&` in the cancellation checks of `serve` and `dial` | Open. Later checks seem to cover them |
-| Two conditions on admitted sessions in `reconcile_room_dials` | Open. No test tells them apart |
 | The guard for a superseded restart in `apply_network_settings` | Open. The test that should notice takes 30 seconds and was cut off at 20 |
 
 ## Stress and random histories
@@ -290,12 +370,13 @@ Survivors of the base code that the new tests do not address, judged by reading:
 | Main suite, before the last test-only commits | 496 of 496, 45 s |
 | System tests for rooms, restarts and shutdown at 14468489, `run-privileged.sh` | 24 of 24, 63 s |
 | Random directory histories, 120 steps each with three peers | 3,000 and 60,000 histories without a missed wake-up or a session left running. With one wake-up removed the probe failed at history 7 |
+| Random scheduler histories, 400 steps each with up to 24 members, before 32018751 | 20,000 histories with 1.6 million dials, 535 s. No member starved and the limit on dials held |
+| The same at 3222f4f4's scheduler, seeds 11 to 14 | 4 runs of 5,000 histories, 190 s each, all passed |
 | `a_session_that_panics_restarts_the_manager_and_every_session` | 5 of 5 |
 | `the_later_leg_of_a_rejoined_member_is_retired_once_with_its_connection` and `a_microphone_that_fails_while_a_speaker_opens_still_ends_the_room` | 20 of 20 each |
 | `a_member_that_answers_after_the_user_left_ends_its_connecting_status` | 10 of 10, and 0 of 5 without the fix |
 | `a_cancelled_join_returns_once_its_room_has_released_the_slot`, `a_manager_that_cannot_start_waits_longer_after_each_failure` | 10 of 10 each |
 
-OPEN: the result of the random scheduler histories has to be read from its log.
 
 ## Not covered
 
