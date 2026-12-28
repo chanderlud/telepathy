@@ -57,7 +57,7 @@ class PreferencesController with ChangeNotifier {
         } catch (error) {
           DebugConsole.error('Failed to save $key: $error');
         }
-      }, repeatable: true);
+      }, mayStartEarly: true);
 
   Future<void> updatePlayCustomRingtones(bool play) {
     playCustomRingtones = play;

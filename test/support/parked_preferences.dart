@@ -25,9 +25,6 @@ final class ParkedPreferences extends InMemorySharedPreferencesAsync {
     _parked.removeAt(index).$2.complete();
   }
 
-  /// Lets the newest waiting write reach the disk.
-  void finishNewest() => _parked.removeLast().$2.complete();
-
   Future<void> _park(String key) async {
     if (!parking) return;
     final Completer<void> finished = Completer<void>();

@@ -254,7 +254,7 @@ class ProfilesController with ChangeNotifier {
 
     if (profile.contacts.remove(contactId) != null) {
       _safeNotifyListeners();
-      unawaited(_enqueue(() => _saveContactsFor(profile.id), repeatable: true));
+      unawaited(_enqueueSave(() => _saveContactsFor(profile.id)));
     }
   }
 
@@ -263,7 +263,7 @@ class ProfilesController with ChangeNotifier {
   Future<void> saveContact(Contact contact, {required Telepathy telepathy}) {
     final Profile profile = _currentProfile();
     _safeNotifyListeners();
-    return _enqueue(() {
+    return _enqueueSave(() {
       // Profile switches run in this queue too, so by now another profile can
       // be active, or the contact deleted.
       if (profile.id == _activeProfile &&
@@ -271,7 +271,7 @@ class ProfilesController with ChangeNotifier {
         telepathy.updateContact(contact: contact);
       }
       return _saveContactsFor(profile.id);
-    }, repeatable: true);
+    });
   }
 
   Room addRoom(String nickname, List<String> peerIds) {
@@ -292,7 +292,7 @@ class ProfilesController with ChangeNotifier {
 
     profile.rooms[room.id] = room;
     _safeNotifyListeners();
-    unawaited(_enqueue(() => _saveRoomsFor(profile.id), repeatable: true));
+    unawaited(_enqueueSave(() => _saveRoomsFor(profile.id)));
     return room;
   }
 
@@ -331,13 +331,13 @@ class ProfilesController with ChangeNotifier {
     }
 
     _safeNotifyListeners();
-    unawaited(_enqueue(() => _saveRoomsFor(profile.id), repeatable: true));
+    unawaited(_enqueueSave(() => _saveRoomsFor(profile.id)));
   }
 
   Future<void> saveRooms() {
     final String profileId = _currentProfile().id;
     _safeNotifyListeners();
-    return _enqueue(() => _saveRoomsFor(profileId), repeatable: true);
+    return _enqueueSave(() => _saveRoomsFor(profileId));
   }
 
   Future<String> createProfile(String nickname) {
@@ -820,9 +820,16 @@ class ProfilesController with ChangeNotifier {
   /// unless a change to the profiles is under way.
   void saveNow() => _operations.startWaiting();
 
+  /// Queues the single write of all contacts or all rooms. In a browser the
+  /// secure storage encrypts first, so two writes at once can end in either
+  /// order, and each has to wait for its turn.
+  Future<void> _enqueueSave(Future<void> Function() save) =>
+      _enqueue(save, mayStartEarly: !kIsWeb);
+
   Future<T> _enqueue<T>(Future<T> Function() operation,
-      {bool repeatable = false}) {
-    final Future<T> result = _operations.add(operation, repeatable: repeatable);
+      {bool mayStartEarly = false}) {
+    final Future<T> result =
+        _operations.add(operation, mayStartEarly: mayStartEarly);
     unawaited(result.then<void>(
       (_) {},
       onError: (Object error, StackTrace stackTrace) {

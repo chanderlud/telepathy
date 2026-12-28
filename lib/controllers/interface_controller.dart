@@ -34,6 +34,6 @@ class InterfaceController with ChangeNotifier {
       } catch (error) {
         DebugConsole.error('Failed to save the primary color: $error');
       }
-    }, repeatable: true);
+    }, mayStartEarly: true);
   }
 }

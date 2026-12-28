@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
@@ -132,6 +134,35 @@ void main() {
     expect(controller.outputDeviceId, isNull);
     expect(controller.inputDeviceId, isNull);
     expect(notifications, 1);
+  });
+
+  test('a new device name that starts early is not replaced by the older one',
+      () async {
+    final ParkedPreferences store = ParkedPreferences();
+    SharedPreferencesAsyncPlatform.instance = store;
+    final controller = await load();
+    store.parking = true;
+    unawaited(controller.updateInputDevice('usb-1', name: 'Mikrofon'));
+    unawaited(controller.rememberDeviceNames(
+      inputDevices: const <AudioDevice>[
+        AudioDevice(id: 'usb-1', name: 'Mikrofon (Büro)'),
+      ],
+      outputDevices: const <AudioDevice>[],
+    ));
+    await pumpEventQueue();
+
+    controller.saveNow();
+    // A phone carries the writes out in the order it got them.
+    while (store.waiting.isNotEmpty) {
+      store.finish(store.waiting.first);
+      await pumpEventQueue();
+    }
+
+    await controller.settled();
+    store.parking = false;
+    final SharedPreferencesAsync options = SharedPreferencesAsync();
+    expect(await options.getString('inputDeviceId'), 'usb-1');
+    expect(await options.getString('inputDeviceName'), 'Mikrofon (Büro)');
   });
 
   test('stored numbers no slider can reach are brought within its limits',

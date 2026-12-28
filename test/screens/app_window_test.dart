@@ -321,6 +321,7 @@ void main() {
         tester.binding.handleAppLifecycleStateChanged(state);
         await tester.pump();
 
+        int written = 0;
         expect(
             store.waiting,
             unorderedEquals(<String>[
@@ -329,15 +330,20 @@ void main() {
                 'efficiencyMode',
                 'primaryColor',
                 'codecEnabled',
+                'codecVbr',
+                'codecResidualBits',
+                'codecVbrEffort',
               ]) ...<String>[key, key],
             ]),
             reason: 'the system may end the app before a slow write is done');
 
-        // An older write that ends last does not win, if the app lives on.
+        // The store of a phone carries them out in the order it got them.
         while (store.waiting.isNotEmpty) {
-          store.finishNewest();
+          store.finish(store.waiting.first);
           await tester.pump();
+          written++;
         }
+        expect(written, 14, reason: 'each is written once');
         store.parking = false;
         final SharedPreferencesAsync options = SharedPreferencesAsync();
         expect(await options.getDouble('outputVolume'), 9);
@@ -347,7 +353,7 @@ void main() {
       }, variant: phones);
     }
 
-    testWidgets('keep the newest one when an early write ends last',
+    testWidgets('go out again for a change made while the app is left',
         (WidgetTester tester) async {
       await start(tester);
       addTearDown(() => tester.binding
@@ -358,16 +364,14 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       unawaited(audio.updateOutputVolume(5));
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-      await tester.pump();
       expect(store.waiting, hasLength(3));
 
-      store.finish('outputVolume');
-      await tester.pump();
-      while (store.waiting.isNotEmpty) {
-        store.finishNewest();
+      for (int write = 0; write < 3; write++) {
+        store.finish('outputVolume');
         await tester.pump();
       }
 
+      expect(store.waiting, isEmpty);
       await audio.settled();
       store.parking = false;
       expect(await SharedPreferencesAsync().getDouble('outputVolume'), 5);
@@ -445,6 +449,7 @@ void main() {
         expect(keychain.writes, 2);
         keychain.disk.complete();
         await tester.pump();
+        expect(keychain.writes, 2, reason: 'each is written once');
       }, variant: phones);
     }
 

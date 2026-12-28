@@ -111,15 +111,19 @@ class NetworkSettingsController with ChangeNotifier {
   void saveNow() => _writes.startWaiting();
 
   /// These settings apply from the moment they are chosen. One that cannot be
-  /// saved is in use until the app quits, and the failure is only logged.
-  Future<void> _save(String what, Future<void> Function() write) =>
-      _writes.add(() async {
-        try {
-          await write();
-        } catch (error) {
-          DebugConsole.error('Failed to save the $what settings: $error');
-        }
-      }, repeatable: true);
+  /// saved is in use until the app quits, and the failure is only logged. Each
+  /// of the [writes] has a turn of its own, so that it may start early.
+  Future<void> _save(String what, List<Future<void> Function()> writes) =>
+      Future.wait(<Future<void>>[
+        for (final Future<void> Function() write in writes)
+          _writes.add(() async {
+            try {
+              await write();
+            } catch (error) {
+              DebugConsole.error('Failed to save the $what settings: $error');
+            }
+          }, mayStartEarly: true),
+      ]);
 
   Future<AppliedNetworkSettings> _applyNetworkSettings(
     NetworkSettings settings, {
@@ -205,10 +209,11 @@ class NetworkSettingsController with ChangeNotifier {
         unawaited(saveScreenshareConfig());
       });
 
-  Future<void> saveScreenshareConfig() => _save(
-      'screenshare',
-      () => options.setString('screenshareConfigBuffer',
-          base64Encode(screenshareConfig.toBytes())));
+  Future<void> saveScreenshareConfig() =>
+      _save('screenshare', <Future<void> Function()>[
+        () => options.setString('screenshareConfigBuffer',
+            base64Encode(screenshareConfig.toBytes())),
+      ]);
 
   Future<CodecConfig> loadCodecConfig() async {
     final int vbrEffort = await options.getInt('codecVbrEffort') ?? 0;
@@ -241,12 +246,12 @@ class NetworkSettingsController with ChangeNotifier {
       vbrEffort: (vbrEffort ?? codecConfig.vbrEffort).clamp(0, maxVbrEffort),
     );
     notifyListeners();
-    await _save('codec', () async {
-      await options.setBool('codecEnabled', updated.enabled);
-      await options.setBool('codecVbr', updated.vbr);
-      await options.setDouble('codecResidualBits', updated.residualBits);
-      await options.setInt('codecVbrEffort', updated.vbrEffort);
-    });
+    await _save('codec', <Future<void> Function()>[
+      () => options.setBool('codecEnabled', updated.enabled),
+      () => options.setBool('codecVbr', updated.vbr),
+      () => options.setDouble('codecResidualBits', updated.residualBits),
+      () => options.setInt('codecVbrEffort', updated.vbrEffort),
+    ]);
   }
 
   /// The startup rounds these numbers, which fails for one that is not finite.
@@ -299,19 +304,18 @@ class NetworkSettingsController with ChangeNotifier {
     }
   }
 
-  Future<void> saveOverlayConfig() => _save('overlay', _writeOverlayConfig);
-
-  Future<void> _writeOverlayConfig() async {
-    await options.setBool('overlayEnabled', overlayConfig.enabled);
-    await options.setDouble('overlayX', overlayConfig.x);
-    await options.setDouble('overlayY', overlayConfig.y);
-    await options.setDouble('overlayWidth', overlayConfig.width);
-    await options.setDouble('overlayHeight', overlayConfig.height);
-    await options.setString('overlayFontFamily', overlayConfig.fontFamily);
-    await options.setInt(
-        'overlayFontColor', overlayConfig.fontColor.toARGB32());
-    await options.setInt('overlayFontHeight', overlayConfig.fontHeight);
-    await options.setInt(
-        'overlayBackgroundColor', overlayConfig.backgroundColor.toARGB32());
-  }
+  Future<void> saveOverlayConfig() =>
+      _save('overlay', <Future<void> Function()>[
+        () => options.setBool('overlayEnabled', overlayConfig.enabled),
+        () => options.setDouble('overlayX', overlayConfig.x),
+        () => options.setDouble('overlayY', overlayConfig.y),
+        () => options.setDouble('overlayWidth', overlayConfig.width),
+        () => options.setDouble('overlayHeight', overlayConfig.height),
+        () => options.setString('overlayFontFamily', overlayConfig.fontFamily),
+        () => options.setInt(
+            'overlayFontColor', overlayConfig.fontColor.toARGB32()),
+        () => options.setInt('overlayFontHeight', overlayConfig.fontHeight),
+        () => options.setInt(
+            'overlayBackgroundColor', overlayConfig.backgroundColor.toARGB32()),
+      ]);
 }

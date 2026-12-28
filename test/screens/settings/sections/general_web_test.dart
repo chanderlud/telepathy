@@ -1,15 +1,20 @@
 @TestOn('browser')
 library;
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/in_memory_shared_preferences_async.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_async_platform_interface.dart';
 import 'package:telepathy/controllers/index.dart';
+import 'package:telepathy/core/rust/types.dart';
 import 'package:telepathy/core/utils/microphone_permission.dart';
+import 'package:telepathy/models/index.dart';
 import 'package:telepathy/screens/settings/sections/audio_settings.dart';
 import 'package:telepathy/screens/settings/sections/general.dart';
 import 'package:telepathy/screens/settings/sections/networking.dart';
@@ -128,4 +133,60 @@ void main() {
     // The permission plugin has no answer here, so asking it would fail.
     await requireMicrophonePermission();
   });
+
+  test('a browser gets the contacts and rooms one write at a time', () async {
+    SharedPreferencesAsyncPlatform.instance =
+        InMemorySharedPreferencesAsync.empty();
+    addTearDown(() => SharedPreferencesAsyncPlatform.instance = null);
+    final _SlowSecureStorage storage = _SlowSecureStorage();
+    final ProfilesController profiles = ProfilesController(
+        storage: storage,
+        options: SharedPreferencesAsync(),
+        roomHasher: ({required List<String> peers}) => peers.join('|'))
+      ..profiles = <String, Profile>{
+        'home': Profile(
+          id: 'home',
+          nickname: 'Zoë',
+          peerId: 'peer-zoë',
+          keypair: List<int>.filled(ProfilesController.identityKeyLength, 7),
+          contacts: <String, Contact>{},
+          rooms: <String, Room>{},
+        ),
+      };
+    addTearDown(profiles.dispose);
+    profiles
+      ..addRoom('Friday Retro', <String>['peer-ada'])
+      ..addRoom('Compilers 101', <String>['peer-grace']);
+    await pumpEventQueue();
+
+    profiles.saveNow();
+    expect(storage.writes, hasLength(1),
+        reason: 'the older one could finish its encryption last');
+
+    storage.encrypted.complete();
+    await profiles.settled();
+    expect(storage.writes, hasLength(2));
+    expect(storage.writes.last, contains('Compilers 101'));
+  });
+}
+
+/// Secure storage that takes a while to encrypt.
+class _SlowSecureStorage extends Fake implements FlutterSecureStorage {
+  final Completer<void> encrypted = Completer<void>();
+  final List<String> writes = <String>[];
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) {
+    writes.add(value!);
+    return encrypted.future;
+  }
 }

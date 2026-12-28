@@ -174,10 +174,10 @@ class AudioSettingsController with ChangeNotifier {
     final String? savedName =
         _outputDeviceName = deviceId == null ? null : name;
     notifyListeners();
-    await _save(() async {
-      await _setOptionalString('outputDeviceId', deviceId);
-      await _setOptionalString('outputDeviceName', savedName);
-    });
+    await Future.wait(<Future<void>>[
+      _save(() => _setOptionalString('outputDeviceId', deviceId)),
+      _save(() => _setOptionalString('outputDeviceName', savedName)),
+    ]);
   }
 
   /// Selects the input device; null [deviceId] means the system default.
@@ -185,10 +185,10 @@ class AudioSettingsController with ChangeNotifier {
     inputDeviceId = deviceId;
     final String? savedName = _inputDeviceName = deviceId == null ? null : name;
     notifyListeners();
-    await _save(() async {
-      await _setOptionalString('inputDeviceId', deviceId);
-      await _setOptionalString('inputDeviceName', savedName);
-    });
+    await Future.wait(<Future<void>>[
+      _save(() => _setOptionalString('inputDeviceId', deviceId)),
+      _save(() => _setOptionalString('inputDeviceName', savedName)),
+    ]);
   }
 
   /// Stores the current names of the selected devices. A device can be renamed,
@@ -208,12 +208,12 @@ class AudioSettingsController with ChangeNotifier {
     if (inputChanged) _inputDeviceName = inputName;
     if (outputChanged) _outputDeviceName = outputName;
     notifyListeners();
-    await _save(() async {
-      if (inputChanged) await options.setString('inputDeviceName', inputName);
-      if (outputChanged) {
-        await options.setString('outputDeviceName', outputName);
-      }
-    });
+    await Future.wait(<Future<void>>[
+      if (inputChanged)
+        _save(() => options.setString('inputDeviceName', inputName)),
+      if (outputChanged)
+        _save(() => options.setString('outputDeviceName', outputName)),
+    ]);
   }
 
   static String? _nameOf(String? deviceId, List<AudioDevice> devices) {
@@ -234,14 +234,15 @@ class AudioSettingsController with ChangeNotifier {
 
   /// A setting applies from the moment it is chosen. One that cannot be saved
   /// is in use until the app quits, and the failure is only logged. Writes
-  /// take turns, because a store may finish two of them in either order.
+  /// take turns, because a store may finish two of them in either order. Each
+  /// [write] is a single one, so that it may start early.
   Future<void> _save(Future<void> Function() write) => _writes.add(() async {
         try {
           await write();
         } catch (error) {
           DebugConsole.error('Failed to save an audio setting: $error');
         }
-      }, repeatable: true);
+      }, mayStartEarly: true);
 
   Future<void> _setOptionalString(String key, String? value) {
     return value == null ? options.remove(key) : options.setString(key, value);
