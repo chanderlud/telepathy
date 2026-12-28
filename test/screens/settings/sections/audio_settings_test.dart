@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' show Tristate;
 
 import 'package:flutter/foundation.dart';
@@ -343,6 +345,106 @@ void main() {
     expect(semanticsLabelled('Output Device'), isSemantics(value: 'Default'));
   });
 
+  group('Sound Test', () {
+    late _FakeTelepathy telepathy;
+    late StateController state;
+
+    Future<void> open(WidgetTester tester) async {
+      telepathy = _FakeTelepathy();
+      state = StateController();
+      await _pumpAudioSettings(
+        tester,
+        _FakeAudioDevices(telepathy: telepathy),
+        _FakeAudioSettingsController(),
+        stateController: state,
+      );
+    }
+
+    testWidgets('is ended by End Test, which a press within 100 ms is not',
+        (WidgetTester tester) async {
+      await open(tester);
+
+      await tester.tap(buttonOf(find.text('Sound Test')));
+      await tester.pump();
+      expect(state.inAudioTest, isTrue);
+
+      // A double click must not end the test it started.
+      await tester.tap(buttonOf(find.text('End Test')));
+      await tester.pump();
+      expect(telepathy.endedCalls, 0);
+      expect(state.inAudioTest, isTrue);
+
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(buttonOf(find.text('End Test')));
+      await tester.pump();
+      expect(telepathy.endedCalls, 1);
+      expect(state.inAudioTest, isFalse);
+      expect(buttonOf(find.text('Sound Test')), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 100));
+    });
+
+    testWidgets('leaves no error when the page closes right after a press',
+        (WidgetTester tester) async {
+      await open(tester);
+
+      await tester.tap(buttonOf(find.text('Sound Test')));
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  testWidgets('a noise suppression model is loaded and handed to the backend',
+      (WidgetTester tester) async {
+    final telepathy = _FakeTelepathy();
+    final settings = _FakeAudioSettingsController();
+    await _pumpAudioSettings(
+        tester, _FakeAudioDevices(telepathy: telepathy), settings);
+    // Asset loads would otherwise never finish inside the fake clock.
+    final TestDefaultBinaryMessenger messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMessageHandler('flutter/assets',
+        (ByteData? message) async {
+      final String key = utf8.decode(message!.buffer.asUint8List());
+      return ByteData.sublistView(File(key).readAsBytesSync());
+    });
+    addTearDown(() => messenger.setMockMessageHandler('flutter/assets', null));
+
+    await _selectOption(tester, find.text('Vanilla'), 'Hogwash');
+    expect(settings.denoiseModel, 'Hogwash');
+    expect(telepathy.denoiseCalls, <bool>[true]);
+    expect(telepathy.models.single,
+        File('assets/models/Hogwash.rnn').readAsBytesSync());
+
+    await _selectOption(tester, find.text('Hogwash'), 'Vanilla');
+    expect(telepathy.models.last, isNull,
+        reason: 'no model selects the built-in one');
+  });
+
+  testWidgets('the custom ringtone switch reaches the backend and is kept',
+      (WidgetTester tester) async {
+    final telepathy = _FakeTelepathy();
+    final preferences = _FakePreferencesController();
+    await _pumpAudioSettings(
+      tester,
+      _FakeAudioDevices(telepathy: telepathy),
+      _FakeAudioSettingsController(),
+      preferencesController: preferences,
+    );
+
+    final Finder toggle = _toggleLabelled('Play Custom Ringtones');
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+
+    expect(telepathy.playCustomRingtoneCalls, <bool>[false]);
+    expect(preferences.playCustomRingtones, isFalse);
+    expect(tester.getSemantics(toggle), isSemantics(isToggled: false));
+  });
+
   testWidgets('noise suppression select turns denoise off and back on',
       (WidgetTester tester) async {
     final telepathy = _FakeTelepathy();
@@ -489,6 +591,7 @@ Future<void> _pumpAudioSettings(
   _FakePreferencesController? preferencesController,
   _FakeNetworkSettingsController? networkSettingsController,
   _FakeSoundPlayer? player,
+  StateController? stateController,
 }) {
   final telepathy = audioDevices.telepathy as _FakeTelepathy;
   return pumpPageInShell(
@@ -499,7 +602,8 @@ Future<void> _pumpAudioSettings(
       ),
     ),
     providers: [
-      ChangeNotifierProvider<StateController>.value(value: StateController()),
+      ChangeNotifierProvider<StateController>.value(
+          value: stateController ?? StateController()),
       ChangeNotifierProvider<AudioSettingsController>.value(
         value: audioSettingsController,
       ),
@@ -677,8 +781,10 @@ class _FakeTelepathy implements Telepathy {
     throw UnimplementedError();
   }
 
+  int endedCalls = 0;
+
   @override
-  Future<void> endCall({int? callId}) async {}
+  Future<void> endCall({int? callId}) async => endedCalls++;
 
   @override
   Future<int?> joinRoom({
@@ -754,8 +860,11 @@ class _FakeTelepathy implements Telepathy {
   @override
   void setInputVolume({required double decibel}) {}
 
+  /// The noise suppression models handed over, null for the built-in one.
+  final List<Uint8List?> models = <Uint8List?>[];
+
   @override
-  Future<void> setModel({Uint8List? model}) async {}
+  Future<void> setModel({Uint8List? model}) async => models.add(model);
 
   @override
   void setMuted({required bool muted}) {}
@@ -766,8 +875,11 @@ class _FakeTelepathy implements Telepathy {
   @override
   void setOutputVolume({required double decibel}) {}
 
+  final List<bool> playCustomRingtoneCalls = <bool>[];
+
   @override
-  void setPlayCustomRingtones({required bool play}) {}
+  void setPlayCustomRingtones({required bool play}) =>
+      playCustomRingtoneCalls.add(play);
 
   @override
   void setRmsThreshold({required double decimal}) {}
