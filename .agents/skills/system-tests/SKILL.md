@@ -7,12 +7,13 @@ description: Run and troubleshoot Telepathy's end-to-end system tests, which dri
 
 The browser end-to-end tests in `system-tests/browser` use the same Compose services through their own runner. See `docs/BROWSER-TESTS.md`.
 
-## Choose a runner
+## Runner
 
-- `system-tests/run-in-user-namespace.sh` when `unshare --user --map-root-user true` succeeds.
-- `system-tests/run-privileged.sh` otherwise, when `sudo -n true` succeeds. CI uses this one. Start it as the normal user. It calls `sudo` itself for host topology and pytest, then restores the host state it changed.
+Run the suite as your normal user with `system-tests/run-in-user-namespace.sh`. You may do so without asking, including in the transient scope below.
 
-You may run either without asking, including the transient scope below. Report the suite unavailable only when neither can start pytest, with the commands and errors. If a requirement is missing or user namespaces are blocked, read [host setup](references/host-setup.md).
+`system-tests/run-privileged.sh` runs pytest as root and is only for GitHub Actions. Don't use it locally, and don't start the local runner or `slirp4netns` with `sudo`. As root, the sandbox of `slirp4netns` can unmount `/dev` and `/sys` paths for the whole machine.
+
+If a requirement is missing or user namespaces are blocked, read [host setup](references/host-setup.md). If the runner still cannot start pytest, report the suite unavailable, with the commands and errors.
 
 A lock in `~/.cache` serializes your runs because the services bind fixed host ports. If another run holds it, wait and retry. It does not cover other accounts on the machine, whose runs would stop yours.
 
@@ -28,11 +29,11 @@ SYSTEM_TEST_ARTIFACTS_DIR="$HOME/.cache/telepathy-system-tests-artifacts/run" \
   --test-iterations 1 --save-artifacts failures
 ```
 
-Swap in `run-privileged.sh` if you chose it. Always pass that interpreter explicitly, because the runner executes what it is given and the system Python may lack pytest. Rebuild with `build.sh` after changing Rust code.
+Always pass that interpreter explicitly, because the runner executes what it is given and the system Python may lack pytest. Rebuild with `build.sh` after changing Rust code.
 
 One run with one iteration is normal validation. For risky concurrency changes, or to replay a failure, read [replays and repeated runs](references/replays.md).
 
-In the handoff, name the runner and report passes, failures, skips and interruptions.
+In the handoff, report passes, failures, skips and interruptions.
 
 ## Task limits
 
@@ -44,13 +45,13 @@ An agent's own service can have a lower limit than the container. Check it with:
 cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/pids.max"
 ```
 
-If it prints a number below 4096, run the privileged runner in a scope with its own limit. Fewer pytest workers do not avoid that limit.
+If it prints a number below 4096, run the suite in a scope with its own limit. `sudo` only creates the scope, and `runuser` returns to your user before the runner starts. Fewer pytest workers do not avoid that limit.
 
 ```sh
 sudo systemd-run --scope --quiet -p TasksMax=6144 -- \
   runuser -u "$(id -un)" -- env HOME="$HOME" PATH="$PATH" \
   SYSTEM_TEST_ARTIFACTS_DIR="$HOME/.cache/telepathy-system-tests-artifacts/run" \
-  system-tests/run-privileged.sh \
+  system-tests/run-in-user-namespace.sh \
   ~/.cache/telepathy-system-tests-venv/bin/python -m pytest system-tests/tests \
   --test-iterations 1 --save-artifacts failures
 ```
@@ -64,9 +65,9 @@ Each run writes a `run-*` directory under `SYSTEM_TEST_ARTIFACTS_DIR`. Keep it u
 | Symptom | Look at |
 | --- | --- |
 | A test failed after its two automatic reruns | Its `debug.json`, with the `system-test-artifact-analysis` skill. This is evidence about the product |
-| `uid_map ... Operation not permitted` | User namespaces are blocked. Use the privileged runner |
+| `uid_map ... Operation not permitted` | User namespaces are blocked. See [host setup](references/host-setup.md) |
 | Slirp did not start | `slirp.log`, and whether `slirp4netns` is installed |
 | Compose did not start | `relay.log`, `dns.log`, the fixed ports and the lock |
 | Namespace or netem setup failed | The topology snapshots and `cleanup.json`. Keep the nested namespaces and forwarding rules as they are |
 | `CLI processes outlived their test` | The fixture or test that started that CLI. This is a harness bug |
-| The run was interrupted | Nothing about the product. After a privileged run, clients and `ns-*` namespaces can survive. Other agents may own some, so remove only `telepathy-cli` processes under your worktree and namespaces whose `sudo ip netns pids` is empty |
+| The run was interrupted | Nothing about the product. If clients survive, stop only `telepathy-cli` processes under your worktree, because other agents may own the rest |

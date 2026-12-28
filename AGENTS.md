@@ -36,7 +36,7 @@ Skills are in `.agents/skills/<name>/SKILL.md`:
 - Tests run code. They never assert on the text of docs, source, scripts, workflows or config.
 - Comment only what a competent reader would get wrong from the code, usually in one or two lines. Leave out narration of the code, bug history and how other modules work.
 - Order the items of a Rust file, and of each inline module, as `mod`, `use` (including `pub use`), `const` and `static`, `type`, then `struct`, `enum` and `trait`, each directly followed by its `impl` blocks, then free functions, then one test module. Tests, benches and examples follow it too. Add a new item to its group, not next to the code that uses it.
-- The system tests clean up after themselves. Run them, including the privileged runner, without asking.
+- The system tests clean up after themselves. Run them without asking, as your normal user. `run-privileged.sh` is only for CI.
 
 ## Checks
 

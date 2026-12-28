@@ -65,8 +65,8 @@ class PreflightError(Exception):
         return (
             f"unsupported {self.environment}: {self.prerequisite} failed\n"
             f"{self.detail}\n"
-            "Enable unprivileged user namespaces and Slirp on this host, or use "
-            "system-tests/run-privileged.sh where host root is available."
+            "Enable unprivileged user namespaces and Slirp on this host, as described in "
+            "docs/SYSTEM-TESTS.md."
         )
 
 

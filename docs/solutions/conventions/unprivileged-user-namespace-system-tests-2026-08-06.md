@@ -50,7 +50,7 @@ SYSTEM_TEST_ARTIFACTS_DIR=system-tests/artifacts \
   python -m pytest system-tests/tests --save-artifacts failures
 ```
 
-Use the privileged path in GitHub Actions or on an authorized disposable host:
+Only GitHub Actions uses the privileged path:
 
 ```sh
 SYSTEM_TEST_ARTIFACTS_DIR=system-tests/artifacts \
@@ -80,15 +80,14 @@ EOF
 sudo sysctl --system
 ```
 
-Ubuntu AppArmor may also block user namespaces. Prefer an allowlist for this runner;
-when the administrator accepts the global setting, persist
-`kernel.apparmor_restrict_unprivileged_userns=0`. Install `slirp4netns`, then run
-`system-tests/run-in-user-namespace.sh` and require `namespace preflight passed`.
+Ubuntu AppArmor also blocks user namespaces. The host setup reference of the
+system-tests skill has a profile that allows them for `unshare`. Install
+`slirp4netns`, then run `system-tests/run-in-user-namespace.sh` and require
+`namespace preflight passed`.
 
-If host policy cannot be changed, use `run-privileged.sh` wherever non-interactive
-`sudo` works, including CI and sandboxed agent workspaces. Invoke it as the
-runner user; it limits sudo to topology and pytest, then restores host and
-artifact state.
+Do not start the local runner or `slirp4netns` as root instead. On 2026-12-28 that
+unmounted `/dev` and `/sys` paths for a whole workspace, because the sandbox of
+`slirp4netns` detaches the old root while the mounts below it are still shared.
 
 ## Why This Matters
 
@@ -113,12 +112,12 @@ real forwarding failures rather than making tests easier to pass.
 
 ## Troubleshooting
 
-- `uid_map ... Operation not permitted`: local user namespaces are blocked; use
-  the privileged path when `sudo -n true` succeeds, or fix host policy.
+- `uid_map ... Operation not permitted`: local user namespaces are blocked; fix the
+  host policy as described under Host Enablement.
 - Slirp readiness failure: install `slirp4netns` and inspect `slirp.log`.
 - `Errno 11` or `failed to spawn thread`: the run hit its cgroup task cap,
-  such as the 1228-task default on the Coder agent service. Run the privileged
-  wrapper in a transient `systemd-run --scope` with a higher `TasksMax`, as the
+  such as the 1228-task default on the Coder agent service. Run the local
+  runner in a transient `systemd-run --scope` with a higher `TasksMax`, as the
   system-tests skill describes.
 - Compose readiness failure: inspect `relay.log` and `dns.log`; check fixed ports
   and whether another run holds the system-test lock.
