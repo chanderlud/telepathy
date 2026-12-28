@@ -73,6 +73,7 @@ fn parse_args(args: Vec<String>) -> Result<CliArgs> {
                 .collect()
         })
         .unwrap_or_default();
+    let mut bind_address_flags: Vec<String> = Vec::new();
     let mut relay_url = std::env::var("TELEPATHY_RELAY_URL").ok();
     let mut dns_endpoint = std::env::var("TELEPATHY_DNS_ENDPOINT").ok();
     let mut dns_origin_domain = std::env::var("TELEPATHY_DNS_ORIGIN_DOMAIN").ok();
@@ -105,7 +106,7 @@ fn parse_args(args: Vec<String>) -> Result<CliArgs> {
                     .get(idx)
                     .cloned()
                     .ok_or_else(|| startup_failure("missing value for --bind-address"))?;
-                bind_addresses.push(value);
+                bind_address_flags.push(value);
             }
             "--relay-url" => {
                 idx += 1;
@@ -146,6 +147,9 @@ fn parse_args(args: Vec<String>) -> Result<CliArgs> {
             }
         }
         idx += 1;
+    }
+    if !bind_address_flags.is_empty() {
+        bind_addresses = bind_address_flags;
     }
     if bind_addresses.is_empty() {
         bind_addresses.push("0.0.0.0".to_string());
@@ -434,6 +438,31 @@ mod tests {
             err.to_string()
                 .contains("invalid value for TELEPATHY_CLI_WORKER_THREADS: 0")
         );
+    }
+
+    #[test]
+    fn bind_address_flags_replace_the_addresses_of_the_environment() {
+        let unset = EnvVarGuard::clear("TELEPATHY_BIND_ADDRESSES");
+        assert_eq!(
+            parse_args(base_args()).unwrap().run.bind_addresses,
+            ["0.0.0.0"]
+        );
+        drop(unset);
+
+        let _env = EnvVarGuard::set("TELEPATHY_BIND_ADDRESSES", " 127.0.0.1, ,10.0.0.7,");
+        assert_eq!(
+            parse_args(base_args()).unwrap().run.bind_addresses,
+            ["127.0.0.1", "10.0.0.7"]
+        );
+        let from_flags = parse_args(vec![
+            "telepathy-cli".to_string(),
+            "--bind-address".to_string(),
+            "::1".to_string(),
+            "--bind-address".to_string(),
+            "192.0.2.7".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(from_flags.run.bind_addresses, ["::1", "192.0.2.7"]);
     }
 
     #[test]
